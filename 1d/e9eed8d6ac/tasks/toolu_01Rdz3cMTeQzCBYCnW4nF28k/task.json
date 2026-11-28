@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01Rdz3cMTeQzCBYCnW4nF28k",
+  "agent_id": "a07c3652868777869",
+  "subagent_type": "general-purpose",
+  "task_description": "Builder check of SMA-870 spec",
+  "token_usage": {
+    "input_tokens": 20,
+    "cache_creation_tokens": 71990,
+    "cache_read_tokens": 760646,
+    "output_tokens": 4724,
+    "api_call_count": 10
+  },
+  "started_at": "2026-11-28T15:59:52.933762+01:00",
+  "completed_at": "2026-11-28T16:00:40.638904+01:00"
+}
