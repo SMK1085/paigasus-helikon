@@ -172,6 +172,14 @@ come on the finalizing turn. A hard failure there would remove the repair turn
 and change the error from `InvalidStructuredOutput` to a new one. The rule
 still never accepts a malformed turn: the turn can only be repaired.
 
+Limit (local review, 2026-11-28): this rule applies only to a turn that
+reaches `transition`. The Bedrock synthesized tool input becomes text, so it
+reaches `transition`. If a constrained turn holds a real tool call whose
+arguments do not parse, the turn fails before `transition`, as §5.2 and §5.3
+say. The local driver then reports `ToolCallsNotRun` in every state, and the
+Temporal activity fails with `ErrorKindPayload::Other`. That turn gets no
+repair. SMA-864 has the same limit for `Length`.
+
 ### 5.2 In the local driver (`agent.rs` about line 1529)
 
 When `acc.finish()` fails, the driver reports `ToolCallsNotRun` for

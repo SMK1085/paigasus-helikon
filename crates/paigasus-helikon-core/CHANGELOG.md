@@ -17,12 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(core)* SMA-870 fail a model turn that ends with `FinishReason::MalformedOutput`. The loop does not run the tool calls of that turn and does not accept the turn as a final answer. A turn with tool calls fails with `AgentError::ToolCallsNotRun`. A turn with no tool call fails with `AgentError::MalformedModelTurn`. The loop emits `MessageOutput` for each assistant message of the turn before `RunFailed`.
-- *(core)* SMA-870 on the structured-output finalizing turn, a `MalformedOutput` turn fails validation, so the loop sends the repair turn. If the repair turn also ends with `MalformedOutput`, the run fails with `AgentError::InvalidStructuredOutput`.
+- *(core)* SMA-870 on the structured-output finalizing turn, a `MalformedOutput` turn fails validation, so the loop sends the repair turn. If the repair turn also ends with `MalformedOutput`, the run fails with `AgentError::InvalidStructuredOutput`. A turn with a tool call whose arguments do not parse gets no repair: it fails with `AgentError::ToolCallsNotRun`.
 - *(core)* SMA-870 the local driver reports `AgentError::ToolCallsNotRun` for a `MalformedOutput` turn whose tool call arguments are not complete JSON. Before, it reported `AgentError::Other`.
 
 ### Upgrade notes
 
-- After the upgrade, a run that gets a malformed stop fails at that turn. On the structured-output finalizing turn, the loop repairs the turn instead. Before, the loop ran the tool calls, or the run ended as a success.
+- After the upgrade, a run that gets a malformed stop fails at that turn. On the structured-output finalizing turn, the loop repairs the turn instead, if its tool-call arguments parse. Before, the loop ran the tool calls, or the run ended as a success.
 - To detect a malformed failure, match `AgentError::MalformedModelTurn` and also `AgentError::ToolCallsNotRun { finish_reason: Some(FinishReason::MalformedOutput(_)), .. }`. On the structured-output finalizing and repair turns, a malformed failure arrives as `AgentError::InvalidStructuredOutput`. On the Temporal runtime, both errors arrive as `AgentError::Other` with the same text. A turn with broken tool call arguments fails inside the `call_model` activity.
 - This release changes `transition`, but replay of an old Temporal history is safe. An old history holds the raw value as `FinishReason::Other(..)`, for example `Other("malformed_tool_use")`. A new worker replays that value with the `Other` rule, so the commands do not change.
 - An old workflow worker cannot decode a new `call_model` result that holds `MalformedOutput`. The run then completes as failed with a "payload conversion" message. It does not retry and does not wait for a new worker. This occurs only when `call_model` ran on a new worker, got a malformed stop, and the next workflow task ran on an old worker.
