@@ -1127,6 +1127,23 @@ fn finalizing_malformed_valid_json_goes_to_repair() {
 }
 
 #[test]
+fn malformed_calling_model_with_output_type_fails_not_repairs() {
+    let state = LoopState::CallingModel {
+        turn: 0,
+        usage: TokenUsage::default(),
+    };
+    let outcome = structured_respond(state, vec![json_message("{\"value\": 1}")], malformed());
+    assert_matches!(
+        outcome.next_state,
+        LoopState::Failed(AgentError::MalformedModelTurn { .. })
+    );
+    assert!(!outcome
+        .events
+        .iter()
+        .any(|e| matches!(e, AgentEvent::RepairStarted { .. })));
+}
+
+#[test]
 fn finalizing_malformed_with_tool_call_lists_both_errors() {
     let state = LoopState::Finalizing {
         turn: 0,

@@ -368,9 +368,13 @@ pub enum FinishReason {
     /// loop does not run the turn's tool calls and does not accept the turn as
     /// a final answer.
     ///
-    /// To detect every malformed failure, match both
+    /// To detect a malformed failure, match both
     /// `ToolCallsNotRun { finish_reason: Some(MalformedOutput(_)), .. }` and
-    /// `MalformedModelTurn`.
+    /// `MalformedModelTurn`. On the structured-output finalizing and repair
+    /// turns, a malformed failure arrives as `AgentError::InvalidStructuredOutput`.
+    /// On the Temporal runtime, both errors arrive as `AgentError::Other` with
+    /// the same text. A turn with broken tool call arguments fails inside the
+    /// `call_model` activity.
     MalformedOutput(String),
     /// Provider-specific stop reason that does not map to a known variant.
     Other(String),
