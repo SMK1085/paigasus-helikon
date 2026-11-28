@@ -1,0 +1,40 @@
+{
+  "cli_version": "0.13.4",
+  "checkpoint_id": "a0a7fa743403",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-870-decide-the-loop-rule-for-a-malformed-tool",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "crates/paigasus-helikon-core/CHANGELOG.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/a0/a7fa743403/0/metadata.json",
+      "transcript": "/a0/a7fa743403/0/full.jsonl",
+      "compact_transcript": "/a0/a7fa743403/0/transcript.jsonl",
+      "content_hash": "/a0/a7fa743403/0/content_hash.txt",
+      "prompt": "/a0/a7fa743403/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 44,
+    "cache_creation_tokens": 23595,
+    "cache_read_tokens": 4854884,
+    "output_tokens": 9473,
+    "api_call_count": 20
+  },
+  "redaction": {
+    "replacements": 110,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 128,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
