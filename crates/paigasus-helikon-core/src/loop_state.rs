@@ -284,6 +284,31 @@ pub fn transition(
                 }
             }
         }
+        // A turn that ends with malformed output must not run its tool calls
+        // and is not a valid final answer. Fail the run. With a tool call the
+        // error names the calls that did not run; without one it says the turn
+        // was malformed.
+        (
+            LoopState::CallingModel { .. },
+            TransitionInput::ModelResponse {
+                items,
+                finish_reason: reason @ FinishReason::MalformedOutput(_),
+                ..
+            },
+        ) => {
+            let tool_names = tool_call_names(&items);
+            let err = if tool_names.is_empty() {
+                AgentError::MalformedModelTurn {
+                    finish_reason: reason,
+                }
+            } else {
+                AgentError::ToolCallsNotRun {
+                    finish_reason: Some(reason),
+                    tool_names,
+                }
+            };
+            fail_turn(&items, err)
+        }
         // A turn cut by the token limit or the content filter must not run
         // its tool calls: the arguments may be truncated. The turn is one
         // unit, so a handoff call is held back too. Fail the run instead.
@@ -295,32 +320,11 @@ pub fn transition(
                 ..
             },
         ) if items.iter().any(|i| matches!(i, Item::ToolCall { .. })) => {
-            let tool_names: Vec<String> = items
-                .iter()
-                .filter_map(|i| match i {
-                    Item::ToolCall { name, .. } => Some(name.clone()),
-                    _ => None,
-                })
-                .collect();
             let err = AgentError::ToolCallsNotRun {
                 finish_reason: Some(reason),
-                tool_names,
+                tool_names: tool_call_names(&items),
             };
-            let mut events: Vec<AgentEvent> = items
-                .iter()
-                .filter(|i| matches!(i, Item::AssistantMessage { .. }))
-                .cloned()
-                .map(|item| AgentEvent::MessageOutput { item })
-                .collect();
-            events.push(AgentEvent::RunFailed {
-                error: err.to_string(),
-            });
-            TransitionOutcome {
-                next_state: LoopState::Failed(err),
-                events,
-                next_action: NextAction::Terminate,
-                conversation_appends: Vec::new(),
-            }
+            fail_turn(&items, err)
         }
         // Model produced tool calls → fan out to ExecutingTools.
         (
@@ -543,7 +547,11 @@ pub fn transition(
         // Finalizing: validate the model's structured output.
         (
             LoopState::Finalizing { turn, usage: prior },
-            TransitionInput::ModelResponse { items, usage, .. },
+            TransitionInput::ModelResponse {
+                items,
+                usage,
+                finish_reason,
+            },
         ) => {
             let Some(out) = ctx.output else {
                 return TransitionOutcome {
@@ -567,12 +575,15 @@ pub fn transition(
             let content = last_assistant_content(&items);
             let has_tool_call = items.iter().any(|i| matches!(i, Item::ToolCall { .. }));
 
-            let validation = if has_tool_call {
-                Err(vec![
-                    "model called a tool on the constrained finalizing turn".to_owned(),
-                ])
-            } else {
+            let mut errors: Vec<String> = Vec::new();
+            errors.extend(malformed_error(&finish_reason));
+            if has_tool_call {
+                errors.push("model called a tool on the constrained finalizing turn".to_owned());
+            }
+            let validation = if errors.is_empty() {
                 validate_terminal(out, &content)
+            } else {
+                Err(errors)
             };
 
             match validation {
@@ -613,7 +624,11 @@ pub fn transition(
         // RepairingOutput: one allowed repair turn — success → Done, failure → Failed.
         (
             LoopState::RepairingOutput { usage: prior, .. },
-            TransitionInput::ModelResponse { items, usage, .. },
+            TransitionInput::ModelResponse {
+                items,
+                usage,
+                finish_reason,
+            },
         ) => {
             let Some(out) = ctx.output else {
                 return TransitionOutcome {
@@ -637,10 +652,15 @@ pub fn transition(
             let content = last_assistant_content(&items);
             let has_tool_call = items.iter().any(|i| matches!(i, Item::ToolCall { .. }));
 
-            let validation = if has_tool_call {
-                Err(vec!["model called a tool on the repair turn".to_owned()])
-            } else {
+            let mut errors: Vec<String> = Vec::new();
+            errors.extend(malformed_error(&finish_reason));
+            if has_tool_call {
+                errors.push("model called a tool on the repair turn".to_owned());
+            }
+            let validation = if errors.is_empty() {
                 validate_terminal(out, &content)
+            } else {
+                Err(errors)
             };
 
             match validation {
@@ -739,6 +759,47 @@ fn flatten_text(content: &[ContentPart]) -> String {
         })
         .collect::<Vec<_>>()
         .join("")
+}
+
+/// Names of the tool calls in a model turn, in order.
+fn tool_call_names(items: &[Item]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|i| match i {
+            Item::ToolCall { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Fail the run for a model turn: emit its assistant messages, then
+/// `RunFailed`. No tool call runs and no item joins the conversation.
+fn fail_turn(items: &[Item], err: AgentError) -> TransitionOutcome {
+    let mut events: Vec<AgentEvent> = items
+        .iter()
+        .filter(|i| matches!(i, Item::AssistantMessage { .. }))
+        .cloned()
+        .map(|item| AgentEvent::MessageOutput { item })
+        .collect();
+    events.push(AgentEvent::RunFailed {
+        error: err.to_string(),
+    });
+    TransitionOutcome {
+        next_state: LoopState::Failed(err),
+        events,
+        next_action: NextAction::Terminate,
+        conversation_appends: Vec::new(),
+    }
+}
+
+/// The error text for a provider-reported malformed turn, or `None`.
+fn malformed_error(finish_reason: &FinishReason) -> Option<String> {
+    match finish_reason {
+        FinishReason::MalformedOutput(raw) => {
+            Some(format!("the provider reported malformed output ({raw})"))
+        }
+        _ => None,
+    }
 }
 
 /// Parse + validate terminal text against the output type.
