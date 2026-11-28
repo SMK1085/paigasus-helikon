@@ -1574,16 +1574,19 @@ where
                                 }
                                 chat_span.record("otel.status_code", "ERROR");
                                 run_span.record("otel.status_code", "ERROR");
-                                // A cut turn (Length / ContentFilter) can leave partial
-                                // JSON in the tool args. Report that the calls were not
-                                // run, as the state machine does for a complete turn.
+                                // A cut or malformed turn (Length / ContentFilter /
+                                // MalformedOutput) can leave partial JSON in the tool
+                                // args. Report that the calls were not run, as the
+                                // state machine does for a complete turn.
                                 // A stream with tool calls and no `Finish` event gets
                                 // `finish_reason: None`; check it first.
                                 let not_run = if !finish_seen {
                                     Some(None)
                                 } else if matches!(
                                     cut_reason,
-                                    crate::FinishReason::Length | crate::FinishReason::ContentFilter
+                                    crate::FinishReason::Length
+                                        | crate::FinishReason::ContentFilter
+                                        | crate::FinishReason::MalformedOutput(_)
                                 ) {
                                     Some(Some(cut_reason))
                                 } else {
@@ -1927,8 +1930,9 @@ pub enum AgentError {
         stop_reason: crate::StopReason,
     },
 
-    /// The model turn did not end cleanly (`Length`, `ContentFilter`, or a
-    /// stream with no `Finish`), so the loop did not run its tool calls.
+    /// The model turn did not end cleanly (`Length`, `ContentFilter`,
+    /// `MalformedOutput`, or a stream with no `Finish`), so the loop did not
+    /// run its tool calls.
     #[error("{}", tool_calls_not_run_text(.finish_reason, .tool_names))]
     #[non_exhaustive]
     ToolCallsNotRun {
@@ -1937,6 +1941,15 @@ pub enum AgentError {
         finish_reason: Option<crate::FinishReason>,
         /// Names of the tool calls the loop did not run.
         tool_names: Vec<String>,
+    },
+
+    /// The model turn ended with `FinishReason::MalformedOutput` and held no
+    /// complete tool call. The loop fails the run instead of ending it as a success.
+    #[error("the model turn ended with {finish_reason:?} and held no complete tool call, so the run failed")]
+    #[non_exhaustive]
+    MalformedModelTurn {
+        /// How the turn ended.
+        finish_reason: crate::FinishReason,
     },
 
     /// Escape hatch.
@@ -2367,6 +2380,17 @@ mod tool_calls_not_run_tests {
             finish_reason,
             tool_names,
         }
+    }
+
+    #[test]
+    fn malformed_model_turn_display_text() {
+        let e = AgentError::MalformedModelTurn {
+            finish_reason: FinishReason::MalformedOutput("malformed_tool_use".into()),
+        };
+        assert_eq!(
+            e.to_string(),
+            "the model turn ended with MalformedOutput(\"malformed_tool_use\") and held no complete tool call, so the run failed"
+        );
     }
 
     #[test]

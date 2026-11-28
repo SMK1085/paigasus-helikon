@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.3](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-v0.10.2...paigasus-helikon-v0.10.3) - 2026-11-28
+
+### Other
+
+- *(release)* SMA-870 move to `paigasus-helikon-core` 0.8.7. Core adds `FinishReason::MalformedOutput` and `AgentError::MalformedModelTurn`. The facade's own API does not change. Read the core 0.8.7 upgrade notes.
+
 ## [0.10.2](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-v0.10.1...paigasus-helikon-v0.10.2) - 2026-11-28
 
 ### Other

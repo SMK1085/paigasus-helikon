@@ -50,6 +50,10 @@ A typical run walks `CallingModel → ExecutingTools → CallingModel → … �
 
 A model turn can end with `FinishReason::Length` or `FinishReason::ContentFilter` and still hold tool calls. The provider cut that turn, so the tool call arguments can be incomplete. The loop fails the run with `AgentError::ToolCallsNotRun`. No tool call and no handoff from that turn runs. A stream that ended early with tool calls and no `Finish` event fails in the same way, with `finish_reason: None`. A custom `Model` must emit `Finish`.
 
+A model turn can also end with `FinishReason::MalformedOutput`. The provider reports that the model made malformed output or a bad tool call. The loop never runs the tool calls of that turn. If the turn has tool calls, the run fails with `AgentError::ToolCallsNotRun`. If the turn has no tool calls, the run fails with `AgentError::MalformedModelTurn`. To detect a malformed turn, match both errors.
+
+A structured-output finalizing turn goes to the repair turn instead, if its tool call arguments parse (see [Structured Output](./structured-output-builder.md)). On the structured-output finalizing and repair turns, the failure arrives as `AgentError::InvalidStructuredOutput`. On the Temporal runtime, both errors arrive as `AgentError::Other` with the same text, and a turn with broken tool call arguments fails inside the `call_model` activity.
+
 ## The event stream
 
 `Agent::run` returns a `BoxStream<'static, AgentEvent>`. The outer `Result` only covers failure to *start* the stream; a fatal error mid-run arrives as an `AgentEvent::RunFailed` inside the stream, not as an `Err`.

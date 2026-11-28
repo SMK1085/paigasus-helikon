@@ -143,6 +143,102 @@ async fn cut_call_is_not_recorded_in_the_session() {
     );
 }
 
+// SYNTHETIC: not reproduced live on 2026-11-28 (SMA-870)
+#[tokio::test]
+async fn malformed_turn_with_valid_args_runs_no_tool() {
+    let (agent, tool) = agent_for(cut_call(
+        r#"{"q":"x"}"#,
+        FinishReason::MalformedOutput("malformed_tool_use".into()),
+    ));
+    let err = run_error(&agent).await;
+    assert!(tool.invocations().is_empty());
+    assert!(
+        matches!(
+            err,
+            RunError::Agent(AgentError::ToolCallsNotRun {
+                finish_reason: Some(FinishReason::MalformedOutput(_)),
+                ..
+            })
+        ),
+        "got {err:?}"
+    );
+}
+
+// SYNTHETIC: not reproduced live on 2026-11-28 (SMA-870)
+#[tokio::test]
+async fn malformed_turn_with_partial_json_reports_not_run() {
+    let (agent, tool) = agent_for(cut_call(
+        r#"{"q":"#,
+        FinishReason::MalformedOutput("malformed_tool_use".into()),
+    ));
+    let err = run_error(&agent).await;
+    assert!(tool.invocations().is_empty());
+    assert!(
+        matches!(
+            err,
+            RunError::Agent(AgentError::ToolCallsNotRun {
+                finish_reason: Some(FinishReason::MalformedOutput(_)),
+                ..
+            })
+        ),
+        "got {err:?}"
+    );
+}
+
+// SYNTHETIC: not reproduced live on 2026-11-28 (SMA-870)
+#[tokio::test]
+async fn malformed_text_turn_fails_with_malformed_model_turn() {
+    let (agent, _tool) = agent_for(vec![
+        ModelEvent::TokenDelta { text: "hi".into() },
+        ModelEvent::Finish {
+            reason: FinishReason::MalformedOutput("MALFORMED_RESPONSE".into()),
+        },
+    ]);
+    let err = run_error(&agent).await;
+    assert!(
+        matches!(err, RunError::Agent(AgentError::MalformedModelTurn { .. })),
+        "got {err:?}"
+    );
+}
+
+// SYNTHETIC: not reproduced live on 2026-11-28 (SMA-870)
+#[tokio::test]
+async fn malformed_call_is_not_recorded_in_the_session() {
+    let (agent, _tool) = agent_for(cut_call(
+        r#"{"q":"x"}"#,
+        FinishReason::MalformedOutput("malformed_tool_use".into()),
+    ));
+    let session = Arc::new(MemorySession::new());
+    let ctx = RunContext::new(
+        Arc::new(()),
+        Arc::clone(&session) as Arc<dyn Session>,
+        HookRegistry::new(),
+        TracerHandle::default(),
+        CancellationToken::new(),
+    );
+    let mut recorder = SessionRecorder::new("root");
+    let input = AgentInput::from_user_text("go");
+    recorder.record_input(&input.messages);
+    let events: Vec<AgentEvent> = agent.run(ctx, input).await.unwrap().collect().await;
+    for ev in &events {
+        recorder.observe(ev);
+    }
+    session.append(&recorder.drain()).await.unwrap();
+    let log = session.events(None).await.unwrap();
+    assert!(
+        log.iter()
+            .any(|e| matches!(e, SessionEvent::UserMessage { .. })),
+        "{log:?}"
+    );
+    assert!(
+        !log.iter().any(|e| matches!(
+            e,
+            SessionEvent::ToolCalled { .. } | SessionEvent::ToolReturned { .. }
+        )),
+        "{log:?}"
+    );
+}
+
 #[tokio::test]
 async fn stream_without_finish_runs_no_tool() {
     let script = vec![ModelEvent::ToolCallDelta {

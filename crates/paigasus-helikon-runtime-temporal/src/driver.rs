@@ -702,6 +702,68 @@ mod tests {
     }
 
     #[test]
+    fn malformed_turn_with_tool_call_finishes_failed_without_tools() {
+        let mut d = DurableDriver::new(input(vec![user("hi")]), plan_no_tools());
+        assert_matches!(d.next_effect(), DriverEffect::RenderInstructions);
+        d.apply_instructions(String::new());
+        assert_matches!(d.next_effect(), DriverEffect::CallModel(_));
+
+        d.apply_model(ModelTurnResult(ModelTurn::new(
+            vec![Item::ToolCall {
+                call_id: "c1".into(),
+                name: "search".into(),
+                args: serde_json::json!({}),
+            }],
+            usage(1, 1),
+            FinishReason::MalformedOutput("malformed_tool_use".into()),
+        )));
+
+        // The malformed turn must never yield `ExecuteTools`.
+        let outcome = match d.next_effect() {
+            DriverEffect::Finished(o) => o,
+            other => panic!("expected Finished (no ExecuteTools), got {other:?}"),
+        };
+        let RunStatusPayload::AgentFailed(ErrorKindPayload::Other { message }) = outcome.status
+        else {
+            panic!("expected AgentFailed(Other), got {:?}", outcome.status);
+        };
+        assert!(message.contains("not run"), "got: {message}");
+        assert!(message.contains("MalformedOutput"), "got: {message}");
+    }
+
+    #[test]
+    fn malformed_text_turn_finishes_failed() {
+        let mut d = DurableDriver::new(input(vec![user("hi")]), plan_no_tools());
+        assert_matches!(d.next_effect(), DriverEffect::RenderInstructions);
+        d.apply_instructions(String::new());
+        assert_matches!(d.next_effect(), DriverEffect::CallModel(_));
+
+        d.apply_model(ModelTurnResult(ModelTurn::new(
+            vec![Item::AssistantMessage {
+                content: vec![ContentPart::Text {
+                    text: "oops".into(),
+                }],
+                agent: None,
+            }],
+            usage(1, 1),
+            FinishReason::MalformedOutput("malformed_tool_use".into()),
+        )));
+
+        let outcome = match d.next_effect() {
+            DriverEffect::Finished(o) => o,
+            other => panic!("expected Finished, got {other:?}"),
+        };
+        let RunStatusPayload::AgentFailed(ErrorKindPayload::Other { message }) = outcome.status
+        else {
+            panic!("expected AgentFailed(Other), got {:?}", outcome.status);
+        };
+        assert!(
+            message.contains("held no complete tool call"),
+            "got: {message}"
+        );
+    }
+
+    #[test]
     fn max_turns_exceeded_maps_to_typed_error() {
         let mut cfg_input = input(vec![user("hi")]);
         cfg_input.config.max_turns = 1;

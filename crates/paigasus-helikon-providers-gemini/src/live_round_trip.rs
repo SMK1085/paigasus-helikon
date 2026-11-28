@@ -123,7 +123,7 @@ async fn live_signature_round_trip() {
             reason = Some(r);
         }
     }
-    // `Other` (for example MALFORMED_FUNCTION_CALL), `ContentFilter` and
+    // `Other` (for example LANGUAGE), `MalformedOutput`, `ContentFilter` and
     // `Length` are failures.
     match reason {
         Some(FinishReason::Stop | FinishReason::ToolCalls) => {}

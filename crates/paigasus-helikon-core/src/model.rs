@@ -361,6 +361,23 @@ pub enum FinishReason {
     ToolCalls,
     /// Provider's content filter rejected the response.
     ContentFilter,
+    /// The provider reported that the model produced malformed output: a bad
+    /// tool call, a tool call the request did not permit, or output the
+    /// provider could not parse. The string is the provider's raw stop value,
+    /// for example `"malformed_tool_use"` or `"MALFORMED_FUNCTION_CALL"`. The
+    /// loop does not run the turn's tool calls and does not accept the turn as
+    /// a final answer.
+    ///
+    /// To detect a malformed failure, match both
+    /// `ToolCallsNotRun { finish_reason: Some(MalformedOutput(_)), .. }` and
+    /// `MalformedModelTurn`. On the structured-output finalizing and repair
+    /// turns, a malformed failure arrives as `AgentError::InvalidStructuredOutput`,
+    /// if the tool call arguments of the turn parse. If they do not parse, the
+    /// local driver reports `ToolCallsNotRun` and the loop sends no repair turn.
+    /// On the Temporal runtime, both errors arrive as `AgentError::Other` with
+    /// the same text. A turn with broken tool call arguments fails inside the
+    /// `call_model` activity.
+    MalformedOutput(String),
     /// Provider-specific stop reason that does not map to a known variant.
     Other(String),
 }

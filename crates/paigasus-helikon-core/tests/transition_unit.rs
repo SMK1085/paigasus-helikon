@@ -973,3 +973,221 @@ fn other_function_call_with_tool_call_still_executes() {
     );
     assert_matches!(outcome.next_state, LoopState::ExecutingTools { .. });
 }
+
+// --- SMA-870: a turn that ends with malformed output must fail. ---
+
+fn malformed() -> FinishReason {
+    FinishReason::MalformedOutput("malformed_tool_use".into())
+}
+
+fn json_message(text: &str) -> Item {
+    Item::AssistantMessage {
+        content: vec![ContentPart::Text { text: text.into() }],
+        agent: Some("test".into()),
+    }
+}
+
+fn assert_malformed_turn(outcome: &paigasus_helikon_core::TransitionOutcome) {
+    match &outcome.next_state {
+        LoopState::Failed(AgentError::MalformedModelTurn { finish_reason, .. }) => {
+            assert_eq!(finish_reason, &malformed());
+        }
+        other => panic!("expected Failed(MalformedModelTurn), got {other:?}"),
+    }
+    assert_matches!(&outcome.next_action, NextAction::Terminate);
+    assert!(outcome.conversation_appends.is_empty());
+}
+
+#[test]
+fn malformed_with_tool_call_fails_without_running_it() {
+    let outcome = respond(vec![call_item("1", "search")], malformed(), &[]);
+    assert_not_run(&outcome, malformed(), &["search"]);
+}
+
+#[test]
+fn malformed_with_handoff_only_fails_without_handoff() {
+    let defs = vec![HandoffDef {
+        tool_name: "transfer_to_budgeting_specialist".to_owned(),
+        target: "budgeting specialist".to_owned(),
+        description: "Handles budgeting.".to_owned(),
+    }];
+    let outcome = respond(
+        vec![call_item("c1", "transfer_to_budgeting_specialist")],
+        malformed(),
+        &defs,
+    );
+    assert_not_run(&outcome, malformed(), &["transfer_to_budgeting_specialist"]);
+    assert!(!matches!(
+        outcome.next_state,
+        LoopState::ApplyingHandoff { .. }
+    ));
+}
+
+#[test]
+fn malformed_text_only_fails_with_malformed_model_turn() {
+    let outcome = respond(vec![cut_turn_text()], malformed(), &[]);
+    assert_malformed_turn(&outcome);
+    assert_eq!(outcome.events.len(), 2);
+    assert_matches!(&outcome.events[0], AgentEvent::MessageOutput { .. });
+    assert_matches!(&outcome.events[1], AgentEvent::RunFailed { .. });
+}
+
+#[test]
+fn malformed_no_items_fails_with_malformed_model_turn() {
+    let outcome = respond(vec![], malformed(), &[]);
+    assert_malformed_turn(&outcome);
+    assert_eq!(outcome.events.len(), 1);
+    assert_matches!(&outcome.events[0], AgentEvent::RunFailed { .. });
+}
+
+#[test]
+fn malformed_at_max_turns_reports_max_turns() {
+    let state = LoopState::CallingModel {
+        turn: 16,
+        usage: TokenUsage::default(),
+    };
+    let conversation = vec![];
+    let settings = ModelSettings::new();
+    let ctx = ctx_with(16, &conversation, &settings);
+    let input = TransitionInput::ModelResponse {
+        items: vec![cut_turn_text()],
+        usage: TokenUsage::default(),
+        finish_reason: malformed(),
+    };
+    let outcome = transition(&state, input, &ctx);
+    assert_matches!(
+        outcome.next_state,
+        LoopState::Failed(AgentError::MaxTurnsExceeded(_))
+    );
+}
+
+#[test]
+fn other_missing_thought_signature_with_tool_call_still_executes() {
+    let outcome = respond(
+        vec![call_item("1", "search")],
+        FinishReason::Other("MISSING_THOUGHT_SIGNATURE".into()),
+        &[],
+    );
+    assert_matches!(outcome.next_state, LoopState::ExecutingTools { .. });
+}
+
+fn structured_respond(
+    state: LoopState,
+    items: Vec<Item>,
+    finish_reason: FinishReason,
+) -> paigasus_helikon_core::TransitionOutcome {
+    let output_type = OutputType::from_schema::<Answer>();
+    let settings = ModelSettings::new();
+    let conversation: Vec<Item> = vec![];
+    let ctx = TransitionCtx {
+        tools: &[],
+        model_settings: &settings,
+        max_turns: 16,
+        conversation: &conversation,
+        output: Some(&output_type),
+        handoffs: &[],
+    };
+    let input = TransitionInput::ModelResponse {
+        items,
+        usage: TokenUsage::default(),
+        finish_reason,
+    };
+    transition(&state, input, &ctx)
+}
+
+fn repair_text(outcome: &paigasus_helikon_core::TransitionOutcome) -> String {
+    match &outcome.next_action {
+        NextAction::CallModel { request } => match request.messages.last() {
+            Some(Item::UserMessage { content }) => match &content[0] {
+                ContentPart::Text { text } => text.clone(),
+                other => panic!("expected text, got {other:?}"),
+            },
+            other => panic!("expected user message, got {other:?}"),
+        },
+        other => panic!("expected CallModel, got {other:?}"),
+    }
+}
+
+#[test]
+fn finalizing_malformed_valid_json_goes_to_repair() {
+    let state = LoopState::Finalizing {
+        turn: 0,
+        usage: TokenUsage::default(),
+    };
+    let outcome = structured_respond(state, vec![json_message("{\"value\": 1}")], malformed());
+    assert_matches!(outcome.next_state, LoopState::RepairingOutput { .. });
+    assert!(outcome
+        .events
+        .iter()
+        .any(|e| matches!(e, AgentEvent::RepairStarted { attempt: 1 })));
+    assert!(!outcome
+        .events
+        .iter()
+        .any(|e| matches!(e, AgentEvent::RunCompleted { .. })));
+}
+
+#[test]
+fn malformed_calling_model_with_output_type_fails_not_repairs() {
+    let state = LoopState::CallingModel {
+        turn: 0,
+        usage: TokenUsage::default(),
+    };
+    let outcome = structured_respond(state, vec![json_message("{\"value\": 1}")], malformed());
+    assert_matches!(
+        outcome.next_state,
+        LoopState::Failed(AgentError::MalformedModelTurn { .. })
+    );
+    assert!(!outcome
+        .events
+        .iter()
+        .any(|e| matches!(e, AgentEvent::RepairStarted { .. })));
+}
+
+#[test]
+fn finalizing_malformed_with_tool_call_lists_both_errors() {
+    let state = LoopState::Finalizing {
+        turn: 0,
+        usage: TokenUsage::default(),
+    };
+    let outcome = structured_respond(
+        state,
+        vec![json_message("{\"value\": 1}"), call_item("1", "search")],
+        malformed(),
+    );
+    assert!(matches!(
+        outcome.next_state,
+        LoopState::RepairingOutput { .. }
+    ));
+    let text = repair_text(&outcome);
+    let a = text
+        .find("the provider reported malformed output (malformed_tool_use)")
+        .expect("malformed text missing");
+    let b = text
+        .find("model called a tool on the constrained finalizing turn")
+        .expect("tool text missing");
+    assert!(a < b, "malformed text must come first: {text}");
+}
+
+#[test]
+fn repairing_malformed_valid_json_fails_invalid_structured_output() {
+    let state = LoopState::RepairingOutput {
+        turn: 0,
+        usage: TokenUsage::default(),
+    };
+    let outcome = structured_respond(state, vec![json_message("{\"value\": 1}")], malformed());
+    match &outcome.next_state {
+        LoopState::Failed(AgentError::InvalidStructuredOutput { schema_errors, .. }) => {
+            assert_eq!(
+                schema_errors[0],
+                "the provider reported malformed output (malformed_tool_use)"
+            );
+        }
+        other => panic!("expected Failed(InvalidStructuredOutput), got {other:?}"),
+    }
+    let n = outcome.events.len();
+    assert_matches!(
+        &outcome.events[n - 2],
+        AgentEvent::StructuredOutputFailed { .. }
+    );
+    assert_matches!(&outcome.events[n - 1], AgentEvent::RunFailed { .. });
+}

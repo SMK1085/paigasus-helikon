@@ -68,6 +68,9 @@ These live in `paigasus_helikon::core` (re-exported from
   `Finish`. The `Finish` and cancellation rules restate `Model::invoke`'s
   existing public contract here, where third-party implementors will look
   for them.
+  When the provider reports malformed output or a bad tool call, a custom
+  `Model` emits `Finish` with `FinishReason::MalformedOutput(raw)`. The `raw`
+  value is the stop reason string of the provider.
 - `ModelCapabilities` — the per-instance capability flags below.
 - `ModelError` — `Unavailable`, `RateLimited`, `ContextLengthExceeded`,
   `Refused`, `Rejected` (a non-retryable HTTP 4xx, with the status), `Transport`,
