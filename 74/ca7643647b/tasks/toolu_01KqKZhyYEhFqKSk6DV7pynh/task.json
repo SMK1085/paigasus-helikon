@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01KqKZhyYEhFqKSk6DV7pynh",
+  "agent_id": "a2eb6d8a42a1824af",
+  "subagent_type": "Explore",
+  "task_description": "Map cancel points in the loop",
+  "token_usage": {
+    "input_tokens": 44,
+    "cache_creation_tokens": 118428,
+    "cache_read_tokens": 1622503,
+    "output_tokens": 21346,
+    "api_call_count": 22
+  },
+  "started_at": "2026-11-28T23:21:03.228483+01:00",
+  "completed_at": "2026-11-28T23:23:34.054414+01:00"
+}
