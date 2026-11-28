@@ -1574,8 +1574,8 @@ where
                                 }
                                 chat_span.record("otel.status_code", "ERROR");
                                 run_span.record("otel.status_code", "ERROR");
-                                // A cut turn (Length / ContentFilter) can leave partial
-                                // JSON in the tool args. Report that the calls were not
+                                // A cut or malformed turn (Length / ContentFilter /
+                                // MalformedOutput) can leave partial JSON in the tool args. Report that the calls were not
                                 // run, as the state machine does for a complete turn.
                                 // A stream with tool calls and no `Finish` event gets
                                 // `finish_reason: None`; check it first.
@@ -1583,7 +1583,9 @@ where
                                     Some(None)
                                 } else if matches!(
                                     cut_reason,
-                                    crate::FinishReason::Length | crate::FinishReason::ContentFilter
+                                    crate::FinishReason::Length
+                                        | crate::FinishReason::ContentFilter
+                                        | crate::FinishReason::MalformedOutput(_)
                                 ) {
                                     Some(Some(cut_reason))
                                 } else {
