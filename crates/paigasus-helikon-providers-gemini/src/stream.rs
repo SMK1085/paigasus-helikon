@@ -114,6 +114,13 @@ impl StreamTranslator {
             | "IMAGE_PROHIBITED_CONTENT"
             | "IMAGE_RECITATION"
             | "ESCALATION" => FinishReason::ContentFilter,
+            // The model ended the turn with a tool call that is not valid
+            // (SMA-870, spec section 6). `MISSING_THOUGHT_SIGNATURE` stays
+            // `Other`: it is a request error on our side.
+            "MALFORMED_FUNCTION_CALL"
+            | "UNEXPECTED_TOOL_CALL"
+            | "TOO_MANY_TOOL_CALLS"
+            | "MALFORMED_RESPONSE" => FinishReason::MalformedOutput(reason.clone()),
             other => FinishReason::Other(other.to_owned()),
         };
         vec![Ok(ModelEvent::Finish { reason: fr })]
@@ -259,7 +266,8 @@ mod tests {
 
     /// SMA-864 sweep: every Gemini `FinishReason` that the API reference
     /// documents as a cut or a filter maps to `Length` or `ContentFilter`.
-    /// The other values stay in `Other`.
+    /// The tool call failures map to `MalformedOutput` (SMA-870). The other
+    /// values stay in `Other`.
     #[test]
     fn finish_reason_sweep_maps_cut_and_filtered_values() {
         for (raw, expected) in [
@@ -278,7 +286,23 @@ mod tests {
             ("OTHER", FinishReason::Other("OTHER".to_owned())),
             (
                 "MALFORMED_FUNCTION_CALL",
-                FinishReason::Other("MALFORMED_FUNCTION_CALL".to_owned()),
+                FinishReason::MalformedOutput("MALFORMED_FUNCTION_CALL".to_owned()),
+            ),
+            (
+                "UNEXPECTED_TOOL_CALL",
+                FinishReason::MalformedOutput("UNEXPECTED_TOOL_CALL".to_owned()),
+            ),
+            (
+                "TOO_MANY_TOOL_CALLS",
+                FinishReason::MalformedOutput("TOO_MANY_TOOL_CALLS".to_owned()),
+            ),
+            (
+                "MALFORMED_RESPONSE",
+                FinishReason::MalformedOutput("MALFORMED_RESPONSE".to_owned()),
+            ),
+            (
+                "MISSING_THOUGHT_SIGNATURE",
+                FinishReason::Other("MISSING_THOUGHT_SIGNATURE".to_owned()),
             ),
             (
                 "PUP_LIMITED_DISABLED",
@@ -295,6 +319,31 @@ mod tests {
                 "{raw}: expected {expected:?}, got {fin:?}"
             );
         }
+    }
+
+    /// A chunk with a function call part and a malformed finish reason ends
+    /// as `MalformedOutput`, not `ToolCalls`. SYNTHETIC: hand-built chunk.
+    #[test]
+    fn malformed_function_call_with_function_call_part() {
+        let mut t = StreamTranslator::new("gemini-3.8-flash".to_owned(), "developer");
+        let evs = t.consume(chunk(serde_json::json!({
+            "candidates": [ {
+                "content": { "parts": [
+                    { "functionCall": { "id": "call_1", "name": "search", "args": {} } }
+                ] },
+                "finishReason": "MALFORMED_FUNCTION_CALL"
+            } ]
+        })));
+        assert!(evs
+            .iter()
+            .any(|e| matches!(e, Ok(ModelEvent::ToolCallDelta { .. }))));
+        let fin = t.finish();
+        assert!(matches!(
+            &fin[0],
+            Ok(ModelEvent::Finish {
+                reason: FinishReason::MalformedOutput(s)
+            }) if s == "MALFORMED_FUNCTION_CALL"
+        ));
     }
 
     fn data_of(ev: &Result<ModelEvent, ModelError>) -> (&Option<String>, &serde_json::Value) {

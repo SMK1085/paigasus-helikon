@@ -751,6 +751,10 @@ impl ChatTranslator {
             // own map gives `content_filter`; accept the raw value too
             // (SMA-864).
             "content_filter" | "guardrail_intervened" => FinishReason::ContentFilter,
+            // Bedrock raw values; LiteLLM pass-through not verified (SMA-870).
+            "malformed_tool_use" | "malformed_model_output" => {
+                FinishReason::MalformedOutput(raw.clone())
+            }
             other => FinishReason::Other(other.to_owned()),
         };
         out.push(ModelEvent::Finish { reason });
@@ -1020,6 +1024,15 @@ mod tests {
             ("function_call", FinishReason::ToolCalls),
             ("content_filter", FinishReason::ContentFilter),
             ("guardrail_intervened", FinishReason::ContentFilter),
+            // SYNTHETIC: Bedrock raw values, hand-built.
+            (
+                "malformed_tool_use",
+                FinishReason::MalformedOutput("malformed_tool_use".into()),
+            ),
+            (
+                "malformed_model_output",
+                FinishReason::MalformedOutput("malformed_model_output".into()),
+            ),
         ] {
             let mut t = ChatTranslator::new();
             t.consume(chunk(serde_json::json!({

@@ -416,6 +416,13 @@ impl StreamTranslator {
                     reason: FinishReason::ContentFilter,
                 })
             }
+            // The model ended the turn with output that is not valid. Keep the
+            // raw value. SMA-870, spec section 6.
+            StopReason::MalformedToolUse | StopReason::MalformedModelOutput => {
+                Ok(ModelEvent::Finish {
+                    reason: FinishReason::MalformedOutput(reason.as_str().to_owned()),
+                })
+            }
             other => Ok(ModelEvent::Finish {
                 reason: FinishReason::Other(other.as_str().to_owned()),
             }),
@@ -831,10 +838,10 @@ mod tests {
         ));
     }
 
-    /// The malformed stop reasons are not a cut or a filter, so they stay in
-    /// `Other` (SMA-864 sweep).
+    /// The malformed stop reasons map to `MalformedOutput` with the raw value
+    /// (SMA-870). SYNTHETIC: the events are built by hand, not captured.
     #[test]
-    fn malformed_stop_reasons_stay_other() {
+    fn malformed_stop_reasons_map_to_malformed_output() {
         for (wire, raw) in [
             (StopReason::MalformedModelOutput, "malformed_model_output"),
             (StopReason::MalformedToolUse, "malformed_tool_use"),
@@ -843,10 +850,58 @@ mod tests {
             assert!(matches!(
                 out.last().unwrap().as_ref().unwrap(),
                 ModelEvent::Finish {
-                    reason: FinishReason::Other(s)
+                    reason: FinishReason::MalformedOutput(s)
                 } if s == raw
             ));
         }
+    }
+
+    /// A malformed tool use after a finished tool block keeps the tool delta
+    /// and ends with `MalformedOutput`. SYNTHETIC: hand-built events.
+    #[test]
+    fn malformed_tool_use_after_tool_block_keeps_tool_delta() {
+        let out = run(
+            false,
+            vec![
+                tool_use_start(0, "tu1", "search"),
+                tool_delta(0, "{\"q\":\"x\"}"),
+                content_block_stop(0),
+                message_stop(StopReason::MalformedToolUse),
+                metadata(5, 0, None),
+            ],
+        );
+        assert!(out.iter().any(|r| matches!(
+            r,
+            Ok(ModelEvent::ToolCallDelta { call_id, .. }) if call_id == "tu1"
+        )));
+        assert!(matches!(
+            out.last().unwrap().as_ref().unwrap(),
+            ModelEvent::Finish {
+                reason: FinishReason::MalformedOutput(s)
+            } if s == "malformed_tool_use"
+        ));
+    }
+
+    /// In synthesis mode a malformed tool use is still `MalformedOutput`.
+    /// SYNTHETIC: hand-built events.
+    #[test]
+    fn synthesizing_malformed_tool_use_is_malformed_output() {
+        let out = run(
+            true,
+            vec![
+                tool_use_start(0, "tu_synth", SYNTHESIZED_TOOL_NAME),
+                tool_delta(0, "{\"answer\":"),
+                content_block_stop(0),
+                message_stop(StopReason::MalformedToolUse),
+                metadata(5, 0, None),
+            ],
+        );
+        assert!(matches!(
+            out.last().unwrap(),
+            Ok(ModelEvent::Finish {
+                reason: FinishReason::MalformedOutput(s)
+            }) if s == "malformed_tool_use"
+        ));
     }
 
     /// synthesizing=true: the synthesized tool's input delta is remapped to TokenDelta.
