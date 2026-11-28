@@ -123,7 +123,10 @@ provider-neutral knob (with `Text` and `JsonObject` variants for the looser
 cases); each provider maps it onto its native structured-output shape. The
 model's terminal text is validated against the captured validator; if it does
 not parse or does not match, the loop synthesizes a repair instruction and asks
-the model again before surfacing failure.
+the model again before surfacing failure. A finalizing turn that ends with
+`FinishReason::MalformedOutput` counts as a failed validation and goes to the
+repair turn. If the repair turn also ends with `MalformedOutput`, the run fails
+with `AgentError::InvalidStructuredOutput`.
 
 `collect_typed::<T>()` then deserializes the terminal assistant text into `T`.
 If a structured run fails validation, the error surfaces as
