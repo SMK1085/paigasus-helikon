@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- `MALFORMED_FUNCTION_CALL`, `UNEXPECTED_TOOL_CALL`, `TOO_MANY_TOOL_CALLS` and `MALFORMED_RESPONSE` now map to `FinishReason::MalformedOutput` with the raw value (was `Other`).
+- `MISSING_THOUGHT_SIGNATURE` stays `FinishReason::Other`.
+- A turn with tool calls and this stop reason now fails with `AgentError::ToolCallsNotRun`. A turn with no tool call now fails with `AgentError::MalformedModelTurn`. Before, the loop ran the tool calls, or the run ended as a success.
+- On the structured-output finalizing turn, the loop sends the repair turn instead of a failure.
+- On Temporal, upgrade every worker before new runs start. An old workflow worker cannot decode a `MalformedOutput` result, so the run fails with a payload conversion error. See the `paigasus-helikon-core` 0.8.7 upgrade notes.
+- Requires `paigasus-helikon-core` 0.8.7.
+
 ## [0.3.7](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-gemini-v0.3.6...paigasus-helikon-providers-gemini-v0.3.7) - 2026-11-28
 
 ### Other

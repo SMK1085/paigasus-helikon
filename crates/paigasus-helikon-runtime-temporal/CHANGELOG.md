@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- This release has no code change in this crate. The `paigasus-helikon-core` 0.8.7 loop rule for `FinishReason::MalformedOutput` changes `transition`, which runs in workflow code.
+- Replay of an old history is safe. An old history holds the raw value as `FinishReason::Other(..)`, for example `Other("malformed_tool_use")`. Provider code does not run on replay. A new worker replays the old value with the `Other` rule, so the commands do not change.
+- An old workflow worker cannot decode a new `call_model` result that holds `MalformedOutput`. The SDK returns `ActivityExecutionError::Serialization`, and the run completes as failed with a "payload conversion" message. It does not retry and does not wait for a new worker. This occurs only when `call_model` ran on a new worker, got a malformed stop, and the next workflow task ran on an old worker.
+- An old activity worker still sends `Other(..)` for a malformed stop. Until you upgrade every activity worker, a new workflow worker runs those turns with the old rule.
+- After the upgrade, a run that gets a malformed stop fails at that turn, or the loop repairs the turn on the structured-output path. Before, the run ran the tool calls or ended as a success.
+- A malformed turn now fails the run with `AgentError::Other`. The text is the text of `AgentError::ToolCallsNotRun` or `AgentError::MalformedModelTurn`.
+- If the tool call arguments of a malformed turn are not complete JSON, the `call_model` activity fails with the reassembly text. The local driver gives the `ToolCallsNotRun` text.
+- Upgrade every worker before new runs start. During a rolling upgrade, a malformed stop can end a run with a payload conversion error. To prevent this, drain the in-flight runs, or use a blue-green task queue. See "Upgrade Discipline and Determinism" in the crate docs.
+
 ## [0.7.5](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-temporal-v0.7.4...paigasus-helikon-runtime-temporal-v0.7.5) - 2026-11-28
 
 ### Other
