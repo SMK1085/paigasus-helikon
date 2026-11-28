@@ -122,11 +122,17 @@ this result.
    correct. The book says so.
 6. **Calls that finished keep their real result.** After a cut batch, the loop
    emits a `ToolOutputItem` with the real result for each call that ran to
-   completion. The session stores that real result. **This changes stored
-   sessions:** today a cancel during a batch that is not the last stores
-   `CANCELLED_TOOL_CALL_TEXT` for the finished calls, because the
-   `TurnStarted` check returns before they are yielded. The release note
-   names this change.
+   completion. The session stores that real result. On a turn that is not the
+   last, this is the behaviour on `main` already: `transition` puts the
+   `ToolOutputItem` events before `TurnStarted` (`loop_state.rs:505-527`), so
+   they are yielded before the `TurnStarted` check returns. The test for that
+   turn is a regression guard. The new part is the last turn and the deferral
+   batch, where today `transition` emits the results and then the terminal
+   event.
+   **Stored-session change (goal 7, not goal 6):** a call that today runs
+   after a hook or a sibling fired the token now does not run. The session
+   stores `CANCELLED_TOOL_CALL_TEXT` for it in place of a real result. The
+   release note names this change.
 7. **A skipped call in the normal path is closed as cancelled.** A call that
    did not run because of goals 1-2 gets no `ToolOutputItem` from the loop.
    The session closes it with `CANCELLED_TOOL_CALL_TEXT` (`session.rs:1029`),
@@ -352,10 +358,10 @@ New tests in `crates/paigasus-helikon-runtime-tokio/tests/cancel_boundaries.rs`
   call runs and fires the token. No `RunDeferred`; no open deferral; the
   deferred call is closed with the cancelled text.
 - `finished_call_keeps_its_result_after_cancel` (goal 6), in two variants:
-  the last turn, and a turn that is not the last. The second variant fails on
-  `main` (today the session stores the cancelled text). The first is a
-  regression guard. Mutation-check: removing the yield loop of section 3
-  makes it fail.
+  the last turn, and a turn that is not the last. The last-turn variant fails
+  on `main`, because it asserts `Cancelled` (today `MaxTurnsExceeded`). The
+  other variant is a regression guard: it passes on `main`. Mutation-check:
+  removing the yield loop of section 3 makes both fail.
 - `skipped_call_is_closed_as_cancelled` (goal 7).
 - `tool_cancelling_its_own_token_does_not_end_the_run` (goal 11). A tool
   fires its `ToolContext` token next to a sibling call. The sibling runs, the
@@ -437,7 +443,7 @@ Existing tests to check:
 
 `fix(core)`. This changes behaviour but not the API. release-plz gives core a
 patch bump and cascades it. No hand-bumped version. The PR body names the
-stored-session change of goal 6.
+stored-session change of goal 7.
 
 ## Open questions (for Sven)
 
