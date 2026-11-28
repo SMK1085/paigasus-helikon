@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.5](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-tokio-v0.3.4...paigasus-helikon-runtime-tokio-v0.3.5) - 2026-11-28
+
+### Fixed
+
+- *(core)* SMA-869 end a cancelled run as cancelled, not completed ([#408](https://github.com/SMK1085/paigasus-helikon/pull/408))
+
 ## [0.3.4](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-tokio-v0.3.3...paigasus-helikon-runtime-tokio-v0.3.4) - 2026-11-28
 
 ### Fixed
