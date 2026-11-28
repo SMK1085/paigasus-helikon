@@ -181,4 +181,43 @@ mod tests {
             serde_json::to_value(&deserialized).unwrap()
         );
     }
+
+    /// An old history holds `Other`; a serde alias to `MalformedOutput` would
+    /// change replay (SMA-870 section 8).
+    #[test]
+    fn model_turn_result_old_other_value_still_decodes_as_other() {
+        use paigasus_helikon_core::FinishReason;
+        let result = ModelTurnResult(ModelTurn::new(
+            vec![],
+            TokenUsage::default(),
+            FinishReason::Other("malformed_tool_use".into()),
+        ));
+        let json = serde_json::to_string(&result).expect("serialize");
+        assert!(
+            json.contains(r#"{"Other":"malformed_tool_use"}"#),
+            "got: {json}"
+        );
+        let back: ModelTurnResult = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(
+            back.0.finish_reason,
+            FinishReason::Other("malformed_tool_use".into())
+        );
+    }
+
+    #[test]
+    fn model_turn_result_malformed_output_roundtrips() {
+        use paigasus_helikon_core::FinishReason;
+        let result = ModelTurnResult(ModelTurn::new(
+            vec![],
+            TokenUsage::default(),
+            FinishReason::MalformedOutput("x".into()),
+        ));
+        let json = serde_json::to_string(&result).expect("serialize");
+        assert!(json.contains(r#"{"MalformedOutput":"x"}"#), "got: {json}");
+        let back: ModelTurnResult = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(
+            back.0.finish_reason,
+            FinishReason::MalformedOutput("x".into())
+        );
+    }
 }
