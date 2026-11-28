@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.7](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-litellm-v0.3.6...paigasus-helikon-providers-litellm-v0.3.7) - 2026-11-28
+
+### Fixed
+
+- *(core)* SMA-870 fail a model turn that ends with malformed output ([#410](https://github.com/SMK1085/paigasus-helikon/pull/410))
+
 ### Upgrade notes
 
 - `malformed_tool_use` and `malformed_model_output` now map to `FinishReason::MalformedOutput` with the raw value (was `Other`). We did not verify that LiteLLM sends these values unchanged.
