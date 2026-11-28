@@ -1024,7 +1024,8 @@ mod tests {
             ("function_call", FinishReason::ToolCalls),
             ("content_filter", FinishReason::ContentFilter),
             ("guardrail_intervened", FinishReason::ContentFilter),
-            // SYNTHETIC: Bedrock raw values, hand-built.
+            // SYNTHETIC: not reproduced live on 2026-11-28 (SMA-870).
+            // Bedrock raw values, built by hand.
             (
                 "malformed_tool_use",
                 FinishReason::MalformedOutput("malformed_tool_use".into()),

@@ -839,7 +839,9 @@ mod tests {
     }
 
     /// The malformed stop reasons map to `MalformedOutput` with the raw value
-    /// (SMA-870). SYNTHETIC: the events are built by hand, not captured.
+    /// (SMA-870).
+    /// SYNTHETIC: not reproduced live on 2026-11-28 (SMA-870).
+    /// The events are built by hand.
     #[test]
     fn malformed_stop_reasons_map_to_malformed_output() {
         for (wire, raw) in [
@@ -857,7 +859,9 @@ mod tests {
     }
 
     /// A malformed tool use after a finished tool block keeps the tool delta
-    /// and ends with `MalformedOutput`. SYNTHETIC: hand-built events.
+    /// and ends with `MalformedOutput`.
+    /// SYNTHETIC: not reproduced live on 2026-11-28 (SMA-870).
+    /// The events are built by hand.
     #[test]
     fn malformed_tool_use_after_tool_block_keeps_tool_delta() {
         let out = run(
@@ -883,7 +887,8 @@ mod tests {
     }
 
     /// In synthesis mode a malformed tool use is still `MalformedOutput`.
-    /// SYNTHETIC: hand-built events.
+    /// SYNTHETIC: not reproduced live on 2026-11-28 (SMA-870).
+    /// The events are built by hand.
     #[test]
     fn synthesizing_malformed_tool_use_is_malformed_output() {
         let out = run(

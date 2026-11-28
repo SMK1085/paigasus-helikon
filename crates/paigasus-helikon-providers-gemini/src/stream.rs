@@ -322,7 +322,9 @@ mod tests {
     }
 
     /// A chunk with a function call part and a malformed finish reason ends
-    /// as `MalformedOutput`, not `ToolCalls`. SYNTHETIC: hand-built chunk.
+    /// as `MalformedOutput`, not `ToolCalls`.
+    /// SYNTHETIC: not reproduced live on 2026-11-28 (SMA-870).
+    /// The chunk is built by hand.
     #[test]
     fn malformed_function_call_with_function_call_part() {
         let mut t = StreamTranslator::new("gemini-3.8-flash".to_owned(), "developer");
