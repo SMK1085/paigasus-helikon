@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.6](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-temporal-v0.7.5...paigasus-helikon-runtime-temporal-v0.7.6) - 2026-11-28
+
+### Fixed
+
+- *(core)* SMA-870 fail a model turn that ends with malformed output ([#410](https://github.com/SMK1085/paigasus-helikon/pull/410))
+
 ### Upgrade notes
 
 - This release has no code change in this crate. The `paigasus-helikon-core` 0.8.7 loop rule for `FinishReason::MalformedOutput` changes `transition`, which runs in workflow code.
