@@ -285,7 +285,7 @@ that carries a `FinishReason`.
   decodes the activity result inside the activity future. A decode error
   returns `ActivityExecutionError::Serialization`, and `run_effects` sends
   every activity error to `apply_model_failure` (`workflow.rs` about line 369).
-  So the run completes as failed with a "payload conversion" message. It does
+  So the run completes as failed with a message that starts with `Payload conversion failed` (the `Display` of `ActivityExecutionError::Serialization`). It does
   not retry and does not wait for a new worker. This happens only when
   `call_model` ran on a new worker, got a malformed stop, and the next workflow
   task ran on an old worker.

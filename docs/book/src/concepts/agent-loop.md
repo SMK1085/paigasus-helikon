@@ -52,7 +52,7 @@ A model turn can end with `FinishReason::Length` or `FinishReason::ContentFilter
 
 A model turn can also end with `FinishReason::MalformedOutput`. The provider reports that the model made malformed output or a bad tool call. The loop never runs the tool calls of that turn. If the turn has tool calls, the run fails with `AgentError::ToolCallsNotRun`. If the turn has no tool calls, the run fails with `AgentError::MalformedModelTurn`. To detect a malformed turn, match both errors.
 
-A structured-output finalizing turn goes to the repair turn instead (see [Structured Output](./structured-output-builder.md)). On the structured-output finalizing and repair turns, the failure arrives as `AgentError::InvalidStructuredOutput`. On the Temporal runtime, both errors arrive as `AgentError::Other` with the same text, and a turn with broken tool call arguments fails inside the `call_model` activity.
+A structured-output finalizing turn goes to the repair turn instead, if its tool call arguments parse (see [Structured Output](./structured-output-builder.md)). On the structured-output finalizing and repair turns, the failure arrives as `AgentError::InvalidStructuredOutput`. On the Temporal runtime, both errors arrive as `AgentError::Other` with the same text, and a turn with broken tool call arguments fails inside the `call_model` activity.
 
 ## The event stream
 
