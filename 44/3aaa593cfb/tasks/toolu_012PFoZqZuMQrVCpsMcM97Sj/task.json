@@ -1,0 +1,18 @@
+{
+  "tool_use_id": "toolu_012PFoZqZuMQrVCpsMcM97Sj",
+  "agent_id": "a697fe7955c15fbb9",
+  "subagent_type": "general-purpose",
+  "task_description": "Write SMA-872 implementation plan",
+  "files": [
+    "docs/superpowers/plans/2026-11-28-sma-872-cancel-stops-tool-calls-and-successors.md"
+  ],
+  "token_usage": {
+    "input_tokens": 98,
+    "cache_creation_tokens": 243266,
+    "cache_read_tokens": 7966933,
+    "output_tokens": 62392,
+    "api_call_count": 49
+  },
+  "started_at": "2026-11-29T00:27:17.389224+01:00",
+  "completed_at": "2026-11-29T00:37:52.547657+01:00"
+}
