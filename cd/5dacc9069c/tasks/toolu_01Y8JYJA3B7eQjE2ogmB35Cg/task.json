@@ -1,0 +1,18 @@
+{
+  "tool_use_id": "toolu_01Y8JYJA3B7eQjE2ogmB35Cg",
+  "agent_id": "a487da13e4bcaf587",
+  "subagent_type": "general-purpose",
+  "task_description": "Fix doc sentence for CR thread",
+  "files": [
+    "docs/book/src/concepts/observability-evaluation.md"
+  ],
+  "token_usage": {
+    "input_tokens": 10,
+    "cache_creation_tokens": 77041,
+    "cache_read_tokens": 291997,
+    "output_tokens": 2606,
+    "api_call_count": 5
+  },
+  "started_at": "2026-11-28T17:02:41.611242+01:00",
+  "completed_at": "2026-11-28T17:02:59.211512+01:00"
+}

@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.13.4",
+  "checkpoint_id": "cd5dacc9069c",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-869-a-cancelled-run-ends-as-completed-with-cut",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "docs/book/src/concepts/observability-evaluation.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/cd/5dacc9069c/0/metadata.json",
+      "transcript": "/cd/5dacc9069c/0/full.jsonl",
+      "compact_transcript": "/cd/5dacc9069c/0/transcript.jsonl",
+      "content_hash": "/cd/5dacc9069c/0/content_hash.txt",
+      "prompt": "/cd/5dacc9069c/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 36,
+    "cache_creation_tokens": 107367,
+    "cache_read_tokens": 4481231,
+    "output_tokens": 8286,
+    "api_call_count": 15,
+    "subagent_tokens": {
+      "input_tokens": 10,
+      "cache_creation_tokens": 77041,
+      "cache_read_tokens": 291997,
+      "output_tokens": 2606,
+      "api_call_count": 5
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 107,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 107,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
