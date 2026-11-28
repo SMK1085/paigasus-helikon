@@ -1,0 +1,46 @@
+{
+  "cli_version": "0.13.4",
+  "checkpoint_id": "ea2a7459cc53",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-870-decide-the-loop-rule-for-a-malformed-tool",
+  "checkpoints_count": 1,
+  "files_touched": null,
+  "sessions": [
+    {
+      "metadata": "/ea/2a7459cc53/0/metadata.json",
+      "transcript": "/ea/2a7459cc53/0/full.jsonl",
+      "compact_transcript": "/ea/2a7459cc53/0/transcript.jsonl",
+      "content_hash": "/ea/2a7459cc53/0/content_hash.txt",
+      "prompt": "/ea/2a7459cc53/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 7033,
+    "cache_read_tokens": 1273499,
+    "output_tokens": 2433,
+    "api_call_count": 6,
+    "subagent_tokens": {
+      "input_tokens": 14,
+      "cache_creation_tokens": 69029,
+      "cache_read_tokens": 514522,
+      "output_tokens": 3313,
+      "api_call_count": 7
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 100,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 118,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
