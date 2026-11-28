@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.13.4",
+  "checkpoint_id": "aec36590612d",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-870-decide-the-loop-rule-for-a-malformed-tool",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "crates/paigasus-helikon-runtime-temporal/src/driver.rs",
+    "crates/paigasus-helikon-runtime-temporal/src/payloads.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/ae/c36590612d/0/metadata.json",
+      "transcript": "/ae/c36590612d/0/full.jsonl",
+      "compact_transcript": "/ae/c36590612d/0/transcript.jsonl",
+      "content_hash": "/ae/c36590612d/0/content_hash.txt",
+      "prompt": "/ae/c36590612d/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 32,
+    "cache_creation_tokens": 14814,
+    "cache_read_tokens": 2044243,
+    "output_tokens": 4464,
+    "api_call_count": 12,
+    "subagent_tokens": {
+      "input_tokens": 36,
+      "cache_creation_tokens": 197349,
+      "cache_read_tokens": 1171723,
+      "output_tokens": 10038,
+      "api_call_count": 17
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 73,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 91,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
