@@ -229,8 +229,9 @@ A `PreToolUse` deny, a permission deny, an unknown tool and a deferral keep
 their current outcome. A deny that happens after the token fired is still a
 deny: a real result, and the batch exit then ends the run.
 
-`PostToolUse` and redaction always run once `tool.invoke` started. No check
-comes between `tool.invoke` and them.
+`PostToolUse` and redaction run once `tool.invoke` started, when `tool.invoke`
+returns before a runner drops the stream. No check comes between `tool.invoke`
+and them.
 
 **Span.** The `tool.execute` span is made in the map closure before the
 future runs (`agent.rs:777`). For a `NotRun` call, record

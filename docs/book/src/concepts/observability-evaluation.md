@@ -349,7 +349,7 @@ A cancel ends the run, unless a terminal event comes first. A cancel after the `
 the token fired, the loop emits no terminal event. A runner then reports
 `RunError::Cancelled`. No tool call of a cut turn runs. This is true also when
 the cut lands on a complete argument string.
-No tool call of a batch starts after the cancel. A call that finished keeps its real result.
+No tool call of a batch starts after the cancel. A call that finished keeps its real result only if the batch returns before a runner drops the stream. A tool that is still pending when the token fires can make the runner drop the stream first. Then `PostToolUse` and redaction do not run for the pending tool. The session also closes the finished calls of that batch with the cancelled text, because the batch has not yet yielded their `ToolOutputItem`.
 
 ### `EvalRun`
 
