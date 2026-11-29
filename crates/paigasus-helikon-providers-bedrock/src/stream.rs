@@ -36,6 +36,7 @@ use aws_sdk_bedrockruntime::types::{
 use paigasus_helikon_core::{FinishReason, ModelError, ModelEvent};
 
 use crate::provider_data::{BedrockData, ReasoningBlock};
+use crate::translate::tool_names::ToolNameRestore;
 use crate::translate::tools::SYNTHESIZED_TOOL_NAME;
 
 // ── internal block state ──────────────────────────────────────────────────────
@@ -91,6 +92,9 @@ struct ReasoningState {
 /// `end_turn` also stays `Stop`, and a real tool call then reaches the core,
 /// which sends the repair turn.  If a *real* tool fires alongside the
 /// synthesized one, `ModelError::Other` is returned (protocol violation).
+///
+/// A [`ToolNameRestore`] map turns a tool name that Nova 1 returned without its
+/// leading underscores back into the declared name.
 #[derive(Debug, Default)]
 pub struct StreamTranslator {
     /// `content_block_index` → per-block state.
@@ -101,6 +105,8 @@ pub struct StreamTranslator {
     native: bool,
     /// Whether the request set `tool_choice` to `None`. A tool call is then an error.
     forbid_tool_calls: bool,
+    /// Maps a returned tool name back to the declared name.
+    tool_names: ToolNameRestore,
     /// `true` once a refused tool call produced its error.
     refused_tool_call: bool,
     /// The content-block index of the synthesized tool's block (if any).
@@ -165,6 +171,14 @@ impl StreamTranslator {
         self
     }
 
+    /// Give the translator the map from returned tool names to declared names.
+    /// Nova 1 returns some names without their leading underscores.
+    #[cfg_attr(not(test), expect(dead_code, reason = "used from Task 6"))]
+    pub(crate) fn tool_names(mut self, map: ToolNameRestore) -> Self {
+        self.tool_names = map;
+        self
+    }
+
     /// Consume one `ConverseStreamOutput` event and return zero or more
     /// `ModelEvent`s (or `ModelError`s) produced by it.
     pub fn consume(&mut self, ev: ConverseStreamOutput) -> Vec<Result<ModelEvent, ModelError>> {
@@ -203,9 +217,20 @@ impl StreamTranslator {
                 match e.start() {
                     Some(ContentBlockStart::ToolUse(tu)) => {
                         let call_id = tu.tool_use_id().to_owned();
-                        let name = tu.name().to_owned();
+                        let mut name = tu.name().to_owned();
 
                         let synthesized = self.synthesizing && name == SYNTHESIZED_TOOL_NAME;
+                        if !synthesized {
+                            if let Some(declared) = self.tool_names.restore(&name) {
+                                tracing::debug!(
+                                    target: "paigasus::bedrock::stream",
+                                    returned = %name,
+                                    declared = %declared,
+                                    "restored a tool name that the model returned without its leading underscores",
+                                );
+                                name = declared.to_owned();
+                            }
+                        }
                         if synthesized {
                             if self.native && self.synthesized_block_index.is_none() {
                                 tracing::warn!(
@@ -1846,6 +1871,166 @@ mod tests {
             assert!(msg.contains(SYNTHESIZED_TOOL_NAME), "{msg}");
             assert!(!msg.contains("both"), "{msg}");
         }
+    }
+
+    /// Run a sequence through a translator with a tool-name map.
+    fn run_mapped(
+        synthesizing: bool,
+        pairs: &[(&str, &str)],
+        events: Vec<ConverseStreamOutput>,
+    ) -> Vec<Result<ModelEvent, ModelError>> {
+        let mut t = StreamTranslator::new(synthesizing).tool_names(
+            crate::translate::tool_names::ToolNameRestore::from_pairs(pairs),
+        );
+        let mut out = Vec::new();
+        for ev in events {
+            out.extend(t.consume(ev));
+        }
+        out
+    }
+
+    /// Collect the names of all `ToolCallDelta`s that have one.
+    fn call_names(out: &[Result<ModelEvent, ModelError>]) -> Vec<String> {
+        out.iter()
+            .filter_map(|r| match r {
+                Ok(ModelEvent::ToolCallDelta { name: Some(n), .. }) => Some(n.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn finish_reason(out: &[Result<ModelEvent, ModelError>]) -> Option<FinishReason> {
+        out.iter().find_map(|r| match r {
+            Ok(ModelEvent::Finish { reason }) => Some(reason.clone()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn mapped_name_comes_out_as_the_declared_name() {
+        let out = run_mapped(
+            false,
+            &[("x_tool", "_x_tool")],
+            vec![
+                tool_use_start(0, "tu_1", "x_tool"),
+                tool_delta(0, "{\"a\":1}"),
+                content_block_stop(0),
+                message_stop(StopReason::ToolUse),
+                metadata(1, 1, None),
+            ],
+        );
+        assert_eq!(call_names(&out), vec!["_x_tool".to_owned()]);
+        assert_eq!(finish_reason(&out), Some(FinishReason::ToolCalls));
+    }
+
+    #[test]
+    fn empty_map_keeps_the_returned_name() {
+        let out = run(
+            false,
+            vec![
+                tool_use_start(0, "tu_1", "x_tool"),
+                tool_delta(0, "{\"a\":1}"),
+                content_block_stop(0),
+                message_stop(StopReason::ToolUse),
+                metadata(1, 1, None),
+            ],
+        );
+        assert_eq!(call_names(&out), vec!["x_tool".to_owned()]);
+    }
+
+    #[test]
+    fn an_exact_declared_name_is_not_mapped() {
+        let out = run_mapped(
+            false,
+            &[("x_tool", "_x_tool")],
+            vec![
+                tool_use_start(0, "tu_1", "_x_tool"),
+                tool_delta(0, "{\"a\":1}"),
+                content_block_stop(0),
+                message_stop(StopReason::ToolUse),
+                metadata(1, 1, None),
+            ],
+        );
+        assert_eq!(call_names(&out), vec!["_x_tool".to_owned()]);
+    }
+
+    #[test]
+    fn mapped_zero_argument_tool_on_block_stop() {
+        let out = run_mapped(
+            false,
+            &[("get_time", "_get_time")],
+            vec![
+                tool_use_start(0, "tu_1", "get_time"),
+                content_block_stop(0),
+                message_stop(StopReason::ToolUse),
+                metadata(1, 1, None),
+            ],
+        );
+        assert_eq!(call_names(&out), vec!["_get_time".to_owned()]);
+    }
+
+    #[test]
+    fn mapped_zero_argument_tool_on_the_finish_safety_net() {
+        let out = run_mapped(
+            false,
+            &[("get_time", "_get_time")],
+            vec![
+                tool_use_start(0, "tu_1", "get_time"),
+                message_stop(StopReason::ToolUse),
+                metadata(1, 1, None),
+            ],
+        );
+        assert_eq!(call_names(&out), vec!["_get_time".to_owned()]);
+        assert!(matches!(out.last(), Some(Ok(ModelEvent::Finish { .. }))));
+    }
+
+    #[test]
+    fn synthesized_name_wins_over_the_map() {
+        let out = run_mapped(
+            true,
+            &[(SYNTHESIZED_TOOL_NAME, "_paigasus_structured_output")],
+            vec![
+                tool_use_start(0, "tu_1", SYNTHESIZED_TOOL_NAME),
+                tool_delta(0, "{\"a\":"),
+                tool_delta(0, "1}"),
+                content_block_stop(0),
+                message_stop(StopReason::ToolUse),
+                metadata(1, 1, None),
+            ],
+        );
+        assert!(
+            !out.iter()
+                .any(|r| matches!(r, Ok(ModelEvent::ToolCallDelta { .. }))),
+            "{out:?}"
+        );
+        let text: String = out
+            .iter()
+            .filter_map(|r| match r {
+                Ok(ModelEvent::TokenDelta { text }) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, "{\"a\":1}");
+        assert_eq!(finish_reason(&out), Some(FinishReason::Stop));
+    }
+
+    #[test]
+    fn synthesis_error_names_the_declared_tool() {
+        let out = run_mapped(
+            true,
+            &[("x", "_x")],
+            vec![
+                tool_use_start(0, "tu_1", "x"),
+                message_stop(StopReason::ToolUse),
+                metadata(1, 1, None),
+            ],
+        );
+        let msg = out
+            .iter()
+            .find_map(|r| r.as_ref().err())
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| panic!("expected an error; got {out:?}"));
+        assert!(msg.contains("'_x'"), "{msg}");
     }
 
     // NOTE: ConverseStreamOutput::Unknown is #[non_exhaustive] and cannot be

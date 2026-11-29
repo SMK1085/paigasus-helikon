@@ -55,7 +55,6 @@ impl ToolNameRestore {
     }
 
     /// Return the declared name for a returned name, if the map has one.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used from Task 5"))]
     pub(crate) fn restore(&self, returned: &str) -> Option<&str> {
         self.map.get(returned).map(String::as_str)
     }
@@ -68,7 +67,6 @@ impl ToolNameRestore {
 
     /// Build a map from `(stripped, declared)` pairs.
     #[cfg(test)]
-    #[expect(dead_code, reason = "used from Task 5")]
     pub(crate) fn from_pairs(pairs: &[(&str, &str)]) -> Self {
         Self {
             map: pairs
