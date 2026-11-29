@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01Mm9WhE92z4gB34ynFZuRRN",
+  "agent_id": "a0adca827d168b194",
+  "subagent_type": "general-purpose",
+  "task_description": "Implement Task 2: per-call checks",
+  "token_usage": {
+    "input_tokens": 52,
+    "cache_creation_tokens": 109717,
+    "cache_read_tokens": 2512356,
+    "output_tokens": 17634,
+    "api_call_count": 25
+  },
+  "started_at": "2026-11-29T09:10:31.313137+01:00",
+  "completed_at": "2026-11-29T09:13:18.035265+01:00"
+}
