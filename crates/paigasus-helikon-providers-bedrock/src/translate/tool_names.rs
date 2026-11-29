@@ -22,6 +22,8 @@ impl ToolNameRestore {
     /// The map is empty when the model does not remove leading underscores.
     /// Returns an error when two different declared names are equal after the
     /// leading underscores are removed.
+    /// The error names the first name in request order whose stripped form
+    /// was already seen. It also names the earlier name that has that form.
     pub(crate) fn for_request<'a>(
         model_id: &str,
         names: impl IntoIterator<Item = &'a str>,
@@ -60,7 +62,7 @@ impl ToolNameRestore {
     }
 
     /// Return `true` when the map has no entry.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used from Task 6"))]
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.map.is_empty()
     }
@@ -123,6 +125,18 @@ mod tests {
         let m = err_text(&["a", "_b", "_a", "__a"]);
         assert!(m.contains("'a'") && m.contains("'_a'"), "{m}");
         assert!(!m.contains("'__a'"), "{m}");
+    }
+
+    #[test]
+    fn repeat_name_before_its_underscore_form_gives_that_pair() {
+        let m = err_text(&["_x", "_x", "x"]);
+        assert!(m.contains("'_x' and 'x'"), "{m}");
+    }
+
+    #[test]
+    fn repeat_name_before_its_plain_form_gives_that_pair() {
+        let m = err_text(&["x", "x", "_x"]);
+        assert!(m.contains("'x' and '_x'"), "{m}");
     }
 
     #[test]
