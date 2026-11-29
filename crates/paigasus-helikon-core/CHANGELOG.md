@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.8.7...paigasus-helikon-core-v0.8.8) - 2026-11-29
+
+### Fixed
+
+- *(core)* SMA-872 stop tool calls and workflow children after a cancel ([#412](https://github.com/SMK1085/paigasus-helikon/pull/412))
+
 ## [0.8.7](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.8.6...paigasus-helikon-core-v0.8.7) - 2026-11-28
 
 ### Added
