@@ -1,0 +1,40 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "db64924affef",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-878-bedrock-devstral-2-ends-a-tool-call-with",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "docs/superpowers/plans/2026-11-29-sma-878-tool-call-under-stop.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/db/64924affef/0/metadata.json",
+      "transcript": "/db/64924affef/0/full.jsonl",
+      "compact_transcript": "/db/64924affef/0/transcript.jsonl",
+      "content_hash": "/db/64924affef/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 42,
+    "cache_creation_tokens": 46855,
+    "cache_read_tokens": 3658640,
+    "output_tokens": 16227,
+    "api_call_count": 19
+  },
+  "redaction": {
+    "replacements": 41,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 41,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

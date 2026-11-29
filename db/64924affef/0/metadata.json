@@ -1,0 +1,144 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "db64924affef",
+  "session_id": "f58b046e-9d93-4bec-8e40-0678b499a120",
+  "strategy": "manual-commit",
+  "created_at": "2026-11-29T21:55:09.80363Z",
+  "branch": "feature/sma-878-bedrock-devstral-2-ends-a-tool-call-with",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "docs/superpowers/plans/2026-11-29-sma-878-tool-call-under-stop.md"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-5",
+  "turn_id": "f16d27dc63c7",
+  "checkpoint_transcript_start": 491,
+  "transcript_lines_at_start": 491,
+  "compact_transcript_start": 47,
+  "token_usage": {
+    "input_tokens": 42,
+    "cache_creation_tokens": 46855,
+    "cache_read_tokens": 3658640,
+    "output_tokens": 16227,
+    "api_call_count": 19
+  },
+  "session_token_usage": {
+    "input_tokens": 126,
+    "cache_creation_tokens": 188403,
+    "cache_read_tokens": 8652087,
+    "output_tokens": 46817,
+    "api_call_count": 57,
+    "subagent_tokens": {
+      "input_tokens": 114,
+      "cache_creation_tokens": 261593,
+      "cache_read_tokens": 6513874,
+      "output_tokens": 62467,
+      "api_call_count": 57
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 41,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 41,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "prompt-skill-claude-code-feature-factory:feature-pipeline-2026-11-29T21:05:54.570071Z",
+      "event_type": "prompt_invocation",
+      "skill": {
+        "name": "feature-factory:feature-pipeline"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "prompt_slash_command",
+        "confidence": "explicit"
+      },
+      "turn_id": "04e5cc39fd4f",
+      "timestamp": "2026-11-29T21:05:54.570071Z",
+      "native": {
+        "command": "/feature-factory:feature-pipeline"
+      },
+      "collapse": {
+        "target": "user_message",
+        "label": "/feature-factory:feature-pipeline",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_0164XBiiyVyNrXwpqpGv1bUG",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:brainstorming"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "f16d27dc63c7",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 193,
+        "end": 194,
+        "entry_ids": [
+          "712cba1c-8dca-4cb1-a173-85b4e644f997"
+        ],
+        "tool_use_id": "toolu_0164XBiiyVyNrXwpqpGv1bUG"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_0164XBiiyVyNrXwpqpGv1bUG"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:brainstorming",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01N6WGxGLzwFHmv7fWPV7YTp",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:writing-plans"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "f16d27dc63c7",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 546,
+        "end": 547,
+        "entry_ids": [
+          "1109b3f1-1460-4943-b3e1-51ab8d5d646e"
+        ],
+        "tool_use_id": "toolu_01N6WGxGLzwFHmv7fWPV7YTp"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01N6WGxGLzwFHmv7fWPV7YTp"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:writing-plans",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 2
+  }
+}
