@@ -127,8 +127,7 @@ struct WireBlock {
     /// `None` for a block that does not move in the final sort.
     slot: Option<Slot>,
     /// The text pieces of a splittable text block (SMA-854), each with its
-    /// own key. Empty until the text pieces land.
-    #[allow(dead_code)] // The text pieces (SMA-854) fill and read it.
+    /// own key. Empty for a block that does not split.
     pieces: Vec<(SortKey, String)>,
 }
 
@@ -174,6 +173,9 @@ struct Source {
     tool_positions: HashMap<String, VecDeque<u64>>,
     /// `true` when the source has at least one `toolUse` position.
     needs_tool_use: bool,
+    /// The text pieces of the joined text (SMA-854). Empty when the message
+    /// does not split. The text block of the message takes them.
+    pieces: Vec<(SortKey, String)>,
 }
 
 impl Source {
@@ -209,11 +211,16 @@ fn read_source(group: usize, content: &[ContentPart]) -> Option<(Source, SortKey
     let mut has_block = false;
     let mut reasoning: Vec<WireBlock> = Vec::new();
     let mut text_index: Option<u64> = None;
+    // The `(index, bytes)` of each text position in part order, and the
+    // indexes of the other positions (SMA-854).
+    let mut text_positions: Vec<(u32, u64)> = Vec::new();
+    let mut other_indexes: Vec<u32> = Vec::new();
     let mut tool_positions: HashMap<String, VecDeque<u64>> = HashMap::new();
     for part in content {
         match from_part(part) {
             Some((BedrockData::Block { index, block }, _)) => {
                 has_block = true;
+                other_indexes.push(index);
                 match block.to_content_block() {
                     Some(b) => reasoning.push(WireBlock::slotted(
                         b,
@@ -230,20 +237,25 @@ fn read_source(group: usize, content: &[ContentPart]) -> Option<(Source, SortKey
                     ),
                 }
             }
-            Some((BedrockData::Text { index, .. }, _)) => {
+            Some((BedrockData::Text { index, bytes }, _)) => {
                 text_index.get_or_insert(u64::from(index));
+                text_positions.push((index, bytes));
             }
             Some((BedrockData::ToolUse { index }, Some(call_id))) => {
+                other_indexes.push(index);
                 tool_positions
                     .entry(call_id.to_owned())
                     .or_default()
                     .push_back(u64::from(index));
             }
-            Some((BedrockData::ToolUse { index }, None)) => tracing::debug!(
-                target: "paigasus::bedrock::translate",
-                index,
-                "ignoring bedrock tool-use position with no call id",
-            ),
+            Some((BedrockData::ToolUse { index }, None)) => {
+                other_indexes.push(index);
+                tracing::debug!(
+                    target: "paigasus::bedrock::translate",
+                    index,
+                    "ignoring bedrock tool-use position with no call id",
+                );
+            }
             None => {}
         }
     }
@@ -252,10 +264,18 @@ fn read_source(group: usize, content: &[ContentPart]) -> Option<(Source, SortKey
     }
     let text_key = text_index.map_or(SortKey::BeforeFirstToolUse, |i| SortKey::At(i, 1));
     let needs_tool_use = !tool_positions.is_empty();
+    // Split only when a reasoning block is sent. Else the message builds as
+    // before SMA-854.
+    let pieces = if text_positions.len() >= 2 {
+        text_pieces(content, &text_positions, &other_indexes).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     Some((
         Source {
             tool_positions,
             needs_tool_use,
+            pieces,
         },
         text_key,
         reasoning,
@@ -399,10 +419,13 @@ fn translate_pass(items: &[Item], replay: bool, stripped: &HashSet<usize>) -> Pa
                     match part {
                         ContentPart::Text { text } => {
                             if !is_blank(text) {
-                                blocks.push(WireBlock::slotted(
-                                    ContentBlock::Text(text.clone()),
-                                    text_slot,
-                                ));
+                                let mut block =
+                                    WireBlock::slotted(ContentBlock::Text(text.clone()), text_slot);
+                                // The one text block carries the pieces.
+                                if let Some((s, _, _)) = source.as_mut() {
+                                    block.pieces = std::mem::take(&mut s.pieces);
+                                }
+                                blocks.push(block);
                             }
                         }
                         ContentPart::ToolUse {
@@ -620,9 +643,143 @@ fn clear_slots_without_reasoning(content: &mut [WireBlock]) {
     }
 }
 
-/// Cut the text blocks into their pieces (SMA-854). A no-op hook until the
-/// text pieces land: no block has pieces yet.
-fn expand_pieces(_content: &mut Vec<WireBlock>) {}
+/// Cut the text blocks into their pieces (SMA-854). A block with no slot
+/// keeps its one joined text block.
+fn expand_pieces(content: &mut Vec<WireBlock>) {
+    if content.iter().all(|b| b.pieces.is_empty()) {
+        return;
+    }
+    let mut out = Vec::with_capacity(content.len());
+    for mut block in content.drain(..) {
+        let pieces = std::mem::take(&mut block.pieces);
+        let Some(slot) = block.slot.filter(|_| !pieces.is_empty()) else {
+            out.push(block);
+            continue;
+        };
+        out.extend(pieces.into_iter().map(|(key, text)| {
+            WireBlock::slotted(ContentBlock::Text(text), Some(Slot { key, ..slot }))
+        }));
+    }
+    *content = out;
+}
+
+/// Why a message does not split into text pieces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SplitRefusal {
+    /// The block indexes do not strictly increase.
+    NotIncreasing,
+    /// A text index is also the index of a non-text block.
+    IndexCollision,
+    /// The byte counts do not add up to the length of the text.
+    SumMismatch,
+    /// A cut falls inside a multi-byte character.
+    NotCharBoundary,
+    /// A piece is empty or only whitespace. Converse rejects such a block.
+    BlankPiece,
+}
+
+/// Plans how to cut the joined text into one piece for each `Text` position.
+///
+/// `positions` holds the `(index, bytes)` of each text position in part
+/// order. `other_indexes` holds the indexes of the other positions of the
+/// message. The result has one cut for each position. The function does not
+/// slice the text and does not panic.
+fn split_plan(
+    text: &str,
+    positions: &[(u32, u64)],
+    other_indexes: &[u32],
+) -> Result<Vec<(u32, std::ops::Range<usize>)>, SplitRefusal> {
+    if positions.windows(2).any(|pair| pair[1].0 <= pair[0].0) {
+        return Err(SplitRefusal::NotIncreasing);
+    }
+    if positions
+        .iter()
+        .any(|(index, _)| other_indexes.contains(index))
+    {
+        return Err(SplitRefusal::IndexCollision);
+    }
+    let mut cuts = Vec::with_capacity(positions.len());
+    let mut start: usize = 0;
+    for (index, bytes) in positions {
+        let len = usize::try_from(*bytes).map_err(|_| SplitRefusal::SumMismatch)?;
+        let end = start.checked_add(len).ok_or(SplitRefusal::SumMismatch)?;
+        cuts.push((*index, start..end));
+        start = end;
+    }
+    if start != text.len() {
+        return Err(SplitRefusal::SumMismatch);
+    }
+    if cuts.iter().any(|(_, r)| !text.is_char_boundary(r.end)) {
+        return Err(SplitRefusal::NotCharBoundary);
+    }
+    // Bedrock refuses a blank text block, so a blank piece makes the whole
+    // message unsplittable.
+    if cuts
+        .iter()
+        .any(|(_, r)| text.get(r.clone()).is_none_or(is_blank))
+    {
+        return Err(SplitRefusal::BlankPiece);
+    }
+    Ok(cuts)
+}
+
+/// The text pieces of a splittable message, each with its own key, or `None`
+/// when the message builds one joined text block (SMA-854).
+///
+/// The message has two or more text positions. The debug lines hold the
+/// reason and the lengths only, never the text.
+fn text_pieces(
+    content: &[ContentPart],
+    positions: &[(u32, u64)],
+    other_indexes: &[u32],
+) -> Option<Vec<(SortKey, String)>> {
+    let texts: Vec<&str> = content
+        .iter()
+        .filter_map(|p| match p {
+            ContentPart::Text { text } if !text.is_empty() => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let text = match texts.as_slice() {
+        [] => return None,
+        [text] => *text,
+        _ => {
+            tracing::debug!(
+                target: "paigasus::bedrock::translate",
+                reason = "several text parts",
+                positions = positions.len(),
+                text_bytes = texts.iter().map(|t| t.len()).sum::<usize>(),
+                "bedrock text does not split; one joined block",
+            );
+            return None;
+        }
+    };
+    // A blank joined text has no text block, so it has no carrier.
+    if is_blank(text) {
+        return None;
+    }
+    let cuts = match split_plan(text, positions, other_indexes) {
+        Ok(cuts) => cuts,
+        Err(reason) => {
+            tracing::debug!(
+                target: "paigasus::bedrock::translate",
+                ?reason,
+                positions = positions.len(),
+                text_bytes = text.len(),
+                "bedrock text does not split; one joined block",
+            );
+            return None;
+        }
+    };
+    // `split_plan` checked every range. If a slice still fails, the message
+    // builds one joined block, so that no piece of the text is lost.
+    cuts.into_iter()
+        .map(|(index, range)| {
+            text.get(range)
+                .map(|piece| (SortKey::At(u64::from(index), 1), piece.to_owned()))
+        })
+        .collect()
+}
 
 /// Put the blocks of each group back in response order.
 ///
@@ -1793,5 +1950,57 @@ mod tests {
         let out = wire(&with).unwrap();
         assert_eq!(out, wire(&without).unwrap());
         assert!(!out.to_string().contains("SIG_A"));
+    }
+
+    // ── split_plan (SMA-854) ──────────────────────────────────────────────
+
+    #[test]
+    fn split_plan_cuts_by_the_byte_counts() {
+        let plan = split_plan("A{}B", &[(0, 3), (2, 1)], &[1]).unwrap();
+        assert_eq!(plan, vec![(0, 0..3), (2, 3..4)]);
+    }
+
+    #[test]
+    fn split_plan_refuses_indexes_that_do_not_increase() {
+        assert_eq!(
+            split_plan("AB", &[(2, 1), (1, 1)], &[]),
+            Err(SplitRefusal::NotIncreasing)
+        );
+    }
+
+    #[test]
+    fn split_plan_refuses_a_text_index_that_is_a_block_index() {
+        assert_eq!(
+            split_plan("AB", &[(0, 1), (1, 1)], &[1]),
+            Err(SplitRefusal::IndexCollision)
+        );
+    }
+
+    #[test]
+    fn split_plan_refuses_a_byte_sum_that_differs() {
+        assert_eq!(
+            split_plan("A{}B", &[(0, 2), (2, 1)], &[1]),
+            Err(SplitRefusal::SumMismatch)
+        );
+    }
+
+    #[test]
+    fn split_plan_refuses_a_cut_inside_a_char() {
+        assert_eq!(
+            split_plan("\u{e4}", &[(0, 1), (2, 1)], &[1]),
+            Err(SplitRefusal::NotCharBoundary)
+        );
+    }
+
+    #[test]
+    fn split_plan_refuses_a_blank_piece() {
+        assert_eq!(
+            split_plan("Hi\n\n", &[(0, 2), (2, 2)], &[1]),
+            Err(SplitRefusal::BlankPiece)
+        );
+        assert_eq!(
+            split_plan("Hi", &[(0, 0), (2, 2)], &[1]),
+            Err(SplitRefusal::BlankPiece)
+        );
     }
 }

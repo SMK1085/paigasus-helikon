@@ -730,3 +730,142 @@ fn snap_replayed_redacted_blocks() {
     let p = build_request(&cfg, &req, OutputPath::Native).unwrap();
     assert_json_snapshot!(to_wire_json(&p));
 }
+
+// ── Text pieces (SMA-854) ────────────────────────────────────────────────────
+
+#[test]
+fn two_text_blocks_split_around_reasoning() {
+    let items = [
+        user(vec![text("q")]),
+        assistant(vec![
+            text("A{}B"),
+            text_pos(0, 3),
+            block(1, "SIG_FAKE_1"),
+            text_pos(2, 1),
+        ]),
+        user(vec![text("next")]),
+    ];
+    let out = replay(&items).unwrap();
+    assert_eq!(
+        out[1],
+        msg("assistant", vec![tx("A{}"), rs("SIG_FAKE_1"), tx("B")])
+    );
+}
+
+#[test]
+fn sum_mismatch_sends_one_joined_block() {
+    let items = [
+        user(vec![text("q")]),
+        assistant(vec![
+            text("A{}B"),
+            text_pos(0, 2),
+            block(1, "SIG_FAKE_1"),
+            text_pos(2, 1),
+        ]),
+        user(vec![text("next")]),
+    ];
+    let out = replay(&items).unwrap();
+    assert_eq!(out[1], msg("assistant", vec![tx("A{}B"), rs("SIG_FAKE_1")]));
+}
+
+#[test]
+fn cut_inside_a_char_sends_one_joined_block() {
+    let items = [
+        user(vec![text("q")]),
+        assistant(vec![
+            text("\u{e4}"),
+            text_pos(0, 1),
+            block(1, "SIG_FAKE_1"),
+            text_pos(2, 1),
+        ]),
+        user(vec![text("next")]),
+    ];
+    let out = replay(&items).unwrap();
+    assert_eq!(
+        out[1],
+        msg("assistant", vec![tx("\u{e4}"), rs("SIG_FAKE_1")])
+    );
+}
+
+#[test]
+fn blank_piece_sends_one_joined_block() {
+    let items = [
+        user(vec![text("q")]),
+        assistant(vec![
+            text("Hi\n\n"),
+            text_pos(0, 2),
+            block(1, "SIG_FAKE_1"),
+            text_pos(2, 2),
+        ]),
+        user(vec![text("next")]),
+    ];
+    let out = replay(&items).unwrap();
+    assert_eq!(
+        out[1],
+        msg("assistant", vec![tx("Hi\n\n"), rs("SIG_FAKE_1")])
+    );
+}
+
+#[test]
+fn empty_piece_sends_one_joined_block() {
+    let items = [
+        user(vec![text("q")]),
+        assistant(vec![
+            text("Hi"),
+            text_pos(0, 0),
+            block(1, "SIG_FAKE_1"),
+            text_pos(2, 2),
+        ]),
+        user(vec![text("next")]),
+    ];
+    let out = replay(&items).unwrap();
+    assert_eq!(out[1], msg("assistant", vec![tx("Hi"), rs("SIG_FAKE_1")]));
+}
+
+#[test]
+fn whitespace_text_between_reasoning_and_tool_use_is_not_sent() {
+    let items = [
+        user(vec![text("q")]),
+        assistant(vec![
+            text("\n\n"),
+            block(0, "SIG_FAKE_1"),
+            text_pos(1, 2),
+            tool_pos(2, "t1"),
+        ]),
+        call_item("t1"),
+        res("t1"),
+        user(vec![text("next")]),
+    ];
+    let out = replay(&items).unwrap();
+    assert_eq!(out[1], msg("assistant", vec![rs("SIG_FAKE_1"), tu("t1")]));
+}
+
+#[test]
+fn split_needs_one_text_part() {
+    let items = [
+        user(vec![text("q")]),
+        assistant(vec![
+            text("A"),
+            text("B"),
+            text_pos(0, 1),
+            block(1, "SIG_FAKE_1"),
+            text_pos(2, 1),
+        ]),
+        user(vec![text("next")]),
+    ];
+    let out = replay(&items).unwrap();
+    assert_eq!(
+        out[1],
+        msg("assistant", vec![tx("A"), tx("B"), rs("SIG_FAKE_1")])
+    );
+}
+
+#[test]
+fn no_block_no_split() {
+    let items = [
+        user(vec![text("q")]),
+        assistant(vec![text("A{}B"), text_pos(0, 3), text_pos(2, 1)]),
+        user(vec![text("next")]),
+    ];
+    assert_eq!(replay(&items), main_of(&items));
+}
