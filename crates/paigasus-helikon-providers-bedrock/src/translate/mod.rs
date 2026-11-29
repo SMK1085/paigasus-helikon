@@ -199,6 +199,17 @@ pub(crate) fn build_request(
     Ok(prepared)
 }
 
+/// `true` when an assistant message holds a `ProviderData` part of this crate.
+fn has_bedrock_parts(items: &[Item]) -> bool {
+    items.iter().any(|item| match item {
+        Item::AssistantMessage { content, .. } => content.iter().any(|p| {
+            matches!(p, ContentPart::ProviderData { provider, .. }
+                if provider == crate::PROVIDER_DATA_KEY)
+        }),
+        _ => false,
+    })
+}
+
 /// Copy of `items` without the `ProviderData` parts of this crate.
 ///
 /// Every other part and item stays as it is.
@@ -237,7 +248,7 @@ impl<'a> History<'a> {
     /// Apply the gate: `replay` follows the thinking setting of `cfg`.
     pub(crate) fn new(cfg: &Config, items: &'a [Item]) -> Self {
         let replay = cfg.reasoning.is_thinking();
-        let items = if replay {
+        let items = if replay || !has_bedrock_parts(items) {
             Cow::Borrowed(items)
         } else {
             Cow::Owned(strip_bedrock_parts(items))
@@ -783,6 +794,28 @@ mod tests {
         });
         assert!(History::new(&enabled, &items).replay);
         assert!(History::new(&cfg_with(ExtendedThinking::Adaptive), &items).replay);
+    }
+
+    #[test]
+    fn disabled_history_without_bedrock_parts_is_borrowed() {
+        use crate::settings::ExtendedThinking;
+        let items = vec![
+            user_text("hi"),
+            Item::AssistantMessage {
+                content: vec![ContentPart::Text { text: "a".into() }, other_part()],
+                agent: None,
+            },
+        ];
+        let off = cfg_with(ExtendedThinking::Disabled);
+        assert!(matches!(History::new(&off, &items).items, Cow::Borrowed(_)));
+        let with_bedrock = vec![Item::AssistantMessage {
+            content: vec![bedrock_part(None)],
+            agent: None,
+        }];
+        assert!(matches!(
+            History::new(&off, &with_bedrock).items,
+            Cow::Owned(_)
+        ));
     }
 
     #[test]

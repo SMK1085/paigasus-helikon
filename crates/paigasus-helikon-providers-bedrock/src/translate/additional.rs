@@ -69,7 +69,7 @@ impl AdditionalFields {
                     }),
                 );
             }
-            _ => {}
+            ExtendedThinking::Disabled => {}
         }
         if let Some(effort) = r.effort {
             fields.insert(

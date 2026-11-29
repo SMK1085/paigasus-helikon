@@ -15,16 +15,17 @@ pub(crate) const BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
 /// - Claude Sonnet 4.6 and Claude Opus 4.6 accept `Adaptive`.
 /// - Claude Haiku 4.5 accepts `Enabled { .. }` and takes no effort level.
 ///
-/// Newer models reject `Enabled { .. }` with a validation error. Use
-/// `Adaptive` for them.
+/// The probe showed that Claude Sonnet 5.5 rejects `Enabled { .. }` (HTTP
+/// 400). Use `Adaptive` for models like it.
 ///
 /// **Prefix check.** With `Adaptive`, the provider also sends
 /// `block_binding.prefix_mismatch_behavior = "drop_block"` and the
 /// `thinking-binding-controls-2026-08-01` flag in `anthropic_beta`.
-/// Sometimes the history before a thinking block changed, for example after
-/// a hand-off with other `system` text or tools. Then the API drops that
-/// block and every later thinking block. The model loses that reasoning. The
-/// request does not fail.
+/// The binding asks the API to drop a thinking block when the history before
+/// it changed, for example after a hand-off with other `system` text or
+/// tools. The API then drops that block and every later thinking block. The
+/// request does not fail. The probe accepted the binding. It could not show a
+/// dropped block.
 ///
 /// With `Enabled`, the provider sends no binding.
 ///
