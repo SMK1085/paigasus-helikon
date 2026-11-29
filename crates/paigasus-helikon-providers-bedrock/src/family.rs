@@ -158,10 +158,6 @@ pub(crate) fn rejects_forced_tool_choice(model_id: &str) -> bool {
 /// Nova Pro, Lite, Micro and Premier (v1) remove all leading underscores from
 /// a tool name in a tool call (SMA-877 probe; Premier was not tested). The
 /// function reads only the model ID. An opaque ARN gives `false`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the SMA-877 tool-name restore map")
-)]
 pub(crate) fn strips_leading_underscores(model_id: &str) -> bool {
     if ModelFamily::from_model_id(model_id) != ModelFamily::AmazonNova {
         return false;
