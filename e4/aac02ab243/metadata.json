@@ -1,0 +1,50 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "e4aac02ab243",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-846-bedrock-provider-drops-claude-reasoning",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-bedrock/src/translate/mod.rs",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/native.rs",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/tool_choice_none.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/e4/aac02ab243/0/metadata.json",
+      "transcript": "/e4/aac02ab243/0/full.jsonl",
+      "compact_transcript": "/e4/aac02ab243/0/transcript.jsonl",
+      "content_hash": "/e4/aac02ab243/0/content_hash.txt",
+      "prompt": "/e4/aac02ab243/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 8175,
+    "cache_read_tokens": 2283119,
+    "output_tokens": 3428,
+    "api_call_count": 7,
+    "subagent_tokens": {
+      "input_tokens": 52,
+      "cache_creation_tokens": 167994,
+      "cache_read_tokens": 2221669,
+      "output_tokens": 14959,
+      "api_call_count": 26
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 80,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 80,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
