@@ -1,0 +1,50 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "de22ee5163c0",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-878-bedrock-devstral-2-ends-a-tool-call-with",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-bedrock/CHANGELOG.md",
+    "crates/paigasus-helikon-providers-bedrock/src/stream.rs",
+    "crates/paigasus-helikon-providers-bedrock/tests/live.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/de/22ee5163c0/0/metadata.json",
+      "transcript": "/de/22ee5163c0/0/full.jsonl",
+      "compact_transcript": "/de/22ee5163c0/0/transcript.jsonl",
+      "content_hash": "/de/22ee5163c0/0/content_hash.txt",
+      "prompt": "/de/22ee5163c0/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 48,
+    "cache_creation_tokens": 24578,
+    "cache_read_tokens": 5009940,
+    "output_tokens": 10034,
+    "api_call_count": 19,
+    "subagent_tokens": {
+      "input_tokens": 50,
+      "cache_creation_tokens": 247063,
+      "cache_read_tokens": 2271464,
+      "output_tokens": 20461,
+      "api_call_count": 24
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 77,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 77,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
