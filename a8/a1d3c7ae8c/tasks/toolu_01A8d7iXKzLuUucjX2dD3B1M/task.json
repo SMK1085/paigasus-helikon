@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01A8d7iXKzLuUucjX2dD3B1M",
+  "agent_id": "a92f09e5b73dd44f0",
+  "subagent_type": "general-purpose",
+  "task_description": "Implement Task 2: bedrock end_turn",
+  "token_usage": {
+    "input_tokens": 22,
+    "cache_creation_tokens": 80191,
+    "cache_read_tokens": 891063,
+    "output_tokens": 8882,
+    "api_call_count": 11
+  },
+  "started_at": "2026-11-29T22:58:45.389749+01:00",
+  "completed_at": "2026-11-29T23:01:46.094022+01:00"
+}
