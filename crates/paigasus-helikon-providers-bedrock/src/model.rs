@@ -136,7 +136,8 @@ impl Model for BedrockModel {
             let mut receiver = output.stream;
             let mut translator = StreamTranslator::new(synthesizing)
                 .native(native)
-                .forbid_tool_calls(forbid);
+                .forbid_tool_calls(forbid)
+                .keep_reasoning(config.family == crate::ModelFamily::Anthropic);
 
             loop {
                 let next = tokio::select! {

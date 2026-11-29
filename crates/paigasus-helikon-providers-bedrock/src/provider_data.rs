@@ -32,7 +32,6 @@ pub(crate) enum ReasoningBlock {
 
 impl ReasoningBlock {
     /// Make a redacted block from the bytes that Bedrock sent.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn redacted(bytes: &[u8]) -> Self {
         Self::Redacted {
             data: STANDARD.encode(bytes),
@@ -109,7 +108,6 @@ pub(crate) enum BedrockData {
 
 impl BedrockData {
     /// Make the `ModelEvent` that carries this data.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn into_event(self, call_id: Option<String>) -> ModelEvent {
         ModelEvent::ProviderData {
             provider: PROVIDER_DATA_KEY.to_owned(),
