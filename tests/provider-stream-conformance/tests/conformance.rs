@@ -274,6 +274,44 @@ mod bedrock {
     /// The whole capture file, to check the script against.
     const ZERO_ARG_RAW: &[u8] = include_bytes!("../fixtures/bedrock/zero_arg_tool_call.raw");
 
+    /// The six events of `fixtures/bedrock/nova_pro_structured_output.raw`, as
+    /// (`:event-type`, payload) pairs, byte for byte, in file order. Each
+    /// payload keeps its `"p"` padding field.
+    const NOVA_PRO_SO_EVENTS: [(&str, &str); 6] = [
+        (
+            "messageStart",
+            r##"{"p":"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP","role":"assistant"}"##,
+        ),
+        (
+            "contentBlockStart",
+            r##"{"contentBlockIndex":0,"p":"abcdefghijklmnopqrstuvwxyzABCDEF","start":{"toolUse":{"name":"paigasus_structured_output","toolUseId":"tooluse_gcAg0ln5MQH7pdJ4QWqV2r"}}}"##,
+        ),
+        (
+            "contentBlockDelta",
+            r##"{"contentBlockIndex":0,"delta":{"toolUse":{"input":"{\"city\":\"Paris\",\"population\":2148000}"}},"p":"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQR"}"##,
+        ),
+        (
+            "contentBlockStop",
+            r##"{"contentBlockIndex":0,"p":"abcdefghijklm"}"##,
+        ),
+        (
+            "messageStop",
+            r##"{"p":"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ","stopReason":"tool_use"}"##,
+        ),
+        (
+            "metadata",
+            r##"{"metrics":{"latencyMs":545},"p":"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01234","usage":{"inputTokens":418,"outputTokens":31,"serverToolUsage":{},"totalTokens":449}}"##,
+        ),
+    ];
+
+    /// The whole Nova Pro capture file, to check the table against.
+    const NOVA_PRO_SO_RAW: &[u8] =
+        include_bytes!("../fixtures/bedrock/nova_pro_structured_output.raw");
+
+    /// The request of the Nova Pro capture, for its tool input schema.
+    const NOVA_PRO_SO_REQUEST: &str =
+        include_str!("../fixtures/bedrock/nova_pro_structured_output.request.json");
+
     /// The scripted response for one scenario, or `None` for a scenario this
     /// subject declines or has no capture for (an uncaptured scenario).
     ///
@@ -443,6 +481,15 @@ mod bedrock {
     /// `AWS_ENDPOINT_URL` or credential profile must not be able to change what
     /// this suite talks to.
     fn build_model_against(base_url: &str) -> paigasus_helikon_providers_bedrock::BedrockModel {
+        build_model_against_id(base_url, "anthropic.claude-sonnet-4-6")
+    }
+
+    /// The same model as [`build_model_against`], for the given model id.
+    /// The region and the credentials are the same.
+    fn build_model_against_id(
+        base_url: &str,
+        model_id: &str,
+    ) -> paigasus_helikon_providers_bedrock::BedrockModel {
         use aws_sdk_bedrockruntime::config::{Credentials, SharedCredentialsProvider};
 
         let sdk_config = aws_config::SdkConfig::builder()
@@ -461,7 +508,7 @@ mod bedrock {
             )))
             .build();
 
-        paigasus_helikon_providers_bedrock::BedrockModel::converse("anthropic.claude-sonnet-4-6")
+        paigasus_helikon_providers_bedrock::BedrockModel::converse(model_id)
             .sdk_config(&sdk_config)
             .build()
             .expect("bedrock model should build from a static SdkConfig")
@@ -790,6 +837,120 @@ mod bedrock {
 
         let script = script(Scenario::ZeroArgToolCallCleanStop).expect("served");
         assert_eq!(decode_frames(&script.chunks.concat()), captured);
+    }
+
+    /// The table is the capture: the same events, with the same payload bytes.
+    ///
+    /// Provenance: CAPTURED from
+    /// `https://bedrock-runtime.eu-central-1.amazonaws.com/model/eu.amazon.nova-pro-v1%3A0/converse-stream`,
+    /// signed with botocore SigV4. The model is the inference profile
+    /// `eu.amazon.nova-pro-v1:0`. The capture ran on 2026-11-29 at 16:50:00
+    /// UTC (the file time of the capture). The request is
+    /// `tests/provider-stream-conformance/fixtures/bedrock/nova_pro_structured_output.request.json`.
+    /// The file is `fixtures/bedrock/nova_pro_structured_output.raw`. It is
+    /// 1277 bytes. Its SHA-256 is
+    /// `52dc8fc4d40047d63951b8140f37938a728bbea44005da2940cd1a2acab5877a`.
+    /// It is the first of three Nova Pro calls with this name in the SMA-876
+    /// probe.
+    ///
+    /// Finding: Nova Pro returns the name `paigasus_structured_output`
+    /// unchanged. With `__paigasus_structured_output__` it returned
+    /// `paigasus_structured_output__` (SMA-876).
+    ///
+    /// The probe request is not the request that the provider sends. The tool
+    /// description differs (`Return the answer.`). The provider also applies
+    /// the Nova schema rewrite and its inference config.
+    ///
+    /// `.raw` file: Removed: nothing. Added: nothing. Changed: nothing.
+    #[test]
+    fn nova_pro_structured_output_events_are_the_capture_frames() {
+        let captured = decode_frames(NOVA_PRO_SO_RAW);
+        let copied: Vec<(String, Vec<u8>)> = NOVA_PRO_SO_EVENTS
+            .iter()
+            .map(|(e, p)| ((*e).to_owned(), p.as_bytes().to_vec()))
+            .collect();
+        assert_eq!(captured.len(), 6);
+        assert_eq!(copied, captured);
+    }
+
+    /// A structured-output call on Nova Pro: the tool input comes back as
+    /// JSON text and the stream ends with `Finish { Stop }`.
+    ///
+    /// Served script: the suite encodes the prelude, the header block and the
+    /// CRCs again. The header order is `:message-type`, `:event-type`,
+    /// `:content-type`. The capture has `:event-type`, `:content-type`,
+    /// `:message-type`. The payload bytes are unchanged
+    /// ([`NOVA_PRO_SO_EVENTS`]).
+    #[tokio::test]
+    async fn nova_pro_structured_output_ends_with_stop_and_json_text() {
+        use futures_util::StreamExt;
+        use paigasus_helikon_core::{ModelEvent, ResponseFormat};
+
+        let request_json: serde_json::Value =
+            serde_json::from_str(NOVA_PRO_SO_REQUEST).expect("the request fixture is JSON");
+        let schema =
+            request_json["toolConfig"]["tools"][0]["toolSpec"]["inputSchema"]["json"].clone();
+        assert!(schema.is_object(), "the request fixture holds a schema");
+
+        let server = PacedServer::start(Script {
+            content_type: "application/vnd.amazon.eventstream",
+            chunks: NOVA_PRO_SO_EVENTS
+                .iter()
+                .map(|(event, payload)| frame_raw(event, payload.as_bytes()))
+                .collect(),
+            gate_after: None,
+            ending: Ending::Clean,
+        })
+        .await;
+        let model = build_model_against_id(&server.base_url(), "eu.amazon.nova-pro-v1:0");
+
+        let mut req = ModelRequest::new();
+        req.messages = vec![Item::UserMessage {
+            content: vec![ContentPart::Text {
+                text: "Give the largest city in France.".into(),
+            }],
+        }];
+        req.model_settings.response_format = Some(ResponseFormat::JsonSchema {
+            name: "City".into(),
+            schema,
+            strict: false,
+        });
+
+        let stream = model
+            .invoke(req, CancellationToken::new())
+            .await
+            .expect("bedrock invoke should reach the local paced server");
+        let items: Vec<_> = stream.collect().await;
+
+        let mut events = Vec::new();
+        for item in items {
+            events.push(item.expect("the stream must not carry an error"));
+        }
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ModelEvent::ToolCallDelta { .. })),
+            "no tool call delta expected: {events:?}"
+        );
+        let text: String = events
+            .iter()
+            .filter_map(|e| match e {
+                ModelEvent::TokenDelta { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, r#"{"city":"Paris","population":2148000}"#);
+        serde_json::from_str::<serde_json::Value>(&text).expect("the text is JSON");
+        assert!(
+            matches!(
+                events.last(),
+                Some(ModelEvent::Finish {
+                    reason: FinishReason::Stop,
+                    ..
+                })
+            ),
+            "the last event must be Finish(Stop): {events:?}"
+        );
     }
 
     #[tokio::test]
