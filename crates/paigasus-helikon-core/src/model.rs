@@ -451,7 +451,7 @@ pub enum ModelEvent {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub enum FinishReason {
-    /// Natural stop. On a calling-model turn, the items decide. If the turn
+    /// Natural stop. On a `CallingModel` turn, the items decide. If the turn
     /// holds a tool call, the loop still runs it under `Stop`. Some models end
     /// a tool call with a natural stop. The exceptions are `Length`,
     /// `ContentFilter` and `MalformedOutput`, which never run tool calls. On
@@ -461,9 +461,10 @@ pub enum FinishReason {
     /// Hit the model's max-output-tokens limit.
     Length,
     /// Model emitted tool calls and is awaiting their results. A `Model` can
-    /// report `ToolCalls` or the provider's raw value for a turn with tool
-    /// calls. The loop does not depend on it. `Length`, `ContentFilter` and
-    /// `MalformedOutput` never run tool calls.
+    /// report `ToolCalls`, or the variant that matches the provider's raw stop
+    /// value (for example `Stop` or `Other(raw)`). The loop does not depend on
+    /// it. `Length`, `ContentFilter` and `MalformedOutput` never run tool
+    /// calls.
     ToolCalls,
     /// Provider's content filter rejected the response.
     ContentFilter,
