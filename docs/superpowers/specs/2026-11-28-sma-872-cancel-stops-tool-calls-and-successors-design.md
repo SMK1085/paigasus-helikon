@@ -122,7 +122,9 @@ this result.
    correct. The book says so.
 6. **Calls that finished keep their real result.** After a cut batch, the loop
    emits a `ToolOutputItem` with the real result for each call that ran to
-   completion. The session stores that real result. On a turn that is not the
+   completion. The session stores that real result, but only if the batch
+   returns before a runner drops the stream. Otherwise the session closes the
+   call with `CANCELLED_TOOL_CALL_TEXT`. On a turn that is not the
    last, this is the behaviour on `main` already: `transition` puts the
    `ToolOutputItem` events before `TurnStarted` (`loop_state.rs:505-527`), so
    they are yielded before the `TurnStarted` check returns. The test for that
@@ -224,6 +226,10 @@ In each call's future, three checks against the run token, each returning
 - **Check B, after authorization returns `Allow` or `Replace`**, inside the
   `Some(t)` arm, just before `invoke_and_finalize` (goal 1). An unknown tool
   keeps its "unknown tool" result.
+
+Each check sees the token only when the check runs. A cancel from another
+task after a check passed does not stop the step that follows it. The design
+adds no coordination code for this.
 
 A `PreToolUse` deny, a permission deny, an unknown tool and a deferral keep
 their current outcome. A deny that happens after the token fired is still a
