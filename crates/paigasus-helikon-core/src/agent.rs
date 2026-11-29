@@ -1639,6 +1639,19 @@ where
                         for ev in denied {
                             yield ev;
                         }
+                        // A cut batch ends the run as Cancelled. Finished calls keep their real
+                        // result; the session closes skipped and deferred calls.
+                        if ctx.cancel().is_cancelled() {
+                            for r in results {
+                                if let ConcurrentOutcome::Done(o) = r {
+                                    yield crate::AgentEvent::ToolOutputItem { item: crate::Item::ToolResult {
+                                        call_id: o.call_id,
+                                        content: o.result.unwrap_or_else(|e| vec![crate::ContentPart::Text { text: e }]),
+                                    } };
+                                }
+                            }
+                            return;
+                        }
                         let mut outcomes = Vec::with_capacity(results.len());
                         let mut raw_pendings = Vec::new();
                         for r in results {

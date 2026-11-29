@@ -9,10 +9,11 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use paigasus_helikon_core::{
-    project, AgentEvent, AgentInput, CancellationToken, CheckpointDecision, ContentPart,
-    FinishReason, Hook, HookDecision, HookEvent, Item, LlmAgent, MemorySession, ModelError,
-    ModelEvent, RunConfig, RunContext, RunError, Runner, Session, StopReason, Tool, ToolContext,
-    ToolError, ToolOutput, TurnBoundary, TurnCheckpoint,
+    open_deferrals, project, Agent, AgentEvent, AgentInput, CancellationToken, CheckpointDecision,
+    ContentPart, FinishReason, Hook, HookDecision, HookEvent, Item, LlmAgent, MemorySession,
+    ModelError, ModelEvent, PermissionDecision, PermissionPolicy, RunConfig, RunContext, RunError,
+    Runner, Session, SessionEvent, StopReason, Tool, ToolContext, ToolError, ToolOutput,
+    TurnBoundary, TurnCheckpoint,
 };
 use paigasus_helikon_runtime_tokio::TokioRunner;
 
@@ -219,6 +220,7 @@ async fn text_turn_without_finish_and_without_cancel_completes() {
 
 /// Counts calls. Fires `cancel` when set, then returns `Ok` at once.
 struct CountingTool {
+    name: String,
     schema: serde_json::Value,
     calls: AtomicUsize,
     cancel: Option<CancellationToken>,
@@ -226,7 +228,13 @@ struct CountingTool {
 
 impl CountingTool {
     fn new(cancel: Option<CancellationToken>) -> Arc<Self> {
+        Self::named("count", cancel)
+    }
+
+    /// A counting tool with this name. `new(cancel)` stays `named("count", cancel)`.
+    fn named(name: &str, cancel: Option<CancellationToken>) -> Arc<Self> {
         Arc::new(Self {
+            name: name.to_owned(),
             schema: serde_json::json!({"type": "object"}),
             calls: AtomicUsize::new(0),
             cancel,
@@ -241,7 +249,7 @@ impl CountingTool {
 #[async_trait]
 impl Tool<()> for CountingTool {
     fn name(&self) -> &str {
-        "count"
+        &self.name
     }
     fn description(&self) -> &str {
         "counts calls"
@@ -318,9 +326,87 @@ fn late_text_turn() -> Vec<Step> {
     vec![delta("late"), finish()]
 }
 
-/// Check 2 (at `TurnStarted`) stops this run before the second model call.
-/// The tool-results batch holds `TurnStarted`. The test fails on `main`:
-/// there the second turn starts and `model.calls()` is 2.
+const CANCELLED: &str = "tool call did not complete (run cancelled/timed out)";
+
+/// One model turn with two tool calls: `c0` to `a`, `c1` to `b`, then `Finish(ToolCalls)`.
+fn two_call_turn(a: &str, b: &str) -> Vec<Step> {
+    let call = |id: &str, name: &str| {
+        Step::Emit(ModelEvent::ToolCallDelta {
+            call_id: id.into(),
+            name: Some(name.into()),
+            args_delta: "{}".into(),
+        })
+    };
+    vec![
+        call("c0", a),
+        call("c1", b),
+        Step::Emit(ModelEvent::Finish {
+            reason: FinishReason::ToolCalls,
+        }),
+    ]
+}
+
+/// `RunConfig` with `parallel_tool_call_limit = 1`.
+fn limit_one() -> RunConfig {
+    let mut cfg = RunConfig::default();
+    cfg.parallel_tool_call_limit = std::num::NonZeroUsize::new(1);
+    cfg
+}
+
+/// `limit_one()` with `max_turns = 1`.
+fn last_turn() -> RunConfig {
+    let mut cfg = limit_one();
+    cfg.max_turns = 1;
+    cfg
+}
+
+/// Defers every call to `pay`; allows the rest.
+struct DeferPay;
+
+#[async_trait]
+impl PermissionPolicy<()> for DeferPay {
+    async fn check(
+        &self,
+        _ctx: &RunContext<()>,
+        tool: &str,
+        _args: &serde_json::Value,
+    ) -> PermissionDecision {
+        if tool == "pay" {
+            PermissionDecision::Defer {
+                prompt: "pay?".to_owned(),
+            }
+        } else {
+            PermissionDecision::Allow
+        }
+    }
+}
+
+/// The text of each `ToolReturned` for `call_id` in `events`, in log order.
+fn returned_texts(events: &[SessionEvent], call_id: &str) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            SessionEvent::ToolReturned {
+                call_id: id,
+                content,
+                ..
+            } if id == call_id => Some(
+                content
+                    .iter()
+                    .filter_map(|p| match p {
+                        ContentPart::Text { text } => Some(text.clone()),
+                        _ => None,
+                    })
+                    .collect::<String>(),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The batch exit stops this run before the second model call: the token fired
+/// during the batch, so the batch ends the run and `TurnStarted` is not reached.
+/// The test fails on `main`: there the second turn starts and `model.calls()` is 2.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancel_between_turns_makes_no_second_model_call() {
     let token = CancellationToken::new();
@@ -393,8 +479,8 @@ async fn cancel_in_turn_start_hook_makes_no_model_call() {
     assert_eq!(model.calls(), 0);
 }
 
-/// Check 2 (at `TurnStarted`) stops this run before the second model call.
-/// This is not a guard: the test fails on `main`.
+/// The batch exit, not check 2 at `TurnStarted`, stops this run before the
+/// second model call. This is not a guard: the test fails on `main`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancel_while_a_tool_runs_is_cancelled() {
     let token = CancellationToken::new();
@@ -532,6 +618,223 @@ async fn cancel_on_handoff_item_starts_no_target() {
         )),
         "no transfer result for a target that did not run: {events:?}"
     );
+    assert!(
+        matches!(
+            events.last(),
+            Some(AgentEvent::RunFailed { error }) if error == "run cancelled"
+        ),
+        "last event must be the cancel terminal: {events:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_during_last_turn_tools_is_cancelled() {
+    let token = CancellationToken::new();
+    let model = CancelScriptModel::new(token.clone(), vec![tool_call_turn("count")]);
+    let tool = CountingTool::new(Some(token.clone()));
+    let agent = text_agent(model, vec![tool as Arc<dyn Tool<()>>]);
+    let res = TokioRunner
+        .run(
+            &agent,
+            run_context_with_cancel(token),
+            AgentInput::from_user_text("go"),
+            last_turn(),
+        )
+        .await;
+    assert!(matches!(res, Err(RunError::Cancelled)), "got {res:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_during_last_turn_tools_is_cancelled_streamed() {
+    let token = CancellationToken::new();
+    let model = CancelScriptModel::new(token.clone(), vec![tool_call_turn("count")]);
+    let tool = CountingTool::new(Some(token.clone()));
+    let agent = text_agent(model, vec![tool as Arc<dyn Tool<()>>]);
+    let rs = TokioRunner
+        .run_streamed(
+            &agent,
+            run_context_with_cancel(token),
+            AgentInput::from_user_text("go"),
+            last_turn(),
+        )
+        .await
+        .expect("stream starts");
+    let events: Vec<AgentEvent> = rs.events.collect().await;
+    assert!(
+        !events.iter().any(|e| matches!(
+            e,
+            AgentEvent::RunFailed { error } if error.contains("max turns")
+        )),
+        "a cancelled run must not fail as max turns: {events:?}"
+    );
+    assert!(
+        matches!(
+            events.last(),
+            Some(AgentEvent::RunFailed { error }) if error == "run cancelled"
+        ),
+        "last event must be the cancel terminal: {events:?}"
+    );
+}
+
+/// Without a runner, a cut last-turn batch ends with no terminal event.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cut_last_turn_batch_has_no_terminal_without_a_runner() {
+    let token = CancellationToken::new();
+    let model = CancelScriptModel::new(token.clone(), vec![tool_call_turn("count")]);
+    let tool = CountingTool::new(Some(token.clone()));
+    let mut agent = text_agent(model, vec![tool as Arc<dyn Tool<()>>]);
+    agent.config.max_turns = 1;
+    let events: Vec<AgentEvent> = agent
+        .run(
+            run_context_with_cancel(token),
+            AgentInput::from_user_text("go"),
+        )
+        .await
+        .unwrap()
+        .collect()
+        .await;
+    assert!(
+        !events.iter().any(AgentEvent::is_terminal),
+        "no terminal event expected: {events:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_during_deferred_batch_is_cancelled() {
+    let token = CancellationToken::new();
+    let model = CancelScriptModel::new(token.clone(), vec![two_call_turn("pay", "count")]);
+    let pay = CountingTool::named("pay", None);
+    let count = CountingTool::new(Some(token.clone()));
+    let agent = text_agent(
+        model,
+        vec![pay as Arc<dyn Tool<()>>, count as Arc<dyn Tool<()>>],
+    );
+    let session = Arc::new(MemorySession::new());
+    let ctx = run_context_with_session_and_cancel(session.clone() as Arc<dyn Session>, token)
+        .with_permission_policy(Arc::new(DeferPay))
+        .with_deferred_tool_calls(true);
+    let rs = TokioRunner
+        .run_streamed(&agent, ctx, AgentInput::from_user_text("go"), limit_one())
+        .await
+        .expect("stream starts");
+    let events: Vec<AgentEvent> = rs.events.collect().await;
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ApprovalRequested { .. })),
+        "no approval request after a cancel: {events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::RunDeferred { .. })),
+        "no deferral after a cancel: {events:?}"
+    );
+    assert!(
+        matches!(
+            events.last(),
+            Some(AgentEvent::RunFailed { error }) if error == "run cancelled"
+        ),
+        "last event must be the cancel terminal: {events:?}"
+    );
+    let log = session.events(None).await.unwrap();
+    assert!(open_deferrals(&log).is_empty(), "no open deferral: {log:?}");
+    assert_eq!(returned_texts(&log, "c0"), vec![CANCELLED.to_owned()]);
+    let c1 = returned_texts(&log, "c1");
+    assert_eq!(c1.len(), 1, "{c1:?}");
+    assert_ne!(c1[0], CANCELLED);
+    assert!(c1[0].contains("ok"), "{c1:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn finished_call_keeps_its_result_after_cancel_on_last_turn() {
+    let token = CancellationToken::new();
+    let model = CancelScriptModel::new(token.clone(), vec![tool_call_turn("count")]);
+    let tool = CountingTool::new(Some(token.clone()));
+    let agent = text_agent(model, vec![tool as Arc<dyn Tool<()>>]);
+    let session = Arc::new(MemorySession::new());
+    let res = TokioRunner
+        .run(
+            &agent,
+            run_context_with_session_and_cancel(session.clone() as Arc<dyn Session>, token),
+            AgentInput::from_user_text("go"),
+            last_turn(),
+        )
+        .await;
+    assert!(matches!(res, Err(RunError::Cancelled)), "got {res:?}");
+    let log = session.events(None).await.unwrap();
+    let texts = returned_texts(&log, "c0");
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert_ne!(texts[0], CANCELLED);
+    assert!(texts[0].contains("ok"), "{texts:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn finished_call_keeps_its_result_after_cancel_on_earlier_turn() {
+    let token = CancellationToken::new();
+    let model = CancelScriptModel::new(
+        token.clone(),
+        vec![tool_call_turn("count"), late_text_turn()],
+    );
+    let tool = CountingTool::new(Some(token.clone()));
+    let agent = text_agent(model.clone(), vec![tool as Arc<dyn Tool<()>>]);
+    let session = Arc::new(MemorySession::new());
+    let res = TokioRunner
+        .run(
+            &agent,
+            run_context_with_session_and_cancel(session.clone() as Arc<dyn Session>, token),
+            AgentInput::from_user_text("go"),
+            RunConfig::default(),
+        )
+        .await;
+    assert!(matches!(res, Err(RunError::Cancelled)), "got {res:?}");
+    assert_eq!(model.calls(), 1);
+    let log = session.events(None).await.unwrap();
+    let texts = returned_texts(&log, "c0");
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert_ne!(texts[0], CANCELLED);
+    assert!(texts[0].contains("ok"), "{texts:?}");
+}
+
+/// A consumer cancels while `ToolOutputItem` is delivered. The `TurnStarted`
+/// check stops the run before the turn checkpoint and the second model call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consumer_cancel_on_tool_output_skips_the_checkpoint() {
+    let token = CancellationToken::new();
+    let model = CancelScriptModel::new(
+        token.clone(),
+        vec![tool_call_turn("count"), late_text_turn()],
+    );
+    let tool = CountingTool::new(None);
+    let agent = text_agent(model.clone(), vec![tool as Arc<dyn Tool<()>>]);
+    let cp = Arc::new(CountingCheckpoint {
+        calls: AtomicUsize::new(0),
+    });
+    let ctx = run_context_with_cancel(token.clone())
+        .with_turn_checkpoint(cp.clone() as Arc<dyn TurnCheckpoint<()>>);
+    let rs = TokioRunner
+        .run_streamed(
+            &agent,
+            ctx,
+            AgentInput::from_user_text("go"),
+            RunConfig::default(),
+        )
+        .await
+        .expect("stream starts");
+    let mut events = Vec::new();
+    let mut stream = rs.events;
+    while let Some(ev) = stream.next().await {
+        if matches!(ev, AgentEvent::ToolOutputItem { .. }) {
+            token.cancel();
+        }
+        events.push(ev);
+    }
+    assert_eq!(
+        cp.calls.load(Ordering::SeqCst),
+        0,
+        "checkpoint must not run"
+    );
+    assert_eq!(model.calls(), 1);
     assert!(
         matches!(
             events.last(),
