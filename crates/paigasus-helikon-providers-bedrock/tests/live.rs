@@ -34,6 +34,15 @@
 //!   -- --ignored --nocapture
 //! ```
 //!
+//! ## Forced tool call under end_turn (SMA-878)
+//!
+//! ```sh
+//! AWS_PROFILE=maip-dev-admin AWS_DEFAULT_REGION=eu-central-1 \
+//! BEDROCK_MODEL_ID=mistral.devstral-2-123b \
+//! cargo test -p paigasus-helikon-providers-bedrock --test live forced_tool_call_reports_tool_calls \
+//!   -- --ignored --nocapture
+//! ```
+//!
 //! ## Required environment variables
 //!
 //! | Variable | Description |
@@ -817,4 +826,43 @@ async fn live_typed_memory_none_after_round() {
     let (text, names, _) = collect(&model_id, req).await;
     assert!(!text.trim().is_empty(), "text must not be empty");
     assert!(names.is_empty(), "no tool call expected: {names:?}");
+}
+
+// ── forced tool call under end_turn (SMA-878) ─────────────────────────────────
+
+/// A forced `ping` choice ends in `FinishReason::ToolCalls`, even when the
+/// model closes the turn with `end_turn` (Mistral Devstral 2 does).
+#[tokio::test]
+#[ignore]
+async fn forced_tool_call_reports_tool_calls() {
+    let Some(model_id) = skip_if_missing_env() else {
+        return;
+    };
+    let mut req = ModelRequest::new();
+    req.messages = vec![user("Ping example.com. Use the tool.")];
+    req.tools = vec![ping_tool()];
+    req.model_settings.tool_choice = Some(ToolChoice::Tool {
+        name: "ping".into(),
+    });
+    let model = BedrockModel::from_env(&model_id)
+        .await
+        .expect("from_env should succeed");
+    req.model_settings.max_output_tokens = Some(256);
+    let mut s = model
+        .invoke(req, CancellationToken::new())
+        .await
+        .expect("invoke should succeed");
+    let mut names = Vec::new();
+    let mut finish = None;
+    while let Some(ev) = s.next().await {
+        match ev.unwrap_or_else(|e| panic!("stream error: {e:?}")) {
+            ModelEvent::ToolCallDelta { name: Some(n), .. } => names.push(n),
+            ModelEvent::Finish { reason } => finish = Some(reason),
+            _ => {}
+        }
+    }
+    let reason = finish.expect("stream must end with a Finish event");
+    eprintln!("[live] finish: {reason:?}");
+    assert!(names.iter().any(|n| n == "ping"), "tool names: {names:?}");
+    assert_eq!(reason, FinishReason::ToolCalls);
 }
