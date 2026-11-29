@@ -101,7 +101,7 @@ fn returned_texts(events: &[SessionEvent], call_id: &str) -> Vec<String>;
 - [ ] **Step 2: Run the tests on the unpatched code**
 
   Run: `cargo test -p paigasus-helikon-runtime-tokio --test cancel_boundaries`
-  Expected: the three `cancel_during_*` tests and `cut_last_turn_batch_has_no_terminal_without_a_runner` FAIL. The two `finished_call_keeps_*` tests and `consumer_cancel_on_tool_output_skips_the_checkpoint` PASS (guards). The spec (corrected 2026-11-29) agrees that the `on_earlier_turn` variant passes on `main`. If it fails, stop and report it.
+  Expected: the three `cancel_during_*` tests, `cut_last_turn_batch_has_no_terminal_without_a_runner` and `finished_call_keeps_its_result_after_cancel_on_last_turn` FAIL (the last one because `main` returns `MaxTurnsExceeded`, not `Cancelled`). `finished_call_keeps_its_result_after_cancel_on_earlier_turn` and `consumer_cancel_on_tool_output_skips_the_checkpoint` PASS (guards). The spec (corrected 2026-11-29) agrees that the `on_earlier_turn` variant passes on `main`. If it fails, stop and report it.
 
 - [ ] **Step 3: Implement the batch exit** in the `ExecuteTools` arm, directly after `for ev in denied { yield ev; }` and before `let mut outcomes`:
 
