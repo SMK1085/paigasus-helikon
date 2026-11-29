@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "d4fcc0aa40d6",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-872-decide-where-a-cancel-stops-tool-calls-and",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "crates/paigasus-helikon-core/src/agent.rs",
+    "crates/paigasus-helikon-runtime-tokio/tests/cancel_boundaries.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/d4/fcc0aa40d6/0/metadata.json",
+      "transcript": "/d4/fcc0aa40d6/0/full.jsonl",
+      "compact_transcript": "/d4/fcc0aa40d6/0/transcript.jsonl",
+      "content_hash": "/d4/fcc0aa40d6/0/content_hash.txt",
+      "prompt": "/d4/fcc0aa40d6/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 38,
+    "cache_creation_tokens": 113732,
+    "cache_read_tokens": 2018609,
+    "output_tokens": 9427,
+    "api_call_count": 16,
+    "subagent_tokens": {
+      "input_tokens": 52,
+      "cache_creation_tokens": 217169,
+      "cache_read_tokens": 2371786,
+      "output_tokens": 19412,
+      "api_call_count": 26
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 42,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 42,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
