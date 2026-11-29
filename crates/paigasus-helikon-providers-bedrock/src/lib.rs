@@ -19,6 +19,7 @@ mod fallback;
 mod family;
 mod model;
 mod policy;
+mod provider_data;
 mod settings;
 mod stream;
 mod translate;
@@ -28,3 +29,9 @@ pub use family::ModelFamily;
 pub use model::BedrockModel;
 pub use settings::{Effort, ExtendedThinking};
 pub use translate::schema::{rewrite_tool_schema, Ruleset};
+
+/// The `provider` key of the `ProviderData` parts and events of this crate.
+///
+/// A host may filter or remove parts by this key. The shape of the `data` of
+/// such a part is private and can change.
+pub const PROVIDER_DATA_KEY: &str = "bedrock";
