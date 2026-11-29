@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "42f1864c0daf",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-873-capture-live-traces-of-the-malformed-output",
+  "checkpoints_count": 7,
+  "files_touched": [
+    "docs/superpowers/specs/2026-11-29-sma-873-malformed-stop-traces-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/42/f1864c0daf/0/metadata.json",
+      "transcript": "/42/f1864c0daf/0/full.jsonl",
+      "compact_transcript": "/42/f1864c0daf/0/transcript.jsonl",
+      "content_hash": "/42/f1864c0daf/0/content_hash.txt",
+      "prompt": "/42/f1864c0daf/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 90,
+    "cache_creation_tokens": 71002,
+    "cache_read_tokens": 7346480,
+    "output_tokens": 42083,
+    "api_call_count": 37,
+    "subagent_tokens": {
+      "input_tokens": 20,
+      "cache_creation_tokens": 93647,
+      "cache_read_tokens": 854307,
+      "output_tokens": 14417,
+      "api_call_count": 10
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 32,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 32,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
