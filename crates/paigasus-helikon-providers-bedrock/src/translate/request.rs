@@ -421,7 +421,8 @@ fn translate_pass(items: &[Item], replay: bool, stripped: &HashSet<usize>) -> Pa
                         ContentPart::ToolUse { .. } => true,
                         ContentPart::Text { text } => is_blank(text),
                         ContentPart::Reasoning { .. } | ContentPart::ProviderData { .. } => true,
-                        _ => false,
+                        // Unsupported parts are skipped below, so they do not decide the form.
+                        _ => true,
                     })
                     && content
                         .iter()

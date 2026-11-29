@@ -465,6 +465,34 @@ fn nested_tool_use_takes_slots_like_a_standalone_call() {
 }
 
 #[test]
+fn nested_tool_use_with_an_unsupported_part_takes_slots() {
+    let plain = vec![
+        user(vec![text("q")]),
+        assistant(vec![block(0, "SIG_FAKE_1"), tool_pos(1, "t1")]),
+        assistant(vec![tool_use_part("t1")]),
+        res("t1"),
+        user(vec![text("next")]),
+    ];
+    let with_image = vec![
+        user(vec![text("q")]),
+        assistant(vec![block(0, "SIG_FAKE_1"), tool_pos(1, "t1")]),
+        assistant(vec![
+            tool_use_part("t1"),
+            ContentPart::Image {
+                source: paigasus_helikon_core::MediaSource::Url {
+                    url: "https://example.invalid/fake.png".to_owned(),
+                },
+            },
+        ]),
+        res("t1"),
+        user(vec![text("next")]),
+    ];
+    let out = replay(&with_image).unwrap();
+    assert_eq!(out, replay(&plain).unwrap());
+    assert!(out.to_string().contains("SIG_FAKE_1"));
+}
+
+#[test]
 fn nested_tool_use_after_a_new_user_turn_takes_no_old_position() {
     let items = vec![
         user(vec![text("q")]),
