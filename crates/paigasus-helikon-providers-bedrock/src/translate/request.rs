@@ -13,6 +13,8 @@
 //!   blocks prepended to the next user turn.
 //! - No message with content after blank text is dropped → error.
 
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+
 use aws_sdk_bedrockruntime::types::{
     ContentBlock, ConversationRole, Message, SystemContentBlock, ToolResultBlock,
     ToolResultContentBlock, ToolUseBlock,
@@ -22,6 +24,7 @@ use paigasus_helikon_core::{ContentPart, Item, ModelError};
 use serde_json::{json, Value};
 
 use crate::document::value_to_document;
+use crate::provider_data::{from_part, BedrockData};
 
 /// Output of [`items_to_messages`].
 #[derive(Debug)]
@@ -40,70 +43,290 @@ pub(crate) struct TranslatedMessages {
 /// error when the last user message had only empty or whitespace-only text and
 /// the request would then end with an assistant message.
 pub(crate) fn items_to_messages(items: &[Item]) -> Result<TranslatedMessages, ModelError> {
+    finish_pass(translate_pass(items, false, &HashSet::new()))
+}
+
+/// Translate the conversation and send the reasoning blocks of this crate
+/// back, in the order of the response that gave them.
+///
+/// The keep rule: the reasoning blocks of a source message stay only when
+/// the same wire message holds a text or `toolUse` block of that source (a
+/// `toolUse` that took a position, when the source has `toolUse` positions),
+/// and that wire message is not the last message of the request.
+///
+/// The strip loop: when a source fails the keep rule, its parts of this
+/// crate are ignored and the items are translated again. The set of ignored
+/// sources only grows, so the loop ends. A source that is ignored builds as
+/// [`items_to_messages`] builds it. With no valid reasoning block, the result
+/// equals [`items_to_messages`].
+///
+/// # Errors
+/// The errors of [`items_to_messages`].
+pub(crate) fn items_to_messages_with_replay(
+    items: &[Item],
+) -> Result<TranslatedMessages, ModelError> {
+    let mut stripped: HashSet<usize> = HashSet::new();
+    let assistants = items
+        .iter()
+        .filter(|i| matches!(i, Item::AssistantMessage { .. }))
+        .count();
+    for _ in 0..=assistants {
+        let pass = translate_pass(items, true, &stripped);
+        let failed = failing_groups(&pass);
+        if failed.is_empty() {
+            return finish_pass(pass);
+        }
+        tracing::debug!(
+            target: "paigasus::bedrock::translate",
+            count = failed.len(),
+            items = ?failed,
+            "not sending the reasoning blocks of source messages that fail the keep rule",
+        );
+        stripped.extend(failed);
+    }
+    // Not reachable: each pass strips at least one more source.
+    finish_pass(translate_pass(items, false, &HashSet::new()))
+}
+
+// ── Internal message list ─────────────────────────────────────────────────────
+
+/// The sort key of a block inside its group.
+#[derive(Debug, Clone, Copy)]
+enum SortKey {
+    /// `(index, 1)`, where `index` is the content-block index of the
+    /// response. A `toolUse` block with no position has `(u64::MAX, 1)`.
+    At(u64, u8),
+    /// A text block of a group with no `text` position. The key becomes
+    /// `(k, 0)`, where `k` is the smallest keyed `toolUse` index of the group
+    /// in the same wire message, or `u64::MAX` when there is none.
+    BeforeFirstToolUse,
+}
+
+impl SortKey {
+    fn resolve(self, first_tool_use: u64) -> (u64, u8) {
+        match self {
+            Self::At(index, rank) => (index, rank),
+            Self::BeforeFirstToolUse => (first_tool_use, 0),
+        }
+    }
+}
+
+/// The place of a block in the response order of its source message.
+#[derive(Debug, Clone, Copy)]
+struct Slot {
+    /// The item index of the source `AssistantMessage`. Keys of different
+    /// groups are never compared.
+    group: usize,
+    key: SortKey,
+}
+
+/// One content block of a wire message.
+#[derive(Debug, Clone)]
+struct WireBlock {
+    block: ContentBlock,
+    /// `None` for a block that does not move in the final sort.
+    slot: Option<Slot>,
+    /// The text pieces of a splittable text block (SMA-854), each with its
+    /// own key. Empty until the text pieces land.
+    #[allow(dead_code)] // The text pieces (SMA-854) fill and read it.
+    pieces: Vec<(SortKey, String)>,
+}
+
+impl WireBlock {
+    fn plain(block: ContentBlock) -> Self {
+        Self::slotted(block, None)
+    }
+
+    fn slotted(block: ContentBlock, slot: Option<Slot>) -> Self {
+        Self {
+            block,
+            slot,
+            pieces: Vec::new(),
+        }
+    }
+
+    fn is_reasoning(&self) -> bool {
+        matches!(self.block, ContentBlock::ReasoningContent(_))
+    }
+
+    fn is_tool_use(&self) -> bool {
+        matches!(self.block, ContentBlock::ToolUse(_))
+    }
+
+    /// `true` when the block has a key from a position of its source.
+    fn took_position(&self) -> bool {
+        matches!(self.slot, Some(Slot { key: SortKey::At(index, _), .. }) if index != u64::MAX)
+    }
+}
+
+/// One message of the request, before it becomes an SDK `Message`.
+#[derive(Debug)]
+struct WireMessage {
+    role: ConversationRole,
+    content: Vec<WireBlock>,
+}
+
+/// The positions of one source message: an `AssistantMessage` with at least
+/// one valid reasoning block of this crate.
+#[derive(Debug)]
+struct Source {
+    /// The `toolUse` positions by call id, in the order of the parts.
+    tool_positions: HashMap<String, VecDeque<u64>>,
+    /// `true` when the source has at least one `toolUse` position.
+    needs_tool_use: bool,
+}
+
+impl Source {
+    /// The key of the next `toolUse` block with `call_id`. Each position is
+    /// used once, so a repeated id takes its positions in order.
+    fn tool_key(&mut self, call_id: &str) -> SortKey {
+        let index = self
+            .tool_positions
+            .get_mut(call_id)
+            .and_then(VecDeque::pop_front);
+        SortKey::At(index.unwrap_or(u64::MAX), 1)
+    }
+}
+
+/// The result of one translation pass, before the guards.
+#[derive(Debug)]
+struct Pass {
+    system: Vec<SystemContentBlock>,
+    messages: Vec<WireMessage>,
+    /// `true` when the latest user message had blank text and produced no
+    /// block. Dropping it could leave the request ending with an assistant turn.
+    last_user_dropped: bool,
+    /// The sources of this pass, by item index.
+    sources: HashMap<usize, Source>,
+}
+
+/// Read the source of the `AssistantMessage` at item index `group`.
+///
+/// Returns `None` when the message has no valid reasoning block of this
+/// crate. Else returns the source, the key of its text blocks and its
+/// reasoning blocks in part order.
+fn read_source(group: usize, content: &[ContentPart]) -> Option<(Source, SortKey, Vec<WireBlock>)> {
+    let mut has_block = false;
+    let mut reasoning: Vec<WireBlock> = Vec::new();
+    let mut text_index: Option<u64> = None;
+    let mut tool_positions: HashMap<String, VecDeque<u64>> = HashMap::new();
+    for part in content {
+        match from_part(part) {
+            Some((BedrockData::Block { index, block }, _)) => {
+                has_block = true;
+                match block.to_content_block() {
+                    Some(b) => reasoning.push(WireBlock::slotted(
+                        b,
+                        Some(Slot {
+                            group,
+                            key: SortKey::At(u64::from(index), 1),
+                        }),
+                    )),
+                    None => tracing::debug!(
+                        target: "paigasus::bedrock::translate",
+                        index,
+                        block_type = block.type_name(),
+                        "skipping bedrock reasoning block that does not build",
+                    ),
+                }
+            }
+            Some((BedrockData::Text { index, .. }, _)) => {
+                text_index.get_or_insert(u64::from(index));
+            }
+            Some((BedrockData::ToolUse { index }, Some(call_id))) => {
+                tool_positions
+                    .entry(call_id.to_owned())
+                    .or_default()
+                    .push_back(u64::from(index));
+            }
+            Some((BedrockData::ToolUse { index }, None)) => tracing::debug!(
+                target: "paigasus::bedrock::translate",
+                index,
+                "ignoring bedrock tool-use position with no call id",
+            ),
+            None => {}
+        }
+    }
+    if !has_block {
+        return None;
+    }
+    let text_key = text_index.map_or(SortKey::BeforeFirstToolUse, |i| SortKey::At(i, 1));
+    let needs_tool_use = !tool_positions.is_empty();
+    Some((
+        Source {
+            tool_positions,
+            needs_tool_use,
+        },
+        text_key,
+        reasoning,
+    ))
+}
+
+/// Append `content` as a `role` turn. If the last message already has that
+/// role, the content is appended to it (coalescing).
+fn push_turn(messages: &mut Vec<WireMessage>, role: ConversationRole, content: Vec<WireBlock>) {
+    match messages.last_mut() {
+        Some(last) if last.role == role => last.content.extend(content),
+        _ => messages.push(WireMessage { role, content }),
+    }
+}
+
+/// Flush `pending` into an assistant turn on `messages`.
+fn flush_assistant(messages: &mut Vec<WireMessage>, pending: &mut Vec<WireBlock>) {
+    if !pending.is_empty() {
+        push_turn(
+            messages,
+            ConversationRole::Assistant,
+            std::mem::take(pending),
+        );
+    }
+}
+
+/// Flush the pending tool results into a user turn on `messages`.
+fn flush_user_results(messages: &mut Vec<WireMessage>, pending: &mut Vec<ContentBlock>) {
+    if !pending.is_empty() {
+        let content = std::mem::take(pending)
+            .into_iter()
+            .map(WireBlock::plain)
+            .collect();
+        push_turn(messages, ConversationRole::User, content);
+    }
+}
+
+fn tool_use_block(call_id: &str, name: &str, args: &serde_json::Value) -> ContentBlock {
+    ContentBlock::ToolUse(
+        ToolUseBlock::builder()
+            .tool_use_id(call_id)
+            .name(name)
+            .input(value_to_document(args))
+            .build()
+            .expect("tool_use_id + name + input always valid"),
+    )
+}
+
+/// One translation pass over `items`.
+///
+/// With `replay`, each `AssistantMessage` whose item index is not in
+/// `stripped` and that has a valid reasoning block is a source: its blocks
+/// carry slots. Without `replay`, no block has a slot and the pass gives the
+/// messages of `main`.
+fn translate_pass(items: &[Item], replay: bool, stripped: &HashSet<usize>) -> Pass {
     let mut system: Vec<SystemContentBlock> = Vec::new();
-    let mut messages: Vec<Message> = Vec::new();
+    let mut messages: Vec<WireMessage> = Vec::new();
+    let mut sources: HashMap<usize, Source> = HashMap::new();
+    // The group of the latest source, for the `Item::ToolCall`s after it.
+    let mut current: Option<usize> = None;
 
     // Pending assistant-side content blocks (ToolUse / Text for an assistant turn
     // that hasn't been flushed yet).
-    let mut pending_assistant: Vec<ContentBlock> = Vec::new();
+    let mut pending_assistant: Vec<WireBlock> = Vec::new();
     // Pending ToolResult blocks to prepend to the next user turn.
     let mut pending_tool_results: Vec<ContentBlock> = Vec::new();
     // `true` when the latest user message had blank text and produced no
     // block. Dropping it could leave the request ending with an assistant turn.
     let mut last_user_dropped = false;
 
-    /// Flush `pending_assistant` into an assistant Message on `messages`.
-    ///
-    /// If the last message is already an assistant turn, the pending content
-    /// blocks are appended to it (coalescing) rather than creating a new turn.
-    fn flush_assistant(messages: &mut Vec<Message>, pending: &mut Vec<ContentBlock>) {
-        if !pending.is_empty() {
-            let content = std::mem::take(pending);
-            if messages
-                .last()
-                .map(|m| m.role == ConversationRole::Assistant)
-                .unwrap_or(false)
-            {
-                // Coalesce: append to the existing assistant turn.
-                let last = messages.last_mut().unwrap();
-                last.content.extend(content);
-            } else {
-                let msg = Message::builder()
-                    .role(ConversationRole::Assistant)
-                    .set_content(Some(content))
-                    .build()
-                    .expect("role + non-empty content always valid");
-                messages.push(msg);
-            }
-        }
-    }
-
-    /// Flush `pending_tool_results` into a user Message on `messages`.
-    ///
-    /// If the last message is already a user turn, the results are appended to
-    /// it (coalescing) rather than creating a new turn.
-    fn flush_user_results(messages: &mut Vec<Message>, pending: &mut Vec<ContentBlock>) {
-        if !pending.is_empty() {
-            let content = std::mem::take(pending);
-            if messages
-                .last()
-                .map(|m| m.role == ConversationRole::User)
-                .unwrap_or(false)
-            {
-                let last = messages.last_mut().unwrap();
-                last.content.extend(content);
-            } else {
-                let msg = Message::builder()
-                    .role(ConversationRole::User)
-                    .set_content(Some(content))
-                    .build()
-                    .expect("role + non-empty content always valid");
-                messages.push(msg);
-            }
-        }
-    }
-
-    for item in items {
+    for (i, item) in items.iter().enumerate() {
         match item {
             Item::System { content } => {
                 // System items are pulled out to the `system` slot; flush any
@@ -117,6 +340,12 @@ pub(crate) fn items_to_messages(items: &[Item]) -> Result<TranslatedMessages, Mo
             }
 
             Item::UserMessage { content } => {
+                if content
+                    .iter()
+                    .any(|p| !matches!(p, ContentPart::ToolResult { .. }))
+                {
+                    current = None;
+                }
                 flush_assistant(&mut messages, &mut pending_assistant);
                 // Pending tool results precede any user text in this turn.
                 let mut blocks: Vec<ContentBlock> = std::mem::take(&mut pending_tool_results);
@@ -147,32 +376,33 @@ pub(crate) fn items_to_messages(items: &[Item]) -> Result<TranslatedMessages, Mo
                 }
                 last_user_dropped = had_blank_text && blocks.is_empty();
                 if !blocks.is_empty() {
-                    if messages
-                        .last()
-                        .map(|m| m.role == ConversationRole::User)
-                        .unwrap_or(false)
-                    {
-                        // Coalesce: append to the existing user turn.
-                        let last = messages.last_mut().unwrap();
-                        last.content.extend(blocks);
-                    } else {
-                        let msg = Message::builder()
-                            .role(ConversationRole::User)
-                            .set_content(Some(blocks))
-                            .build()
-                            .expect("role + non-empty content always valid");
-                        messages.push(msg);
-                    }
+                    let blocks = blocks.into_iter().map(WireBlock::plain).collect();
+                    push_turn(&mut messages, ConversationRole::User, blocks);
                 }
             }
 
             Item::AssistantMessage { content, .. } => {
-                let mut blocks: Vec<ContentBlock> = Vec::new();
+                let mut source = if replay && !stripped.contains(&i) {
+                    read_source(i, content)
+                } else {
+                    None
+                };
+                // The reasoning blocks go first, so that the control flow
+                // sees them; the final sort puts them in response order.
+                let mut blocks: Vec<WireBlock> = Vec::new();
+                let text_key = source.as_mut().map(|(_, key, reasoning)| {
+                    blocks.append(reasoning);
+                    *key
+                });
+                let text_slot = text_key.map(|key| Slot { group: i, key });
                 for part in content {
                     match part {
                         ContentPart::Text { text } => {
                             if !is_blank(text) {
-                                blocks.push(ContentBlock::Text(text.clone()));
+                                blocks.push(WireBlock::slotted(
+                                    ContentBlock::Text(text.clone()),
+                                    text_slot,
+                                ));
                             }
                         }
                         ContentPart::ToolUse {
@@ -180,21 +410,23 @@ pub(crate) fn items_to_messages(items: &[Item]) -> Result<TranslatedMessages, Mo
                             name,
                             args,
                         } => {
-                            let tool_use = ToolUseBlock::builder()
-                                .tool_use_id(call_id)
-                                .name(name)
-                                .input(value_to_document(args))
-                                .build()
-                                .expect("tool_use_id + name + input always valid");
-                            blocks.push(ContentBlock::ToolUse(tool_use));
+                            let slot = source.as_mut().map(|(s, _, _)| Slot {
+                                group: i,
+                                key: s.tool_key(call_id),
+                            });
+                            blocks.push(WireBlock::slotted(
+                                tool_use_block(call_id, name, args),
+                                slot,
+                            ));
                         }
                         ContentPart::Reasoning { .. } => {
-                            tracing::warn!(
+                            tracing::debug!(
                                 target: "paigasus::bedrock::translate",
                                 "dropping ContentPart::Reasoning — round-trip not supported on Bedrock",
                             );
                         }
-                        // Provider data from another provider has no Bedrock form.
+                        // Provider data has no block of its own here. The
+                        // reasoning blocks of this crate come from the source.
                         ContentPart::ProviderData { .. } => {}
                         _ => {
                             tracing::warn!(
@@ -204,16 +436,23 @@ pub(crate) fn items_to_messages(items: &[Item]) -> Result<TranslatedMessages, Mo
                         }
                     }
                 }
+                current = match source {
+                    Some((s, _, _)) => {
+                        sources.insert(i, s);
+                        Some(i)
+                    }
+                    None => None,
+                };
                 // An assistant item with no blocks acts as if it were absent:
                 // it flushes nothing, so an open tool round stays whole.
                 //
-                // A message made only of tool uses is the nested form of
-                // `Item::ToolCall`. Inside an open round (results pending,
-                // not all calls answered) it joins that round, as a call
-                // does. A flush would put a user turn that lacks some
-                // results right after the open assistant turn.
+                // A message made only of tool uses (and reasoning blocks) is
+                // the nested form of `Item::ToolCall`. Inside an open round
+                // (results pending, not all calls answered) it joins that
+                // round, as a call does. A flush would put a user turn that
+                // lacks some results right after the open assistant turn.
                 if !blocks.is_empty()
-                    && blocks.iter().all(|b| matches!(b, ContentBlock::ToolUse(_)))
+                    && blocks.iter().all(|b| b.is_tool_use() || b.is_reasoning())
                     && !pending_tool_results.is_empty()
                     && !round_is_answered(&messages, &pending_tool_results)
                 {
@@ -224,22 +463,7 @@ pub(crate) fn items_to_messages(items: &[Item]) -> Result<TranslatedMessages, Mo
                     // Queued calls go first, then the results that answer them.
                     flush_assistant(&mut messages, &mut pending_assistant);
                     flush_user_results(&mut messages, &mut pending_tool_results);
-                    if messages
-                        .last()
-                        .map(|m| m.role == ConversationRole::Assistant)
-                        .unwrap_or(false)
-                    {
-                        // Coalesce: append to the existing assistant turn.
-                        let last = messages.last_mut().unwrap();
-                        last.content.extend(blocks);
-                    } else {
-                        let msg = Message::builder()
-                            .role(ConversationRole::Assistant)
-                            .set_content(Some(blocks))
-                            .build()
-                            .expect("role + non-empty content always valid");
-                        messages.push(msg);
-                    }
+                    push_turn(&mut messages, ConversationRole::Assistant, blocks);
                 }
             }
 
@@ -257,15 +481,18 @@ pub(crate) fn items_to_messages(items: &[Item]) -> Result<TranslatedMessages, Mo
                 {
                     flush_user_results(&mut messages, &mut pending_tool_results);
                 }
+                let slot = current.and_then(|g| {
+                    sources.get_mut(&g).map(|s| Slot {
+                        group: g,
+                        key: s.tool_key(call_id),
+                    })
+                });
                 // Queue onto the pending assistant turn (flushed when a user
                 // turn / system / end-of-input is encountered).
-                let tool_use = ToolUseBlock::builder()
-                    .tool_use_id(call_id)
-                    .name(name)
-                    .input(value_to_document(args))
-                    .build()
-                    .expect("tool_use_id + name + input always valid");
-                pending_assistant.push(ContentBlock::ToolUse(tool_use));
+                pending_assistant.push(WireBlock::slotted(
+                    tool_use_block(call_id, name, args),
+                    slot,
+                ));
             }
 
             Item::ToolResult { call_id, content } => {
@@ -290,6 +517,55 @@ pub(crate) fn items_to_messages(items: &[Item]) -> Result<TranslatedMessages, Mo
     flush_assistant(&mut messages, &mut pending_assistant);
     flush_user_results(&mut messages, &mut pending_tool_results);
 
+    Pass {
+        system,
+        messages,
+        last_user_dropped,
+        sources,
+    }
+}
+
+/// The groups whose reasoning blocks fail the keep rule, in ascending order.
+///
+/// A group with reasoning blocks in a wire message fails when that message
+/// is the last message of the request, or when the message holds no other
+/// block of the group that keeps them: a text or `toolUse` block, and only a
+/// `toolUse` that took a position when the source has `toolUse` positions.
+fn failing_groups(pass: &Pass) -> Vec<usize> {
+    let mut failed: BTreeSet<usize> = BTreeSet::new();
+    let last = pass.messages.len().saturating_sub(1);
+    for (p, m) in pass.messages.iter().enumerate() {
+        let groups: BTreeSet<usize> = m
+            .content
+            .iter()
+            .filter(|b| b.is_reasoning())
+            .filter_map(|b| b.slot.map(|s| s.group))
+            .collect();
+        for g in groups {
+            let needs_tool_use = pass.sources.get(&g).is_some_and(|s| s.needs_tool_use);
+            let kept = p != last
+                && m.content.iter().any(|b| {
+                    b.slot.is_some_and(|s| s.group == g)
+                        && !b.is_reasoning()
+                        && (!needs_tool_use || (b.is_tool_use() && b.took_position()))
+                });
+            if !kept {
+                failed.insert(g);
+            }
+        }
+    }
+    failed.into_iter().collect()
+}
+
+/// Run the guards of `main` on `pass`, then build the SDK messages.
+fn finish_pass(pass: Pass) -> Result<TranslatedMessages, ModelError> {
+    let Pass {
+        system,
+        messages,
+        last_user_dropped,
+        ..
+    } = pass;
+
     // Guard: nothing to send.
     if messages.is_empty() {
         return Err(ModelError::Other(anyhow::anyhow!(
@@ -309,7 +585,86 @@ pub(crate) fn items_to_messages(items: &[Item]) -> Result<TranslatedMessages, Mo
         )));
     }
 
+    let messages = messages
+        .into_iter()
+        .map(|m| {
+            let mut content = m.content;
+            clear_slots_without_reasoning(&mut content);
+            expand_pieces(&mut content);
+            let blocks: Vec<ContentBlock> =
+                sort_groups(content).into_iter().map(|b| b.block).collect();
+            Message::builder()
+                .role(m.role)
+                .set_content(Some(blocks))
+                .build()
+                .expect("role + non-empty content always valid")
+        })
+        .collect();
+
     Ok(TranslatedMessages { system, messages })
+}
+
+/// Clear the slot of each block whose group has no reasoning block in this
+/// message. A `toolUse` that a split moved to another message loses its key
+/// there.
+fn clear_slots_without_reasoning(content: &mut [WireBlock]) {
+    let groups: HashSet<usize> = content
+        .iter()
+        .filter(|b| b.is_reasoning())
+        .filter_map(|b| b.slot.map(|s| s.group))
+        .collect();
+    for b in content.iter_mut() {
+        if b.slot.is_some_and(|s| !groups.contains(&s.group)) {
+            b.slot = None;
+        }
+    }
+}
+
+/// Cut the text blocks into their pieces (SMA-854). A no-op hook until the
+/// text pieces land: no block has pieces yet.
+fn expand_pieces(_content: &mut Vec<WireBlock>) {}
+
+/// Put the blocks of each group back in response order.
+///
+/// For each group, take the positions its blocks have in the message, sort
+/// those blocks by key (stable), and write them back into the same
+/// positions. Blocks of other groups and blocks with no slot do not move.
+fn sort_groups(content: Vec<WireBlock>) -> Vec<WireBlock> {
+    let mut groups: Vec<usize> = Vec::new();
+    for slot in content.iter().filter_map(|b| b.slot) {
+        if !groups.contains(&slot.group) {
+            groups.push(slot.group);
+        }
+    }
+    // `order[p]` is the old position of the block that goes to position `p`.
+    let mut order: Vec<usize> = (0..content.len()).collect();
+    for group in groups {
+        let at: Vec<usize> = content
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.slot.is_some_and(|s| s.group == group))
+            .map(|(i, _)| i)
+            .collect();
+        let first_tool_use = at
+            .iter()
+            .filter(|&&i| content[i].is_tool_use())
+            .filter_map(|&i| match content[i].slot.map(|s| s.key) {
+                Some(SortKey::At(index, _)) if index != u64::MAX => Some(index),
+                _ => None,
+            })
+            .min()
+            .unwrap_or(u64::MAX);
+        let mut sorted = at.clone();
+        sorted.sort_by_key(|&i| content[i].slot.map(|s| s.key.resolve(first_tool_use)));
+        for (p, old) in at.into_iter().zip(sorted) {
+            order[p] = old;
+        }
+    }
+    let mut cells: Vec<Option<WireBlock>> = content.into_iter().map(Some).collect();
+    order
+        .into_iter()
+        .map(|old| cells[old].take().expect("each position is used once"))
+        .collect()
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -324,13 +679,13 @@ fn is_blank(text: &str) -> bool {
 /// messages into one turn, so the whole run is one round. Also `true` when the
 /// last message is not an assistant message, so the results then flush as
 /// before.
-fn round_is_answered(messages: &[Message], results: &[ContentBlock]) -> bool {
+fn round_is_answered(messages: &[WireMessage], results: &[ContentBlock]) -> bool {
     messages
         .iter()
         .rev()
         .take_while(|m| m.role == ConversationRole::Assistant)
         .flat_map(|m| m.content.iter())
-        .filter_map(|b| match b {
+        .filter_map(|b| match &b.block {
             ContentBlock::ToolUse(tu) => Some(tu.tool_use_id.as_str()),
             _ => None,
         })
@@ -417,6 +772,22 @@ pub(crate) fn messages_to_wire_json(tm: &TranslatedMessages) -> Value {
                             "toolUseId": tr.tool_use_id,
                             "content": result_text,
                         })
+                    }
+                    ContentBlock::ReasoningContent(rc) => {
+                        use aws_sdk_bedrockruntime::types::ReasoningContentBlock;
+                        use base64::Engine as _;
+                        match rc {
+                            ReasoningContentBlock::ReasoningText(t) => json!({
+                                "type": "reasoning_text",
+                                "text": t.text(),
+                                "signature": t.signature(),
+                            }),
+                            ReasoningContentBlock::RedactedContent(b) => json!({
+                                "type": "redacted",
+                                "data": base64::engine::general_purpose::STANDARD.encode(b.as_ref()),
+                            }),
+                            _ => json!({"type": "unknown"}),
+                        }
                     }
                     _ => json!({"type": "unknown"}),
                 })

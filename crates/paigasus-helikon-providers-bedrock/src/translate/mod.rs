@@ -23,7 +23,9 @@ use crate::builder::Config;
 use crate::family::ModelFamily; // used by translate_tool_choice
 use crate::policy::{NativeNotice, OutputPath};
 use crate::translate::additional::{AdditionalFields, AdditionalToolChoice};
-use crate::translate::request::{items_to_messages, TranslatedMessages};
+use crate::translate::request::{
+    items_to_messages, items_to_messages_with_replay, TranslatedMessages,
+};
 use crate::translate::response_format::{synthesize, Synthesized};
 use crate::translate::schema::Ruleset;
 use crate::translate::tool_choice_none::{apply_tool_choice_none, has_tool_round};
@@ -228,8 +230,6 @@ pub(crate) struct History<'a> {
     /// The items to translate. Stripped when `replay` is `false`.
     pub(crate) items: Cow<'a, [Item]>,
     /// `true` when thinking is on and the history may carry reasoning blocks.
-    // Read by the replay branch of `translate`, which the next task adds.
-    #[allow(dead_code)]
     pub(crate) replay: bool,
 }
 
@@ -250,8 +250,11 @@ impl<'a> History<'a> {
     /// # Errors
     /// The message errors of `items_to_messages`.
     pub(crate) fn translate(&self) -> Result<TranslatedMessages, ModelError> {
-        // The replay branch (reasoning blocks) lands with the next task.
-        items_to_messages(&self.items)
+        if self.replay {
+            items_to_messages_with_replay(&self.items)
+        } else {
+            items_to_messages(&self.items)
+        }
     }
 }
 
@@ -538,6 +541,27 @@ pub(crate) fn to_wire_json(p: &PreparedConverse) -> serde_json::Value {
                             }
                         })
                     }
+                    ContentBlock::ReasoningContent(rc) => {
+                        use aws_sdk_bedrockruntime::types::ReasoningContentBlock;
+                        use base64::Engine as _;
+                        match rc {
+                            ReasoningContentBlock::ReasoningText(t) => json!({
+                                "reasoningContent": {
+                                    "reasoningText": {
+                                        "text": t.text(),
+                                        "signature": t.signature(),
+                                    }
+                                }
+                            }),
+                            ReasoningContentBlock::RedactedContent(b) => json!({
+                                "reasoningContent": {
+                                    "redactedContent":
+                                        base64::engine::general_purpose::STANDARD.encode(b.as_ref()),
+                                }
+                            }),
+                            _ => json!({"unknown": true}),
+                        }
+                    }
                     _ => json!({"unknown": true}),
                 })
                 .collect();
@@ -636,6 +660,9 @@ pub(crate) fn to_wire_json(p: &PreparedConverse) -> serde_json::Value {
 }
 
 // ── Unit tests ────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod replay_tests;
 
 #[cfg(test)]
 mod typed_tests;

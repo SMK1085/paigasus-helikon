@@ -61,7 +61,6 @@ impl ReasoningBlock {
     ///
     /// The form holds only the known fields of the block. Returns `None`
     /// when the SDK block does not build or the data does not decode.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn to_content_block(&self) -> Option<ContentBlock> {
         let block = match self {
             Self::ReasoningText { text, signature } => ReasoningContentBlock::ReasoningText(
@@ -123,7 +122,6 @@ impl BedrockData {
 /// has the key of another provider. Returns `None` with a debug log for a part
 /// with this key that does not parse, or that holds a block that is not valid.
 /// The log never holds the content of the part.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn from_part(part: &ContentPart) -> Option<(BedrockData, Option<&str>)> {
     let ContentPart::ProviderData {
         provider,
@@ -160,7 +158,6 @@ pub(crate) fn from_part(part: &ContentPart) -> Option<(BedrockData, Option<&str>
 
 /// Make a `ProviderData` part of this crate (test helper).
 #[cfg(test)]
-#[allow(dead_code)] // Task 7 uses it.
 pub(crate) fn part(data: BedrockData, call_id: Option<&str>) -> ContentPart {
     ContentPart::ProviderData {
         provider: PROVIDER_DATA_KEY.to_owned(),
