@@ -447,12 +447,12 @@ impl BedrockModelBuilder {
         let capabilities = self.capabilities_override.unwrap_or(default_caps);
         let max_output_default = self.max_output_override;
 
-        let policy = ForcedChoicePolicy::new(&self.model_id, family);
+        let policy = ForcedChoicePolicy::new(&self.model_id, family, self.reasoning.is_thinking());
         if policy.path() == OutputPath::Native {
             tracing::debug!(
                 target: "paigasus::bedrock::builder",
                 model_id = %self.model_id,
-                "the static rule selects native structured output for this model",
+                "extended thinking or the static rule selects native structured output for this model",
             );
         }
 
@@ -903,7 +903,36 @@ mod tests {
         );
     }
 
+    const HAIKU45: &str = "anthropic.claude-haiku-4-5-20251001-v1:0";
     const CLAUDE55: &str = "us.anthropic.claude-sonnet-5-5";
+
+    #[test]
+    fn thinking_handle_uses_native_path() {
+        use crate::policy::{NativeNotice, OutputPath};
+        let model = build_reasoning(HAIKU45, None, |b| {
+            b.extended_thinking(ExtendedThinking::Enabled {
+                budget_tokens: 2048,
+            })
+        })
+        .unwrap();
+        assert_eq!(model.policy.path(), OutputPath::Native);
+        let mut req = ModelRequest::new();
+        req.messages = vec![user_text("hi")];
+        req.tools = vec![ToolDef::new("t", "d", json!({"type": "object"}))];
+        req.model_settings.tool_choice = Some(ToolChoice::Required);
+        let p = build_request(&model.config, &req, model.policy.path()).unwrap();
+        assert!(to_wire_json(&p)["toolConfig"]["toolChoice"].is_null());
+        assert_eq!(p.notices, vec![NativeNotice::RequiredOmitted]);
+    }
+
+    #[test]
+    fn effort_or_beta_alone_keeps_forced_path() {
+        use crate::policy::OutputPath;
+        let e = build_reasoning(HAIKU45, None, |b| b.effort(Effort::Low)).unwrap();
+        assert_eq!(e.policy.path(), OutputPath::ForcedTool);
+        let a = build_reasoning(HAIKU45, None, |b| b.anthropic_beta("x")).unwrap();
+        assert_eq!(a.policy.path(), OutputPath::ForcedTool);
+    }
 
     #[test]
     fn reasoning_settings_reach_the_config() {

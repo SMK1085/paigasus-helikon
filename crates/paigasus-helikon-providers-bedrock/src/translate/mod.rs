@@ -611,7 +611,7 @@ mod tests {
         build_request(
             cfg,
             req,
-            ForcedChoicePolicy::new(&cfg.model_id, cfg.family).path(),
+            ForcedChoicePolicy::new(&cfg.model_id, cfg.family, cfg.reasoning.is_thinking()).path(),
         )
     }
 
