@@ -45,14 +45,14 @@
     "subagent_tokens_complete": true
   },
   "redaction": {
-    "replacements": 10,
+    "replacements": 15,
     "layers": {
       "betterleaks": 0,
       "connection_string": 0,
       "credential_key": 0,
       "credential_value": 0,
       "credentialed_uri": 0,
-      "entropy": 10,
+      "entropy": 15,
       "key_context": 0,
       "provider_token": 0,
       "shell_stdin": 0
@@ -110,6 +110,37 @@
       "collapse": {
         "target": "tool_pair",
         "label": "Skill: superpowers:brainstorming",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_0135MV1ofANPpaEXk1bZTTaP",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:writing-plans"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "787fa09f0aa7",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 336,
+        "end": 337,
+        "entry_ids": [
+          "af0a7196-9f95-4226-96d6-6b9e871ea89a"
+        ],
+        "tool_use_id": "toolu_0135MV1ofANPpaEXk1bZTTaP"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_0135MV1ofANPpaEXk1bZTTaP"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:writing-plans",
         "default_collapsed": true
       }
     }
