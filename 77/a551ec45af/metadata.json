@@ -1,0 +1,41 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "77a551ec45af",
+  "strategy": "manual-commit",
+  "branch": "main",
+  "checkpoints_count": 9,
+  "files_touched": [
+    "docs/book/src/concepts/agent-loop.md",
+    "docs/book/src/concepts/observability-evaluation.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/77/a551ec45af/0/metadata.json",
+      "transcript": "/77/a551ec45af/0/full.jsonl",
+      "compact_transcript": "/77/a551ec45af/0/transcript.jsonl",
+      "content_hash": "/77/a551ec45af/0/content_hash.txt",
+      "prompt": "/77/a551ec45af/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 82,
+    "cache_creation_tokens": 149996,
+    "cache_read_tokens": 4737116,
+    "output_tokens": 11436,
+    "api_call_count": 32
+  },
+  "redaction": {
+    "replacements": 124,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 124,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
