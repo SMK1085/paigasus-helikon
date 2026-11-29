@@ -615,6 +615,34 @@ impl StreamTranslator {
                     out.push(Ok(delta));
                 }
             }
+            // A real tool call that never got its block stop still needs its
+            // position record. It goes out once, after its name.
+            if self.keep_reasoning {
+                let mut open: Vec<(i32, String)> = self
+                    .blocks
+                    .iter()
+                    .filter_map(|(idx, block)| match block {
+                        BlockState::ToolUse {
+                            call_id,
+                            name_emitted: true,
+                            synthesized: false,
+                            ..
+                        } if !self.positioned.contains(idx) => Some((*idx, call_id.clone())),
+                        _ => None,
+                    })
+                    .collect();
+                open.sort_unstable();
+                for (idx, call_id) in open {
+                    let Ok(index) = u32::try_from(idx) else {
+                        continue;
+                    };
+                    self.positioned.insert(idx);
+                    self.record(
+                        BedrockData::ToolUse { index }.into_event(Some(call_id)),
+                        &mut out,
+                    );
+                }
+            }
         }
         out.push(finish);
         self.terminal_emitted = true;
@@ -1248,6 +1276,45 @@ mod tests {
                 (BedrockData::ToolUse { index: 3 }, Some("t2".to_owned())),
             ]
         );
+    }
+
+    #[test]
+    fn unclosed_tool_call_gets_its_position_at_the_terminal() {
+        let events = vec![
+            reasoning_delta(0, "a"),
+            reasoning_signature(0, "SIG_FAKE_1"),
+            content_block_stop(0),
+            tool_use_start(1, "tA", "lookup"),
+            tool_delta(1, "{}"),
+            reasoning_delta(2, "b"),
+            reasoning_signature(2, "SIG_FAKE_2"),
+            content_block_stop(2),
+            tool_use_start(3, "tB", "lookup"),
+            tool_delta(3, "{}"),
+            content_block_stop(3),
+            message_stop(StopReason::ToolUse),
+            metadata(1, 1, None),
+        ];
+        let out = run_claude(events);
+        let mut positions: Vec<(u32, String)> = data_of(&out)
+            .into_iter()
+            .filter_map(|(d, id)| match d {
+                BedrockData::ToolUse { index } => Some((index, id.expect("call id"))),
+                _ => None,
+            })
+            .collect();
+        positions.sort();
+        assert_eq!(positions, vec![(1, "tA".to_owned()), (3, "tB".to_owned())]);
+        // The record of the unclosed call comes before the terminal Finish.
+        let last_data = out
+            .iter()
+            .rposition(|e| matches!(e, Ok(ModelEvent::ProviderData { .. })))
+            .expect("a provider data event");
+        let finish = out
+            .iter()
+            .position(|e| matches!(e, Ok(ModelEvent::Finish { .. })))
+            .expect("a finish event");
+        assert!(last_data < finish);
     }
 
     #[test]

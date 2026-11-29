@@ -351,10 +351,10 @@ stream behaves as today, except that the `Signature` and `RedactedContent` debug
 
 **Gate.** `build_request` checks the gate once, before the path split. The gate is on when the
 handle has `ExtendedThinking` not `Disabled` (the SMA-840 CodeRabbit round 1 rule: no replay
-without a thinking setting). With the gate off, the items go through
-`strip_bedrock_parts(items)` and then the `main` translator, as the Anthropic crate does
-(`providers-anthropic/src/translate/mod.rs:55-63`). `main` already ignores every
-`ProviderData` part, so this path gives the `main` messages. All three callers of
+without a thinking setting). With the gate off, the items go to the `main`
+translator as they are. The gate-off path ignores the Bedrock parts, so the strip is no longer
+needed (CodeRabbit round 1). `main` already ignores every `ProviderData` part, so this path gives
+the `main` messages. All three callers of
 `items_to_messages` (`translate/mod.rs:232, 256`, `native.rs:57`) get the same items.
 
 **Terms.** A **source message** is one `Item::AssistantMessage` with the `toolUse` blocks that
@@ -401,7 +401,8 @@ blocks of one source message inside one wire assistant message.
 5. **Text pieces (SMA-854).** For each text block that keeps its slot and whose source is
    splittable, cut the joined text into pieces at the stored byte counts. Each piece gets the key
    of its text position. A message is splittable only when the byte counts add up to the joined
-   text exactly, and every cut is on a UTF-8 boundary. A blank piece (empty or whitespace-only) is
+   text exactly, and every cut is on a UTF-8 boundary. A text position of zero bytes gives no
+   piece. A blank piece (empty or whitespace-only) is
    never sent as its own block: it joins the next non-blank piece when no reasoning block lies
    between them, else the previous non-blank piece when no reasoning block lies between them. The
    joined piece keeps the key of the non-blank piece. When neither exists, the message is not

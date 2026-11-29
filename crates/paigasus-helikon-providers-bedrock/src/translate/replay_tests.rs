@@ -444,6 +444,43 @@ fn join_with_reasoning_tool_use_part_form() {
 }
 
 #[test]
+fn nested_tool_use_takes_slots_like_a_standalone_call() {
+    let nested = vec![
+        user(vec![text("q")]),
+        assistant(vec![block(0, "SIG_FAKE_1"), tool_pos(1, "t1")]),
+        assistant(vec![tool_use_part("t1")]),
+        res("t1"),
+        user(vec![text("next")]),
+    ];
+    let standalone = vec![
+        user(vec![text("q")]),
+        assistant(vec![block(0, "SIG_FAKE_1"), tool_pos(1, "t1")]),
+        call_item("t1"),
+        res("t1"),
+        user(vec![text("next")]),
+    ];
+    let out = replay(&nested).unwrap();
+    assert_eq!(out, replay(&standalone).unwrap());
+    assert!(out.to_string().contains("SIG_FAKE_1"));
+}
+
+#[test]
+fn nested_tool_use_after_a_new_user_turn_takes_no_old_position() {
+    let items = vec![
+        user(vec![text("q")]),
+        assistant(vec![block(0, "SIG_FAKE_1"), tool_pos(1, "t1")]),
+        call_item("t1"),
+        res("t1"),
+        user(vec![text("again")]),
+        assistant(vec![tool_use_part("t1")]),
+        res("t1"),
+        user(vec![text("next")]),
+    ];
+    let out = replay(&items).unwrap().to_string();
+    assert_eq!(out.matches("SIG_FAKE_1").count(), 1);
+}
+
+#[test]
 fn hand_off_transcript_with_reasoning_only_item() {
     let items = vec![
         user(vec![text("q")]),
@@ -856,9 +893,9 @@ fn blank_piece_sends_one_joined_block() {
 }
 
 #[test]
-fn empty_piece_sends_one_joined_block() {
-    // The empty piece (0) has no earlier text, and the block (1) lies
-    // between it and "Hi" (2). The merge is refused.
+fn empty_piece_is_skipped() {
+    // The zero-byte position (0) is not a piece. The block (1) comes
+    // before "Hi" (2).
     let items = [
         user(vec![text("q")]),
         assistant(vec![
@@ -870,7 +907,7 @@ fn empty_piece_sends_one_joined_block() {
         user(vec![text("next")]),
     ];
     let out = replay(&items).unwrap();
-    assert_eq!(out[1], msg("assistant", vec![tx("Hi"), rs("SIG_FAKE_1")]));
+    assert_eq!(out[1], msg("assistant", vec![rs("SIG_FAKE_1"), tx("Hi")]));
 }
 
 #[test]
@@ -1375,12 +1412,34 @@ mod round_trip {
 
     #[test]
     fn session_projection_round_trip() {
+        let wire_of = |items: Vec<Item>| {
+            let cfg = thinking_cfg(MODEL);
+            to_wire_json(&build_request(&cfg, &request_for(items), OutputPath::Native).unwrap())
+        };
         for sdk in [sonnet_shape(), interleaved_shape(), two_text_shape()] {
             let items = items_of(&events_of(sdk));
-            let direct = assistant_content(&turn2_wire(&items));
-            let through = assistant_content(&turn2_wire(&session_messages(&items)));
-            assert_eq!(through, direct);
-            assert!(through.to_string().contains("reasoningContent"));
+            let direct_items = turn2_items(&items);
+            // The projection holds the user input, the items and the results.
+            // Only the new user input goes after it.
+            let mut projected = session_messages(&items);
+            projected.push(user(vec![text("next")]));
+            let calls = direct_items
+                .iter()
+                .filter(|i| matches!(i, Item::ToolCall { .. }))
+                .count();
+            let results = |items: &[Item]| {
+                items
+                    .iter()
+                    .filter(|i| matches!(i, Item::ToolResult { .. }))
+                    .count()
+            };
+            assert_eq!(results(&projected), calls);
+            let direct = wire_of(direct_items);
+            let through = wire_of(projected);
+            assert_eq!(through["messages"], direct["messages"]);
+            assert!(assistant_content(&through)
+                .to_string()
+                .contains("reasoningContent"));
         }
     }
 }

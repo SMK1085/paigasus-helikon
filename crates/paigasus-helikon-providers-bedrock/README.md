@@ -62,7 +62,7 @@ The crate detects the model family from the Bedrock model ID and routes capabili
 
 | Family | Examples | Structured output | Forced tool choice |
 | --- | --- | --- | --- |
-| `Anthropic` | `anthropic.claude-*`, `us.anthropic.*`, `global.anthropic.*` | yes (forced-tool synthesis; native output on Sonnet 5.5 and Opus 5.5) | yes, except Sonnet 5.5 and Opus 5.5 |
+| `Anthropic` | `anthropic.claude-*`, `us.anthropic.*`, `global.anthropic.*` | yes (forced-tool synthesis; native output on Sonnet 5.5 and Opus 5.5, and on any Claude model with thinking on) | yes, except Sonnet 5.5 and Opus 5.5, and except any Claude handle with thinking on (it uses the native path from the first request) |
 | `AmazonNova` | `amazon.nova-*` | yes (forced-tool synthesis) | yes |
 | `Mistral` | `mistral.mistral-*` | yes (forced-tool synthesis) | yes |
 | `AmazonTitan` | `amazon.titan-*` | no (degrades to text) | no |
@@ -125,7 +125,7 @@ On this path, `JsonObject` degrades to text. User tools stay callable when `Json
 
 When a model's family does not support forced-tool-choice, a `JsonSchema` response format degrades silently to a text response; no error is returned.
 
-The stream delivers the reasoning text of a model as `ModelEvent::ReasoningDelta`. For Claude, you must turn thinking on first. See [Reasoning (Claude)](#reasoning-claude).
+The stream delivers the reasoning text of a model as `ModelEvent::ReasoningDelta` whenever the model returns reasoning text, whatever the setting. AWS documents adaptive thinking by default on Claude 5 models. The setting `extended_thinking` is for two other uses: to request reasoning, and to send the stored blocks back (replay). It is not needed to receive deltas. See [Reasoning (Claude)](#reasoning-claude).
 
 ### `ToolChoice::None` after a tool round
 
@@ -202,14 +202,16 @@ The beta `interleaved-thinking-2025-05-14` lets the model think again after a to
 
 The stream keeps each reasoning block and each redacted block as a `ContentPart::ProviderData` part with the key `PROVIDER_DATA_KEY` (`"bedrock"`). The next request sends the blocks back unchanged, with `Enabled` or `Adaptive`. The shape of the `data` is private and can change.
 
-- Bedrock checks the signature. It does not check the order, the reasoning text, the model or the inference profile that made the block.
+- The next request sends a stored block back only when a companion of its own response is in the same wire assistant message. The companion is the text block or the tool call of that response. When the response recorded tool positions, the companion must be a tool call that has a recorded position. A reasoning-only item with no such companion is not sent. The last assistant message of a request sends no reasoning.
+- In the probe, Bedrock did not check the order or the reasoning text. This is a probe result for the tested combinations only (2026-11-29, Sonnet 5.5 and Haiku 4.5). Do not rely on it for other models. Send the stored blocks back unchanged, and do not edit them.
+- Bedrock checks the signature. In the probe, it did not check the model or the inference profile that made the block.
 - In the probe, blocks from a `us.*` profile worked on a `global.*` profile. Blocks from Haiku 4.5 worked on Sonnet 5.5.
 - With `Adaptive`, the provider sends `drop_block`. The probe accepted this on Sonnet 5.5, Sonnet 4.6 and Opus 4.6. The probe could not show that the API drops a block after a changed history.
 - Data under `"anthropic"` is not sent to Bedrock. Data under `"bedrock"` is not sent to the Anthropic provider.
 
 ### Forced tool choice
 
-With thinking on, Claude rejects a forced tool choice. So the handle uses the native path from the first request. The crate omits `ToolChoice::Required` and `ToolChoice::Tool` and logs a notice. `ResponseFormat::JsonObject` degrades to text. The two conflict errors of the native path do not apply.
+With thinking on, Claude rejects a forced tool choice. So the handle uses the native path from the first request. The crate omits `ToolChoice::Required` and `ToolChoice::Tool` and logs a notice. `ResponseFormat::JsonObject` degrades to text. The structured-output conflict errors belong to the forced-tool path, so they do not apply here. The native path still returns an error for `ToolChoice::Tool` with a name that is not a defined tool. It also still returns an error for `ToolChoice::Required` with no tools and no structured response format.
 
 ### The `maxTokens` rule
 

@@ -172,10 +172,10 @@ def run(model, messages, system, extra, stream=False, tools=True):
             r["content"] = content
     except ClientError as e:
         r["status"] = e.response["ResponseMetadata"]["HTTPStatusCode"]
-        r["err"] = e.response["Error"]["Code"] + ": " + e.response["Error"]["Message"][:300]
+        r["err"] = e.response["Error"]["Code"] + ": " + mask_account(e.response["Error"]["Message"])[:300]
     except Exception as e:  # stream-level errors
         r["status"] = -1
-        r["err"] = f"{type(e).__name__}: {str(e)[:300]}"
+        r["err"] = f"{type(e).__name__}: {mask_account(str(e))[:300]}"
     return r
 
 

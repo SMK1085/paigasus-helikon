@@ -10,14 +10,12 @@ pub(crate) mod response_format;
 pub(crate) mod tool_choice_none;
 pub(crate) mod tools;
 
-use std::borrow::Cow;
-
 use aws_sdk_bedrockruntime::types::{
     AnyToolChoice, AutoToolChoice, InferenceConfiguration, Message, OutputConfig,
     SpecificToolChoice, SystemContentBlock, Tool, ToolChoice as BedrockToolChoice,
     ToolConfiguration,
 };
-use paigasus_helikon_core::{ContentPart, Item, ModelError, ModelRequest, ToolChoice};
+use paigasus_helikon_core::{Item, ModelError, ModelRequest, ToolChoice};
 
 use crate::builder::Config;
 use crate::family::ModelFamily; // used by translate_tool_choice
@@ -199,20 +197,11 @@ pub(crate) fn build_request(
     Ok(prepared)
 }
 
-/// `true` when an assistant message holds a `ProviderData` part of this crate.
-fn has_bedrock_parts(items: &[Item]) -> bool {
-    items.iter().any(|item| match item {
-        Item::AssistantMessage { content, .. } => content.iter().any(|p| {
-            matches!(p, ContentPart::ProviderData { provider, .. }
-                if provider == crate::PROVIDER_DATA_KEY)
-        }),
-        _ => false,
-    })
-}
-
 /// Copy of `items` without the `ProviderData` parts of this crate.
 ///
-/// Every other part and item stays as it is.
+/// Every other part and item stays as it is. Only tests use it: the pass with
+/// no replay ignores these parts.
+#[cfg(test)]
 pub(crate) fn strip_bedrock_parts(items: &[Item]) -> Vec<Item> {
     items
         .iter()
@@ -221,7 +210,7 @@ pub(crate) fn strip_bedrock_parts(items: &[Item]) -> Vec<Item> {
                 content: content
                     .iter()
                     .filter(|p| {
-                        !matches!(p, ContentPart::ProviderData { provider, .. }
+                        !matches!(p, paigasus_helikon_core::ContentPart::ProviderData { provider, .. }
                             if provider == crate::PROVIDER_DATA_KEY)
                     })
                     .cloned()
@@ -235,11 +224,12 @@ pub(crate) fn strip_bedrock_parts(items: &[Item]) -> Vec<Item> {
 
 /// The history of one request, gated on the thinking setting.
 ///
-/// With thinking off, the provider sends no reasoning block back. The history
-/// then builds as if it had no provider data of this crate.
+/// With thinking off, the provider sends no reasoning block back. The pass with
+/// no replay reads no `ProviderData` part of this crate, so the history builds
+/// as if it had none.
 pub(crate) struct History<'a> {
-    /// The items to translate. Stripped when `replay` is `false`.
-    pub(crate) items: Cow<'a, [Item]>,
+    /// The items to translate.
+    pub(crate) items: &'a [Item],
     /// `true` when thinking is on and the history may carry reasoning blocks.
     pub(crate) replay: bool,
 }
@@ -248,11 +238,6 @@ impl<'a> History<'a> {
     /// Apply the gate: `replay` follows the thinking setting of `cfg`.
     pub(crate) fn new(cfg: &Config, items: &'a [Item]) -> Self {
         let replay = cfg.reasoning.is_thinking();
-        let items = if replay || !has_bedrock_parts(items) {
-            Cow::Borrowed(items)
-        } else {
-            Cow::Owned(strip_bedrock_parts(items))
-        };
         Self { items, replay }
     }
 
@@ -262,9 +247,9 @@ impl<'a> History<'a> {
     /// The message errors of `items_to_messages`.
     pub(crate) fn translate(&self) -> Result<TranslatedMessages, ModelError> {
         if self.replay {
-            items_to_messages_with_replay(&self.items)
+            items_to_messages_with_replay(self.items)
         } else {
-            items_to_messages(&self.items)
+            items_to_messages(self.items)
         }
     }
 }
@@ -794,28 +779,6 @@ mod tests {
         });
         assert!(History::new(&enabled, &items).replay);
         assert!(History::new(&cfg_with(ExtendedThinking::Adaptive), &items).replay);
-    }
-
-    #[test]
-    fn disabled_history_without_bedrock_parts_is_borrowed() {
-        use crate::settings::ExtendedThinking;
-        let items = vec![
-            user_text("hi"),
-            Item::AssistantMessage {
-                content: vec![ContentPart::Text { text: "a".into() }, other_part()],
-                agent: None,
-            },
-        ];
-        let off = cfg_with(ExtendedThinking::Disabled);
-        assert!(matches!(History::new(&off, &items).items, Cow::Borrowed(_)));
-        let with_bedrock = vec![Item::AssistantMessage {
-            content: vec![bedrock_part(None)],
-            agent: None,
-        }];
-        assert!(matches!(
-            History::new(&off, &with_bedrock).items,
-            Cow::Owned(_)
-        ));
     }
 
     #[test]

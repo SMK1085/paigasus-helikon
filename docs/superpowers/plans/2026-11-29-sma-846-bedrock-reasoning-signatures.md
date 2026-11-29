@@ -378,7 +378,7 @@ Steps:
 
 - `bytes` is never missing, so there is no `MissingBytes`.
 - Pieces exist only for a source with a valid `Block` part and two or more `Text` positions, and only when the item has exactly one non-empty `Text` part.
-- After `split_plan` succeeds, a blank piece (empty or whitespace-only, `is_blank`) joins the next non-blank piece when no reasoning block lies between them, else the previous one under the same condition; it keeps that piece's key. When neither exists, `BlankPiece`: the message is not splittable and sends one joined text block. (Anthropic drops an empty piece and keeps a whitespace piece; Bedrock never sends either alone. Revised after the local CodeRabbit review.)
+- After `split_plan` succeeds, a blank piece (empty or whitespace-only, `is_blank`) joins the next non-blank piece when no reasoning block lies between them, else the previous one under the same condition; it keeps that piece's key. A text position of zero bytes gives no piece. When neither exists, `BlankPiece`: the message is not splittable and sends one joined text block. (Anthropic drops an empty piece and keeps a whitespace piece; Bedrock never sends either alone. Revised after the local CodeRabbit review.)
 - A blank joined text has no text block, so no carrier and no pieces (as `main`).
 - The carrier is the text block. `expand_pieces` runs in `finish_pass` step (2), only for a block that still has its slot: it replaces the text block with one `ContentBlock::Text` for each piece, each with `Slot { key: piece_key, ..slot }`. A block with no slot keeps one joined block.
 - The debug lines hold the reason, the count of positions and the byte length only.

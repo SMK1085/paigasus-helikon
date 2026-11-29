@@ -411,6 +411,21 @@ fn translate_pass(items: &[Item], replay: bool, stripped: &HashSet<usize>) -> Pa
                 } else {
                     None
                 };
+                // An assistant message with no source of its own and only
+                // `ToolUse` blocks is the nested form of `Item::ToolCall`.
+                // It takes its slots from the active source.
+                let nested_call = source.is_none()
+                    && replay
+                    && !content.is_empty()
+                    && content.iter().all(|p| match p {
+                        ContentPart::ToolUse { .. } => true,
+                        ContentPart::Text { text } => is_blank(text),
+                        ContentPart::Reasoning { .. } | ContentPart::ProviderData { .. } => true,
+                        _ => false,
+                    })
+                    && content
+                        .iter()
+                        .any(|p| matches!(p, ContentPart::ToolUse { .. }));
                 // The reasoning blocks go first, so that the control flow
                 // sees them; the final sort puts them in response order.
                 let mut blocks: Vec<WireBlock> = Vec::new();
@@ -437,10 +452,19 @@ fn translate_pass(items: &[Item], replay: bool, stripped: &HashSet<usize>) -> Pa
                             name,
                             args,
                         } => {
-                            let slot = source.as_mut().map(|(s, _, _)| Slot {
-                                group: i,
-                                key: s.tool_key(call_id),
-                            });
+                            let slot = match source.as_mut() {
+                                Some((s, _, _)) => Some(Slot {
+                                    group: i,
+                                    key: s.tool_key(call_id),
+                                }),
+                                None if nested_call => current.and_then(|g| {
+                                    sources.get_mut(&g).map(|s| Slot {
+                                        group: g,
+                                        key: s.tool_key(call_id),
+                                    })
+                                }),
+                                None => None,
+                            };
                             blocks.push(WireBlock::slotted(
                                 tool_use_block(call_id, name, args),
                                 slot,
@@ -470,7 +494,7 @@ fn translate_pass(items: &[Item], replay: bool, stripped: &HashSet<usize>) -> Pa
                         sources.insert(i, s);
                         current = Some(i);
                     }
-                    None if !blocks.is_empty() => current = None,
+                    None if !blocks.is_empty() && !nested_call => current = None,
                     None => {}
                 }
                 // An assistant item with no blocks acts as if it were absent:
@@ -694,7 +718,8 @@ enum SplitRefusal {
 /// message. `block_indexes` holds the indexes of the reasoning and redacted
 /// blocks (a subset of `other_indexes`).
 ///
-/// A blank piece is never a block of its own. It merges into the next piece
+/// A zero-byte position gives no piece. A blank piece is never a block of its
+/// own. It merges into the next piece
 /// that is not blank, when no block index lies between them. Else it merges
 /// into the previous piece that is not blank, with the same condition. Else
 /// the plan is refused. A merged piece keeps the index of the piece that is
@@ -720,7 +745,11 @@ fn split_plan(
     for (index, bytes) in positions {
         let len = usize::try_from(*bytes).map_err(|_| SplitRefusal::SumMismatch)?;
         let end = start.checked_add(len).ok_or(SplitRefusal::SumMismatch)?;
-        cuts.push((*index, start..end));
+        // A zero-byte position is not a piece. It gives no block and no
+        // barrier.
+        if len > 0 {
+            cuts.push((*index, start..end));
+        }
         start = end;
     }
     if start != text.len() {
@@ -2085,13 +2114,17 @@ mod tests {
     }
 
     #[test]
+    fn split_plan_skips_a_zero_byte_position() {
+        assert_eq!(
+            split_plan("Hi", &[(0, 0), (2, 2)], &[1], &[1]),
+            Ok(vec![(2, 0..2)])
+        );
+    }
+
+    #[test]
     fn split_plan_refuses_a_blank_piece() {
         assert_eq!(
             split_plan("Hi\n\n", &[(0, 2), (2, 2)], &[1], &[1]),
-            Err(SplitRefusal::BlankPiece)
-        );
-        assert_eq!(
-            split_plan("Hi", &[(0, 0), (2, 2)], &[1], &[1]),
             Err(SplitRefusal::BlankPiece)
         );
         // A blank piece between a block and a toolUse, with no later text.

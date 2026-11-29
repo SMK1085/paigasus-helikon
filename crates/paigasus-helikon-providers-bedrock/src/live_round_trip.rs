@@ -126,6 +126,10 @@ async fn run_turn(model: &dyn Model, request: ModelRequest, label: &str) -> Mode
     while let Some(event) = stream.next().await {
         acc.observe(&event.unwrap_or_else(|e| panic!("{label}: stream error: {e}")));
     }
+    assert!(
+        acc.finish_seen(),
+        "{label}: the stream ended with no Finish event"
+    );
     acc.finish()
         .unwrap_or_else(|e| panic!("{label}: the turn does not assemble: {e}"))
 }
@@ -215,16 +219,36 @@ fn second_request(first: &ModelRequest, items: &[Item]) -> ModelRequest {
     request
 }
 
-/// Run turn 1 up to 3 times, until the turn has a tool call and a reasoning
-/// block. The model can skip thinking by choice.
-async fn first_turn(model: &dyn Model, request: &ModelRequest, label: &str) -> ModelTurn {
+/// Run turn 1 up to 3 times, until the turn has a tool call and the blocks
+/// satisfy `ready`. The model can skip thinking by choice.
+async fn first_turn(
+    model: &dyn Model,
+    request: &ModelRequest,
+    label: &str,
+    ready: fn(&[ReasoningBlock]) -> bool,
+) -> ModelTurn {
     for _ in 0..3 {
         let turn = run_turn(model, request.clone(), "turn 1").await;
-        if !tool_calls(&turn.items).is_empty() && !blocks_of_items(&turn.items).is_empty() {
+        if !tool_calls(&turn.items).is_empty() && ready(&blocks_of_items(&turn.items)) {
             return turn;
         }
     }
-    panic!("turn 1 had no tool call and reasoning block after 3 tries ({label})");
+    panic!("turn 1 had no tool call and the needed reasoning blocks after 3 tries ({label})");
+}
+
+/// At least one signed reasoning text block.
+fn has_signed_text(blocks: &[ReasoningBlock]) -> bool {
+    !signatures(blocks).is_empty()
+}
+
+/// At least one redacted block.
+fn has_redacted(blocks: &[ReasoningBlock]) -> bool {
+    redacted_count(blocks) > 0
+}
+
+/// At least one block of any kind.
+fn has_any_block(blocks: &[ReasoningBlock]) -> bool {
+    !blocks.is_empty()
 }
 
 fn assert_turn_ok(turn: &ModelTurn, label: &str) {
@@ -246,7 +270,7 @@ async fn live_sonnet_adaptive_round_trip() {
     };
     let model = make_model(&id, ExtendedThinking::Adaptive, Some(Effort::Max), None).await;
     let first = first_request(BASE_PROMPT);
-    let turn1 = first_turn(&model, &first, "sonnet adaptive").await;
+    let turn1 = first_turn(&model, &first, "sonnet adaptive", has_signed_text).await;
     let sigs = signatures(&blocks_of_items(&turn1.items));
     assert!(
         !sigs.is_empty(),
@@ -286,7 +310,7 @@ async fn live_haiku_interleaved_thinks_after_tool_result() {
     )
     .await;
     let first = first_request(BASE_PROMPT);
-    let turn1 = first_turn(&model, &first, "haiku interleaved").await;
+    let turn1 = first_turn(&model, &first, "haiku interleaved", has_any_block).await;
     let second = second_request(&first, &turn1.items);
     let turn2 = run_turn(&model, second, "turn 2").await;
     assert_turn_ok(&turn2, "turn 2");
@@ -313,7 +337,7 @@ async fn live_haiku_redacted_round_trip() {
     )
     .await;
     let first = first_request(&format!("{REDACT_TRIGGER} {BASE_PROMPT}"));
-    let turn1 = first_turn(&model, &first, "haiku redacted").await;
+    let turn1 = first_turn(&model, &first, "haiku redacted", has_redacted).await;
     let sent1 = redacted_count(&blocks_of_items(&turn1.items));
     assert!(
         sent1 >= 1,
