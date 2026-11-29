@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.9](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-litellm-v0.3.8...paigasus-helikon-providers-litellm-v0.3.9) - 2026-11-29
+
+### Other
+
+- *(providers)* SMA-873 record the live probes of the malformed-output stop reasons ([#414](https://github.com/SMK1085/paigasus-helikon/pull/414))
+
 ## [0.3.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-litellm-v0.3.7...paigasus-helikon-providers-litellm-v0.3.8) - 2026-11-29
 
 ### Other
