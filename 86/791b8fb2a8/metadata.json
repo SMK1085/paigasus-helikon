@@ -1,0 +1,51 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "86791b8fb2a8",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-872-decide-where-a-cancel-stops-tool-calls-and",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-core/src/graph.rs",
+    "crates/paigasus-helikon-core/src/swarm.rs",
+    "crates/paigasus-helikon-core/tests/graph.rs",
+    "crates/paigasus-helikon-core/tests/swarm.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/86/791b8fb2a8/0/metadata.json",
+      "transcript": "/86/791b8fb2a8/0/full.jsonl",
+      "compact_transcript": "/86/791b8fb2a8/0/transcript.jsonl",
+      "content_hash": "/86/791b8fb2a8/0/content_hash.txt",
+      "prompt": "/86/791b8fb2a8/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 9943,
+    "cache_read_tokens": 1024268,
+    "output_tokens": 5122,
+    "api_call_count": 6,
+    "subagent_tokens": {
+      "input_tokens": 34,
+      "cache_creation_tokens": 157210,
+      "cache_read_tokens": 1351189,
+      "output_tokens": 13830,
+      "api_call_count": 17
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 60,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 60,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
