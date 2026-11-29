@@ -22,7 +22,6 @@ impl ToolNameRestore {
     /// The map is empty when the model does not remove leading underscores.
     /// Returns an error when two different declared names are equal after the
     /// leading underscores are removed.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used from Task 4"))]
     pub(crate) fn for_request<'a>(
         model_id: &str,
         names: impl IntoIterator<Item = &'a str>,

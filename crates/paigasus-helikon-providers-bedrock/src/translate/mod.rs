@@ -28,6 +28,7 @@ use crate::translate::request::{
 use crate::translate::response_format::{synthesize, Synthesized};
 use crate::translate::schema::Ruleset;
 use crate::translate::tool_choice_none::{apply_tool_choice_none, has_tool_round};
+use crate::translate::tool_names::ToolNameRestore;
 use crate::translate::tools::{partition_tools, placeholder_spec, ToolSet, SYNTHESIZED_TOOL_NAME};
 
 /// A fully-assembled Bedrock Converse request, ready to send.
@@ -57,6 +58,10 @@ pub(crate) struct PreparedConverse {
     pub(crate) notices: Vec<NativeNotice>,
     /// The fields for `additionalModelRequestFields`.
     pub(crate) additional: AdditionalFields,
+    /// Maps a tool name that a Nova 1 model returned without its leading
+    /// underscores back to the declared name. Empty on every other path.
+    #[cfg_attr(not(test), expect(dead_code, reason = "used from Task 5"))]
+    pub(crate) tool_names: ToolNameRestore,
 }
 
 impl PreparedConverse {
@@ -324,6 +329,7 @@ fn build_prepared(
             output_config: None,
             notices: Vec::new(),
             additional: outcome.additional,
+            tool_names: ToolNameRestore::default(),
         });
     }
 
@@ -332,6 +338,8 @@ fn build_prepared(
 
     // Split the user tools (also validates the reserved name).
     let set = partition_tools(&req.tools, ruleset, cfg.sends_typed_tools())?;
+    let tool_names =
+        ToolNameRestore::for_request(&cfg.model_id, req.tools.iter().map(|t| t.name.as_str()))?;
 
     // Synthesize structured output tool (if applicable).
     let Synthesized {
@@ -415,6 +423,7 @@ fn build_prepared(
         output_config: None,
         notices: Vec::new(),
         additional,
+        tool_names,
     })
 }
 
@@ -839,6 +848,102 @@ mod tests {
         Item::UserMessage {
             content: vec![ContentPart::Text { text: s.to_owned() }],
         }
+    }
+
+    // ── Nova 1 leading-underscore tool names (SMA-877) ────────────────────────
+
+    fn tools_req(names: &[&str]) -> ModelRequest {
+        let mut req = ModelRequest::new();
+        req.messages = vec![user_text("hi")];
+        req.tools = names
+            .iter()
+            .map(|n| ToolDef::new(*n, "A tool", json!({"type": "object"})))
+            .collect();
+        req
+    }
+
+    #[test]
+    fn nova_1_collision_fails_at_build() {
+        let req = tools_req(&["x", "_x"]);
+        let err = build(&make_cfg("eu.amazon.nova-pro-v1:0"), &req).unwrap_err();
+        assert!(err.to_string().contains("leading underscores"), "{err}");
+    }
+
+    #[test]
+    fn nova_2_and_claude_accept_the_same_tool_set() {
+        let req = tools_req(&["x", "_x"]);
+        for id in [
+            "global.amazon.nova-2-lite-v1:0",
+            "eu.anthropic.claude-haiku-4-5-20251001-v1:0",
+        ] {
+            let p = build(&make_cfg(id), &req).unwrap();
+            assert!(p.tool_names.is_empty(), "{id}");
+        }
+    }
+
+    #[test]
+    fn nova_1_sends_the_declared_name_and_keeps_a_map() {
+        let req = tools_req(&["_x_tool"]);
+        let p = build(&make_cfg("eu.amazon.nova-pro-v1:0"), &req).unwrap();
+        let w = to_wire_json(&p);
+        assert_eq!(w["toolConfig"]["tools"][0]["toolSpec"]["name"], "_x_tool");
+        assert_eq!(p.tool_names.restore("x_tool"), Some("_x_tool"));
+    }
+
+    #[test]
+    fn nova_1_tool_choice_tool_name_is_unchanged() {
+        let mut req = tools_req(&["_x_tool"]);
+        req.model_settings.tool_choice = Some(ToolChoice::Tool {
+            name: "_x_tool".to_owned(),
+        });
+        let p = build(&make_cfg("eu.amazon.nova-pro-v1:0"), &req).unwrap();
+        let w = to_wire_json(&p);
+        assert_eq!(w["toolConfig"]["toolChoice"]["tool"]["name"], "_x_tool");
+    }
+
+    #[test]
+    fn family_override_does_not_change_nova_1_detection() {
+        let mut cfg = make_cfg("amazon.nova-pro-v1:0");
+        cfg.family = ModelFamily::Mistral;
+        let req = tools_req(&["x", "_x"]);
+        let err = build(&cfg, &req).unwrap_err();
+        assert!(err.to_string().contains("leading underscores"), "{err}");
+    }
+
+    #[test]
+    fn opaque_arn_with_nova_override_gets_no_map() {
+        let arn =
+            "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/a1b2c3d4e5f6";
+        let mut cfg = make_cfg(arn);
+        cfg.family = ModelFamily::AmazonNova;
+        let req = tools_req(&["x", "_x"]);
+        let p = build(&cfg, &req).unwrap();
+        assert!(p.tool_names.is_empty());
+    }
+
+    #[test]
+    fn tool_choice_none_with_history_skips_the_collision_check() {
+        let mut req = tools_req(&["x", "_x"]);
+        req.messages = vec![
+            user_text("go"),
+            Item::AssistantMessage {
+                content: vec![ContentPart::ToolUse {
+                    call_id: "tu_1".to_owned(),
+                    name: "x".to_owned(),
+                    args: json!({}),
+                }],
+                agent: None,
+            },
+            Item::ToolResult {
+                call_id: "tu_1".to_owned(),
+                content: vec![ContentPart::Text {
+                    text: "done".to_owned(),
+                }],
+            },
+        ];
+        req.model_settings.tool_choice = Some(ToolChoice::None);
+        let p = build(&make_cfg("eu.amazon.nova-pro-v1:0"), &req).unwrap();
+        assert!(p.tool_names.is_empty());
     }
 
     #[test]
