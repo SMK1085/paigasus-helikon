@@ -9,12 +9,13 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use paigasus_helikon_core::{
-    open_deferrals, project, Agent, AgentEvent, AgentInput, CancellationToken, CheckpointDecision,
-    ContentPart, FinishReason, Hook, HookDecision, HookEvent, Item, LlmAgent, MemorySession,
-    ModelError, ModelEvent, PermissionDecision, PermissionPolicy, RunConfig, RunContext, RunError,
-    Runner, Session, SessionEvent, StopReason, Tool, ToolContext, ToolError, ToolOutput,
-    TurnBoundary, TurnCheckpoint,
+    open_deferrals, project, Agent, AgentEvent, AgentInput, ApprovalHandler, ApprovalOutcome,
+    CancellationToken, CheckpointDecision, ContentPart, FinishReason, Hook, HookDecision,
+    HookEvent, Item, LlmAgent, MemorySession, ModelError, ModelEvent, PermissionDecision,
+    PermissionPolicy, RunConfig, RunContext, RunError, Runner, Session, SessionEvent, StopReason,
+    Tool, ToolContext, ToolError, ToolOutput, TurnBoundary, TurnCheckpoint,
 };
+use paigasus_helikon_deferral_testkit::{assert_tool_calls_paired, RequestLog};
 use paigasus_helikon_runtime_tokio::TokioRunner;
 
 use common::{
@@ -842,4 +843,297 @@ async fn consumer_cancel_on_tool_output_skips_the_checkpoint() {
         ),
         "last event must be the cancel terminal: {events:?}"
     );
+}
+
+/// Counts `PreToolUse` events. On the first one it fires the run token
+/// (`ctx.cancel().cancel()`), and returns `Deny { reason }` when `deny` is set.
+struct CancelOnFirstPreToolUse {
+    seen: AtomicUsize,
+    deny: Option<String>,
+}
+
+impl CancelOnFirstPreToolUse {
+    fn new(deny: Option<String>) -> Arc<Self> {
+        Arc::new(Self {
+            seen: AtomicUsize::new(0),
+            deny,
+        })
+    }
+
+    fn seen(&self) -> usize {
+        self.seen.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl Hook<()> for CancelOnFirstPreToolUse {
+    async fn on_event(&self, ctx: &RunContext<()>, event: &HookEvent) -> HookDecision {
+        if matches!(event, HookEvent::PreToolUse { .. }) {
+            if self.seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                ctx.cancel().cancel();
+            }
+            if let Some(reason) = &self.deny {
+                return HookDecision::Deny {
+                    reason: reason.clone(),
+                };
+            }
+        }
+        HookDecision::Allow
+    }
+}
+
+/// Returns `PermissionDecision::AskUser { prompt: "ok?" }` for every call.
+struct AskAll;
+
+#[async_trait]
+impl PermissionPolicy<()> for AskAll {
+    async fn check(
+        &self,
+        _ctx: &RunContext<()>,
+        _tool: &str,
+        _args: &serde_json::Value,
+    ) -> PermissionDecision {
+        PermissionDecision::AskUser {
+            prompt: "ok?".to_owned(),
+        }
+    }
+}
+
+/// Counts `decide` calls, fires `cancel` when set, returns `ApprovalOutcome::Allow`.
+struct CountingApproval {
+    calls: AtomicUsize,
+    cancel: Option<CancellationToken>,
+}
+
+impl CountingApproval {
+    fn new(cancel: Option<CancellationToken>) -> Arc<Self> {
+        Arc::new(Self {
+            calls: AtomicUsize::new(0),
+            cancel,
+        })
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl ApprovalHandler for CountingApproval {
+    async fn decide(
+        &self,
+        _tool: &str,
+        _prompt: &str,
+        _args: &serde_json::Value,
+    ) -> ApprovalOutcome {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(c) = &self.cancel {
+            c.cancel();
+        }
+        ApprovalOutcome::Allow
+    }
+}
+
+/// Goal 1: a hook that cancels in `PreToolUse` runs no tool and asks no user.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_in_pre_tool_use_hook_runs_no_tool() {
+    let token = CancellationToken::new();
+    let model = CancelScriptModel::new(token.clone(), vec![tool_call_turn("count")]);
+    let tool = CountingTool::new(None);
+    let agent = text_agent(model, vec![tool.clone() as Arc<dyn Tool<()>>]);
+    let hook = CancelOnFirstPreToolUse::new(None);
+    let approval = CountingApproval::new(None);
+    let ctx = run_context_with_cancel_and_hooks(token, vec![hook.clone() as Arc<dyn Hook<()>>])
+        .with_permission_policy(Arc::new(AskAll))
+        .with_approval_handler(approval.clone() as Arc<dyn ApprovalHandler>);
+    let res = TokioRunner
+        .run(
+            &agent,
+            ctx,
+            AgentInput::from_user_text("go"),
+            RunConfig::default(),
+        )
+        .await;
+    assert!(matches!(res, Err(RunError::Cancelled)), "got {res:?}");
+    assert_eq!(tool.calls(), 0);
+    assert_eq!(approval.calls(), 0, "no approval after the cancel");
+}
+
+/// Goal 1: an approval handler that cancels stops the call before it runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_in_approval_handler_runs_no_tool() {
+    let token = CancellationToken::new();
+    let model = CancelScriptModel::new(token.clone(), vec![tool_call_turn("count")]);
+    let tool = CountingTool::new(None);
+    let agent = text_agent(model, vec![tool.clone() as Arc<dyn Tool<()>>]);
+    let approval = CountingApproval::new(Some(token.clone()));
+    let ctx = run_context_with_cancel(token)
+        .with_permission_policy(Arc::new(AskAll))
+        .with_approval_handler(approval.clone() as Arc<dyn ApprovalHandler>);
+    let res = TokioRunner
+        .run(
+            &agent,
+            ctx,
+            AgentInput::from_user_text("go"),
+            RunConfig::default(),
+        )
+        .await;
+    assert!(matches!(res, Err(RunError::Cancelled)), "got {res:?}");
+    assert_eq!(approval.calls(), 1);
+    assert_eq!(tool.calls(), 0);
+}
+
+/// Goal 2: a cancel in the hook of the first call skips the next call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_in_first_call_hook_skips_sibling_call() {
+    let token = CancellationToken::new();
+    let model = CancelScriptModel::new(token.clone(), vec![two_call_turn("count", "count")]);
+    let tool = CountingTool::new(None);
+    let agent = text_agent(model, vec![tool.clone() as Arc<dyn Tool<()>>]);
+    let hook = CancelOnFirstPreToolUse::new(None);
+    let ctx = run_context_with_cancel_and_hooks(token, vec![hook.clone() as Arc<dyn Hook<()>>]);
+    let res = TokioRunner
+        .run(&agent, ctx, AgentInput::from_user_text("go"), limit_one())
+        .await;
+    assert!(matches!(res, Err(RunError::Cancelled)), "got {res:?}");
+    assert_eq!(hook.seen(), 1, "the second call must not reach its hook");
+    assert_eq!(tool.calls(), 0);
+}
+
+/// Goal 7: a skipped call is closed as cancelled; a finished call keeps its result.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skipped_call_is_closed_as_cancelled() {
+    let token = CancellationToken::new();
+    let model = CancelScriptModel::new(token.clone(), vec![two_call_turn("first", "second")]);
+    let first = CountingTool::named("first", Some(token.clone()));
+    let second = CountingTool::named("second", None);
+    let agent = text_agent(
+        model,
+        vec![
+            first.clone() as Arc<dyn Tool<()>>,
+            second.clone() as Arc<dyn Tool<()>>,
+        ],
+    );
+    let session = Arc::new(MemorySession::new());
+    let res = TokioRunner
+        .run(
+            &agent,
+            run_context_with_session_and_cancel(session.clone() as Arc<dyn Session>, token),
+            AgentInput::from_user_text("go"),
+            limit_one(),
+        )
+        .await;
+    assert!(matches!(res, Err(RunError::Cancelled)), "got {res:?}");
+    assert_eq!(second.calls(), 0);
+    let log = session.events(None).await.unwrap();
+    assert_eq!(returned_texts(&log, "c1"), vec![CANCELLED.to_owned()]);
+    let first_texts = returned_texts(&log, "c0");
+    assert_eq!(first_texts.len(), 1, "{first_texts:?}");
+    assert_ne!(first_texts[0], CANCELLED);
+}
+
+/// Review Focus 1: a deny result that exists keeps its text after a cancel.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deny_after_cancel_keeps_the_deny_result() {
+    let token = CancellationToken::new();
+    let model = CancelScriptModel::new(token.clone(), vec![tool_call_turn("count")]);
+    let tool = CountingTool::new(None);
+    let agent = text_agent(model, vec![tool.clone() as Arc<dyn Tool<()>>]);
+    let hook = CancelOnFirstPreToolUse::new(Some("no".into()));
+    let session = Arc::new(MemorySession::new());
+    let ctx = run_context_with_cancel_and_hooks(token, vec![hook.clone() as Arc<dyn Hook<()>>])
+        .with_session(session.clone() as Arc<dyn Session>);
+    let res = TokioRunner
+        .run(
+            &agent,
+            ctx,
+            AgentInput::from_user_text("go"),
+            RunConfig::default(),
+        )
+        .await;
+    assert!(matches!(res, Err(RunError::Cancelled)), "got {res:?}");
+    assert_eq!(tool.calls(), 0);
+    let log = session.events(None).await.unwrap();
+    assert_eq!(
+        returned_texts(&log, "c0"),
+        vec!["blocked by PreToolUse hook: no".to_owned()]
+    );
+}
+
+/// A tool that cancels its own `ToolContext` token.
+struct SelfCancelTool {
+    schema: serde_json::Value,
+}
+
+#[async_trait]
+impl Tool<()> for SelfCancelTool {
+    fn name(&self) -> &str {
+        "self_cancel"
+    }
+    fn description(&self) -> &str {
+        "cancels its own token"
+    }
+    fn schema(&self) -> &serde_json::Value {
+        &self.schema
+    }
+    async fn invoke(
+        &self,
+        ctx: &ToolContext<()>,
+        _args: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        ctx.cancel().cancel();
+        Ok(ToolOutput::new(serde_json::json!({"ok": true})))
+    }
+}
+
+/// Goal 11: the tool token is not the run token. A tool that cancels its own
+/// token does not skip the next call and does not end the run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tool_cancelling_its_own_token_does_not_end_the_run() {
+    let call = |id: &str, name: &str| ModelEvent::ToolCallDelta {
+        call_id: id.into(),
+        name: Some(name.into()),
+        args_delta: "{}".into(),
+    };
+    let model = RequestLog::with_scripts(vec![
+        vec![
+            call("c0", "self_cancel"),
+            call("c1", "count"),
+            ModelEvent::Finish {
+                reason: FinishReason::ToolCalls,
+            },
+        ],
+        vec![
+            ModelEvent::TokenDelta {
+                text: "done".into(),
+            },
+            ModelEvent::Finish {
+                reason: FinishReason::Stop,
+            },
+        ],
+    ]);
+    let count = CountingTool::new(None);
+    let agent = text_agent(
+        model.clone(),
+        vec![
+            Arc::new(SelfCancelTool {
+                schema: serde_json::json!({"type": "object"}),
+            }) as Arc<dyn Tool<()>>,
+            count.clone() as Arc<dyn Tool<()>>,
+        ],
+    );
+    let res = TokioRunner
+        .run(
+            &agent,
+            common::noop_run_context(),
+            AgentInput::from_user_text("go"),
+            limit_one(),
+        )
+        .await;
+    let r = res.expect("the run completes");
+    assert_eq!(r.stop_reason, StopReason::Completed);
+    assert_eq!(r.final_output, "done");
+    assert_eq!(count.calls(), 1);
+    assert_eq!(model.requests().len(), 2);
+    assert_tool_calls_paired(&model.requests()[1].messages);
 }

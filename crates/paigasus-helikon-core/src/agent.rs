@@ -605,6 +605,9 @@ enum ConcurrentOutcome {
     Done(crate::ToolCallOutcome),
     /// The call was deferred and did not run. Holds the raw effective args.
     Deferred(crate::PendingToolCall),
+    /// The call did not run because the run token fired. It gets no result in
+    /// the stream; the session closes it as cancelled.
+    NotRun { call_id: String },
 }
 
 /// Map one event of a handoff child run to the event that the parent
@@ -654,7 +657,8 @@ fn reyield_child_event(
 
 /// The `tool.execute` span of one tool call. `resumed` marks a resumed
 /// deferred call (`paigasus.tool.resumed = true`); a normal call leaves that
-/// field empty, so it is not exported.
+/// field empty, so it is not exported. A call that did not run because the run
+/// token fired sets `paigasus.tool.not_run = true`.
 pub(crate) fn tool_execute_span(
     parent: &tracing::Span,
     name: &str,
@@ -669,6 +673,7 @@ pub(crate) fn tool_execute_span(
         gen_ai.operation.name = "execute_tool",
         gen_ai.tool.name = %name,
         paigasus.tool.resumed = tracing::field::Empty,
+        paigasus.tool.not_run = tracing::field::Empty,
         otel.status_code = tracing::field::Empty,
     );
     span.record("otel.name", format!("execute_tool {name}").as_str());
@@ -763,6 +768,10 @@ where
     let secrets = crate::redaction::SecretSet::from_env_and_extra(interceptors.ctx.extra_secrets());
     let handoff_path = interceptors.ctx.handoff_path();
 
+    // The run token, never the tool token: a tool that cancels its own
+    // `ToolContext` does not end the run.
+    let run_cancel = interceptors.ctx.cancel();
+
     let futures = calls.iter().map(|call| {
         let tool = tools.iter().find(|t| t.name() == call.name).cloned();
         let effect = tool
@@ -776,6 +785,11 @@ where
         let secrets = &secrets;
         let span = tool_execute_span(parent, &name, false);
         async move {
+            // A cancel before the call starts: skip it.
+            if run_cancel.is_cancelled() {
+                tracing::Span::current().record("paigasus.tool.not_run", true);
+                return ConcurrentOutcome::NotRun { call_id };
+            }
             // PreToolUse hook.
             let pre = interceptors
                 .fire(&crate::HookEvent::PreToolUse {
@@ -790,6 +804,12 @@ where
                 });
             }
             let mut args = pre.replacement.unwrap_or(orig_args);
+
+            // A hook can cancel the run: skip the call before it asks the user.
+            if run_cancel.is_cancelled() {
+                tracing::Span::current().record("paigasus.tool.not_run", true);
+                return ConcurrentOutcome::NotRun { call_id };
+            }
 
             // Permission authorize on the effective args. This is the pipeline
             // of `RunContext::authorize_tool`, with the detailed result. It
@@ -842,6 +862,11 @@ where
             // Invoke, PostToolUse, then redaction (the final transform).
             let outcome = match tool {
                 Some(t) => {
+                    // An approval handler can cancel the run: do not invoke.
+                    if run_cancel.is_cancelled() {
+                        tracing::Span::current().record("paigasus.tool.not_run", true);
+                        return ConcurrentOutcome::NotRun { call_id };
+                    }
                     invoke_and_finalize(&t, tool_ctx, args, interceptors, redact_output, secrets)
                         .await
                 }
@@ -1644,16 +1669,26 @@ where
                         if ctx.cancel().is_cancelled() {
                             for r in results {
                                 if let ConcurrentOutcome::Done(o) = r {
-                                    yield crate::AgentEvent::ToolOutputItem { item: crate::Item::ToolResult {
-                                        call_id: o.call_id,
-                                        content: o.result.unwrap_or_else(|e| vec![crate::ContentPart::Text { text: e }]),
-                                    } };
+                                    yield crate::AgentEvent::ToolOutputItem {
+                                        item: crate::Item::ToolResult {
+                                            call_id: o.call_id,
+                                            content: o.result.unwrap_or_else(|e| {
+                                                vec![crate::ContentPart::Text { text: e }]
+                                            }),
+                                        },
+                                    };
                                 }
                             }
                             return;
                         }
                         let mut outcomes = Vec::with_capacity(results.len());
                         let mut raw_pendings = Vec::new();
+                        debug_assert!(
+                            results
+                                .iter()
+                                .all(|r| !matches!(r, ConcurrentOutcome::NotRun { .. })),
+                            "a NotRun outcome reached the normal tool path"
+                        );
                         for r in results {
                             match r {
                                 ConcurrentOutcome::Done(o) => {
@@ -1666,6 +1701,14 @@ where
                                     outcomes.push(o);
                                 }
                                 ConcurrentOutcome::Deferred(p) => raw_pendings.push(p),
+                                ConcurrentOutcome::NotRun { call_id } => {
+                                    let o = crate::resume_exec::not_run_outcome(call_id);
+                                    conversation.push(crate::Item::ToolResult {
+                                        call_id: o.call_id.clone(),
+                                        content: o.result.clone().unwrap_or_default(),
+                                    });
+                                    outcomes.push(o);
+                                }
                             }
                         }
                         tx_input = if raw_pendings.is_empty() {
