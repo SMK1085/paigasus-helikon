@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.59](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-cli-v0.1.58...paigasus-helikon-cli-v0.1.59) - 2026-11-29
+
+### Other
+
+- updated the following local packages: paigasus-helikon-core, paigasus-helikon-runtime-tokio, paigasus-helikon-evals, paigasus-helikon-mcp, paigasus-helikon-providers-anthropic, paigasus-helikon-providers-openai
+
 ## [0.1.58](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-cli-v0.1.57...paigasus-helikon-cli-v0.1.58) - 2026-11-28
 
 ### Other
