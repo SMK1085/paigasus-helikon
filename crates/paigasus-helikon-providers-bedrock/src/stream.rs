@@ -92,6 +92,8 @@ pub struct StreamTranslator {
     synthesized_block_index: Option<i32>,
     /// `true` if at least one *real* (non-synthesized) tool block started.
     real_tool_fired: bool,
+    /// The name of the first real tool block that started (if any).
+    first_real_tool_name: Option<String>,
     /// Buffered stop reason from `MessageStop`; held until `Metadata` arrives
     /// so that `Usage` can be emitted first.
     pending_stop_reason: Option<StopReason>,
@@ -189,6 +191,9 @@ impl StreamTranslator {
                             return out;
                         } else {
                             self.real_tool_fired = true;
+                            if self.first_real_tool_name.is_none() {
+                                self.first_real_tool_name = Some(name.clone());
+                            }
                             // The name goes out with the first input delta,
                             // or at the block stop when no delta came
                             // (SMA-863). Nothing is emitted at the start, so
@@ -386,12 +391,21 @@ impl StreamTranslator {
             StopReason::ToolUse => {
                 if self.synthesizing {
                     if self.real_tool_fired {
-                        // Both tools fired — protocol violation.
-                        Err(ModelError::Other(anyhow::anyhow!(
-                            "bedrock stream: structured-output synthesis: \
-                             model fired both a real tool and the synthesized \
-                             output tool '__paigasus_structured_output__'"
-                        )))
+                        // Protocol violation. Without a synthesized block, the
+                        // model called a different tool (SMA-876).
+                        let msg = match (&self.first_real_tool_name, self.synthesized_block_index) {
+                            (Some(name), None) => format!(
+                                "bedrock stream: structured-output synthesis: the model \
+                                 called tool '{name}' instead of the structured-output \
+                                 tool '{SYNTHESIZED_TOOL_NAME}'"
+                            ),
+                            _ => format!(
+                                "bedrock stream: structured-output synthesis: model fired \
+                                 both a real tool and the synthesized output tool \
+                                 '{SYNTHESIZED_TOOL_NAME}'"
+                            ),
+                        };
+                        Err(ModelError::Other(anyhow::anyhow!(msg)))
                     } else {
                         // Only synthesized tool fired — rewrite to Stop.
                         Ok(ModelEvent::Finish {
@@ -1143,6 +1157,41 @@ mod tests {
             has_error,
             "expected Err(Other) for both-tools-fired; got {out:?}"
         );
+        let msg = out
+            .iter()
+            .find_map(|r| r.as_ref().err())
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(msg.contains("model fired both a real tool"), "{msg}");
+        assert!(msg.contains(SYNTHESIZED_TOOL_NAME), "{msg}");
+    }
+
+    /// Nova 1 strips leading underscores (SMA-876). The translator matches the
+    /// name exactly, so the renamed block is a real tool, and the error names it.
+    #[test]
+    fn a_renamed_synthesized_tool_is_a_real_tool_and_the_error_names_it() {
+        for returned in ["paigasus_structured_output__", "search"] {
+            let out = run(
+                true,
+                vec![
+                    tool_use_start(0, "tu_x", returned),
+                    tool_delta(0, "{\"a\":1}"),
+                    message_stop(StopReason::ToolUse),
+                    metadata(10, 5, None),
+                ],
+            );
+            let msg = out
+                .iter()
+                .find_map(|r| r.as_ref().err())
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| panic!("expected an error for {returned}; got {out:?}"));
+            assert!(
+                msg.contains(&format!("the model called tool '{returned}' instead of")),
+                "{msg}"
+            );
+            assert!(msg.contains(SYNTHESIZED_TOOL_NAME), "{msg}");
+            assert!(!msg.contains("both"), "{msg}");
+        }
     }
 
     // NOTE: ConverseStreamOutput::Unknown is #[non_exhaustive] and cannot be
