@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01RbrgtVzAQQWTrp34KwC6PV",
+  "agent_id": "a7f506c8f5c2b7549",
+  "subagent_type": "general-purpose",
+  "task_description": "Final-review fix wave SMA-846",
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 87427,
+    "cache_read_tokens": 483562,
+    "output_tokens": 3875,
+    "api_call_count": 7
+  },
+  "started_at": "2026-11-29T22:21:15.337022+01:00",
+  "completed_at": "2026-11-29T22:21:52.50021+01:00"
+}
