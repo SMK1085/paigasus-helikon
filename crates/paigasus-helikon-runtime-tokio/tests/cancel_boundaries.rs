@@ -628,6 +628,77 @@ async fn cancel_on_handoff_item_starts_no_target() {
     );
 }
 
+/// Counts `OnRunStart` events.
+struct CountRunStarts {
+    seen: AtomicUsize,
+}
+
+#[async_trait]
+impl Hook<()> for CountRunStarts {
+    async fn on_event(&self, _ctx: &RunContext<()>, event: &HookEvent) -> HookDecision {
+        if matches!(event, HookEvent::OnRunStart) {
+            self.seen.fetch_add(1, Ordering::SeqCst);
+        }
+        HookDecision::Allow
+    }
+}
+
+/// A consumer can cancel while `AgentUpdated` is delivered. The live handoff
+/// path checks the token again, so the target does not poll its stream: no
+/// `OnRunStart` for the target and no model call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_on_agent_updated_starts_no_target_run() {
+    let token = CancellationToken::new();
+    let model = CancelScriptModel::new(token.clone(), vec![tool_call_turn("transfer_to_target")]);
+    let target_model = CancelScriptModel::new(token.clone(), vec![late_text_turn()]);
+    let target = LlmAgent::builder::<()>()
+        .name("target")
+        .shared_model(target_model.clone())
+        .build();
+    let agent = LlmAgent::builder::<()>()
+        .name("root")
+        .shared_model(model)
+        .handoff(target)
+        .build();
+    let hook = Arc::new(CountRunStarts {
+        seen: AtomicUsize::new(0),
+    });
+    let ctx =
+        run_context_with_cancel_and_hooks(token.clone(), vec![hook.clone() as Arc<dyn Hook<()>>]);
+    let rs = TokioRunner
+        .run_streamed(
+            &agent,
+            ctx,
+            AgentInput::from_user_text("go"),
+            RunConfig::default(),
+        )
+        .await
+        .expect("stream starts");
+    let mut events = Vec::new();
+    let mut stream = rs.events;
+    while let Some(ev) = stream.next().await {
+        if matches!(ev, AgentEvent::AgentUpdated { .. }) {
+            token.cancel();
+        }
+        events.push(ev);
+    }
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::AgentUpdated { .. })),
+        "the agent update is emitted: {events:?}"
+    );
+    assert_eq!(hook.seen.load(Ordering::SeqCst), 1, "only the root starts");
+    assert_eq!(target_model.calls(), 0, "the target makes no model call");
+    assert!(
+        matches!(
+            events.last(),
+            Some(AgentEvent::RunFailed { error }) if error == "run cancelled"
+        ),
+        "last event must be the cancel terminal: {events:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancel_during_last_turn_tools_is_cancelled() {
     let token = CancellationToken::new();

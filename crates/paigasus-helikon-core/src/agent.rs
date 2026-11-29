@@ -1846,6 +1846,11 @@ where
                         yield crate::AgentEvent::AgentUpdated {
                             agent: target.clone(),
                         };
+                        // A consumer can cancel while `AgentUpdated` is delivered.
+                        // Poll the target stream only if the token is still live.
+                        if ctx.cancel().is_cancelled() {
+                            return;
+                        }
                         while let Some(ev) = sub.next().await {
                             if let Some(ev) = reyield_child_event(ev, parent_usage, &run_span) {
                                 yield ev;
