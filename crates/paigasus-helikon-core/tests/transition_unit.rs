@@ -965,6 +965,37 @@ fn length_without_tool_calls_still_completes() {
 fn stop_with_tool_call_still_executes() {
     let outcome = respond(vec![call_item("1", "search")], FinishReason::Stop, &[]);
     assert_matches!(outcome.next_state, LoopState::ExecutingTools { .. });
+    match &outcome.next_action {
+        NextAction::ExecuteTools { calls } => {
+            assert_eq!(calls.len(), 1);
+            // `calls` is `Vec<ToolCallRequest>` (`loop_state.rs:90`).
+            assert_eq!(calls[0].call_id, "1");
+            assert_eq!(calls[0].name, "search");
+        }
+        other => panic!("expected ExecuteTools, got {other:?}"),
+    }
+    assert!(outcome.events.iter().any(|e| matches!(
+        e,
+        AgentEvent::ToolCallItem { item: Item::ToolCall { call_id, .. } } if call_id == "1"
+    )));
+}
+
+#[test]
+fn stop_with_handoff_call_routes_to_applying_handoff() {
+    let defs = vec![HandoffDef {
+        tool_name: "transfer_to_budgeting_specialist".to_owned(),
+        target: "budgeting specialist".to_owned(),
+        description: "Handles budgeting.".to_owned(),
+    }];
+    let outcome = respond(
+        vec![call_item("c1", "transfer_to_budgeting_specialist")],
+        FinishReason::Stop,
+        &defs,
+    );
+    assert!(matches!(outcome.next_action, NextAction::Handoff));
+    assert!(
+        matches!(&outcome.next_state, LoopState::ApplyingHandoff { target, .. } if target == "budgeting specialist")
+    );
 }
 
 #[test]
