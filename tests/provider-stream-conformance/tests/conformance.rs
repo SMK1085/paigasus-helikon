@@ -347,7 +347,6 @@ mod bedrock {
         include_bytes!("../fixtures/bedrock/nova_pro_underscore_tool.raw");
 
     /// The request of the capture.
-    #[expect(dead_code, reason = "used from Task 6")]
     const NOVA_PRO_UNDERSCORE_REQUEST: &str =
         include_str!("../fixtures/bedrock/nova_pro_underscore_tool.request.json");
 
@@ -383,7 +382,6 @@ mod bedrock {
         include_bytes!("../fixtures/bedrock/nova_pro_double_underscore_tool.raw");
 
     /// The request of the capture.
-    #[expect(dead_code, reason = "used from Task 6")]
     const NOVA_PRO_DOUBLE_UNDERSCORE_REQUEST: &str =
         include_str!("../fixtures/bedrock/nova_pro_double_underscore_tool.request.json");
 
@@ -1092,6 +1090,142 @@ mod bedrock {
             ),
             "the last event must be Finish(Stop): {events:?}"
         );
+    }
+
+    /// Serve `events` as a Nova tool-call stream, force the tool `declared`
+    /// with the schema from `request_fixture`, and return the joined tool
+    /// call name, the joined arguments and the last event.
+    async fn run_forced_tool_replay(
+        model_id: &str,
+        events: &[(&str, &str); 6],
+        request_fixture: &str,
+        declared: &str,
+    ) -> (String, String, paigasus_helikon_core::ModelEvent) {
+        use futures_util::StreamExt;
+
+        let request_json: serde_json::Value =
+            serde_json::from_str(request_fixture).expect("the request fixture is JSON");
+        let schema =
+            request_json["toolConfig"]["tools"][0]["toolSpec"]["inputSchema"]["json"].clone();
+        assert!(schema.is_object(), "the request fixture holds a schema");
+
+        let server = PacedServer::start(Script {
+            content_type: "application/vnd.amazon.eventstream",
+            chunks: events
+                .iter()
+                .map(|(event, payload)| frame_raw(event, payload.as_bytes()))
+                .collect(),
+            gate_after: None,
+            ending: Ending::Clean,
+        })
+        .await;
+        let model = build_model_against_id(&server.base_url(), model_id);
+
+        let mut req = ModelRequest::new();
+        req.messages = vec![Item::UserMessage {
+            content: vec![ContentPart::Text {
+                text: "Give the largest city in France.".into(),
+            }],
+        }];
+        req.tools = vec![ToolDef::new(declared, "Return the answer.", schema)];
+        req.model_settings.tool_choice = Some(ToolChoice::Tool {
+            name: declared.into(),
+        });
+
+        let stream = model
+            .invoke(req, CancellationToken::new())
+            .await
+            .expect("bedrock invoke should reach the local paced server");
+        let items: Vec<_> = stream.collect().await;
+        let mut events = Vec::new();
+        for item in items {
+            events.push(item.expect("the stream must not carry an error"));
+        }
+        let mut name = String::new();
+        let mut args = String::new();
+        for e in &events {
+            if let paigasus_helikon_core::ModelEvent::ToolCallDelta {
+                name: n,
+                args_delta,
+                ..
+            } = e
+            {
+                if let Some(n) = n {
+                    name.push_str(n);
+                }
+                args.push_str(args_delta);
+            }
+        }
+        let last = events.last().cloned().expect("the stream has events");
+        (name, args, last)
+    }
+
+    /// A forced tool call on Nova Pro, declared as `_x_tool`. The model
+    /// returns `x_tool`. The provider gives the declared name back.
+    ///
+    /// Served script: the suite encodes the prelude, the header block and the
+    /// CRCs again. The header order is `:message-type`, `:event-type`,
+    /// `:content-type`. The capture has `:event-type`, `:content-type`,
+    /// `:message-type`. The payload bytes are unchanged
+    /// ([`NOVA_PRO_UNDERSCORE_EVENTS`]).
+    #[tokio::test]
+    async fn nova_pro_underscore_tool_call_keeps_the_declared_name() {
+        let (name, args, last) = run_forced_tool_replay(
+            "eu.amazon.nova-pro-v1:0",
+            &NOVA_PRO_UNDERSCORE_EVENTS,
+            NOVA_PRO_UNDERSCORE_REQUEST,
+            "_x_tool",
+        )
+        .await;
+        assert_eq!(name, "_x_tool");
+        let parsed: serde_json::Value = serde_json::from_str(&args).expect("the args are JSON");
+        assert_eq!(parsed, json!({"city": "Paris", "population": 2148271}));
+        assert!(
+            matches!(
+                last,
+                paigasus_helikon_core::ModelEvent::Finish {
+                    reason: FinishReason::ToolCalls,
+                    ..
+                }
+            ),
+            "the last event must be Finish(ToolCalls): {last:?}"
+        );
+    }
+
+    /// The same script on Nova 2. Nova 2 keeps leading underscores, so the
+    /// provider does not restore a name and the name stays `x_tool`.
+    ///
+    /// Served script: the same edit as for
+    /// [`nova_pro_underscore_tool_call_keeps_the_declared_name`]. The
+    /// payload bytes are unchanged.
+    #[tokio::test]
+    async fn nova_2_does_not_restore_the_underscore_tool_name() {
+        let (name, _args, _last) = run_forced_tool_replay(
+            "eu.amazon.nova-2-lite-v1:0",
+            &NOVA_PRO_UNDERSCORE_EVENTS,
+            NOVA_PRO_UNDERSCORE_REQUEST,
+            "_x_tool",
+        )
+        .await;
+        assert_eq!(name, "x_tool");
+    }
+
+    /// A forced tool call on Nova Pro, declared as `__a__`. The model
+    /// returns `a__`. The provider gives the declared name back.
+    ///
+    /// Served script: the same edit as for
+    /// [`nova_pro_underscore_tool_call_keeps_the_declared_name`]. The
+    /// payload bytes are unchanged ([`NOVA_PRO_DOUBLE_UNDERSCORE_EVENTS`]).
+    #[tokio::test]
+    async fn nova_pro_double_underscore_tool_call_keeps_the_declared_name() {
+        let (name, _args, _last) = run_forced_tool_replay(
+            "eu.amazon.nova-pro-v1:0",
+            &NOVA_PRO_DOUBLE_UNDERSCORE_EVENTS,
+            NOVA_PRO_DOUBLE_UNDERSCORE_REQUEST,
+            "__a__",
+        )
+        .await;
+        assert_eq!(name, "__a__");
     }
 
     #[tokio::test]

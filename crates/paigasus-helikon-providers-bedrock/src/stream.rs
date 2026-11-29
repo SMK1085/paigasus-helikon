@@ -173,7 +173,6 @@ impl StreamTranslator {
 
     /// Give the translator the map from returned tool names to declared names.
     /// Nova 1 returns some names without their leading underscores.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used from Task 6"))]
     pub(crate) fn tool_names(mut self, map: ToolNameRestore) -> Self {
         self.tool_names = map;
         self

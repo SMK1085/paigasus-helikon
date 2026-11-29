@@ -60,7 +60,6 @@ pub(crate) struct PreparedConverse {
     pub(crate) additional: AdditionalFields,
     /// Maps a tool name that a Nova 1 model returned without its leading
     /// underscores back to the declared name. Empty on every other path.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used from Task 5"))]
     pub(crate) tool_names: ToolNameRestore,
 }
 
