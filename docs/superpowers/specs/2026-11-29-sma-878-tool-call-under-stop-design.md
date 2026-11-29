@@ -219,12 +219,12 @@ This is the current behaviour. The change makes it a stated rule with tests.
 - **Anthropic** has the same `tool_use`-only safety net and both-tools check
   (§2.2). It does not change here: no capture shows this shape on the
   Anthropic API, and Claude on Bedrock uses the Bedrock translator. Follow-up:
-  a Linear issue.
+  SMA-879.
 - **LiteLLM** maps `"stop"` to `Stop` with tool calls. The loop handles that
   through §5. No change.
 - **OpenAI Chat** does not change, for the same reason.
 - **OpenAI Responses** `incomplete` with an unknown reason maps to `Other` and
-  its tool calls run. Follow-up: a Linear issue.
+  its tool calls run. Follow-up: SMA-880.
 - No new `FinishReason` variant and no `AgentError` change.
 - No change to the evals script vocabulary.
 
