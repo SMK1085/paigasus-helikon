@@ -323,7 +323,9 @@ mod tests {
 
     /// A chunk with a function call part and a malformed finish reason ends
     /// as `MalformedOutput`, not `ToolCalls`.
-    /// SYNTHETIC: not reproduced live on 2026-11-28 (SMA-870).
+    /// SYNTHETIC: not reproduced live on 2026-11-28 (SMA-870) or 2026-11-29 (SMA-873).
+    /// See the SMA-873 probe record in
+    /// docs/superpowers/specs/2026-11-29-sma-873-malformed-stop-traces-design.md.
     /// The chunk is built by hand.
     #[test]
     fn malformed_function_call_with_function_call_part() {

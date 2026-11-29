@@ -840,7 +840,9 @@ mod tests {
 
     /// The malformed stop reasons map to `MalformedOutput` with the raw value
     /// (SMA-870).
-    /// SYNTHETIC: not reproduced live on 2026-11-28 (SMA-870).
+    /// SYNTHETIC: not reproduced live on 2026-11-28 (SMA-870) or 2026-11-29 (SMA-873).
+    /// See the SMA-873 probe record in
+    /// docs/superpowers/specs/2026-11-29-sma-873-malformed-stop-traces-design.md.
     /// The events are built by hand.
     #[test]
     fn malformed_stop_reasons_map_to_malformed_output() {
@@ -860,7 +862,9 @@ mod tests {
 
     /// A malformed tool use after a finished tool block keeps the tool delta
     /// and ends with `MalformedOutput`.
-    /// SYNTHETIC: not reproduced live on 2026-11-28 (SMA-870).
+    /// SYNTHETIC: not reproduced live on 2026-11-28 (SMA-870) or 2026-11-29 (SMA-873).
+    /// See the SMA-873 probe record in
+    /// docs/superpowers/specs/2026-11-29-sma-873-malformed-stop-traces-design.md.
     /// The events are built by hand.
     #[test]
     fn malformed_tool_use_after_tool_block_keeps_tool_delta() {
@@ -887,7 +891,9 @@ mod tests {
     }
 
     /// In synthesis mode a malformed tool use is still `MalformedOutput`.
-    /// SYNTHETIC: not reproduced live on 2026-11-28 (SMA-870).
+    /// SYNTHETIC: not reproduced live on 2026-11-28 (SMA-870) or 2026-11-29 (SMA-873).
+    /// See the SMA-873 probe record in
+    /// docs/superpowers/specs/2026-11-29-sma-873-malformed-stop-traces-design.md.
     /// The events are built by hand.
     #[test]
     fn synthesizing_malformed_tool_use_is_malformed_output() {

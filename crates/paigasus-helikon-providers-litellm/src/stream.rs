@@ -1024,8 +1024,10 @@ mod tests {
             ("function_call", FinishReason::ToolCalls),
             ("content_filter", FinishReason::ContentFilter),
             ("guardrail_intervened", FinishReason::ContentFilter),
-            // SYNTHETIC: not reproduced live on 2026-11-28 (SMA-870).
-            // Bedrock raw values, built by hand.
+            // SYNTHETIC: Bedrock raw values, built by hand. LiteLLM passes the Bedrock value on,
+            // and no LiteLLM capture is in scope. Bedrock did not send these values live on
+            // 2026-11-28 (SMA-870) or 2026-11-29 (SMA-873). See the SMA-873 probe record in
+            // docs/superpowers/specs/2026-11-29-sma-873-malformed-stop-traces-design.md.
             (
                 "malformed_tool_use",
                 FinishReason::MalformedOutput("malformed_tool_use".into()),

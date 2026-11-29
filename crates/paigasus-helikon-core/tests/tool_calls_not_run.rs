@@ -143,7 +143,10 @@ async fn cut_call_is_not_recorded_in_the_session() {
     );
 }
 
-// SYNTHETIC: not reproduced live on 2026-11-28 (SMA-870)
+// SYNTHETIC: this test uses a mock model, so no wire fixture can replace it. No provider
+// sent a malformed stop live on 2026-11-28 (SMA-870) or 2026-11-29 (SMA-873).
+// See the SMA-873 probe record in
+// docs/superpowers/specs/2026-11-29-sma-873-malformed-stop-traces-design.md.
 #[tokio::test]
 async fn malformed_turn_with_valid_args_runs_no_tool() {
     let (agent, tool) = agent_for(cut_call(
@@ -164,7 +167,10 @@ async fn malformed_turn_with_valid_args_runs_no_tool() {
     );
 }
 
-// SYNTHETIC: not reproduced live on 2026-11-28 (SMA-870)
+// SYNTHETIC: this test uses a mock model, so no wire fixture can replace it. No provider
+// sent a malformed stop live on 2026-11-28 (SMA-870) or 2026-11-29 (SMA-873).
+// See the SMA-873 probe record in
+// docs/superpowers/specs/2026-11-29-sma-873-malformed-stop-traces-design.md.
 #[tokio::test]
 async fn malformed_turn_with_partial_json_reports_not_run() {
     let (agent, tool) = agent_for(cut_call(
@@ -185,7 +191,10 @@ async fn malformed_turn_with_partial_json_reports_not_run() {
     );
 }
 
-// SYNTHETIC: not reproduced live on 2026-11-28 (SMA-870)
+// SYNTHETIC: this test uses a mock model, so no wire fixture can replace it. No provider
+// sent a malformed stop live on 2026-11-28 (SMA-870) or 2026-11-29 (SMA-873).
+// See the SMA-873 probe record in
+// docs/superpowers/specs/2026-11-29-sma-873-malformed-stop-traces-design.md.
 #[tokio::test]
 async fn malformed_text_turn_fails_with_malformed_model_turn() {
     let (agent, _tool) = agent_for(vec![
@@ -201,7 +210,10 @@ async fn malformed_text_turn_fails_with_malformed_model_turn() {
     );
 }
 
-// SYNTHETIC: not reproduced live on 2026-11-28 (SMA-870)
+// SYNTHETIC: this test uses a mock model, so no wire fixture can replace it. No provider
+// sent a malformed stop live on 2026-11-28 (SMA-870) or 2026-11-29 (SMA-873).
+// See the SMA-873 probe record in
+// docs/superpowers/specs/2026-11-29-sma-873-malformed-stop-traces-design.md.
 #[tokio::test]
 async fn malformed_call_is_not_recorded_in_the_session() {
     let (agent, _tool) = agent_for(cut_call(
