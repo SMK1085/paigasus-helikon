@@ -97,6 +97,8 @@ Expected: PASS, every test.
 
 - [ ] **Step 5: Mutation check (do not commit it)**
 
+First run `git status --short crates/paigasus-helikon-core/src/loop_state.rs`. It must print nothing; if the file has edits, commit or save them before you continue, because the revert below restores the whole file.
+
 In `crates/paigasus-helikon-core/src/loop_state.rs`, on the `CallingModel` tool-call arm guard (about line 334, `if items.iter().any(|i| matches!(i, Item::ToolCall { .. }))`), add `&& matches!(finish_reason, FinishReason::ToolCalls)` (bind `finish_reason` in the pattern). Run the Step 4 command.
 Expected: FAIL in `stop_with_tool_call_still_executes`, `stop_with_handoff_call_routes_to_applying_handoff`, `stop_turn_runs_its_tool_call`, `stop_turn_runs_parallel_tool_calls`.
 Then revert: `git checkout -- crates/paigasus-helikon-core/src/loop_state.rs` and confirm `git diff --stat` shows no `loop_state.rs`.
@@ -220,7 +222,7 @@ git commit -m "fix(providers): SMA-878 report tool_calls when bedrock ends a too
 
 - [ ] **Step 1: Add `forced_tool_call_reports_tool_calls`**
 
-`#[tokio::test] #[ignore]`. Request: `messages = vec![user("Ping example.com. Use the tool.")]`, `tools = vec![ping_tool()]`, `model_settings.tool_choice = Some(ToolChoice::Tool { name: "ping".into() })`, `max_output_tokens = Some(256)`. Collect the stream. Assert: no `Err`; at least one `ToolCallDelta` with `name == Some("ping")`; the last `Finish` has `reason == FinishReason::ToolCalls`. Print the finish reason with `eprintln!("[live] finish: {reason:?}")`.
+`#[tokio::test] #[ignore]`. Request: `messages = vec![user("Ping example.com. Use the tool.")]`, `tools = vec![ping_tool()]`, `model_settings.tool_choice = Some(ToolChoice::Tool { name: "ping".into() })`, `max_output_tokens = Some(256)`. Collect the stream. Assert: no `Err`; at least one `ToolCallDelta` with `name == Some("ping")`; the last `Finish` has `reason == FinishReason::ToolCalls`. Print the finish reason with `eprintln!("[live] finish: {reason:?}")`. A passing assert alone does not show the raw stop value, because `tool_use` also gives `Finish(ToolCalls)`. So the test also installs a `tracing_subscriber` filtered to `paigasus::bedrock::stream=debug` (test writer, `try_init()`), which prints the stream's `debug!` line with `stop_reason="end_turn"` when the rule applies. Record both lines in the PR body (spec §9). (Added in the final-review fix wave.)
 
 Add to the module doc:
 
