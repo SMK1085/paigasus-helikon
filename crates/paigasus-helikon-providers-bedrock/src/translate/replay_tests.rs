@@ -869,3 +869,415 @@ fn no_block_no_split() {
     ];
     assert_eq!(replay(&items), main_of(&items));
 }
+
+// ── Round trip: stream, accumulator, request (SMA-846) ───────────────────────
+
+mod round_trip {
+    use aws_sdk_bedrockruntime::types::{
+        ContentBlockDelta, ContentBlockDeltaEvent, ContentBlockStart, ContentBlockStartEvent,
+        ContentBlockStopEvent, ConverseStreamMetadataEvent, ConverseStreamOutput, MessageStopEvent,
+        ReasoningContentBlockDelta, StopReason, TokenUsage, ToolUseBlockDelta, ToolUseBlockStart,
+    };
+    use paigasus_helikon_core::{
+        AgentEvent, ContentPart, Item, ModelEvent, ModelRequest, ModelTurnAccumulator,
+        SessionRecorder, ToolDef,
+    };
+    use serde_json::{json, Value};
+
+    use super::{main_of, replay, strip_bedrock_parts, text, thinking_cfg, user, OutputPath};
+    use crate::stream::StreamTranslator;
+    use crate::translate::{build_request, to_wire_json};
+
+    const MODEL: &str = "us.anthropic.claude-sonnet-5-5";
+
+    // SDK event builders (as in the `stream.rs` tests).
+
+    fn text_delta(idx: i32, t: &str) -> ConverseStreamOutput {
+        ConverseStreamOutput::ContentBlockDelta(
+            ContentBlockDeltaEvent::builder()
+                .delta(ContentBlockDelta::Text(t.to_owned()))
+                .content_block_index(idx)
+                .build()
+                .unwrap(),
+        )
+    }
+
+    fn tool_use_start(idx: i32, id: &str, name: &str) -> ConverseStreamOutput {
+        let start = ToolUseBlockStart::builder()
+            .tool_use_id(id)
+            .name(name)
+            .build()
+            .unwrap();
+        ConverseStreamOutput::ContentBlockStart(
+            ContentBlockStartEvent::builder()
+                .start(ContentBlockStart::ToolUse(start))
+                .content_block_index(idx)
+                .build()
+                .unwrap(),
+        )
+    }
+
+    fn tool_delta(idx: i32, partial: &str) -> ConverseStreamOutput {
+        ConverseStreamOutput::ContentBlockDelta(
+            ContentBlockDeltaEvent::builder()
+                .delta(ContentBlockDelta::ToolUse(
+                    ToolUseBlockDelta::builder().input(partial).build().unwrap(),
+                ))
+                .content_block_index(idx)
+                .build()
+                .unwrap(),
+        )
+    }
+
+    fn reasoning_delta(idx: i32, t: &str) -> ConverseStreamOutput {
+        reasoning(idx, ReasoningContentBlockDelta::Text(t.to_owned()))
+    }
+
+    fn reasoning_signature(idx: i32, sig: &str) -> ConverseStreamOutput {
+        reasoning(idx, ReasoningContentBlockDelta::Signature(sig.to_owned()))
+    }
+
+    fn reasoning_redacted(idx: i32, bytes: &[u8]) -> ConverseStreamOutput {
+        reasoning(
+            idx,
+            ReasoningContentBlockDelta::RedactedContent(aws_smithy_types::Blob::new(
+                bytes.to_vec(),
+            )),
+        )
+    }
+
+    fn reasoning(idx: i32, delta: ReasoningContentBlockDelta) -> ConverseStreamOutput {
+        ConverseStreamOutput::ContentBlockDelta(
+            ContentBlockDeltaEvent::builder()
+                .delta(ContentBlockDelta::ReasoningContent(delta))
+                .content_block_index(idx)
+                .build()
+                .unwrap(),
+        )
+    }
+
+    fn content_block_stop(idx: i32) -> ConverseStreamOutput {
+        ConverseStreamOutput::ContentBlockStop(
+            ContentBlockStopEvent::builder()
+                .content_block_index(idx)
+                .build()
+                .unwrap(),
+        )
+    }
+
+    fn message_stop(reason: StopReason) -> ConverseStreamOutput {
+        ConverseStreamOutput::MessageStop(
+            MessageStopEvent::builder()
+                .stop_reason(reason)
+                .build()
+                .unwrap(),
+        )
+    }
+
+    fn metadata() -> ConverseStreamOutput {
+        let usage = TokenUsage::builder()
+            .input_tokens(5)
+            .output_tokens(3)
+            .total_tokens(8)
+            .build()
+            .unwrap();
+        ConverseStreamOutput::Metadata(ConverseStreamMetadataEvent::builder().usage(usage).build())
+    }
+
+    // Pipeline helpers.
+
+    fn events_of(sdk: Vec<ConverseStreamOutput>) -> Vec<ModelEvent> {
+        let mut t = StreamTranslator::new(false).keep_reasoning(true);
+        let mut out = Vec::new();
+        for ev in sdk {
+            for e in t.consume(ev) {
+                out.push(e.unwrap());
+            }
+        }
+        for e in t.finish() {
+            out.push(e.unwrap());
+        }
+        out
+    }
+
+    fn items_of(events: &[ModelEvent]) -> Vec<Item> {
+        let mut acc = ModelTurnAccumulator::new("root");
+        for e in events {
+            acc.observe(e);
+        }
+        acc.finish().unwrap().items
+    }
+
+    fn user_q() -> Item {
+        user(vec![text("q")])
+    }
+
+    /// `[user q] + items + one result per call + user "next"`.
+    fn turn2_items(items: &[Item]) -> Vec<Item> {
+        let mut all = vec![user_q()];
+        all.extend(items.iter().cloned());
+        for i in items {
+            if let Item::ToolCall { call_id, .. } = i {
+                all.push(Item::ToolResult {
+                    call_id: call_id.clone(),
+                    content: vec![text("ok")],
+                });
+            }
+        }
+        all.push(user(vec![text("next")]));
+        all
+    }
+
+    fn request_for(items: Vec<Item>) -> ModelRequest {
+        let mut req = ModelRequest::new();
+        req.messages = items;
+        req.tools = vec![ToolDef::new("lookup", "Lookup", json!({"type": "object"}))];
+        req
+    }
+
+    fn turn2_wire(items: &[Item]) -> Value {
+        let cfg = thinking_cfg(MODEL);
+        let req = request_for(turn2_items(items));
+        to_wire_json(&build_request(&cfg, &req, OutputPath::Native).unwrap())
+    }
+
+    /// The content of the first assistant message of the wire body.
+    fn assistant_content(wire: &Value) -> Value {
+        let msgs = wire["messages"].as_array().unwrap();
+        let m = msgs.iter().find(|m| m["role"] == "assistant").unwrap();
+        m["content"].clone()
+    }
+
+    fn rsn(t: &str, sig: &str) -> Value {
+        json!({"reasoningContent": {"reasoningText": {"text": t, "signature": sig}}})
+    }
+
+    fn red(b64: &str) -> Value {
+        json!({"reasoningContent": {"redactedContent": b64}})
+    }
+
+    fn tx(s: &str) -> Value {
+        json!({"text": s})
+    }
+
+    fn tool_use(id: &str) -> Value {
+        json!({"toolUse": {"toolUseId": id, "name": "lookup"}})
+    }
+
+    // Stream shapes.
+
+    fn sonnet_shape() -> Vec<ConverseStreamOutput> {
+        vec![
+            reasoning_delta(0, ""),
+            reasoning_signature(0, "SIG_FAKE_1"),
+            content_block_stop(0),
+            text_delta(1, "Hi"),
+            content_block_stop(1),
+            tool_use_start(2, "t1", "lookup"),
+            tool_delta(2, "{}"),
+            content_block_stop(2),
+            message_stop(StopReason::ToolUse),
+            metadata(),
+        ]
+    }
+
+    fn interleaved_shape() -> Vec<ConverseStreamOutput> {
+        vec![
+            reasoning_delta(0, "a"),
+            reasoning_signature(0, "SIG_FAKE_1"),
+            content_block_stop(0),
+            tool_use_start(1, "t1", "lookup"),
+            tool_delta(1, "{}"),
+            content_block_stop(1),
+            reasoning_delta(2, "b"),
+            reasoning_signature(2, "SIG_FAKE_2"),
+            content_block_stop(2),
+            tool_use_start(3, "t2", "lookup"),
+            tool_delta(3, "{}"),
+            content_block_stop(3),
+            message_stop(StopReason::ToolUse),
+            metadata(),
+        ]
+    }
+
+    fn two_text_shape() -> Vec<ConverseStreamOutput> {
+        vec![
+            text_delta(0, "A{}"),
+            content_block_stop(0),
+            reasoning_delta(1, "r"),
+            reasoning_signature(1, "SIG_FAKE_1"),
+            content_block_stop(1),
+            text_delta(2, "B"),
+            content_block_stop(2),
+            tool_use_start(3, "t1", "lookup"),
+            tool_delta(3, "{}"),
+            content_block_stop(3),
+            message_stop(StopReason::ToolUse),
+            metadata(),
+        ]
+    }
+
+    #[test]
+    fn sonnet_shape_round_trip() {
+        let items = items_of(&events_of(sonnet_shape()));
+        assert_eq!(
+            assistant_content(&turn2_wire(&items)),
+            json!([rsn("", "SIG_FAKE_1"), tx("Hi"), tool_use("t1")])
+        );
+    }
+
+    #[test]
+    fn haiku_shape_round_trip() {
+        let mut sdk: Vec<_> = (0..25).map(|_| reasoning_delta(0, "ab")).collect();
+        sdk.extend([
+            reasoning_signature(0, "SIG_FAKE_1"),
+            content_block_stop(0),
+            text_delta(1, "Hi"),
+            content_block_stop(1),
+            tool_use_start(2, "t1", "lookup"),
+            tool_delta(2, "{}"),
+            content_block_stop(2),
+            message_stop(StopReason::ToolUse),
+            metadata(),
+        ]);
+        let items = items_of(&events_of(sdk));
+        assert_eq!(
+            assistant_content(&turn2_wire(&items)),
+            json!([
+                rsn(&"ab".repeat(25), "SIG_FAKE_1"),
+                tx("Hi"),
+                tool_use("t1")
+            ])
+        );
+    }
+
+    #[test]
+    fn redacted_round_trip() {
+        let mut sdk = Vec::new();
+        for i in 0..3 {
+            sdk.push(reasoning_redacted(i, b"FAKE_REDACTED_1"));
+            sdk.push(content_block_stop(i));
+        }
+        sdk.extend([
+            tool_use_start(3, "t1", "lookup"),
+            tool_delta(3, "{}"),
+            content_block_stop(3),
+            message_stop(StopReason::ToolUse),
+            metadata(),
+        ]);
+        let items = items_of(&events_of(sdk));
+        let r = "RkFLRV9SRURBQ1RFRF8x";
+        assert_eq!(
+            assistant_content(&turn2_wire(&items)),
+            json!([red(r), red(r), red(r), tool_use("t1")])
+        );
+    }
+
+    #[test]
+    fn interleaved_round_trip() {
+        let items = items_of(&events_of(interleaved_shape()));
+        assert_eq!(
+            assistant_content(&turn2_wire(&items)),
+            json!([
+                rsn("a", "SIG_FAKE_1"),
+                tool_use("t1"),
+                rsn("b", "SIG_FAKE_2"),
+                tool_use("t2")
+            ])
+        );
+    }
+
+    #[test]
+    fn two_text_blocks_round_trip() {
+        let items = items_of(&events_of(two_text_shape()));
+        assert_eq!(
+            assistant_content(&turn2_wire(&items)),
+            json!([tx("A{}"), rsn("r", "SIG_FAKE_1"), tx("B"), tool_use("t1")])
+        );
+    }
+
+    #[test]
+    fn length_finish_after_reasoning_builds_as_main() {
+        let sdk = vec![
+            reasoning_delta(0, ""),
+            reasoning_signature(0, "SIG_FAKE_1"),
+            content_block_stop(0),
+            message_stop(StopReason::MaxTokens),
+            metadata(),
+        ];
+        let items = items_of(&events_of(sdk));
+        assert_eq!(items.len(), 1);
+        match &items[0] {
+            Item::AssistantMessage { content, .. } => assert!(content
+                .iter()
+                .all(|p| matches!(p, ContentPart::ProviderData { .. }))),
+            _ => panic!("expected one assistant message"),
+        }
+        let turn2 = vec![user_q(), items[0].clone(), user(vec![text("go on")])];
+        let cfg = thinking_cfg(MODEL);
+        let w = to_wire_json(
+            &build_request(&cfg, &request_for(turn2.clone()), OutputPath::Native).unwrap(),
+        );
+        // The request builder and the `main` translator give the same turns.
+        assert_eq!(
+            w["messages"],
+            json!([{"role": "user", "content": [tx("q"), tx("go on")]}])
+        );
+        assert_eq!(
+            main_of(&turn2),
+            Ok(json!([super::msg(
+                "user",
+                vec![super::tx("q"), super::tx("go on")]
+            )]))
+        );
+        assert_eq!(replay(&turn2), main_of(&turn2));
+    }
+
+    #[test]
+    fn disabled_handle_round_trip_equals_main() {
+        let items = turn2_items(&items_of(&events_of(sonnet_shape())));
+        let cfg = crate::builder::offline_config(MODEL);
+        let wire = |items: Vec<Item>| {
+            to_wire_json(&build_request(&cfg, &request_for(items), OutputPath::Native).unwrap())
+        };
+        let kept = wire(items.clone());
+        assert_eq!(kept, wire(strip_bedrock_parts(&items)));
+        assert!(!assistant_content(&kept)
+            .to_string()
+            .contains("reasoningContent"));
+    }
+
+    /// Record a user turn and the items through a session, then project.
+    fn session_messages(items: &[Item]) -> Vec<Item> {
+        let mut recorder = SessionRecorder::new("root");
+        recorder.record_input(&[user_q()]);
+        for item in items {
+            match item {
+                Item::AssistantMessage { .. } => {
+                    recorder.observe(&AgentEvent::MessageOutput { item: item.clone() })
+                }
+                Item::ToolCall { .. } => {
+                    recorder.observe(&AgentEvent::ToolCallItem { item: item.clone() })
+                }
+                _ => {}
+            }
+        }
+        for item in turn2_items(items) {
+            if let Item::ToolResult { .. } = item {
+                recorder.observe(&AgentEvent::ToolOutputItem { item });
+            }
+        }
+        paigasus_helikon_core::project(&recorder.drain()).messages
+    }
+
+    #[test]
+    fn session_projection_round_trip() {
+        for sdk in [sonnet_shape(), interleaved_shape(), two_text_shape()] {
+            let items = items_of(&events_of(sdk));
+            let direct = assistant_content(&turn2_wire(&items));
+            let through = assistant_content(&turn2_wire(&session_messages(&items)));
+            assert_eq!(through, direct);
+            assert!(through.to_string().contains("reasoningContent"));
+        }
+    }
+}
