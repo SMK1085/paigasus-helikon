@@ -1,0 +1,18 @@
+{
+  "tool_use_id": "toolu_011WvdHSr6Jr6MR7BGtGvjdE",
+  "agent_id": "a09f4612a887c387c",
+  "subagent_type": "general-purpose",
+  "task_description": "Run live Bedrock reasoning probe",
+  "files": [
+    "docs/superpowers/probes/2026-11-29-sma-846-bedrock-reasoning-probe.py"
+  ],
+  "token_usage": {
+    "input_tokens": 32,
+    "cache_creation_tokens": 425193,
+    "cache_read_tokens": 990572,
+    "output_tokens": 26968,
+    "api_call_count": 14
+  },
+  "started_at": "2026-11-29T18:18:11.754379+01:00",
+  "completed_at": "2026-11-29T18:20:58.396273+01:00"
+}

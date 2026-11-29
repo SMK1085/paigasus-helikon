@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01QzVfvkcqK9dKD3YZjG971Q",
+  "agent_id": "a011e55b9b841b8f8",
+  "subagent_type": "general-purpose",
+  "task_description": "Builder check of SMA-846 spec",
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 72795,
+    "cache_read_tokens": 258689,
+    "output_tokens": 2915,
+    "api_call_count": 4
+  },
+  "started_at": "2026-11-29T20:11:23.884354+01:00",
+  "completed_at": "2026-11-29T20:11:49.764208+01:00"
+}

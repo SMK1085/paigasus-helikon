@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01BpEHp3gP7DN7bZjPaG18Qu",
+  "agent_id": "a6f878f808cdf908b",
+  "subagent_type": "Explore",
+  "task_description": "Map Bedrock reasoning code paths",
+  "token_usage": {
+    "input_tokens": 44,
+    "cache_creation_tokens": 133870,
+    "cache_read_tokens": 1905955,
+    "output_tokens": 14557,
+    "api_call_count": 22
+  },
+  "started_at": "2026-11-29T17:59:36.272007+01:00",
+  "completed_at": "2026-11-29T18:01:31.865817+01:00"
+}
