@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.13](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-bedrock-v0.3.12...paigasus-helikon-providers-bedrock-v0.3.13) - 2026-11-29
+
+### Fixed
+
+- *(providers)* SMA-876 rename the bedrock structured-output tool so nova keeps its name ([#416](https://github.com/SMK1085/paigasus-helikon/pull/416))
+
 ## [0.3.12](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-bedrock-v0.3.11...paigasus-helikon-providers-bedrock-v0.3.12) - 2026-11-29
 
 ### Other
