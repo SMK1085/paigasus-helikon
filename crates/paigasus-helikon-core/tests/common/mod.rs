@@ -384,7 +384,7 @@ impl PermissionPolicy<()> for DeferB {
     }
 }
 
-/// Drain `stream` with no runner. Fire `token` when the first `AgentUpdated`
+/// Drain `stream` with no runner. Fire `token` when an `AgentUpdated`
 /// arrives, then keep polling. Return every event.
 pub async fn collect_cancel_on_agent_updated(
     mut stream: BoxStream<'static, AgentEvent>,
