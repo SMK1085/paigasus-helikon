@@ -1,0 +1,46 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "89c747a5546c",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-872-decide-where-a-cancel-stops-tool-calls-and",
+  "checkpoints_count": 1,
+  "files_touched": null,
+  "sessions": [
+    {
+      "metadata": "/89/c747a5546c/0/metadata.json",
+      "transcript": "/89/c747a5546c/0/full.jsonl",
+      "compact_transcript": "/89/c747a5546c/0/transcript.jsonl",
+      "content_hash": "/89/c747a5546c/0/content_hash.txt",
+      "prompt": "/89/c747a5546c/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 4,
+    "cache_creation_tokens": 3262,
+    "cache_read_tokens": 281834,
+    "output_tokens": 2326,
+    "api_call_count": 2,
+    "subagent_tokens": {
+      "input_tokens": 42,
+      "cache_creation_tokens": 105935,
+      "cache_read_tokens": 2006320,
+      "output_tokens": 14146,
+      "api_call_count": 21
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 47,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 47,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
