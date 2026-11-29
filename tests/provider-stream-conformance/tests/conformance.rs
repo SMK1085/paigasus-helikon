@@ -312,6 +312,81 @@ mod bedrock {
     const NOVA_PRO_SO_REQUEST: &str =
         include_str!("../fixtures/bedrock/nova_pro_structured_output.request.json");
 
+    /// The six events of `fixtures/bedrock/nova_pro_underscore_tool.raw`, as
+    /// (`:event-type`, payload) pairs, byte for byte, in file order. Each
+    /// payload keeps its `"p"` padding field.
+    const NOVA_PRO_UNDERSCORE_EVENTS: [(&str, &str); 6] = [
+        (
+            "messageStart",
+            r##"{"p":"abcdefghijklmnopqrstuvwxyzABCD","role":"assistant"}"##,
+        ),
+        (
+            "contentBlockStart",
+            r##"{"contentBlockIndex":0,"p":"abcdefghijkl","start":{"toolUse":{"name":"x_tool","toolUseId":"tooluse_auc7AI7QrJob9kjRb8wkDp"}}}"##,
+        ),
+        (
+            "contentBlockDelta",
+            r##"{"contentBlockIndex":0,"delta":{"toolUse":{"input":"{\"city\":\"Paris\",\"population\":2148271}"}},"p":"abcdefghijklmnopqrstuv"}"##,
+        ),
+        (
+            "contentBlockStop",
+            r##"{"contentBlockIndex":0,"p":"abcdefghijklmnopqrstuvwxyz"}"##,
+        ),
+        (
+            "messageStop",
+            r##"{"p":"abcdefghijklmnopqrstuvwxy","stopReason":"tool_use"}"##,
+        ),
+        (
+            "metadata",
+            r##"{"metrics":{"latencyMs":502},"p":"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRST","usage":{"inputTokens":415,"outputTokens":28,"serverToolUsage":{},"totalTokens":443}}"##,
+        ),
+    ];
+
+    /// The whole capture file, to check the table against.
+    const NOVA_PRO_UNDERSCORE_RAW: &[u8] =
+        include_bytes!("../fixtures/bedrock/nova_pro_underscore_tool.raw");
+
+    /// The request of the capture.
+    #[expect(dead_code, reason = "used from Task 6")]
+    const NOVA_PRO_UNDERSCORE_REQUEST: &str =
+        include_str!("../fixtures/bedrock/nova_pro_underscore_tool.request.json");
+
+    /// The six events of `fixtures/bedrock/nova_pro_double_underscore_tool.raw`, as
+    /// (`:event-type`, payload) pairs, byte for byte, in file order. Each
+    /// payload keeps its `"p"` padding field.
+    const NOVA_PRO_DOUBLE_UNDERSCORE_EVENTS: [(&str, &str); 6] = [
+        ("messageStart", r##"{"p":"abcdefg","role":"assistant"}"##),
+        (
+            "contentBlockStart",
+            r##"{"contentBlockIndex":0,"p":"abcdefghijk","start":{"toolUse":{"name":"a__","toolUseId":"tooluse_PxXdJsavR52jsrMaEwZG3u"}}}"##,
+        ),
+        (
+            "contentBlockDelta",
+            r##"{"contentBlockIndex":0,"delta":{"toolUse":{"input":"{\"city\":\"Paris\",\"population\":2148271}"}},"p":"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLM"}"##,
+        ),
+        (
+            "contentBlockStop",
+            r##"{"contentBlockIndex":0,"p":"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0"}"##,
+        ),
+        (
+            "messageStop",
+            r##"{"p":"abcdefghijklmnopqrs","stopReason":"tool_use"}"##,
+        ),
+        (
+            "metadata",
+            r##"{"metrics":{"latencyMs":511},"p":"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVW","usage":{"inputTokens":414,"outputTokens":26,"serverToolUsage":{},"totalTokens":440}}"##,
+        ),
+    ];
+
+    /// The whole capture file, to check the table against.
+    const NOVA_PRO_DOUBLE_UNDERSCORE_RAW: &[u8] =
+        include_bytes!("../fixtures/bedrock/nova_pro_double_underscore_tool.raw");
+
+    /// The request of the capture.
+    #[expect(dead_code, reason = "used from Task 6")]
+    const NOVA_PRO_DOUBLE_UNDERSCORE_REQUEST: &str =
+        include_str!("../fixtures/bedrock/nova_pro_double_underscore_tool.request.json");
+
     /// The scripted response for one scenario, or `None` for a scenario this
     /// subject declines or has no capture for (an uncaptured scenario).
     ///
@@ -868,6 +943,70 @@ mod bedrock {
     fn nova_pro_structured_output_events_are_the_capture_frames() {
         let captured = decode_frames(NOVA_PRO_SO_RAW);
         let copied: Vec<(String, Vec<u8>)> = NOVA_PRO_SO_EVENTS
+            .iter()
+            .map(|(e, p)| ((*e).to_owned(), p.as_bytes().to_vec()))
+            .collect();
+        assert_eq!(captured.len(), 6);
+        assert_eq!(copied, captured);
+    }
+
+    /// The table is the capture: the same events, with the same payload bytes.
+    ///
+    /// Provenance: CAPTURED from
+    /// `https://bedrock-runtime.eu-central-1.amazonaws.com/model/eu.amazon.nova-pro-v1%3A0/converse-stream`,
+    /// signed with botocore SigV4. The model is the inference profile
+    /// `eu.amazon.nova-pro-v1:0`. The region is `eu-central-1`. The capture
+    /// ran on 2026-11-29 at 16:50 UTC (the file time of the capture, capture
+    /// 24 of the SMA-876 probe). The request is
+    /// `tests/provider-stream-conformance/fixtures/bedrock/nova_pro_underscore_tool.request.json`.
+    /// The file is `fixtures/bedrock/nova_pro_underscore_tool.raw`. It is
+    /// 1187 bytes. Its SHA-256 is
+    /// `2bf92860da9efee346d7c94f571ead4f313ea3f504cafd304dede151a4a9d9c7`.
+    ///
+    /// Finding: the request declares the tool name `_x_tool`. Nova Pro returns
+    /// the name `x_tool`. It removes the leading underscores (SMA-877).
+    ///
+    /// The probe request is not the request that the provider sends. The tool
+    /// description differs (`Return the answer.`). The probe applies no Nova
+    /// schema rewrite and no inference config.
+    ///
+    /// `.raw` file: Removed: nothing. Added: nothing. Changed: nothing.
+    #[test]
+    fn nova_pro_underscore_tool_events_are_the_capture_frames() {
+        let captured = decode_frames(NOVA_PRO_UNDERSCORE_RAW);
+        let copied: Vec<(String, Vec<u8>)> = NOVA_PRO_UNDERSCORE_EVENTS
+            .iter()
+            .map(|(e, p)| ((*e).to_owned(), p.as_bytes().to_vec()))
+            .collect();
+        assert_eq!(captured.len(), 6);
+        assert_eq!(copied, captured);
+    }
+
+    /// The table is the capture: the same events, with the same payload bytes.
+    ///
+    /// Provenance: CAPTURED from
+    /// `https://bedrock-runtime.eu-central-1.amazonaws.com/model/eu.amazon.nova-pro-v1%3A0/converse-stream`,
+    /// signed with botocore SigV4. The model is the inference profile
+    /// `eu.amazon.nova-pro-v1:0`. The region is `eu-central-1`. The capture
+    /// ran on 2026-11-29 at 16:50 UTC (the file time of the capture, capture
+    /// 25 of the SMA-876 probe). The request is
+    /// `tests/provider-stream-conformance/fixtures/bedrock/nova_pro_double_underscore_tool.request.json`.
+    /// The file is `fixtures/bedrock/nova_pro_double_underscore_tool.raw`. It is
+    /// 1201 bytes. Its SHA-256 is
+    /// `44d2826f08e75ddeb9d81ca7c992c73a746cd51d0b084d630a85a121c745f8bf`.
+    ///
+    /// Finding: the request declares the tool name `__a__`. Nova Pro returns
+    /// the name `a__`. It removes the leading underscores (SMA-877).
+    ///
+    /// The probe request is not the request that the provider sends. The tool
+    /// description differs (`Return the answer.`). The probe applies no Nova
+    /// schema rewrite and no inference config.
+    ///
+    /// `.raw` file: Removed: nothing. Added: nothing. Changed: nothing.
+    #[test]
+    fn nova_pro_double_underscore_tool_events_are_the_capture_frames() {
+        let captured = decode_frames(NOVA_PRO_DOUBLE_UNDERSCORE_RAW);
+        let copied: Vec<(String, Vec<u8>)> = NOVA_PRO_DOUBLE_UNDERSCORE_EVENTS
             .iter()
             .map(|(e, p)| ((*e).to_owned(), p.as_bytes().to_vec()))
             .collect();
