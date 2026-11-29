@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "46be52b04ce9",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-878-bedrock-devstral-2-ends-a-tool-call-with",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-bedrock/CHANGELOG.md",
+    "crates/paigasus-helikon-providers-bedrock/src/stream.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/46/be52b04ce9/0/metadata.json",
+      "transcript": "/46/be52b04ce9/0/full.jsonl",
+      "compact_transcript": "/46/be52b04ce9/0/transcript.jsonl",
+      "content_hash": "/46/be52b04ce9/0/content_hash.txt",
+      "prompt": "/46/be52b04ce9/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 10581,
+    "cache_read_tokens": 1660002,
+    "output_tokens": 4463,
+    "api_call_count": 7,
+    "subagent_tokens": {
+      "input_tokens": 26,
+      "cache_creation_tokens": 146978,
+      "cache_read_tokens": 970644,
+      "output_tokens": 13135,
+      "api_call_count": 13
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 48,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 48,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
