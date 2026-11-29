@@ -96,6 +96,10 @@ pub(crate) fn workflow_run_span(agent_name: &str, tracer: &TracerHandle) -> trac
 /// the agent's name, or an explicit key via [`SequentialAgent::then_keyed`]), so a
 /// later step's dynamic `Instructions` closure can read it. Fail-fast on the first
 /// step failure. The outer `RunCompleted` carries usage summed across all steps.
+///
+/// A cancel stops the next child from starting; the run then ends with no
+/// terminal event. After the last child's terminal event, the agent still emits
+/// its own terminal event.
 pub struct SequentialAgent<Ctx> {
     name: String,
     description: String,
@@ -184,9 +188,17 @@ where
 
             let mut total = TokenUsage::default();
             for (key, agent) in &agents {
+                // No child starts after a cancel. A consumer can cancel while
+                // `AgentUpdated` is delivered, so check again before `run`.
+                if ctx.cancel().is_cancelled() {
+                    return;
+                }
                 let child = ctx.subagent_child();
                 let failure = child.failure_handle();
                 yield AgentEvent::AgentUpdated { agent: agent.name().to_owned() };
+                if ctx.cancel().is_cancelled() {
+                    return;
+                }
 
                 let mut sub = match agent.run(child, input.clone()).instrument(span.clone()).await {
                     Ok(s) => s,
@@ -267,6 +279,10 @@ where
 ///
 /// Cooperative concurrency suits IO-bound `model.invoke`; a CPU-bound branch would
 /// starve siblings between `.await` points. This is not OS-thread parallelism.
+///
+/// A cancel stops the next child from starting; the run then ends with no
+/// terminal event. After the last child's terminal event, the agent still emits
+/// its own terminal event.
 pub struct ParallelAgent<Ctx> {
     name: String,
     description: String,
@@ -362,7 +378,7 @@ where
             // Fail fast before starting any branch, mirroring the handoff tool-name
             // collision guard in the LlmAgent driver.
             let mut seen_keys = std::collections::HashSet::new();
-            for (i, (key, agent)) in branches.iter().enumerate() {
+            for (key, _) in &branches {
                 if !seen_keys.insert(key.clone()) {
                     let err = AgentError::Other(anyhow::anyhow!(
                         "duplicate parallel branch key: {key}"
@@ -373,9 +389,19 @@ where
                     yield AgentEvent::RunFailed { error: msg };
                     return;
                 }
+            }
+            for (i, (_, agent)) in branches.iter().enumerate() {
+                // No branch starts after a cancel. A consumer can cancel while
+                // `AgentUpdated` is delivered, so check again before `run`.
+                if ctx.cancel().is_cancelled() {
+                    return;
+                }
                 let child = ctx.subagent_child();
                 failures.push(child.failure_handle());
                 yield AgentEvent::AgentUpdated { agent: agent.name().to_owned() };
+                if ctx.cancel().is_cancelled() {
+                    return;
+                }
                 match agent.run(child, input.clone()).instrument(span.clone()).await {
                     Ok(s) => tagged.push(Box::pin(s.map(move |ev| (i, ev)))),
                     Err(e) => {
@@ -486,6 +512,10 @@ where
 /// the active sub-agent always finishes its run first. The signal is checked
 /// after **each** sub-agent, so in a multi-sub-agent loop a mid-pass escalate
 /// stops before the remaining sub-agents of that pass run.
+///
+/// A cancel stops the next child from starting; the run then ends with no
+/// terminal event. After the last child's terminal event, the agent still emits
+/// its own terminal event.
 pub struct LoopAgent<Ctx> {
     name: String,
     description: String,
@@ -582,10 +612,18 @@ where
             let mut total = TokenUsage::default();
             for _iteration in 0..max_iterations {
                 for (key, agent) in &agents {
+                    // No child starts after a cancel. A consumer can cancel while
+                    // `AgentUpdated` is delivered, so check again before `run`.
+                    if ctx.cancel().is_cancelled() {
+                        return;
+                    }
                     let child = ctx.subagent_child();
                     let actions = child.actions().clone();
                     let failure = child.failure_handle();
                     yield AgentEvent::AgentUpdated { agent: agent.name().to_owned() };
+                    if ctx.cancel().is_cancelled() {
+                        return;
+                    }
 
                     let mut sub = match agent.run(child, input.clone()).instrument(span.clone()).await {
                         Ok(s) => s,

@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use common::{msg_and_complete, MockAgent};
 use paigasus_helikon_core::{
-    Agent, AgentError, AgentEvent, AgentInput, RunContext, RunError, RunResultStreaming,
-    SequentialAgent,
+    Agent, AgentError, AgentEvent, AgentInput, ParallelAgent, RunContext, RunError,
+    RunResultStreaming, SequentialAgent,
 };
 
 fn ctx() -> RunContext<()> {
@@ -159,25 +159,27 @@ fn cancelled_ctx() -> RunContext<()> {
 
 #[tokio::test]
 async fn cancelled_child_ends_sequence_with_no_terminal() {
-    let second_runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let s = second_runs.clone();
-    let first = MockAgent::new("first", |_| vec![common::assistant_msg("first", "partial")]);
+    let token = paigasus_helikon_core::CancellationToken::new();
+    let t = token.clone();
+    let first = MockAgent::new("first", |_| msg_and_complete("first", "A", 0));
     let second = MockAgent::new("second", move |_| {
-        s.fetch_add(1, Ordering::SeqCst);
+        t.cancel();
         vec![common::assistant_msg("second", "partial")]
     });
     let seq = SequentialAgent::new("seq", "").then(first).then(second);
     let events: Vec<AgentEvent> = futures_util::StreamExt::collect(
-        seq.run(cancelled_ctx(), AgentInput::from_user_text("go"))
-            .await
-            .unwrap(),
+        seq.run(
+            RunContext::ephemeral(()).with_cancel(token),
+            AgentInput::from_user_text("go"),
+        )
+        .await
+        .unwrap(),
     )
     .await;
     assert!(
         !events.iter().any(AgentEvent::is_terminal),
         "a cancelled run ends with no terminal event"
     );
-    assert_eq!(second_runs.load(Ordering::SeqCst), 0, "second did not run");
 }
 
 /// Regression guard: a child with no terminal event and no cancel still lets
@@ -208,18 +210,120 @@ async fn child_without_terminal_and_without_cancel_keeps_running() {
     assert_eq!(runs.load(Ordering::SeqCst), 2, "both children ran");
 }
 
-/// Regression guard: a token that fires after every child emitted its terminal
-/// event must not suppress the workflow's own `RunCompleted`.
+/// A cancel after a child's terminal event starts no successor.
 #[tokio::test]
-async fn cancel_after_every_child_terminal_still_completes() {
+async fn cancel_after_child_terminal_starts_no_successor() {
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let r = runs.clone();
     let first = MockAgent::new("first", |ctx| {
         ctx.cancel().cancel();
-        common::msg_and_complete("first", "A", 0)
+        msg_and_complete("first", "A", 0)
     });
-    let second = MockAgent::new("second", |_| common::msg_and_complete("second", "B", 0));
+    let second = MockAgent::new("second", move |_| {
+        r.fetch_add(1, Ordering::SeqCst);
+        msg_and_complete("second", "B", 0)
+    });
     let seq = SequentialAgent::new("seq", "").then(first).then(second);
     let events: Vec<AgentEvent> = futures_util::StreamExt::collect(
         seq.run(ctx(), AgentInput::from_user_text("go"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(runs.load(Ordering::SeqCst), 0, "second did not run");
+    assert_eq!(common::agent_updated_names(&events), ["first"]);
+    assert!(!events.iter().any(AgentEvent::is_terminal));
+}
+
+/// Goal 9: a token that fires during the last child does not suppress the
+/// workflow's own `RunCompleted`.
+#[tokio::test]
+async fn cancel_after_last_child_terminal_still_completes() {
+    let first = MockAgent::new("first", |_| msg_and_complete("first", "A", 0));
+    let second = MockAgent::new("second", |ctx| {
+        ctx.cancel().cancel();
+        msg_and_complete("second", "B", 0)
+    });
+    let seq = SequentialAgent::new("seq", "").then(first).then(second);
+    let events: Vec<AgentEvent> = futures_util::StreamExt::collect(
+        seq.run(ctx(), AgentInput::from_user_text("go"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(matches!(
+        events.last(),
+        Some(AgentEvent::RunCompleted { .. })
+    ));
+}
+
+#[tokio::test]
+async fn consumer_cancel_on_agent_updated_starts_no_child() {
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let r = runs.clone();
+    let first = MockAgent::new("first", move |_| {
+        r.fetch_add(1, Ordering::SeqCst);
+        msg_and_complete("first", "A", 0)
+    });
+    let seq = SequentialAgent::new("seq", "").then(first);
+    let token = paigasus_helikon_core::CancellationToken::new();
+    let stream = seq
+        .run(
+            RunContext::ephemeral(()).with_cancel(token.clone()),
+            AgentInput::from_user_text("go"),
+        )
+        .await
+        .unwrap();
+    let events = common::collect_cancel_on_agent_updated(stream, &token).await;
+    assert_eq!(runs.load(Ordering::SeqCst), 0, "first did not run");
+    assert!(!events.iter().any(AgentEvent::is_terminal));
+}
+
+#[tokio::test]
+async fn nested_workflow_cut_passes_up_as_no_terminal() {
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (ry, rz) = (runs.clone(), runs.clone());
+    let x = MockAgent::new("x", |ctx| {
+        ctx.cancel().cancel();
+        msg_and_complete("x", "X", 0)
+    });
+    let y = MockAgent::new("y", move |_| {
+        ry.fetch_add(1, Ordering::SeqCst);
+        msg_and_complete("y", "Y", 0)
+    });
+    let z = MockAgent::new("z", move |_| {
+        rz.fetch_add(1, Ordering::SeqCst);
+        msg_and_complete("z", "Z", 0)
+    });
+    let inner = SequentialAgent::new("inner", "").then(x).then(y);
+    let outer = SequentialAgent::new("outer", "").then(inner).then(z);
+    let events: Vec<AgentEvent> = futures_util::StreamExt::collect(
+        outer
+            .run(ctx(), AgentInput::from_user_text("go"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(runs.load(Ordering::SeqCst), 0, "y and z did not run");
+    assert!(!events.iter().any(AgentEvent::is_terminal));
+}
+
+#[tokio::test]
+async fn empty_workflows_with_prefired_token_still_complete() {
+    let seq: SequentialAgent<()> = SequentialAgent::new("seq", "");
+    let events: Vec<AgentEvent> = futures_util::StreamExt::collect(
+        seq.run(cancelled_ctx(), AgentInput::from_user_text("go"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(matches!(
+        events.last(),
+        Some(AgentEvent::RunCompleted { .. })
+    ));
+    let par: ParallelAgent<()> = ParallelAgent::new("par", "");
+    let events: Vec<AgentEvent> = futures_util::StreamExt::collect(
+        par.run(cancelled_ctx(), AgentInput::from_user_text("go"))
             .await
             .unwrap(),
     )
