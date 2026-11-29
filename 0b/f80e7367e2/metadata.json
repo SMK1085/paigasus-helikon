@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "0bf80e7367e2",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-846-bedrock-provider-drops-claude-reasoning",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-bedrock/src/translate/replay_tests.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0b/f80e7367e2/0/metadata.json",
+      "transcript": "/0b/f80e7367e2/0/full.jsonl",
+      "compact_transcript": "/0b/f80e7367e2/0/transcript.jsonl",
+      "content_hash": "/0b/f80e7367e2/0/content_hash.txt",
+      "prompt": "/0b/f80e7367e2/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 22,
+    "cache_creation_tokens": 10118,
+    "cache_read_tokens": 3202136,
+    "output_tokens": 4374,
+    "api_call_count": 9,
+    "subagent_tokens": {
+      "input_tokens": 28,
+      "cache_creation_tokens": 167613,
+      "cache_read_tokens": 1169318,
+      "output_tokens": 16622,
+      "api_call_count": 14
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 107,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 107,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
