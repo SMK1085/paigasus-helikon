@@ -1,0 +1,63 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "74607c2b603c",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-876-bedrock-nova-renames-the-structured-output",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-bedrock/README.md",
+    "crates/paigasus-helikon-providers-bedrock/src/stream.rs",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/mod.rs",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/native.rs",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/snapshots/paigasus_helikon_providers_bedrock__translate__tests__snap_forced_path_kept_on_haiku_5_5.snap",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/snapshots/paigasus_helikon_providers_bedrock__translate__tests__snap_forced_path_kept_on_sonnet_5.snap",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/snapshots/paigasus_helikon_providers_bedrock__translate__tests__snap_native_json_object_finalizing_turn_anchor.snap",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/snapshots/paigasus_helikon_providers_bedrock__translate__tests__snap_native_json_schema_finalizing_turn_anchor.snap",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/snapshots/paigasus_helikon_providers_bedrock__translate__tests__snap_native_tool_choice_none_json_schema_finalizing_anchor.snap",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/snapshots/paigasus_helikon_providers_bedrock__translate__tests__snap_structured_output_json_schema_on_claude_synthesizes.snap",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/snapshots/paigasus_helikon_providers_bedrock__translate__typed_tests__snap_native_typed_json_schema_after_memory_round.snap",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/snapshots/paigasus_helikon_providers_bedrock__translate__typed_tests__snap_typed_none_after_tool_round.snap",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/snapshots/paigasus_helikon_providers_bedrock__translate__typed_tests__snap_typed_only_tool_round_adds_placeholder.snap",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/snapshots/paigasus_helikon_providers_bedrock__translate__typed_tests__snap_typed_structured_output.snap",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/tool_choice_none.rs",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/tools.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/74/607c2b603c/0/metadata.json",
+      "transcript": "/74/607c2b603c/0/full.jsonl",
+      "compact_transcript": "/74/607c2b603c/0/transcript.jsonl",
+      "content_hash": "/74/607c2b603c/0/content_hash.txt",
+      "prompt": "/74/607c2b603c/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 22,
+    "cache_creation_tokens": 11634,
+    "cache_read_tokens": 1999068,
+    "output_tokens": 4599,
+    "api_call_count": 9,
+    "subagent_tokens": {
+      "input_tokens": 24,
+      "cache_creation_tokens": 139584,
+      "cache_read_tokens": 880325,
+      "output_tokens": 8849,
+      "api_call_count": 12
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 81,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 81,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
