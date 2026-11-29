@@ -3,10 +3,15 @@
 #[path = "common/mod.rs"]
 mod common;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use async_trait::async_trait;
 use futures_util::StreamExt as _;
 use paigasus_helikon_core::{
-    Agent, AgentError, AgentEvent, AgentInput, FinishReason, LlmAgent, ModelEvent, RunContext,
-    RunResultStreaming, SwarmAgent, SwarmBuildError,
+    Agent, AgentError, AgentEvent, AgentInput, FinishReason, Hook, HookDecision, HookEvent,
+    HookRegistry, LlmAgent, ModelEvent, RunContext, RunResultStreaming, SwarmAgent,
+    SwarmBuildError,
 };
 
 #[test]
@@ -215,4 +220,63 @@ async fn swarm_agent_rejects_resolutions() {
         Some(AgentEvent::RunFailed { error }) if error == "this agent cannot resume deferred calls"
     ));
     assert_eq!(events.len(), 2, "only RunStarted and RunFailed: {events:?}");
+}
+
+/// Counts `OnRunStart` events. A swarm member is an `LlmAgent`, which emits
+/// nothing before its `TurnStarted` check, so this is the only sign of a start.
+struct CountRunStart(Arc<AtomicUsize>);
+
+#[async_trait]
+impl Hook<()> for CountRunStart {
+    async fn on_event(&self, _: &RunContext<()>, event: &HookEvent) -> HookDecision {
+        if matches!(event, HookEvent::OnRunStart) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+        HookDecision::Allow
+    }
+}
+
+#[tokio::test]
+async fn prefired_cancel_starts_no_entry_member() {
+    let swarm = SwarmAgent::builder()
+        .name("s")
+        .member(member("a", vec![text_final("x")]))
+        .build()
+        .unwrap();
+    let token = paigasus_helikon_core::CancellationToken::new();
+    token.cancel();
+    let events: Vec<AgentEvent> = swarm
+        .run(
+            RunContext::ephemeral(()).with_cancel(token),
+            AgentInput::from_user_text("x"),
+        )
+        .await
+        .unwrap()
+        .collect()
+        .await;
+    assert!(common::agent_updated_names(&events).is_empty());
+    assert!(!events.iter().any(AgentEvent::is_terminal));
+}
+
+#[tokio::test]
+async fn consumer_cancel_on_agent_updated_starts_no_entry_member() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let mut hooks = HookRegistry::<()>::new();
+    hooks.push(Arc::new(CountRunStart(Arc::clone(&count))));
+    let swarm = SwarmAgent::builder()
+        .name("s")
+        .member(member("a", vec![text_final("x")]))
+        .build()
+        .unwrap();
+    let token = paigasus_helikon_core::CancellationToken::new();
+    let ctx = RunContext::ephemeral(())
+        .with_cancel(token.clone())
+        .with_hooks(hooks);
+    let stream = swarm
+        .run(ctx, AgentInput::from_user_text("x"))
+        .await
+        .unwrap();
+    let events = common::collect_cancel_on_agent_updated(stream, &token).await;
+    assert_eq!(count.load(Ordering::SeqCst), 0, "entry did not start");
+    assert!(!events.iter().any(AgentEvent::is_terminal));
 }

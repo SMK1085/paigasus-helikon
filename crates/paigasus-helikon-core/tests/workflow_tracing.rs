@@ -12,9 +12,11 @@ mod common;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use common::{msg_and_complete, MockAgent};
+use common::{msg_and_complete, MockAgent, MockModel, MockTool};
+use futures_util::StreamExt as _;
 use paigasus_helikon_core::{
-    Agent, AgentError, AgentEvent, AgentInput, RunContext, RunResultStreaming, SequentialAgent,
+    Agent, AgentError, AgentEvent, AgentInput, FinishReason, Hook, HookDecision, HookEvent,
+    HookRegistry, LlmAgent, ModelEvent, RunContext, RunResultStreaming, SequentialAgent,
     TracerHandle,
 };
 use tracing::field::{Field, Visit};
@@ -283,5 +285,57 @@ fn failed_run_records_error_status_on_the_span() {
         span.fields.get("otel.status_code").map(String::as_str),
         Some("ERROR"),
         "a failed workflow run must record otel.status_code = ERROR",
+    );
+}
+
+/// Fires the run token on `PreToolUse`.
+struct CancelOnPreToolUse;
+
+#[async_trait::async_trait]
+impl Hook<()> for CancelOnPreToolUse {
+    async fn on_event(&self, ctx: &RunContext<()>, event: &HookEvent) -> HookDecision {
+        if matches!(event, HookEvent::PreToolUse { .. }) {
+            ctx.cancel().cancel();
+        }
+        HookDecision::Allow
+    }
+}
+
+#[test]
+fn not_run_call_marks_its_tool_span() {
+    let spans = run_under_capture(|| async {
+        let model = MockModel::with_scripts(vec![vec![
+            ModelEvent::ToolCallDelta {
+                call_id: "c0".to_owned(),
+                name: Some("t".to_owned()),
+                args_delta: "{}".to_owned(),
+            },
+            ModelEvent::Finish {
+                reason: FinishReason::ToolCalls,
+            },
+        ]]);
+        let agent = LlmAgent::builder::<()>()
+            .name("a")
+            .shared_model(model)
+            .shared_tool(MockTool::new("t", serde_json::json!({})))
+            .build();
+        let mut hooks = HookRegistry::new();
+        hooks.push(Arc::new(CancelOnPreToolUse));
+        let ctx = RunContext::ephemeral(()).with_hooks(hooks);
+        let mut stream = agent
+            .run(ctx, AgentInput::from_user_text("go"))
+            .await
+            .unwrap();
+        while stream.next().await.is_some() {}
+    });
+    let tool_spans: Vec<&CapturedSpan> =
+        spans.iter().filter(|s| s.name == "tool.execute").collect();
+    assert_eq!(tool_spans.len(), 1, "captured: {spans:?}");
+    assert_eq!(
+        tool_spans[0]
+            .fields
+            .get("paigasus.tool.not_run")
+            .map(String::as_str),
+        Some("true"),
     );
 }

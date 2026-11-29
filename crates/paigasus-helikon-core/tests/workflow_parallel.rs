@@ -165,15 +165,15 @@ async fn parallel_agent_rejects_resolutions() {
 #[tokio::test]
 async fn cancelled_branch_ends_parallel_with_no_terminal() {
     let token = paigasus_helikon_core::CancellationToken::new();
-    token.cancel();
+    let t = token.clone();
     let par = ParallelAgent::new("par", "")
-        .branch(
-            "a",
-            MockAgent::new("a", |_| vec![common::assistant_msg("a", "partial")]),
-        )
+        .branch("a", MockAgent::new("a", |_| msg_and_complete("a", "A", 0)))
         .branch(
             "b",
-            MockAgent::new("b", |_| vec![common::assistant_msg("b", "partial")]),
+            MockAgent::new("b", move |_| {
+                t.cancel();
+                vec![common::assistant_msg("b", "partial")]
+            }),
         );
     let events: Vec<AgentEvent> = par
         .run(
@@ -188,4 +188,87 @@ async fn cancelled_branch_ends_parallel_with_no_terminal() {
         !events.iter().any(AgentEvent::is_terminal),
         "a cancelled run ends with no terminal event"
     );
+}
+
+#[tokio::test]
+async fn cancel_in_branch_start_starts_no_next_branch() {
+    let runs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let r = runs.clone();
+    let par = ParallelAgent::new("par", "")
+        .branch(
+            "a",
+            MockAgent::new("a", |ctx| {
+                ctx.cancel().cancel();
+                msg_and_complete("a", "A", 0)
+            }),
+        )
+        .branch(
+            "b",
+            MockAgent::new("b", move |_| {
+                r.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                msg_and_complete("b", "B", 0)
+            }),
+        );
+    let events: Vec<AgentEvent> = par
+        .run(ctx(), AgentInput::from_user_text("go"))
+        .await
+        .unwrap()
+        .collect()
+        .await;
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(common::agent_updated_names(&events), ["a"]);
+    assert!(!events.iter().any(AgentEvent::is_terminal));
+}
+
+#[tokio::test]
+async fn consumer_cancel_on_agent_updated_starts_no_branch() {
+    let runs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let r = runs.clone();
+    let par = ParallelAgent::new("par", "").branch(
+        "a",
+        MockAgent::new("a", move |_| {
+            r.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            msg_and_complete("a", "A", 0)
+        }),
+    );
+    let token = paigasus_helikon_core::CancellationToken::new();
+    let stream = par
+        .run(
+            RunContext::ephemeral(()).with_cancel(token.clone()),
+            AgentInput::from_user_text("go"),
+        )
+        .await
+        .unwrap();
+    let events = common::collect_cancel_on_agent_updated(stream, &token).await;
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(!events.iter().any(AgentEvent::is_terminal));
+}
+
+#[tokio::test]
+async fn duplicate_key_with_prefired_token_still_fails() {
+    let token = paigasus_helikon_core::CancellationToken::new();
+    token.cancel();
+    let par = ParallelAgent::new("par", "")
+        .branch(
+            "dup",
+            MockAgent::new("a", |_| msg_and_complete("a", "A", 0)),
+        )
+        .branch(
+            "dup",
+            MockAgent::new("b", |_| msg_and_complete("b", "B", 0)),
+        );
+    let events: Vec<AgentEvent> = par
+        .run(
+            RunContext::ephemeral(()).with_cancel(token),
+            AgentInput::from_user_text("go"),
+        )
+        .await
+        .unwrap()
+        .collect()
+        .await;
+    assert!(matches!(
+        events.last(),
+        Some(AgentEvent::RunFailed { error }) if error == "duplicate parallel branch key: dup"
+    ));
+    assert!(common::agent_updated_names(&events).is_empty());
 }

@@ -158,11 +158,12 @@ async fn loop_agent_rejects_resolutions() {
 #[tokio::test]
 async fn cancelled_child_ends_loop_with_no_terminal() {
     let token = paigasus_helikon_core::CancellationToken::new();
-    token.cancel();
+    let t = token.clone();
     let runs = Arc::new(AtomicUsize::new(0));
     let r = runs.clone();
     let child = MockAgent::new("child", move |_| {
         r.fetch_add(1, Ordering::SeqCst);
+        t.cancel();
         vec![common::assistant_msg("child", "partial")]
     });
     let la = LoopAgent::new("loop", "", 3).then(child);
@@ -180,4 +181,73 @@ async fn cancelled_child_ends_loop_with_no_terminal() {
         "a cancelled run ends with no terminal event"
     );
     assert_eq!(runs.load(Ordering::SeqCst), 1, "exactly one iteration ran");
+}
+
+#[tokio::test]
+async fn cancel_after_child_terminal_starts_no_next_child() {
+    let (n1, n2) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (a, b) = (n1.clone(), n2.clone());
+    let c1 = MockAgent::new("c1", move |ctx| {
+        a.fetch_add(1, Ordering::SeqCst);
+        ctx.cancel().cancel();
+        msg_and_complete("c1", "A", 0)
+    });
+    let c2 = MockAgent::new("c2", move |_| {
+        b.fetch_add(1, Ordering::SeqCst);
+        msg_and_complete("c2", "B", 0)
+    });
+    let la = LoopAgent::new("loop", "", 3).then(c1).then(c2);
+    let events: Vec<AgentEvent> = futures_util::StreamExt::collect(
+        la.run(ctx(), AgentInput::from_user_text("go"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(n1.load(Ordering::SeqCst), 1);
+    assert_eq!(n2.load(Ordering::SeqCst), 0);
+    assert_eq!(common::agent_updated_names(&events), ["c1"]);
+    assert!(!events.iter().any(AgentEvent::is_terminal));
+}
+
+/// Goal 9: a cancel during the last iteration keeps the loop's own terminal.
+#[tokio::test]
+async fn cancel_after_last_iteration_still_ends_max_iterations() {
+    let child = MockAgent::new("child", |ctx| {
+        ctx.cancel().cancel();
+        msg_and_complete("child", "A", 0)
+    });
+    let la = LoopAgent::new("loop", "", 1).then(child);
+    let events: Vec<AgentEvent> = futures_util::StreamExt::collect(
+        la.run(ctx(), AgentInput::from_user_text("go"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(matches!(
+        events.last(),
+        Some(AgentEvent::RunFailed { error })
+            if *error == AgentError::MaxIterationsExceeded { max: 1 }.to_string()
+    ));
+}
+
+#[tokio::test]
+async fn consumer_cancel_on_agent_updated_starts_no_loop_child() {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let r = runs.clone();
+    let child = MockAgent::new("child", move |_| {
+        r.fetch_add(1, Ordering::SeqCst);
+        msg_and_complete("child", "A", 0)
+    });
+    let la = LoopAgent::new("loop", "", 3).then(child);
+    let token = paigasus_helikon_core::CancellationToken::new();
+    let stream = la
+        .run(
+            RunContext::ephemeral(()).with_cancel(token.clone()),
+            AgentInput::from_user_text("go"),
+        )
+        .await
+        .unwrap();
+    let events = common::collect_cancel_on_agent_updated(stream, &token).await;
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+    assert!(!events.iter().any(AgentEvent::is_terminal));
 }

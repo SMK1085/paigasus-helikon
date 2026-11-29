@@ -383,3 +383,31 @@ impl PermissionPolicy<()> for DeferB {
         }
     }
 }
+
+/// Drain `stream` with no runner. Fire `token` when an `AgentUpdated`
+/// arrives, then keep polling. Return every event.
+pub async fn collect_cancel_on_agent_updated(
+    mut stream: BoxStream<'static, AgentEvent>,
+    token: &CancellationToken,
+) -> Vec<AgentEvent> {
+    use futures_util::StreamExt as _;
+    let mut events = Vec::new();
+    while let Some(ev) = stream.next().await {
+        if matches!(ev, AgentEvent::AgentUpdated { .. }) {
+            token.cancel();
+        }
+        events.push(ev);
+    }
+    events
+}
+
+/// The agent names of the `AgentUpdated` events, in order.
+pub fn agent_updated_names(events: &[AgentEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::AgentUpdated { agent } => Some(agent.clone()),
+            _ => None,
+        })
+        .collect()
+}

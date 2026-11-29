@@ -4,6 +4,8 @@
 #[path = "common/mod.rs"]
 mod common;
 
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -67,6 +69,26 @@ impl PermissionPolicy<()> for PromptFromArgs {
         } else {
             PermissionDecision::Allow
         }
+    }
+}
+
+/// Allows every call and fires the run token on each `check`. It counts the
+/// checks.
+struct CancelOnCheck {
+    checks: AtomicUsize,
+}
+
+#[async_trait]
+impl PermissionPolicy<()> for CancelOnCheck {
+    async fn check(
+        &self,
+        ctx: &RunContext<()>,
+        _tool: &str,
+        _args: &serde_json::Value,
+    ) -> PermissionDecision {
+        self.checks.fetch_add(1, Ordering::SeqCst);
+        ctx.cancel().cancel();
+        PermissionDecision::Allow
     }
 }
 
@@ -953,6 +975,89 @@ async fn prefired_cancel_on_resume_runs_no_approved_call() {
             format!("tool_returned(call_1, {NOT_RUN})"),
             "user_message(next)".to_owned()
         ],
+        "{ls:?}"
+    );
+    assert!(open_ids(&session).await.is_empty());
+}
+
+/// Resume `session` with the `CancelOnCheck` policy and a call limit of 1.
+async fn resume_with_cancel_on_check(
+    session: &Arc<MemorySession>,
+    pay: &Arc<PayTool>,
+    input: AgentInput,
+) -> (Result<RunResult, RunError>, Arc<CancelOnCheck>) {
+    let policy = Arc::new(CancelOnCheck {
+        checks: AtomicUsize::new(0),
+    });
+    let agent = pay_agent(
+        "root",
+        RequestLog::with_scripts(vec![text_turn("never")]),
+        pay,
+    );
+    let ctx = RunContext::ephemeral(())
+        .with_session(session.clone())
+        .with_permission_policy(policy.clone())
+        .with_deferred_tool_calls(true);
+    let result = TokioRunner
+        .run(
+            &agent,
+            ctx,
+            input,
+            RunConfig::new().with_parallel_tool_call_limit(NonZeroUsize::new(1).unwrap()),
+        )
+        .await;
+    (result, policy)
+}
+
+#[tokio::test]
+async fn cancel_in_recheck_runs_no_approved_call() {
+    let session = deferred_session(&["call_1", "call_2"]).await;
+    let pay = PayTool::new();
+    let input = resolve_all(&session, ToolResolution::Approved).await;
+
+    let (result, policy) = resume_with_cancel_on_check(&session, &pay, input).await;
+
+    assert!(matches!(result, Err(RunError::Cancelled)), "{result:?}");
+    assert_eq!(pay.calls().len(), 0);
+    assert_eq!(policy.checks.load(Ordering::SeqCst), 1);
+    let ls = labels(&session).await;
+    assert_eq!(
+        ls[ls.len() - 3..],
+        [
+            format!("tool_returned(call_1, {NOT_RUN})"),
+            format!("tool_returned(call_2, {NOT_RUN})"),
+            "user_message(next)".to_owned()
+        ],
+        "{ls:?}"
+    );
+    assert!(open_ids(&session).await.is_empty());
+}
+
+#[tokio::test]
+async fn cancel_in_recheck_keeps_the_denied_result() {
+    let session = deferred_session(&["call_1", "call_2"]).await;
+    let pay = PayTool::new();
+    let ids = open_ids(&session).await;
+    let input = user("next")
+        .with_resolution(ids[0].clone(), ToolResolution::Approved)
+        .with_resolution(
+            ids[1].clone(),
+            ToolResolution::Denied {
+                reason: "no".to_owned(),
+            },
+        );
+
+    let (result, _policy) = resume_with_cancel_on_check(&session, &pay, input).await;
+
+    assert!(matches!(result, Err(RunError::Cancelled)), "{result:?}");
+    assert_eq!(pay.calls().len(), 0);
+    let ls = labels(&session).await;
+    assert!(
+        ls.contains(&format!("tool_returned(call_1, {NOT_RUN})")),
+        "{ls:?}"
+    );
+    assert!(
+        ls.contains(&"tool_returned(call_2, permission denied: no)".to_owned()),
         "{ls:?}"
     );
     assert!(open_ids(&session).await.is_empty());

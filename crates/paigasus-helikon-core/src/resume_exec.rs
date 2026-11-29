@@ -18,7 +18,7 @@ use crate::{
 
 /// The synthetic result of a resolved call that did not run, because the
 /// run ended before the resume executed it.
-const NOT_RUN: &str = "tool call did not run: the run ended before the resume completed";
+pub(crate) const NOT_RUN: &str = "tool call did not run: the run ended before the resume completed";
 
 /// Re-check an approved deferred call (spec §4.8). The ask points count as
 /// answered; the deny rules, guards, allow rules, mode and policy run again.
@@ -57,6 +57,7 @@ pub(crate) async fn run_resolved_calls<Ctx: Send + Sync + 'static>(
 ) -> (Vec<ToolCallOutcome>, Vec<AgentEvent>) {
     let denied_events: Mutex<Vec<AgentEvent>> = Mutex::new(Vec::new());
     let ctx = interceptors.ctx;
+    let run_cancel = ctx.cancel();
     let redact_output = ctx.redact_output();
     let secrets = crate::redaction::SecretSet::from_env_and_extra(ctx.extra_secrets());
 
@@ -85,6 +86,10 @@ pub(crate) async fn run_resolved_calls<Ctx: Send + Sync + 'static>(
             let tool = match &call.resolution {
                 ToolResolution::Denied { reason } => return deny(reason.clone()),
                 ToolResolution::Approved => {
+                    if run_cancel.is_cancelled() {
+                        tracing::Span::current().record("paigasus.tool.not_run", true);
+                        return not_run_outcome(call_id.clone());
+                    }
                     if let Err(reason) = recheck_approved(ctx, tool.as_ref(), &name, &args).await {
                         return deny(reason);
                     }
@@ -97,6 +102,11 @@ pub(crate) async fn run_resolved_calls<Ctx: Send + Sync + 'static>(
                 }
             };
 
+            // The re-check can fire the run token. Start no call after that.
+            if run_cancel.is_cancelled() {
+                tracing::Span::current().record("paigasus.tool.not_run", true);
+                return not_run_outcome(call_id);
+            }
             let result = crate::agent::invoke_and_finalize(
                 &tool,
                 tool_ctx,
@@ -115,17 +125,28 @@ pub(crate) async fn run_resolved_calls<Ctx: Send + Sync + 'static>(
     (outcomes, denied_events.into_inner().unwrap())
 }
 
+/// The outcome of a resolved call that did not run: `Ok([Text NOT_RUN])`.
+pub(crate) fn not_run_outcome(call_id: String) -> ToolCallOutcome {
+    ToolCallOutcome {
+        call_id,
+        result: Ok(vec![ContentPart::Text {
+            text: NOT_RUN.to_owned(),
+        }]),
+    }
+}
+
 /// One `ToolOutputItem` per call with the synthetic "did not run" result.
 pub(crate) fn not_run_results(calls: &[PlannedCall]) -> Vec<AgentEvent> {
     calls
         .iter()
-        .map(|call| AgentEvent::ToolOutputItem {
-            item: Item::ToolResult {
-                call_id: call.pending.call_id().to_owned(),
-                content: vec![ContentPart::Text {
-                    text: NOT_RUN.to_owned(),
-                }],
-            },
+        .map(|call| {
+            let o = not_run_outcome(call.pending.call_id().to_owned());
+            AgentEvent::ToolOutputItem {
+                item: Item::ToolResult {
+                    call_id: o.call_id,
+                    content: o.result.unwrap_or_default(),
+                },
+            }
         })
         .collect()
 }

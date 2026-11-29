@@ -138,6 +138,12 @@ where
 }
 
 /// A declared DAG of agents with dependency-gated execution.
+///
+/// A cancel stops the next child from starting; the run then ends with no
+/// terminal event.
+/// After the last node's terminal event, the agent emits its own `RunCompleted`.
+/// A cancel after that point does not change the result, because no check comes
+/// before it.
 pub struct GraphAgent<Ctx> {
     /// The name of the graph.
     name: String,
@@ -251,9 +257,18 @@ where
             loop {
                 // Launch everything currently ready (single start site).
                 while let Some(i) = ready.pop_front() {
+                    // No node starts after a cancel. A consumer can cancel while
+                    // `AgentUpdated` is delivered, so check again before `run`.
+                    // The agent does not wait for nodes still in `running`.
+                    if ctx.cancel().is_cancelled() {
+                        return;
+                    }
                     let child = ctx.subagent_child();
                     failures[i] = Some(child.failure_handle());
                     yield AgentEvent::AgentUpdated { agent: nodes[i].1.name().to_owned() };
+                    if ctx.cancel().is_cancelled() {
+                        return;
+                    }
 
                     // Node input = original input + predecessor outputs as
                     // labeled context messages (declared-edge order).
