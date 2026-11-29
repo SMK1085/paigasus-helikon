@@ -157,6 +157,8 @@ step can read it through a dynamic `Instructions` closure. Each merges child eve
 streams, folds child usage into a running total, and emits one outer
 `RunStarted` / `RunCompleted`.
 
+A workflow starts no child after a cancel. This is true also when the earlier child ended with a terminal event. After the last child's terminal event, the workflow emits its own terminal event with no check of the token. Through a runner, this event wins only if the runner does not see the cancel at a pending poll first.
+
 ### SequentialAgent
 
 `SequentialAgent::new(name, description)` then chain steps with `.then(agent)`.
@@ -273,7 +275,11 @@ let swarm = SwarmAgent::builder()
 The runnable version of this example is
 `crates/paigasus-helikon/examples/swarm_finance.rs`.
 
+A cancel stops the swarm from starting the next member.
+
 ## GraphAgent — a declared DAG
+
+A cancel stops the graph from starting the next node.
 
 `GraphAgent<Ctx>` runs a declared directed acyclic graph of agents: nodes are
 agents, edges are dependencies, and a node runs only once **all** of its

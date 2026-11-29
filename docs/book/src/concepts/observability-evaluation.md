@@ -349,6 +349,7 @@ A cancel ends the run, unless a terminal event comes first. A cancel after the `
 the token fired, the loop emits no terminal event. A runner then reports
 `RunError::Cancelled`. No tool call of a cut turn runs. This is true also when
 the cut lands on a complete argument string.
+No tool call of a batch starts after the cancel. A call that finished keeps its real result.
 
 ### `EvalRun`
 
