@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_016XCuQoyrRoWtHAAny7Rpik",
+  "agent_id": "a8be3e25412ee2743",
+  "subagent_type": "general-purpose",
+  "task_description": "Implement Task 1: captures",
+  "token_usage": {
+    "input_tokens": 24,
+    "cache_creation_tokens": 71676,
+    "cache_read_tokens": 936210,
+    "output_tokens": 8346,
+    "api_call_count": 12
+  },
+  "started_at": "2026-11-29T22:27:59.705853+01:00",
+  "completed_at": "2026-11-29T22:29:33.479527+01:00"
+}
