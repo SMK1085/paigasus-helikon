@@ -19,10 +19,12 @@ mod fallback;
 mod family;
 mod model;
 mod policy;
+mod settings;
 mod stream;
 mod translate;
 
 pub use builder::{BedrockModelBuilder, BuildError};
 pub use family::ModelFamily;
 pub use model::BedrockModel;
+pub use settings::{Effort, ExtendedThinking};
 pub use translate::schema::{rewrite_tool_schema, Ruleset};

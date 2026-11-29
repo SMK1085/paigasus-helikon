@@ -1061,6 +1061,7 @@ mod tests {
             capabilities,
             max_output_default: Some(2048),
             native_tool_types: true,
+            reasoning: crate::settings::ReasoningFields::default(),
         };
 
         let mut req = ModelRequest::new();
@@ -1188,6 +1189,7 @@ mod tests {
             capabilities,
             max_output_default: Some(2048),
             native_tool_types: true,
+            reasoning: crate::settings::ReasoningFields::default(),
         };
 
         let mut req = ModelRequest::new();

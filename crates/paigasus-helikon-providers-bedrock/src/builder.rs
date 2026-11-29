@@ -22,6 +22,7 @@ use paigasus_helikon_core::ModelCapabilities;
 use crate::capabilities::caps_for;
 use crate::family::ModelFamily;
 use crate::policy::{ForcedChoicePolicy, OutputPath};
+use crate::settings::{Effort, ExtendedThinking, ReasoningFields};
 
 // ── BuildError ────────────────────────────────────────────────────────────────
 
@@ -42,6 +43,25 @@ pub enum BuildError {
     /// as `"global.anthropic.claude-sonnet-5-5"`.
     #[error("model id is empty")]
     EmptyModelId,
+
+    /// `extended_thinking`, `effort` or `anthropic_beta` is set, but the
+    /// model family is not Anthropic. For an opaque model id, call
+    /// [`BedrockModelBuilder::family`] with `ModelFamily::Anthropic`.
+    #[error("extended_thinking, effort and anthropic_beta need the Anthropic model family, but the family is {family:?}; for an opaque model id, call BedrockModelBuilder::family(ModelFamily::Anthropic)")]
+    NotAnthropicFamily {
+        /// The effective family of the model.
+        family: ModelFamily,
+    },
+
+    /// `max_output_tokens_default` is not greater than the thinking
+    /// `budget_tokens`. Bedrock rejects such a request.
+    #[error("max_output_tokens_default ({max_output_tokens}) must be greater than the thinking budget_tokens ({budget_tokens})")]
+    ThinkingBudgetNotBelowMaxTokens {
+        /// The `budget_tokens` of `ExtendedThinking::Enabled`.
+        budget_tokens: u32,
+        /// The `max_output_tokens_default` value.
+        max_output_tokens: u32,
+    },
 }
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -69,6 +89,12 @@ pub(crate) struct Config {
     /// Send the typed `memory_*` tool entry for a tool that declares one.
     /// Set via [`BedrockModelBuilder::native_tool_types`].
     pub(crate) native_tool_types: bool,
+    /// Claude reasoning settings. Set via
+    /// [`BedrockModelBuilder::extended_thinking`], [`BedrockModelBuilder::effort`]
+    /// and [`BedrockModelBuilder::anthropic_beta`].
+    // Task 1 stores the field. The request translation reads it in a later task.
+    #[allow(dead_code)]
+    pub(crate) reasoning: ReasoningFields,
 }
 
 impl Config {
@@ -124,6 +150,7 @@ pub(crate) fn offline_config(model_id: &str) -> Config {
         capabilities,
         max_output_default: None,
         native_tool_types: true,
+        reasoning: ReasoningFields::default(),
     }
 }
 
@@ -155,6 +182,8 @@ pub struct BedrockModelBuilder {
     family_override: Option<ModelFamily>,
     /// Send the typed `memory_*` tool entry (default `true`).
     native_tool_types: bool,
+    /// Claude reasoning settings.
+    reasoning: ReasoningFields,
 }
 
 impl BedrockModelBuilder {
@@ -168,6 +197,7 @@ impl BedrockModelBuilder {
             max_output_override: None,
             family_override: None,
             native_tool_types: true,
+            reasoning: ReasoningFields::default(),
         }
     }
 
@@ -203,6 +233,11 @@ impl BedrockModelBuilder {
     /// Override the capability flags for this model instance.
     ///
     /// Wins over the built-in `caps_for` lookup table.
+    ///
+    /// On Bedrock the `reasoning` flag follows
+    /// [`extended_thinking`](Self::extended_thinking), because Claude on
+    /// Bedrock does not think without it. This override wins over that flag
+    /// too.
     ///
     /// It changes only what `capabilities()` reports. It does not change the
     /// request. To turn on the family-gated request behavior for an opaque
@@ -261,6 +296,44 @@ impl BedrockModelBuilder {
         self
     }
 
+    /// Set the Claude extended-thinking mode.
+    ///
+    /// The provider sends it in `additionalModelRequestFields`. This needs
+    /// the Anthropic model family. For an opaque model id, call
+    /// [`family`](Self::family) with `ModelFamily::Anthropic`. `build` returns
+    /// an error for another family.
+    ///
+    /// On Bedrock, Claude does not think without this setting. So the
+    /// `reasoning` flag of `capabilities()` follows it: `true` for `Enabled`
+    /// and `Adaptive`, `false` for `Disabled`.
+    pub fn extended_thinking(mut self, t: ExtendedThinking) -> Self {
+        self.reasoning.thinking = t;
+        self
+    }
+
+    /// Set the Claude effort level.
+    ///
+    /// The provider sends it as `output_config.effort` in
+    /// `additionalModelRequestFields`. This needs the Anthropic model family.
+    /// Some models reject the field. Set it only for a model that supports
+    /// effort.
+    pub fn effort(mut self, e: Effort) -> Self {
+        self.reasoning.effort = Some(e);
+        self
+    }
+
+    /// Add an `anthropic_beta` flag to the request.
+    ///
+    /// A flag that you already added is kept once. This needs the Anthropic
+    /// model family.
+    pub fn anthropic_beta(mut self, flag: impl Into<String>) -> Self {
+        let flag = flag.into();
+        if !self.reasoning.anthropic_beta.contains(&flag) {
+            self.reasoning.anthropic_beta.push(flag);
+        }
+        self
+    }
+
     /// Send the Anthropic typed tool entry for a tool that declares a
     /// provider tool type for the Anthropic provider. Default: `true`. Set
     /// `false` to always send the generic entry (name, description and input
@@ -283,6 +356,11 @@ impl BedrockModelBuilder {
     /// - [`BuildError::MissingClient`] — neither `.client(…)` nor
     ///   `.sdk_config(…)` was called (use [`crate::BedrockModel::from_env`] for
     ///   automatic env-based client construction).
+    /// - [`BuildError::NotAnthropicFamily`] — a reasoning setting is set and
+    ///   the effective family is not Anthropic.
+    /// - [`BuildError::ThinkingBudgetNotBelowMaxTokens`] — `Enabled` thinking
+    ///   and a `max_output_tokens_default` that is not greater than
+    ///   `budget_tokens`.
     pub fn build(self) -> Result<crate::BedrockModel, BuildError> {
         // 1. Validate model id.
         if self.model_id.is_empty() {
@@ -350,7 +428,24 @@ impl BedrockModelBuilder {
             }
             None => {}
         }
-        let default_caps = caps_for(family);
+        if self.reasoning.is_set() && family != ModelFamily::Anthropic {
+            return Err(BuildError::NotAnthropicFamily { family });
+        }
+        if let (ExtendedThinking::Enabled { budget_tokens }, Some(n)) =
+            (self.reasoning.thinking, self.max_output_override)
+        {
+            if n <= budget_tokens {
+                return Err(BuildError::ThinkingBudgetNotBelowMaxTokens {
+                    budget_tokens,
+                    max_output_tokens: n,
+                });
+            }
+        }
+        let default_caps = if self.reasoning.is_thinking() {
+            caps_for(family).with_reasoning()
+        } else {
+            caps_for(family)
+        };
         let capabilities = self.capabilities_override.unwrap_or(default_caps);
         let max_output_default = self.max_output_override;
 
@@ -371,6 +466,7 @@ impl BedrockModelBuilder {
                 capabilities,
                 max_output_default,
                 native_tool_types: self.native_tool_types,
+                reasoning: self.reasoning,
             }),
             policy: Arc::new(policy),
         })
@@ -641,6 +737,18 @@ mod tests {
         );
     }
 
+    fn build_reasoning(
+        id: &str,
+        f: Option<ModelFamily>,
+        set: impl FnOnce(BedrockModelBuilder) -> BedrockModelBuilder,
+    ) -> Result<crate::BedrockModel, BuildError> {
+        let mut b = crate::BedrockModel::converse(id).client(offline_client());
+        if let Some(f) = f {
+            b = b.family(f);
+        }
+        set(b).build()
+    }
+
     fn build_with(id: &str, f: Option<ModelFamily>) -> crate::BedrockModel {
         let mut b = crate::BedrockModel::converse(id).client(offline_client());
         if let Some(f) = f {
@@ -795,5 +903,154 @@ mod tests {
             resolve_family(ModelFamily::Anthropic, Some(ModelFamily::Unknown)),
             ModelFamily::Unknown
         );
+    }
+
+    const CLAUDE55: &str = "us.anthropic.claude-sonnet-5-5";
+
+    #[test]
+    fn reasoning_settings_reach_the_config() {
+        let m = build_reasoning(CLAUDE55, None, |b| {
+            b.extended_thinking(ExtendedThinking::Adaptive)
+                .effort(Effort::Max)
+                .anthropic_beta("b1")
+        })
+        .expect("build");
+        assert_eq!(
+            m.config.reasoning,
+            ReasoningFields {
+                thinking: ExtendedThinking::Adaptive,
+                effort: Some(Effort::Max),
+                anthropic_beta: vec!["b1".into()],
+            }
+        );
+    }
+
+    #[test]
+    fn repeated_beta_flag_is_kept_once() {
+        let m = build_reasoning(CLAUDE55, None, |b| {
+            b.anthropic_beta("a")
+                .anthropic_beta("b")
+                .anthropic_beta("a")
+        })
+        .expect("build");
+        assert_eq!(m.config.reasoning.anthropic_beta, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn thinking_on_nova_is_not_anthropic_family() {
+        const NOVA: &str = "amazon.nova-pro-v1:0";
+        for r in [
+            build_reasoning(NOVA, None, |b| {
+                b.extended_thinking(ExtendedThinking::Adaptive)
+            }),
+            build_reasoning(NOVA, None, |b| b.effort(Effort::Low)),
+            build_reasoning(NOVA, None, |b| b.anthropic_beta("x")),
+        ] {
+            assert!(
+                matches!(
+                    r,
+                    Err(BuildError::NotAnthropicFamily {
+                        family: ModelFamily::AmazonNova
+                    })
+                ),
+                "expected NotAnthropicFamily, got {r:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn family_override_allows_thinking_in_both_call_orders() {
+        let arn = "arn:aws:bedrock:us-east-1:000000000000:application-inference-profile/abc";
+        let a = crate::BedrockModel::converse(arn)
+            .client(offline_client())
+            .family(ModelFamily::Anthropic)
+            .extended_thinking(ExtendedThinking::Adaptive)
+            .build();
+        assert!(a.is_ok(), "family first: {a:?}");
+        let b = crate::BedrockModel::converse(arn)
+            .client(offline_client())
+            .extended_thinking(ExtendedThinking::Adaptive)
+            .family(ModelFamily::Anthropic)
+            .build();
+        assert!(b.is_ok(), "thinking first: {b:?}");
+        let c = build_reasoning(arn, None, |b| {
+            b.extended_thinking(ExtendedThinking::Adaptive)
+        });
+        assert!(
+            matches!(
+                c,
+                Err(BuildError::NotAnthropicFamily {
+                    family: ModelFamily::Unknown
+                })
+            ),
+            "got {c:?}",
+        );
+    }
+
+    #[test]
+    fn family_override_to_mistral_rejects_thinking() {
+        let r = build_reasoning(CLAUDE55, Some(ModelFamily::Mistral), |b| {
+            b.extended_thinking(ExtendedThinking::Adaptive)
+        });
+        assert!(
+            matches!(
+                r,
+                Err(BuildError::NotAnthropicFamily {
+                    family: ModelFamily::Mistral
+                })
+            ),
+            "got {r:?}",
+        );
+    }
+
+    #[test]
+    fn budget_not_below_max_output_is_error() {
+        let enabled = ExtendedThinking::Enabled {
+            budget_tokens: 2048,
+        };
+        for n in [2048, 1024] {
+            let r = build_reasoning(CLAUDE55, None, |b| {
+                b.extended_thinking(enabled).max_output_tokens_default(n)
+            });
+            assert!(
+                matches!(
+                    r,
+                    Err(BuildError::ThinkingBudgetNotBelowMaxTokens {
+                        budget_tokens: 2048,
+                        max_output_tokens
+                    }) if max_output_tokens == n
+                ),
+                "got {r:?}",
+            );
+        }
+        let ok = build_reasoning(CLAUDE55, None, |b| {
+            b.extended_thinking(enabled).max_output_tokens_default(2049)
+        });
+        assert!(ok.is_ok(), "2049: {ok:?}");
+        let ok = build_reasoning(CLAUDE55, None, |b| b.extended_thinking(enabled));
+        assert!(ok.is_ok(), "no max: {ok:?}");
+    }
+
+    #[test]
+    fn thinking_turns_on_the_reasoning_capability() {
+        let m = build_reasoning(CLAUDE55, None, |b| {
+            b.extended_thinking(ExtendedThinking::Adaptive)
+        })
+        .expect("build");
+        assert!(m.capabilities().reasoning);
+        let m = build_reasoning(CLAUDE55, None, |b| b.effort(Effort::Max)).expect("build");
+        assert!(!m.capabilities().reasoning);
+        let m = build_reasoning(CLAUDE55, None, |b| {
+            b.extended_thinking(ExtendedThinking::Adaptive)
+                .capabilities(ModelCapabilities::empty())
+        })
+        .expect("build");
+        assert!(!m.capabilities().reasoning);
+    }
+
+    #[test]
+    fn no_new_setting_keeps_the_config() {
+        let m = build_with(CLAUDE55, None);
+        assert_eq!(m.config.reasoning, ReasoningFields::default());
     }
 }
