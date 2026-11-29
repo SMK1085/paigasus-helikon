@@ -4,8 +4,6 @@
 //! They apply to the Anthropic model family only.
 
 /// The beta flag that turns on the `block_binding` controls.
-// A later task reads it in the request translation.
-#[allow(dead_code)]
 pub(crate) const BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
 
 /// Configuration for Claude extended and adaptive thinking on Bedrock.
@@ -77,8 +75,6 @@ pub enum Effort {
 
 impl Effort {
     /// The wire string of the level.
-    // A later task reads it in the request translation.
-    #[allow(dead_code)]
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Effort::Low => "low",

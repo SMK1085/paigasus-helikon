@@ -406,4 +406,27 @@ mod tests {
         assert!(wires[0]["toolConfig"].is_null(), "{:#}", wires[0]);
         assert_eq!(model.policy.path(), OutputPath::ForcedTool);
     }
+
+    #[test]
+    fn effort_keys_survive_the_fallback() {
+        let mut cfg = offline_config(CLAUDE);
+        cfg.reasoning.effort = Some(crate::settings::Effort::High);
+        let policy = ForcedChoicePolicy::without_static_rule(ModelFamily::Anthropic);
+        let (res, wires) = drive(
+            &policy,
+            &cfg,
+            &transaction_request(),
+            vec![Err(rejected()), Ok(())],
+        );
+        assert!(res.is_ok());
+        assert_eq!(wires.len(), 2);
+        for w in &wires {
+            assert_eq!(
+                w["additionalModelRequestFields"]["output_config"],
+                json!({"effort": "high"})
+            );
+        }
+        assert_forced(&wires[0]);
+        assert_native(&wires[1]);
+    }
 }

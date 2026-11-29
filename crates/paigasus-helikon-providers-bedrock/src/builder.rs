@@ -92,8 +92,6 @@ pub(crate) struct Config {
     /// Claude reasoning settings. Set via
     /// [`BedrockModelBuilder::extended_thinking`], [`BedrockModelBuilder::effort`]
     /// and [`BedrockModelBuilder::anthropic_beta`].
-    // Task 1 stores the field. The request translation reads it in a later task.
-    #[allow(dead_code)]
     pub(crate) reasoning: ReasoningFields,
 }
 

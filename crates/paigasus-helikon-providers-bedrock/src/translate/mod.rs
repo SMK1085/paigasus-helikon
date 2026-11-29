@@ -187,6 +187,18 @@ pub(crate) fn build_request(
     req: &ModelRequest,
     path: OutputPath,
 ) -> Result<PreparedConverse, ModelError> {
+    let mut prepared = build_prepared(cfg, req, path)?;
+    // The one place that adds the reasoning keys, for every path.
+    prepared.additional.reasoning = cfg.reasoning.clone();
+    Ok(prepared)
+}
+
+/// Build the request without the reasoning keys.
+fn build_prepared(
+    cfg: &Config,
+    req: &ModelRequest,
+    path: OutputPath,
+) -> Result<PreparedConverse, ModelError> {
     if path == OutputPath::Native {
         return native::build_native(cfg, req);
     }
@@ -1802,5 +1814,126 @@ mod tests {
                 assert!(!none_choice_of(&p), "{tc:?}");
             }
         }
+    }
+
+    // ── reasoning keys (SMA-846) ──────────────────────────────────────────────
+
+    use crate::settings::{Effort, ExtendedThinking, ReasoningFields};
+
+    fn reasoning_cfg(id: &str, r: ReasoningFields) -> Config {
+        let mut cfg = make_cfg(id);
+        cfg.reasoning = r;
+        cfg
+    }
+
+    fn adaptive() -> ReasoningFields {
+        ReasoningFields {
+            thinking: ExtendedThinking::Adaptive,
+            ..Default::default()
+        }
+    }
+
+    fn plain_text_request() -> ModelRequest {
+        let mut req = ModelRequest::new();
+        req.messages = vec![user_text("hello")];
+        req
+    }
+
+    #[test]
+    fn effort_keys_on_forced_path() {
+        let cfg = reasoning_cfg(
+            "anthropic.claude-sonnet-4-6",
+            ReasoningFields {
+                effort: Some(Effort::Max),
+                ..Default::default()
+            },
+        );
+        let mut req = ModelRequest::new();
+        req.messages = vec![user_text("go")];
+        req.tools = vec![ToolDef::new("t", "t", json!({"type": "object"}))];
+        req.model_settings.tool_choice = Some(ToolChoice::Required);
+        let w = to_wire_json(&build_request(&cfg, &req, OutputPath::ForcedTool).unwrap());
+        assert_eq!(w["toolConfig"]["toolChoice"], json!({"any": {}}));
+        assert_eq!(
+            w["additionalModelRequestFields"],
+            json!({"output_config": {"effort": "max"}})
+        );
+    }
+
+    #[test]
+    fn thinking_keys_on_native_path() {
+        let cfg = reasoning_cfg("global.anthropic.claude-sonnet-5-5", adaptive());
+        let mut req = plain_text_request();
+        req.model_settings.response_format = Some(ResponseFormat::JsonSchema {
+            name: "T".to_owned(),
+            schema: json!({"type": "object", "properties": {"a": {"type": "string"}}, "required": ["a"]}),
+            strict: false,
+        });
+        let w = to_wire_json(&build_request(&cfg, &req, OutputPath::Native).unwrap());
+        assert!(!w["outputConfig"].is_null());
+        assert_eq!(
+            w["additionalModelRequestFields"]["thinking"]["type"],
+            json!("adaptive")
+        );
+    }
+
+    #[test]
+    fn thinking_keys_with_anthropic_none_field() {
+        let cfg = reasoning_cfg("global.anthropic.claude-haiku-5-5", adaptive());
+        for path in [OutputPath::ForcedTool, OutputPath::Native] {
+            let w = to_wire_json(&build_request(&cfg, &none_after_tool_round(), path).unwrap());
+            let a = &w["additionalModelRequestFields"];
+            assert_eq!(a["tool_choice"], json!({"type": "none"}));
+            assert_eq!(a["thinking"]["type"], json!("adaptive"));
+        }
+    }
+
+    #[test]
+    fn thinking_keys_with_typed_tools() {
+        let cfg = reasoning_cfg("global.anthropic.claude-haiku-5-5", adaptive());
+        let mut req = plain_text_request();
+        req.tools = vec![ToolDef::new("memory", "memory", json!({"type": "object"}))
+            .with_provider_types(vec![paigasus_helikon_core::ProviderToolType::new(
+                "anthropic",
+                "memory_20250818",
+            )])];
+        let w = to_wire_json(&build_request(&cfg, &req, OutputPath::Native).unwrap());
+        let a = &w["additionalModelRequestFields"];
+        assert!(a["tools"].is_array());
+        assert_eq!(a["thinking"]["type"], json!("adaptive"));
+    }
+
+    #[test]
+    fn no_setting_gives_main_additional_fields() {
+        let cfg = make_cfg("anthropic.claude-sonnet-4-6");
+        for req in [plain_text_request(), none_after_tool_round()] {
+            for path in [OutputPath::ForcedTool, OutputPath::Native] {
+                let p = build_request(&cfg, &req, path).unwrap();
+                assert_eq!(p.additional.reasoning, ReasoningFields::default());
+            }
+        }
+    }
+
+    #[test]
+    fn snap_adaptive_thinking_fields() {
+        let cfg = reasoning_cfg("global.anthropic.claude-sonnet-5-5", adaptive());
+        let p = build_request(&cfg, &plain_text_request(), OutputPath::Native).unwrap();
+        assert_json_snapshot!(to_wire_json(&p));
+    }
+
+    #[test]
+    fn snap_enabled_thinking_with_effort_and_beta() {
+        let cfg = reasoning_cfg(
+            "anthropic.claude-haiku-4-5",
+            ReasoningFields {
+                thinking: ExtendedThinking::Enabled {
+                    budget_tokens: 2048,
+                },
+                effort: Some(Effort::High),
+                anthropic_beta: vec!["interleaved-thinking-2025-05-14".to_owned()],
+            },
+        );
+        let p = build_request(&cfg, &plain_text_request(), OutputPath::Native).unwrap();
+        assert_json_snapshot!(to_wire_json(&p));
     }
 }

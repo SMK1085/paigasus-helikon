@@ -1,0 +1,32 @@
+---
+source: crates/paigasus-helikon-providers-bedrock/src/translate/mod.rs
+expression: to_wire_json(&p)
+---
+{
+  "additionalModelRequestFields": {
+    "anthropic_beta": [
+      "thinking-binding-controls-2026-08-01"
+    ],
+    "thinking": {
+      "block_binding": {
+        "prefix_mismatch_behavior": "drop_block"
+      },
+      "type": "adaptive"
+    }
+  },
+  "inferenceConfig": null,
+  "messages": [
+    {
+      "content": [
+        {
+          "text": "hello"
+        }
+      ],
+      "role": "user"
+    }
+  ],
+  "modelId": "global.anthropic.claude-sonnet-5-5",
+  "synthesizing": false,
+  "system": [],
+  "toolConfig": null
+}
