@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.7](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-v0.10.6...paigasus-helikon-v0.10.7) - 2026-11-29
+
+### Other
+
+- updated the following local packages: paigasus-helikon-providers-bedrock
+
 ## [0.10.6](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-v0.10.5...paigasus-helikon-v0.10.6) - 2026-11-29
 
 ### Other
