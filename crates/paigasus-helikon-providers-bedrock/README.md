@@ -95,6 +95,10 @@ The static rule for Claude Sonnet 5.5 and Opus 5.5 reads the model ID. An opaque
 
 A request that fails locally does not change the handle. If several first requests run at the same time on one handle, Bedrock rejects each of them. A new handle sends the rejected request again. Build one handle and clone it. This recovery is not verified live for application inference profiles.
 
+Nova Pro, Lite, Micro and Premier (Nova 1) return a tool name without its leading underscores. The provider maps such a name back to the declared name. Two tool names that are equal without their leading underscores, for example `x` and `_x`, fail at request build. These models also return an argument (property) name without its leading underscore. The provider does not map argument names back. On these models, do not start an argument name with `_`.
+
+The map-back for tool names reads the model ID. An opaque ARN does not contain the model name, so the map-back does not apply. This includes an application inference profile, provisioned throughput and a custom Nova model. On such a profile, do not start a tool name with `_`. The Nova prompt router is not covered.
+
 ## Structured output and the schema rewriter
 
 For families that support forced-tool-choice (`Anthropic`, `AmazonNova`, `Mistral`), structured output (`ResponseFormat::JsonSchema`) is synthesized as a hidden tool call — the model is forced to call a reserved internal tool whose input schema is the user-supplied JSON Schema. The tool is named `paigasus_structured_output`. The provider rejects a user tool with this name, or with the legacy name `__paigasus_structured_output__`, when it sends the tools. Claude Sonnet 5.5 and Opus 5.5 reject a forced tool choice. These models use native output instead (see the next section).
