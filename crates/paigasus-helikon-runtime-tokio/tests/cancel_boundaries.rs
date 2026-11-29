@@ -1131,6 +1131,72 @@ async fn deny_after_cancel_keeps_the_deny_result() {
     );
 }
 
+/// Defers `pay`, denies `blocked`, allows the rest.
+struct DeferPayDenyBlocked;
+
+#[async_trait]
+impl PermissionPolicy<()> for DeferPayDenyBlocked {
+    async fn check(
+        &self,
+        _ctx: &RunContext<()>,
+        tool: &str,
+        _args: &serde_json::Value,
+    ) -> PermissionDecision {
+        match tool {
+            "pay" => PermissionDecision::Defer {
+                prompt: "pay?".to_owned(),
+            },
+            "blocked" => PermissionDecision::Deny {
+                reason: "no".to_owned(),
+            },
+            _ => PermissionDecision::Allow,
+        }
+    }
+}
+
+/// A consumer cancels while `PermissionDenied` is delivered. The batch itself
+/// completed, so it is not cut: the deferral still ends the run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consumer_cancel_on_permission_denied_keeps_the_deferral() {
+    let token = CancellationToken::new();
+    let model = CancelScriptModel::new(token.clone(), vec![two_call_turn("pay", "blocked")]);
+    let pay = CountingTool::named("pay", None);
+    let blocked = CountingTool::named("blocked", None);
+    let agent = text_agent(
+        model,
+        vec![pay as Arc<dyn Tool<()>>, blocked as Arc<dyn Tool<()>>],
+    );
+    let session = Arc::new(MemorySession::new());
+    let ctx =
+        run_context_with_session_and_cancel(session.clone() as Arc<dyn Session>, token.clone())
+            .with_permission_policy(Arc::new(DeferPayDenyBlocked))
+            .with_deferred_tool_calls(true);
+    let rs = TokioRunner
+        .run_streamed(&agent, ctx, AgentInput::from_user_text("go"), limit_one())
+        .await
+        .expect("stream starts");
+    let mut events = Vec::new();
+    let mut stream = rs.events;
+    while let Some(ev) = stream.next().await {
+        if matches!(ev, AgentEvent::PermissionDenied { .. }) {
+            token.cancel();
+        }
+        events.push(ev);
+    }
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::PermissionDenied { .. })),
+        "the denial is emitted: {events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::RunDeferred { .. })),
+        "a complete batch keeps its deferral: {events:?}"
+    );
+}
+
 /// A tool that cancels its own `ToolContext` token.
 struct SelfCancelTool {
     schema: serde_json::Value,

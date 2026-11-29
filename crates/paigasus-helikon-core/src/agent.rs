@@ -1665,12 +1665,17 @@ where
                             tool_parent,
                         )
                         .await;
+                        // Read the cut state now. A consumer that cancels while it
+                        // handles a denied event does not cut a batch that is done.
+                        let cut = ctx.cancel().is_cancelled();
                         for ev in denied {
                             yield ev;
                         }
-                        // A cut batch ends the run as Cancelled. Finished calls keep their real
-                        // result; the session closes skipped and deferred calls.
-                        if ctx.cancel().is_cancelled() {
+                        // A cut batch ends the run as Cancelled. A finished call keeps
+                        // its real result only if the batch returns before a runner
+                        // drops the stream. Otherwise the session closes it as
+                        // cancelled, with the skipped and deferred calls.
+                        if cut {
                             for r in results {
                                 if let ConcurrentOutcome::Done(o) = r {
                                     yield crate::AgentEvent::ToolOutputItem {
