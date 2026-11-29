@@ -17,6 +17,8 @@ mod document;
 mod error;
 mod fallback;
 mod family;
+#[cfg(test)]
+mod live_round_trip;
 mod model;
 mod policy;
 mod provider_data;
