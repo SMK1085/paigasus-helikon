@@ -248,6 +248,7 @@ mod tests {
     fn reserved_names_are_distinct() {
         assert_eq!(SYNTHESIZED_TOOL_NAME, "paigasus_structured_output");
         assert!(!SYNTHESIZED_TOOL_NAME.starts_with('_'));
+        assert_ne!(SYNTHESIZED_TOOL_NAME, LEGACY_SYNTHESIZED_TOOL_NAME);
     }
 
     #[test]
@@ -410,7 +411,9 @@ mod tests {
         );
         let err = partition_tools(&[d], Ruleset::Strict, true).unwrap_err();
         assert!(matches!(err, ModelError::Other(_)));
-        assert!(format!("{err}").contains("reserved"));
+        let msg = format!("{err}");
+        assert!(msg.contains("'__paigasus_structured_output__'"), "{msg}");
+        assert!(msg.contains("reserved"), "{msg}");
     }
 
     #[test]
