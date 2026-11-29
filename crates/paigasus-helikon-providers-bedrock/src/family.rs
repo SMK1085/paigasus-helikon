@@ -153,6 +153,40 @@ pub(crate) fn rejects_forced_tool_choice(model_id: &str) -> bool {
         .is_some_and(|id| id.contains("claude-sonnet-5-5") || id.contains("claude-opus-5-5"))
 }
 
+/// Returns `true` when the model removes leading underscores from a tool name.
+///
+/// Nova Pro, Lite, Micro and Premier (v1) remove all leading underscores from
+/// a tool name in a tool call (SMA-877 probe; Premier was not tested). The
+/// function reads only the model ID. An opaque ARN gives `false`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by the SMA-877 tool-name restore map")
+)]
+pub(crate) fn strips_leading_underscores(model_id: &str) -> bool {
+    if ModelFamily::from_model_id(model_id) != ModelFamily::AmazonNova {
+        return false;
+    }
+    let lowered = model_id.to_ascii_lowercase();
+    let Some(id) = resource_id(&lowered) else {
+        return false;
+    };
+    let rest = match id.strip_prefix("amazon.") {
+        Some(rest) => rest,
+        None => match id.split_once('.') {
+            Some((_, after)) => after.strip_prefix("amazon.").unwrap_or(""),
+            None => "",
+        },
+    };
+    [
+        "nova-pro-v1",
+        "nova-lite-v1",
+        "nova-micro-v1",
+        "nova-premier-v1",
+    ]
+    .iter()
+    .any(|name| rest.starts_with(name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::ModelFamily::*;
@@ -172,6 +206,40 @@ mod tests {
             ("some.future-model", Unknown),
         ] {
             assert_eq!(ModelFamily::from_model_id(id), want, "id={id}");
+        }
+    }
+
+    #[test]
+    fn strips_leading_underscores_matches_only_nova_1() {
+        for id in [
+            "amazon.nova-pro-v1:0",
+            "eu.amazon.nova-lite-v1:0",
+            "us.amazon.nova-micro-v1:0",
+            "apac.amazon.nova-pro-v1:0",
+            "us-gov.amazon.nova-pro-v1:0",
+            "us.amazon.nova-premier-v1:0",
+            "amazon.nova-pro-v1:0:300k",
+            "amazon.nova-lite-v1:0:24k",
+            "amazon.nova-micro-v1:0:128k",
+            "amazon.nova-premier-v1:0:1000k",
+            "EU.Amazon.Nova-Pro-V1:0",
+            "arn:aws:bedrock:eu-central-1::foundation-model/amazon.nova-pro-v1:0",
+        ] {
+            assert!(strips_leading_underscores(id), "id={id}");
+        }
+        for id in [
+            "amazon.nova-2-lite-v1:0",
+            "global.amazon.nova-2-lite-v1:0",
+            "amazon.nova-sonic-v1:0",
+            "amazon.nova-canvas-v1:0",
+            "amazon.nova-pro-v2:0",
+            "amazon.titan-text-express-v1",
+            "eu.anthropic.claude-sonnet-4-6",
+            "arn:aws:bedrock:us-east-1:123456789012:default-prompt-router/amazon.nova:1",
+            "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/a1b2c3d4e5f6",
+            "",
+        ] {
+            assert!(!strips_leading_underscores(id), "id={id}");
         }
     }
 
