@@ -514,8 +514,9 @@ impl StreamTranslator {
     /// `Err(ModelError::Other)` when both a real and the synthesized tool
     /// fired in synthesis mode. `Finish(ToolCalls)` also comes from `end_turn`
     /// after a real tool block outside synthesis (SMA-878). When the terminal
-    /// is `Finish(ToolCalls)`, it first returns one zero-delta `ToolCallDelta` for each tool block that
-    /// has no name sent (the safety net), in index order. It sets
+    /// is `Finish(ToolCalls)`, it first returns one zero-delta `ToolCallDelta`
+    /// for each tool block that has no name sent (the safety net), in index
+    /// order. It sets
     /// `terminal_emitted` when it returns a non-empty `Vec`.
     fn finish_events(&mut self, reason: StopReason) -> Vec<Result<ModelEvent, ModelError>> {
         // A refused tool call already ended the stream with an error. As on the
@@ -2378,7 +2379,7 @@ mod tests {
         assert_finish_tool_calls(out.last().unwrap());
     }
 
-    /// HAND-AUTHORED: the existing parallel_tool_calls_emit_correct_call_ids test with the stop value changed to end_turn (SMA-878).
+    /// HAND-AUTHORED: a single named tool block with Metadata before MessageStop and stop value end_turn (SMA-878). No capture shows this order.
     #[test]
     fn end_turn_after_tool_block_metadata_first_gives_tool_calls() {
         let out = run(

@@ -43,6 +43,8 @@
 //!   -- --ignored --nocapture
 //! ```
 //!
+//! The debug line from `paigasus::bedrock::stream` shows the raw stop value.
+//!
 //! ## Required environment variables
 //!
 //! | Variable | Description |
@@ -838,6 +840,11 @@ async fn forced_tool_call_reports_tool_calls() {
     let Some(model_id) = skip_if_missing_env() else {
         return;
     };
+    // Show the raw stop value that the stream normalizes (debug line).
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter("paigasus::bedrock::stream=debug")
+        .with_test_writer()
+        .try_init();
     let mut req = ModelRequest::new();
     req.messages = vec![user("Ping example.com. Use the tool.")];
     req.tools = vec![ping_tool()];
