@@ -78,7 +78,7 @@ expression: w
           "inputSchema": {
             "json": "<Document>"
           },
-          "name": "__paigasus_structured_output__"
+          "name": "paigasus_structured_output"
         }
       }
     ]

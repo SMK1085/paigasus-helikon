@@ -20,7 +20,7 @@ expression: "assert_forced_path_kept(\"global.anthropic.claude-haiku-5-5\")"
   "toolConfig": {
     "toolChoice": {
       "tool": {
-        "name": "__paigasus_structured_output__"
+        "name": "paigasus_structured_output"
       }
     },
     "tools": [
@@ -30,7 +30,7 @@ expression: "assert_forced_path_kept(\"global.anthropic.claude-haiku-5-5\")"
           "inputSchema": {
             "json": "<Document>"
           },
-          "name": "__paigasus_structured_output__"
+          "name": "paigasus_structured_output"
         }
       }
     ]

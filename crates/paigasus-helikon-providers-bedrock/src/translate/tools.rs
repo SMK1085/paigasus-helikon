@@ -12,7 +12,13 @@ use crate::translate::schema::{rewrite_tool_schema, Ruleset};
 /// Reserved tool name used internally for structured-output synthesis.
 ///
 /// User-provided tools with this name are rejected to avoid collisions.
-pub const SYNTHESIZED_TOOL_NAME: &str = "__paigasus_structured_output__";
+/// The name has no leading underscore, because Bedrock Nova 1 models remove
+/// leading underscores from a forced tool name (SMA-876).
+pub const SYNTHESIZED_TOOL_NAME: &str = "paigasus_structured_output";
+
+/// Former reserved tool name. It stays reserved, so that a user tool with this
+/// name is still rejected.
+pub const LEGACY_SYNTHESIZED_TOOL_NAME: &str = "__paigasus_structured_output__";
 
 /// Provider id that marks a native Anthropic tool declaration.
 ///
@@ -74,7 +80,8 @@ impl ToolSet {
 ///
 /// # Errors
 /// Returns [`ModelError::Other`] when any tool name equals
-/// [`SYNTHESIZED_TOOL_NAME`] (reserved for structured-output synthesis).
+/// [`SYNTHESIZED_TOOL_NAME`] or [`LEGACY_SYNTHESIZED_TOOL_NAME`] (both are
+/// reserved for structured-output synthesis).
 pub(crate) fn partition_tools(
     defs: &[ToolDef],
     ruleset: Ruleset,
@@ -83,10 +90,11 @@ pub(crate) fn partition_tools(
     let mut generic = Vec::with_capacity(defs.len());
     let mut typed = Vec::new();
     for def in defs {
-        if def.name == SYNTHESIZED_TOOL_NAME {
+        if def.name == SYNTHESIZED_TOOL_NAME || def.name == LEGACY_SYNTHESIZED_TOOL_NAME {
             return Err(ModelError::Other(anyhow::anyhow!(
-                "tool name '{SYNTHESIZED_TOOL_NAME}' is reserved by the Bedrock provider \
+                "tool name '{}' is reserved by the Bedrock provider \
                  for structured-output synthesis",
+                def.name
             )));
         }
         let declared = def
@@ -222,6 +230,25 @@ mod tests {
         assert!(matches!(err, ModelError::Other(_)));
         let msg = format!("{err}");
         assert!(msg.contains("reserved"));
+    }
+
+    #[test]
+    fn legacy_reserved_name_returns_error() {
+        let defs = vec![ToolDef::new(LEGACY_SYNTHESIZED_TOOL_NAME, "bad", json!({}))];
+        let err = partition_tools(&defs, Ruleset::Strict, false)
+            .map(|s| s.generic)
+            .unwrap_err();
+        assert!(matches!(err, ModelError::Other(_)));
+        let msg = format!("{err}");
+        assert!(msg.contains("'__paigasus_structured_output__'"), "{msg}");
+        assert!(msg.contains("reserved"), "{msg}");
+    }
+
+    #[test]
+    fn reserved_names_are_distinct() {
+        assert_eq!(SYNTHESIZED_TOOL_NAME, "paigasus_structured_output");
+        assert!(!SYNTHESIZED_TOOL_NAME.starts_with('_'));
+        assert_ne!(SYNTHESIZED_TOOL_NAME, LEGACY_SYNTHESIZED_TOOL_NAME);
     }
 
     #[test]
@@ -374,6 +401,19 @@ mod tests {
         let err = partition_tools(&[d], Ruleset::Strict, true).unwrap_err();
         assert!(matches!(err, ModelError::Other(_)));
         assert!(format!("{err}").contains("reserved"));
+    }
+
+    #[test]
+    fn legacy_reserved_name_is_rejected_for_a_typed_tool() {
+        let d = typed_def(
+            LEGACY_SYNTHESIZED_TOOL_NAME,
+            ProviderToolType::new("anthropic", "memory_20250818"),
+        );
+        let err = partition_tools(&[d], Ruleset::Strict, true).unwrap_err();
+        assert!(matches!(err, ModelError::Other(_)));
+        let msg = format!("{err}");
+        assert!(msg.contains("'__paigasus_structured_output__'"), "{msg}");
+        assert!(msg.contains("reserved"), "{msg}");
     }
 
     #[test]

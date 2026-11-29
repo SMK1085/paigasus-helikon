@@ -202,6 +202,7 @@ mod tests {
     use super::*;
     use crate::translate::request::items_to_messages;
     use crate::translate::schema::Ruleset;
+    use crate::translate::tools::{LEGACY_SYNTHESIZED_TOOL_NAME, SYNTHESIZED_TOOL_NAME};
     use paigasus_helikon_core::{ContentPart, Item, ProviderToolType, ToolDef};
 
     fn user_text(s: &str) -> Item {
@@ -337,18 +338,27 @@ mod tests {
 
     #[test]
     fn claude_accepts_reserved_name_from_history() {
-        let msgs = history("__paigasus_structured_output__", json!({}), "ok");
-        let out = apply(msgs, &[], ModelFamily::Anthropic).unwrap();
-        assert_eq!(names(&out.tools), ["__paigasus_structured_output__"]);
-        assert!(none_set(&out));
+        for reserved in [SYNTHESIZED_TOOL_NAME, LEGACY_SYNTHESIZED_TOOL_NAME] {
+            let msgs = history(reserved, json!({}), "ok");
+            let out = apply(msgs, &[], ModelFamily::Anthropic).unwrap();
+            assert_eq!(names(&out.tools), [reserved]);
+            assert!(none_set(&out));
+        }
     }
 
     #[test]
     fn claude_rejects_reserved_user_tool_name() {
         let msgs = history("get_balance", json!({}), "ok");
+        let err = apply(msgs, &[def(SYNTHESIZED_TOOL_NAME)], ModelFamily::Anthropic).unwrap_err();
+        assert!(matches!(err, ModelError::Other(_)));
+    }
+
+    #[test]
+    fn claude_rejects_legacy_reserved_user_tool_name() {
+        let msgs = history("get_balance", json!({}), "ok");
         let err = apply(
             msgs,
-            &[def("__paigasus_structured_output__")],
+            &[def(LEGACY_SYNTHESIZED_TOOL_NAME)],
             ModelFamily::Anthropic,
         )
         .unwrap_err();
@@ -370,7 +380,7 @@ mod tests {
     fn typed_only_memory_history_gives_placeholder_and_none() {
         let msgs = history("memory", json!({"command": "view"}), "ok");
         let out = apply_typed(msgs, &[memory_def()]);
-        assert_eq!(names(&out.tools), ["__paigasus_structured_output__"]);
+        assert_eq!(names(&out.tools), [SYNTHESIZED_TOOL_NAME]);
         assert_eq!(out.additional.tools, vec![memory_entry()]);
         assert_eq!(out.additional.tool_choice, Some(AdditionalToolChoice::None));
     }
@@ -444,12 +454,7 @@ mod tests {
     fn no_tool_round_is_unchanged() {
         for family in [ModelFamily::Anthropic, ModelFamily::AmazonNova] {
             let msgs = items_to_messages(&[user_text("hi")]).unwrap().messages;
-            let out = apply(
-                msgs.clone(),
-                &[def("__paigasus_structured_output__")],
-                family,
-            )
-            .unwrap();
+            let out = apply(msgs.clone(), &[def(SYNTHESIZED_TOOL_NAME)], family).unwrap();
             assert!(!none_set(&out));
             assert!(out.tools.is_empty());
             assert_eq!(out.messages, msgs);

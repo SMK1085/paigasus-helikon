@@ -20,7 +20,7 @@ expression: to_wire_json(&p)
   "toolConfig": {
     "toolChoice": {
       "tool": {
-        "name": "__paigasus_structured_output__"
+        "name": "paigasus_structured_output"
       }
     },
     "tools": [
@@ -30,7 +30,7 @@ expression: to_wire_json(&p)
           "inputSchema": {
             "json": "<Document>"
           },
-          "name": "__paigasus_structured_output__"
+          "name": "paigasus_structured_output"
         }
       }
     ]

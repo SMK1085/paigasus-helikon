@@ -177,7 +177,7 @@ fn build_inference_config(req: &ModelRequest, cfg: &Config) -> Option<InferenceC
 /// [`OutputPath::ForcedTool`].
 ///
 /// # Errors
-/// - Reserved tool name (`__paigasus_structured_output__` used by the caller).
+/// - Reserved tool name (`paigasus_structured_output` or the legacy `__paigasus_structured_output__` used by the caller).
 /// - `ResponseFormat::JsonSchema`/`JsonObject` combined with `ToolChoice::Tool` (conflict).
 /// - `ResponseFormat::JsonSchema`/`JsonObject` combined with `ToolChoice::None` (conflict).
 /// - No message with content after empty/whitespace-only text is dropped.
@@ -1580,7 +1580,7 @@ mod tests {
         let w = to_wire_json(&p);
         assert_eq!(
             w["toolConfig"]["toolChoice"],
-            json!({"tool": {"name": "__paigasus_structured_output__"}})
+            json!({"tool": {"name": SYNTHESIZED_TOOL_NAME}})
         );
         assert!(w.get("outputConfig").is_none());
         w
@@ -1730,10 +1730,7 @@ mod tests {
             forced["additionalModelRequestFields"],
             native["additionalModelRequestFields"]
         );
-        assert_eq!(
-            tool_names(&forced),
-            vec!["__paigasus_structured_output__".to_owned()]
-        );
+        assert_eq!(tool_names(&forced), vec![SYNTHESIZED_TOOL_NAME.to_owned()]);
         assert_eq!(
             forced["additionalModelRequestFields"],
             json!({

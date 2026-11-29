@@ -39,7 +39,7 @@ use crate::translate::{
 ///   `toolConfig` when the history holds a tool call or a tool result.
 ///
 /// # Errors
-/// - Reserved tool name (`__paigasus_structured_output__` used by the caller).
+/// - Reserved tool name (`paigasus_structured_output` or the legacy `__paigasus_structured_output__` used by the caller).
 /// - `ToolChoice::Required` with no tool and no structured response format.
 /// - `ToolChoice::Tool` with a name that is not in the tool list.
 /// - The message errors of `items_to_messages`.
