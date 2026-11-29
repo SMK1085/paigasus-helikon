@@ -33,12 +33,22 @@ pub(crate) const BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
 /// `Enabled`. The builder checks this when you set
 /// `max_output_tokens_default`.
 ///
-/// On Bedrock, Claude does not think unless you set this value. The
-/// `reasoning` capability of the model follows this setting.
+/// AWS documents that, when the request has no `thinking` field, Claude 5
+/// models (for example Sonnet 5.5) can think adaptively at their default
+/// effort. In the probe of 2026-11-29, Sonnet 5.5 with no `thinking` field
+/// did not think on a short task (3 of 3 tries).
+///
+/// With `Disabled`, the provider does not send reasoning blocks back. To
+/// keep reasoning between tool calls, set `Adaptive` (with an effort) or
+/// `Enabled`. The stream keeps the blocks of a Claude handle in the session
+/// for all settings. The `reasoning` capability of the model follows this
+/// setting, because only with a setting does the provider send the blocks
+/// back.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ExtendedThinking {
-    /// No `thinking` field in the request. Claude on Bedrock does not think.
+    /// No `thinking` field and no `block_binding` in the request. The
+    /// provider does not send reasoning blocks back.
     #[default]
     Disabled,
     /// `thinking: { type: "enabled", budget_tokens: N }`.

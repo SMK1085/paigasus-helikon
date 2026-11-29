@@ -582,6 +582,53 @@ fn sma824_shapes_keep_reasoning_beside_their_tool_use() {
     );
 }
 
+/// `[user, assistant[block 0, tool_use 1 (t1)], <between>, t1, r1, user]`.
+fn source_then_call_history(between: Option<Item>) -> Vec<Item> {
+    let mut items = vec![
+        user(vec![text("q")]),
+        assistant(vec![block(0, "SIG_FAKE_1"), tool_pos(1, "t1")]),
+    ];
+    items.extend(between);
+    items.extend([call_item("t1"), res("t1"), user(vec![text("next")])]);
+    items
+}
+
+fn source_then_call_expected() -> Value {
+    json!([
+        msg("user", vec![tx("q")]),
+        msg("assistant", vec![rs("SIG_FAKE_1"), tu("t1")]),
+        msg("user", vec![tr("t1"), tx("next")]),
+    ])
+}
+
+#[test]
+fn call_after_source_keeps_reasoning() {
+    let items = source_then_call_history(None);
+    assert_eq!(replay(&items).unwrap(), source_then_call_expected());
+}
+
+#[test]
+fn blank_user_message_does_not_end_the_source() {
+    // `main` drops the blank user message, so the call joins the wire
+    // message of the source.
+    let items = source_then_call_history(Some(user(vec![text("  ")])));
+    assert_eq!(replay(&items).unwrap(), source_then_call_expected());
+    assert_eq!(
+        main_of(&items).unwrap(),
+        main_of(&source_then_call_history(None)).unwrap()
+    );
+}
+
+#[test]
+fn blank_assistant_item_does_not_end_the_source() {
+    let items = source_then_call_history(Some(assistant(vec![text(" \n")])));
+    assert_eq!(replay(&items).unwrap(), source_then_call_expected());
+    assert_eq!(
+        main_of(&items).unwrap(),
+        main_of(&source_then_call_history(None)).unwrap()
+    );
+}
+
 #[test]
 fn group_without_own_calls_in_joined_message_is_stripped() {
     let a = assistant(vec![block(0, "SIG_FAKE_1"), tool_pos(1, "t1")]);
@@ -789,6 +836,8 @@ fn cut_inside_a_char_sends_one_joined_block() {
 
 #[test]
 fn blank_piece_sends_one_joined_block() {
+    // The blank piece (2) has no later text, and the block (1) lies
+    // between it and "Hi" (0). The merge is refused.
     let items = [
         user(vec![text("q")]),
         assistant(vec![
@@ -808,6 +857,8 @@ fn blank_piece_sends_one_joined_block() {
 
 #[test]
 fn empty_piece_sends_one_joined_block() {
+    // The empty piece (0) has no earlier text, and the block (1) lies
+    // between it and "Hi" (2). The merge is refused.
     let items = [
         user(vec![text("q")]),
         assistant(vec![
@@ -820,6 +871,58 @@ fn empty_piece_sends_one_joined_block() {
     ];
     let out = replay(&items).unwrap();
     assert_eq!(out[1], msg("assistant", vec![tx("Hi"), rs("SIG_FAKE_1")]));
+}
+
+#[test]
+fn blank_piece_merges_into_the_next_text_piece() {
+    // Text "A" (0), block (1), "\n\n" (2), "B" (3), toolUse (4). One joined
+    // block keyed at 0 would put "B" before the reasoning block.
+    let items = [
+        user(vec![text("q")]),
+        assistant(vec![
+            text("A\n\nB"),
+            text_pos(0, 1),
+            block(1, "SIG_FAKE_1"),
+            text_pos(2, 2),
+            text_pos(3, 1),
+            tool_pos(4, "t1"),
+        ]),
+        call_item("t1"),
+        res("t1"),
+        user(vec![text("next")]),
+    ];
+    let out = replay(&items).unwrap();
+    assert_eq!(
+        out[1],
+        msg(
+            "assistant",
+            vec![tx("A"), rs("SIG_FAKE_1"), tx("\n\nB"), tu("t1")]
+        )
+    );
+}
+
+#[test]
+fn blank_piece_between_block_and_tool_use_sends_one_joined_block() {
+    // Text "A" (0), block (1), " " (2), toolUse (3): the blank piece has no
+    // later text, and the block lies between it and "A".
+    let items = [
+        user(vec![text("q")]),
+        assistant(vec![
+            text("A "),
+            text_pos(0, 1),
+            block(1, "SIG_FAKE_1"),
+            text_pos(2, 1),
+            tool_pos(3, "t1"),
+        ]),
+        call_item("t1"),
+        res("t1"),
+        user(vec![text("next")]),
+    ];
+    let out = replay(&items).unwrap();
+    assert_eq!(
+        out[1],
+        msg("assistant", vec![tx("A "), rs("SIG_FAKE_1"), tu("t1")])
+    );
 }
 
 #[test]

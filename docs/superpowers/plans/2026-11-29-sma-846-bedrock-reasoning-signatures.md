@@ -378,7 +378,7 @@ Steps:
 
 - `bytes` is never missing, so there is no `MissingBytes`.
 - Pieces exist only for a source with a valid `Block` part and two or more `Text` positions, and only when the item has exactly one non-empty `Text` part.
-- After `split_plan` succeeds, **any** blank piece (empty or whitespace-only, `is_blank`) gives `BlankPiece`: the message is not splittable and sends one joined text block. (Anthropic drops an empty piece and keeps a whitespace piece; Bedrock refuses both.)
+- After `split_plan` succeeds, a blank piece (empty or whitespace-only, `is_blank`) joins the next non-blank piece when no reasoning block lies between them, else the previous one under the same condition; it keeps that piece's key. When neither exists, `BlankPiece`: the message is not splittable and sends one joined text block. (Anthropic drops an empty piece and keeps a whitespace piece; Bedrock never sends either alone. Revised after the local CodeRabbit review.)
 - A blank joined text has no text block, so no carrier and no pieces (as `main`).
 - The carrier is the text block. `expand_pieces` runs in `finish_pass` step (2), only for a block that still has its slot: it replaces the text block with one `ContentBlock::Text` for each piece, each with `Slot { key: piece_key, ..slot }`. A block with no slot keeps one joined block.
 - The debug lines hold the reason, the count of positions and the byte length only.
@@ -387,10 +387,10 @@ Steps:
 
 - [ ] **Write the failing tests** in `replay_tests.rs` (and `split_plan` unit tests in `request.rs`):
   - `two_text_blocks_split_around_reasoning`: `[Text "A{}B", text_pos(0,3), block(1,"SIG_FAKE_1"), text_pos(2,1)]` (bytes 3 and 1): content `[text "A{}", reasoning, text "B"]` (keys 0, 1, 2).
-  - `sum_mismatch_sends_one_joined_block`: bytes 2 and 1 for `"A{}B"`: content `[reasoning, text "A{}B"]` (one joined block with the key 0 of the first position, so it sorts before the block at 1).
-  - `cut_inside_a_char_sends_one_joined_block`: `"ä"` (2 bytes) with bytes 1 and 1: one joined block.
-  - `blank_piece_sends_one_joined_block`: `"Hi\n\n"` with bytes 2 and 2 (second piece `"\n\n"`): one joined block `"Hi\n\n"`.
-  - `empty_piece_sends_one_joined_block`: bytes 0 and 2 for `"Hi"`: one joined block.
+  - `sum_mismatch_sends_one_joined_block`: bytes 2 and 1 for `"A{}B"`: content `[text "A{}B", reasoning]` (one joined block with the key 0 of the first position, so it sorts before the block at 1).
+  - `cut_inside_a_char_sends_one_joined_block`: `"ä"` (2 bytes) with bytes 1 and 1: content `[text "ä", reasoning]` (one joined block).
+  - `blank_piece_sends_one_joined_block`: `"Hi\n\n"` with bytes 2 and 2 (second piece `"\n\n"`): content `[text "Hi\n\n", reasoning]` (one joined block).
+  - `empty_piece_sends_one_joined_block`: bytes 0 and 2 for `"Hi"`: content `[text "Hi", reasoning]` (one joined block).
   - `whitespace_text_between_reasoning_and_tool_use_is_not_sent` (Review Focus 5): `[Text "\n\n", block(0,"SIG_FAKE_1"), text_pos(1,2), tool_pos(2,"t1")]` + call `t1` + result + user: content `[reasoning, tool_use t1]`; no text block.
   - `split_needs_one_text_part`: two non-empty `Text` parts: two text blocks, no split.
   - `no_block_no_split`: the two-text history without the `Block` part: `replay == main_of`.

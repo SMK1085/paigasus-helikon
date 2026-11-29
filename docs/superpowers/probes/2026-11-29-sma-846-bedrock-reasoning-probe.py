@@ -12,6 +12,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import sys
 import tempfile
 
@@ -437,8 +438,18 @@ def move_reasoning_after_text(c):
 
 
 def g_multiround():
+    # Use the multiround tools only in this group. Restore the weather tool
+    # for the later groups of an `all` run.
     global TOOLS
+    saved = TOOLS
     TOOLS = MR_TOOLS
+    try:
+        _multiround()
+    finally:
+        TOOLS = saved
+
+
+def _multiround():
     print("## multiround")
     cfgs = [("A sonnet kept", SONNET, ADAPT, m_none),
             ("B sonnet removed", SONNET, ADAPT, m_strip),
@@ -586,6 +597,11 @@ def g_followup():
             record("Q7c enabled 2048", m, run(m, base, SYSTEM_A, ENABLED, stream=True))
 
 
+def mask_account(model_id):
+    """Mask the 12-digit account id of an ARN model id for the log."""
+    return re.sub(r":\d{12}:", ":************:", model_id)
+
+
 GROUPS = {"followup": g_followup, "interactions": g_interactions, "multiround": g_multiround, "settings": g_settings, "stream": g_stream, "roundtrip_sonnet": g_roundtrip_sonnet,
           "roundtrip_haiku": g_roundtrip_haiku, "redacted": g_redacted, "prefix": g_prefix,
           "history": g_history}
@@ -594,7 +610,7 @@ if __name__ == "__main__":
     sel = sys.argv[1:] or ["all"]
     if "all" in sel:
         sel = list(GROUPS)
-    print(f"models: sonnet={SONNET} haiku={HAIKU} region={REGION} out={OUT}")
+    print(f"models: sonnet={mask_account(SONNET)} haiku={mask_account(HAIKU)} region={REGION} out={OUT}")
     for g in sel:
         GROUPS[g]()
     print(f"## done: {len(RESULTS)} requests")

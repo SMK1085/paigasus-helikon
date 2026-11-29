@@ -161,7 +161,9 @@ With typed tools, a forced structured-output request does not allow parallel too
 
 ## Reasoning (Claude)
 
-Without a setting, Claude on Bedrock does not think. Set `extended_thinking` on the builder to turn thinking on. The provider then sends the thinking keys in `additionalModelRequestFields`.
+AWS documents that, when the request has no `thinking` field, Claude 5 models (for example Sonnet 5.5) can think adaptively at their default effort. In the probe of 2026-11-29, Sonnet 5.5 with no `thinking` field did not think on a short task (3 of 3 tries).
+
+With `ExtendedThinking::Disabled` (the default), the provider sends no `thinking` field and does not send reasoning blocks back. To keep reasoning between tool calls, set `extended_thinking` on the builder to `Adaptive` (with an effort) or `Enabled`. The provider then sends the thinking keys in `additionalModelRequestFields`. The stream keeps the blocks of a Claude handle in the session for all settings.
 
 | Builder call | Key in `additionalModelRequestFields` |
 | --- | --- |

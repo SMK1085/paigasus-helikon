@@ -401,11 +401,16 @@ blocks of one source message inside one wire assistant message.
 5. **Text pieces (SMA-854).** For each text block that keeps its slot and whose source is
    splittable, cut the joined text into pieces at the stored byte counts. Each piece gets the key
    of its text position. A message is splittable only when the byte counts add up to the joined
-   text exactly, every cut is on a UTF-8 boundary, and **no piece is blank** (empty or
-   whitespace-only). Else it sends one joined text block, as today. The blank-piece rule is
+   text exactly, and every cut is on a UTF-8 boundary. A blank piece (empty or whitespace-only) is
+   never sent as its own block: it joins the next non-blank piece when no reasoning block lies
+   between them, else the previous non-blank piece when no reasoning block lies between them. The
+   joined piece keeps the key of the non-blank piece. When neither exists, the message is not
+   splittable. Else (a failed check) it sends one joined text block, as today. This rule is
    stricter than SMA-854 on purpose: Bedrock rejects a whitespace-only text block in some positions
    (SMA-824 probe B2), and the probe tested only one position (`[reasoning, "\n\n", toolUse]`,
-   accepted). A whitespace-only joined text gets no block, as today.
+   accepted). A whitespace-only joined text gets no block, as today. (Revised after the local
+   CodeRabbit review on 2026-11-29: the first rule refused the whole split for any blank piece,
+   and the joined fallback could then move a later text before a reasoning block.)
 6. **Sort** each group by key (stable), and never compare keys of different groups. Then build the
    SDK messages. Reasoning blocks become `ContentBlock::ReasoningContent(
    ReasoningContentBlock::ReasoningText(ReasoningTextBlock { text, signature }))` or

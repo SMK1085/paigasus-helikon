@@ -215,12 +215,16 @@ fn read_source(group: usize, content: &[ContentPart]) -> Option<(Source, SortKey
     // indexes of the other positions (SMA-854).
     let mut text_positions: Vec<(u32, u64)> = Vec::new();
     let mut other_indexes: Vec<u32> = Vec::new();
+    // The indexes of the reasoning and redacted blocks. A blank text piece
+    // does not merge across one of them.
+    let mut block_indexes: Vec<u32> = Vec::new();
     let mut tool_positions: HashMap<String, VecDeque<u64>> = HashMap::new();
     for part in content {
         match from_part(part) {
             Some((BedrockData::Block { index, block }, _)) => {
                 has_block = true;
                 other_indexes.push(index);
+                block_indexes.push(index);
                 match block.to_content_block() {
                     Some(b) => reasoning.push(WireBlock::slotted(
                         b,
@@ -267,7 +271,7 @@ fn read_source(group: usize, content: &[ContentPart]) -> Option<(Source, SortKey
     // Split only when a reasoning block is sent. Else the message builds as
     // before SMA-854.
     let pieces = if text_positions.len() >= 2 {
-        text_pieces(content, &text_positions, &other_indexes).unwrap_or_default()
+        text_pieces(content, &text_positions, &other_indexes, &block_indexes).unwrap_or_default()
     } else {
         Vec::new()
     };
@@ -360,10 +364,10 @@ fn translate_pass(items: &[Item], replay: bool, stripped: &HashSet<usize>) -> Pa
             }
 
             Item::UserMessage { content } => {
-                if content
-                    .iter()
-                    .any(|p| !matches!(p, ContentPart::ToolResult { .. }))
-                {
+                // A user part that gives a block ends the source. A tool
+                // result does not end it, and a part that gives no block
+                // (blank text, an unsupported part) acts as if absent.
+                if content.iter().any(user_part_ends_source) {
                     current = None;
                 }
                 flush_assistant(&mut messages, &mut pending_assistant);
@@ -459,13 +463,16 @@ fn translate_pass(items: &[Item], replay: bool, stripped: &HashSet<usize>) -> Pa
                         }
                     }
                 }
-                current = match source {
+                // An item with no source ends the source only when it gives
+                // a block. An item with no blocks acts as if absent.
+                match source {
                     Some((s, _, _)) => {
                         sources.insert(i, s);
-                        Some(i)
+                        current = Some(i);
                     }
-                    None => None,
-                };
+                    None if !blocks.is_empty() => current = None,
+                    None => {}
+                }
                 // An assistant item with no blocks acts as if it were absent:
                 // it flushes nothing, so an open tool round stays whole.
                 //
@@ -674,20 +681,30 @@ enum SplitRefusal {
     SumMismatch,
     /// A cut falls inside a multi-byte character.
     NotCharBoundary,
-    /// A piece is empty or only whitespace. Converse rejects such a block.
+    /// A piece is empty or only whitespace, and it has no piece that is not
+    /// blank to merge into without a reasoning block between them. Converse
+    /// rejects a blank text block.
     BlankPiece,
 }
 
-/// Plans how to cut the joined text into one piece for each `Text` position.
+/// Plans how to cut the joined text into pieces at the `Text` positions.
 ///
 /// `positions` holds the `(index, bytes)` of each text position in part
 /// order. `other_indexes` holds the indexes of the other positions of the
-/// message. The result has one cut for each position. The function does not
-/// slice the text and does not panic.
+/// message. `block_indexes` holds the indexes of the reasoning and redacted
+/// blocks (a subset of `other_indexes`).
+///
+/// A blank piece is never a block of its own. It merges into the next piece
+/// that is not blank, when no block index lies between them. Else it merges
+/// into the previous piece that is not blank, with the same condition. Else
+/// the plan is refused. A merged piece keeps the index of the piece that is
+/// not blank, and its range covers the merged bytes in order. The function
+/// does not slice the text and does not panic.
 fn split_plan(
     text: &str,
     positions: &[(u32, u64)],
     other_indexes: &[u32],
+    block_indexes: &[u32],
 ) -> Result<Vec<(u32, std::ops::Range<usize>)>, SplitRefusal> {
     if positions.windows(2).any(|pair| pair[1].0 <= pair[0].0) {
         return Err(SplitRefusal::NotIncreasing);
@@ -712,15 +729,48 @@ fn split_plan(
     if cuts.iter().any(|(_, r)| !text.is_char_boundary(r.end)) {
         return Err(SplitRefusal::NotCharBoundary);
     }
-    // Bedrock refuses a blank text block, so a blank piece makes the whole
-    // message unsplittable.
-    if cuts
+    merge_blank_pieces(text, &cuts, block_indexes)
+}
+
+/// Merge each blank piece of `cuts` into a piece that is not blank, by the
+/// rule of [`split_plan`]. Bedrock refuses a blank text block.
+fn merge_blank_pieces(
+    text: &str,
+    cuts: &[(u32, std::ops::Range<usize>)],
+    block_indexes: &[u32],
+) -> Result<Vec<(u32, std::ops::Range<usize>)>, SplitRefusal> {
+    let blank: Vec<bool> = cuts
         .iter()
-        .any(|(_, r)| text.get(r.clone()).is_none_or(is_blank))
-    {
-        return Err(SplitRefusal::BlankPiece);
+        .map(|(_, r)| text.get(r.clone()).is_none_or(is_blank))
+        .collect();
+    let block_between = |a: u32, b: u32| block_indexes.iter().any(|&k| a < k && k < b);
+    // `owner[i]` is the cut that piece `i` goes into. The owners do not
+    // decrease: a blank piece that merges forward makes each later blank
+    // piece before the same target merge forward too.
+    let mut owner: Vec<usize> = Vec::with_capacity(cuts.len());
+    for (i, (index, _)) in cuts.iter().enumerate() {
+        if !blank[i] {
+            owner.push(i);
+            continue;
+        }
+        let next = (i + 1..cuts.len())
+            .find(|&j| !blank[j])
+            .filter(|&j| !block_between(*index, cuts[j].0));
+        let prev = (0..i)
+            .rev()
+            .find(|&j| !blank[j])
+            .filter(|&j| !block_between(cuts[j].0, *index));
+        owner.push(next.or(prev).ok_or(SplitRefusal::BlankPiece)?);
     }
-    Ok(cuts)
+    let mut merged: Vec<(u32, std::ops::Range<usize>)> = Vec::with_capacity(cuts.len());
+    for ((_, range), &o) in cuts.iter().zip(&owner) {
+        let index = cuts[o].0;
+        match merged.last_mut() {
+            Some((last, r)) if *last == index => r.end = range.end,
+            _ => merged.push((index, range.clone())),
+        }
+    }
+    Ok(merged)
 }
 
 /// The text pieces of a splittable message, each with its own key, or `None`
@@ -732,6 +782,7 @@ fn text_pieces(
     content: &[ContentPart],
     positions: &[(u32, u64)],
     other_indexes: &[u32],
+    block_indexes: &[u32],
 ) -> Option<Vec<(SortKey, String)>> {
     let texts: Vec<&str> = content
         .iter()
@@ -758,7 +809,7 @@ fn text_pieces(
     if is_blank(text) {
         return None;
     }
-    let cuts = match split_plan(text, positions, other_indexes) {
+    let cuts = match split_plan(text, positions, other_indexes, block_indexes) {
         Ok(cuts) => cuts,
         Err(reason) => {
             tracing::debug!(
@@ -829,6 +880,13 @@ fn sort_groups(content: Vec<WireBlock>) -> Vec<WireBlock> {
 /// `true` when `text` is empty or only whitespace. Converse rejects such blocks.
 fn is_blank(text: &str) -> bool {
     text.trim().is_empty()
+}
+
+/// `true` when a part of a `UserMessage` gives a block that is not a tool
+/// result. Only text that is not blank does: the translator drops blank
+/// text, provider data and the unsupported parts.
+fn user_part_ends_source(part: &ContentPart) -> bool {
+    matches!(part, ContentPart::Text { text } if !is_blank(text))
 }
 
 /// `true` when every `ToolUse` id in the trailing run of assistant messages
@@ -1956,14 +2014,14 @@ mod tests {
 
     #[test]
     fn split_plan_cuts_by_the_byte_counts() {
-        let plan = split_plan("A{}B", &[(0, 3), (2, 1)], &[1]).unwrap();
+        let plan = split_plan("A{}B", &[(0, 3), (2, 1)], &[1], &[1]).unwrap();
         assert_eq!(plan, vec![(0, 0..3), (2, 3..4)]);
     }
 
     #[test]
     fn split_plan_refuses_indexes_that_do_not_increase() {
         assert_eq!(
-            split_plan("AB", &[(2, 1), (1, 1)], &[]),
+            split_plan("AB", &[(2, 1), (1, 1)], &[], &[]),
             Err(SplitRefusal::NotIncreasing)
         );
     }
@@ -1971,7 +2029,7 @@ mod tests {
     #[test]
     fn split_plan_refuses_a_text_index_that_is_a_block_index() {
         assert_eq!(
-            split_plan("AB", &[(0, 1), (1, 1)], &[1]),
+            split_plan("AB", &[(0, 1), (1, 1)], &[1], &[1]),
             Err(SplitRefusal::IndexCollision)
         );
     }
@@ -1979,7 +2037,7 @@ mod tests {
     #[test]
     fn split_plan_refuses_a_byte_sum_that_differs() {
         assert_eq!(
-            split_plan("A{}B", &[(0, 2), (2, 1)], &[1]),
+            split_plan("A{}B", &[(0, 2), (2, 1)], &[1], &[1]),
             Err(SplitRefusal::SumMismatch)
         );
     }
@@ -1987,19 +2045,63 @@ mod tests {
     #[test]
     fn split_plan_refuses_a_cut_inside_a_char() {
         assert_eq!(
-            split_plan("\u{e4}", &[(0, 1), (2, 1)], &[1]),
+            split_plan("\u{e4}", &[(0, 1), (2, 1)], &[1], &[1]),
             Err(SplitRefusal::NotCharBoundary)
         );
     }
 
     #[test]
+    fn split_plan_merges_a_blank_piece_into_the_next_piece() {
+        // Text "A" (0), block (1), "\n\n" (2), "B" (3), toolUse (4).
+        let plan = split_plan("A\n\nB", &[(0, 1), (2, 2), (3, 1)], &[1, 4], &[1]).unwrap();
+        assert_eq!(plan, vec![(0, 0..1), (3, 1..4)]);
+    }
+
+    #[test]
+    fn split_plan_merges_a_blank_piece_into_the_previous_piece() {
+        // Text "A" (0), block (1), "B" (2), " " (3), toolUse (4).
+        let plan = split_plan("AB ", &[(0, 1), (2, 1), (3, 1)], &[1, 4], &[1]).unwrap();
+        assert_eq!(plan, vec![(0, 0..1), (2, 1..3)]);
+    }
+
+    #[test]
+    fn split_plan_merges_across_a_tool_use_index() {
+        // Text "A" (0), toolUse (1), " " (2), block (3), "B" (4).
+        let plan = split_plan("A B", &[(0, 1), (2, 1), (4, 1)], &[1, 3], &[3]).unwrap();
+        assert_eq!(plan, vec![(0, 0..2), (4, 2..3)]);
+    }
+
+    #[test]
+    fn split_plan_merges_several_blank_pieces() {
+        // " " (0), "" (2), "A" (3), block (4), "B" (5), "\n" (6).
+        let plan = split_plan(
+            " AB\n",
+            &[(0, 1), (2, 0), (3, 1), (5, 1), (6, 1)],
+            &[4],
+            &[4],
+        )
+        .unwrap();
+        assert_eq!(plan, vec![(3, 0..2), (5, 2..4)]);
+    }
+
+    #[test]
     fn split_plan_refuses_a_blank_piece() {
         assert_eq!(
-            split_plan("Hi\n\n", &[(0, 2), (2, 2)], &[1]),
+            split_plan("Hi\n\n", &[(0, 2), (2, 2)], &[1], &[1]),
             Err(SplitRefusal::BlankPiece)
         );
         assert_eq!(
-            split_plan("Hi", &[(0, 0), (2, 2)], &[1]),
+            split_plan("Hi", &[(0, 0), (2, 2)], &[1], &[1]),
+            Err(SplitRefusal::BlankPiece)
+        );
+        // A blank piece between a block and a toolUse, with no later text.
+        assert_eq!(
+            split_plan("A ", &[(0, 1), (2, 1)], &[1, 3], &[1]),
+            Err(SplitRefusal::BlankPiece)
+        );
+        // Only blank pieces.
+        assert_eq!(
+            split_plan("  ", &[(0, 1), (2, 1)], &[1], &[1]),
             Err(SplitRefusal::BlankPiece)
         );
     }

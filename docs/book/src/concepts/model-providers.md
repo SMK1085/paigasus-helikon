@@ -304,7 +304,9 @@ requests run at the same time on one handle, Bedrock rejects each of them. A new
 handle sends the rejected request again. Build one handle and clone it. This
 recovery is not verified live for application inference profiles.
 
-Claude on Bedrock does not think unless you call `extended_thinking` on the builder. The provider sends the keys `thinking`, `output_config` and `anthropic_beta` in `additionalModelRequestFields`. Reasoning and redacted blocks round trip through provider data. The stream keeps each block as a `ContentPart::ProviderData` part with the key `PROVIDER_DATA_KEY` (`"bedrock"`). The next request sends the blocks back unchanged, and only with `Enabled` or `Adaptive`. The shape of the `data` is private.
+AWS documents that, when the request has no `thinking` field, Claude 5 models (for example Sonnet 5.5) can think adaptively at their default effort. In the probe of 2026-11-29, Sonnet 5.5 with no `thinking` field did not think on a short task (3 of 3 tries). With `ExtendedThinking::Disabled` (the default), the provider sends no `thinking` field and does not send reasoning blocks back. To keep reasoning between tool calls, call `extended_thinking` on the builder with `Adaptive` (with an effort) or `Enabled`.
+
+The provider then sends the keys `thinking`, `output_config` and `anthropic_beta` in `additionalModelRequestFields`. Reasoning and redacted blocks round trip through provider data. For all settings, the stream of a Claude handle keeps each block as a `ContentPart::ProviderData` part with the key `PROVIDER_DATA_KEY` (`"bedrock"`). The next request sends the blocks back unchanged, and only with `Enabled` or `Adaptive`. The shape of the `data` is private.
 
 - The probe found that Sonnet 5.5 accepts `Adaptive` and `effort` (`Enabled` gives HTTP 400). Sonnet 4.6 and Opus 4.6 accept `Adaptive`. Haiku 4.5 accepts `Enabled` and gives HTTP 400 for `effort`. For another combination, the API error comes back unchanged.
 - `Adaptive` sends `block_binding` with `drop_block` and the beta `thinking-binding-controls-2026-08-01`. `Enabled` sends no binding.

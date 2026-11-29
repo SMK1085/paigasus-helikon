@@ -233,9 +233,9 @@ impl BedrockModelBuilder {
     /// Wins over the built-in `caps_for` lookup table.
     ///
     /// On Bedrock the `reasoning` flag follows
-    /// [`extended_thinking`](Self::extended_thinking), because Claude on
-    /// Bedrock does not think without it. This override wins over that flag
-    /// too.
+    /// [`extended_thinking`](Self::extended_thinking), because only with a
+    /// setting does the provider send the reasoning blocks back. This
+    /// override wins over that flag too.
     ///
     /// It changes only what `capabilities()` reports. It does not change the
     /// request. To turn on the family-gated request behavior for an opaque
@@ -301,9 +301,15 @@ impl BedrockModelBuilder {
     /// [`family`](Self::family) with `ModelFamily::Anthropic`. `build` returns
     /// an error for another family.
     ///
-    /// On Bedrock, Claude does not think without this setting. So the
-    /// `reasoning` flag of `capabilities()` follows it: `true` for `Enabled`
-    /// and `Adaptive`, `false` for `Disabled`.
+    /// With `Disabled` (the default), the provider sends no `thinking` field
+    /// and does not send reasoning blocks back. AWS documents that Claude 5
+    /// models can still think adaptively at their default effort when the
+    /// request has no `thinking` field. To keep reasoning between tool calls,
+    /// set `Adaptive` (with an effort) or `Enabled`.
+    ///
+    /// The `reasoning` flag of `capabilities()` follows this setting, because
+    /// only with a setting does the provider send the reasoning blocks back:
+    /// `true` for `Enabled` and `Adaptive`, `false` for `Disabled`.
     pub fn extended_thinking(mut self, t: ExtendedThinking) -> Self {
         self.reasoning.thinking = t;
         self

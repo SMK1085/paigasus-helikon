@@ -14,9 +14,15 @@
 //!
 //! # Reasoning
 //!
-//! Without a setting, Claude on Bedrock does not think. Call
-//! [`BedrockModelBuilder::extended_thinking`] to turn thinking on, with
-//! [`ExtendedThinking::Enabled`] or [`ExtendedThinking::Adaptive`]. Call
+//! AWS documents that, when the request has no `thinking` field, Claude 5
+//! models (for example Sonnet 5.5) can think adaptively at their default
+//! effort. In the probe of 2026-11-29, Sonnet 5.5 with no `thinking` field
+//! did not think on a short task (3 of 3 tries). With the default
+//! [`ExtendedThinking::Disabled`], the provider sends no `thinking` field and
+//! does not send reasoning blocks back. To keep reasoning between tool calls,
+//! call [`BedrockModelBuilder::extended_thinking`] with
+//! [`ExtendedThinking::Adaptive`] (with an effort) or
+//! [`ExtendedThinking::Enabled`]. Call
 //! [`BedrockModelBuilder::effort`] to set an [`Effort`]. Call
 //! [`BedrockModelBuilder::anthropic_beta`] to add a beta flag. The provider
 //! sends these values in `additionalModelRequestFields`. For a model that is
