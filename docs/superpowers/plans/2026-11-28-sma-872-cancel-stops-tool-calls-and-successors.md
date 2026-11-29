@@ -213,7 +213,7 @@ struct CountingApproval { calls: AtomicUsize, cancel: Option<CancellationToken> 
 
 - [ ] **Step 4: Run the tests.** Same commands. Expected: PASS.
 
-- [ ] **Step 5: Mutation checks.** (a) Remove check A: `cancel_in_first_call_hook_skips_sibling_call` and `skipped_call_is_closed_as_cancelled` FAIL. (b) Remove check A2: `cancel_in_pre_tool_use_hook_runs_no_tool` FAILS (`approval.calls == 1`). (c) Remove check B: `cancel_in_approval_handler_runs_no_tool` FAILS. (d) Change check A to read `tool_ctx.cancel()`: `tool_cancelling_its_own_token_does_not_end_the_run` FAILS. Restore and run again: PASS. Report all results.
+- [ ] **Step 5: Mutation checks.** (a) Remove check A: `cancel_in_first_call_hook_skips_sibling_call` FAILS (`skipped_call_is_closed_as_cancelled` still passes, because check A2 also skips the sibling call). (b) Remove check A2: `cancel_in_pre_tool_use_hook_runs_no_tool` FAILS (`approval.calls == 1`). (c) Remove check B: `cancel_in_approval_handler_runs_no_tool` FAILS. (d) Change check A to read `tool_ctx.cancel()`: `tool_cancelling_its_own_token_does_not_end_the_run` FAILS. Restore and run again: PASS. Report all results.
 
 - [ ] **Step 6: Run the core and runtime-tokio suites**
 
