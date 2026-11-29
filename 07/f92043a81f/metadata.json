@@ -1,0 +1,40 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "07f92043a81f",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-877-bedrock-nova-1-removes-leading-underscores",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "docs/superpowers/plans/2026-11-29-sma-877-nova-1-leading-underscore-tool-names.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/07/f92043a81f/0/metadata.json",
+      "transcript": "/07/f92043a81f/0/full.jsonl",
+      "compact_transcript": "/07/f92043a81f/0/transcript.jsonl",
+      "content_hash": "/07/f92043a81f/0/content_hash.txt",
+      "prompt": "/07/f92043a81f/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 30075,
+    "cache_read_tokens": 1280720,
+    "output_tokens": 13917,
+    "api_call_count": 8
+  },
+  "redaction": {
+    "replacements": 36,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 36,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
