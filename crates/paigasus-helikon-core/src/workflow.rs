@@ -98,8 +98,10 @@ pub(crate) fn workflow_run_span(agent_name: &str, tracer: &TracerHandle) -> trac
 /// step failure. The outer `RunCompleted` carries usage summed across all steps.
 ///
 /// A cancel stops the next child from starting; the run then ends with no
-/// terminal event. After the last child's terminal event, the agent still emits
-/// its own terminal event.
+/// terminal event.
+/// After the last child's terminal event, the agent emits its own `RunCompleted`.
+/// A cancel after that point does not change the result, because no check comes
+/// before it.
 pub struct SequentialAgent<Ctx> {
     name: String,
     description: String,
@@ -281,8 +283,10 @@ where
 /// starve siblings between `.await` points. This is not OS-thread parallelism.
 ///
 /// A cancel stops the next child from starting; the run then ends with no
-/// terminal event. After the last child's terminal event, the agent still emits
-/// its own terminal event.
+/// terminal event.
+/// After the last branch's terminal event, the agent emits its own `RunCompleted`.
+/// A cancel after that point does not change the result, because no check comes
+/// before it.
 pub struct ParallelAgent<Ctx> {
     name: String,
     description: String,
@@ -514,8 +518,11 @@ where
 /// stops before the remaining sub-agents of that pass run.
 ///
 /// A cancel stops the next child from starting; the run then ends with no
-/// terminal event. After the last child's terminal event, the agent still emits
-/// its own terminal event.
+/// terminal event.
+/// After the last child's terminal event, the agent emits its own terminal event.
+/// This is `RunCompleted` after an escalate, or `RunFailed` with
+/// `MaxIterationsExceeded` when the iterations end. A cancel after that point does
+/// not change the result, because no check comes before it.
 pub struct LoopAgent<Ctx> {
     name: String,
     description: String,

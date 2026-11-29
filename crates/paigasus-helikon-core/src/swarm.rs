@@ -197,8 +197,10 @@ where
 /// active member produces a final output instead of handing off.
 ///
 /// A cancel stops the next child from starting; the run then ends with no
-/// terminal event. After the last child's terminal event, the agent still emits
-/// its own terminal event.
+/// terminal event.
+/// The agent does not emit its own terminal event. It forwards the `RunCompleted`
+/// or `RunFailed` of the active member. A cancel after that point does not change
+/// the result, because no check comes before it.
 pub struct SwarmAgent<Ctx> {
     name: String,
     description: String,

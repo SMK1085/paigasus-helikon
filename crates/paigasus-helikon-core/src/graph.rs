@@ -140,8 +140,10 @@ where
 /// A declared DAG of agents with dependency-gated execution.
 ///
 /// A cancel stops the next child from starting; the run then ends with no
-/// terminal event. After the last child's terminal event, the agent still emits
-/// its own terminal event.
+/// terminal event.
+/// After the last node's terminal event, the agent emits its own `RunCompleted`.
+/// A cancel after that point does not change the result, because no check comes
+/// before it.
 pub struct GraphAgent<Ctx> {
     /// The name of the graph.
     name: String,
