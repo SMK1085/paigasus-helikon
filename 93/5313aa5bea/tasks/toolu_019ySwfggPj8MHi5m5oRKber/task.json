@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_019ySwfggPj8MHi5m5oRKber",
+  "agent_id": "a200ab0beb07df81f",
+  "subagent_type": "Explore",
+  "task_description": "Map SYNTHETIC tests and fixture rules",
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 56649,
+    "cache_read_tokens": 131422,
+    "output_tokens": 7093,
+    "api_call_count": 4
+  },
+  "started_at": "2026-11-29T00:31:19.739299+01:00",
+  "completed_at": "2026-11-29T00:32:00.303894+01:00"
+}
