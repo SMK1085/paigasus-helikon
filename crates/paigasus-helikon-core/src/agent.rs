@@ -1245,6 +1245,10 @@ where
                     results.push(item);
                 }
                 conversation.splice(results_at..results_at, results);
+                // Stop the `Start` transition; the `TurnStarted` check is the second guard.
+                if ctx.cancel().is_cancelled() {
+                    return;
+                }
             }
 
             loop {

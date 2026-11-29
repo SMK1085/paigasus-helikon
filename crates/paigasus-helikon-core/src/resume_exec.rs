@@ -57,6 +57,7 @@ pub(crate) async fn run_resolved_calls<Ctx: Send + Sync + 'static>(
 ) -> (Vec<ToolCallOutcome>, Vec<AgentEvent>) {
     let denied_events: Mutex<Vec<AgentEvent>> = Mutex::new(Vec::new());
     let ctx = interceptors.ctx;
+    let run_cancel = ctx.cancel();
     let redact_output = ctx.redact_output();
     let secrets = crate::redaction::SecretSet::from_env_and_extra(ctx.extra_secrets());
 
@@ -85,6 +86,10 @@ pub(crate) async fn run_resolved_calls<Ctx: Send + Sync + 'static>(
             let tool = match &call.resolution {
                 ToolResolution::Denied { reason } => return deny(reason.clone()),
                 ToolResolution::Approved => {
+                    if run_cancel.is_cancelled() {
+                        tracing::Span::current().record("paigasus.tool.not_run", true);
+                        return not_run_outcome(call_id.clone());
+                    }
                     if let Err(reason) = recheck_approved(ctx, tool.as_ref(), &name, &args).await {
                         return deny(reason);
                     }
@@ -97,6 +102,11 @@ pub(crate) async fn run_resolved_calls<Ctx: Send + Sync + 'static>(
                 }
             };
 
+            // The re-check can fire the run token. Start no call after that.
+            if run_cancel.is_cancelled() {
+                tracing::Span::current().record("paigasus.tool.not_run", true);
+                return not_run_outcome(call_id);
+            }
             let result = crate::agent::invoke_and_finalize(
                 &tool,
                 tool_ctx,
