@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01SKe1kvhQsA29X2DegRC1dz",
+  "agent_id": "a88fe6848ce04901e",
+  "subagent_type": "general-purpose",
+  "task_description": "Sweep malformed tool-call stop reasons",
+  "token_usage": {
+    "input_tokens": 28,
+    "cache_creation_tokens": 96738,
+    "cache_read_tokens": 1167123,
+    "output_tokens": 10467,
+    "api_call_count": 13
+  },
+  "started_at": "2026-11-28T12:11:46.07006+01:00",
+  "completed_at": "2026-11-28T12:13:24.036759+01:00"
+}

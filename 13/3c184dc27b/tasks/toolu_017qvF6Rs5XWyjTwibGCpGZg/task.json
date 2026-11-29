@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_017qvF6Rs5XWyjTwibGCpGZg",
+  "agent_id": "a5e8a10c1d1437174",
+  "subagent_type": "general-purpose",
+  "task_description": "Sweep text-only cancel outcome",
+  "token_usage": {
+    "input_tokens": 118,
+    "cache_creation_tokens": 197165,
+    "cache_read_tokens": 7945640,
+    "output_tokens": 37990,
+    "api_call_count": 59
+  },
+  "started_at": "2026-11-28T12:11:46.134698+01:00",
+  "completed_at": "2026-11-28T12:22:53.430694+01:00"
+}
