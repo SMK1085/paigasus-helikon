@@ -873,3 +873,106 @@ async fn forced_tool_call_reports_tool_calls() {
     assert!(names.iter().any(|n| n == "ping"), "tool names: {names:?}");
     assert_eq!(reason, FinishReason::ToolCalls);
 }
+
+// ── Nova 1 leading-underscore tool names (SMA-877) ────────────────────────────
+
+/// Nova 1 removes the leading underscores from a tool name. The provider must
+/// restore the declared name. Turn 2 replays the call and the result.
+#[tokio::test]
+#[ignore]
+async fn nova_1_underscore_tool_round_trip() {
+    let Some(model_id) = skip_if_missing_env() else {
+        return;
+    };
+    let tools = vec![
+        ToolDef::new(
+            "_x_tool",
+            "Look up a record by id.",
+            serde_json::json!({
+                "type": "object",
+                "properties": {"_id": {"type": "string"}},
+                "required": ["_id"]
+            }),
+        ),
+        ToolDef::new(
+            "get_balance",
+            "Get the account balance.",
+            serde_json::json!({"type": "object", "properties": {}}),
+        ),
+    ];
+    let prompt = user("Look up the record with id abc-1. Use the tool.");
+
+    // Turn 1.
+    let mut req = ModelRequest::new();
+    req.messages = vec![prompt.clone()];
+    req.tools = tools.clone();
+    req.model_settings.tool_choice = Some(ToolChoice::Auto);
+    req.model_settings.max_output_tokens = Some(1024);
+    let model = BedrockModel::from_env(&model_id)
+        .await
+        .expect("from_env should succeed");
+    let mut s = model
+        .invoke(req, CancellationToken::new())
+        .await
+        .expect("invoke should succeed");
+    let mut text = String::new();
+    let mut call: Option<(String, String)> = None;
+    let mut args = String::new();
+    let mut finish = None;
+    while let Some(ev) = s.next().await {
+        match ev.unwrap_or_else(|e| panic!("stream error: {e:?}")) {
+            ModelEvent::TokenDelta { text: t, .. } => text.push_str(&t),
+            ModelEvent::ToolCallDelta {
+                call_id,
+                name,
+                args_delta,
+            } => {
+                if let Some(n) = name {
+                    call = Some((call_id, n));
+                }
+                args.push_str(&args_delta);
+            }
+            ModelEvent::Finish { reason } => finish = Some(reason),
+            _ => {}
+        }
+    }
+    eprintln!("[live] turn 1: text={text:?} call={call:?} args={args} finish={finish:?}");
+    let (call_id, name) = call.unwrap_or_else(|| panic!("turn 1 made no tool call; text={text:?}"));
+    assert_eq!(name, "_x_tool", "the declared tool name must be restored");
+    assert_eq!(finish, Some(FinishReason::ToolCalls));
+    let parsed: serde_json::Value = serde_json::from_str(&args)
+        .unwrap_or_else(|e| panic!("turn 1 args must be JSON ({e}); got: {args}"));
+    let has_id_key = parsed.get("_id").is_some();
+    eprintln!("[live] turn 1 args contain the key `_id`: {has_id_key}");
+
+    // Turn 2.
+    let mut req = ModelRequest::new();
+    req.messages = vec![
+        prompt,
+        Item::ToolCall {
+            call_id: call_id.clone(),
+            name,
+            args: parsed,
+        },
+        tool_result(&call_id, "Record abc-1: balance 42 USD."),
+    ];
+    req.tools = tools;
+    req.model_settings.tool_choice = Some(ToolChoice::Auto);
+    req.model_settings.max_output_tokens = Some(1024);
+    let mut s = model
+        .invoke(req, CancellationToken::new())
+        .await
+        .expect("invoke should succeed");
+    let mut text = String::new();
+    let mut finish = None;
+    while let Some(ev) = s.next().await {
+        match ev.unwrap_or_else(|e| panic!("stream error: {e:?}")) {
+            ModelEvent::TokenDelta { text: t, .. } => text.push_str(&t),
+            ModelEvent::Finish { reason } => finish = Some(reason),
+            _ => {}
+        }
+    }
+    eprintln!("[live] turn 2: text={text:?} finish={finish:?}");
+    assert!(!text.trim().is_empty(), "turn 2 text must not be empty");
+    assert_eq!(finish, Some(FinishReason::Stop));
+}
