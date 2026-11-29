@@ -97,7 +97,7 @@ A request that fails locally does not change the handle. If several first reques
 
 ## Structured output and the schema rewriter
 
-For families that support forced-tool-choice (`Anthropic`, `AmazonNova`, `Mistral`), structured output (`ResponseFormat::JsonSchema`) is synthesized as a hidden tool call — the model is forced to call a reserved internal tool whose input schema is the user-supplied JSON Schema. Claude Sonnet 5.5 and Opus 5.5 reject a forced tool choice. These models use native output instead (see the next section).
+For families that support forced-tool-choice (`Anthropic`, `AmazonNova`, `Mistral`), structured output (`ResponseFormat::JsonSchema`) is synthesized as a hidden tool call — the model is forced to call a reserved internal tool whose input schema is the user-supplied JSON Schema. The tool is named `paigasus_structured_output`. The provider rejects a user tool with this name, or with the legacy name `__paigasus_structured_output__`, when it sends the tools. Claude Sonnet 5.5 and Opus 5.5 reject a forced tool choice. These models use native output instead (see the next section).
 
 For tool input schemas, Bedrock's Converse validator rejects JSON Schemas that use `$ref`/`$defs`, `oneOf`/`anyOf`/`allOf`, or certain other keywords (such as `$schema`, `format`, `examples`). The `rewrite_tool_schema` function (exposed publicly for testing and advanced use) rewrites schemas inline: inlining `$ref` references, collapsing combinators into a flat object, and stripping unsupported keywords — so schemars-generated schemas for tagged enums and generic structs pass validation.
 
@@ -153,7 +153,7 @@ let model = BedrockModel::converse("us.anthropic.claude-sonnet-4-6")
 
 Without a tool round in the history, the provider sends the typed entries in `additionalModelRequestFields`. It adds no placeholder.
 
-Bedrock needs a `toolConfig` with at least one tool when the history holds a tool call or a tool result. If the request then has only typed tools, the provider adds a placeholder tool to `toolConfig.tools`. The placeholder has the reserved name `__paigasus_structured_output__`. Its description tells the model to never call it.
+Bedrock needs a `toolConfig` with at least one tool when the history holds a tool call or a tool result. If the request then has only typed tools, the provider adds a placeholder tool to `toolConfig.tools`. The placeholder has the reserved name `paigasus_structured_output`. Its description tells the model to never call it.
 
 `ToolChoice::Required` after a tool round, with only typed tools, also allows a call to the placeholder. The agent answers such a call as an unknown tool.
 

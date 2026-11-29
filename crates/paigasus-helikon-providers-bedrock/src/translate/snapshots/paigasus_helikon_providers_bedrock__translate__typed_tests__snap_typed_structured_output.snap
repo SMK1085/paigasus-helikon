@@ -6,7 +6,7 @@ expression: w
   "additionalModelRequestFields": {
     "tool_choice": {
       "disable_parallel_tool_use": true,
-      "name": "__paigasus_structured_output__",
+      "name": "paigasus_structured_output",
       "type": "tool"
     },
     "tools": [
@@ -39,7 +39,7 @@ expression: w
           "inputSchema": {
             "json": "<Document>"
           },
-          "name": "__paigasus_structured_output__"
+          "name": "paigasus_structured_output"
         }
       }
     ]

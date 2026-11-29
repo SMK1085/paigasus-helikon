@@ -71,7 +71,7 @@ enum BlockState {
 /// ## Synthesizing mode
 ///
 /// When `synthesizing = true` the model was asked to fill a JSON schema via a
-/// forced-tool call (`__paigasus_structured_output__`).  In that mode the
+/// forced-tool call (`paigasus_structured_output`).  In that mode the
 /// synthesized tool's input deltas are re-emitted as `TokenDelta`s and the
 /// terminal `tool_use` stop reason is rewritten to `Stop`.  If a *real* tool
 /// fires alongside the synthesized one, `ModelError::Other` is returned
@@ -107,7 +107,7 @@ impl StreamTranslator {
     /// Create a new translator.
     ///
     /// Set `synthesizing` to `true` when the request was built with
-    /// structured-output synthesis (forced `__paigasus_structured_output__`
+    /// structured-output synthesis (forced `paigasus_structured_output`
     /// tool call).
     pub fn new(synthesizing: bool) -> Self {
         Self {
@@ -496,7 +496,7 @@ mod tests {
     use paigasus_helikon_core::{FinishReason, ModelError, ModelEvent};
 
     use super::StreamTranslator;
-    use crate::translate::tools::SYNTHESIZED_TOOL_NAME;
+    use crate::translate::tools::{LEGACY_SYNTHESIZED_TOOL_NAME, SYNTHESIZED_TOOL_NAME};
 
     // ── helpers ───────────────────────────────────────────────────────────────
 
@@ -1170,7 +1170,11 @@ mod tests {
     /// name exactly, so the renamed block is a real tool, and the error names it.
     #[test]
     fn a_renamed_synthesized_tool_is_a_real_tool_and_the_error_names_it() {
-        for returned in ["paigasus_structured_output__", "search"] {
+        for returned in [
+            "paigasus_structured_output__",
+            LEGACY_SYNTHESIZED_TOOL_NAME,
+            "search",
+        ] {
             let out = run(
                 true,
                 vec![
