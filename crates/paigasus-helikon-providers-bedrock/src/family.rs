@@ -220,6 +220,7 @@ mod tests {
             "amazon.nova-premier-v1:0:1000k",
             "EU.Amazon.Nova-Pro-V1:0",
             "arn:aws:bedrock:eu-central-1::foundation-model/amazon.nova-pro-v1:0",
+            "arn:aws:bedrock:eu-central-1:123456789012:inference-profile/eu.amazon.nova-pro-v1:0",
         ] {
             assert!(strips_leading_underscores(id), "id={id}");
         }

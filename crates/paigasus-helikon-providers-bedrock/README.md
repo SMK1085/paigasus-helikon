@@ -95,7 +95,7 @@ The static rule for Claude Sonnet 5.5 and Opus 5.5 reads the model ID. An opaque
 
 A request that fails locally does not change the handle. If several first requests run at the same time on one handle, Bedrock rejects each of them. A new handle sends the rejected request again. Build one handle and clone it. This recovery is not verified live for application inference profiles.
 
-Nova Pro, Lite, Micro and Premier (Nova 1) return a tool name without its leading underscores. The provider maps such a name back to the declared name. Two tool names that are equal without their leading underscores, for example `x` and `_x`, fail at request build. These models also return an argument (property) name without its leading underscore. The provider does not map argument names back. On these models, do not start an argument name with `_`.
+In a live test, Nova Pro, Lite and Micro (Nova 1) returned a tool name without its leading underscores. The provider maps such a name back to the declared name. The provider applies the same map to Nova Premier. Nova Premier is not tested. Two tool names that are equal without their leading underscores, for example `x` and `_x`, fail at request build. In a live test, these models returned the argument `_id` as `id`. The provider does not map argument names back. On these models, do not start an argument name with `_`.
 
 The map-back for tool names reads the model ID. An opaque ARN does not contain the model name, so the map-back does not apply. This includes an application inference profile, provisioned throughput and a custom Nova model. On such a profile, do not start a tool name with `_`. The Nova prompt router is not covered.
 

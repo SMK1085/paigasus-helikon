@@ -878,6 +878,8 @@ async fn forced_tool_call_reports_tool_calls() {
 
 /// Nova 1 removes the leading underscores from a tool name. The provider must
 /// restore the declared name. Turn 2 replays the call and the result.
+/// Use a Nova 1 model ID for this test. On other models, the test passes
+/// without a restore.
 #[tokio::test]
 #[ignore]
 async fn nova_1_underscore_tool_round_trip() {
@@ -916,8 +918,8 @@ async fn nova_1_underscore_tool_round_trip() {
         .await
         .expect("invoke should succeed");
     let mut text = String::new();
-    let mut call: Option<(String, String)> = None;
-    let mut args = String::new();
+    // call_id -> (name, concatenated args)
+    let mut calls: Vec<(String, String, String)> = Vec::new();
     let mut finish = None;
     while let Some(ev) = s.next().await {
         match ev.unwrap_or_else(|e| panic!("stream error: {e:?}")) {
@@ -927,17 +929,27 @@ async fn nova_1_underscore_tool_round_trip() {
                 name,
                 args_delta,
             } => {
+                let idx = match calls.iter().position(|(id, _, _)| *id == call_id) {
+                    Some(i) => i,
+                    None => {
+                        calls.push((call_id, String::new(), String::new()));
+                        calls.len() - 1
+                    }
+                };
                 if let Some(n) = name {
-                    call = Some((call_id, n));
+                    calls[idx].1 = n;
                 }
-                args.push_str(&args_delta);
+                calls[idx].2.push_str(&args_delta);
             }
             ModelEvent::Finish { reason } => finish = Some(reason),
             _ => {}
         }
     }
-    eprintln!("[live] turn 1: text={text:?} call={call:?} args={args} finish={finish:?}");
-    let (call_id, name) = call.unwrap_or_else(|| panic!("turn 1 made no tool call; text={text:?}"));
+    eprintln!("[live] turn 1: text={text:?} calls={calls:?} finish={finish:?}");
+    let (call_id, name, args) = calls
+        .into_iter()
+        .find(|(_, n, _)| n == "_x_tool")
+        .unwrap_or_else(|| panic!("turn 1 made no `_x_tool` call; text={text:?}"));
     assert_eq!(name, "_x_tool", "the declared tool name must be restored");
     assert_eq!(finish, Some(FinishReason::ToolCalls));
     let parsed: serde_json::Value = serde_json::from_str(&args)
