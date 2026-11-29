@@ -195,6 +195,10 @@ where
 /// A pool of `LlmAgent`s with auto-injected full-mesh handoff tools.
 /// Execution is a sequential handoff chain; the swarm ends when the
 /// active member produces a final output instead of handing off.
+///
+/// A cancel stops the next child from starting; the run then ends with no
+/// terminal event. After the last child's terminal event, the agent still emits
+/// its own terminal event.
 pub struct SwarmAgent<Ctx> {
     name: String,
     description: String,
@@ -296,9 +300,17 @@ where
                 return;
             }
 
+            // No member starts after a cancel. A consumer can cancel while
+            // `AgentUpdated` is delivered, so check again before `run`.
+            if ctx.cancel().is_cancelled() {
+                return;
+            }
             let child = ctx.subagent_child();
             let child_failure = child.failure_handle();
             yield AgentEvent::AgentUpdated { agent: entry.name().to_owned() };
+            if ctx.cancel().is_cancelled() {
+                return;
+            }
 
             let mut sub = match entry.run(child, input).instrument(span.clone()).await {
                 Ok(s) => s,
