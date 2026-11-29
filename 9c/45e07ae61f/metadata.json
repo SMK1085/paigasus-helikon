@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "9c45e07ae61f",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-876-bedrock-nova-renames-the-structured-output",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-bedrock/src/translate/tools.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/9c/45e07ae61f/0/metadata.json",
+      "transcript": "/9c/45e07ae61f/0/full.jsonl",
+      "compact_transcript": "/9c/45e07ae61f/0/transcript.jsonl",
+      "content_hash": "/9c/45e07ae61f/0/content_hash.txt",
+      "prompt": "/9c/45e07ae61f/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 46,
+    "cache_creation_tokens": 26052,
+    "cache_read_tokens": 4797135,
+    "output_tokens": 12407,
+    "api_call_count": 19,
+    "subagent_tokens": {
+      "input_tokens": 50,
+      "cache_creation_tokens": 276649,
+      "cache_read_tokens": 2149499,
+      "output_tokens": 16937,
+      "api_call_count": 25
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 101,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 101,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
