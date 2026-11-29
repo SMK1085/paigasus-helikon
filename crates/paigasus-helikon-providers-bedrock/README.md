@@ -125,7 +125,7 @@ On this path, `JsonObject` degrades to text. User tools stay callable when `Json
 
 When a model's family does not support forced-tool-choice, a `JsonSchema` response format degrades silently to a text response; no error is returned.
 
-Reasoning content surfaced by the model (e.g. Claude extended-thinking responses) is delivered as `ModelEvent::ReasoningDelta` in the stream — no extra configuration is required on this provider.
+The stream delivers the reasoning text of a model as `ModelEvent::ReasoningDelta`. For Claude, you must turn thinking on first. See [Reasoning (Claude)](#reasoning-claude).
 
 ### `ToolChoice::None` after a tool round
 
@@ -158,6 +158,72 @@ Bedrock needs a `toolConfig` with at least one tool when the history holds a too
 `ToolChoice::Required` after a tool round, with only typed tools, also allows a call to the placeholder. The agent answers such a call as an unknown tool.
 
 With typed tools, a forced structured-output request does not allow parallel tool calls in that turn. The provider sends `disable_parallel_tool_use: true` for that request.
+
+## Reasoning (Claude)
+
+Without a setting, Claude on Bedrock does not think. Set `extended_thinking` on the builder to turn thinking on. The provider then sends the thinking keys in `additionalModelRequestFields`.
+
+| Builder call | Key in `additionalModelRequestFields` |
+| --- | --- |
+| `extended_thinking(ExtendedThinking::Enabled { budget_tokens })` | `thinking: { type: "enabled", budget_tokens }` |
+| `extended_thinking(ExtendedThinking::Adaptive)` | `thinking: { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } }` and the beta `thinking-binding-controls-2026-08-01` |
+| `effort(Effort::Max)` | `output_config: { effort: "max" }` |
+| `anthropic_beta("...")` | `anthropic_beta: [...]` |
+
+`ExtendedThinking::Disabled` is the default. With `Disabled`, no effort and no beta flag, the provider sends none of these keys. Each call to `anthropic_beta` adds one flag, in call order. The provider sends a repeated flag once. If you set one of these three values on a model that is not in the Claude family, `build()` returns `BuildError::NotAnthropicFamily`. For an opaque ARN, call `.family(ModelFamily::Anthropic)` first. A setting other than `Disabled` also turns on the `reasoning` capability, unless you set the capabilities yourself.
+
+```ignore
+use paigasus_helikon_providers_bedrock::{BedrockModel, Effort, ExtendedThinking};
+
+let model = BedrockModel::converse("us.anthropic.claude-sonnet-5-5")
+    .sdk_config(&sdk_cfg)
+    .extended_thinking(ExtendedThinking::Adaptive)
+    .effort(Effort::Max)
+    .build()?;
+```
+
+### Which model accepts which setting
+
+The settings below were probed on 2026-11-29 in `us-east-1`. Other models were not probed.
+
+- Claude Sonnet 5.5: `Adaptive` and `effort`. `Enabled` gives HTTP 400.
+- Claude Sonnet 4.6 and Claude Opus 4.6: `Adaptive`.
+- Claude Haiku 4.5: `Enabled`. Haiku 4.5 gives HTTP 400 for `effort`.
+
+For another combination, the provider returns the API error unchanged. On Sonnet 5.5, `Adaptive` without an effort did not think in the probe. `Adaptive` with `Effort::Max` gave reasoning in the first turn.
+
+### Reasoning after a tool result
+
+The beta `interleaved-thinking-2025-05-14` lets the model think again after a tool result. Add it with `anthropic_beta("interleaved-thinking-2025-05-14")`. The probe saw reasoning after a tool result only on Haiku 4.5, with `Enabled` and this beta. There, the model thought after the tool result in 3 of 3 tries with the blocks sent back, and in 0 of 3 tries with the blocks removed. Sonnet 5.5 did not think after a tool result in any variant. The task was easy, so this can be the choice of the model. The probe did not test the beta on Sonnet 5.5.
+
+### The round trip
+
+The stream keeps each reasoning block and each redacted block as a `ContentPart::ProviderData` part with the key `PROVIDER_DATA_KEY` (`"bedrock"`). The next request sends the blocks back unchanged, with `Enabled` or `Adaptive`. The shape of the `data` is private and can change.
+
+- Bedrock checks the signature. It does not check the order, the reasoning text, the model or the inference profile that made the block.
+- In the probe, blocks from a `us.*` profile worked on a `global.*` profile. Blocks from Haiku 4.5 worked on Sonnet 5.5.
+- With `Adaptive`, the provider sends `drop_block`. The probe accepted this on Sonnet 5.5, Sonnet 4.6 and Opus 4.6. The probe could not show that the API drops a block after a changed history.
+- Data under `"anthropic"` is not sent to Bedrock. Data under `"bedrock"` is not sent to the Anthropic provider.
+
+### Forced tool choice
+
+With thinking on, Claude rejects a forced tool choice. So the handle uses the native path from the first request. The crate omits `ToolChoice::Required` and `ToolChoice::Tool` and logs a notice. `ResponseFormat::JsonObject` degrades to text. The two conflict errors of the native path do not apply.
+
+### The `maxTokens` rule
+
+With `Enabled`, `max_output_tokens_default` must be greater than `budget_tokens`. If not, `build()` returns `BuildError::ThinkingBudgetNotBelowMaxTokens`. With no `maxTokens`, the request works in the probe. A small per-request `max_output_tokens` gives the API error unchanged (HTTP 400).
+
+### Cost
+
+The blocks that the next request sends back count as input tokens.
+
+- The probe measured about 50 input tokens for each round on Sonnet 5.5, and 110 to 160 on Haiku 4.5.
+- With the interleaved beta, a round cost about 300 input tokens.
+- 34 redacted blocks cost about 140 billed tokens. The session token estimate counts the stored data before translation, so it counts about 4,000. The estimate is much too high for redacted blocks, and compaction can start too early.
+
+### Recovery and privacy
+
+If Bedrock rejects one block, each later request of the session fails. To recover, remove every part with `provider == PROVIDER_DATA_KEY` from the stored history. The reasoning text is stored two times: as `Reasoning` and in the provider data. A host that removes `Reasoning` must also remove these parts. If a host removes these parts, the SDK cannot send the blocks back.
 
 ## Credentials and TLS
 

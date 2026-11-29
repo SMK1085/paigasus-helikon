@@ -11,6 +11,41 @@
 //! let _model = BedrockModel::from_env("global.anthropic.claude-sonnet-5-5").await?;
 //! # Ok(()) }
 //! ```
+//!
+//! # Reasoning
+//!
+//! Without a setting, Claude on Bedrock does not think. Call
+//! [`BedrockModelBuilder::extended_thinking`] to turn thinking on, with
+//! [`ExtendedThinking::Enabled`] or [`ExtendedThinking::Adaptive`]. Call
+//! [`BedrockModelBuilder::effort`] to set an [`Effort`]. Call
+//! [`BedrockModelBuilder::anthropic_beta`] to add a beta flag. The provider
+//! sends these values in `additionalModelRequestFields`. For a model that is
+//! not in the Claude family, `build()` returns [`BuildError::NotAnthropicFamily`].
+//!
+//! The probe of 2026-11-29 found these combinations. Claude Sonnet 5.5 accepts
+//! `Adaptive` and an effort, and `Enabled` gives HTTP 400. Claude Sonnet 4.6
+//! and Claude Opus 4.6 accept `Adaptive`. Claude Haiku 4.5 accepts `Enabled`
+//! and no effort. For another combination, the API error comes back unchanged.
+//!
+//! The stream keeps each reasoning block and each redacted block as a
+//! `ContentPart::ProviderData` part with the key [`PROVIDER_DATA_KEY`]. The next
+//! request sends the blocks back unchanged, with `Enabled` or `Adaptive`. The
+//! gain was seen only on Haiku 4.5 with `Enabled` and the beta
+//! `interleaved-thinking-2025-05-14`. On Sonnet 5.5, `Adaptive` with
+//! `Effort::Max` gives reasoning in the first turn only.
+//!
+//! With thinking on, Claude rejects a forced tool choice. The handle uses the
+//! native path from the first request. The crate omits `ToolChoice::Required`
+//! and `ToolChoice::Tool` with a notice, and `ResponseFormat::JsonObject`
+//! degrades to text. With `Enabled`, `max_output_tokens_default` must be
+//! greater than `budget_tokens`. If not, `build()` returns
+//! [`BuildError::ThinkingBudgetNotBelowMaxTokens`].
+//!
+//! The blocks add input tokens: about 50 for each round on Sonnet 5.5, and 110
+//! to 160 on Haiku 4.5. If Bedrock rejects a block, each later request fails.
+//! To recover, remove every part with `provider == PROVIDER_DATA_KEY`. The
+//! reasoning text is stored two times. Data under `"anthropic"` is not sent to
+//! Bedrock.
 mod builder;
 mod capabilities;
 mod document;
