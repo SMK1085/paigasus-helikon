@@ -76,6 +76,9 @@ These live in `paigasus_helikon::core` (re-exported from
   When the provider reports malformed output or a bad tool call, a custom
   `Model` emits `Finish` with `FinishReason::MalformedOutput(raw)`. The `raw`
   value is the stop reason string of the provider.
+  For a turn with tool calls, a custom `Model` can report
+  `FinishReason::ToolCalls` or the provider's raw value. The loop does not
+  depend on it. A cut turn must be `FinishReason::Length`.
 - `ModelCapabilities` — the per-instance capability flags below.
 - `ModelError` — `Unavailable`, `RateLimited`, `ContextLengthExceeded`,
   `Refused`, `Rejected` (a non-retryable HTTP 4xx, with the status), `Transport`,
