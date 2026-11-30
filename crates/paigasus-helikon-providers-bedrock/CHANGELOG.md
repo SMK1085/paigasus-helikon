@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- `end_turn` after a real tool block now maps to `FinishReason::ToolCalls` (was `Stop`), outside structured-output synthesis. Devstral 2 ends every forced tool call with `end_turn` (SMA-878). The loop ran these tool calls before too.
+- A tool block that sent no input and no block stop, followed by `end_turn` outside structured-output synthesis, now runs with `{}` arguments. Before, the stream dropped it with no message.
+- In structured-output synthesis, `end_turn` still maps to `Stop`, and `stop_sequence` still maps to `Stop` everywhere.
+
 ## [0.5.0](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-bedrock-v0.4.0...paigasus-helikon-providers-bedrock-v0.5.0) - 2026-11-30
 
 ### Added
@@ -20,10 +26,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Upgrade notes
 
 Breaking release. Requires paigasus-helikon-core 0.9. `input_tokens` now includes cache reads and cache writes. Code that added `cached_input_tokens` to `input_tokens` now counts the cache reads twice: use `input_tokens` alone.
-
-- `end_turn` after a real tool block now maps to `FinishReason::ToolCalls` (was `Stop`), outside structured-output synthesis. Devstral 2 ends every forced tool call with `end_turn` (SMA-878). The loop ran these tool calls before too.
-- A tool block that sent no input and no block stop, followed by `end_turn` outside structured-output synthesis, now runs with `{}` arguments. Before, the stream dropped it with no message.
-- In structured-output synthesis, `end_turn` still maps to `Stop`, and `stop_sequence` still maps to `Stop` everywhere.
 
 ## [0.4.0](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-bedrock-v0.3.13...paigasus-helikon-providers-bedrock-v0.4.0) - 2026-11-30
 
