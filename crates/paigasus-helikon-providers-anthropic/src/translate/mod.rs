@@ -87,12 +87,22 @@ pub(crate) fn build_body(cfg: &Config, req: &ModelRequest) -> Result<PreparedReq
     }
 
     let mut messages = translated.messages;
-    let system = cache::apply_cache_strategy(
-        cfg.cache_strategy,
-        translated.system,
-        &mut tools_array,
-        &mut messages,
-    );
+    // The per-request hint replaces the instance strategy for this request.
+    let system = match &req.model_settings.cache {
+        Some(hint) => cache::apply_cache_hint(
+            hint,
+            translated.system,
+            &mut tools_array,
+            &mut messages,
+            &translated.prefix_ends,
+        ),
+        None => cache::apply_cache_strategy(
+            cfg.cache_strategy,
+            translated.system,
+            &mut tools_array,
+            &mut messages,
+        ),
+    };
 
     let mut body = serde_json::Map::new();
     body.insert("model".into(), Value::String(cfg.model_id.clone()));
@@ -761,6 +771,523 @@ mod tests {
     #[test]
     fn native_tool_types_defaults_to_true() {
         assert!(cfg().native_tool_types);
+    }
+}
+
+/// The per-request cache hint (`ModelSettings.cache`) in the request body.
+#[cfg(test)]
+mod cache_hint {
+    use super::*;
+    use crate::builder::AnthropicModelBuilder;
+    use crate::provider_data::{part, AnthropicData, ThinkingBlock};
+    use crate::settings::CacheStrategy;
+    use paigasus_helikon_core::{
+        CacheBreakpoints, CacheHint, CacheTtl, ContentPart, Item, ModelRequest, ToolDef,
+    };
+    use request::BlockRef;
+
+    fn cfg(strategy: CacheStrategy, thinking: ExtendedThinking) -> Config {
+        crate::test_support::install_crypto_provider();
+        AnthropicModelBuilder::new("claude-sonnet-4-6")
+            .api_key("sk-test")
+            .cache_strategy(strategy)
+            .extended_thinking(thinking)
+            .build_config()
+            .unwrap()
+    }
+
+    fn plain_cfg() -> Config {
+        cfg(CacheStrategy::None, ExtendedThinking::Disabled)
+    }
+
+    fn body(cfg: &Config, items: Vec<Item>, tools: usize, hint: Option<CacheHint>) -> Value {
+        let mut req = ModelRequest::new();
+        req.messages = items;
+        req.tools = (0..tools)
+            .map(|n| ToolDef::new(format!("tool_{n}"), "", json!({"type": "object"})))
+            .collect();
+        req.model_settings.cache = hint;
+        build_body(cfg, &req).unwrap().body
+    }
+
+    fn hint(breakpoints: CacheBreakpoints) -> Option<CacheHint> {
+        Some(CacheHint::new(breakpoints, CacheTtl::FiveMinutes))
+    }
+
+    fn five() -> Value {
+        json!({"type": "ephemeral"})
+    }
+
+    /// Every `cache_control` value in `value`, with its JSON pointer path.
+    fn markers(value: &Value) -> Vec<(String, Value)> {
+        fn walk(value: &Value, path: &str, out: &mut Vec<(String, Value)>) {
+            match value {
+                Value::Object(map) => {
+                    for (k, v) in map {
+                        if k == "cache_control" {
+                            out.push((path.to_owned(), v.clone()));
+                        } else {
+                            walk(v, &format!("{path}/{k}"), out);
+                        }
+                    }
+                }
+                Value::Array(arr) => {
+                    for (i, v) in arr.iter().enumerate() {
+                        walk(v, &format!("{path}/{i}"), out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        walk(value, "", &mut out);
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    fn paths(value: &Value) -> Vec<String> {
+        markers(value).into_iter().map(|(p, _)| p).collect()
+    }
+
+    fn user(t: &str) -> Item {
+        Item::UserMessage {
+            content: vec![ContentPart::Text { text: t.to_owned() }],
+        }
+    }
+
+    fn asst(t: &str) -> Item {
+        Item::AssistantMessage {
+            content: vec![ContentPart::Text { text: t.to_owned() }],
+            agent: None,
+        }
+    }
+
+    fn sys(t: &str) -> Item {
+        Item::System {
+            content: vec![ContentPart::Text { text: t.to_owned() }],
+        }
+    }
+
+    #[test]
+    fn hint_system_only_five_minutes() {
+        let b = body(
+            &plain_cfg(),
+            vec![sys("S"), user("q"), asst("a")],
+            2,
+            hint(CacheBreakpoints::none().with_system()),
+        );
+        assert_eq!(markers(&b), vec![("/system/0".to_owned(), five())]);
+    }
+
+    #[test]
+    fn hint_one_hour_writes_ttl_on_every_marker() {
+        let all = CacheBreakpoints::none()
+            .with_system()
+            .with_last_message()
+            .with_after_message(2);
+        let b = body(
+            &plain_cfg(),
+            vec![sys("S"), user("q"), asst("a"), user("new")],
+            2,
+            Some(CacheHint::new(all, CacheTtl::OneHour)),
+        );
+        let found = markers(&b);
+        assert_eq!(
+            paths(&b),
+            [
+                "/messages/1/content/0",
+                "/messages/2/content/0",
+                "/system/0"
+            ]
+        );
+        for (_, m) in found {
+            assert_eq!(m, json!({"type": "ephemeral", "ttl": "1h"}));
+        }
+    }
+
+    #[test]
+    fn hint_last_message_only() {
+        let b = body(
+            &plain_cfg(),
+            vec![sys("S"), user("q"), asst("a"), user("new")],
+            2,
+            hint(CacheBreakpoints::none().with_last_message()),
+        );
+        assert_eq!(
+            markers(&b),
+            vec![("/messages/2/content/0".to_owned(), five())]
+        );
+    }
+
+    #[test]
+    fn hint_after_message_marks_end_of_stored_history() {
+        let b = body(
+            &plain_cfg(),
+            vec![user("q"), asst("a"), user("new")],
+            0,
+            hint(CacheBreakpoints::none().with_after_message(1)),
+        );
+        assert_eq!(b["messages"][1]["content"][0]["text"], "a");
+        assert_eq!(
+            markers(&b),
+            vec![("/messages/1/content/0".to_owned(), five())]
+        );
+    }
+
+    #[test]
+    fn hint_overrides_instance_strategy() {
+        let b = body(
+            &cfg(CacheStrategy::Tools, ExtendedThinking::Disabled),
+            vec![user("q"), asst("a"), user("new")],
+            2,
+            hint(CacheBreakpoints::none().with_last_message()),
+        );
+        for tool in b["tools"].as_array().unwrap() {
+            assert!(tool.get("cache_control").is_none(), "{tool}");
+        }
+        assert_eq!(paths(&b), ["/messages/2/content/0"]);
+    }
+
+    #[test]
+    fn hint_with_no_breakpoints_sets_no_marker() {
+        let b = body(
+            &cfg(CacheStrategy::SystemAndTools, ExtendedThinking::Disabled),
+            vec![sys("S"), user("q"), asst("a"), user("new")],
+            2,
+            hint(CacheBreakpoints::none()),
+        );
+        assert!(markers(&b).is_empty(), "{b}");
+        assert!(!b.to_string().contains("cache_control"));
+    }
+
+    /// The body that `CacheStrategy::LastTurn` gave before SMA-882 for the
+    /// history of `baseline_last_turn_cache` (its `insta` snapshot).
+    #[test]
+    fn no_hint_keeps_instance_strategy() {
+        let items = vec![
+            user("q"),
+            Item::AssistantMessage {
+                content: vec![
+                    ContentPart::Reasoning {
+                        text: "r".to_owned(),
+                    },
+                    ContentPart::Text {
+                        text: "t".to_owned(),
+                    },
+                ],
+                agent: None,
+            },
+            Item::ToolCall {
+                call_id: "tu_1".to_owned(),
+                name: "ping".to_owned(),
+                args: json!({}),
+            },
+            Item::ToolResult {
+                call_id: "tu_1".to_owned(),
+                content: vec![ContentPart::Text {
+                    text: "pong".to_owned(),
+                }],
+            },
+            asst("done"),
+        ];
+        let golden = json!({
+            "max_tokens": 32768,
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "q"}]},
+                {"role": "assistant", "content": [
+                    {"type": "text", "text": "t"},
+                    {"type": "tool_use", "id": "tu_1", "name": "ping", "input": {}},
+                ]},
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "tu_1", "content": "pong"},
+                ]},
+                {"role": "assistant", "content": [
+                    {"type": "text", "text": "done", "cache_control": {"type": "ephemeral"}},
+                ]},
+            ],
+            "model": "claude-sonnet-4-6",
+            "stream": true,
+        });
+        let b = body(
+            &cfg(CacheStrategy::LastTurn, ExtendedThinking::Disabled),
+            items,
+            0,
+            None,
+        );
+        assert_eq!(b, golden);
+    }
+
+    #[test]
+    fn never_more_than_four_markers() {
+        let items = || vec![sys("S"), user("q"), asst("a"), user("new")];
+        let last = items().len() - 1;
+        for system in [false, true] {
+            for last_message in [false, true] {
+                for after in [false, true] {
+                    for ttl in [CacheTtl::FiveMinutes, CacheTtl::OneHour] {
+                        let mut bp = CacheBreakpoints::none();
+                        if system {
+                            bp = bp.with_system();
+                        }
+                        if last_message {
+                            bp = bp.with_last_message();
+                        }
+                        if after {
+                            bp = bp.with_after_message(last);
+                        }
+                        let b = body(&plain_cfg(), items(), 2, Some(CacheHint::new(bp, ttl)));
+                        let found = markers(&b);
+                        assert!(found.len() <= 4, "{bp:?} {ttl:?}: {found:?}");
+                        let on_messages = found
+                            .iter()
+                            .filter(|(p, _)| p.starts_with("/messages"))
+                            .count();
+                        let want = usize::from(last_message || after);
+                        assert_eq!(on_messages, want, "{bp:?} {ttl:?}: {found:?}");
+                        assert_eq!(found.len(), want + usize::from(system));
+                    }
+                }
+            }
+        }
+        // With no system text and no tools, all three rules land on the one
+        // last block, so the body holds exactly one marker.
+        let all = CacheBreakpoints::none()
+            .with_system()
+            .with_last_message()
+            .with_after_message(0);
+        let b = body(&plain_cfg(), vec![user("q")], 0, hint(all));
+        assert_eq!(
+            markers(&b),
+            vec![("/messages/0/content/0".to_owned(), five())]
+        );
+    }
+
+    #[test]
+    fn after_message_skips_trailing_thinking_block() {
+        let thinking_last = Item::AssistantMessage {
+            content: vec![
+                ContentPart::Text {
+                    text: "a".to_owned(),
+                },
+                part(
+                    AnthropicData::Text {
+                        index: 0,
+                        bytes: None,
+                    },
+                    None,
+                ),
+                part(
+                    AnthropicData::Block {
+                        index: 1,
+                        block: ThinkingBlock::Thinking {
+                            thinking: "t".to_owned(),
+                            signature: "SIG_FAKE_1".to_owned(),
+                        },
+                    },
+                    None,
+                ),
+            ],
+            agent: None,
+        };
+        let b = body(
+            &cfg(CacheStrategy::None, ExtendedThinking::Adaptive),
+            vec![user("q"), thinking_last, user("new")],
+            0,
+            hint(CacheBreakpoints::none().with_after_message(1)),
+        );
+        let blocks = &b["messages"][1]["content"];
+        assert_eq!(blocks[0]["type"], "text", "{b}");
+        assert_eq!(blocks[1]["type"], "thinking", "{b}");
+        assert_eq!(
+            markers(&b),
+            vec![("/messages/1/content/0".to_owned(), five())]
+        );
+    }
+
+    /// Each text piece of a split message (SMA-854) keeps the item index of
+    /// its source message, so it counts for that item only.
+    #[test]
+    fn after_message_counts_split_pieces_for_their_own_item() {
+        let split = || Item::AssistantMessage {
+            content: vec![
+                ContentPart::Text {
+                    text: "ab".to_owned(),
+                },
+                part(
+                    AnthropicData::Block {
+                        index: 0,
+                        block: ThinkingBlock::Thinking {
+                            thinking: "t".to_owned(),
+                            signature: "SIG_FAKE_1".to_owned(),
+                        },
+                    },
+                    None,
+                ),
+                part(
+                    AnthropicData::Text {
+                        index: 1,
+                        bytes: Some(1),
+                    },
+                    None,
+                ),
+                part(
+                    AnthropicData::Text {
+                        index: 2,
+                        bytes: Some(1),
+                    },
+                    None,
+                ),
+            ],
+            agent: None,
+        };
+        let adaptive = cfg(CacheStrategy::None, ExtendedThinking::Adaptive);
+        let at = |i| {
+            body(
+                &adaptive,
+                vec![user("q"), split(), user("new")],
+                0,
+                hint(CacheBreakpoints::none().with_after_message(i)),
+            )
+        };
+        let b = at(1);
+        let blocks = &b["messages"][1]["content"];
+        assert_eq!(blocks[0]["type"], "thinking", "{b}");
+        assert_eq!(blocks[1]["text"], "a", "{b}");
+        assert_eq!(blocks[2]["text"], "b", "{b}");
+        assert_eq!(paths(&b), ["/messages/1/content/2"]);
+        assert_eq!(paths(&at(0)), ["/messages/0/content/0"]);
+    }
+
+    #[test]
+    fn after_message_on_tool_result_marks_tool_result_not_next_user_text() {
+        let items = vec![
+            user("q"),
+            asst("a"),
+            Item::ToolCall {
+                call_id: "tu_1".to_owned(),
+                name: "ping".to_owned(),
+                args: json!({}),
+            },
+            Item::ToolResult {
+                call_id: "tu_1".to_owned(),
+                content: vec![ContentPart::Text {
+                    text: "pong".to_owned(),
+                }],
+            },
+            user("new"),
+        ];
+        let b = body(
+            &plain_cfg(),
+            items,
+            0,
+            hint(CacheBreakpoints::none().with_after_message(3)),
+        );
+        let merged = &b["messages"][2]["content"];
+        assert_eq!(merged[0]["type"], "tool_result", "{b}");
+        assert_eq!(merged[1]["text"], "new", "{b}");
+        assert_eq!(
+            markers(&b),
+            vec![("/messages/2/content/0".to_owned(), five())]
+        );
+    }
+
+    #[test]
+    fn after_message_out_of_range_sets_no_breakpoint() {
+        let b = body(
+            &plain_cfg(),
+            vec![user("q"), asst("a")],
+            0,
+            hint(CacheBreakpoints::none().with_after_message(5)),
+        );
+        assert!(markers(&b).is_empty(), "{b}");
+    }
+
+    #[test]
+    fn after_message_on_dropped_item_marks_previous_block() {
+        let two_texts = Item::UserMessage {
+            content: vec![
+                ContentPart::Text {
+                    text: "q1".to_owned(),
+                },
+                ContentPart::Text {
+                    text: "q2".to_owned(),
+                },
+            ],
+        };
+        let b = body(
+            &plain_cfg(),
+            vec![two_texts, asst("  "), user("new")],
+            0,
+            hint(CacheBreakpoints::none().with_after_message(1)),
+        );
+        assert_eq!(b["messages"][0]["content"][1]["text"], "q2", "{b}");
+        assert_eq!(
+            markers(&b),
+            vec![("/messages/0/content/1".to_owned(), five())]
+        );
+    }
+
+    #[test]
+    fn system_breakpoint_without_system_marks_last_tool() {
+        let b = body(
+            &plain_cfg(),
+            vec![user("q")],
+            2,
+            hint(CacheBreakpoints::none().with_system()),
+        );
+        assert!(b.get("system").is_none());
+        assert_eq!(markers(&b), vec![("/tools/1".to_owned(), five())]);
+    }
+
+    #[test]
+    fn prefix_ends_matches_items_for_plain_history() {
+        let out = request::translate_messages(&[user("q"), asst("a"), user("r"), asst("b")]);
+        let want: Vec<Option<BlockRef>> = (0..4)
+            .map(|i| {
+                Some(BlockRef {
+                    message: i,
+                    block: 0,
+                })
+            })
+            .collect();
+        assert_eq!(out.prefix_ends, want);
+    }
+
+    #[test]
+    fn prefix_ends_of_merged_tool_result_and_user_text() {
+        let out = request::translate_messages(&[
+            user("q"),
+            Item::ToolCall {
+                call_id: "tu_1".to_owned(),
+                name: "ping".to_owned(),
+                args: json!({}),
+            },
+            Item::ToolResult {
+                call_id: "tu_1".to_owned(),
+                content: vec![],
+            },
+            user("new"),
+        ]);
+        let at = |message, block| Some(BlockRef { message, block });
+        assert_eq!(
+            out.prefix_ends,
+            vec![at(0, 0), at(1, 0), at(2, 0), at(2, 1)]
+        );
+    }
+
+    #[test]
+    fn prefix_ends_is_none_before_the_first_block() {
+        let out = request::translate_messages(&[sys("S"), user("q")]);
+        assert_eq!(
+            out.prefix_ends,
+            vec![
+                None,
+                Some(BlockRef {
+                    message: 0,
+                    block: 0
+                })
+            ]
+        );
     }
 }
 

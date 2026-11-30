@@ -174,3 +174,73 @@ async fn second_turn_cached_input_tokens_reflects_prefix_reuse() {
     // Capability flag reflects cache support.
     assert!(model.capabilities().prompt_caching);
 }
+
+#[tokio::test]
+async fn cache_hint_reaches_the_wire() {
+    use paigasus_helikon_core::{CacheBreakpoints, CacheHint, CacheTtl};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(SwitchingResponder {
+            counter: Default::default(),
+            bodies: vec![turn(10, 0, 0, 5)],
+        })
+        .mount(&server)
+        .await;
+
+    common::install_crypto_provider();
+    // The instance strategy is `Tools`. The hint replaces it for this request.
+    let model = AnthropicModel::messages("claude-sonnet-4-6")
+        .api_key("sk-test")
+        .base_url(server.uri())
+        .cache_strategy(CacheStrategy::Tools)
+        .build()
+        .unwrap();
+
+    let tool = ToolDef::new(
+        "search",
+        "Search the web.",
+        serde_json::json!({"type": "object", "properties": {"q": {"type": "string"}}}),
+    );
+    let messages = vec![
+        Item::System {
+            content: vec![ContentPart::Text {
+                text: SYSTEM.to_owned(),
+            }],
+        },
+        user("Tell me about Athens."),
+        Item::AssistantMessage {
+            content: vec![ContentPart::Text {
+                text: "ok".to_owned(),
+            }],
+            agent: None,
+        },
+        user("And Sparta?"),
+    ];
+    let mut req = req_with(messages, vec![tool]);
+    let all = CacheBreakpoints::none()
+        .with_system()
+        .with_last_message()
+        .with_after_message(2);
+    req.model_settings.cache = Some(CacheHint::new(all, CacheTtl::OneHour));
+
+    let mut s = model.invoke(req, CancellationToken::new()).await.unwrap();
+    while let Some(ev) = s.next().await {
+        ev.unwrap();
+    }
+
+    let received = server.received_requests().await.expect("requests recorded");
+    assert_eq!(received.len(), 1);
+    let raw = std::str::from_utf8(&received[0].body).unwrap();
+    assert_eq!(raw.matches("\"ttl\":\"1h\"").count(), 3, "{raw}");
+    assert_eq!(raw.matches("\"cache_control\"").count(), 3, "{raw}");
+    let body: serde_json::Value = serde_json::from_slice(&received[0].body).unwrap();
+    let one_hour = serde_json::json!({"type": "ephemeral", "ttl": "1h"});
+    assert_eq!(body["system"][0]["cache_control"], one_hour);
+    assert_eq!(body["messages"][1]["content"][0]["text"], "ok");
+    assert_eq!(body["messages"][1]["content"][0]["cache_control"], one_hour);
+    assert_eq!(body["messages"][2]["content"][0]["text"], "And Sparta?");
+    assert_eq!(body["messages"][2]["content"][0]["cache_control"], one_hour);
+    assert!(body["tools"][0].get("cache_control").is_none());
+}

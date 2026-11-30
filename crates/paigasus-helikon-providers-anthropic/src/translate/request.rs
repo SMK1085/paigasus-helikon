@@ -20,6 +20,7 @@ use std::collections::{HashMap, VecDeque};
 use paigasus_helikon_core::{ContentPart, Item};
 use serde_json::{json, Value};
 
+use super::cache::can_carry_breakpoint;
 use crate::provider_data::{self, AnthropicData};
 
 /// Output of [`translate_messages`]: the top-level `system` field (string
@@ -31,6 +32,26 @@ pub(crate) struct TranslatedMessages {
     /// message or tool item follows it (dropped assistant items do not
     /// count), and the last sent message is an assistant one.
     pub(crate) trailing_message_dropped: bool,
+    /// One entry for each input item. Entry `i` is the place in `messages`
+    /// of the last block, in wire order, that can carry a cache breakpoint
+    /// and comes from an item with index `<= i`. `None` when there is no
+    /// such block. The cache hint marks entry `i` for `after_message = i`.
+    ///
+    /// A tool result and the user message after it share one wire message.
+    /// Then the entry of the tool result points at the `tool_result` block,
+    /// not at the user text. An item that gives no block (a blank message, a
+    /// system item) has the entry of the item before it.
+    pub(crate) prefix_ends: Vec<Option<BlockRef>>,
+}
+
+/// The place of one content block in the `messages` array. The order is
+/// wire order: by message, then by block (the field order).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct BlockRef {
+    /// The index in `messages`.
+    pub(crate) message: usize,
+    /// The index in the `content` array of that message.
+    pub(crate) block: usize,
 }
 
 /// The sort key of a block inside its group.
@@ -92,14 +113,18 @@ struct WireBlock {
     /// key. They are not blocks until [`expand_pieces`] runs, so the keep
     /// rule and the item decisions do not see them.
     pieces: Vec<(SortKey, String)>,
+    /// The index of the input item that gave this block (for
+    /// [`TranslatedMessages::prefix_ends`]).
+    item: usize,
 }
 
 impl WireBlock {
-    fn plain(value: Value) -> Self {
+    fn plain(value: Value, item: usize) -> Self {
         Self {
             value,
             slot: None,
             pieces: Vec::new(),
+            item,
         }
     }
 
@@ -112,8 +137,16 @@ impl WireBlock {
     }
 
     fn is_thinking(&self) -> bool {
-        matches!(self.kind(), "thinking" | "redacted_thinking")
+        is_thinking_block(&self.value)
     }
+}
+
+/// `true` for a wire `thinking` or `redacted_thinking` block.
+pub(crate) fn is_thinking_block(block: &Value) -> bool {
+    matches!(
+        block.get("type").and_then(Value::as_str),
+        Some("thinking" | "redacted_thinking")
+    )
 }
 
 /// One message of the `messages` array, before it becomes JSON.
@@ -130,12 +163,15 @@ impl WireMessage {
         self.content.iter().any(|b| slot.is_kept_by(b))
     }
 
-    fn into_value(mut self) -> Value {
+    /// The JSON form of the message, and the source item index of each of
+    /// its blocks in the final order.
+    fn into_value(mut self) -> (Value, Vec<usize>) {
         drop_thinking_without_own_block(&mut self.content);
         expand_pieces(&mut self.content);
         sort_groups(&mut self.content);
-        let content: Vec<Value> = self.content.into_iter().map(|b| b.value).collect();
-        json!({"role": self.role, "content": content})
+        let (content, items): (Vec<Value>, Vec<usize>) =
+            self.content.into_iter().map(|b| (b.value, b.item)).unzip();
+        (json!({"role": self.role, "content": content}), items)
     }
 }
 
@@ -182,7 +218,7 @@ struct Saved {
     messages_len: usize,
     system_len: usize,
     pending_tool_use: Vec<WireBlock>,
-    pending_tool_results: Vec<Value>,
+    pending_tool_results: Vec<WireBlock>,
     last_item_dropped: bool,
     next_group: usize,
     source: Option<Source>,
@@ -213,7 +249,7 @@ struct Translator {
     system_text: String,
     messages: Vec<WireMessage>,
     pending_tool_use: Vec<WireBlock>,
-    pending_tool_results: Vec<Value>,
+    pending_tool_results: Vec<WireBlock>,
     last_item_dropped: bool,
     next_group: usize,
     source: Option<Source>,
@@ -273,7 +309,7 @@ pub(crate) fn translate_messages(items: &[Item]) -> TranslatedMessages {
             }
         }
     }
-    t.into_output()
+    t.into_output(items.len())
 }
 
 impl Translator {
@@ -298,16 +334,19 @@ impl Translator {
                 }
                 self.flush_pending_assistant()?;
                 // Pending tool_results go at the front of this user turn.
-                let mut blocks: Vec<Value> = std::mem::take(&mut self.pending_tool_results);
-                blocks.extend(user_blocks(content));
+                let mut blocks = std::mem::take(&mut self.pending_tool_results);
+                blocks.extend(
+                    user_blocks(content)
+                        .into_iter()
+                        .map(|v| WireBlock::plain(v, i)),
+                );
                 self.last_item_dropped = blocks.is_empty();
                 if !blocks.is_empty() {
-                    let blocks = blocks.into_iter().map(WireBlock::plain).collect();
                     self.push_message("user", blocks)?;
                 }
             }
             Item::AssistantMessage { content, agent: _ } => {
-                let (mut blocks, source) = assistant_blocks(content, self.next_group);
+                let (mut blocks, source) = assistant_blocks(content, self.next_group, i);
                 if drop_thinking {
                     blocks.retain(|b| !b.is_thinking());
                 }
@@ -396,16 +435,20 @@ impl Translator {
                     value,
                     slot,
                     pieces: Vec::new(),
+                    item: i,
                 }]);
             }
             Item::ToolResult { call_id, content } => {
                 self.last_item_dropped = false;
                 self.flush_pending_assistant()?;
-                self.pending_tool_results.push(json!({
-                    "type": "tool_result",
-                    "tool_use_id": call_id,
-                    "content": text_of(content),
-                }));
+                self.pending_tool_results.push(WireBlock::plain(
+                    json!({
+                        "type": "tool_result",
+                        "tool_use_id": call_id,
+                        "content": text_of(content),
+                    }),
+                    i,
+                ));
             }
             _ => {
                 tracing::warn!(
@@ -462,10 +505,7 @@ impl Translator {
         if self.pending_tool_results.is_empty() {
             return Ok(());
         }
-        let content = std::mem::take(&mut self.pending_tool_results)
-            .into_iter()
-            .map(WireBlock::plain)
-            .collect();
+        let content = std::mem::take(&mut self.pending_tool_results);
         self.push_message("user", content)
     }
 
@@ -529,7 +569,7 @@ impl Translator {
         };
     }
 
-    fn into_output(self) -> TranslatedMessages {
+    fn into_output(self, item_count: usize) -> TranslatedMessages {
         let trailing_message_dropped =
             self.last_item_dropped && self.messages.last().is_some_and(|m| m.role == "assistant");
         let system = if self.system_text.trim().is_empty() {
@@ -547,13 +587,50 @@ impl Translator {
                 block.slot = None;
             }
         }
-        let messages = messages.into_iter().map(WireMessage::into_value).collect();
+        let (messages, items): (Vec<Value>, Vec<Vec<usize>>) =
+            messages.into_iter().map(WireMessage::into_value).unzip();
+        let prefix_ends = prefix_ends(&messages, &items, item_count);
         TranslatedMessages {
             system,
             messages: Value::Array(messages),
             trailing_message_dropped,
+            prefix_ends,
         }
     }
+}
+
+/// Compute [`TranslatedMessages::prefix_ends`].
+///
+/// `items[m][b]` is the source item index of block `b` of message `m`. For
+/// each item `k`, take the last block in wire order that comes from `k` and
+/// can carry a breakpoint. Entry `i` is the latest of these blocks for all
+/// `k <= i`. Wire order is message order, then block order.
+fn prefix_ends(
+    messages: &[Value],
+    items: &[Vec<usize>],
+    item_count: usize,
+) -> Vec<Option<BlockRef>> {
+    let mut last_of_item: Vec<Option<BlockRef>> = vec![None; item_count];
+    for (message, (value, block_items)) in messages.iter().zip(items).enumerate() {
+        let blocks = value["content"].as_array().map_or(&[][..], Vec::as_slice);
+        for (block, (wire, &item)) in blocks.iter().zip(block_items).enumerate() {
+            if can_carry_breakpoint(wire) {
+                if let Some(slot) = last_of_item.get_mut(item) {
+                    *slot = Some(BlockRef { message, block });
+                }
+            }
+        }
+    }
+    // A running maximum in wire order. `BlockRef` orders as (message, block),
+    // and `None` is smaller than every `Some`.
+    let mut best: Option<BlockRef> = None;
+    last_of_item
+        .into_iter()
+        .map(|own| {
+            best = best.max(own);
+            best
+        })
+        .collect()
 }
 
 /// Remove each thinking block that the keep rule does not keep in this
@@ -600,6 +677,7 @@ fn expand_pieces(content: &mut Vec<WireBlock>) {
             out.push(block);
             continue;
         };
+        let item = block.item;
         if block.is_thinking() {
             out.push(block);
         }
@@ -607,6 +685,7 @@ fn expand_pieces(content: &mut Vec<WireBlock>) {
             value: json!({"type": "text", "text": text}),
             slot: Some(Slot { key, ..slot }),
             pieces: Vec::new(),
+            item,
         }));
     }
     *content = out;
@@ -656,14 +735,18 @@ fn sort_groups(content: &mut [WireBlock]) {
 /// assistant messages into one turn, so the whole run is one round. Also
 /// `true` when there is nothing to compare (no assistant message last), so
 /// the results then flush as before.
-fn round_is_answered(messages: &[WireMessage], results: &[Value]) -> bool {
+fn round_is_answered(messages: &[WireMessage], results: &[WireBlock]) -> bool {
     messages
         .iter()
         .rev()
         .take_while(|m| m.role == "assistant")
         .flat_map(|m| &m.content)
         .filter(|b| b.is_tool_use())
-        .all(|b| results.iter().any(|r| r["tool_use_id"] == b.value["id"]))
+        .all(|b| {
+            results
+                .iter()
+                .any(|r| r.value["tool_use_id"] == b.value["id"])
+        })
 }
 
 /// The API rejects an empty text block (HTTP 400). The SMA-854 probe showed
@@ -792,8 +875,13 @@ fn split_plan(
 ///
 /// The source state is `Some` only when at least one part of this crate is
 /// valid. Then each block gets a slot in group `group`. Else no block gets a
-/// slot, and the message builds as before SMA-840.
-fn assistant_blocks(content: &[ContentPart], group: usize) -> (Vec<WireBlock>, Option<Source>) {
+/// slot, and the message builds as before SMA-840. Every block gets the
+/// source item index `item`.
+fn assistant_blocks(
+    content: &[ContentPart],
+    group: usize,
+    item: usize,
+) -> (Vec<WireBlock>, Option<Source>) {
     // Read each part once, so that a skipped part logs once.
     let data: Vec<Option<(AnthropicData, Option<&str>)>> =
         content.iter().map(provider_data::from_part).collect();
@@ -864,6 +952,7 @@ fn assistant_blocks(content: &[ContentPart], group: usize) -> (Vec<WireBlock>, O
                 value: json!({"type": "text", "text": text}),
                 slot: slot(text_key),
                 pieces: Vec::new(),
+                item,
             }),
             ContentPart::ToolUse {
                 call_id,
@@ -883,6 +972,7 @@ fn assistant_blocks(content: &[ContentPart], group: usize) -> (Vec<WireBlock>, O
                     }),
                     slot,
                     pieces: Vec::new(),
+                    item,
                 });
             }
             // The thinking text travels in the `ProviderData` block part.
@@ -900,6 +990,7 @@ fn assistant_blocks(content: &[ContentPart], group: usize) -> (Vec<WireBlock>, O
                         value: block.to_wire(),
                         slot: slot(SortKey::At(u64::from(*index), 1)),
                         pieces: Vec::new(),
+                        item,
                     });
                 }
             }

@@ -138,6 +138,15 @@ environment, and the crate also exports the Anthropic-specific settings types
 the end of `messages[0..=i]`) and a `CacheTtl` (`FiveMinutes` or `OneHour`). A
 provider without prompt-cache markers ignores the hint.
 
+On Anthropic, the hint replaces `CacheStrategy` for that request: only the
+breakpoints of the hint get a `cache_control` marker. The `system` breakpoint
+marks the last system block, or the last tool when there is no system text.
+`after_message = Some(i)` marks the last wire block of `messages[0..=i]`. An
+index past the end sets no marker. `last_message` marks the last block of the
+last message. A thinking block never carries a marker. Two breakpoints on one
+block give one marker, so a request has at most three markers. `OneHour` sends
+`"ttl": "1h"` on every marker and needs no beta header.
+
 ```rust
 use paigasus_helikon::anthropic::AnthropicModel;
 
