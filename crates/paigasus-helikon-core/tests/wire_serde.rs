@@ -1,8 +1,8 @@
 //! Round-trip serde coverage for the wire types durable runners persist.
 
 use paigasus_helikon_core::{
-    FinishReason, ModelRequest, OutputType, ProviderToolType, ResponseFormat, ToolCallOutcome,
-    ToolCallRequest, ToolChoice, ToolDef,
+    CacheBreakpoints, CacheHint, CacheTtl, FinishReason, ModelRequest, ModelSettings, OutputType,
+    ProviderToolType, ResponseFormat, ToolCallOutcome, ToolCallRequest, ToolChoice, ToolDef,
 };
 
 fn round_trip<T: serde::Serialize + serde::de::DeserializeOwned>(v: &T) -> T {
@@ -126,4 +126,39 @@ fn provider_tool_type_round_trips_with_type_key() {
     );
     let back: ToolDef = serde_json::from_value(v).unwrap();
     assert_eq!(back, def);
+}
+
+#[test]
+fn model_settings_without_cache_serializes_as_before() {
+    let json = serde_json::to_value(ModelSettings::new()).unwrap();
+    assert!(json.get("cache").is_none());
+    let back: ModelSettings = serde_json::from_value(serde_json::json!({
+        "temperature": null, "top_p": null, "max_output_tokens": null,
+        "tool_choice": null, "response_format": null, "previous_response_id": null
+    }))
+    .unwrap();
+    assert!(back.cache.is_none());
+}
+
+#[test]
+fn cache_hint_round_trips() {
+    let mut s = ModelSettings::new();
+    s.cache = Some(CacheHint::new(
+        CacheBreakpoints::none()
+            .with_system()
+            .with_last_message()
+            .with_after_message(3),
+        CacheTtl::OneHour,
+    ));
+    let json = serde_json::to_value(&s).unwrap();
+    assert_eq!(json["cache"]["ttl"], "one_hour");
+    assert_eq!(json["cache"]["breakpoints"]["after_message"], 3);
+    let back: ModelSettings = serde_json::from_value(json).unwrap();
+    assert_eq!(back.cache, s.cache);
+}
+
+#[test]
+fn cache_ttl_default_is_five_minutes() {
+    assert_eq!(CacheTtl::default(), CacheTtl::FiveMinutes);
+    assert_eq!(CacheBreakpoints::none(), CacheBreakpoints::default());
 }

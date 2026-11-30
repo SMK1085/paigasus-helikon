@@ -238,6 +238,88 @@ pub struct ModelSettings {
     /// accumulation is out of scope for SMA-316; see follow-up ticket.
     /// Ignored by non-OpenAI-Responses providers.
     pub previous_response_id: Option<String>,
+    /// A per-request cache hint. A provider that supports it uses it in
+    /// place of its own cache setting for this request.
+    /// `after_message = Some(i)` marks the end of
+    /// `ModelRequest.messages[0..=i]`. Providers without prompt-cache
+    /// markers ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<CacheHint>,
+}
+
+/// A per-request prompt-cache hint, carried in [`ModelSettings::cache`].
+///
+/// It names where a provider puts cache breakpoints and how long the cached
+/// prefix lives. A provider without prompt-cache markers ignores it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
+pub struct CacheHint {
+    /// Where the provider places cache breakpoints.
+    pub breakpoints: CacheBreakpoints,
+    /// How long the cached prefix lives.
+    pub ttl: CacheTtl,
+}
+
+impl CacheHint {
+    /// Build a hint from its breakpoints and time to live.
+    pub const fn new(breakpoints: CacheBreakpoints, ttl: CacheTtl) -> Self {
+        Self { breakpoints, ttl }
+    }
+}
+
+/// The places in a request where a provider puts a cache breakpoint.
+///
+/// All places are off by default. Use the `with_*` methods to turn them on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
+pub struct CacheBreakpoints {
+    /// Mark the end of the system prompt.
+    pub system: bool,
+    /// Mark the end of the last message in `ModelRequest.messages`.
+    pub last_message: bool,
+    /// Mark the end of `ModelRequest.messages[0..=i]` for `Some(i)`.
+    pub after_message: Option<usize>,
+}
+
+impl CacheBreakpoints {
+    /// No breakpoints.
+    pub const fn none() -> Self {
+        Self {
+            system: false,
+            last_message: false,
+            after_message: None,
+        }
+    }
+
+    /// Also mark the end of the system prompt.
+    pub const fn with_system(mut self) -> Self {
+        self.system = true;
+        self
+    }
+
+    /// Also mark the end of the last message.
+    pub const fn with_last_message(mut self) -> Self {
+        self.last_message = true;
+        self
+    }
+
+    /// Also mark the end of `ModelRequest.messages[0..=index]`.
+    pub const fn with_after_message(mut self, index: usize) -> Self {
+        self.after_message = Some(index);
+        self
+    }
+}
+
+/// How long a provider keeps a cached prefix.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum CacheTtl {
+    /// The provider's short lifetime (five minutes on Anthropic).
+    #[default]
+    FiveMinutes,
+    /// The provider's long lifetime (one hour on Anthropic).
+    OneHour,
 }
 
 impl ModelSettings {
@@ -409,7 +491,9 @@ pub struct ModelCapabilities {
     pub audio: bool,
     /// Provider supports prompt caching of repeated request prefixes.
     /// On OpenAI this is automatic prefix caching; on Anthropic it is
-    /// opt-in via the provider crate's `CacheStrategy`.
+    /// opt-in via the provider crate's `CacheStrategy`, which is the
+    /// default for every request. [`ModelSettings::cache`] (a
+    /// [`CacheHint`]) overrides it per request.
     pub prompt_caching: bool,
 }
 
@@ -1323,6 +1407,7 @@ mod tests {
             tool_choice: Some(ToolChoice::Auto),
             response_format: Some(ResponseFormat::Text),
             previous_response_id: Some("resp_abc".to_owned()),
+            cache: None,
         };
         assert_eq!(s.temperature, Some(0.7));
         assert_eq!(s.previous_response_id.as_deref(), Some("resp_abc"));

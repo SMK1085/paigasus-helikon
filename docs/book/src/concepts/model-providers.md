@@ -127,6 +127,12 @@ feature. Covers the Messages API. The builder reads `ANTHROPIC_API_KEY` from the
 environment, and the crate also exports the Anthropic-specific settings types
 `CacheStrategy`, `ExtendedThinking` and `Effort`.
 
+`CacheStrategy` on the model instance is the default cache setting. Set
+`ModelSettings.cache` to a `CacheHint` to override it for one request. A
+`CacheHint` holds `CacheBreakpoints` (the system prompt, the last message, or
+the end of `messages[0..=i]`) and a `CacheTtl` (`FiveMinutes` or `OneHour`). A
+provider without prompt-cache markers ignores the hint.
+
 ```rust
 use paigasus_helikon::anthropic::AnthropicModel;
 
