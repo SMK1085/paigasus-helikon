@@ -1192,6 +1192,43 @@ mod cache_hint {
     }
 
     #[test]
+    fn after_message_on_second_of_two_tool_results_marks_last_tool_result() {
+        let call = |id: &str| Item::ToolCall {
+            call_id: id.to_owned(),
+            name: "ping".to_owned(),
+            args: json!({}),
+        };
+        let result = |id: &str| Item::ToolResult {
+            call_id: id.to_owned(),
+            content: vec![ContentPart::Text {
+                text: "pong".to_owned(),
+            }],
+        };
+        let items = vec![
+            user("q"),
+            call("tu_1"),
+            call("tu_2"),
+            result("tu_1"),
+            result("tu_2"),
+            user("new"),
+        ];
+        let b = body(
+            &plain_cfg(),
+            items,
+            0,
+            hint(CacheBreakpoints::none().with_after_message(4)),
+        );
+        let merged = &b["messages"][2]["content"];
+        assert_eq!(merged[0]["type"], "tool_result", "{b}");
+        assert_eq!(merged[1]["type"], "tool_result", "{b}");
+        assert_eq!(merged[2]["text"], "new", "{b}");
+        assert_eq!(
+            markers(&b),
+            vec![("/messages/2/content/1".to_owned(), five())]
+        );
+    }
+
+    #[test]
     fn after_message_out_of_range_sets_no_breakpoint() {
         let b = body(
             &plain_cfg(),

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+Breaking release, 0.5.0. Requires paigasus-helikon-core 0.9.
+
+- `input_tokens` now includes cache reads and cache writes. Before, it did not. Code that added `cached_input_tokens` to `input_tokens` now counts them twice.
+- The adapter reports cache writes in `cache_creation_input_tokens`.
+- `ModelSettings.cache` (a `CacheHint`) replaces `CacheStrategy` for one request.
+
 ## [0.4.4](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-anthropic-v0.4.3...paigasus-helikon-providers-anthropic-v0.4.4) - 2026-11-29
 
 ### Other

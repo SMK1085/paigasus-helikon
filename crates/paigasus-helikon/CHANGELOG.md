@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+Requires paigasus-helikon-core 0.9, which is a breaking release. The facade 0.11.0 is current, so this note is for the next minor release. No change to the facade API. See the core and providers-anthropic notes for the changes.
+
 ## [0.11.0](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-v0.10.7...paigasus-helikon-v0.11.0) - 2026-11-30
 
 ### Other

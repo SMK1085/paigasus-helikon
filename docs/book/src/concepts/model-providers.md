@@ -143,7 +143,7 @@ breakpoints of the hint get a `cache_control` marker. The `system` breakpoint
 marks the last system block, or the last tool when there is no system text.
 `after_message = Some(i)` marks the last wire block of `messages[0..=i]`. An
 index past the end sets no marker. `last_message` marks the last block of the
-last message. A thinking block never carries a marker. Two breakpoints on one
+last message. When `after_message = i` falls inside one model response, the marked prefix can also hold that response's later `tool_use` blocks, because the blocks of one response keep the response order. A thinking block never carries a marker. Two breakpoints on one
 block give one marker, so a request has at most three markers. `OneHour` sends
 `"ttl": "1h"` on every marker and needs no beta header.
 

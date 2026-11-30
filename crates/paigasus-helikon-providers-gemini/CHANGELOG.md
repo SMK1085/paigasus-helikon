@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+Requires paigasus-helikon-core 0.9. No change to this crate's API.
+
 ## [0.3.10](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-gemini-v0.3.9...paigasus-helikon-providers-gemini-v0.3.10) - 2026-11-29
 
 ### Other
