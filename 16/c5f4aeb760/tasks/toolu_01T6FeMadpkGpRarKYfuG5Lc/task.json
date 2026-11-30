@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01T6FeMadpkGpRarKYfuG5Lc",
+  "agent_id": "a6b8cb72ba4009070",
+  "subagent_type": "general-purpose",
+  "task_description": "Fix CodeRabbit round 1 on PR 412",
+  "token_usage": {
+    "input_tokens": 30,
+    "cache_creation_tokens": 112084,
+    "cache_read_tokens": 1350650,
+    "output_tokens": 9826,
+    "api_call_count": 15
+  },
+  "started_at": "2026-11-29T10:17:41.18506+01:00",
+  "completed_at": "2026-11-29T10:21:16.184176+01:00"
+}
