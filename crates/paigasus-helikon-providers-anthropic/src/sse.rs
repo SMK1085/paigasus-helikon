@@ -47,7 +47,6 @@ pub(crate) struct MessageStartUsage {
     #[serde(default)]
     pub(crate) cache_read_input_tokens: Option<u32>,
     #[serde(default)]
-    #[allow(dead_code)]
     pub(crate) cache_creation_input_tokens: Option<u32>,
 }
 
@@ -97,6 +96,14 @@ pub(crate) struct MessageDeltaPayload {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct MessageDeltaUsage {
     pub(crate) output_tokens: u32,
+    /// Every input field is optional here. A field that is present is
+    /// cumulative and replaces the `message_start` value.
+    #[serde(default)]
+    pub(crate) input_tokens: Option<u32>,
+    #[serde(default)]
+    pub(crate) cache_read_input_tokens: Option<u32>,
+    #[serde(default)]
+    pub(crate) cache_creation_input_tokens: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

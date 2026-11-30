@@ -1,0 +1,32 @@
+: Provenance: HAND-AUTHORED under SMA-882, not captured from the wire.
+:
+: Source of the shape: the event order and framing of the CAPTURED
+: thinking_text_tool_use.txt in this directory (SMA-840, PR #387). Its
+: message_start holds both cache keys, cache_creation_input_tokens and
+: cache_read_input_tokens, in usage. This file has one text block and no
+: thinking block, no ping event and no tool_use block.
+:
+: Values with no recorded source: the id msg_01, the model claude-sonnet-4-6
+: and every token count. The counts are input_tokens 2,
+: cache_read_input_tokens 1800, cache_creation_input_tokens 600 and
+: output_tokens 12. They exist to give the three input counts different
+: values, so a test can show that the provider sums them.
+
+event: message_start
+data: {"type":"message_start","message":{"id":"msg_01","type":"message","role":"assistant","content":[],"model":"claude-sonnet-4-6","stop_reason":null,"usage":{"input_tokens":2,"cache_creation_input_tokens":600,"cache_read_input_tokens":1800,"output_tokens":0}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":12}}
+
+event: message_stop
+data: {"type":"message_stop"}
+

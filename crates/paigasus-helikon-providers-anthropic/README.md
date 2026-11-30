@@ -85,6 +85,10 @@ A thinking block is sent back only in the same assistant message as a text block
 
 **Privacy.** The thinking text is stored two times: as a `Reasoning` part and inside the provider data. A host that removes `Reasoning` must also remove the parts with this key. If a host removes these parts, the SDK cannot send the thinking blocks back.
 
+## Token usage
+
+`input_tokens` includes cache reads and cache writes. Anthropic reports the uncached, cache-read and cache-write counts as three separate fields. The adapter adds them. `cached_input_tokens` is the cache-read part. `cache_creation_input_tokens` is the cache-write part. The uncached part is `input_tokens - cached_input_tokens - cache_creation_input_tokens`.
+
 ## Links
 
 - [API reference (docs.rs)](https://docs.rs/paigasus-helikon-providers-anthropic)

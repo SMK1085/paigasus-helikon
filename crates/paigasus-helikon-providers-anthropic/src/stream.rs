@@ -62,8 +62,10 @@ fn emit_unnamed(call_id: &str, name: &str, start_args: &str) -> ModelEvent {
 /// `stop_reason: "tool_use"` is rewritten to `Stop` if it was the only tool fired.
 pub(crate) struct MessageTranslator {
     blocks: HashMap<u32, BlockState>,
+    /// Uncached input tokens, as the API reports them.
     last_input_tokens: u32,
     last_cached_input_tokens: Option<u32>,
+    last_cache_creation_input_tokens: Option<u32>,
     stop_reason: Option<String>,
     synthesizing_output: bool,
     synthesized_tool_index: Option<u32>,
@@ -81,6 +83,7 @@ impl MessageTranslator {
             blocks: HashMap::new(),
             last_input_tokens: 0,
             last_cached_input_tokens: None,
+            last_cache_creation_input_tokens: None,
             stop_reason: None,
             synthesizing_output,
             synthesized_tool_index: None,
@@ -88,6 +91,22 @@ impl MessageTranslator {
             terminal_emitted: false,
             block_emitted: false,
             waiting_positions: Vec::new(),
+        }
+    }
+
+    /// Build a `Usage` event. `input_tokens` is the sum of the uncached,
+    /// cache-read and cache-write tokens, as the core contract requires.
+    fn usage_event(&self, output_tokens: u32) -> ModelEvent {
+        let input_tokens = self
+            .last_input_tokens
+            .saturating_add(self.last_cached_input_tokens.unwrap_or(0))
+            .saturating_add(self.last_cache_creation_input_tokens.unwrap_or(0));
+        ModelEvent::Usage {
+            input_tokens,
+            output_tokens,
+            cached_input_tokens: self.last_cached_input_tokens,
+            cache_creation_input_tokens: self.last_cache_creation_input_tokens,
+            reasoning_tokens: None,
         }
     }
 
@@ -111,17 +130,12 @@ impl MessageTranslator {
                 let MessageStartUsage {
                     input_tokens,
                     cache_read_input_tokens,
-                    ..
+                    cache_creation_input_tokens,
                 } = message.usage;
                 self.last_input_tokens = input_tokens;
                 self.last_cached_input_tokens = cache_read_input_tokens;
-                out.push(Ok(ModelEvent::Usage {
-                    input_tokens,
-                    output_tokens: 0,
-                    cached_input_tokens: cache_read_input_tokens,
-                    cache_creation_input_tokens: None,
-                    reasoning_tokens: None,
-                }));
+                self.last_cache_creation_input_tokens = cache_creation_input_tokens;
+                out.push(Ok(self.usage_event(0)));
             }
             AnthropicEvent::ContentBlockStart {
                 index,
@@ -243,14 +257,25 @@ impl MessageTranslator {
                 // Emitting its `Usage` would put an event after `Finish`,
                 // which the core contract forbids.
                 if !self.terminal_emitted {
-                    if let Some(MessageDeltaUsage { output_tokens }) = usage {
-                        out.push(Ok(ModelEvent::Usage {
-                            input_tokens: self.last_input_tokens,
+                    if let Some(usage) = usage {
+                        let MessageDeltaUsage {
                             output_tokens,
-                            cached_input_tokens: self.last_cached_input_tokens,
-                            cache_creation_input_tokens: None,
-                            reasoning_tokens: None,
-                        }));
+                            input_tokens,
+                            cache_read_input_tokens,
+                            cache_creation_input_tokens,
+                        } = usage;
+                        // A present field is cumulative and replaces the
+                        // stored value. An absent field keeps it.
+                        if let Some(v) = input_tokens {
+                            self.last_input_tokens = v;
+                        }
+                        if cache_read_input_tokens.is_some() {
+                            self.last_cached_input_tokens = cache_read_input_tokens;
+                        }
+                        if cache_creation_input_tokens.is_some() {
+                            self.last_cache_creation_input_tokens = cache_creation_input_tokens;
+                        }
+                        out.push(Ok(self.usage_event(output_tokens)));
                     }
                 }
                 if let Some(reason) = delta.stop_reason {
@@ -509,13 +534,13 @@ mod tests {
         v.into_iter().next().unwrap()
     }
 
-    fn message_start(input: u32, cached: Option<u32>) -> AnthropicEvent {
+    fn message_start(input: u32, cached: Option<u32>, creation: Option<u32>) -> AnthropicEvent {
         AnthropicEvent::MessageStart {
             message: MessageStartPayload {
                 usage: MessageStartUsage {
                     input_tokens: input,
                     cache_read_input_tokens: cached,
-                    cache_creation_input_tokens: None,
+                    cache_creation_input_tokens: creation,
                 },
             },
         }
@@ -524,7 +549,7 @@ mod tests {
     #[test]
     fn message_start_emits_initial_usage_with_cached_count() {
         let mut t = MessageTranslator::new(false);
-        let out = t.consume(message_start(100, Some(80))).unwrap();
+        let out = t.consume(message_start(100, Some(80), None)).unwrap();
         assert_eq!(out.len(), 1);
         match out.into_iter().next().unwrap().unwrap() {
             ModelEvent::Usage {
@@ -533,7 +558,8 @@ mod tests {
                 output_tokens,
                 ..
             } => {
-                assert_eq!(input_tokens, 100);
+                // 100 uncached + 80 cache read.
+                assert_eq!(input_tokens, 180);
                 assert_eq!(cached_input_tokens, Some(80));
                 assert_eq!(output_tokens, 0);
             }
@@ -541,10 +567,81 @@ mod tests {
         }
     }
 
+    fn delta_with(usage: MessageDeltaUsage) -> AnthropicEvent {
+        AnthropicEvent::MessageDelta {
+            delta: crate::sse::MessageDeltaPayload { stop_reason: None },
+            usage: Some(usage),
+        }
+    }
+
+    fn usage_of(ev: Vec<Result<ModelEvent, ModelError>>) -> (u32, u32, Option<u32>, Option<u32>) {
+        match ev.into_iter().next().unwrap().unwrap() {
+            ModelEvent::Usage {
+                input_tokens,
+                output_tokens,
+                cached_input_tokens,
+                cache_creation_input_tokens,
+                ..
+            } => (
+                input_tokens,
+                output_tokens,
+                cached_input_tokens,
+                cache_creation_input_tokens,
+            ),
+            other => panic!("expected Usage, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn message_start_input_tokens_include_cache_read_and_write() {
+        let mut t = MessageTranslator::new(false);
+        let out = t.consume(message_start(10, Some(80), Some(30))).unwrap();
+        assert_eq!(usage_of(out), (120, 0, Some(80), Some(30)));
+    }
+
+    #[test]
+    fn message_delta_usage_keeps_cache_counts_and_sum() {
+        let mut t = MessageTranslator::new(false);
+        let _ = t.consume(message_start(10, Some(80), Some(30))).unwrap();
+        let out = t
+            .consume(delta_with(MessageDeltaUsage {
+                output_tokens: 5,
+                input_tokens: None,
+                cache_read_input_tokens: None,
+                cache_creation_input_tokens: None,
+            }))
+            .unwrap();
+        assert_eq!(usage_of(out), (120, 5, Some(80), Some(30)));
+    }
+
+    #[test]
+    fn message_delta_cumulative_cache_counts_replace_the_start_values() {
+        let mut t = MessageTranslator::new(false);
+        let _ = t.consume(message_start(10, Some(0), Some(0))).unwrap();
+        let out = t
+            .consume(delta_with(MessageDeltaUsage {
+                output_tokens: 5,
+                input_tokens: Some(10),
+                cache_read_input_tokens: Some(80),
+                cache_creation_input_tokens: Some(30),
+            }))
+            .unwrap();
+        assert_eq!(usage_of(out), (120, 5, Some(80), Some(30)));
+    }
+
+    #[test]
+    fn input_token_sum_saturates() {
+        let mut t = MessageTranslator::new(false);
+        let out = t
+            .consume(message_start(u32::MAX, Some(1), Some(1)))
+            .unwrap();
+        assert_eq!(usage_of(out).0, u32::MAX);
+    }
+
     #[test]
     fn text_delta_emits_token_delta() {
         let mut t = MessageTranslator::new(false);
-        let _ = t.consume(message_start(10, None)).unwrap();
+        let _ = t.consume(message_start(10, None, None)).unwrap();
         let _ = t.consume(AnthropicEvent::ContentBlockStart {
             index: 0,
             content_block: ContentBlockHead::Text,
@@ -566,7 +663,7 @@ mod tests {
     #[test]
     fn thinking_delta_emits_reasoning_delta() {
         let mut t = MessageTranslator::new(false);
-        let _ = t.consume(message_start(10, None)).unwrap();
+        let _ = t.consume(message_start(10, None, None)).unwrap();
         let _ = t.consume(AnthropicEvent::ContentBlockStart {
             index: 0,
             content_block: ContentBlockHead::Thinking {
@@ -591,7 +688,7 @@ mod tests {
     #[test]
     fn tool_use_emits_call_delta_with_name_only_once() {
         let mut t = MessageTranslator::new(false);
-        let _ = t.consume(message_start(10, None)).unwrap();
+        let _ = t.consume(message_start(10, None, None)).unwrap();
         let _ = t.consume(AnthropicEvent::ContentBlockStart {
             index: 1,
             content_block: ContentBlockHead::ToolUse {
@@ -638,7 +735,7 @@ mod tests {
     #[test]
     fn synthesized_tool_remaps_input_json_to_token_delta() {
         let mut t = MessageTranslator::new(true);
-        let _ = t.consume(message_start(10, None)).unwrap();
+        let _ = t.consume(message_start(10, None, None)).unwrap();
         let _ = t.consume(AnthropicEvent::ContentBlockStart {
             index: 0,
             content_block: ContentBlockHead::ToolUse {
@@ -664,13 +761,18 @@ mod tests {
     #[test]
     fn message_delta_then_stop_emits_usage_then_finish() {
         let mut t = MessageTranslator::new(false);
-        let _ = t.consume(message_start(10, Some(2))).unwrap();
+        let _ = t.consume(message_start(10, Some(2), None)).unwrap();
         let usage_out = t
             .consume(AnthropicEvent::MessageDelta {
                 delta: MessageDeltaPayload {
                     stop_reason: Some("end_turn".to_owned()),
                 },
-                usage: Some(MessageDeltaUsage { output_tokens: 5 }),
+                usage: Some(MessageDeltaUsage {
+                    output_tokens: 5,
+                    input_tokens: None,
+                    cache_read_input_tokens: None,
+                    cache_creation_input_tokens: None,
+                }),
             })
             .unwrap();
         assert_eq!(usage_out.len(), 1);
@@ -681,7 +783,8 @@ mod tests {
                 cached_input_tokens,
                 ..
             } => {
-                assert_eq!(input_tokens, 10);
+                // 10 uncached + 2 cache read.
+                assert_eq!(input_tokens, 12);
                 assert_eq!(output_tokens, 5);
                 assert_eq!(cached_input_tokens, Some(2));
             }
@@ -697,7 +800,7 @@ mod tests {
     #[test]
     fn tool_use_stop_reason_emits_tool_calls_finish_without_synthesis() {
         let mut t = MessageTranslator::new(false);
-        let _ = t.consume(message_start(10, None)).unwrap();
+        let _ = t.consume(message_start(10, None, None)).unwrap();
         let _ = t.consume(AnthropicEvent::MessageDelta {
             delta: MessageDeltaPayload {
                 stop_reason: Some("tool_use".to_owned()),
@@ -714,7 +817,7 @@ mod tests {
     #[test]
     fn synthesized_only_rewrites_tool_use_to_stop() {
         let mut t = MessageTranslator::new(true);
-        let _ = t.consume(message_start(10, None)).unwrap();
+        let _ = t.consume(message_start(10, None, None)).unwrap();
         let _ = t.consume(AnthropicEvent::ContentBlockStart {
             index: 0,
             content_block: ContentBlockHead::ToolUse {
@@ -739,7 +842,7 @@ mod tests {
     #[test]
     fn synthesized_plus_real_tool_errors() {
         let mut t = MessageTranslator::new(true);
-        let _ = t.consume(message_start(10, None)).unwrap();
+        let _ = t.consume(message_start(10, None, None)).unwrap();
         let _ = t.consume(AnthropicEvent::ContentBlockStart {
             index: 0,
             content_block: ContentBlockHead::ToolUse {
@@ -790,7 +893,7 @@ mod tests {
     #[test]
     fn second_message_delta_after_message_stop_does_not_double_finish() {
         let mut t = MessageTranslator::new(false);
-        let _ = t.consume(message_start(10, None)).unwrap();
+        let _ = t.consume(message_start(10, None, None)).unwrap();
         let _ = t
             .consume(AnthropicEvent::MessageDelta {
                 delta: MessageDeltaPayload {
@@ -810,7 +913,12 @@ mod tests {
                 delta: MessageDeltaPayload {
                     stop_reason: Some("max_tokens".to_owned()),
                 },
-                usage: Some(MessageDeltaUsage { output_tokens: 99 }),
+                usage: Some(MessageDeltaUsage {
+                    output_tokens: 99,
+                    input_tokens: None,
+                    cache_read_input_tokens: None,
+                    cache_creation_input_tokens: None,
+                }),
             })
             .unwrap();
         assert!(
@@ -829,7 +937,7 @@ mod tests {
     #[test]
     fn repeated_message_stop_emits_one_finish() {
         let mut t = MessageTranslator::new(false);
-        let _ = t.consume(message_start(10, None)).unwrap();
+        let _ = t.consume(message_start(10, None, None)).unwrap();
         let _ = t
             .consume(AnthropicEvent::MessageDelta {
                 delta: MessageDeltaPayload {
@@ -859,13 +967,18 @@ mod tests {
     #[test]
     fn finish_flushes_pending_stop_reason() {
         let mut t = MessageTranslator::new(false);
-        let _ = t.consume(message_start(10, None)).unwrap();
+        let _ = t.consume(message_start(10, None, None)).unwrap();
         let _ = t
             .consume(AnthropicEvent::MessageDelta {
                 delta: MessageDeltaPayload {
                     stop_reason: Some("end_turn".to_owned()),
                 },
-                usage: Some(MessageDeltaUsage { output_tokens: 5 }),
+                usage: Some(MessageDeltaUsage {
+                    output_tokens: 5,
+                    input_tokens: None,
+                    cache_read_input_tokens: None,
+                    cache_creation_input_tokens: None,
+                }),
             })
             .unwrap();
         match single(t.finish()) {
@@ -879,7 +992,7 @@ mod tests {
     #[test]
     fn finish_flushes_tool_use_as_tool_calls() {
         let mut t = MessageTranslator::new(false);
-        let _ = t.consume(message_start(10, None)).unwrap();
+        let _ = t.consume(message_start(10, None, None)).unwrap();
         let _ = t
             .consume(AnthropicEvent::MessageDelta {
                 delta: MessageDeltaPayload {
@@ -898,7 +1011,7 @@ mod tests {
     #[test]
     fn finish_is_empty_when_no_stop_reason_observed() {
         let mut t = MessageTranslator::new(false);
-        let _ = t.consume(message_start(10, None)).unwrap();
+        let _ = t.consume(message_start(10, None, None)).unwrap();
         let _ = t.consume(AnthropicEvent::ContentBlockStart {
             index: 0,
             content_block: ContentBlockHead::Text,
@@ -914,7 +1027,7 @@ mod tests {
     #[test]
     fn finish_is_empty_after_message_stop_drained_it() {
         let mut t = MessageTranslator::new(false);
-        let _ = t.consume(message_start(10, None)).unwrap();
+        let _ = t.consume(message_start(10, None, None)).unwrap();
         let _ = t
             .consume(AnthropicEvent::MessageDelta {
                 delta: MessageDeltaPayload {
@@ -935,7 +1048,7 @@ mod tests {
     #[test]
     fn finish_surfaces_refusal_as_error() {
         let mut t = MessageTranslator::new(false);
-        let _ = t.consume(message_start(10, None)).unwrap();
+        let _ = t.consume(message_start(10, None, None)).unwrap();
         let _ = t
             .consume(AnthropicEvent::MessageDelta {
                 delta: MessageDeltaPayload {
@@ -956,7 +1069,7 @@ mod tests {
     #[test]
     fn finish_surfaces_both_tools_error() {
         let mut t = MessageTranslator::new(true);
-        let _ = t.consume(message_start(10, None)).unwrap();
+        let _ = t.consume(message_start(10, None, None)).unwrap();
         let _ = t.consume(AnthropicEvent::ContentBlockStart {
             index: 0,
             content_block: ContentBlockHead::ToolUse {
@@ -1356,7 +1469,7 @@ mod tests {
         let events = run(
             &mut t,
             vec![
-                message_start(5, None),
+                message_start(5, None, None),
                 start(0, tool_head("tu_1", "get_current_time")),
                 stop(0),
                 message_delta("tool_use"),
@@ -1398,7 +1511,7 @@ mod tests {
         let events = run(
             &mut t,
             vec![
-                message_start(5, None),
+                message_start(5, None, None),
                 start(0, tool_head("tu_1", "get_current_time")),
                 json_delta(0, ""),
                 stop(0),
@@ -1420,7 +1533,7 @@ mod tests {
         let events = run(
             &mut t,
             vec![
-                message_start(5, None),
+                message_start(5, None, None),
                 start(0, tool_head("tu_1", "get_current_time")),
                 stop(0),
                 message_delta("model_context_window_exceeded"),
@@ -1446,7 +1559,7 @@ mod tests {
         let events = run(
             &mut t,
             vec![
-                message_start(5, None),
+                message_start(5, None, None),
                 start(0, tool_head("tu_1", "get_current_time")),
                 stop(0),
                 message_delta("max_tokens"),
@@ -1472,7 +1585,7 @@ mod tests {
         let events = run(
             &mut t,
             vec![
-                message_start(5, None),
+                message_start(5, None, None),
                 start(0, tool_head("tu_s", SYNTHESIZED_TOOL_NAME)),
                 stop(0),
                 message_delta("tool_use"),
@@ -1815,7 +1928,7 @@ mod tests {
         let events = run(
             &mut t,
             vec![
-                message_start(5, None),
+                message_start(5, None, None),
                 start(0, tool_head("tu_1", "t")),
                 message_delta("tool_use"),
                 AnthropicEvent::MessageStop,
@@ -1842,7 +1955,7 @@ mod tests {
         run(
             &mut t,
             vec![
-                message_start(5, None),
+                message_start(5, None, None),
                 start(0, tool_head("tu_1", "t")),
                 message_delta("tool_use"),
             ],
@@ -1870,7 +1983,7 @@ mod tests {
         let events = run(
             &mut t,
             vec![
-                message_start(5, None),
+                message_start(5, None, None),
                 start(0, tool_head("tu_1", "t")),
                 message_delta("max_tokens"),
                 AnthropicEvent::MessageStop,
@@ -1893,7 +2006,7 @@ mod tests {
         let events = run(
             &mut t,
             vec![
-                message_start(5, None),
+                message_start(5, None, None),
                 start(2, tool_head("tu_b", "b")),
                 start(1, tool_head("tu_a", "a")),
                 message_delta("tool_use"),
@@ -1918,7 +2031,7 @@ mod tests {
         let events = run(
             &mut t,
             vec![
-                message_start(5, None),
+                message_start(5, None, None),
                 start(0, tool_head("tu_0", "a")),
                 json_delta(0, "{}"),
                 start(1, tool_head("tu_1", "b")),
@@ -1949,7 +2062,7 @@ mod tests {
         run(
             &mut t,
             vec![
-                message_start(5, None),
+                message_start(5, None, None),
                 start(0, tool_head("tu_1", "t")),
                 message_delta("tool_use"),
             ],
@@ -1967,7 +2080,7 @@ mod tests {
         run(
             &mut t,
             vec![
-                message_start(5, None),
+                message_start(5, None, None),
                 start(0, tool_head("tu_1", "t")),
                 message_delta("tool_use"),
                 AnthropicEvent::MessageStop,
