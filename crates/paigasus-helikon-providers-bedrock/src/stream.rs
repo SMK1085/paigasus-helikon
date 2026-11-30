@@ -360,6 +360,7 @@ impl StreamTranslator {
                         cached_input_tokens: usage
                             .cache_read_input_tokens()
                             .map(|n| n.max(0) as u32),
+                        cache_creation_input_tokens: None,
                         reasoning_tokens: None,
                     }));
                 }

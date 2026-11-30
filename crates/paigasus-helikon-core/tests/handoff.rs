@@ -166,6 +166,7 @@ fn transfer_turn_with_usage(tool: &str, input_tokens: u32, output_tokens: u32) -
             input_tokens,
             output_tokens,
             cached_input_tokens: None,
+            cache_creation_input_tokens: None,
             reasoning_tokens: None,
         },
         ModelEvent::ToolCallDelta {
@@ -185,6 +186,7 @@ fn text_turn_with_usage(text: &str, input_tokens: u32, output_tokens: u32) -> Ve
             input_tokens,
             output_tokens,
             cached_input_tokens: None,
+            cache_creation_input_tokens: None,
             reasoning_tokens: None,
         },
         ModelEvent::TokenDelta {

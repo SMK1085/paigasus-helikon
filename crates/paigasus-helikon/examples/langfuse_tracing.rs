@@ -87,6 +87,7 @@ impl Model for DemoModel {
                 input_tokens: 128,
                 output_tokens: 16,
                 cached_input_tokens: None,
+                cache_creation_input_tokens: None,
                 reasoning_tokens: None,
             }),
             Ok(ModelEvent::Finish {

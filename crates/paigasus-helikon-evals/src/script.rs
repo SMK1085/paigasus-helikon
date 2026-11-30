@@ -70,6 +70,9 @@ pub enum ScriptEvent {
         /// Cached prompt tokens, when reported.
         #[serde(default)]
         cached_input_tokens: Option<u32>,
+        /// Cache-write prompt tokens, when reported.
+        #[serde(default)]
+        cache_creation_input_tokens: Option<u32>,
         /// Reasoning tokens, when reported.
         #[serde(default)]
         reasoning_tokens: Option<u32>,
@@ -99,11 +102,13 @@ impl From<ScriptEvent> for ModelEvent {
                 input_tokens,
                 output_tokens,
                 cached_input_tokens,
+                cache_creation_input_tokens,
                 reasoning_tokens,
             } => ModelEvent::Usage {
                 input_tokens,
                 output_tokens,
                 cached_input_tokens,
+                cache_creation_input_tokens,
                 reasoning_tokens,
             },
             ScriptEvent::Finish { reason } => ModelEvent::Finish {

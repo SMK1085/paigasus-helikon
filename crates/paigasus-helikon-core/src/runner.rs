@@ -592,6 +592,11 @@ impl RunResultStreaming {
 #[non_exhaustive]
 pub struct TokenUsage {
     /// Prompt tokens billed for this run.
+    ///
+    /// `input_tokens` counts every prompt token, cached tokens included.
+    /// `cached_input_tokens` (cache reads) and `cache_creation_input_tokens`
+    /// (cache writes) are parts of `input_tokens`. The uncached part is
+    /// `input_tokens - cached_input_tokens - cache_creation_input_tokens`.
     pub input_tokens: u64,
     /// Completion tokens billed for this run.
     pub output_tokens: u64,
@@ -599,6 +604,10 @@ pub struct TokenUsage {
     /// prompt-caching). Counted as `input_tokens` by the provider; this
     /// field is informational.
     pub cached_input_tokens: u64,
+    /// Tokens that the provider wrote to its prompt cache. A part of
+    /// `input_tokens`. Zero when the provider does not report cache writes.
+    #[serde(default)]
+    pub cache_creation_input_tokens: u64,
     /// Reasoning tokens billed (OpenAI o-series, Anthropic extended
     /// thinking).
     pub reasoning_tokens: u64,
@@ -618,6 +627,7 @@ impl TokenUsage {
         self.input_tokens += other.input_tokens;
         self.output_tokens += other.output_tokens;
         self.cached_input_tokens += other.cached_input_tokens;
+        self.cache_creation_input_tokens += other.cache_creation_input_tokens;
         self.reasoning_tokens += other.reasoning_tokens;
         self.total_tokens += other.total_tokens;
     }

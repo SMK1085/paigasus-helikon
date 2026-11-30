@@ -56,7 +56,12 @@ These live in `paigasus_helikon::core` (re-exported from
   `ToolCallDelta`, `ProviderData` (opaque data that one translator owns, for
   example a Gemini thought signature; see
   [Core Primitives](./core-primitives.md)), `Usage { input_tokens, output_tokens, cached_input_tokens,
-  reasoning_tokens }`, and the terminal `Finish { reason }` (a `FinishReason`).
+  cache_creation_input_tokens, reasoning_tokens }`, and the terminal `Finish { reason }` (a `FinishReason`).
+  `input_tokens` counts every prompt token, cached tokens included.
+  `cached_input_tokens` (cache reads) and `cache_creation_input_tokens` (cache writes) are parts of
+  `input_tokens`. The uncached part is
+  `input_tokens − cached_input_tokens − cache_creation_input_tokens`.
+  `cache_creation_input_tokens` is `None` when the provider does not report cache writes.
   **Contract clarification:** implementations MUST emit `Finish` at
   end-of-stream when a stop reason was observed, and MUST NOT emit it on
   truncation with no stop reason observed, on cancellation, or after a

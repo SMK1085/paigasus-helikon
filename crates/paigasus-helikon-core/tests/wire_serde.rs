@@ -2,7 +2,8 @@
 
 use paigasus_helikon_core::{
     CacheBreakpoints, CacheHint, CacheTtl, FinishReason, ModelRequest, ModelSettings, OutputType,
-    ProviderToolType, ResponseFormat, ToolCallOutcome, ToolCallRequest, ToolChoice, ToolDef,
+    ProviderToolType, ResponseFormat, TokenUsage, ToolCallOutcome, ToolCallRequest, ToolChoice,
+    ToolDef,
 };
 
 fn round_trip<T: serde::Serialize + serde::de::DeserializeOwned>(v: &T) -> T {
@@ -161,4 +162,31 @@ fn cache_hint_round_trips() {
 fn cache_ttl_default_is_five_minutes() {
     assert_eq!(CacheTtl::default(), CacheTtl::FiveMinutes);
     assert_eq!(CacheBreakpoints::none(), CacheBreakpoints::default());
+}
+
+#[test]
+fn token_usage_add_sums_cache_creation() {
+    let mut a = TokenUsage::default();
+    a.cache_creation_input_tokens = 7;
+    let mut b = TokenUsage::default();
+    b.cache_creation_input_tokens = 5;
+    a.add(b);
+    assert_eq!(a.cache_creation_input_tokens, 12);
+}
+
+#[test]
+fn token_usage_without_cache_creation_key_deserializes() {
+    let u: TokenUsage = serde_json::from_value(serde_json::json!({
+        "input_tokens": 1, "output_tokens": 2, "cached_input_tokens": 0,
+        "reasoning_tokens": 0, "total_tokens": 3
+    }))
+    .unwrap();
+    assert_eq!(u.cache_creation_input_tokens, 0);
+}
+
+#[test]
+fn token_usage_cache_creation_round_trips() {
+    let mut u = TokenUsage::default();
+    u.cache_creation_input_tokens = 9;
+    assert_eq!(round_trip(&u).cache_creation_input_tokens, 9);
 }

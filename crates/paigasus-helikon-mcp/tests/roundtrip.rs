@@ -55,6 +55,7 @@ async fn llm_agent_round_trips_through_both_halves() {
             input_tokens: 1,
             output_tokens: 1,
             cached_input_tokens: None,
+            cache_creation_input_tokens: None,
             reasoning_tokens: None,
         },
         ModelEvent::Finish {

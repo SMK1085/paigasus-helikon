@@ -415,6 +415,7 @@ fn with_usage(mut events: Vec<ModelEvent>, input: u32, output: u32) -> Vec<Model
             input_tokens: input,
             output_tokens: output,
             cached_input_tokens: None,
+            cache_creation_input_tokens: None,
             reasoning_tokens: None,
         },
     );

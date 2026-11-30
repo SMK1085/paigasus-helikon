@@ -154,6 +154,7 @@ async fn multi_turn_usage_is_cumulative() {
                 input_tokens: 100,
                 output_tokens: 20,
                 cached_input_tokens: Some(10),
+                cache_creation_input_tokens: None,
                 reasoning_tokens: Some(5),
             },
             ModelEvent::Finish {
@@ -168,6 +169,7 @@ async fn multi_turn_usage_is_cumulative() {
                 input_tokens: 200,
                 output_tokens: 8,
                 cached_input_tokens: Some(0),
+                cache_creation_input_tokens: None,
                 reasoning_tokens: Some(3),
             },
             ModelEvent::Finish {

@@ -579,6 +579,7 @@ mod tests {
                 input_tokens: 3,
                 output_tokens: 2,
                 cached_input_tokens: None,
+                cache_creation_input_tokens: None,
                 reasoning_tokens: None,
             }),
             Ok(ModelEvent::Finish {

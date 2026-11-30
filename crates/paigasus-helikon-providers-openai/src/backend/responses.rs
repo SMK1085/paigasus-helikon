@@ -769,6 +769,7 @@ fn terminal_events(
             input_tokens: u.input_tokens,
             output_tokens: u.output_tokens,
             cached_input_tokens: Some(u.input_tokens_details.cached_tokens),
+            cache_creation_input_tokens: None,
             reasoning_tokens: Some(u.output_tokens_details.reasoning_tokens),
         });
     }

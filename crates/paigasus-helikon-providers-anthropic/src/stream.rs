@@ -119,6 +119,7 @@ impl MessageTranslator {
                     input_tokens,
                     output_tokens: 0,
                     cached_input_tokens: cache_read_input_tokens,
+                    cache_creation_input_tokens: None,
                     reasoning_tokens: None,
                 }));
             }
@@ -247,6 +248,7 @@ impl MessageTranslator {
                             input_tokens: self.last_input_tokens,
                             output_tokens,
                             cached_input_tokens: self.last_cached_input_tokens,
+                            cache_creation_input_tokens: None,
                             reasoning_tokens: None,
                         }));
                     }

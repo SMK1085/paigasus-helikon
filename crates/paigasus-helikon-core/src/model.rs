@@ -392,13 +392,24 @@ pub enum ModelEvent {
     /// implementations MUST emit cumulative-within-turn usage.
     Usage {
         /// Prompt / input tokens consumed.
+        ///
+        /// `input_tokens` counts every prompt token, cached tokens included.
+        /// `cached_input_tokens` (cache reads) and
+        /// `cache_creation_input_tokens` (cache writes) are parts of
+        /// `input_tokens`. The uncached part is
+        /// `input_tokens - cached_input_tokens - cache_creation_input_tokens`.
         input_tokens: u32,
         /// Completion / output tokens generated.
         output_tokens: u32,
-        /// Cached input tokens (OpenAI prompt-caching, Anthropic
-        /// ephemeral cache). `None` when the provider does not report
+        /// Cached input tokens that the provider read from its cache (OpenAI
+        /// prompt-caching, Anthropic ephemeral cache). A part of
+        /// `input_tokens`. `None` when the provider does not report
         /// caching or none was hit.
         cached_input_tokens: Option<u32>,
+        /// Input tokens that the provider wrote to its cache. A part of
+        /// `input_tokens`. `None` when the provider does not report cache
+        /// writes.
+        cache_creation_input_tokens: Option<u32>,
         /// Reasoning tokens (OpenAI o1/o3/gpt-5; Anthropic extended
         /// thinking). `None` when the provider does not separate
         /// reasoning from output tokens.
@@ -851,12 +862,16 @@ impl ModelTurnAccumulator {
                 input_tokens,
                 output_tokens,
                 cached_input_tokens,
+                cache_creation_input_tokens,
                 reasoning_tokens,
             } => {
                 self.latest_usage = Some(crate::TokenUsage {
                     input_tokens: u64::from(*input_tokens),
                     output_tokens: u64::from(*output_tokens),
                     cached_input_tokens: cached_input_tokens.map(u64::from).unwrap_or(0),
+                    cache_creation_input_tokens: cache_creation_input_tokens
+                        .map(u64::from)
+                        .unwrap_or(0),
                     reasoning_tokens: reasoning_tokens.map(u64::from).unwrap_or(0),
                     total_tokens: u64::from(*input_tokens) + u64::from(*output_tokens),
                 });
@@ -996,6 +1011,7 @@ mod model_turn_tests {
             input_tokens: 10,
             output_tokens: 5,
             cached_input_tokens: None,
+            cache_creation_input_tokens: None,
             reasoning_tokens: None,
         });
         acc.observe(&ModelEvent::Finish {
@@ -1087,16 +1103,51 @@ mod model_turn_tests {
             input_tokens: 1,
             output_tokens: 1,
             cached_input_tokens: None,
+            cache_creation_input_tokens: None,
             reasoning_tokens: None,
         });
         acc.observe(&ModelEvent::Usage {
             input_tokens: 7,
             output_tokens: 3,
             cached_input_tokens: None,
+            cache_creation_input_tokens: None,
             reasoning_tokens: None,
         });
         let turn = acc.finish().unwrap();
         assert_eq!(turn.usage.input_tokens, 7); // retained last snapshot, never summed
+    }
+
+    #[test]
+    fn accumulator_keeps_cache_creation_tokens() {
+        let mut acc = ModelTurnAccumulator::new("a1");
+        acc.observe(&ModelEvent::Usage {
+            input_tokens: 100,
+            output_tokens: 5,
+            cached_input_tokens: Some(60),
+            cache_creation_input_tokens: Some(30),
+            reasoning_tokens: None,
+        });
+        acc.observe(&ModelEvent::Finish {
+            reason: crate::FinishReason::Stop,
+        });
+        let turn = acc.finish().unwrap();
+        assert_eq!(turn.usage.cache_creation_input_tokens, 30);
+        assert_eq!(turn.usage.cached_input_tokens, 60);
+        assert_eq!(turn.usage.input_tokens, 100);
+    }
+
+    #[test]
+    fn accumulator_maps_absent_cache_creation_to_zero() {
+        let mut acc = ModelTurnAccumulator::new("a1");
+        acc.observe(&ModelEvent::Usage {
+            input_tokens: 10,
+            output_tokens: 1,
+            cached_input_tokens: None,
+            cache_creation_input_tokens: None,
+            reasoning_tokens: None,
+        });
+        let turn = acc.finish().unwrap();
+        assert_eq!(turn.usage.cache_creation_input_tokens, 0);
     }
 
     #[test]
@@ -1419,12 +1470,14 @@ mod tests {
             input_tokens: 100,
             output_tokens: 42,
             cached_input_tokens: Some(20),
+            cache_creation_input_tokens: None,
             reasoning_tokens: Some(8),
         };
         let _ = ModelEvent::Usage {
             input_tokens: 0,
             output_tokens: 0,
             cached_input_tokens: None,
+            cache_creation_input_tokens: None,
             reasoning_tokens: None,
         };
     }
