@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
-Requires paigasus-helikon-core 0.9. No change to this crate's API.
+Requires paigasus-helikon-core 0.9. No change to this crate's API. `cache_creation_input_tokens` is always `None`.
 
 ## [0.3.9](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-litellm-v0.3.8...paigasus-helikon-providers-litellm-v0.3.9) - 2026-11-29
 

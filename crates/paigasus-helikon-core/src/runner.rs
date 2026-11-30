@@ -272,9 +272,11 @@ pub struct RunResult<T = String> {
     pub usage: TokenUsage,
     /// The usage of the last model call of the run. `None` when the run made
     /// no model call. The input tokens of the last call show how full the
-    /// context window was at the end of the run. Workflow agents (Sequential,
-    /// Parallel, Loop) do not forward sub-agent model usage, so the value is
-    /// `None` for them.
+    /// context window was at the end of the run. All fields are zero when the
+    /// provider did not report usage for that call. Workflow agents
+    /// (Sequential, Parallel, Loop) forward the usage of their sub-agents. For
+    /// them the value is the usage of the model call that finished last. For a
+    /// `ParallelAgent` that is the call that finished last in any branch.
     pub last_call_usage: Option<TokenUsage>,
     /// Why the run stopped. A deferred run carries the pending tool calls. A
     /// run that the turn checkpoint stopped carries the stop reason.

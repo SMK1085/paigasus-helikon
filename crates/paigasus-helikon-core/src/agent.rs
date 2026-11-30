@@ -406,7 +406,9 @@ pub enum AgentEvent {
     },
 
     /// The usage of one model call. The loop emits it once for each model
-    /// response, before the other events of that response.
+    /// response. It comes after the raw deltas of that response and before its
+    /// semantic items (`MessageOutput`, `ToolCallItem`, ...) and its terminal
+    /// event.
     ModelUsage {
         /// Token usage of that one call.
         usage: TokenUsage,

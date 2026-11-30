@@ -48,7 +48,7 @@ These live in `paigasus_helikon::core` (re-exported from
 - `ModelRequest` — the request envelope: accumulated `messages`, the `tools`
   the model may call this turn, and a `ModelSettings` of provider-tuning knobs.
 - `ModelSettings` — `temperature`, `top_p`, `max_output_tokens`, a `tool_choice`
-  (`ToolChoice`), a `response_format` (`ResponseFormat`), and OpenAI Responses'
+  (`ToolChoice`), a `response_format` (`ResponseFormat`), a per-request `cache` hint (`CacheHint`), and OpenAI Responses'
   `previous_response_id`.
 - `ResponseFormat` — `Text`, `JsonObject`, or `JsonSchema { name, schema, strict }`.
   Used to request structured output; see [Structured Output](./structured-output-builder.md).
