@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
-Requires paigasus-helikon-core 0.9. No change to this crate's API.
+Requires paigasus-helikon-core 0.9. `input_tokens` now includes cache reads and cache writes. Code that added `cached_input_tokens` to `input_tokens` now counts the cache reads twice: use `input_tokens` alone.
 
 ## [0.4.0](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-bedrock-v0.3.13...paigasus-helikon-providers-bedrock-v0.4.0) - 2026-11-30
 
