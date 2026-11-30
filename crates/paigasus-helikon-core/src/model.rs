@@ -242,7 +242,8 @@ pub struct ModelSettings {
     /// place of its own cache setting for this request.
     /// `after_message = Some(i)` marks the end of
     /// `ModelRequest.messages[0..=i]`. Providers without prompt-cache
-    /// markers ignore it.
+    /// markers ignore it. `LlmAgent` puts the instructions at index 0 when
+    /// they are not empty, so the index of history item `k` is then `k + 1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheHint>,
 }
@@ -252,6 +253,7 @@ pub struct ModelSettings {
 /// It names where a provider puts cache breakpoints and how long the cached
 /// prefix lives. A provider without prompt-cache markers ignores it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 #[non_exhaustive]
 pub struct CacheHint {
     /// Where the provider places cache breakpoints.
@@ -271,6 +273,7 @@ impl CacheHint {
 ///
 /// All places are off by default. Use the `with_*` methods to turn them on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 #[non_exhaustive]
 pub struct CacheBreakpoints {
     /// Mark the end of the system prompt.
@@ -278,6 +281,8 @@ pub struct CacheBreakpoints {
     /// Mark the end of the last message in `ModelRequest.messages`.
     pub last_message: bool,
     /// Mark the end of `ModelRequest.messages[0..=i]` for `Some(i)`.
+    /// `LlmAgent` puts the instructions at index 0 when they are not empty,
+    /// so the index of history item `k` is then `k + 1`.
     pub after_message: Option<usize>,
 }
 
@@ -1348,6 +1353,14 @@ mod model_turn_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cache_hint_and_breakpoints_deserialize_from_an_empty_object() {
+        let hint: super::CacheHint = serde_json::from_str("{}").unwrap();
+        assert_eq!(hint, super::CacheHint::default());
+        let bps: super::CacheBreakpoints = serde_json::from_str("{}").unwrap();
+        assert_eq!(bps, super::CacheBreakpoints::default());
+    }
+
     #[test]
     fn rejected_display_names_status_type_and_message() {
         let e = ModelError::Rejected {
