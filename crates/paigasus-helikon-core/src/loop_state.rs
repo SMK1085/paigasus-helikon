@@ -235,6 +235,22 @@ pub fn transition(
     input: TransitionInput,
     ctx: &TransitionCtx<'_>,
 ) -> TransitionOutcome {
+    let model_usage = match &input {
+        TransitionInput::ModelResponse { usage, .. } => Some(*usage),
+        _ => None,
+    };
+    let mut outcome = transition_inner(state, input, ctx);
+    if let Some(usage) = model_usage {
+        outcome.events.insert(0, AgentEvent::ModelUsage { usage });
+    }
+    outcome
+}
+
+fn transition_inner(
+    state: &LoopState,
+    input: TransitionInput,
+    ctx: &TransitionCtx<'_>,
+) -> TransitionOutcome {
     match (state, input) {
         // Max turns reached at the CallingModel boundary → fail fast.
         (LoopState::CallingModel { turn, .. }, _) if *turn >= ctx.max_turns => TransitionOutcome {

@@ -564,3 +564,14 @@ fn session_event_tool_deferred_roundtrip() {
     };
     insta::assert_snapshot!(roundtrip(&ev));
 }
+
+#[test]
+fn model_usage_event_round_trips() {
+    let ev = AgentEvent::ModelUsage {
+        usage: TokenUsage::default(),
+    };
+    let json = serde_json::to_value(&ev).unwrap();
+    assert_eq!(json["type"], "model_usage");
+    let back: AgentEvent = serde_json::from_value(json).unwrap();
+    assert!(matches!(back, AgentEvent::ModelUsage { .. }));
+}

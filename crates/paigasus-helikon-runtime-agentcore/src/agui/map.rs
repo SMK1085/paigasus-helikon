@@ -447,6 +447,9 @@ impl EventMapper {
                 self.streamed_text = false;
                 out.push(event::run_error("AGENT_ERROR", error));
             }
+            // The usage of one model call is for the caller of `RunResult`. AG-UI has no
+            // frame for it, and the run-end CUSTOM frames already carry the total usage.
+            AgentEvent::ModelUsage { .. } => {}
             // `AgentEvent` is `#[non_exhaustive]`: a variant added to core later must
             // degrade to a lossless CUSTOM event rather than vanish.
             other => out.push(self.custom("helikon.unknown", other)),
@@ -1267,6 +1270,16 @@ mod tests {
                 "RUN_FINISHED",
             ]
         );
+    }
+
+    /// `ModelUsage` has no AG-UI frame. It must not reach the `helikon.unknown` fallback.
+    #[test]
+    fn model_usage_maps_to_no_frame() {
+        let mut m = mapper();
+        let frames = m.push(&AgentEvent::ModelUsage {
+            usage: TokenUsage::default(),
+        });
+        assert!(frames.is_empty(), "got frames: {frames:?}");
     }
 
     /// Every opened pair must close even when the run fails mid-text.

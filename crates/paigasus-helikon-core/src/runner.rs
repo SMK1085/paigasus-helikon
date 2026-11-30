@@ -270,6 +270,10 @@ pub struct RunResult<T = String> {
     pub events: Vec<AgentEvent>,
     /// Aggregated token usage across every turn of the run.
     pub usage: TokenUsage,
+    /// The usage of the last model call of the run. `None` when the run made
+    /// no model call. The input tokens of the last call show how full the
+    /// context window was at the end of the run.
+    pub last_call_usage: Option<TokenUsage>,
     /// Why the run stopped. A deferred run carries the pending tool calls. A
     /// run that the turn checkpoint stopped carries the stop reason.
     ///
@@ -299,6 +303,7 @@ impl RunResult<String> {
             final_output,
             events: self.events,
             usage: self.usage,
+            last_call_usage: self.last_call_usage,
             stop_reason: self.stop_reason,
         })
     }
@@ -423,6 +428,7 @@ impl RunResultStreaming {
         let mut events = Vec::new();
         let mut final_output = String::new();
         let mut usage = crate::TokenUsage::default();
+        let mut last_call_usage: Option<crate::TokenUsage> = None;
         let mut stop_reason = crate::StopReason::Completed;
         // Capture the RunFailed string but keep draining: state-machine failures
         // record their structured error AFTER yielding RunFailed, so the slot is
@@ -443,6 +449,7 @@ impl RunResultStreaming {
                         }
                     }
                 }
+                crate::AgentEvent::ModelUsage { usage: u } => last_call_usage = Some(*u),
                 crate::AgentEvent::RunCompleted { usage: u } => usage = *u,
                 crate::AgentEvent::RunDeferred { calls, usage: u } => {
                     usage = *u;
@@ -478,6 +485,7 @@ impl RunResultStreaming {
             final_output,
             events,
             usage,
+            last_call_usage,
             stop_reason,
         })
     }
@@ -506,6 +514,7 @@ impl RunResultStreaming {
         let mut events = Vec::new();
         let mut final_text = String::new();
         let mut usage = crate::TokenUsage::default();
+        let mut last_call_usage: Option<crate::TokenUsage> = None;
         let mut stop_reason = crate::StopReason::Completed;
         let mut structured_err: Option<(Vec<String>, String)> = None;
         let mut failed: Option<String> = None;
@@ -523,6 +532,7 @@ impl RunResultStreaming {
                         }
                     }
                 }
+                AgentEvent::ModelUsage { usage: u } => last_call_usage = Some(*u),
                 AgentEvent::RunCompleted { usage: u } => usage = *u,
                 AgentEvent::RunDeferred { calls, usage: u } => {
                     usage = *u;
@@ -582,6 +592,7 @@ impl RunResultStreaming {
             final_output,
             events,
             usage,
+            last_call_usage,
             stop_reason,
         })
     }

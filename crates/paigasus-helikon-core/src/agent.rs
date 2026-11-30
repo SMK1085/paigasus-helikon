@@ -384,7 +384,7 @@ impl LlmAgent<(), (), String> {
 
 /// The unified event stream emitted by an [`Agent`].
 ///
-/// Twenty variants spanning lifecycle, raw streaming deltas,
+/// Twenty-one variants spanning lifecycle, raw streaming deltas,
 /// post-aggregation semantic items, agent transitions, control signals,
 /// and terminal outcomes. The semantic-item variants
 /// (`MessageOutput`, `ToolCallItem`, `ToolOutputItem`) carry a full
@@ -403,6 +403,13 @@ pub enum AgentEvent {
     TurnStarted {
         /// Zero-based turn index within the run.
         turn: u32,
+    },
+
+    /// The usage of one model call. The loop emits it once for each model
+    /// response, before the other events of that response.
+    ModelUsage {
+        /// Token usage of that one call.
+        usage: TokenUsage,
     },
 
     // --- Raw deltas (for low-latency UIs) ---
@@ -2286,6 +2293,7 @@ mod terminal_tests {
             | AgentEvent::RunStopped { .. } => true,
             AgentEvent::RunStarted { .. }
             | AgentEvent::TurnStarted { .. }
+            | AgentEvent::ModelUsage { .. }
             | AgentEvent::TokenDelta { .. }
             | AgentEvent::ReasoningDelta { .. }
             | AgentEvent::ToolCallDelta { .. }
@@ -2320,6 +2328,9 @@ mod terminal_tests {
                 agent: "a".to_owned(),
             },
             AgentEvent::TurnStarted { turn: 0 },
+            AgentEvent::ModelUsage {
+                usage: TokenUsage::default(),
+            },
             AgentEvent::TokenDelta {
                 text: "t".to_owned(),
             },
@@ -2396,7 +2407,7 @@ mod terminal_tests {
             every_variant().iter().map(std::mem::discriminant).collect();
         assert_eq!(
             discriminants.len(),
-            20,
+            21,
             "every_variant() must construct one instance of each distinct AgentEvent variant"
         );
     }

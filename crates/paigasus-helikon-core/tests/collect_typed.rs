@@ -213,3 +213,41 @@ async fn stop_with_output_type_is_incomplete() {
         "the model is called once; no Finalizing turn"
     );
 }
+
+#[tokio::test]
+async fn collect_typed_and_parse_final_keep_last_call_usage() {
+    fn events() -> Vec<AgentEvent> {
+        let usage = |n: u64| {
+            let mut u = TokenUsage::default();
+            u.input_tokens = n;
+            u
+        };
+        vec![
+            AgentEvent::ModelUsage { usage: usage(10) },
+            AgentEvent::ModelUsage { usage: usage(25) },
+            AgentEvent::MessageOutput {
+                item: Item::AssistantMessage {
+                    content: vec![ContentPart::Text {
+                        text: "{\"value\":7}".into(),
+                    }],
+                    agent: None,
+                },
+            },
+            AgentEvent::RunCompleted { usage: usage(35) },
+        ]
+    }
+
+    let typed = RunResultStreaming::new(Box::pin(stream::iter(events())))
+        .collect_typed::<Answer>()
+        .await
+        .expect("collect_typed should succeed");
+    assert_eq!(typed.last_call_usage.map(|u| u.input_tokens), Some(25));
+
+    let parsed = RunResultStreaming::new(Box::pin(stream::iter(events())))
+        .collect()
+        .await
+        .expect("collect should succeed")
+        .parse_final::<Answer>()
+        .expect("parse_final should succeed");
+    assert_eq!(parsed.last_call_usage.map(|u| u.input_tokens), Some(25));
+}
