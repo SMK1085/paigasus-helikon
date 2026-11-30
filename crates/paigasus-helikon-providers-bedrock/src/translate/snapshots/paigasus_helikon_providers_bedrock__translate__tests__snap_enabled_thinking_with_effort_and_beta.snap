@@ -1,0 +1,33 @@
+---
+source: crates/paigasus-helikon-providers-bedrock/src/translate/mod.rs
+expression: to_wire_json(&p)
+---
+{
+  "additionalModelRequestFields": {
+    "anthropic_beta": [
+      "interleaved-thinking-2025-05-14"
+    ],
+    "output_config": {
+      "effort": "high"
+    },
+    "thinking": {
+      "budget_tokens": 2048,
+      "type": "enabled"
+    }
+  },
+  "inferenceConfig": null,
+  "messages": [
+    {
+      "content": [
+        {
+          "text": "hello"
+        }
+      ],
+      "role": "user"
+    }
+  ],
+  "modelId": "anthropic.claude-haiku-4-5",
+  "synthesizing": false,
+  "system": [],
+  "toolConfig": null
+}

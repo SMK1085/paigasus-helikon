@@ -15,13 +15,15 @@ use aws_sdk_bedrockruntime::types::{
     SpecificToolChoice, SystemContentBlock, Tool, ToolChoice as BedrockToolChoice,
     ToolConfiguration,
 };
-use paigasus_helikon_core::{ModelError, ModelRequest, ToolChoice};
+use paigasus_helikon_core::{Item, ModelError, ModelRequest, ToolChoice};
 
 use crate::builder::Config;
 use crate::family::ModelFamily; // used by translate_tool_choice
 use crate::policy::{NativeNotice, OutputPath};
 use crate::translate::additional::{AdditionalFields, AdditionalToolChoice};
-use crate::translate::request::items_to_messages;
+use crate::translate::request::{
+    items_to_messages, items_to_messages_with_replay, TranslatedMessages,
+};
 use crate::translate::response_format::{synthesize, Synthesized};
 use crate::translate::schema::Ruleset;
 use crate::translate::tool_choice_none::{apply_tool_choice_none, has_tool_round};
@@ -187,8 +189,80 @@ pub(crate) fn build_request(
     req: &ModelRequest,
     path: OutputPath,
 ) -> Result<PreparedConverse, ModelError> {
+    // One history for both paths, built before the path split.
+    let history = History::new(cfg, &req.messages);
+    let mut prepared = build_prepared(cfg, req, path, &history)?;
+    // The one place that adds the reasoning keys, for every path.
+    prepared.additional.reasoning = cfg.reasoning.clone();
+    Ok(prepared)
+}
+
+/// Copy of `items` without the `ProviderData` parts of this crate.
+///
+/// Every other part and item stays as it is. Only tests use it: the pass with
+/// no replay ignores these parts.
+#[cfg(test)]
+pub(crate) fn strip_bedrock_parts(items: &[Item]) -> Vec<Item> {
+    items
+        .iter()
+        .map(|item| match item {
+            Item::AssistantMessage { content, agent } => Item::AssistantMessage {
+                content: content
+                    .iter()
+                    .filter(|p| {
+                        !matches!(p, paigasus_helikon_core::ContentPart::ProviderData { provider, .. }
+                            if provider == crate::PROVIDER_DATA_KEY)
+                    })
+                    .cloned()
+                    .collect(),
+                agent: agent.clone(),
+            },
+            other => other.clone(),
+        })
+        .collect()
+}
+
+/// The history of one request, gated on the thinking setting.
+///
+/// With thinking off, the provider sends no reasoning block back. The pass with
+/// no replay reads no `ProviderData` part of this crate, so the history builds
+/// as if it had none.
+pub(crate) struct History<'a> {
+    /// The items to translate.
+    pub(crate) items: &'a [Item],
+    /// `true` when thinking is on and the history may carry reasoning blocks.
+    pub(crate) replay: bool,
+}
+
+impl<'a> History<'a> {
+    /// Apply the gate: `replay` follows the thinking setting of `cfg`.
+    pub(crate) fn new(cfg: &Config, items: &'a [Item]) -> Self {
+        let replay = cfg.reasoning.is_thinking();
+        Self { items, replay }
+    }
+
+    /// Translate the items into Converse messages.
+    ///
+    /// # Errors
+    /// The message errors of `items_to_messages`.
+    pub(crate) fn translate(&self) -> Result<TranslatedMessages, ModelError> {
+        if self.replay {
+            items_to_messages_with_replay(self.items)
+        } else {
+            items_to_messages(self.items)
+        }
+    }
+}
+
+/// Build the request without the reasoning keys.
+fn build_prepared(
+    cfg: &Config,
+    req: &ModelRequest,
+    path: OutputPath,
+    history: &History<'_>,
+) -> Result<PreparedConverse, ModelError> {
     if path == OutputPath::Native {
-        return native::build_native(cfg, req);
+        return native::build_native(cfg, req, history);
     }
     let family = cfg.family;
     let ruleset = Ruleset::for_family(family);
@@ -229,7 +303,7 @@ pub(crate) fn build_request(
     // tool round, Converse needs a toolConfig, so the family strategy decides
     // (a none field for Anthropic models, a text history for the others).
     if none_choice {
-        let translated = items_to_messages(&req.messages)?;
+        let translated = history.translate()?;
         let outcome = apply_tool_choice_none(
             translated.messages,
             &req.tools,
@@ -253,7 +327,7 @@ pub(crate) fn build_request(
     }
 
     // Translate messages.
-    let translated = items_to_messages(&req.messages)?;
+    let translated = history.translate()?;
 
     // Split the user tools (also validates the reserved name).
     let set = partition_tools(&req.tools, ruleset, cfg.sends_typed_tools())?;
@@ -463,6 +537,27 @@ pub(crate) fn to_wire_json(p: &PreparedConverse) -> serde_json::Value {
                             }
                         })
                     }
+                    ContentBlock::ReasoningContent(rc) => {
+                        use aws_sdk_bedrockruntime::types::ReasoningContentBlock;
+                        use base64::Engine as _;
+                        match rc {
+                            ReasoningContentBlock::ReasoningText(t) => json!({
+                                "reasoningContent": {
+                                    "reasoningText": {
+                                        "text": t.text(),
+                                        "signature": t.signature(),
+                                    }
+                                }
+                            }),
+                            ReasoningContentBlock::RedactedContent(b) => json!({
+                                "reasoningContent": {
+                                    "redactedContent":
+                                        base64::engine::general_purpose::STANDARD.encode(b.as_ref()),
+                                }
+                            }),
+                            _ => json!({"unknown": true}),
+                        }
+                    }
                     _ => json!({"unknown": true}),
                 })
                 .collect();
@@ -563,6 +658,9 @@ pub(crate) fn to_wire_json(p: &PreparedConverse) -> serde_json::Value {
 // ── Unit tests ────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
+mod replay_tests;
+
+#[cfg(test)]
 mod typed_tests;
 
 #[cfg(test)]
@@ -599,7 +697,7 @@ mod tests {
         build_request(
             cfg,
             req,
-            ForcedChoicePolicy::new(&cfg.model_id, cfg.family).path(),
+            ForcedChoicePolicy::new(&cfg.model_id, cfg.family, cfg.reasoning.is_thinking()).path(),
         )
     }
 
@@ -617,6 +715,123 @@ mod tests {
             !p.has_forced_tool_choice(),
             "forced tool choice on the native path"
         );
+    }
+
+    fn bedrock_part(call_id: Option<&str>) -> ContentPart {
+        ContentPart::ProviderData {
+            provider: crate::PROVIDER_DATA_KEY.to_owned(),
+            call_id: call_id.map(str::to_owned),
+            data: json!({"kind": "FAKE"}),
+        }
+    }
+
+    fn other_part() -> ContentPart {
+        ContentPart::ProviderData {
+            provider: "anthropic".to_owned(),
+            call_id: None,
+            data: json!({"x": 1}),
+        }
+    }
+
+    #[test]
+    fn strip_removes_only_bedrock_parts() {
+        let user = user_text("hi");
+        let items = vec![
+            user.clone(),
+            Item::AssistantMessage {
+                content: vec![
+                    ContentPart::Text { text: "a".into() },
+                    bedrock_part(None),
+                    other_part(),
+                ],
+                agent: Some("ag".into()),
+            },
+        ];
+        let out = strip_bedrock_parts(&items);
+        let as_json = |i: &Item| serde_json::to_value(i).unwrap();
+        assert_eq!(as_json(&out[0]), as_json(&user));
+        assert_eq!(
+            as_json(&out[1]),
+            as_json(&Item::AssistantMessage {
+                content: vec![ContentPart::Text { text: "a".into() }, other_part()],
+                agent: Some("ag".into()),
+            })
+        );
+    }
+
+    fn cfg_with(t: crate::settings::ExtendedThinking) -> Config {
+        let mut cfg = claude_cfg();
+        cfg.reasoning.thinking = t;
+        cfg
+    }
+
+    #[test]
+    fn gate_follows_the_thinking_setting() {
+        use crate::settings::{Effort, ExtendedThinking};
+        let items = vec![user_text("hi")];
+        let mut disabled = cfg_with(ExtendedThinking::Disabled);
+        assert!(!History::new(&disabled, &items).replay);
+        disabled.reasoning.effort = Some(Effort::High);
+        disabled.reasoning.anthropic_beta = vec!["b".to_owned()];
+        assert!(!History::new(&disabled, &items).replay);
+        let enabled = cfg_with(ExtendedThinking::Enabled {
+            budget_tokens: 1024,
+        });
+        assert!(History::new(&enabled, &items).replay);
+        assert!(History::new(&cfg_with(ExtendedThinking::Adaptive), &items).replay);
+    }
+
+    #[test]
+    fn disabled_with_bedrock_data_gives_main_messages() {
+        let tool_args = json!({"a": 1});
+        let build_items = |with: bool| {
+            let extra = |c: ContentPart| {
+                if with {
+                    vec![bedrock_part(None), c]
+                } else {
+                    vec![c]
+                }
+            };
+            let mut first = extra(ContentPart::Text { text: "t".into() });
+            if with {
+                first.push(bedrock_part(Some("tu_1")));
+            }
+            let mut second = vec![ContentPart::ToolUse {
+                call_id: "tu_1".into(),
+                name: "lookup".into(),
+                args: tool_args.clone(),
+            }];
+            if with {
+                second.insert(0, bedrock_part(Some("tu_1")));
+            }
+            vec![
+                user_text("q"),
+                Item::AssistantMessage {
+                    content: first,
+                    agent: None,
+                },
+                Item::AssistantMessage {
+                    content: second,
+                    agent: None,
+                },
+                Item::ToolResult {
+                    call_id: "tu_1".into(),
+                    content: vec![ContentPart::Text { text: "r".into() }],
+                },
+                user_text("go on"),
+            ]
+        };
+        let cfg = claude_cfg();
+        for path in [OutputPath::ForcedTool, OutputPath::Native] {
+            let mut with = ModelRequest::new();
+            with.messages = build_items(true);
+            let mut without = ModelRequest::new();
+            without.messages = build_items(false);
+            assert_eq!(
+                to_wire_json(&build_request(&cfg, &with, path).unwrap()),
+                to_wire_json(&build_request(&cfg, &without, path).unwrap()),
+            );
+        }
     }
 
     fn user_text(s: &str) -> Item {
@@ -1061,6 +1276,7 @@ mod tests {
             capabilities,
             max_output_default: Some(2048),
             native_tool_types: true,
+            reasoning: crate::settings::ReasoningFields::default(),
         };
 
         let mut req = ModelRequest::new();
@@ -1188,6 +1404,7 @@ mod tests {
             capabilities,
             max_output_default: Some(2048),
             native_tool_types: true,
+            reasoning: crate::settings::ReasoningFields::default(),
         };
 
         let mut req = ModelRequest::new();
@@ -1674,7 +1891,10 @@ mod tests {
 
     #[test]
     fn native_text_history_through_build_native_on_nova() {
-        let p = native::build_native(&nova_cfg(), &none_after_tool_round()).unwrap();
+        let req = none_after_tool_round();
+        let cfg = nova_cfg();
+        let history = History::new(&cfg, &req.messages);
+        let p = native::build_native(&cfg, &req, &history).unwrap();
         assert!(!none_choice_of(&p));
         let w = to_wire_json(&p);
         assert!(w["toolConfig"].is_null());
@@ -1800,5 +2020,126 @@ mod tests {
                 assert!(!none_choice_of(&p), "{tc:?}");
             }
         }
+    }
+
+    // ── reasoning keys (SMA-846) ──────────────────────────────────────────────
+
+    use crate::settings::{Effort, ExtendedThinking, ReasoningFields};
+
+    fn reasoning_cfg(id: &str, r: ReasoningFields) -> Config {
+        let mut cfg = make_cfg(id);
+        cfg.reasoning = r;
+        cfg
+    }
+
+    fn adaptive() -> ReasoningFields {
+        ReasoningFields {
+            thinking: ExtendedThinking::Adaptive,
+            ..Default::default()
+        }
+    }
+
+    fn plain_text_request() -> ModelRequest {
+        let mut req = ModelRequest::new();
+        req.messages = vec![user_text("hello")];
+        req
+    }
+
+    #[test]
+    fn effort_keys_on_forced_path() {
+        let cfg = reasoning_cfg(
+            "anthropic.claude-sonnet-4-6",
+            ReasoningFields {
+                effort: Some(Effort::Max),
+                ..Default::default()
+            },
+        );
+        let mut req = ModelRequest::new();
+        req.messages = vec![user_text("go")];
+        req.tools = vec![ToolDef::new("t", "t", json!({"type": "object"}))];
+        req.model_settings.tool_choice = Some(ToolChoice::Required);
+        let w = to_wire_json(&build_request(&cfg, &req, OutputPath::ForcedTool).unwrap());
+        assert_eq!(w["toolConfig"]["toolChoice"], json!({"any": {}}));
+        assert_eq!(
+            w["additionalModelRequestFields"],
+            json!({"output_config": {"effort": "max"}})
+        );
+    }
+
+    #[test]
+    fn thinking_keys_on_native_path() {
+        let cfg = reasoning_cfg("global.anthropic.claude-sonnet-5-5", adaptive());
+        let mut req = plain_text_request();
+        req.model_settings.response_format = Some(ResponseFormat::JsonSchema {
+            name: "T".to_owned(),
+            schema: json!({"type": "object", "properties": {"a": {"type": "string"}}, "required": ["a"]}),
+            strict: false,
+        });
+        let w = to_wire_json(&build_request(&cfg, &req, OutputPath::Native).unwrap());
+        assert!(!w["outputConfig"].is_null());
+        assert_eq!(
+            w["additionalModelRequestFields"]["thinking"]["type"],
+            json!("adaptive")
+        );
+    }
+
+    #[test]
+    fn thinking_keys_with_anthropic_none_field() {
+        let cfg = reasoning_cfg("global.anthropic.claude-haiku-5-5", adaptive());
+        for path in [OutputPath::ForcedTool, OutputPath::Native] {
+            let w = to_wire_json(&build_request(&cfg, &none_after_tool_round(), path).unwrap());
+            let a = &w["additionalModelRequestFields"];
+            assert_eq!(a["tool_choice"], json!({"type": "none"}));
+            assert_eq!(a["thinking"]["type"], json!("adaptive"));
+        }
+    }
+
+    #[test]
+    fn thinking_keys_with_typed_tools() {
+        let cfg = reasoning_cfg("global.anthropic.claude-haiku-5-5", adaptive());
+        let mut req = plain_text_request();
+        req.tools = vec![ToolDef::new("memory", "memory", json!({"type": "object"}))
+            .with_provider_types(vec![paigasus_helikon_core::ProviderToolType::new(
+                "anthropic",
+                "memory_20250818",
+            )])];
+        let w = to_wire_json(&build_request(&cfg, &req, OutputPath::Native).unwrap());
+        let a = &w["additionalModelRequestFields"];
+        assert!(a["tools"].is_array());
+        assert_eq!(a["thinking"]["type"], json!("adaptive"));
+    }
+
+    #[test]
+    fn no_setting_gives_main_additional_fields() {
+        let cfg = make_cfg("anthropic.claude-sonnet-4-6");
+        for req in [plain_text_request(), none_after_tool_round()] {
+            for path in [OutputPath::ForcedTool, OutputPath::Native] {
+                let p = build_request(&cfg, &req, path).unwrap();
+                assert_eq!(p.additional.reasoning, ReasoningFields::default());
+            }
+        }
+    }
+
+    #[test]
+    fn snap_adaptive_thinking_fields() {
+        let cfg = reasoning_cfg("global.anthropic.claude-sonnet-5-5", adaptive());
+        let p = build_request(&cfg, &plain_text_request(), OutputPath::Native).unwrap();
+        assert_json_snapshot!(to_wire_json(&p));
+    }
+
+    #[test]
+    fn snap_enabled_thinking_with_effort_and_beta() {
+        let cfg = reasoning_cfg(
+            "anthropic.claude-haiku-4-5",
+            ReasoningFields {
+                thinking: ExtendedThinking::Enabled {
+                    budget_tokens: 2048,
+                },
+                effort: Some(Effort::High),
+                anthropic_beta: vec!["interleaved-thinking-2025-05-14".to_owned()],
+            },
+        );
+        let p = build_request(&cfg, &plain_text_request(), OutputPath::Native).unwrap();
+        assert_json_snapshot!(to_wire_json(&p));
     }
 }

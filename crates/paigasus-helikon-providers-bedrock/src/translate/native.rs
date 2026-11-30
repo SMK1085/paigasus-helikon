@@ -15,14 +15,13 @@ use crate::builder::Config;
 use crate::policy::NativeNotice;
 use crate::translate::additional::AdditionalFields;
 use crate::translate::native_schema::native_output_schema;
-use crate::translate::request::items_to_messages;
 use crate::translate::response_format::synthesize;
 use crate::translate::schema::Ruleset;
 use crate::translate::tool_choice_none::{apply_tool_choice_none, has_tool_round};
 use crate::translate::tools::{partition_tools, placeholder_spec, ToolSet};
 use crate::translate::{
     assemble_tool_config, build_inference_config, check_tool_name, required_without_tools_error,
-    PreparedConverse,
+    History, PreparedConverse,
 };
 
 /// Assemble a [`PreparedConverse`] for the native path.
@@ -47,6 +46,7 @@ use crate::translate::{
 pub(crate) fn build_native(
     cfg: &Config,
     req: &ModelRequest,
+    history: &History<'_>,
 ) -> Result<PreparedConverse, ModelError> {
     let family = cfg.family;
     let ruleset = Ruleset::for_family(family);
@@ -54,7 +54,7 @@ pub(crate) fn build_native(
     let tool_choice = req.model_settings.tool_choice.as_ref();
     let mut notices = Vec::new();
 
-    let mut translated = items_to_messages(&req.messages)?;
+    let mut translated = history.translate()?;
 
     // Response format.
     let structured = matches!(

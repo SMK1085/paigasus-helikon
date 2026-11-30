@@ -119,6 +119,15 @@ pub(crate) fn apply_tool_choice_none(
             })
         }
         ToolChoiceNoneStrategy::TextHistory => {
+            // The build check allows thinking only for Anthropic models
+            // (`family.rs`), so this path never holds a reasoning block.
+            debug_assert!(
+                !messages.iter().any(|m| m
+                    .content()
+                    .iter()
+                    .any(|b| matches!(b, ContentBlock::ReasoningContent(_)))),
+                "reasoning block on the text-history path"
+            );
             let (messages, changed) = history_as_text(messages);
             if changed {
                 tracing::debug!(
@@ -459,5 +468,34 @@ mod tests {
             assert!(out.tools.is_empty());
             assert_eq!(out.messages, msgs);
         }
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "reasoning block on the text-history path")]
+    fn text_history_never_sees_reasoning() {
+        use aws_sdk_bedrockruntime::types::{ReasoningContentBlock, ReasoningTextBlock};
+        let mut msgs = history("lookup", json!({}), "ok");
+        let reasoning = ReasoningContentBlock::ReasoningText(
+            ReasoningTextBlock::builder()
+                .text("FAKE")
+                .signature("SIG_FAKE_1")
+                .build()
+                .unwrap(),
+        );
+        let assistant = Message::builder()
+            .role(aws_sdk_bedrockruntime::types::ConversationRole::Assistant)
+            .content(ContentBlock::ReasoningContent(reasoning))
+            .content(msgs[1].content()[0].clone())
+            .build()
+            .unwrap();
+        msgs[1] = assistant;
+        let _ = apply_tool_choice_none(
+            msgs,
+            &[],
+            Ruleset::for_family(ModelFamily::AmazonNova),
+            false,
+            ModelFamily::AmazonNova,
+        );
     }
 }

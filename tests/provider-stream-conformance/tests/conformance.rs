@@ -383,7 +383,9 @@ mod bedrock {
             ),
             // Declined — see the reasons in `Bedrock::stream`.
             Scenario::CancelAfterStopReason | Scenario::FragmentedToolName => return None,
-            // Declined — the scenario serves an anthropic thinking block.
+            // Declined — the scenario serves an anthropic thinking block. Bedrock
+            // reasoning blocks are covered by the crate's stream and replay tests;
+            // the repo holds no captured Bedrock reasoning stream.
             Scenario::ThinkingToolCallCleanStop => return None,
             // Not served — see the reason in `stream`.
             Scenario::ReasoningCleanStop => return None,

@@ -1,0 +1,84 @@
+---
+source: crates/paigasus-helikon-providers-bedrock/src/translate/replay_tests.rs
+expression: to_wire_json(&p)
+---
+{
+  "additionalModelRequestFields": {
+    "anthropic_beta": [
+      "thinking-binding-controls-2026-08-01"
+    ],
+    "thinking": {
+      "block_binding": {
+        "prefix_mismatch_behavior": "drop_block"
+      },
+      "type": "adaptive"
+    }
+  },
+  "inferenceConfig": null,
+  "messages": [
+    {
+      "content": [
+        {
+          "text": "q"
+        }
+      ],
+      "role": "user"
+    },
+    {
+      "content": [
+        {
+          "reasoningContent": {
+            "redactedContent": "RkFLRV9SRURBQ1RFRF8x"
+          }
+        },
+        {
+          "reasoningContent": {
+            "redactedContent": "RkFLRV9SRURBQ1RFRF8y"
+          }
+        },
+        {
+          "toolUse": {
+            "name": "ping",
+            "toolUseId": "t1"
+          }
+        }
+      ],
+      "role": "assistant"
+    },
+    {
+      "content": [
+        {
+          "toolResult": {
+            "content": [
+              {
+                "text": "r1"
+              }
+            ],
+            "toolUseId": "t1"
+          }
+        },
+        {
+          "text": "next"
+        }
+      ],
+      "role": "user"
+    }
+  ],
+  "modelId": "global.anthropic.claude-sonnet-5-5",
+  "synthesizing": false,
+  "system": [],
+  "toolConfig": {
+    "toolChoice": null,
+    "tools": [
+      {
+        "toolSpec": {
+          "description": "Ping",
+          "inputSchema": {
+            "json": "<Document>"
+          },
+          "name": "ping"
+        }
+      }
+    ]
+  }
+}

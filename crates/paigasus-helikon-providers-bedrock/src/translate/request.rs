@@ -13,6 +13,8 @@
 //!   blocks prepended to the next user turn.
 //! - No message with content after blank text is dropped → error.
 
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+
 use aws_sdk_bedrockruntime::types::{
     ContentBlock, ConversationRole, Message, SystemContentBlock, ToolResultBlock,
     ToolResultContentBlock, ToolUseBlock,
@@ -22,6 +24,7 @@ use paigasus_helikon_core::{ContentPart, Item, ModelError};
 use serde_json::{json, Value};
 
 use crate::document::value_to_document;
+use crate::provider_data::{from_part, BedrockData};
 
 /// Output of [`items_to_messages`].
 #[derive(Debug)]
@@ -40,70 +43,314 @@ pub(crate) struct TranslatedMessages {
 /// error when the last user message had only empty or whitespace-only text and
 /// the request would then end with an assistant message.
 pub(crate) fn items_to_messages(items: &[Item]) -> Result<TranslatedMessages, ModelError> {
+    finish_pass(translate_pass(items, false, &HashSet::new()))
+}
+
+/// Translate the conversation and send the reasoning blocks of this crate
+/// back, in the order of the response that gave them.
+///
+/// The keep rule: the reasoning blocks of a source message stay only when
+/// the same wire message holds a text or `toolUse` block of that source (a
+/// `toolUse` that took a position, when the source has `toolUse` positions),
+/// and that wire message is not the last message of the request.
+///
+/// The strip loop: when a source fails the keep rule, its parts of this
+/// crate are ignored and the items are translated again. The set of ignored
+/// sources only grows, so the loop ends. A source that is ignored builds as
+/// [`items_to_messages`] builds it. With no valid reasoning block, the result
+/// equals [`items_to_messages`].
+///
+/// # Errors
+/// The errors of [`items_to_messages`].
+pub(crate) fn items_to_messages_with_replay(
+    items: &[Item],
+) -> Result<TranslatedMessages, ModelError> {
+    let mut stripped: HashSet<usize> = HashSet::new();
+    let assistants = items
+        .iter()
+        .filter(|i| matches!(i, Item::AssistantMessage { .. }))
+        .count();
+    for _ in 0..=assistants {
+        let pass = translate_pass(items, true, &stripped);
+        let failed = failing_groups(&pass);
+        if failed.is_empty() {
+            return finish_pass(pass);
+        }
+        tracing::debug!(
+            target: "paigasus::bedrock::translate",
+            count = failed.len(),
+            items = ?failed,
+            "not sending the reasoning blocks of source messages that fail the keep rule",
+        );
+        stripped.extend(failed);
+    }
+    // Not reachable: each pass strips at least one more source.
+    finish_pass(translate_pass(items, false, &HashSet::new()))
+}
+
+// ── Internal message list ─────────────────────────────────────────────────────
+
+/// The sort key of a block inside its group.
+#[derive(Debug, Clone, Copy)]
+enum SortKey {
+    /// `(index, 1)`, where `index` is the content-block index of the
+    /// response. A `toolUse` block with no position has `(u64::MAX, 1)`.
+    At(u64, u8),
+    /// A text block of a group with no `text` position. The key becomes
+    /// `(k, 0)`, where `k` is the smallest keyed `toolUse` index of the group
+    /// in the same wire message, or `u64::MAX` when there is none.
+    BeforeFirstToolUse,
+}
+
+impl SortKey {
+    fn resolve(self, first_tool_use: u64) -> (u64, u8) {
+        match self {
+            Self::At(index, rank) => (index, rank),
+            Self::BeforeFirstToolUse => (first_tool_use, 0),
+        }
+    }
+}
+
+/// The place of a block in the response order of its source message.
+#[derive(Debug, Clone, Copy)]
+struct Slot {
+    /// The item index of the source `AssistantMessage`. Keys of different
+    /// groups are never compared.
+    group: usize,
+    key: SortKey,
+}
+
+/// One content block of a wire message.
+#[derive(Debug, Clone)]
+struct WireBlock {
+    block: ContentBlock,
+    /// `None` for a block that does not move in the final sort.
+    slot: Option<Slot>,
+    /// The text pieces of a splittable text block (SMA-854), each with its
+    /// own key. Empty for a block that does not split.
+    pieces: Vec<(SortKey, String)>,
+}
+
+impl WireBlock {
+    fn plain(block: ContentBlock) -> Self {
+        Self::slotted(block, None)
+    }
+
+    fn slotted(block: ContentBlock, slot: Option<Slot>) -> Self {
+        Self {
+            block,
+            slot,
+            pieces: Vec::new(),
+        }
+    }
+
+    fn is_reasoning(&self) -> bool {
+        matches!(self.block, ContentBlock::ReasoningContent(_))
+    }
+
+    fn is_tool_use(&self) -> bool {
+        matches!(self.block, ContentBlock::ToolUse(_))
+    }
+
+    /// `true` when the block has a key from a position of its source.
+    fn took_position(&self) -> bool {
+        matches!(self.slot, Some(Slot { key: SortKey::At(index, _), .. }) if index != u64::MAX)
+    }
+}
+
+/// One message of the request, before it becomes an SDK `Message`.
+#[derive(Debug)]
+struct WireMessage {
+    role: ConversationRole,
+    content: Vec<WireBlock>,
+}
+
+/// The positions of one source message: an `AssistantMessage` with at least
+/// one valid reasoning block of this crate.
+#[derive(Debug)]
+struct Source {
+    /// The `toolUse` positions by call id, in the order of the parts.
+    tool_positions: HashMap<String, VecDeque<u64>>,
+    /// `true` when the source has at least one `toolUse` position.
+    needs_tool_use: bool,
+    /// The text pieces of the joined text (SMA-854). Empty when the message
+    /// does not split. The text block of the message takes them.
+    pieces: Vec<(SortKey, String)>,
+}
+
+impl Source {
+    /// The key of the next `toolUse` block with `call_id`. Each position is
+    /// used once, so a repeated id takes its positions in order.
+    fn tool_key(&mut self, call_id: &str) -> SortKey {
+        let index = self
+            .tool_positions
+            .get_mut(call_id)
+            .and_then(VecDeque::pop_front);
+        SortKey::At(index.unwrap_or(u64::MAX), 1)
+    }
+}
+
+/// The result of one translation pass, before the guards.
+#[derive(Debug)]
+struct Pass {
+    system: Vec<SystemContentBlock>,
+    messages: Vec<WireMessage>,
+    /// `true` when the latest user message had blank text and produced no
+    /// block. Dropping it could leave the request ending with an assistant turn.
+    last_user_dropped: bool,
+    /// The sources of this pass, by item index.
+    sources: HashMap<usize, Source>,
+}
+
+/// Read the source of the `AssistantMessage` at item index `group`.
+///
+/// Returns `None` when the message has no valid reasoning block of this
+/// crate. Else returns the source, the key of its text blocks and its
+/// reasoning blocks in part order.
+fn read_source(group: usize, content: &[ContentPart]) -> Option<(Source, SortKey, Vec<WireBlock>)> {
+    let mut has_block = false;
+    let mut reasoning: Vec<WireBlock> = Vec::new();
+    let mut text_index: Option<u64> = None;
+    // The `(index, bytes)` of each text position in part order, and the
+    // indexes of the other positions (SMA-854).
+    let mut text_positions: Vec<(u32, u64)> = Vec::new();
+    let mut other_indexes: Vec<u32> = Vec::new();
+    // The indexes of the reasoning and redacted blocks. A blank text piece
+    // does not merge across one of them.
+    let mut block_indexes: Vec<u32> = Vec::new();
+    let mut tool_positions: HashMap<String, VecDeque<u64>> = HashMap::new();
+    for part in content {
+        match from_part(part) {
+            Some((BedrockData::Block { index, block }, _)) => {
+                has_block = true;
+                other_indexes.push(index);
+                block_indexes.push(index);
+                match block.to_content_block() {
+                    Some(b) => reasoning.push(WireBlock::slotted(
+                        b,
+                        Some(Slot {
+                            group,
+                            key: SortKey::At(u64::from(index), 1),
+                        }),
+                    )),
+                    None => tracing::debug!(
+                        target: "paigasus::bedrock::translate",
+                        index,
+                        block_type = block.type_name(),
+                        "skipping bedrock reasoning block that does not build",
+                    ),
+                }
+            }
+            Some((BedrockData::Text { index, bytes }, _)) => {
+                text_index.get_or_insert(u64::from(index));
+                text_positions.push((index, bytes));
+            }
+            Some((BedrockData::ToolUse { index }, Some(call_id))) => {
+                other_indexes.push(index);
+                tool_positions
+                    .entry(call_id.to_owned())
+                    .or_default()
+                    .push_back(u64::from(index));
+            }
+            Some((BedrockData::ToolUse { index }, None)) => {
+                other_indexes.push(index);
+                tracing::debug!(
+                    target: "paigasus::bedrock::translate",
+                    index,
+                    "ignoring bedrock tool-use position with no call id",
+                );
+            }
+            None => {}
+        }
+    }
+    if !has_block {
+        return None;
+    }
+    let text_key = text_index.map_or(SortKey::BeforeFirstToolUse, |i| SortKey::At(i, 1));
+    let needs_tool_use = !tool_positions.is_empty();
+    // Split only when a reasoning block is sent. Else the message builds as
+    // before SMA-854.
+    let pieces = if text_positions.len() >= 2 {
+        text_pieces(content, &text_positions, &other_indexes, &block_indexes).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    Some((
+        Source {
+            tool_positions,
+            needs_tool_use,
+            pieces,
+        },
+        text_key,
+        reasoning,
+    ))
+}
+
+/// Append `content` as a `role` turn. If the last message already has that
+/// role, the content is appended to it (coalescing).
+fn push_turn(messages: &mut Vec<WireMessage>, role: ConversationRole, content: Vec<WireBlock>) {
+    match messages.last_mut() {
+        Some(last) if last.role == role => last.content.extend(content),
+        _ => messages.push(WireMessage { role, content }),
+    }
+}
+
+/// Flush `pending` into an assistant turn on `messages`.
+fn flush_assistant(messages: &mut Vec<WireMessage>, pending: &mut Vec<WireBlock>) {
+    if !pending.is_empty() {
+        push_turn(
+            messages,
+            ConversationRole::Assistant,
+            std::mem::take(pending),
+        );
+    }
+}
+
+/// Flush the pending tool results into a user turn on `messages`.
+fn flush_user_results(messages: &mut Vec<WireMessage>, pending: &mut Vec<ContentBlock>) {
+    if !pending.is_empty() {
+        let content = std::mem::take(pending)
+            .into_iter()
+            .map(WireBlock::plain)
+            .collect();
+        push_turn(messages, ConversationRole::User, content);
+    }
+}
+
+fn tool_use_block(call_id: &str, name: &str, args: &serde_json::Value) -> ContentBlock {
+    ContentBlock::ToolUse(
+        ToolUseBlock::builder()
+            .tool_use_id(call_id)
+            .name(name)
+            .input(value_to_document(args))
+            .build()
+            .expect("tool_use_id + name + input always valid"),
+    )
+}
+
+/// One translation pass over `items`.
+///
+/// With `replay`, each `AssistantMessage` whose item index is not in
+/// `stripped` and that has a valid reasoning block is a source: its blocks
+/// carry slots. Without `replay`, no block has a slot and the pass gives the
+/// messages of `main`.
+fn translate_pass(items: &[Item], replay: bool, stripped: &HashSet<usize>) -> Pass {
     let mut system: Vec<SystemContentBlock> = Vec::new();
-    let mut messages: Vec<Message> = Vec::new();
+    let mut messages: Vec<WireMessage> = Vec::new();
+    let mut sources: HashMap<usize, Source> = HashMap::new();
+    // The group of the latest source, for the `Item::ToolCall`s after it.
+    let mut current: Option<usize> = None;
 
     // Pending assistant-side content blocks (ToolUse / Text for an assistant turn
     // that hasn't been flushed yet).
-    let mut pending_assistant: Vec<ContentBlock> = Vec::new();
+    let mut pending_assistant: Vec<WireBlock> = Vec::new();
     // Pending ToolResult blocks to prepend to the next user turn.
     let mut pending_tool_results: Vec<ContentBlock> = Vec::new();
     // `true` when the latest user message had blank text and produced no
     // block. Dropping it could leave the request ending with an assistant turn.
     let mut last_user_dropped = false;
 
-    /// Flush `pending_assistant` into an assistant Message on `messages`.
-    ///
-    /// If the last message is already an assistant turn, the pending content
-    /// blocks are appended to it (coalescing) rather than creating a new turn.
-    fn flush_assistant(messages: &mut Vec<Message>, pending: &mut Vec<ContentBlock>) {
-        if !pending.is_empty() {
-            let content = std::mem::take(pending);
-            if messages
-                .last()
-                .map(|m| m.role == ConversationRole::Assistant)
-                .unwrap_or(false)
-            {
-                // Coalesce: append to the existing assistant turn.
-                let last = messages.last_mut().unwrap();
-                last.content.extend(content);
-            } else {
-                let msg = Message::builder()
-                    .role(ConversationRole::Assistant)
-                    .set_content(Some(content))
-                    .build()
-                    .expect("role + non-empty content always valid");
-                messages.push(msg);
-            }
-        }
-    }
-
-    /// Flush `pending_tool_results` into a user Message on `messages`.
-    ///
-    /// If the last message is already a user turn, the results are appended to
-    /// it (coalescing) rather than creating a new turn.
-    fn flush_user_results(messages: &mut Vec<Message>, pending: &mut Vec<ContentBlock>) {
-        if !pending.is_empty() {
-            let content = std::mem::take(pending);
-            if messages
-                .last()
-                .map(|m| m.role == ConversationRole::User)
-                .unwrap_or(false)
-            {
-                let last = messages.last_mut().unwrap();
-                last.content.extend(content);
-            } else {
-                let msg = Message::builder()
-                    .role(ConversationRole::User)
-                    .set_content(Some(content))
-                    .build()
-                    .expect("role + non-empty content always valid");
-                messages.push(msg);
-            }
-        }
-    }
-
-    for item in items {
+    for (i, item) in items.iter().enumerate() {
         match item {
             Item::System { content } => {
                 // System items are pulled out to the `system` slot; flush any
@@ -117,6 +364,12 @@ pub(crate) fn items_to_messages(items: &[Item]) -> Result<TranslatedMessages, Mo
             }
 
             Item::UserMessage { content } => {
+                // A user part that gives a block ends the source. A tool
+                // result does not end it, and a part that gives no block
+                // (blank text, an unsupported part) acts as if absent.
+                if content.iter().any(user_part_ends_source) {
+                    current = None;
+                }
                 flush_assistant(&mut messages, &mut pending_assistant);
                 // Pending tool results precede any user text in this turn.
                 let mut blocks: Vec<ContentBlock> = std::mem::take(&mut pending_tool_results);
@@ -147,32 +400,52 @@ pub(crate) fn items_to_messages(items: &[Item]) -> Result<TranslatedMessages, Mo
                 }
                 last_user_dropped = had_blank_text && blocks.is_empty();
                 if !blocks.is_empty() {
-                    if messages
-                        .last()
-                        .map(|m| m.role == ConversationRole::User)
-                        .unwrap_or(false)
-                    {
-                        // Coalesce: append to the existing user turn.
-                        let last = messages.last_mut().unwrap();
-                        last.content.extend(blocks);
-                    } else {
-                        let msg = Message::builder()
-                            .role(ConversationRole::User)
-                            .set_content(Some(blocks))
-                            .build()
-                            .expect("role + non-empty content always valid");
-                        messages.push(msg);
-                    }
+                    let blocks = blocks.into_iter().map(WireBlock::plain).collect();
+                    push_turn(&mut messages, ConversationRole::User, blocks);
                 }
             }
 
             Item::AssistantMessage { content, .. } => {
-                let mut blocks: Vec<ContentBlock> = Vec::new();
+                let mut source = if replay && !stripped.contains(&i) {
+                    read_source(i, content)
+                } else {
+                    None
+                };
+                // An assistant message with no source of its own and only
+                // `ToolUse` blocks is the nested form of `Item::ToolCall`.
+                // It takes its slots from the active source.
+                let nested_call = source.is_none()
+                    && replay
+                    && !content.is_empty()
+                    && content.iter().all(|p| match p {
+                        ContentPart::ToolUse { .. } => true,
+                        ContentPart::Text { text } => is_blank(text),
+                        ContentPart::Reasoning { .. } | ContentPart::ProviderData { .. } => true,
+                        // Unsupported parts are skipped below, so they do not decide the form.
+                        _ => true,
+                    })
+                    && content
+                        .iter()
+                        .any(|p| matches!(p, ContentPart::ToolUse { .. }));
+                // The reasoning blocks go first, so that the control flow
+                // sees them; the final sort puts them in response order.
+                let mut blocks: Vec<WireBlock> = Vec::new();
+                let text_key = source.as_mut().map(|(_, key, reasoning)| {
+                    blocks.append(reasoning);
+                    *key
+                });
+                let text_slot = text_key.map(|key| Slot { group: i, key });
                 for part in content {
                     match part {
                         ContentPart::Text { text } => {
                             if !is_blank(text) {
-                                blocks.push(ContentBlock::Text(text.clone()));
+                                let mut block =
+                                    WireBlock::slotted(ContentBlock::Text(text.clone()), text_slot);
+                                // The one text block carries the pieces.
+                                if let Some((s, _, _)) = source.as_mut() {
+                                    block.pieces = std::mem::take(&mut s.pieces);
+                                }
+                                blocks.push(block);
                             }
                         }
                         ContentPart::ToolUse {
@@ -180,21 +453,32 @@ pub(crate) fn items_to_messages(items: &[Item]) -> Result<TranslatedMessages, Mo
                             name,
                             args,
                         } => {
-                            let tool_use = ToolUseBlock::builder()
-                                .tool_use_id(call_id)
-                                .name(name)
-                                .input(value_to_document(args))
-                                .build()
-                                .expect("tool_use_id + name + input always valid");
-                            blocks.push(ContentBlock::ToolUse(tool_use));
+                            let slot = match source.as_mut() {
+                                Some((s, _, _)) => Some(Slot {
+                                    group: i,
+                                    key: s.tool_key(call_id),
+                                }),
+                                None if nested_call => current.and_then(|g| {
+                                    sources.get_mut(&g).map(|s| Slot {
+                                        group: g,
+                                        key: s.tool_key(call_id),
+                                    })
+                                }),
+                                None => None,
+                            };
+                            blocks.push(WireBlock::slotted(
+                                tool_use_block(call_id, name, args),
+                                slot,
+                            ));
                         }
                         ContentPart::Reasoning { .. } => {
-                            tracing::warn!(
+                            tracing::debug!(
                                 target: "paigasus::bedrock::translate",
                                 "dropping ContentPart::Reasoning — round-trip not supported on Bedrock",
                             );
                         }
-                        // Provider data from another provider has no Bedrock form.
+                        // Provider data has no block of its own here. The
+                        // reasoning blocks of this crate come from the source.
                         ContentPart::ProviderData { .. } => {}
                         _ => {
                             tracing::warn!(
@@ -204,16 +488,26 @@ pub(crate) fn items_to_messages(items: &[Item]) -> Result<TranslatedMessages, Mo
                         }
                     }
                 }
+                // An item with no source ends the source only when it gives
+                // a block. An item with no blocks acts as if absent.
+                match source {
+                    Some((s, _, _)) => {
+                        sources.insert(i, s);
+                        current = Some(i);
+                    }
+                    None if !blocks.is_empty() && !nested_call => current = None,
+                    None => {}
+                }
                 // An assistant item with no blocks acts as if it were absent:
                 // it flushes nothing, so an open tool round stays whole.
                 //
-                // A message made only of tool uses is the nested form of
-                // `Item::ToolCall`. Inside an open round (results pending,
-                // not all calls answered) it joins that round, as a call
-                // does. A flush would put a user turn that lacks some
-                // results right after the open assistant turn.
+                // A message made only of tool uses (and reasoning blocks) is
+                // the nested form of `Item::ToolCall`. Inside an open round
+                // (results pending, not all calls answered) it joins that
+                // round, as a call does. A flush would put a user turn that
+                // lacks some results right after the open assistant turn.
                 if !blocks.is_empty()
-                    && blocks.iter().all(|b| matches!(b, ContentBlock::ToolUse(_)))
+                    && blocks.iter().all(|b| b.is_tool_use() || b.is_reasoning())
                     && !pending_tool_results.is_empty()
                     && !round_is_answered(&messages, &pending_tool_results)
                 {
@@ -224,22 +518,7 @@ pub(crate) fn items_to_messages(items: &[Item]) -> Result<TranslatedMessages, Mo
                     // Queued calls go first, then the results that answer them.
                     flush_assistant(&mut messages, &mut pending_assistant);
                     flush_user_results(&mut messages, &mut pending_tool_results);
-                    if messages
-                        .last()
-                        .map(|m| m.role == ConversationRole::Assistant)
-                        .unwrap_or(false)
-                    {
-                        // Coalesce: append to the existing assistant turn.
-                        let last = messages.last_mut().unwrap();
-                        last.content.extend(blocks);
-                    } else {
-                        let msg = Message::builder()
-                            .role(ConversationRole::Assistant)
-                            .set_content(Some(blocks))
-                            .build()
-                            .expect("role + non-empty content always valid");
-                        messages.push(msg);
-                    }
+                    push_turn(&mut messages, ConversationRole::Assistant, blocks);
                 }
             }
 
@@ -257,15 +536,18 @@ pub(crate) fn items_to_messages(items: &[Item]) -> Result<TranslatedMessages, Mo
                 {
                     flush_user_results(&mut messages, &mut pending_tool_results);
                 }
+                let slot = current.and_then(|g| {
+                    sources.get_mut(&g).map(|s| Slot {
+                        group: g,
+                        key: s.tool_key(call_id),
+                    })
+                });
                 // Queue onto the pending assistant turn (flushed when a user
                 // turn / system / end-of-input is encountered).
-                let tool_use = ToolUseBlock::builder()
-                    .tool_use_id(call_id)
-                    .name(name)
-                    .input(value_to_document(args))
-                    .build()
-                    .expect("tool_use_id + name + input always valid");
-                pending_assistant.push(ContentBlock::ToolUse(tool_use));
+                pending_assistant.push(WireBlock::slotted(
+                    tool_use_block(call_id, name, args),
+                    slot,
+                ));
             }
 
             Item::ToolResult { call_id, content } => {
@@ -290,6 +572,55 @@ pub(crate) fn items_to_messages(items: &[Item]) -> Result<TranslatedMessages, Mo
     flush_assistant(&mut messages, &mut pending_assistant);
     flush_user_results(&mut messages, &mut pending_tool_results);
 
+    Pass {
+        system,
+        messages,
+        last_user_dropped,
+        sources,
+    }
+}
+
+/// The groups whose reasoning blocks fail the keep rule, in ascending order.
+///
+/// A group with reasoning blocks in a wire message fails when that message
+/// is the last message of the request, or when the message holds no other
+/// block of the group that keeps them: a text or `toolUse` block, and only a
+/// `toolUse` that took a position when the source has `toolUse` positions.
+fn failing_groups(pass: &Pass) -> Vec<usize> {
+    let mut failed: BTreeSet<usize> = BTreeSet::new();
+    let last = pass.messages.len().saturating_sub(1);
+    for (p, m) in pass.messages.iter().enumerate() {
+        let groups: BTreeSet<usize> = m
+            .content
+            .iter()
+            .filter(|b| b.is_reasoning())
+            .filter_map(|b| b.slot.map(|s| s.group))
+            .collect();
+        for g in groups {
+            let needs_tool_use = pass.sources.get(&g).is_some_and(|s| s.needs_tool_use);
+            let kept = p != last
+                && m.content.iter().any(|b| {
+                    b.slot.is_some_and(|s| s.group == g)
+                        && !b.is_reasoning()
+                        && (!needs_tool_use || (b.is_tool_use() && b.took_position()))
+                });
+            if !kept {
+                failed.insert(g);
+            }
+        }
+    }
+    failed.into_iter().collect()
+}
+
+/// Run the guards of `main` on `pass`, then build the SDK messages.
+fn finish_pass(pass: Pass) -> Result<TranslatedMessages, ModelError> {
+    let Pass {
+        system,
+        messages,
+        last_user_dropped,
+        ..
+    } = pass;
+
     // Guard: nothing to send.
     if messages.is_empty() {
         return Err(ModelError::Other(anyhow::anyhow!(
@@ -309,7 +640,269 @@ pub(crate) fn items_to_messages(items: &[Item]) -> Result<TranslatedMessages, Mo
         )));
     }
 
+    let messages = messages
+        .into_iter()
+        .map(|m| {
+            let mut content = m.content;
+            clear_slots_without_reasoning(&mut content);
+            expand_pieces(&mut content);
+            let blocks: Vec<ContentBlock> =
+                sort_groups(content).into_iter().map(|b| b.block).collect();
+            Message::builder()
+                .role(m.role)
+                .set_content(Some(blocks))
+                .build()
+                .expect("role + non-empty content always valid")
+        })
+        .collect();
+
     Ok(TranslatedMessages { system, messages })
+}
+
+/// Clear the slot of each block whose group has no reasoning block in this
+/// message. A `toolUse` that a split moved to another message loses its key
+/// there.
+fn clear_slots_without_reasoning(content: &mut [WireBlock]) {
+    let groups: HashSet<usize> = content
+        .iter()
+        .filter(|b| b.is_reasoning())
+        .filter_map(|b| b.slot.map(|s| s.group))
+        .collect();
+    for b in content.iter_mut() {
+        if b.slot.is_some_and(|s| !groups.contains(&s.group)) {
+            b.slot = None;
+        }
+    }
+}
+
+/// Cut the text blocks into their pieces (SMA-854). A block with no slot
+/// keeps its one joined text block.
+fn expand_pieces(content: &mut Vec<WireBlock>) {
+    if content.iter().all(|b| b.pieces.is_empty()) {
+        return;
+    }
+    let mut out = Vec::with_capacity(content.len());
+    for mut block in content.drain(..) {
+        let pieces = std::mem::take(&mut block.pieces);
+        let Some(slot) = block.slot.filter(|_| !pieces.is_empty()) else {
+            out.push(block);
+            continue;
+        };
+        out.extend(pieces.into_iter().map(|(key, text)| {
+            WireBlock::slotted(ContentBlock::Text(text), Some(Slot { key, ..slot }))
+        }));
+    }
+    *content = out;
+}
+
+/// Why a message does not split into text pieces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SplitRefusal {
+    /// The block indexes do not strictly increase.
+    NotIncreasing,
+    /// A text index is also the index of a non-text block.
+    IndexCollision,
+    /// The byte counts do not add up to the length of the text.
+    SumMismatch,
+    /// A cut falls inside a multi-byte character.
+    NotCharBoundary,
+    /// A piece is empty or only whitespace, and it has no piece that is not
+    /// blank to merge into without a reasoning block between them. Converse
+    /// rejects a blank text block.
+    BlankPiece,
+}
+
+/// Plans how to cut the joined text into pieces at the `Text` positions.
+///
+/// `positions` holds the `(index, bytes)` of each text position in part
+/// order. `other_indexes` holds the indexes of the other positions of the
+/// message. `block_indexes` holds the indexes of the reasoning and redacted
+/// blocks (a subset of `other_indexes`).
+///
+/// A zero-byte position gives no piece. A blank piece is never a block of its
+/// own. It merges into the next piece
+/// that is not blank, when no block index lies between them. Else it merges
+/// into the previous piece that is not blank, with the same condition. Else
+/// the plan is refused. A merged piece keeps the index of the piece that is
+/// not blank, and its range covers the merged bytes in order. The function
+/// does not slice the text and does not panic.
+fn split_plan(
+    text: &str,
+    positions: &[(u32, u64)],
+    other_indexes: &[u32],
+    block_indexes: &[u32],
+) -> Result<Vec<(u32, std::ops::Range<usize>)>, SplitRefusal> {
+    if positions.windows(2).any(|pair| pair[1].0 <= pair[0].0) {
+        return Err(SplitRefusal::NotIncreasing);
+    }
+    if positions
+        .iter()
+        .any(|(index, _)| other_indexes.contains(index))
+    {
+        return Err(SplitRefusal::IndexCollision);
+    }
+    let mut cuts = Vec::with_capacity(positions.len());
+    let mut start: usize = 0;
+    for (index, bytes) in positions {
+        let len = usize::try_from(*bytes).map_err(|_| SplitRefusal::SumMismatch)?;
+        let end = start.checked_add(len).ok_or(SplitRefusal::SumMismatch)?;
+        // A zero-byte position is not a piece. It gives no block and no
+        // barrier.
+        if len > 0 {
+            cuts.push((*index, start..end));
+        }
+        start = end;
+    }
+    if start != text.len() {
+        return Err(SplitRefusal::SumMismatch);
+    }
+    if cuts.iter().any(|(_, r)| !text.is_char_boundary(r.end)) {
+        return Err(SplitRefusal::NotCharBoundary);
+    }
+    merge_blank_pieces(text, &cuts, block_indexes)
+}
+
+/// Merge each blank piece of `cuts` into a piece that is not blank, by the
+/// rule of [`split_plan`]. Bedrock refuses a blank text block.
+fn merge_blank_pieces(
+    text: &str,
+    cuts: &[(u32, std::ops::Range<usize>)],
+    block_indexes: &[u32],
+) -> Result<Vec<(u32, std::ops::Range<usize>)>, SplitRefusal> {
+    let blank: Vec<bool> = cuts
+        .iter()
+        .map(|(_, r)| text.get(r.clone()).is_none_or(is_blank))
+        .collect();
+    let block_between = |a: u32, b: u32| block_indexes.iter().any(|&k| a < k && k < b);
+    // `owner[i]` is the cut that piece `i` goes into. The owners do not
+    // decrease: a blank piece that merges forward makes each later blank
+    // piece before the same target merge forward too.
+    let mut owner: Vec<usize> = Vec::with_capacity(cuts.len());
+    for (i, (index, _)) in cuts.iter().enumerate() {
+        if !blank[i] {
+            owner.push(i);
+            continue;
+        }
+        let next = (i + 1..cuts.len())
+            .find(|&j| !blank[j])
+            .filter(|&j| !block_between(*index, cuts[j].0));
+        let prev = (0..i)
+            .rev()
+            .find(|&j| !blank[j])
+            .filter(|&j| !block_between(cuts[j].0, *index));
+        owner.push(next.or(prev).ok_or(SplitRefusal::BlankPiece)?);
+    }
+    let mut merged: Vec<(u32, std::ops::Range<usize>)> = Vec::with_capacity(cuts.len());
+    for ((_, range), &o) in cuts.iter().zip(&owner) {
+        let index = cuts[o].0;
+        match merged.last_mut() {
+            Some((last, r)) if *last == index => r.end = range.end,
+            _ => merged.push((index, range.clone())),
+        }
+    }
+    Ok(merged)
+}
+
+/// The text pieces of a splittable message, each with its own key, or `None`
+/// when the message builds one joined text block (SMA-854).
+///
+/// The message has two or more text positions. The debug lines hold the
+/// reason and the lengths only, never the text.
+fn text_pieces(
+    content: &[ContentPart],
+    positions: &[(u32, u64)],
+    other_indexes: &[u32],
+    block_indexes: &[u32],
+) -> Option<Vec<(SortKey, String)>> {
+    let texts: Vec<&str> = content
+        .iter()
+        .filter_map(|p| match p {
+            ContentPart::Text { text } if !text.is_empty() => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let text = match texts.as_slice() {
+        [] => return None,
+        [text] => *text,
+        _ => {
+            tracing::debug!(
+                target: "paigasus::bedrock::translate",
+                reason = "several text parts",
+                positions = positions.len(),
+                text_bytes = texts.iter().map(|t| t.len()).sum::<usize>(),
+                "bedrock text does not split; one joined block",
+            );
+            return None;
+        }
+    };
+    // A blank joined text has no text block, so it has no carrier.
+    if is_blank(text) {
+        return None;
+    }
+    let cuts = match split_plan(text, positions, other_indexes, block_indexes) {
+        Ok(cuts) => cuts,
+        Err(reason) => {
+            tracing::debug!(
+                target: "paigasus::bedrock::translate",
+                ?reason,
+                positions = positions.len(),
+                text_bytes = text.len(),
+                "bedrock text does not split; one joined block",
+            );
+            return None;
+        }
+    };
+    // `split_plan` checked every range. If a slice still fails, the message
+    // builds one joined block, so that no piece of the text is lost.
+    cuts.into_iter()
+        .map(|(index, range)| {
+            text.get(range)
+                .map(|piece| (SortKey::At(u64::from(index), 1), piece.to_owned()))
+        })
+        .collect()
+}
+
+/// Put the blocks of each group back in response order.
+///
+/// For each group, take the positions its blocks have in the message, sort
+/// those blocks by key (stable), and write them back into the same
+/// positions. Blocks of other groups and blocks with no slot do not move.
+fn sort_groups(content: Vec<WireBlock>) -> Vec<WireBlock> {
+    let mut groups: Vec<usize> = Vec::new();
+    for slot in content.iter().filter_map(|b| b.slot) {
+        if !groups.contains(&slot.group) {
+            groups.push(slot.group);
+        }
+    }
+    // `order[p]` is the old position of the block that goes to position `p`.
+    let mut order: Vec<usize> = (0..content.len()).collect();
+    for group in groups {
+        let at: Vec<usize> = content
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.slot.is_some_and(|s| s.group == group))
+            .map(|(i, _)| i)
+            .collect();
+        let first_tool_use = at
+            .iter()
+            .filter(|&&i| content[i].is_tool_use())
+            .filter_map(|&i| match content[i].slot.map(|s| s.key) {
+                Some(SortKey::At(index, _)) if index != u64::MAX => Some(index),
+                _ => None,
+            })
+            .min()
+            .unwrap_or(u64::MAX);
+        let mut sorted = at.clone();
+        sorted.sort_by_key(|&i| content[i].slot.map(|s| s.key.resolve(first_tool_use)));
+        for (p, old) in at.into_iter().zip(sorted) {
+            order[p] = old;
+        }
+    }
+    let mut cells: Vec<Option<WireBlock>> = content.into_iter().map(Some).collect();
+    order
+        .into_iter()
+        .map(|old| cells[old].take().expect("each position is used once"))
+        .collect()
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -319,18 +912,25 @@ fn is_blank(text: &str) -> bool {
     text.trim().is_empty()
 }
 
+/// `true` when a part of a `UserMessage` gives a block that is not a tool
+/// result. Only text that is not blank does: the translator drops blank
+/// text, provider data and the unsupported parts.
+fn user_part_ends_source(part: &ContentPart) -> bool {
+    matches!(part, ContentPart::Text { text } if !is_blank(text))
+}
+
 /// `true` when every `ToolUse` id in the trailing run of assistant messages
 /// has a matching `ToolResult` in `results`. Converse joins adjacent assistant
 /// messages into one turn, so the whole run is one round. Also `true` when the
 /// last message is not an assistant message, so the results then flush as
 /// before.
-fn round_is_answered(messages: &[Message], results: &[ContentBlock]) -> bool {
+fn round_is_answered(messages: &[WireMessage], results: &[ContentBlock]) -> bool {
     messages
         .iter()
         .rev()
         .take_while(|m| m.role == ConversationRole::Assistant)
         .flat_map(|m| m.content.iter())
-        .filter_map(|b| match b {
+        .filter_map(|b| match &b.block {
             ContentBlock::ToolUse(tu) => Some(tu.tool_use_id.as_str()),
             _ => None,
         })
@@ -417,6 +1017,22 @@ pub(crate) fn messages_to_wire_json(tm: &TranslatedMessages) -> Value {
                             "toolUseId": tr.tool_use_id,
                             "content": result_text,
                         })
+                    }
+                    ContentBlock::ReasoningContent(rc) => {
+                        use aws_sdk_bedrockruntime::types::ReasoningContentBlock;
+                        use base64::Engine as _;
+                        match rc {
+                            ReasoningContentBlock::ReasoningText(t) => json!({
+                                "type": "reasoning_text",
+                                "text": t.text(),
+                                "signature": t.signature(),
+                            }),
+                            ReasoningContentBlock::RedactedContent(b) => json!({
+                                "type": "redacted",
+                                "data": base64::engine::general_purpose::STANDARD.encode(b.as_ref()),
+                            }),
+                            _ => json!({"type": "unknown"}),
+                        }
                     }
                     _ => json!({"type": "unknown"}),
                 })
@@ -1422,5 +2038,105 @@ mod tests {
         let out = wire(&with).unwrap();
         assert_eq!(out, wire(&without).unwrap());
         assert!(!out.to_string().contains("SIG_A"));
+    }
+
+    // ── split_plan (SMA-854) ──────────────────────────────────────────────
+
+    #[test]
+    fn split_plan_cuts_by_the_byte_counts() {
+        let plan = split_plan("A{}B", &[(0, 3), (2, 1)], &[1], &[1]).unwrap();
+        assert_eq!(plan, vec![(0, 0..3), (2, 3..4)]);
+    }
+
+    #[test]
+    fn split_plan_refuses_indexes_that_do_not_increase() {
+        assert_eq!(
+            split_plan("AB", &[(2, 1), (1, 1)], &[], &[]),
+            Err(SplitRefusal::NotIncreasing)
+        );
+    }
+
+    #[test]
+    fn split_plan_refuses_a_text_index_that_is_a_block_index() {
+        assert_eq!(
+            split_plan("AB", &[(0, 1), (1, 1)], &[1], &[1]),
+            Err(SplitRefusal::IndexCollision)
+        );
+    }
+
+    #[test]
+    fn split_plan_refuses_a_byte_sum_that_differs() {
+        assert_eq!(
+            split_plan("A{}B", &[(0, 2), (2, 1)], &[1], &[1]),
+            Err(SplitRefusal::SumMismatch)
+        );
+    }
+
+    #[test]
+    fn split_plan_refuses_a_cut_inside_a_char() {
+        assert_eq!(
+            split_plan("\u{e4}", &[(0, 1), (2, 1)], &[1], &[1]),
+            Err(SplitRefusal::NotCharBoundary)
+        );
+    }
+
+    #[test]
+    fn split_plan_merges_a_blank_piece_into_the_next_piece() {
+        // Text "A" (0), block (1), "\n\n" (2), "B" (3), toolUse (4).
+        let plan = split_plan("A\n\nB", &[(0, 1), (2, 2), (3, 1)], &[1, 4], &[1]).unwrap();
+        assert_eq!(plan, vec![(0, 0..1), (3, 1..4)]);
+    }
+
+    #[test]
+    fn split_plan_merges_a_blank_piece_into_the_previous_piece() {
+        // Text "A" (0), block (1), "B" (2), " " (3), toolUse (4).
+        let plan = split_plan("AB ", &[(0, 1), (2, 1), (3, 1)], &[1, 4], &[1]).unwrap();
+        assert_eq!(plan, vec![(0, 0..1), (2, 1..3)]);
+    }
+
+    #[test]
+    fn split_plan_merges_across_a_tool_use_index() {
+        // Text "A" (0), toolUse (1), " " (2), block (3), "B" (4).
+        let plan = split_plan("A B", &[(0, 1), (2, 1), (4, 1)], &[1, 3], &[3]).unwrap();
+        assert_eq!(plan, vec![(0, 0..2), (4, 2..3)]);
+    }
+
+    #[test]
+    fn split_plan_merges_several_blank_pieces() {
+        // " " (0), "" (2), "A" (3), block (4), "B" (5), "\n" (6).
+        let plan = split_plan(
+            " AB\n",
+            &[(0, 1), (2, 0), (3, 1), (5, 1), (6, 1)],
+            &[4],
+            &[4],
+        )
+        .unwrap();
+        assert_eq!(plan, vec![(3, 0..2), (5, 2..4)]);
+    }
+
+    #[test]
+    fn split_plan_skips_a_zero_byte_position() {
+        assert_eq!(
+            split_plan("Hi", &[(0, 0), (2, 2)], &[1], &[1]),
+            Ok(vec![(2, 0..2)])
+        );
+    }
+
+    #[test]
+    fn split_plan_refuses_a_blank_piece() {
+        assert_eq!(
+            split_plan("Hi\n\n", &[(0, 2), (2, 2)], &[1], &[1]),
+            Err(SplitRefusal::BlankPiece)
+        );
+        // A blank piece between a block and a toolUse, with no later text.
+        assert_eq!(
+            split_plan("A ", &[(0, 1), (2, 1)], &[1, 3], &[1]),
+            Err(SplitRefusal::BlankPiece)
+        );
+        // Only blank pieces.
+        assert_eq!(
+            split_plan("  ", &[(0, 1), (2, 1)], &[1], &[1]),
+            Err(SplitRefusal::BlankPiece)
+        );
     }
 }

@@ -26,7 +26,7 @@
 //! `MessageStop`, `Usage` is emitted immediately on `Metadata` and `Finish`
 //! is emitted immediately on `MessageStop`, which also satisfies the contract.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use aws_sdk_bedrockruntime::types::{
     ContentBlockDelta, ContentBlockStart, ConverseStreamOutput, ReasoningContentBlockDelta,
@@ -34,6 +34,7 @@ use aws_sdk_bedrockruntime::types::{
 };
 use paigasus_helikon_core::{FinishReason, ModelError, ModelEvent};
 
+use crate::provider_data::{BedrockData, ReasoningBlock};
 use crate::translate::tools::SYNTHESIZED_TOOL_NAME;
 
 // ── internal block state ──────────────────────────────────────────────────────
@@ -57,6 +58,18 @@ enum BlockState {
         /// `ToolCallDelta`; its input is remapped to `TokenDelta`s.
         synthesized: bool,
     },
+}
+
+/// The parts of one reasoning block, gathered from its deltas.
+#[derive(Debug, Default)]
+struct ReasoningState {
+    text: String,
+    signature: String,
+    redacted: Vec<u8>,
+    /// A `Text` or `Signature` delta came, also an empty one.
+    saw_text: bool,
+    /// A `RedactedContent` delta came.
+    saw_redacted: bool,
 }
 
 // ── public translator ─────────────────────────────────────────────────────────
@@ -101,6 +114,18 @@ pub struct StreamTranslator {
     metadata_seen: bool,
     /// `true` once a terminal event (`Finish` or an `Err`) was produced.
     terminal_emitted: bool,
+    /// Whether to write `ProviderData` events for the round trip (Claude family).
+    keep_reasoning: bool,
+    /// `content_block_index` → reasoning block under construction.
+    reasoning: HashMap<i32, ReasoningState>,
+    /// `content_block_index` → UTF-8 bytes of the text block.
+    text_bytes: HashMap<i32, u64>,
+    /// Indexes of `toolUse` blocks that already have a position record.
+    positioned: HashSet<i32>,
+    /// Position records that wait for the first reasoning `block` record.
+    waiting: Vec<ModelEvent>,
+    /// `true` once a reasoning `block` record went out.
+    block_emitted: bool,
 }
 
 impl StreamTranslator {
@@ -131,6 +156,13 @@ impl StreamTranslator {
         self
     }
 
+    /// Tell the translator to keep the reasoning blocks of the response as
+    /// `ProviderData` events. Only the Claude family needs this.
+    pub(crate) fn keep_reasoning(mut self, keep: bool) -> Self {
+        self.keep_reasoning = keep;
+        self
+    }
+
     /// Consume one `ConverseStreamOutput` event and return zero or more
     /// `ModelEvent`s (or `ModelError`s) produced by it.
     pub fn consume(&mut self, ev: ConverseStreamOutput) -> Vec<Result<ModelEvent, ModelError>> {
@@ -157,6 +189,9 @@ impl StreamTranslator {
                         );
                     }
                     out.push(Ok(event));
+                }
+                if self.keep_reasoning {
+                    self.close_block(idx, &mut out);
                 }
             }
 
@@ -215,6 +250,9 @@ impl StreamTranslator {
                     Some(_) | None => {
                         // Text or unknown start: record as text block.
                         self.blocks.insert(idx, BlockState::Text);
+                        if self.keep_reasoning {
+                            self.text_bytes.entry(idx).or_insert(0);
+                        }
                     }
                 }
             }
@@ -225,6 +263,9 @@ impl StreamTranslator {
                 match e.delta() {
                     Some(ContentBlockDelta::Text(text)) => {
                         out.push(Ok(ModelEvent::TokenDelta { text: text.clone() }));
+                        if self.keep_reasoning {
+                            *self.text_bytes.entry(idx).or_insert(0) += text.len() as u64;
+                        }
                     }
                     Some(ContentBlockDelta::ToolUse(tu_delta)) => {
                         let input = tu_delta.input().to_owned();
@@ -258,22 +299,35 @@ impl StreamTranslator {
                     Some(ContentBlockDelta::ReasoningContent(rc)) => match rc {
                         ReasoningContentBlockDelta::Text(text) => {
                             out.push(Ok(ModelEvent::ReasoningDelta { text: text.clone() }));
+                            if self.keep_reasoning {
+                                let state = self.reasoning.entry(idx).or_default();
+                                state.text.push_str(text);
+                                state.saw_text = true;
+                            }
                         }
-                        ReasoningContentBlockDelta::Signature(_) => {
-                            // Signature is a round-trip token for multi-turn
-                            // extended-thinking; we drop it here (not yet
-                            // plumbed through the session layer).
-                            tracing::debug!(
-                                target: "paigasus::bedrock::stream",
-                                "reasoning signature delta dropped (round-trip not yet supported)",
-                            );
+                        ReasoningContentBlockDelta::Signature(sig) => {
+                            if self.keep_reasoning {
+                                let state = self.reasoning.entry(idx).or_default();
+                                state.signature.push_str(sig);
+                                state.saw_text = true;
+                            } else {
+                                tracing::debug!(
+                                    target: "paigasus::bedrock::stream",
+                                    "reasoning signature delta dropped (not the Claude family)",
+                                );
+                            }
                         }
-                        ReasoningContentBlockDelta::RedactedContent(_) => {
-                            // Encrypted reasoning blob — provider-opaque, drop.
-                            tracing::debug!(
-                                target: "paigasus::bedrock::stream",
-                                "reasoning redacted-content delta dropped",
-                            );
+                        ReasoningContentBlockDelta::RedactedContent(bytes) => {
+                            if self.keep_reasoning {
+                                let state = self.reasoning.entry(idx).or_default();
+                                state.redacted.extend_from_slice(bytes.as_ref());
+                                state.saw_redacted = true;
+                            } else {
+                                tracing::debug!(
+                                    target: "paigasus::bedrock::stream",
+                                    "reasoning redacted-content delta dropped (not the Claude family)",
+                                );
+                            }
                         }
                         _ => {
                             // Forward-compat: ignore unknown reasoning variants.
@@ -345,6 +399,81 @@ impl StreamTranslator {
     }
 
     // ── private helpers ───────────────────────────────────────────────────────
+
+    /// Handle a content-block stop for the round trip: write the reasoning
+    /// block, the text position and the tool-use position of block `idx`.
+    ///
+    /// A position record waits in `waiting` until the first reasoning `block`
+    /// record went out, so that no position record comes before it.
+    fn close_block(&mut self, idx: i32, out: &mut Vec<Result<ModelEvent, ModelError>>) {
+        let Ok(index) = u32::try_from(idx) else {
+            tracing::debug!(
+                target: "paigasus::bedrock::stream",
+                index = idx,
+                "negative content block index; nothing recorded",
+            );
+            return;
+        };
+        if let Some(state) = self.reasoning.remove(&idx) {
+            if state.saw_text && state.saw_redacted {
+                tracing::debug!(
+                    target: "paigasus::bedrock::stream",
+                    index = idx,
+                    "reasoning block with text and redacted parts; not kept",
+                );
+            } else {
+                let block = if state.saw_redacted {
+                    ReasoningBlock::redacted(&state.redacted)
+                } else {
+                    ReasoningBlock::ReasoningText {
+                        text: state.text,
+                        signature: state.signature,
+                    }
+                };
+                if block.is_valid() {
+                    out.push(Ok(BedrockData::Block { index, block }.into_event(None)));
+                    self.block_emitted = true;
+                    out.extend(self.waiting.drain(..).map(Ok));
+                } else {
+                    tracing::debug!(
+                        target: "paigasus::bedrock::stream",
+                        index = idx,
+                        block_type = block.type_name(),
+                        "reasoning block is not valid; not kept",
+                    );
+                }
+            }
+        }
+        if let Some(bytes) = self.text_bytes.remove(&idx) {
+            self.record(BedrockData::Text { index, bytes }.into_event(None), out);
+        }
+        let call_id = match self.blocks.get(&idx) {
+            Some(BlockState::ToolUse {
+                call_id,
+                name_emitted: true,
+                synthesized: false,
+                ..
+            }) => Some(call_id.clone()),
+            _ => None,
+        };
+        if let Some(call_id) = call_id {
+            if self.positioned.insert(idx) {
+                self.record(
+                    BedrockData::ToolUse { index }.into_event(Some(call_id)),
+                    out,
+                );
+            }
+        }
+    }
+
+    /// Push a position record, or hold it until a reasoning `block` went out.
+    fn record(&mut self, event: ModelEvent, out: &mut Vec<Result<ModelEvent, ModelError>>) {
+        if self.block_emitted {
+            out.push(Ok(event));
+        } else {
+            self.waiting.push(event);
+        }
+    }
 
     /// Build the zero-delta `ToolCallDelta` for the tool block at `idx`.
     ///
@@ -442,6 +571,16 @@ impl StreamTranslator {
             }),
         };
         let mut out = Vec::new();
+        if !self.reasoning.is_empty() {
+            let mut indexes: Vec<i32> = self.reasoning.keys().copied().collect();
+            indexes.sort_unstable();
+            tracing::debug!(
+                target: "paigasus::bedrock::stream",
+                count = indexes.len(),
+                ?indexes,
+                "reasoning block with no stop; not kept",
+            );
+        }
         // Safety net: a tool block that never got its block stop still has no
         // name on the wire. Name it before the terminal `Finish(ToolCalls)`.
         if matches!(
@@ -476,6 +615,34 @@ impl StreamTranslator {
                     out.push(Ok(delta));
                 }
             }
+            // A real tool call that never got its block stop still needs its
+            // position record. It goes out once, after its name.
+            if self.keep_reasoning {
+                let mut open: Vec<(i32, String)> = self
+                    .blocks
+                    .iter()
+                    .filter_map(|(idx, block)| match block {
+                        BlockState::ToolUse {
+                            call_id,
+                            name_emitted: true,
+                            synthesized: false,
+                            ..
+                        } if !self.positioned.contains(idx) => Some((*idx, call_id.clone())),
+                        _ => None,
+                    })
+                    .collect();
+                open.sort_unstable();
+                for (idx, call_id) in open {
+                    let Ok(index) = u32::try_from(idx) else {
+                        continue;
+                    };
+                    self.positioned.insert(idx);
+                    self.record(
+                        BedrockData::ToolUse { index }.into_event(Some(call_id)),
+                        &mut out,
+                    );
+                }
+            }
         }
         out.push(finish);
         self.terminal_emitted = true;
@@ -496,6 +663,7 @@ mod tests {
     use paigasus_helikon_core::{FinishReason, ModelError, ModelEvent};
 
     use super::StreamTranslator;
+    use crate::provider_data::{BedrockData, ReasoningBlock};
     use crate::translate::tools::{LEGACY_SYNTHESIZED_TOOL_NAME, SYNTHESIZED_TOOL_NAME};
 
     // ── helpers ───────────────────────────────────────────────────────────────
@@ -599,6 +767,65 @@ mod tests {
             out.extend(t.consume(ev));
         }
         out
+    }
+
+    fn reasoning_signature(idx: i32, sig: &str) -> ConverseStreamOutput {
+        ConverseStreamOutput::ContentBlockDelta(
+            ContentBlockDeltaEvent::builder()
+                .delta(ContentBlockDelta::ReasoningContent(
+                    ReasoningContentBlockDelta::Signature(sig.to_owned()),
+                ))
+                .content_block_index(idx)
+                .build()
+                .unwrap(),
+        )
+    }
+
+    fn reasoning_redacted(idx: i32, bytes: &[u8]) -> ConverseStreamOutput {
+        ConverseStreamOutput::ContentBlockDelta(
+            ContentBlockDeltaEvent::builder()
+                .delta(ContentBlockDelta::ReasoningContent(
+                    ReasoningContentBlockDelta::RedactedContent(aws_smithy_types::Blob::new(
+                        bytes.to_vec(),
+                    )),
+                ))
+                .content_block_index(idx)
+                .build()
+                .unwrap(),
+        )
+    }
+
+    /// Drive a translator with `keep_reasoning` on (the Claude family).
+    fn run_claude(events: Vec<ConverseStreamOutput>) -> Vec<Result<ModelEvent, ModelError>> {
+        run_claude_with(StreamTranslator::new(false).keep_reasoning(true), events)
+    }
+
+    fn run_claude_with(
+        mut t: StreamTranslator,
+        events: Vec<ConverseStreamOutput>,
+    ) -> Vec<Result<ModelEvent, ModelError>> {
+        let mut out = Vec::new();
+        for ev in events {
+            out.extend(t.consume(ev));
+        }
+        out
+    }
+
+    /// Parse each bedrock `ProviderData` event. Never assert on `{:?}` of SDK types.
+    fn data_of(out: &[Result<ModelEvent, ModelError>]) -> Vec<(BedrockData, Option<String>)> {
+        out.iter()
+            .filter_map(|e| match e {
+                Ok(ModelEvent::ProviderData {
+                    provider,
+                    call_id,
+                    data,
+                }) if provider == "bedrock" => Some((
+                    serde_json::from_value::<BedrockData>(data.clone()).unwrap(),
+                    call_id.clone(),
+                )),
+                _ => None,
+            })
+            .collect()
     }
 
     // ── tests ─────────────────────────────────────────────────────────────────
@@ -782,20 +1009,352 @@ mod tests {
         }
     }
 
-    /// Reasoning Signature delta is silently dropped — no event emitted.
+    /// A signature delta alone emits no event, with the flag on or off.
     #[test]
-    fn reasoning_signature_delta_is_dropped() {
-        let sig_ev = ConverseStreamOutput::ContentBlockDelta(
-            ContentBlockDeltaEvent::builder()
-                .delta(ContentBlockDelta::ReasoningContent(
-                    ReasoningContentBlockDelta::Signature("sig-abc".to_owned()),
-                ))
-                .content_block_index(0)
-                .build()
-                .unwrap(),
+    fn signature_delta_alone_emits_no_event_until_stop() {
+        assert!(run(false, vec![reasoning_signature(0, "SIG_FAKE_1")]).is_empty());
+        assert!(run_claude(vec![reasoning_signature(0, "SIG_FAKE_1")]).is_empty());
+    }
+
+    fn sonnet_shape() -> Vec<ConverseStreamOutput> {
+        vec![
+            reasoning_delta(0, ""),
+            reasoning_signature(0, "SIG_FAKE_1"),
+            content_block_stop(0),
+            text_delta(1, "Hi"),
+            content_block_stop(1),
+            tool_use_start(2, "t1", "lookup"),
+            tool_delta(2, "{}"),
+            content_block_stop(2),
+            message_stop(StopReason::ToolUse),
+            metadata(5, 3, None),
+        ]
+    }
+
+    fn block_text(index: u32, text: &str, signature: &str) -> BedrockData {
+        BedrockData::Block {
+            index,
+            block: ReasoningBlock::ReasoningText {
+                text: text.to_owned(),
+                signature: signature.to_owned(),
+            },
+        }
+    }
+
+    fn sonnet_expectation() -> Vec<(BedrockData, Option<String>)> {
+        vec![
+            (block_text(0, "", "SIG_FAKE_1"), None),
+            (BedrockData::Text { index: 1, bytes: 2 }, None),
+            (BedrockData::ToolUse { index: 2 }, Some("t1".to_owned())),
+        ]
+    }
+
+    #[test]
+    fn sonnet_shape_keeps_block_text_and_tool_use() {
+        let out = run_claude(sonnet_shape());
+        assert_eq!(data_of(&out), sonnet_expectation());
+        let deltas: Vec<_> = out
+            .iter()
+            .filter_map(|e| match e {
+                Ok(ModelEvent::ReasoningDelta { text }) => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(deltas, vec![String::new()]);
+        assert!(matches!(
+            out.last().unwrap().as_ref().unwrap(),
+            ModelEvent::Finish { reason } if *reason == FinishReason::ToolCalls
+        ));
+    }
+
+    #[test]
+    fn haiku_shape_joins_many_text_deltas() {
+        let mut events: Vec<_> = (0..25).map(|_| reasoning_delta(0, "ab")).collect();
+        events.extend([
+            reasoning_signature(0, "SIG_FAKE_1"),
+            content_block_stop(0),
+            text_delta(1, "Hi"),
+            content_block_stop(1),
+            tool_use_start(2, "t1", "lookup"),
+            tool_delta(2, "{}"),
+            content_block_stop(2),
+            message_stop(StopReason::ToolUse),
+            metadata(5, 3, None),
+        ]);
+        let out = run_claude(events);
+        let data = data_of(&out);
+        assert_eq!(data[0].0, block_text(0, &"ab".repeat(25), "SIG_FAKE_1"));
+        let n = out
+            .iter()
+            .filter(|e| matches!(e, Ok(ModelEvent::ReasoningDelta { .. })))
+            .count();
+        assert_eq!(n, 25);
+    }
+
+    #[test]
+    fn redacted_blocks_then_tool_use() {
+        let mut events = Vec::new();
+        for i in 0..3 {
+            events.push(reasoning_redacted(i, b"FAKE_REDACTED_1"));
+            events.push(content_block_stop(i));
+        }
+        events.extend([
+            tool_use_start(3, "t1", "lookup"),
+            tool_delta(3, "{}"),
+            content_block_stop(3),
+        ]);
+        let data = data_of(&run_claude(events));
+        let redacted = |i| {
+            (
+                BedrockData::Block {
+                    index: i,
+                    block: ReasoningBlock::Redacted {
+                        data: "RkFLRV9SRURBQ1RFRF8x".to_owned(),
+                    },
+                },
+                None,
+            )
+        };
+        assert_eq!(
+            data,
+            vec![
+                redacted(0),
+                redacted(1),
+                redacted(2),
+                (BedrockData::ToolUse { index: 3 }, Some("t1".to_owned())),
+            ]
         );
-        let out = run(false, vec![sig_ev]);
-        assert!(out.is_empty(), "signature delta should produce no event");
+    }
+
+    #[test]
+    fn text_around_reasoning_records_two_counts() {
+        let events = vec![
+            text_delta(0, "A"),
+            content_block_stop(0),
+            reasoning_delta(1, "r"),
+            reasoning_signature(1, "SIG_FAKE_1"),
+            content_block_stop(1),
+            text_delta(2, "BC"),
+            content_block_stop(2),
+        ];
+        let data: Vec<_> = data_of(&run_claude(events))
+            .into_iter()
+            .map(|(d, _)| d)
+            .collect();
+        assert_eq!(
+            data,
+            vec![
+                block_text(1, "r", "SIG_FAKE_1"),
+                BedrockData::Text { index: 0, bytes: 1 },
+                BedrockData::Text { index: 2, bytes: 2 },
+            ]
+        );
+    }
+
+    #[test]
+    fn reasoning_without_signature_writes_nothing() {
+        let events = vec![
+            reasoning_delta(0, "thinking"),
+            content_block_stop(0),
+            text_delta(1, "Hi"),
+            content_block_stop(1),
+        ];
+        assert!(data_of(&run_claude(events)).is_empty());
+    }
+
+    #[test]
+    fn reasoning_without_stop_is_not_kept() {
+        let events = vec![
+            reasoning_delta(0, "thinking"),
+            reasoning_signature(0, "SIG_FAKE_1"),
+            message_stop(StopReason::EndTurn),
+            metadata(5, 3, None),
+        ];
+        let out = run_claude(events);
+        assert!(data_of(&out).is_empty());
+        assert!(matches!(
+            out.last().unwrap().as_ref().unwrap(),
+            ModelEvent::Finish { .. }
+        ));
+    }
+
+    #[test]
+    fn mixed_reasoning_and_redacted_is_not_kept() {
+        let events = vec![
+            reasoning_signature(0, "SIG_FAKE_1"),
+            reasoning_redacted(0, b"FAKE_REDACTED_1"),
+            content_block_stop(0),
+        ];
+        assert!(data_of(&run_claude(events)).is_empty());
+    }
+
+    #[test]
+    fn repeated_stop_adds_nothing() {
+        let mut events = sonnet_shape();
+        // Insert the repeated stops before the message stop.
+        let tail = events.split_off(8);
+        events.push(content_block_stop(2));
+        events.push(content_block_stop(1));
+        events.extend(tail);
+        assert_eq!(data_of(&run_claude(events)), sonnet_expectation());
+    }
+
+    #[test]
+    fn tool_use_without_input_delta_gets_position_after_name() {
+        let events = vec![
+            reasoning_delta(0, "r"),
+            reasoning_signature(0, "SIG_FAKE_1"),
+            content_block_stop(0),
+            tool_use_start(1, "t1", "ping"),
+            content_block_stop(1),
+        ];
+        let out = run_claude(events);
+        let name_pos = out
+            .iter()
+            .position(|e| {
+                matches!(
+                    e,
+                    Ok(ModelEvent::ToolCallDelta { name: Some(n), .. }) if n == "ping"
+                )
+            })
+            .expect("name delta");
+        let pos_pos = out
+            .iter()
+            .position(|e| {
+                matches!(
+                    e,
+                    Ok(ModelEvent::ProviderData { call_id: Some(c), .. }) if c == "t1"
+                )
+            })
+            .expect("tool use position");
+        assert!(name_pos < pos_pos);
+    }
+
+    #[test]
+    fn no_reasoning_writes_no_provider_data() {
+        let events = || {
+            vec![
+                text_delta(0, "Hi"),
+                content_block_stop(0),
+                tool_use_start(1, "t1", "lookup"),
+                tool_delta(1, "{}"),
+                content_block_stop(1),
+                message_stop(StopReason::ToolUse),
+                metadata(5, 3, None),
+            ]
+        };
+        let claude = run_claude(events());
+        assert!(!claude
+            .iter()
+            .any(|e| matches!(e, Ok(ModelEvent::ProviderData { .. }))));
+        let plain = run(false, events());
+        assert_eq!(format!("{claude:?}"), format!("{plain:?}"));
+    }
+
+    #[test]
+    fn interleaved_reasoning_keeps_each_block() {
+        let events = vec![
+            reasoning_delta(0, "a"),
+            reasoning_signature(0, "SIG_FAKE_1"),
+            content_block_stop(0),
+            tool_use_start(1, "t1", "lookup"),
+            tool_delta(1, "{}"),
+            content_block_stop(1),
+            reasoning_delta(2, "b"),
+            reasoning_signature(2, "SIG_FAKE_2"),
+            content_block_stop(2),
+            tool_use_start(3, "t2", "lookup"),
+            tool_delta(3, "{}"),
+            content_block_stop(3),
+        ];
+        assert_eq!(
+            data_of(&run_claude(events)),
+            vec![
+                (block_text(0, "a", "SIG_FAKE_1"), None),
+                (BedrockData::ToolUse { index: 1 }, Some("t1".to_owned())),
+                (block_text(2, "b", "SIG_FAKE_2"), None),
+                (BedrockData::ToolUse { index: 3 }, Some("t2".to_owned())),
+            ]
+        );
+    }
+
+    #[test]
+    fn unclosed_tool_call_gets_its_position_at_the_terminal() {
+        let events = vec![
+            reasoning_delta(0, "a"),
+            reasoning_signature(0, "SIG_FAKE_1"),
+            content_block_stop(0),
+            tool_use_start(1, "tA", "lookup"),
+            tool_delta(1, "{}"),
+            reasoning_delta(2, "b"),
+            reasoning_signature(2, "SIG_FAKE_2"),
+            content_block_stop(2),
+            tool_use_start(3, "tB", "lookup"),
+            tool_delta(3, "{}"),
+            content_block_stop(3),
+            message_stop(StopReason::ToolUse),
+            metadata(1, 1, None),
+        ];
+        let out = run_claude(events);
+        let mut positions: Vec<(u32, String)> = data_of(&out)
+            .into_iter()
+            .filter_map(|(d, id)| match d {
+                BedrockData::ToolUse { index } => Some((index, id.expect("call id"))),
+                _ => None,
+            })
+            .collect();
+        positions.sort();
+        assert_eq!(positions, vec![(1, "tA".to_owned()), (3, "tB".to_owned())]);
+        // The record of the unclosed call comes before the terminal Finish.
+        let last_data = out
+            .iter()
+            .rposition(|e| matches!(e, Ok(ModelEvent::ProviderData { .. })))
+            .expect("a provider data event");
+        let finish = out
+            .iter()
+            .position(|e| matches!(e, Ok(ModelEvent::Finish { .. })))
+            .expect("a finish event");
+        assert!(last_data < finish);
+    }
+
+    #[test]
+    fn synthesized_tool_has_no_position_and_no_count() {
+        let events = vec![
+            reasoning_delta(0, "a"),
+            reasoning_signature(0, "SIG_FAKE_1"),
+            content_block_stop(0),
+            tool_use_start(1, "s", SYNTHESIZED_TOOL_NAME),
+            tool_delta(1, "{\"a\":1}"),
+            content_block_stop(1),
+        ];
+        let out = run_claude_with(StreamTranslator::new(true).keep_reasoning(true), events);
+        assert_eq!(
+            data_of(&out),
+            vec![(block_text(0, "a", "SIG_FAKE_1"), None)]
+        );
+    }
+
+    #[test]
+    fn other_family_keeps_nothing() {
+        let out = run(false, sonnet_shape());
+        assert!(!out
+            .iter()
+            .any(|e| matches!(e, Ok(ModelEvent::ProviderData { .. }))));
+        assert!(out
+            .iter()
+            .any(|e| matches!(e, Ok(ModelEvent::ReasoningDelta { .. }))));
+    }
+
+    #[test]
+    fn stop_after_terminal_is_ignored() {
+        let events = vec![
+            reasoning_delta(0, "a"),
+            reasoning_signature(0, "SIG_FAKE_1"),
+            message_stop(StopReason::EndTurn),
+            metadata(5, 3, None),
+            content_block_stop(0),
+        ];
+        assert!(data_of(&run_claude(events)).is_empty());
     }
 
     /// MaxTokens → Finish(Length).
