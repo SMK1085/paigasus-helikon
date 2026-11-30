@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `input_tokens` now includes cache reads and cache writes, as the core `TokenUsage` contract says. `cache_creation_input_tokens` now reports Bedrock `cacheWriteInputTokens`.
+
 ### Upgrade notes
 
 Requires paigasus-helikon-core 0.9. No change to this crate's API.

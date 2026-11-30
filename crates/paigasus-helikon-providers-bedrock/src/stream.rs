@@ -354,13 +354,19 @@ impl StreamTranslator {
             ConverseStreamOutput::Metadata(e) => {
                 self.metadata_seen = true;
                 if let Some(usage) = e.usage() {
+                    // Bedrock `inputTokens` excludes cache reads and cache writes.
+                    // The core contract says `input_tokens` includes both.
+                    let uncached = usage.input_tokens().max(0) as u32;
+                    let read = usage.cache_read_input_tokens().map(|n| n.max(0) as u32);
+                    let write = usage.cache_write_input_tokens().map(|n| n.max(0) as u32);
+                    let input_tokens = uncached
+                        .saturating_add(read.unwrap_or(0))
+                        .saturating_add(write.unwrap_or(0));
                     out.push(Ok(ModelEvent::Usage {
-                        input_tokens: usage.input_tokens().max(0) as u32,
+                        input_tokens,
                         output_tokens: usage.output_tokens().max(0) as u32,
-                        cached_input_tokens: usage
-                            .cache_read_input_tokens()
-                            .map(|n| n.max(0) as u32),
-                        cache_creation_input_tokens: None,
+                        cached_input_tokens: read,
+                        cache_creation_input_tokens: write,
                         reasoning_tokens: None,
                     }));
                 }
@@ -728,12 +734,24 @@ mod tests {
     }
 
     fn metadata(input: i32, output: i32, cached: Option<i32>) -> ConverseStreamOutput {
+        metadata_rw(input, output, cached, None)
+    }
+
+    fn metadata_rw(
+        input: i32,
+        output: i32,
+        read: Option<i32>,
+        write: Option<i32>,
+    ) -> ConverseStreamOutput {
         let mut b = TokenUsage::builder()
             .input_tokens(input)
             .output_tokens(output)
-            .total_tokens(input + output);
-        if let Some(c) = cached {
+            .total_tokens(input.saturating_add(output));
+        if let Some(c) = read {
             b = b.cache_read_input_tokens(c);
+        }
+        if let Some(w) = write {
+            b = b.cache_write_input_tokens(w);
         }
         let usage = b.build().unwrap();
         ConverseStreamOutput::Metadata(ConverseStreamMetadataEvent::builder().usage(usage).build())
@@ -877,10 +895,62 @@ mod tests {
         }
     }
 
-    /// Cached tokens round-trip through Usage.
+    /// Runs one Metadata event and returns (input, cached, creation).
+    fn usage_of(md: ConverseStreamOutput) -> (u32, Option<u32>, Option<u32>) {
+        let out = run(false, vec![message_stop(StopReason::EndTurn), md]);
+        match out[0].as_ref().unwrap() {
+            ModelEvent::Usage {
+                input_tokens,
+                cached_input_tokens,
+                cache_creation_input_tokens,
+                ..
+            } => (
+                *input_tokens,
+                *cached_input_tokens,
+                *cache_creation_input_tokens,
+            ),
+            other => panic!("expected Usage, got {other:?}"),
+        }
+    }
+
+    /// Write only: `inputTokens` 5 plus write 7 gives 12.
+    #[test]
+    fn usage_cache_write_only_counts_in_input() {
+        assert_eq!(
+            usage_of(metadata_rw(5, 1, None, Some(7))),
+            (12, None, Some(7))
+        );
+    }
+
+    /// Read and write: 5 + 10 + 7 = 22.
+    #[test]
+    fn usage_cache_read_and_write_count_in_input() {
+        assert_eq!(
+            usage_of(metadata_rw(5, 1, Some(10), Some(7))),
+            (22, Some(10), Some(7))
+        );
+    }
+
+    /// No cache fields: numbers unchanged and both cache fields `None`.
+    #[test]
+    fn usage_without_cache_fields_is_unchanged() {
+        assert_eq!(usage_of(metadata_rw(9, 1, None, None)), (9, None, None));
+    }
+
+    /// The sum clamps at `u32::MAX` and does not wrap.
+    #[test]
+    fn usage_input_sum_saturates_at_u32_max() {
+        let (input, read, write) =
+            usage_of(metadata_rw(i32::MAX, 1, Some(i32::MAX), Some(i32::MAX)));
+        assert_eq!(input, u32::MAX);
+        assert_eq!(read, Some(i32::MAX as u32));
+        assert_eq!(write, Some(i32::MAX as u32));
+    }
+
+    /// Cached tokens round-trip through Usage; reads count in the input total.
     #[test]
     fn metadata_with_cache_sets_cached_input_tokens() {
-        let events = vec![message_stop(StopReason::EndTurn), metadata(20, 8, Some(15))];
+        let events = vec![message_stop(StopReason::EndTurn), metadata(5, 8, Some(15))];
         let out = run(false, events);
         assert_eq!(out.len(), 2);
         match out[0].as_ref().unwrap() {
