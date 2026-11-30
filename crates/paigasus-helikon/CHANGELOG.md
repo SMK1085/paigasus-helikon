@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- The `bedrock` feature re-exports `paigasus-helikon-providers-bedrock` 0.4. Its types are new types. The facade's own API does not change.
+- Change your `paigasus-helikon` requirement to `0.11`.
+- If your `Cargo.toml` also requires `paigasus-helikon-providers-bedrock` directly, change it to `0.4`. Run `cargo tree -d` to find two copies of one crate.
+
 ## [0.10.7](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-v0.10.6...paigasus-helikon-v0.10.7) - 2026-11-29
 
 ### Other
