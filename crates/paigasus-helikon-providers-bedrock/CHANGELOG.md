@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- `BuildError` has a new variant with fields, `ThinkingBudgetNotBelowMaxTokens { budget_tokens, max_output_tokens }`. A cast of a `BuildError` value to an integer (`as isize`) no longer compiles. Use a `match` instead.
+- If your `Cargo.toml` also requires `paigasus-helikon`, change it to `0.11`.
+
 ## [0.3.13](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-bedrock-v0.3.12...paigasus-helikon-providers-bedrock-v0.3.13) - 2026-11-29
 
 ### Fixed
