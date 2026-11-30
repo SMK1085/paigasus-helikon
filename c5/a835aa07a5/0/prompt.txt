@@ -1,0 +1,1 @@
+Merge all open dependabot PRs, if one is red, fix it before merging. also check the deny run on main that is failing
