@@ -6,10 +6,12 @@
 
 use futures_util::StreamExt;
 use paigasus_helikon_core::{
-    CancellationToken, ContentPart, Item, Model, ModelEvent, ModelRequest, ProviderToolType,
-    ResponseFormat, ToolDef,
+    CacheBreakpoints, CacheHint, CacheTtl, CancellationToken, ContentPart, Item, Model, ModelEvent,
+    ModelRequest, ModelTurnAccumulator, ProviderToolType, ResponseFormat, ToolDef,
 };
-use paigasus_helikon_providers_anthropic::{AnthropicModel, CacheStrategy, PROVIDER_ID};
+use paigasus_helikon_providers_anthropic::{
+    AnthropicModel, CacheStrategy, Effort, ExtendedThinking, PROVIDER_ID,
+};
 
 fn skip_if_no_key() -> bool {
     if std::env::var("ANTHROPIC_API_KEY").is_err() {
@@ -362,4 +364,165 @@ async fn memory_typed_tool_smoke() {
             panic!("stream error: {e:?}");
         }
     }
+}
+
+/// Token counts of one model call: the last `Usage` event of its stream.
+#[derive(Debug, Clone, Copy, Default)]
+struct CallUsage {
+    cached: u32,
+    created: u32,
+}
+
+/// Run one agent run against the model: call the model until it makes no tool
+/// call (at most five calls). `history` holds the stored items of earlier runs,
+/// without the system item. Returns the items that the run added after its
+/// user message (model items and tool results), and the usage of each call.
+async fn cache_run(
+    model: &AnthropicModel,
+    label: &str,
+    system: &str,
+    history: &[Item],
+    user_message: Item,
+    with_after_message: bool,
+) -> (Vec<Item>, Vec<CallUsage>) {
+    // The system item is messages[0], so history item k is at index k + 1.
+    // The last stored item is history[len - 1], at index len.
+    let mut breakpoints = CacheBreakpoints::none().with_system();
+    if with_after_message {
+        breakpoints = breakpoints.with_after_message(history.len());
+    }
+    let breakpoints = breakpoints.with_last_message();
+    let hint = CacheHint::new(breakpoints, CacheTtl::FiveMinutes);
+
+    let mut messages = vec![Item::System {
+        content: vec![ContentPart::Text {
+            text: system.to_owned(),
+        }],
+    }];
+    messages.extend(history.iter().cloned());
+    messages.push(user_message);
+    let first_new = messages.len();
+
+    let mut usages = Vec::new();
+    for call_no in 1..=5 {
+        let req = req_with(messages.clone(), |r| {
+            r.model_settings.max_output_tokens = Some(2048);
+            r.model_settings.cache = Some(hint);
+            r.tools = vec![ToolDef::new(
+                "ping",
+                "Ping the service. Returns pong.",
+                serde_json::json!({"type": "object"}),
+            )];
+        });
+        let mut stream = model.invoke(req, CancellationToken::new()).await.unwrap();
+        let mut acc = ModelTurnAccumulator::new("root");
+        let mut last = CallUsage::default();
+        while let Some(ev) = stream.next().await {
+            let ev = ev.unwrap_or_else(|e| panic!("{label} call {call_no}: stream error: {e:?}"));
+            if let ModelEvent::Usage {
+                input_tokens,
+                output_tokens,
+                cached_input_tokens,
+                cache_creation_input_tokens,
+                ..
+            } = &ev
+            {
+                println!(
+                    "usage {label} call {call_no}: input={input_tokens} output={output_tokens} \
+                     cached={cached_input_tokens:?} created={cache_creation_input_tokens:?}"
+                );
+                last = CallUsage {
+                    cached: cached_input_tokens.unwrap_or(0),
+                    created: cache_creation_input_tokens.unwrap_or(0),
+                };
+            }
+            acc.observe(&ev);
+        }
+        usages.push(last);
+        let turn = acc
+            .finish()
+            .unwrap_or_else(|e| panic!("{label} call {call_no}: turn does not assemble: {e}"));
+        let calls: Vec<String> = turn
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::ToolCall { call_id, .. } => Some(call_id.clone()),
+                _ => None,
+            })
+            .collect();
+        messages.extend(turn.items);
+        if calls.is_empty() {
+            break;
+        }
+        for id in calls {
+            messages.push(result(&id));
+        }
+    }
+    (messages.split_off(first_new), usages)
+}
+
+/// The user message of a run with a memory part, and its stored form. The
+/// stored form (what the host keeps) has no memory part.
+fn run_user(memory: &str, event: &str) -> (Item, Item) {
+    let with_memory = Item::UserMessage {
+        content: vec![
+            ContentPart::Text {
+                text: format!("MEMORY: {memory}"),
+            },
+            ContentPart::Text {
+                text: event.to_owned(),
+            },
+        ],
+    };
+    (with_memory, user(event))
+}
+
+#[tokio::test]
+#[ignore]
+async fn live_cache_hint_reads_across_runs_with_tool_calls_and_thinking() {
+    if skip_if_no_key() {
+        return;
+    }
+    let model = AnthropicModel::messages("claude-sonnet-5-5")
+        .extended_thinking(ExtendedThinking::Adaptive)
+        .effort(Effort::Max)
+        .build()
+        .unwrap();
+    // About 6000 tokens: above every cache minimum.
+    let system = "You are a careful assistant. Follow the user instructions exactly. ".repeat(450);
+
+    let ask = |n: &str| {
+        format!("Call the ping tool once. Then reply with one short sentence. This is request {n}.")
+    };
+
+    // Run A.
+    let (a_msg, a_stored) = run_user("run A", &ask("A"));
+    let (a_items, a_usage) = cache_run(&model, "run A", &system, &[], a_msg, false).await;
+
+    // Run B: the stored form of run A, then a new user message.
+    let mut history = vec![a_stored];
+    history.extend(a_items);
+    let (b_msg, b_stored) = run_user("run B", &ask("B"));
+    let (b_items, b_usage) = cache_run(&model, "run B", &system, &history, b_msg, true).await;
+
+    // Run C: the stored form of runs A and B, then a new user message.
+    history.push(b_stored);
+    history.extend(b_items);
+    let (c_msg, _) = run_user("run C", &ask("C"));
+    let (_c_items, c_usage) = cache_run(&model, "run C", &system, &history, c_msg, true).await;
+
+    let (a1, b1, c1) = (a_usage[0], b_usage[0], c_usage[0]);
+    println!("first calls: A={a1:?} B={b1:?} C={c1:?}");
+    assert!(
+        b1.cached > 0,
+        "run B first call read no cache: {b1:?} (run A: {a1:?})"
+    );
+    assert!(
+        b1.created > 0,
+        "run B first call wrote no cache: {b1:?} (run A: {a1:?})"
+    );
+    assert!(
+        c1.cached > b1.cached,
+        "run C first call did not read more than run B: C={c1:?} B={b1:?}"
+    );
 }
