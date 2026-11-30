@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-v0.10.7...paigasus-helikon-v0.11.0) - 2026-11-30
+
+### Other
+
+- *(facade)* [**breaking**] SMA-846 move the facade to bedrock 0.4 ([#423](https://github.com/SMK1085/paigasus-helikon/pull/423))
+
 ### Upgrade notes
 
 - The `bedrock` feature re-exports `paigasus-helikon-providers-bedrock` 0.4. Its types are new types. The facade's own API does not change.
