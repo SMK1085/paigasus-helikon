@@ -238,6 +238,93 @@ pub struct ModelSettings {
     /// accumulation is out of scope for SMA-316; see follow-up ticket.
     /// Ignored by non-OpenAI-Responses providers.
     pub previous_response_id: Option<String>,
+    /// A per-request cache hint. A provider that supports it uses it in
+    /// place of its own cache setting for this request.
+    /// `after_message = Some(i)` marks the end of
+    /// `ModelRequest.messages[0..=i]`. Providers without prompt-cache
+    /// markers ignore it. `LlmAgent` puts the instructions at index 0 when
+    /// they are not empty, so the index of history item `k` is then `k + 1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<CacheHint>,
+}
+
+/// A per-request prompt-cache hint, carried in [`ModelSettings::cache`].
+///
+/// It names where a provider puts cache breakpoints and how long the cached
+/// prefix lives. A provider without prompt-cache markers ignores it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct CacheHint {
+    /// Where the provider places cache breakpoints.
+    pub breakpoints: CacheBreakpoints,
+    /// How long the cached prefix lives.
+    pub ttl: CacheTtl,
+}
+
+impl CacheHint {
+    /// Build a hint from its breakpoints and time to live.
+    pub const fn new(breakpoints: CacheBreakpoints, ttl: CacheTtl) -> Self {
+        Self { breakpoints, ttl }
+    }
+}
+
+/// The places in a request where a provider puts a cache breakpoint.
+///
+/// All places are off by default. Use the `with_*` methods to turn them on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct CacheBreakpoints {
+    /// Mark the end of the system prompt.
+    pub system: bool,
+    /// Mark the end of the last message in `ModelRequest.messages`.
+    pub last_message: bool,
+    /// Mark the end of `ModelRequest.messages[0..=i]` for `Some(i)`.
+    /// `LlmAgent` puts the instructions at index 0 when they are not empty,
+    /// so the index of history item `k` is then `k + 1`.
+    pub after_message: Option<usize>,
+}
+
+impl CacheBreakpoints {
+    /// No breakpoints.
+    pub const fn none() -> Self {
+        Self {
+            system: false,
+            last_message: false,
+            after_message: None,
+        }
+    }
+
+    /// Also mark the end of the system prompt.
+    pub const fn with_system(mut self) -> Self {
+        self.system = true;
+        self
+    }
+
+    /// Also mark the end of the last message.
+    pub const fn with_last_message(mut self) -> Self {
+        self.last_message = true;
+        self
+    }
+
+    /// Also mark the end of `ModelRequest.messages[0..=index]`.
+    pub const fn with_after_message(mut self, index: usize) -> Self {
+        self.after_message = Some(index);
+        self
+    }
+}
+
+/// How long a provider keeps a cached prefix.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum CacheTtl {
+    /// The provider's short lifetime (five minutes on Anthropic).
+    #[default]
+    FiveMinutes,
+    /// The provider's long lifetime (one hour on Anthropic).
+    OneHour,
 }
 
 impl ModelSettings {
@@ -310,13 +397,24 @@ pub enum ModelEvent {
     /// implementations MUST emit cumulative-within-turn usage.
     Usage {
         /// Prompt / input tokens consumed.
+        ///
+        /// `input_tokens` counts every prompt token, cached tokens included.
+        /// `cached_input_tokens` (cache reads) and
+        /// `cache_creation_input_tokens` (cache writes) are parts of
+        /// `input_tokens`. The uncached part is
+        /// `input_tokens - cached_input_tokens - cache_creation_input_tokens`.
         input_tokens: u32,
         /// Completion / output tokens generated.
         output_tokens: u32,
-        /// Cached input tokens (OpenAI prompt-caching, Anthropic
-        /// ephemeral cache). `None` when the provider does not report
+        /// Cached input tokens that the provider read from its cache (OpenAI
+        /// prompt-caching, Anthropic ephemeral cache). A part of
+        /// `input_tokens`. `None` when the provider does not report
         /// caching or none was hit.
         cached_input_tokens: Option<u32>,
+        /// Input tokens that the provider wrote to its cache. A part of
+        /// `input_tokens`. `None` when the provider does not report cache
+        /// writes.
+        cache_creation_input_tokens: Option<u32>,
         /// Reasoning tokens (OpenAI o1/o3/gpt-5; Anthropic extended
         /// thinking). `None` when the provider does not separate
         /// reasoning from output tokens.
@@ -409,7 +507,9 @@ pub struct ModelCapabilities {
     pub audio: bool,
     /// Provider supports prompt caching of repeated request prefixes.
     /// On OpenAI this is automatic prefix caching; on Anthropic it is
-    /// opt-in via the provider crate's `CacheStrategy`.
+    /// opt-in via the provider crate's `CacheStrategy`, which is the
+    /// default for every request. [`ModelSettings::cache`] (a
+    /// [`CacheHint`]) overrides it per request.
     pub prompt_caching: bool,
 }
 
@@ -767,12 +867,16 @@ impl ModelTurnAccumulator {
                 input_tokens,
                 output_tokens,
                 cached_input_tokens,
+                cache_creation_input_tokens,
                 reasoning_tokens,
             } => {
                 self.latest_usage = Some(crate::TokenUsage {
                     input_tokens: u64::from(*input_tokens),
                     output_tokens: u64::from(*output_tokens),
                     cached_input_tokens: cached_input_tokens.map(u64::from).unwrap_or(0),
+                    cache_creation_input_tokens: cache_creation_input_tokens
+                        .map(u64::from)
+                        .unwrap_or(0),
                     reasoning_tokens: reasoning_tokens.map(u64::from).unwrap_or(0),
                     total_tokens: u64::from(*input_tokens) + u64::from(*output_tokens),
                 });
@@ -912,6 +1016,7 @@ mod model_turn_tests {
             input_tokens: 10,
             output_tokens: 5,
             cached_input_tokens: None,
+            cache_creation_input_tokens: None,
             reasoning_tokens: None,
         });
         acc.observe(&ModelEvent::Finish {
@@ -1003,16 +1108,51 @@ mod model_turn_tests {
             input_tokens: 1,
             output_tokens: 1,
             cached_input_tokens: None,
+            cache_creation_input_tokens: None,
             reasoning_tokens: None,
         });
         acc.observe(&ModelEvent::Usage {
             input_tokens: 7,
             output_tokens: 3,
             cached_input_tokens: None,
+            cache_creation_input_tokens: None,
             reasoning_tokens: None,
         });
         let turn = acc.finish().unwrap();
         assert_eq!(turn.usage.input_tokens, 7); // retained last snapshot, never summed
+    }
+
+    #[test]
+    fn accumulator_keeps_cache_creation_tokens() {
+        let mut acc = ModelTurnAccumulator::new("a1");
+        acc.observe(&ModelEvent::Usage {
+            input_tokens: 100,
+            output_tokens: 5,
+            cached_input_tokens: Some(60),
+            cache_creation_input_tokens: Some(30),
+            reasoning_tokens: None,
+        });
+        acc.observe(&ModelEvent::Finish {
+            reason: crate::FinishReason::Stop,
+        });
+        let turn = acc.finish().unwrap();
+        assert_eq!(turn.usage.cache_creation_input_tokens, 30);
+        assert_eq!(turn.usage.cached_input_tokens, 60);
+        assert_eq!(turn.usage.input_tokens, 100);
+    }
+
+    #[test]
+    fn accumulator_maps_absent_cache_creation_to_zero() {
+        let mut acc = ModelTurnAccumulator::new("a1");
+        acc.observe(&ModelEvent::Usage {
+            input_tokens: 10,
+            output_tokens: 1,
+            cached_input_tokens: None,
+            cache_creation_input_tokens: None,
+            reasoning_tokens: None,
+        });
+        let turn = acc.finish().unwrap();
+        assert_eq!(turn.usage.cache_creation_input_tokens, 0);
     }
 
     #[test]
@@ -1214,6 +1354,14 @@ mod model_turn_tests {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn cache_hint_and_breakpoints_deserialize_from_an_empty_object() {
+        let hint: super::CacheHint = serde_json::from_str("{}").unwrap();
+        assert_eq!(hint, super::CacheHint::default());
+        let bps: super::CacheBreakpoints = serde_json::from_str("{}").unwrap();
+        assert_eq!(bps, super::CacheBreakpoints::default());
+    }
+
+    #[test]
     fn rejected_display_names_status_type_and_message() {
         let e = ModelError::Rejected {
             status: 401,
@@ -1323,6 +1471,7 @@ mod tests {
             tool_choice: Some(ToolChoice::Auto),
             response_format: Some(ResponseFormat::Text),
             previous_response_id: Some("resp_abc".to_owned()),
+            cache: None,
         };
         assert_eq!(s.temperature, Some(0.7));
         assert_eq!(s.previous_response_id.as_deref(), Some("resp_abc"));
@@ -1334,12 +1483,14 @@ mod tests {
             input_tokens: 100,
             output_tokens: 42,
             cached_input_tokens: Some(20),
+            cache_creation_input_tokens: None,
             reasoning_tokens: Some(8),
         };
         let _ = ModelEvent::Usage {
             input_tokens: 0,
             output_tokens: 0,
             cached_input_tokens: None,
+            cache_creation_input_tokens: None,
             reasoning_tokens: None,
         };
     }

@@ -115,6 +115,7 @@ async fn emits_genai_semconv_span_tree() {
                     input_tokens: 11,
                     output_tokens: 22,
                     cached_input_tokens: None,
+                    cache_creation_input_tokens: None,
                     reasoning_tokens: None,
                 },
                 ModelEvent::Finish {
@@ -129,6 +130,7 @@ async fn emits_genai_semconv_span_tree() {
                     input_tokens: 33,
                     output_tokens: 44,
                     cached_input_tokens: None,
+                    cache_creation_input_tokens: None,
                     reasoning_tokens: None,
                 },
                 ModelEvent::Finish {
@@ -262,12 +264,14 @@ async fn run_span_usage_is_last_seen_not_summed_within_a_turn() {
                 input_tokens: 5,
                 output_tokens: 5,
                 cached_input_tokens: None,
+                cache_creation_input_tokens: None,
                 reasoning_tokens: None,
             },
             ModelEvent::Usage {
                 input_tokens: 11,
                 output_tokens: 22,
                 cached_input_tokens: None,
+                cache_creation_input_tokens: None,
                 reasoning_tokens: None,
             },
             ModelEvent::Finish {

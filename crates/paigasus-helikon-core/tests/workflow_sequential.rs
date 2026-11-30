@@ -88,6 +88,38 @@ async fn order_and_usage_and_single_outer_lifecycle() {
 }
 
 #[tokio::test]
+async fn last_call_usage_is_the_usage_of_the_last_sub_agent_call() {
+    fn with_model_usage(agent: &str, input: u64) -> Vec<AgentEvent> {
+        let mut events = msg_and_complete(agent, agent, input);
+        // The runner emits ModelUsage before the semantic items.
+        events.insert(
+            1,
+            AgentEvent::ModelUsage {
+                usage: common::usage_total(input),
+            },
+        );
+        events
+    }
+    let a = MockAgent::new("a", |_| with_model_usage("a", 10));
+    let b = MockAgent::new("b", |_| with_model_usage("b", 40));
+    let seq = SequentialAgent::new("seq", "").then(a).then(b);
+
+    let result = RunResultStreaming::new(
+        seq.run(ctx(), AgentInput::from_user_text("go"))
+            .await
+            .unwrap(),
+    )
+    .collect()
+    .await
+    .unwrap();
+
+    let last = result
+        .last_call_usage
+        .expect("a workflow agent forwards ModelUsage");
+    assert_eq!(last.input_tokens, 40, "the last sub-agent's usage");
+}
+
+#[tokio::test]
 async fn fail_fast_stops_later_steps_and_surfaces_structured_error() {
     let ran_second = Arc::new(AtomicBool::new(false));
     let flag = ran_second.clone();

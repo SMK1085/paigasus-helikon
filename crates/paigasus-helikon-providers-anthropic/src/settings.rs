@@ -4,8 +4,13 @@
 ///
 /// **Default `None` is opt-out:** no markers, body byte-identical to the
 /// uncached path. Anthropic's prompt cache requires a per-model write
-/// minimum (~1024 tokens for Sonnet, ~2048 for Opus); below that, the
+/// minimum (from 512 to 4096 tokens, by model); below that, the
 /// strategy is a documented no-op and the cache simply does not write.
+///
+/// This is the default for each request of the model instance. A request
+/// with `ModelSettings.cache` set to a
+/// [`CacheHint`](paigasus_helikon_core::CacheHint) uses the hint instead,
+/// and this strategy is not applied to that request.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CacheStrategy {

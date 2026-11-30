@@ -89,10 +89,11 @@ fn model_response_without_tool_calls_terminates() {
 
     assert_matches!(outcome.next_state, LoopState::Done(_));
     assert_matches!(outcome.next_action, NextAction::Terminate);
-    // Expected events: MessageOutput { item: AssistantMessage }, RunCompleted { .. }.
-    assert_eq!(outcome.events.len(), 2);
-    assert_matches!(&outcome.events[0], AgentEvent::MessageOutput { .. });
-    assert_matches!(&outcome.events[1], AgentEvent::RunCompleted { .. });
+    // Expected events: ModelUsage, MessageOutput { item: AssistantMessage }, RunCompleted { .. }.
+    assert_eq!(outcome.events.len(), 3);
+    assert_matches!(&outcome.events[0], AgentEvent::ModelUsage { .. });
+    assert_matches!(&outcome.events[1], AgentEvent::MessageOutput { .. });
+    assert_matches!(&outcome.events[2], AgentEvent::RunCompleted { .. });
 }
 
 #[test]
@@ -140,11 +141,12 @@ fn model_response_with_tool_calls_fans_out() {
         NextAction::ExecuteTools { ref calls } => assert_eq!(calls.len(), 2),
         ref other => panic!("expected ExecuteTools, got {other:?}"),
     }
-    // Expected events: MessageOutput, ToolCallItem, ToolCallItem.
-    assert_eq!(outcome.events.len(), 3);
-    assert_matches!(&outcome.events[0], AgentEvent::MessageOutput { .. });
-    assert_matches!(&outcome.events[1], AgentEvent::ToolCallItem { .. });
+    // Expected events: ModelUsage, MessageOutput, ToolCallItem, ToolCallItem.
+    assert_eq!(outcome.events.len(), 4);
+    assert_matches!(&outcome.events[0], AgentEvent::ModelUsage { .. });
+    assert_matches!(&outcome.events[1], AgentEvent::MessageOutput { .. });
     assert_matches!(&outcome.events[2], AgentEvent::ToolCallItem { .. });
+    assert_matches!(&outcome.events[3], AgentEvent::ToolCallItem { .. });
 }
 
 #[test]
@@ -947,9 +949,10 @@ fn length_with_text_and_handoff_fails_without_handoff() {
         FinishReason::Length,
         &["transfer_to_budgeting_specialist"],
     );
-    assert_eq!(outcome.events.len(), 2);
-    assert_matches!(&outcome.events[0], AgentEvent::MessageOutput { .. });
-    assert_matches!(&outcome.events[1], AgentEvent::RunFailed { .. });
+    assert_eq!(outcome.events.len(), 3);
+    assert_matches!(&outcome.events[0], AgentEvent::ModelUsage { .. });
+    assert_matches!(&outcome.events[1], AgentEvent::MessageOutput { .. });
+    assert_matches!(&outcome.events[2], AgentEvent::RunFailed { .. });
 }
 
 #[test]
@@ -1027,17 +1030,19 @@ fn malformed_with_handoff_only_fails_without_handoff() {
 fn malformed_text_only_fails_with_malformed_model_turn() {
     let outcome = respond(vec![cut_turn_text()], malformed(), &[]);
     assert_malformed_turn(&outcome);
-    assert_eq!(outcome.events.len(), 2);
-    assert_matches!(&outcome.events[0], AgentEvent::MessageOutput { .. });
-    assert_matches!(&outcome.events[1], AgentEvent::RunFailed { .. });
+    assert_eq!(outcome.events.len(), 3);
+    assert_matches!(&outcome.events[0], AgentEvent::ModelUsage { .. });
+    assert_matches!(&outcome.events[1], AgentEvent::MessageOutput { .. });
+    assert_matches!(&outcome.events[2], AgentEvent::RunFailed { .. });
 }
 
 #[test]
 fn malformed_no_items_fails_with_malformed_model_turn() {
     let outcome = respond(vec![], malformed(), &[]);
     assert_malformed_turn(&outcome);
-    assert_eq!(outcome.events.len(), 1);
-    assert_matches!(&outcome.events[0], AgentEvent::RunFailed { .. });
+    assert_eq!(outcome.events.len(), 2);
+    assert_matches!(&outcome.events[0], AgentEvent::ModelUsage { .. });
+    assert_matches!(&outcome.events[1], AgentEvent::RunFailed { .. });
 }
 
 #[test]
@@ -1190,4 +1195,33 @@ fn repairing_malformed_valid_json_fails_invalid_structured_output() {
         AgentEvent::StructuredOutputFailed { .. }
     );
     assert_matches!(&outcome.events[n - 1], AgentEvent::RunFailed { .. });
+}
+
+#[test]
+fn model_response_emits_model_usage_first() {
+    let state = LoopState::CallingModel {
+        turn: 0,
+        usage: TokenUsage::default(),
+    };
+    let assistant = Item::AssistantMessage {
+        content: vec![ContentPart::Text { text: "hi".into() }],
+        agent: Some("test".into()),
+    };
+    let mut usage = TokenUsage::default();
+    usage.input_tokens = 42;
+    let conversation = vec![];
+    let settings = ModelSettings::new();
+    let input = TransitionInput::ModelResponse {
+        items: vec![assistant],
+        usage,
+        finish_reason: FinishReason::Stop,
+    };
+
+    let outcome = transition(&state, input, &ctx_with(16, &conversation, &settings));
+
+    match &outcome.events[0] {
+        AgentEvent::ModelUsage { usage } => assert_eq!(usage.input_tokens, 42),
+        other => panic!("expected ModelUsage first, got {other:?}"),
+    }
+    assert_matches!(&outcome.events[1], AgentEvent::MessageOutput { .. });
 }

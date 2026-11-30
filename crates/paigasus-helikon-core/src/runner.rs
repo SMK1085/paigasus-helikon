@@ -270,6 +270,14 @@ pub struct RunResult<T = String> {
     pub events: Vec<AgentEvent>,
     /// Aggregated token usage across every turn of the run.
     pub usage: TokenUsage,
+    /// The usage of the last model call of the run. `None` when the run made
+    /// no model call. The input tokens of the last call show how full the
+    /// context window was at the end of the run. All fields are zero when the
+    /// provider did not report usage for that call. Workflow agents
+    /// (Sequential, Parallel, Loop) forward the usage of their sub-agents. For
+    /// them the value is the usage of the model call that finished last. For a
+    /// `ParallelAgent` that is the call that finished last in any branch.
+    pub last_call_usage: Option<TokenUsage>,
     /// Why the run stopped. A deferred run carries the pending tool calls. A
     /// run that the turn checkpoint stopped carries the stop reason.
     ///
@@ -299,6 +307,7 @@ impl RunResult<String> {
             final_output,
             events: self.events,
             usage: self.usage,
+            last_call_usage: self.last_call_usage,
             stop_reason: self.stop_reason,
         })
     }
@@ -423,6 +432,7 @@ impl RunResultStreaming {
         let mut events = Vec::new();
         let mut final_output = String::new();
         let mut usage = crate::TokenUsage::default();
+        let mut last_call_usage: Option<crate::TokenUsage> = None;
         let mut stop_reason = crate::StopReason::Completed;
         // Capture the RunFailed string but keep draining: state-machine failures
         // record their structured error AFTER yielding RunFailed, so the slot is
@@ -443,6 +453,7 @@ impl RunResultStreaming {
                         }
                     }
                 }
+                crate::AgentEvent::ModelUsage { usage: u } => last_call_usage = Some(*u),
                 crate::AgentEvent::RunCompleted { usage: u } => usage = *u,
                 crate::AgentEvent::RunDeferred { calls, usage: u } => {
                     usage = *u;
@@ -478,6 +489,7 @@ impl RunResultStreaming {
             final_output,
             events,
             usage,
+            last_call_usage,
             stop_reason,
         })
     }
@@ -506,6 +518,7 @@ impl RunResultStreaming {
         let mut events = Vec::new();
         let mut final_text = String::new();
         let mut usage = crate::TokenUsage::default();
+        let mut last_call_usage: Option<crate::TokenUsage> = None;
         let mut stop_reason = crate::StopReason::Completed;
         let mut structured_err: Option<(Vec<String>, String)> = None;
         let mut failed: Option<String> = None;
@@ -523,6 +536,7 @@ impl RunResultStreaming {
                         }
                     }
                 }
+                AgentEvent::ModelUsage { usage: u } => last_call_usage = Some(*u),
                 AgentEvent::RunCompleted { usage: u } => usage = *u,
                 AgentEvent::RunDeferred { calls, usage: u } => {
                     usage = *u;
@@ -582,6 +596,7 @@ impl RunResultStreaming {
             final_output,
             events,
             usage,
+            last_call_usage,
             stop_reason,
         })
     }
@@ -592,6 +607,11 @@ impl RunResultStreaming {
 #[non_exhaustive]
 pub struct TokenUsage {
     /// Prompt tokens billed for this run.
+    ///
+    /// `input_tokens` counts every prompt token, cached tokens included.
+    /// `cached_input_tokens` (cache reads) and `cache_creation_input_tokens`
+    /// (cache writes) are parts of `input_tokens`. The uncached part is
+    /// `input_tokens - cached_input_tokens - cache_creation_input_tokens`.
     pub input_tokens: u64,
     /// Completion tokens billed for this run.
     pub output_tokens: u64,
@@ -599,6 +619,10 @@ pub struct TokenUsage {
     /// prompt-caching). Counted as `input_tokens` by the provider; this
     /// field is informational.
     pub cached_input_tokens: u64,
+    /// Tokens that the provider wrote to its prompt cache. A part of
+    /// `input_tokens`. Zero when the provider does not report cache writes.
+    #[serde(default)]
+    pub cache_creation_input_tokens: u64,
     /// Reasoning tokens billed (OpenAI o-series, Anthropic extended
     /// thinking).
     pub reasoning_tokens: u64,
@@ -618,6 +642,7 @@ impl TokenUsage {
         self.input_tokens += other.input_tokens;
         self.output_tokens += other.output_tokens;
         self.cached_input_tokens += other.cached_input_tokens;
+        self.cache_creation_input_tokens += other.cache_creation_input_tokens;
         self.reasoning_tokens += other.reasoning_tokens;
         self.total_tokens += other.total_tokens;
     }

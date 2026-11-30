@@ -111,6 +111,35 @@ async fn text_only_stream_emits_usage_token_deltas_usage_finish() {
 }
 
 #[tokio::test]
+async fn sse_fixture_with_cache_read_and_write_maps_usage() {
+    let server = MockServer::start().await;
+    let fixture = include_str!("fixtures/cache_read_write.txt");
+    let events = run_stream(&server, fixture).await;
+    let oks: Vec<_> = events.into_iter().map(|r| r.unwrap()).collect();
+    let last_usage = oks
+        .iter()
+        .rev()
+        .find(|e| matches!(e, ModelEvent::Usage { .. }))
+        .expect("the stream must carry a Usage event");
+    match last_usage {
+        ModelEvent::Usage {
+            input_tokens,
+            output_tokens,
+            cached_input_tokens,
+            cache_creation_input_tokens,
+            ..
+        } => {
+            assert_eq!(*input_tokens, 2 + 1800 + 600);
+            assert_eq!(*cached_input_tokens, Some(1800));
+            assert_eq!(*cache_creation_input_tokens, Some(600));
+            assert_eq!(*output_tokens, 12);
+        }
+        _ => unreachable!(),
+    }
+    assert_exactly_one_terminal_finish(&oks);
+}
+
+#[tokio::test]
 async fn parallel_tool_use_stream_emits_two_tool_call_deltas() {
     let server = MockServer::start().await;
     let fixture = include_str!("fixtures/parallel_tool_use.txt");

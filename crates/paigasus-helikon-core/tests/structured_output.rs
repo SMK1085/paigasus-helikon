@@ -288,6 +288,7 @@ async fn structured_run_usage_is_cumulative() {
                 input_tokens: 50,
                 output_tokens: 10,
                 cached_input_tokens: Some(5),
+                cache_creation_input_tokens: None,
                 reasoning_tokens: Some(2),
             },
             ModelEvent::Finish {
@@ -303,6 +304,7 @@ async fn structured_run_usage_is_cumulative() {
                 input_tokens: 60,
                 output_tokens: 12,
                 cached_input_tokens: Some(0),
+                cache_creation_input_tokens: None,
                 reasoning_tokens: Some(4),
             },
             ModelEvent::Finish {
@@ -318,6 +320,7 @@ async fn structured_run_usage_is_cumulative() {
                 input_tokens: 70,
                 output_tokens: 6,
                 cached_input_tokens: Some(0),
+                cache_creation_input_tokens: None,
                 reasoning_tokens: Some(0),
             },
             ModelEvent::Finish {

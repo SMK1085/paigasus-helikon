@@ -48,7 +48,7 @@ These live in `paigasus_helikon::core` (re-exported from
 - `ModelRequest` — the request envelope: accumulated `messages`, the `tools`
   the model may call this turn, and a `ModelSettings` of provider-tuning knobs.
 - `ModelSettings` — `temperature`, `top_p`, `max_output_tokens`, a `tool_choice`
-  (`ToolChoice`), a `response_format` (`ResponseFormat`), and OpenAI Responses'
+  (`ToolChoice`), a `response_format` (`ResponseFormat`), a per-request `cache` hint (`CacheHint`), and OpenAI Responses'
   `previous_response_id`.
 - `ResponseFormat` — `Text`, `JsonObject`, or `JsonSchema { name, schema, strict }`.
   Used to request structured output; see [Structured Output](./structured-output-builder.md).
@@ -56,7 +56,12 @@ These live in `paigasus_helikon::core` (re-exported from
   `ToolCallDelta`, `ProviderData` (opaque data that one translator owns, for
   example a Gemini thought signature; see
   [Core Primitives](./core-primitives.md)), `Usage { input_tokens, output_tokens, cached_input_tokens,
-  reasoning_tokens }`, and the terminal `Finish { reason }` (a `FinishReason`).
+  cache_creation_input_tokens, reasoning_tokens }`, and the terminal `Finish { reason }` (a `FinishReason`).
+  `input_tokens` counts every prompt token, cached tokens included.
+  `cached_input_tokens` (cache reads) and `cache_creation_input_tokens` (cache writes) are parts of
+  `input_tokens`. The uncached part is
+  `input_tokens − cached_input_tokens − cache_creation_input_tokens`.
+  `cache_creation_input_tokens` is `None` when the provider does not report cache writes.
   **Contract clarification:** implementations MUST emit `Finish` at
   end-of-stream when a stop reason was observed, and MUST NOT emit it on
   truncation with no stop reason observed, on cancellation, or after a
@@ -126,6 +131,21 @@ Reached as `paigasus_helikon::anthropic::AnthropicModel` behind the `anthropic`
 feature. Covers the Messages API. The builder reads `ANTHROPIC_API_KEY` from the
 environment, and the crate also exports the Anthropic-specific settings types
 `CacheStrategy`, `ExtendedThinking` and `Effort`.
+
+`CacheStrategy` on the model instance is the default cache setting. Set
+`ModelSettings.cache` to a `CacheHint` to override it for one request. A
+`CacheHint` holds `CacheBreakpoints` (the system prompt, the last message, or
+the end of `messages[0..=i]`) and a `CacheTtl` (`FiveMinutes` or `OneHour`). A
+provider without prompt-cache markers ignores the hint.
+
+On Anthropic, the hint replaces `CacheStrategy` for that request: only the
+breakpoints of the hint get a `cache_control` marker. The `system` breakpoint
+marks the last system block, or the last tool when there is no system text.
+`after_message = Some(i)` marks the last wire block of `messages[0..=i]`. An
+index past the end sets no marker. `last_message` marks the last block of the
+last message. When `after_message = i` falls inside one model response, the marked prefix can also hold that response's later `tool_use` blocks, because the blocks of one response keep the response order. A thinking block never carries a marker. Two breakpoints on one
+block give one marker, so a request has at most three markers. `OneHour` sends
+`"ttl": "1h"` on every marker and needs no beta header.
 
 ```rust
 use paigasus_helikon::anthropic::AnthropicModel;

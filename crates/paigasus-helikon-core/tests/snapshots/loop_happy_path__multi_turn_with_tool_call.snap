@@ -5,9 +5,11 @@ expression: kinds
 - RunStarted
 - TurnStarted
 - ToolCallDelta
+- ModelUsage
 - ToolCallItem
 - ToolOutputItem
 - TurnStarted
 - TokenDelta
+- ModelUsage
 - MessageOutput
 - RunCompleted

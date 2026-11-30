@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+Breaking release, 0.9.0.
+
+- `ModelSettings` has a new field `cache: Option<CacheHint>`. Add `cache: None` to each struct literal, or use `..Default::default()`.
+- `TokenUsage` has a new field `cache_creation_input_tokens`. Add `cache_creation_input_tokens: 0` to each construction.
+- `RunResult` has a new field `last_call_usage: Option<TokenUsage>`. Add `..` to each exhaustive pattern. For workflow agents (Sequential, Parallel, Loop), `last_call_usage` is the usage of the model call that finished last. For a `ParallelAgent` that is the call that finished last in any branch.
+- `ModelEvent::Usage` has a new field `cache_creation_input_tokens: Option<u32>`. Add `cache_creation_input_tokens: None` to each construction. Add `..` to each pattern.
+- `AgentEvent` has a new variant `ModelUsage`. The runner emits it once per model response. It comes after the raw deltas of that response and before its semantic items (`MessageOutput`, `ToolCallItem`, ...) and its terminal event. Add an arm or a wildcard to each exhaustive `match`. The AG-UI mapping gives no frame for it. The axum and actix SSE streams and `RunResponse.events` carry it.
+- `input_tokens` now counts every prompt token, cached tokens included. `cached_input_tokens` and `cache_creation_input_tokens` are parts of `input_tokens`.
+
 ## [0.8.9](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.8.8...paigasus-helikon-core-v0.8.9) - 2026-11-29
 
 ### Other

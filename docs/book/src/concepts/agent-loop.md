@@ -61,6 +61,7 @@ A structured-output finalizing turn goes to the repair turn instead, if its tool
 `AgentEvent` is a single, serializable enum spanning lifecycle, raw deltas, post-aggregation semantic items, transitions, control signals, and terminal outcomes. The variants:
 
 - Lifecycle: `RunStarted { agent }`, `TurnStarted { turn }`.
+- Usage: `ModelUsage { usage }`. The loop emits it once for each model response. It comes after the raw deltas of that response and before its semantic items (`MessageOutput`, `ToolCallItem`, ...) and its terminal event. `usage` is the usage of that one call. The AG-UI endpoints send no frame for it.
 - Raw deltas (for low-latency UIs): `TokenDelta { text }`, `ReasoningDelta { text }`, `ToolCallDelta { call_id, name, args_delta }`.
   A provider whose wire format splits a tool name across several deltas buffers
   the fragments, so `name` is `Some` on the first delta the provider can

@@ -85,6 +85,36 @@ A thinking block is sent back only in the same assistant message as a text block
 
 **Privacy.** The thinking text is stored two times: as a `Reasoning` part and inside the provider data. A host that removes `Reasoning` must also remove the parts with this key. If a host removes these parts, the SDK cannot send the thinking blocks back.
 
+## Prompt caching
+
+`CacheStrategy` on the builder sets the default `cache_control` markers for each request. The default is `CacheStrategy::None`, which sends no marker.
+
+To set the markers for one request, set `ModelSettings.cache` to a `CacheHint`. The hint replaces `CacheStrategy` for that request. The adapter then applies only the hint. A hint with no breakpoints sends no marker. A `CacheHint` has three breakpoints:
+
+| Breakpoint | Marked block |
+| --- | --- |
+| `system` | The last system block. With no system text, the last tool. The cache prefix starts with the tools, so a system breakpoint also caches the tools. |
+| `after_message = Some(i)` | The last block of the wire form of `messages[0..=i]`. A tool result and the next user message share one wire message. Then the `tool_result` block is marked. An item that gives no block (for example a blank message) uses the block before it. An index past the end sets no marker. |
+| `last_message` | The last block of the last message. |
+
+When `after_message = i` falls inside one model response, the marked prefix can also hold that response's later `tool_use` blocks, because the blocks of one response keep the response order.
+
+A thinking block never carries a marker. The adapter uses the last other block. Two breakpoints on the same block give one marker. A request has at most three markers, below the Anthropic limit of four.
+
+`CacheTtl::FiveMinutes` sends `{"type": "ephemeral"}`. `CacheTtl::OneHour` sends `{"type": "ephemeral", "ttl": "1h"}` on every marker of the request. The one-hour TTL needs no beta header.
+
+```rust,ignore
+use paigasus_helikon_core::{CacheBreakpoints, CacheHint, CacheTtl};
+
+// Cache the system prompt and the stored history (items 0..=7).
+let breakpoints = CacheBreakpoints::none().with_system().with_after_message(7);
+request.model_settings.cache = Some(CacheHint::new(breakpoints, CacheTtl::OneHour));
+```
+
+## Token usage
+
+`input_tokens` includes cache reads and cache writes. Anthropic reports the uncached, cache-read and cache-write counts as three separate fields. The adapter adds them. `cached_input_tokens` is the cache-read part. `cache_creation_input_tokens` is the cache-write part. The uncached part is `input_tokens - cached_input_tokens - cache_creation_input_tokens`.
+
 ## Links
 
 - [API reference (docs.rs)](https://docs.rs/paigasus-helikon-providers-anthropic)

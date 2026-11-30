@@ -382,6 +382,7 @@ impl ChatTranslator {
                     .prompt_tokens_details
                     .as_ref()
                     .and_then(|d| d.cached_tokens),
+                cache_creation_input_tokens: None,
                 reasoning_tokens: u
                     .completion_tokens_details
                     .as_ref()
@@ -985,8 +986,10 @@ mod tests {
                 input_tokens,
                 output_tokens,
                 cached_input_tokens,
+                cache_creation_input_tokens,
                 reasoning_tokens,
             } => {
+                assert_eq!(*cache_creation_input_tokens, None);
                 assert_eq!(*input_tokens, 10);
                 assert_eq!(*output_tokens, 4);
                 assert_eq!(*cached_input_tokens, Some(3));

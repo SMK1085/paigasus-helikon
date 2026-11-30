@@ -76,6 +76,7 @@ fn event_kind(ev: &AgentEvent) -> &'static str {
     match ev {
         AgentEvent::RunStarted { .. } => "RunStarted",
         AgentEvent::TurnStarted { .. } => "TurnStarted",
+        AgentEvent::ModelUsage { .. } => "ModelUsage",
         AgentEvent::TokenDelta { .. } => "TokenDelta",
         AgentEvent::ReasoningDelta { .. } => "ReasoningDelta",
         AgentEvent::ToolCallDelta { .. } => "ToolCallDelta",
@@ -154,6 +155,7 @@ async fn multi_turn_usage_is_cumulative() {
                 input_tokens: 100,
                 output_tokens: 20,
                 cached_input_tokens: Some(10),
+                cache_creation_input_tokens: None,
                 reasoning_tokens: Some(5),
             },
             ModelEvent::Finish {
@@ -168,6 +170,7 @@ async fn multi_turn_usage_is_cumulative() {
                 input_tokens: 200,
                 output_tokens: 8,
                 cached_input_tokens: Some(0),
+                cache_creation_input_tokens: None,
                 reasoning_tokens: Some(3),
             },
             ModelEvent::Finish {
@@ -197,4 +200,73 @@ async fn multi_turn_usage_is_cumulative() {
     );
     assert_eq!(result.usage.reasoning_tokens, 8, "reasoning must sum 5 + 3");
     assert_eq!(result.usage.total_tokens, 328, "total must sum 120 + 208");
+}
+
+#[tokio::test]
+async fn last_call_usage_is_the_usage_of_the_last_model_call() {
+    use common::MockTool;
+
+    let model = MockModel::with_scripts(vec![
+        vec![
+            ModelEvent::ToolCallDelta {
+                call_id: "1".into(),
+                name: Some("echo".into()),
+                args_delta: "{\"msg\":\"hi\"}".into(),
+            },
+            ModelEvent::Usage {
+                input_tokens: 100,
+                output_tokens: 20,
+                cached_input_tokens: None,
+                cache_creation_input_tokens: None,
+                reasoning_tokens: None,
+            },
+            ModelEvent::Finish {
+                reason: FinishReason::ToolCalls,
+            },
+        ],
+        vec![
+            ModelEvent::TokenDelta {
+                text: "done".into(),
+            },
+            ModelEvent::Usage {
+                input_tokens: 130,
+                output_tokens: 8,
+                cached_input_tokens: None,
+                cache_creation_input_tokens: Some(30),
+                reasoning_tokens: None,
+            },
+            ModelEvent::Finish {
+                reason: FinishReason::Stop,
+            },
+        ],
+    ]);
+    let tool = MockTool::new("echo", serde_json::json!("ok"));
+    let mut agent = build_agent(model);
+    agent.tools = vec![tool as std::sync::Arc<dyn paigasus_helikon_core::Tool<()>>];
+
+    let stream = agent
+        .run(noop_run_context::<()>(), AgentInput::from_user_text("go"))
+        .await
+        .expect("agent.run should succeed");
+    let result = RunResultStreaming::new(stream)
+        .collect()
+        .await
+        .expect("collect");
+
+    assert_eq!(result.usage.input_tokens, 230);
+    let last = result.last_call_usage.expect("the run made model calls");
+    assert_eq!(last.input_tokens, 130);
+    assert_eq!(last.cache_creation_input_tokens, 30);
+}
+
+#[tokio::test]
+async fn last_call_usage_is_none_when_no_model_call_was_made() {
+    let events = vec![AgentEvent::RunCompleted {
+        usage: paigasus_helikon_core::TokenUsage::default(),
+    }];
+    let result = RunResultStreaming::new(Box::pin(futures_util::stream::iter(events)))
+        .collect()
+        .await
+        .expect("collect");
+    assert!(result.last_call_usage.is_none());
 }

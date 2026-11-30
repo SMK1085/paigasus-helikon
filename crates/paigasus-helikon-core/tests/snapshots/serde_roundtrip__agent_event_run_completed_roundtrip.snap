@@ -1,6 +1,5 @@
 ---
 source: crates/paigasus-helikon-core/tests/serde_roundtrip.rs
-assertion_line: 287
 expression: roundtrip(&ev)
 ---
 {
@@ -9,6 +8,7 @@ expression: roundtrip(&ev)
     "input_tokens": 100,
     "output_tokens": 50,
     "cached_input_tokens": 30,
+    "cache_creation_input_tokens": 0,
     "reasoning_tokens": 10,
     "total_tokens": 160
   }

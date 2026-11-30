@@ -99,6 +99,7 @@ fn tool_turn(calls: &[(&str, &str)], input_tokens: Option<u32>) -> Vec<ModelEven
             input_tokens,
             output_tokens: 0,
             cached_input_tokens: None,
+            cache_creation_input_tokens: None,
             reasoning_tokens: None,
         });
     }

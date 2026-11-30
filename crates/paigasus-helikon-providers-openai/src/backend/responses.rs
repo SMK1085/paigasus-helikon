@@ -769,6 +769,10 @@ fn terminal_events(
             input_tokens: u.input_tokens,
             output_tokens: u.output_tokens,
             cached_input_tokens: Some(u.input_tokens_details.cached_tokens),
+            cache_creation_input_tokens: u
+                .input_tokens_details
+                .cache_write_tokens
+                .and_then(|n| u32::try_from(n).ok()),
             reasoning_tokens: Some(u.output_tokens_details.reasoning_tokens),
         });
     }
@@ -985,6 +989,36 @@ mod tests {
             },
             total_tokens: 66,
         }
+    }
+
+    /// A nonzero `input_tokens_details.cache_write_tokens` must reach the
+    /// emitted `Usage` as `cache_creation_input_tokens`; a negative value
+    /// (outside the core field's range) maps to `None`.
+    #[test]
+    fn terminal_events_maps_cache_write_tokens_to_cache_creation() {
+        let mut u = usage();
+        u.input_tokens_details.cache_write_tokens = Some(7);
+        let events = terminal_events(Some(u), Status::Completed, None, false);
+        assert!(
+            matches!(
+                events.first(),
+                Some(ModelEvent::Usage {
+                    cache_creation_input_tokens: Some(7),
+                    ..
+                })
+            ),
+            "expected cache_creation_input_tokens Some(7), got {events:?}"
+        );
+        let mut neg = usage();
+        neg.input_tokens_details.cache_write_tokens = Some(-1);
+        let events = terminal_events(Some(neg), Status::Completed, None, false);
+        assert!(matches!(
+            events.first(),
+            Some(ModelEvent::Usage {
+                cache_creation_input_tokens: None,
+                ..
+            })
+        ));
     }
 
     /// The regression this whole test guards: `grep -n ToolCalls

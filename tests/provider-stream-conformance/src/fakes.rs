@@ -253,6 +253,7 @@ fn usage() -> Result<ModelEvent, ModelError> {
         input_tokens: 7,
         output_tokens: 3,
         cached_input_tokens: None,
+        cache_creation_input_tokens: None,
         reasoning_tokens: None,
     })
 }
