@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-bedrock-v0.3.13...paigasus-helikon-providers-bedrock-v0.4.0) - 2026-11-30
+
+### Fixed
+
+- *(providers)* SMA-846 send claude reasoning blocks back on bedrock ([#418](https://github.com/SMK1085/paigasus-helikon/pull/418))
+
+### Other
+
+- *(facade)* [**breaking**] SMA-846 move the facade to bedrock 0.4 ([#423](https://github.com/SMK1085/paigasus-helikon/pull/423))
+
 ### Upgrade notes
 
 - `BuildError` has a new variant with fields, `ThinkingBudgetNotBelowMaxTokens { budget_tokens, max_output_tokens }`. A cast of a `BuildError` value to an integer (`as isize`) no longer compiles. Use a `match` instead.
