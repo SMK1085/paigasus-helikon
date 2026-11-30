@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-bedrock-v0.4.0...paigasus-helikon-providers-bedrock-v0.5.0) - 2026-11-30
+
+### Added
+
+- *(core)* [**breaking**] SMA-882 add a cache hint, cache-write usage and last-call usage ([#424](https://github.com/SMK1085/paigasus-helikon/pull/424))
+
 ### Fixed
 
 - `input_tokens` now includes cache reads and cache writes, as the core `TokenUsage` contract says. `cache_creation_input_tokens` now reports Bedrock `cacheWriteInputTokens`.

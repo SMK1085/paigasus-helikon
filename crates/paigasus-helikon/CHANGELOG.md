@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-v0.11.0...paigasus-helikon-v0.12.0) - 2026-11-30
+
+### Added
+
+- *(core)* [**breaking**] SMA-882 add a cache hint, cache-write usage and last-call usage ([#424](https://github.com/SMK1085/paigasus-helikon/pull/424))
+
 ### Upgrade notes
 
 Requires paigasus-helikon-core 0.9, which is a breaking release. No change to the facade API. See the core, providers-anthropic and providers-bedrock notes.
