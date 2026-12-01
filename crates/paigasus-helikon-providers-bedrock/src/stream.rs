@@ -18,7 +18,8 @@
 //! `MessageStop` (where the stop reason lives), this translator buffers the
 //! stop reason when `MessageStop` arrives and emits nothing until `Metadata`
 //! arrives. At that point it emits `Usage`, then any safety-net
-//! `ToolCallDelta`s for tool blocks that never got a name, then `Finish`.
+//! `ToolCallDelta`s for tool blocks that never got a name, when the terminal
+//! is `Finish(ToolCalls)`, then `Finish`.
 //! The core contract allows `Usage` anywhere and only requires `Finish` to be
 //! terminal, so the deltas between `Usage` and `Finish` are valid.
 //!
@@ -86,9 +87,10 @@ struct ReasoningState {
 /// When `synthesizing = true` the model was asked to fill a JSON schema via a
 /// forced-tool call (`paigasus_structured_output`).  In that mode the
 /// synthesized tool's input deltas are re-emitted as `TokenDelta`s and the
-/// terminal `tool_use` stop reason is rewritten to `Stop`.  If a *real* tool
-/// fires alongside the synthesized one, `ModelError::Other` is returned
-/// (protocol violation).
+/// terminal `tool_use` stop reason is rewritten to `Stop`.  In this mode
+/// `end_turn` also stays `Stop`, and a real tool call then reaches the core,
+/// which sends the repair turn.  If a *real* tool fires alongside the
+/// synthesized one, `ModelError::Other` is returned (protocol violation).
 #[derive(Debug, Default)]
 pub struct StreamTranslator {
     /// `content_block_index` → per-block state.
@@ -510,9 +512,11 @@ impl StreamTranslator {
     ///
     /// Returns a single `Ok(Finish{..})` in normal cases, or a single
     /// `Err(ModelError::Other)` when both a real and the synthesized tool
-    /// fired in synthesis mode. When the terminal is `Finish(ToolCalls)`, it
-    /// first returns one zero-delta `ToolCallDelta` for each tool block that
-    /// has no name sent (the safety net), in index order. It sets
+    /// fired in synthesis mode. `Finish(ToolCalls)` also comes from `end_turn`
+    /// after a real tool block outside synthesis (SMA-878). When the terminal
+    /// is `Finish(ToolCalls)`, it first returns one zero-delta `ToolCallDelta`
+    /// for each tool block that has no name sent (the safety net), in index
+    /// order. It sets
     /// `terminal_emitted` when it returns a non-empty `Vec`.
     fn finish_events(&mut self, reason: StopReason) -> Vec<Result<ModelEvent, ModelError>> {
         // A refused tool call already ended the stream with an error. As on the
@@ -520,11 +524,26 @@ impl StreamTranslator {
         if self.refused_tool_call {
             return Vec::new();
         }
+        let raw_reason = reason.as_str().to_owned();
+        // Devstral 2 ends a forced tool call with `end_turn` (SMA-878). Outside
+        // synthesis, `end_turn` after a real tool block takes the `tool_use`
+        // result. `stop_sequence` stays `Stop`: it may cut a block open.
+        let end_turn_after_tool =
+            reason == StopReason::EndTurn && !self.synthesizing && self.real_tool_fired;
+        if end_turn_after_tool {
+            tracing::debug!(
+                target: "paigasus::bedrock::stream",
+                stop_reason = reason.as_str(),
+                "stop after a real tool block; reporting tool_calls (SMA-878)",
+            );
+        }
         let finish = match reason {
-            StopReason::EndTurn | StopReason::StopSequence => Ok(ModelEvent::Finish {
-                reason: FinishReason::Stop,
-            }),
-            StopReason::ToolUse => {
+            StopReason::EndTurn | StopReason::StopSequence if !end_turn_after_tool => {
+                Ok(ModelEvent::Finish {
+                    reason: FinishReason::Stop,
+                })
+            }
+            StopReason::EndTurn | StopReason::ToolUse => {
                 if self.synthesizing {
                     if self.real_tool_fired {
                         // Protocol violation. Without a synthesized block, the
@@ -616,7 +635,8 @@ impl StreamTranslator {
                             target: "paigasus::bedrock::stream",
                             index = idx,
                             %call_id,
-                            "terminal tool_use with an unclosed block that sent no name; emitting its name",
+                            stop_reason = %raw_reason,
+                            "terminal stop with an unclosed tool block that sent no name; emitting its name",
                         );
                     }
                     out.push(Ok(delta));
@@ -2317,7 +2337,7 @@ mod tests {
     /// HAND-AUTHORED: no capture shows this wire shape. Derived from
     /// tests/provider-stream-conformance/fixtures/bedrock/zero_arg_tool_call.raw (SMA-860)
     /// with the one empty input delta removed and the block stop removed, and with
-    /// the stop reason set to end_turn.
+    /// the stop reason set to max_tokens.
     #[test]
     fn net_does_not_fire_for_other_stop_reasons() {
         let out = run(
@@ -2325,7 +2345,236 @@ mod tests {
             vec![
                 message_start(),
                 tool_use_start(0, "tu_1", "get_current_time"),
+                message_stop(StopReason::MaxTokens),
+                metadata(10, 5, None),
+            ],
+        );
+        assert!(tool_deltas(&out).is_empty(), "{out:?}");
+    }
+
+    /// HAND-AUTHORED: the existing parallel_tool_calls_emit_correct_call_ids test with the stop value changed to end_turn (SMA-878).
+    #[test]
+    fn end_turn_after_tool_block_gives_tool_calls() {
+        let events = vec![
+            tool_use_start(0, "call_a", "search"),
+            tool_use_start(1, "call_b", "calc"),
+            tool_delta(0, "{\"q\":"),
+            tool_delta(1, "{\"n\":"),
+            tool_delta(0, "\"rust\"}"),
+            tool_delta(1, "42}"),
+            content_block_stop(0),
+            content_block_stop(1),
+            message_stop(StopReason::EndTurn),
+            metadata(10, 20, None),
+        ];
+        let out = run(false, events);
+        let deltas: Vec<_> = out
+            .iter()
+            .filter_map(|r| match r {
+                Ok(ModelEvent::ToolCallDelta { call_id, .. }) => Some(call_id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(deltas, vec!["call_a", "call_b", "call_a", "call_b"]);
+        assert_finish_tool_calls(out.last().unwrap());
+    }
+
+    /// HAND-AUTHORED: a single named tool block with Metadata before MessageStop and stop value end_turn (SMA-878). No capture shows this order.
+    #[test]
+    fn end_turn_after_tool_block_metadata_first_gives_tool_calls() {
+        let out = run(
+            false,
+            vec![
+                tool_use_start(0, "tu_1", "get_weather"),
+                tool_delta(0, r#"{"city":"Berlin"}"#),
+                content_block_stop(0),
+                metadata(10, 5, None),
                 message_stop(StopReason::EndTurn),
+            ],
+        );
+        assert_finish_tool_calls(out.last().unwrap());
+    }
+
+    /// HAND-AUTHORED: the existing net_names_unclosed_block_on_finish test with the stop value changed to end_turn (SMA-878).
+    #[test]
+    fn end_turn_after_tool_block_on_finish_gives_tool_calls() {
+        let mut t = StreamTranslator::new(false);
+        let mut out = Vec::new();
+        for ev in [
+            message_start(),
+            tool_use_start(0, "tu_1", "get_current_time"),
+            message_stop(StopReason::EndTurn),
+        ] {
+            out.extend(t.consume(ev));
+        }
+        assert!(out.is_empty(), "{out:?}");
+        let fin = t.finish();
+        assert_eq!(fin.len(), 2, "{fin:?}");
+        assert_named_delta(&fin[0], "tu_1", "get_current_time");
+        assert_finish_tool_calls(&fin[1]);
+    }
+
+    /// HAND-AUTHORED: the existing net_names_unclosed_block_metadata_after_message_stop test with the stop value changed to end_turn (SMA-878).
+    #[test]
+    fn net_names_unclosed_block_under_end_turn() {
+        let out = run(
+            false,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_1", "get_current_time"),
+                message_stop(StopReason::EndTurn),
+                metadata(10, 5, None),
+            ],
+        );
+        assert_eq!(out.len(), 3, "{out:?}");
+        assert!(matches!(out[0].as_ref().unwrap(), ModelEvent::Usage { .. }));
+        assert_named_delta(&out[1], "tu_1", "get_current_time");
+        assert_finish_tool_calls(&out[2]);
+    }
+
+    /// HAND-AUTHORED: the existing forbid_tool_calls_turns_a_tool_use_into_an_error test with the stop value changed to end_turn (SMA-878).
+    #[test]
+    fn forbid_tool_calls_end_turn_yields_err_then_usage() {
+        let mut t = StreamTranslator::new(false).forbid_tool_calls(true);
+        let mut out = Vec::new();
+        for ev in [
+            tool_use_start(0, "tu_1", "get_balance"),
+            tool_delta(0, "{}"),
+            message_stop(StopReason::EndTurn),
+            metadata(3, 4, None),
+        ] {
+            out.extend(t.consume(ev));
+        }
+        assert_eq!(out.len(), 2, "got {out:?}");
+        match &out[0] {
+            Err(e) => assert!(e.to_string().contains("tool_choice is None")),
+            other => panic!("expected Err first, got {other:?}"),
+        }
+        assert!(matches!(out[1], Ok(ModelEvent::Usage { .. })));
+        assert!(!out.iter().any(|r| matches!(
+            r,
+            Ok(ModelEvent::Finish { .. } | ModelEvent::ToolCallDelta { .. })
+        )));
+    }
+
+    /// SYNTHETIC: shape from the SMA-876 devstral capture of 2026-11-29 (forced structured-output tool, end_turn; not committed).
+    #[test]
+    fn synthesizing_end_turn_with_only_synthesized_block_stays_stop() {
+        let out = run(
+            true,
+            vec![
+                tool_use_start(0, "tu_synth", SYNTHESIZED_TOOL_NAME),
+                tool_delta(0, "{\"answer\":"),
+                tool_delta(0, "42}"),
+                content_block_stop(0),
+                message_stop(StopReason::EndTurn),
+                metadata(10, 5, None),
+            ],
+        );
+        let texts: Vec<_> = out
+            .iter()
+            .filter_map(|r| match r {
+                Ok(ModelEvent::TokenDelta { text }) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, vec!["{\"answer\":", "42}"]);
+        assert!(tool_deltas(&out).is_empty(), "{out:?}");
+        assert!(matches!(
+            out.last().unwrap().as_ref().unwrap(),
+            ModelEvent::Finish { reason } if *reason == FinishReason::Stop
+        ));
+    }
+
+    /// SYNTHETIC: a real tool block in synthesis mode ends with end_turn (SMA-878). No capture has this shape.
+    #[test]
+    fn synthesizing_end_turn_with_real_tool_stays_stop() {
+        let out = run(
+            true,
+            vec![
+                tool_use_start(0, "tu_1", "get_weather"),
+                tool_delta(0, "{}"),
+                content_block_stop(0),
+                message_stop(StopReason::EndTurn),
+                metadata(1, 1, None),
+            ],
+        );
+        assert!(out.iter().all(|r| r.is_ok()), "{out:?}");
+        let names: Vec<_> = tool_deltas(&out)
+            .into_iter()
+            .filter_map(|(n, _)| n)
+            .collect();
+        assert_eq!(names, vec!["get_weather".to_owned()]);
+        assert!(matches!(
+            out.last().unwrap().as_ref().unwrap(),
+            ModelEvent::Finish { reason } if *reason == FinishReason::Stop
+        ));
+    }
+
+    /// SYNTHETIC: a real tool block and the synthesized block in synthesis mode end with end_turn (SMA-878). No capture has this shape.
+    #[test]
+    fn synthesizing_end_turn_with_both_tools_stays_stop() {
+        let out = run(
+            true,
+            vec![
+                tool_use_start(0, "tu_1", "get_weather"),
+                tool_delta(0, "{}"),
+                content_block_stop(0),
+                tool_use_start(1, "tu_2", SYNTHESIZED_TOOL_NAME),
+                tool_delta(1, r#"{"a":1}"#),
+                content_block_stop(1),
+                message_stop(StopReason::EndTurn),
+                metadata(1, 1, None),
+            ],
+        );
+        assert!(out.iter().all(|r| r.is_ok()), "{out:?}");
+        assert!(out
+            .iter()
+            .any(|r| matches!(r, Ok(ModelEvent::TokenDelta { text }) if text == r#"{"a":1}"#)));
+        let names: Vec<_> = tool_deltas(&out)
+            .into_iter()
+            .filter_map(|(n, _)| n)
+            .collect();
+        assert_eq!(names, vec!["get_weather".to_owned()]);
+        assert!(matches!(
+            out.last().unwrap().as_ref().unwrap(),
+            ModelEvent::Finish { reason } if *reason == FinishReason::Stop
+        ));
+    }
+
+    /// SYNTHETIC: a closed tool block followed by stop_sequence (SMA-878). No capture has this shape.
+    #[test]
+    fn stop_sequence_after_tool_block_stays_stop() {
+        let out = run(
+            false,
+            vec![
+                tool_use_start(0, "tu_1", "get_weather"),
+                tool_delta(0, "{}"),
+                content_block_stop(0),
+                message_stop(StopReason::StopSequence),
+                metadata(1, 1, None),
+            ],
+        );
+        let names: Vec<_> = tool_deltas(&out)
+            .into_iter()
+            .filter_map(|(n, _)| n)
+            .collect();
+        assert_eq!(names, vec!["get_weather".to_owned()]);
+        assert!(matches!(
+            out.last().unwrap().as_ref().unwrap(),
+            ModelEvent::Finish { reason } if *reason == FinishReason::Stop
+        ));
+    }
+
+    /// HAND-AUTHORED: the existing net_does_not_fire_for_other_stop_reasons test with the stop value changed to stop_sequence (SMA-878).
+    #[test]
+    fn stop_sequence_unclosed_block_emits_no_name() {
+        let out = run(
+            false,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_1", "get_current_time"),
+                message_stop(StopReason::StopSequence),
                 metadata(10, 5, None),
             ],
         );
