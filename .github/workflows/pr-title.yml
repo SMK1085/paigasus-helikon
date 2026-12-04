@@ -1,20 +1,23 @@
 name: pr-title
 
+# This workflow runs on `pull_request`, not `pull_request_target`. Since
+# 2026-12-04, GitHub blocks `pull_request_target` on public repositories by
+# default, and every run ended in `startup_failure` (SMA-888). The action
+# writes a commit status only when `wip` is set. This workflow does not set
+# it, so a read-only token (fork PRs) is sufficient. The workflow file and
+# the scope list below now come from the PR branch, not from `main`.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize]
 
 concurrency:
-  # pull_request_target sets github.ref to the base branch (refs/heads/main),
-  # so keying on github.ref would cause two open PRs to cancel each other.
-  # Key on the PR number instead — cancel-in-progress then only kills stale
-  # runs for the *same* PR.
+  # Key on the PR number, so that cancel-in-progress only stops older runs
+  # for the same PR.
   group: pr-title-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 permissions:
   pull-requests: read
-  statuses: write
 
 jobs:
   pr-title:
