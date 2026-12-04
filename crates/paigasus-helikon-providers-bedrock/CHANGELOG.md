@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-bedrock-v0.5.0...paigasus-helikon-providers-bedrock-v0.5.1) - 2026-12-04
+
+### Fixed
+
+- *(providers)* SMA-877 map nova 1 tool names back to their declared names ([#419](https://github.com/SMK1085/paigasus-helikon/pull/419))
+- *(providers)* SMA-878 report tool_calls when bedrock ends a tool call with end_turn ([#420](https://github.com/SMK1085/paigasus-helikon/pull/420))
+
 ### Upgrade notes
 
 - `end_turn` after a real tool block now maps to `FinishReason::ToolCalls` (was `Stop`), outside structured-output synthesis. Devstral 2 ends every forced tool call with `end_turn` (SMA-878). The loop ran these tool calls before too.

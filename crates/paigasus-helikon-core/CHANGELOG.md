@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.1](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.0...paigasus-helikon-core-v0.9.1) - 2026-12-04
+
+### Fixed
+
+- *(providers)* SMA-878 report tool_calls when bedrock ends a tool call with end_turn ([#420](https://github.com/SMK1085/paigasus-helikon/pull/420))
+
 ## [0.9.0](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.8.9...paigasus-helikon-core-v0.9.0) - 2026-11-30
 
 ### Added
