@@ -25,6 +25,7 @@ use paigasus_helikon_core::ModelError;
 use crate::error::SendFailure;
 use crate::family::ModelFamily;
 use crate::policy::{ForcedChoicePolicy, OutputPath};
+use crate::translate::tool_names::ToolNameRestore;
 use crate::translate::PreparedConverse;
 
 /// The output of a send, with the `synthesizing` value of the request that
@@ -37,6 +38,8 @@ pub(crate) struct Sent<T> {
     pub(crate) synthesizing: bool,
     /// `true` when the request that was sent used native structured output.
     pub(crate) native: bool,
+    /// The tool-name map of the request that was sent.
+    pub(crate) tool_names: ToolNameRestore,
 }
 
 /// Send `first`. If the service rejects its forced tool choice, send the
@@ -50,7 +53,7 @@ pub(crate) struct Sent<T> {
 pub(crate) async fn send_with_fallback<T, B, S, Fut>(
     policy: &ForcedChoicePolicy,
     model_id: &str,
-    first: PreparedConverse,
+    mut first: PreparedConverse,
     rebuild: B,
     mut send: S,
 ) -> Result<Sent<T>, ModelError>
@@ -65,6 +68,7 @@ where
     let synthesizing = first.synthesizing;
     let native = first.output_config.is_some();
     let first_was_forced = first.has_forced_tool_choice();
+    let tool_names = std::mem::take(&mut first.tool_names);
 
     let failure = match send(first).await {
         Ok(output) => {
@@ -72,6 +76,7 @@ where
                 output,
                 synthesizing,
                 native,
+                tool_names,
             })
         }
         Err(f) => f,
@@ -92,17 +97,19 @@ where
         );
     }
 
-    let second = rebuild(OutputPath::Native)?;
+    let mut second = rebuild(OutputPath::Native)?;
     for n in &second.notices {
         policy.note(*n, model_id);
     }
     let synthesizing = second.synthesizing;
     let native = second.output_config.is_some();
+    let tool_names = std::mem::take(&mut second.tool_names);
     match send(second).await {
         Ok(output) => Ok(Sent {
             output,
             synthesizing,
             native,
+            tool_names,
         }),
         Err(f) => Err(f.error),
     }
@@ -121,6 +128,7 @@ mod tests {
     use crate::error::SendFailure;
     use crate::family::ModelFamily;
     use crate::policy::{ForcedChoicePolicy, OutputPath};
+    use crate::translate::tool_names::ToolNameRestore;
     use crate::translate::tools::SYNTHESIZED_TOOL_NAME;
     use crate::translate::{build_request, to_wire_json};
 
@@ -359,6 +367,58 @@ mod tests {
         assert_eq!(wires[0]["synthesizing"], json!(true));
         let sent = res.expect("the fallback send succeeds");
         assert!(!sent.synthesizing);
+    }
+
+    /// Run `send_with_fallback` with prepared requests that the caller built.
+    fn drive_prepared(
+        policy: &ForcedChoicePolicy,
+        first: crate::translate::PreparedConverse,
+        second: crate::translate::PreparedConverse,
+        script: Vec<Result<(), SendFailure>>,
+    ) -> Result<Sent<()>, ModelError> {
+        let script = Arc::new(Mutex::new(VecDeque::from(script)));
+        let send = move |_p: crate::translate::PreparedConverse| {
+            let next = script
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("a send that the script does not cover");
+            async move { next }
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        rt.block_on(send_with_fallback(
+            policy,
+            CLAUDE,
+            first,
+            move |_| Ok(second),
+            send,
+        ))
+    }
+
+    #[test]
+    fn sent_carries_the_tool_names_of_the_first_request() {
+        let cfg = offline_config(CLAUDE);
+        let policy = ForcedChoicePolicy::without_static_rule(ModelFamily::Anthropic);
+        let mut first = build_request(&cfg, &transaction_request(), policy.path()).unwrap();
+        first.tool_names = ToolNameRestore::from_pairs(&[("x", "_x")]);
+        let second = build_request(&cfg, &transaction_request(), OutputPath::Native).unwrap();
+        let sent = drive_prepared(&policy, first, second, vec![Ok(())]).expect("send succeeds");
+        assert_eq!(sent.tool_names.restore("x"), Some("_x"));
+    }
+
+    #[test]
+    fn fallback_sent_carries_the_tool_names_of_the_native_request() {
+        let cfg = offline_config(CLAUDE);
+        let policy = ForcedChoicePolicy::without_static_rule(ModelFamily::Anthropic);
+        let mut first = build_request(&cfg, &transaction_request(), policy.path()).unwrap();
+        first.tool_names = ToolNameRestore::from_pairs(&[("x", "_x")]);
+        let second = build_request(&cfg, &transaction_request(), OutputPath::Native).unwrap();
+        let sent = drive_prepared(&policy, first, second, vec![Err(rejected()), Ok(())])
+            .expect("the fallback send succeeds");
+        assert!(sent.tool_names.is_empty());
     }
 
     const PROFILE_ARN: &str =

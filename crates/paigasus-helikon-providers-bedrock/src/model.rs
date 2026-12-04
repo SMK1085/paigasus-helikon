@@ -125,6 +125,7 @@ impl Model for BedrockModel {
                 output,
                 synthesizing,
                 native,
+                tool_names,
             } = match sent {
                 Ok(sent) => sent,
                 Err(e) => {
@@ -137,7 +138,8 @@ impl Model for BedrockModel {
             let mut translator = StreamTranslator::new(synthesizing)
                 .native(native)
                 .forbid_tool_calls(forbid)
-                .keep_reasoning(config.family == crate::ModelFamily::Anthropic);
+                .keep_reasoning(config.family == crate::ModelFamily::Anthropic)
+                .tool_names(tool_names);
 
             loop {
                 let next = tokio::select! {

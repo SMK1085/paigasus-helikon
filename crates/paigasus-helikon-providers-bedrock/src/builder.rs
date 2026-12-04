@@ -273,6 +273,10 @@ impl BedrockModelBuilder {
     /// A profile on Claude Sonnet 5.5 or Opus 5.5 costs one rejected request
     /// for each handle. Build one handle and clone it.
     ///
+    /// The map-back of Nova 1 tool names reads the model ID. An opaque ARN does
+    /// not contain the model name, so the map-back does not apply. On such a
+    /// profile, do not start a tool name with `_`.
+    ///
     /// ```ignore
     /// use paigasus_helikon_providers_bedrock::{BedrockModel, ModelFamily};
     /// # fn f(arn: &str, cfg: &aws_config::SdkConfig) -> Result<(), Box<dyn std::error::Error>> {

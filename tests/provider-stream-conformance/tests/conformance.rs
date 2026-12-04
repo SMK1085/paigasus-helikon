@@ -312,6 +312,79 @@ mod bedrock {
     const NOVA_PRO_SO_REQUEST: &str =
         include_str!("../fixtures/bedrock/nova_pro_structured_output.request.json");
 
+    /// The six events of `fixtures/bedrock/nova_pro_underscore_tool.raw`, as
+    /// (`:event-type`, payload) pairs, byte for byte, in file order. Each
+    /// payload keeps its `"p"` padding field.
+    const NOVA_PRO_UNDERSCORE_EVENTS: [(&str, &str); 6] = [
+        (
+            "messageStart",
+            r##"{"p":"abcdefghijklmnopqrstuvwxyzABCD","role":"assistant"}"##,
+        ),
+        (
+            "contentBlockStart",
+            r##"{"contentBlockIndex":0,"p":"abcdefghijkl","start":{"toolUse":{"name":"x_tool","toolUseId":"tooluse_auc7AI7QrJob9kjRb8wkDp"}}}"##,
+        ),
+        (
+            "contentBlockDelta",
+            r##"{"contentBlockIndex":0,"delta":{"toolUse":{"input":"{\"city\":\"Paris\",\"population\":2148271}"}},"p":"abcdefghijklmnopqrstuv"}"##,
+        ),
+        (
+            "contentBlockStop",
+            r##"{"contentBlockIndex":0,"p":"abcdefghijklmnopqrstuvwxyz"}"##,
+        ),
+        (
+            "messageStop",
+            r##"{"p":"abcdefghijklmnopqrstuvwxy","stopReason":"tool_use"}"##,
+        ),
+        (
+            "metadata",
+            r##"{"metrics":{"latencyMs":502},"p":"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRST","usage":{"inputTokens":415,"outputTokens":28,"serverToolUsage":{},"totalTokens":443}}"##,
+        ),
+    ];
+
+    /// The whole capture file, to check the table against.
+    const NOVA_PRO_UNDERSCORE_RAW: &[u8] =
+        include_bytes!("../fixtures/bedrock/nova_pro_underscore_tool.raw");
+
+    /// The request of the capture.
+    const NOVA_PRO_UNDERSCORE_REQUEST: &str =
+        include_str!("../fixtures/bedrock/nova_pro_underscore_tool.request.json");
+
+    /// The six events of `fixtures/bedrock/nova_pro_double_underscore_tool.raw`, as
+    /// (`:event-type`, payload) pairs, byte for byte, in file order. Each
+    /// payload keeps its `"p"` padding field.
+    const NOVA_PRO_DOUBLE_UNDERSCORE_EVENTS: [(&str, &str); 6] = [
+        ("messageStart", r##"{"p":"abcdefg","role":"assistant"}"##),
+        (
+            "contentBlockStart",
+            r##"{"contentBlockIndex":0,"p":"abcdefghijk","start":{"toolUse":{"name":"a__","toolUseId":"tooluse_PxXdJsavR52jsrMaEwZG3u"}}}"##,
+        ),
+        (
+            "contentBlockDelta",
+            r##"{"contentBlockIndex":0,"delta":{"toolUse":{"input":"{\"city\":\"Paris\",\"population\":2148271}"}},"p":"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLM"}"##,
+        ),
+        (
+            "contentBlockStop",
+            r##"{"contentBlockIndex":0,"p":"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0"}"##,
+        ),
+        (
+            "messageStop",
+            r##"{"p":"abcdefghijklmnopqrs","stopReason":"tool_use"}"##,
+        ),
+        (
+            "metadata",
+            r##"{"metrics":{"latencyMs":511},"p":"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVW","usage":{"inputTokens":414,"outputTokens":26,"serverToolUsage":{},"totalTokens":440}}"##,
+        ),
+    ];
+
+    /// The whole capture file, to check the table against.
+    const NOVA_PRO_DOUBLE_UNDERSCORE_RAW: &[u8] =
+        include_bytes!("../fixtures/bedrock/nova_pro_double_underscore_tool.raw");
+
+    /// The request of the capture.
+    const NOVA_PRO_DOUBLE_UNDERSCORE_REQUEST: &str =
+        include_str!("../fixtures/bedrock/nova_pro_double_underscore_tool.request.json");
+
     /// The scripted response for one scenario, or `None` for a scenario this
     /// subject declines or has no capture for (an uncaptured scenario).
     ///
@@ -875,6 +948,70 @@ mod bedrock {
         assert_eq!(copied, captured);
     }
 
+    /// The table is the capture: the same events, with the same payload bytes.
+    ///
+    /// Provenance: CAPTURED from
+    /// `https://bedrock-runtime.eu-central-1.amazonaws.com/model/eu.amazon.nova-pro-v1%3A0/converse-stream`,
+    /// signed with botocore SigV4. The model is the inference profile
+    /// `eu.amazon.nova-pro-v1:0`. The region is `eu-central-1`. The capture
+    /// ran on 2026-11-29 at 16:50 UTC (the file time of the capture, capture
+    /// 24 of the SMA-876 probe). The request is
+    /// `tests/provider-stream-conformance/fixtures/bedrock/nova_pro_underscore_tool.request.json`.
+    /// The file is `fixtures/bedrock/nova_pro_underscore_tool.raw`. It is
+    /// 1187 bytes. Its SHA-256 is
+    /// `2bf92860da9efee346d7c94f571ead4f313ea3f504cafd304dede151a4a9d9c7`.
+    ///
+    /// Finding: the request declares the tool name `_x_tool`. Nova Pro returns
+    /// the name `x_tool`. It removes the leading underscores (SMA-877).
+    ///
+    /// The probe request is not the request that the provider sends. The tool
+    /// description differs (`Return the answer.`). The probe applies no Nova
+    /// schema rewrite and no inference config.
+    ///
+    /// `.raw` file: Removed: nothing. Added: nothing. Changed: nothing.
+    #[test]
+    fn nova_pro_underscore_tool_events_are_the_capture_frames() {
+        let captured = decode_frames(NOVA_PRO_UNDERSCORE_RAW);
+        let copied: Vec<(String, Vec<u8>)> = NOVA_PRO_UNDERSCORE_EVENTS
+            .iter()
+            .map(|(e, p)| ((*e).to_owned(), p.as_bytes().to_vec()))
+            .collect();
+        assert_eq!(captured.len(), 6);
+        assert_eq!(copied, captured);
+    }
+
+    /// The table is the capture: the same events, with the same payload bytes.
+    ///
+    /// Provenance: CAPTURED from
+    /// `https://bedrock-runtime.eu-central-1.amazonaws.com/model/eu.amazon.nova-pro-v1%3A0/converse-stream`,
+    /// signed with botocore SigV4. The model is the inference profile
+    /// `eu.amazon.nova-pro-v1:0`. The region is `eu-central-1`. The capture
+    /// ran on 2026-11-29 at 16:50 UTC (the file time of the capture, capture
+    /// 25 of the SMA-876 probe). The request is
+    /// `tests/provider-stream-conformance/fixtures/bedrock/nova_pro_double_underscore_tool.request.json`.
+    /// The file is `fixtures/bedrock/nova_pro_double_underscore_tool.raw`. It is
+    /// 1201 bytes. Its SHA-256 is
+    /// `44d2826f08e75ddeb9d81ca7c992c73a746cd51d0b084d630a85a121c745f8bf`.
+    ///
+    /// Finding: the request declares the tool name `__a__`. Nova Pro returns
+    /// the name `a__`. It removes the leading underscores (SMA-877).
+    ///
+    /// The probe request is not the request that the provider sends. The tool
+    /// description differs (`Return the answer.`). The probe applies no Nova
+    /// schema rewrite and no inference config.
+    ///
+    /// `.raw` file: Removed: nothing. Added: nothing. Changed: nothing.
+    #[test]
+    fn nova_pro_double_underscore_tool_events_are_the_capture_frames() {
+        let captured = decode_frames(NOVA_PRO_DOUBLE_UNDERSCORE_RAW);
+        let copied: Vec<(String, Vec<u8>)> = NOVA_PRO_DOUBLE_UNDERSCORE_EVENTS
+            .iter()
+            .map(|(e, p)| ((*e).to_owned(), p.as_bytes().to_vec()))
+            .collect();
+        assert_eq!(captured.len(), 6);
+        assert_eq!(copied, captured);
+    }
+
     /// A structured-output call on Nova Pro: the tool input comes back as
     /// JSON text and the stream ends with `Finish { Stop }`.
     ///
@@ -953,6 +1090,142 @@ mod bedrock {
             ),
             "the last event must be Finish(Stop): {events:?}"
         );
+    }
+
+    /// Serve `events` as a Nova tool-call stream, force the tool `declared`
+    /// with the schema from `request_fixture`, and return the joined tool
+    /// call name, the joined arguments and the last event.
+    async fn run_forced_tool_replay(
+        model_id: &str,
+        events: &[(&str, &str); 6],
+        request_fixture: &str,
+        declared: &str,
+    ) -> (String, String, paigasus_helikon_core::ModelEvent) {
+        use futures_util::StreamExt;
+
+        let request_json: serde_json::Value =
+            serde_json::from_str(request_fixture).expect("the request fixture is JSON");
+        let schema =
+            request_json["toolConfig"]["tools"][0]["toolSpec"]["inputSchema"]["json"].clone();
+        assert!(schema.is_object(), "the request fixture holds a schema");
+
+        let server = PacedServer::start(Script {
+            content_type: "application/vnd.amazon.eventstream",
+            chunks: events
+                .iter()
+                .map(|(event, payload)| frame_raw(event, payload.as_bytes()))
+                .collect(),
+            gate_after: None,
+            ending: Ending::Clean,
+        })
+        .await;
+        let model = build_model_against_id(&server.base_url(), model_id);
+
+        let mut req = ModelRequest::new();
+        req.messages = vec![Item::UserMessage {
+            content: vec![ContentPart::Text {
+                text: "Give the largest city in France.".into(),
+            }],
+        }];
+        req.tools = vec![ToolDef::new(declared, "Return the answer.", schema)];
+        req.model_settings.tool_choice = Some(ToolChoice::Tool {
+            name: declared.into(),
+        });
+
+        let stream = model
+            .invoke(req, CancellationToken::new())
+            .await
+            .expect("bedrock invoke should reach the local paced server");
+        let items: Vec<_> = stream.collect().await;
+        let mut events = Vec::new();
+        for item in items {
+            events.push(item.expect("the stream must not carry an error"));
+        }
+        let mut name = String::new();
+        let mut args = String::new();
+        for e in &events {
+            if let paigasus_helikon_core::ModelEvent::ToolCallDelta {
+                name: n,
+                args_delta,
+                ..
+            } = e
+            {
+                if let Some(n) = n {
+                    name.push_str(n);
+                }
+                args.push_str(args_delta);
+            }
+        }
+        let last = events.last().cloned().expect("the stream has events");
+        (name, args, last)
+    }
+
+    /// A forced tool call on Nova Pro, declared as `_x_tool`. The model
+    /// returns `x_tool`. The provider gives the declared name back.
+    ///
+    /// Served script: the suite encodes the prelude, the header block and the
+    /// CRCs again. The header order is `:message-type`, `:event-type`,
+    /// `:content-type`. The capture has `:event-type`, `:content-type`,
+    /// `:message-type`. The payload bytes are unchanged
+    /// ([`NOVA_PRO_UNDERSCORE_EVENTS`]).
+    #[tokio::test]
+    async fn nova_pro_underscore_tool_call_keeps_the_declared_name() {
+        let (name, args, last) = run_forced_tool_replay(
+            "eu.amazon.nova-pro-v1:0",
+            &NOVA_PRO_UNDERSCORE_EVENTS,
+            NOVA_PRO_UNDERSCORE_REQUEST,
+            "_x_tool",
+        )
+        .await;
+        assert_eq!(name, "_x_tool");
+        let parsed: serde_json::Value = serde_json::from_str(&args).expect("the args are JSON");
+        assert_eq!(parsed, json!({"city": "Paris", "population": 2148271}));
+        assert!(
+            matches!(
+                last,
+                paigasus_helikon_core::ModelEvent::Finish {
+                    reason: FinishReason::ToolCalls,
+                    ..
+                }
+            ),
+            "the last event must be Finish(ToolCalls): {last:?}"
+        );
+    }
+
+    /// The same script on Nova 2. Nova 2 keeps leading underscores, so the
+    /// provider does not restore a name and the name stays `x_tool`.
+    ///
+    /// Served script: the same edit as for
+    /// [`nova_pro_underscore_tool_call_keeps_the_declared_name`]. The
+    /// payload bytes are unchanged.
+    #[tokio::test]
+    async fn nova_2_does_not_restore_the_underscore_tool_name() {
+        let (name, _args, _last) = run_forced_tool_replay(
+            "eu.amazon.nova-2-lite-v1:0",
+            &NOVA_PRO_UNDERSCORE_EVENTS,
+            NOVA_PRO_UNDERSCORE_REQUEST,
+            "_x_tool",
+        )
+        .await;
+        assert_eq!(name, "x_tool");
+    }
+
+    /// A forced tool call on Nova Pro, declared as `__a__`. The model
+    /// returns `a__`. The provider gives the declared name back.
+    ///
+    /// Served script: the same edit as for
+    /// [`nova_pro_underscore_tool_call_keeps_the_declared_name`]. The
+    /// payload bytes are unchanged ([`NOVA_PRO_DOUBLE_UNDERSCORE_EVENTS`]).
+    #[tokio::test]
+    async fn nova_pro_double_underscore_tool_call_keeps_the_declared_name() {
+        let (name, _args, _last) = run_forced_tool_replay(
+            "eu.amazon.nova-pro-v1:0",
+            &NOVA_PRO_DOUBLE_UNDERSCORE_EVENTS,
+            NOVA_PRO_DOUBLE_UNDERSCORE_REQUEST,
+            "__a__",
+        )
+        .await;
+        assert_eq!(name, "__a__");
     }
 
     #[tokio::test]
