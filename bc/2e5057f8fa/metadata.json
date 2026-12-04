@@ -1,0 +1,41 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "bc2e5057f8fa",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-888-run-pr-title-on-pull_request-because-github",
+  "checkpoints_count": 2,
+  "files_touched": [
+    ".github/workflows/pr-title.yml",
+    "docs/runbooks/ci-architecture.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/bc/2e5057f8fa/0/metadata.json",
+      "transcript": "/bc/2e5057f8fa/0/full.jsonl",
+      "compact_transcript": "/bc/2e5057f8fa/0/transcript.jsonl",
+      "content_hash": "/bc/2e5057f8fa/0/content_hash.txt",
+      "prompt": "/bc/2e5057f8fa/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 56,
+    "cache_creation_tokens": 29826,
+    "cache_read_tokens": 3113403,
+    "output_tokens": 17250,
+    "api_call_count": 27
+  },
+  "redaction": {
+    "replacements": 4,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 4,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

@@ -1,0 +1,19 @@
+Check why the audit action started failing
+
+---
+
+yes make the issue and open the PR
+
+---
+
+watch the CI and merge with --admin
+
+---
+
+<task-notification>
+<task-id>blmmo5u98</task-id>
+<tool-use-id>toolu_016QE7eZNCEoNn6i7Ez8ZBZf</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-smaschek-dev-paigasus-paigasus-helikon/a77dbe73-099a-4e35-9e11-0084e8666a2b/tasks/blmmo5u98.output</output-file>
+<status>completed</status>
+<summary>Background command "Watch the 14 required checks other than pr-title" completed (exit code 0)</summary>
+</task-notification>
