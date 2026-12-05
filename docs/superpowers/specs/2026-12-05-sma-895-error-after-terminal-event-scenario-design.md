@@ -337,11 +337,11 @@ table from `lib.rs` next to `DECLINED` and `UNCAPTURED`.
 - The six "no cut" guard tests above.
 - Unit tests for the new floor rules in `lib.rs` (with the existing fakes):
   - in-band, `[TokenDelta, Usage, Finish]` → no floor result;
-  - in-band, `[TokenDelta, Finish, Err]` → no floor result, and `classify`
+  - in-band, `[TokenDelta, Usage, Finish, Err]` → no floor result, and `classify`
     gives `EventAfterFinish`;
   - in-band, `[TokenDelta, Usage, Err]` → `NoFinishAtTerminalEvent`;
   - in-band, `[TokenDelta, Finish]` with no `Usage` → `InsufficientEvidence`;
-  - in-band, `[TokenDelta, Finish(ToolCalls)]` with `Some(Stop)` declared →
+  - in-band, `[TokenDelta, Usage, Finish(ToolCalls)]` with `Some(Stop)` declared →
     `FinishReasonMismatch`;
   - end-of-body, `[TokenDelta, Err]` → no floor result;
   - end-of-body, `[TokenDelta]` → `InsufficientEvidence`;
