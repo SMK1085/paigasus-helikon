@@ -1983,13 +1983,6 @@ mod tests {
         );
     }
 
-    /// Build a `response.incomplete` event (shape copied from
-    /// `tests/fixtures/responses_incomplete_length.txt`).
-    fn incomplete_event() -> ResponseStreamEvent {
-        let raw = r#"{"type":"response.incomplete","sequence_number":2,"response":{"id":"resp_02","object":"response","created_at":1,"model":"gpt-5","output":[],"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":10,"output_tokens":50,"input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":0},"total_tokens":60}}}"#;
-        serde_json::from_str(raw).expect("incomplete_event JSON must parse")
-    }
-
     /// The warns this translator logged on this thread.
     fn orphan_warns() -> Vec<(String, String)> {
         crate::test_tracing::captured()
