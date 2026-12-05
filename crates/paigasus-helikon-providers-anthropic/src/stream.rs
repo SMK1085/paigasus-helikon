@@ -488,6 +488,29 @@ impl MessageTranslator {
 
     fn finish_or_error(&self, reason: &str) -> Result<ModelEvent, ModelError> {
         match reason {
+            // `end_turn` after a tool block stays `Stop` here. Bedrock reports
+            // `ToolCalls` for it (SMA-878), but the Anthropic API does not send
+            // it: a probe on 2026-12-05 (SMA-879) got `tool_use` after 42 of 42
+            // tool blocks. It covered claude-haiku-5-5, claude-sonnet-4-6 and
+            // claude-haiku-4-5 with forced, `any` and `auto` tool choice, and
+            // claude-sonnet-5-5 and claude-opus-5-5 with `auto` (they reject
+            // the other two, SMA-848). The probe did not cover proxies or other
+            // endpoints that use this format. Script:
+            // docs/superpowers/probes/2026-12-05-sma-879-anthropic-end-turn-probe.sh
+            //
+            // If the API does send `end_turn` after a tool block:
+            // - Outside synthesis, a named tool call still runs, because the
+            //   core decides by the items. The safety net in `terminal_events`
+            //   does not run, so an unclosed block with no input delta is
+            //   dropped with no message.
+            // - In synthesis that `LlmAgent` drives, the request declares no
+            //   real tools, so no real tool block can occur.
+            // - In synthesis with a caller-set `response_format` and real
+            //   tools, the real call goes to the core with `Stop` and runs.
+            //   Under `tool_use` it gives the error below.
+            // Probe again for a new model family, for the SMA-848 fix, or for
+            // proxy support. If a capture shows the shape, copy the SMA-878
+            // rule. `stop_sequence` stays `Stop`: it can cut a tool input.
             "end_turn" | "stop_sequence" => Ok(ModelEvent::Finish {
                 reason: FinishReason::Stop,
             }),
