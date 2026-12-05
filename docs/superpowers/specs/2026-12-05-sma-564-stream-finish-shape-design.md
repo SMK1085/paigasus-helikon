@@ -60,12 +60,41 @@ All six translators are in private modules with no re-export. Bedrock's
   2. The only buffer, `pending_args`, holds argument deltas that have no
      `call_id` and no name yet. No end of stream can emit them, because a
      synthetic `ToolCallDelta` is forbidden (see the comment in the
-     `function_call_arguments.delta` arm). `response.completed` logs and
-     drops them. A truncation drops them.
+     `function_call_arguments.delta` arm). They are logged and dropped (see
+     the next goal).
   A stream that ends without a terminal event is a truncation, and the
   driver emits no `Finish` for it. The comment must agree with the existing
   rationale in `tests/provider-stream-conformance/tests/conformance.rs`
   (the "Why this subject declines four scenarios" block).
+- **Every drop of orphan `pending_args` in `responses` gives one `warn!`
+  line (added at Sven's request at Gate 1).** Today only `response.completed`
+  logs the drop. `response.incomplete` and a truncated stream drop the
+  orphans with no log. The design:
+  - A new method `ResponsesTranslator::warn_unresolved_pending(&mut self)`,
+    named as the LiteLLM method that does the same job. It returns `()`. It
+    emits no event, so it is not a flush and not a `finish()`. If
+    `pending_args` is not empty, it logs one `warn!` with the number of
+    orphans (target `paigasus::openai::responses`), and then clears the map.
+    The log records only the count, never the argument text.
+  - The `response.completed` arm calls this method in place of its own
+    `warn!` block. Because the method clears the map, a later call logs
+    nothing. So the orphans are logged once, not twice.
+  - The `response.incomplete` arm calls the method too, before it builds the
+    terminal events.
+  - The driver's `None =>` arm calls the method before `return`. This covers
+    a truncated stream. After `response.completed` or `response.incomplete`
+    the map is empty, so this call logs nothing.
+  - The cancellation arm and the error arms do not call it. They do not
+    change.
+  - The log message must not claim a cause. A good form: "argument deltas
+    for item_ids that never resolved were dropped; they are not emitted".
+  - Tests use the crate's capture helper (`src/test_tracing.rs`): one
+    `warn!` on `response.completed` with orphans, one on
+    `response.incomplete` with orphans, one on EOF with orphans and no
+    terminal event, none on EOF after `response.completed` with orphans
+    (no double log), and none when there are no orphans.
+  - This adds a log line, not a `ModelEvent`. The event sequence does not
+    change, so the conformance anti-goal stays true.
 
 ## Non-goals
 
@@ -78,8 +107,6 @@ All six translators are in private modules with no re-export. Bedrock's
   check `cancel.is_cancelled()` before each item. Gemini, LiteLLM and OpenAI
   Chat do not. Making them match changes behaviour in a race window. That is
   a different issue.
-- A log line when a `responses` truncation drops orphan `pending_args`.
-  Adding it is a behaviour change (a new `warn!`).
 
 ## Anti-goals
 
@@ -114,7 +141,9 @@ moves to the infallible shape because its flush cannot.
 - SMA-892 (another session) adds a terminal flag and a `gate_stream_error` to
   the `responses` translator. It changes the `Some(Err(e))` arm of the loop,
   not the `None => return` arm. The new comment goes on the type only, not on
-  the driver arm, to avoid a conflict. The comment describes why there is no
+  the driver arm. The `None =>` arm gets one method call (see Goals). That
+  line is next to the lines SMA-892 changes, so whichever PR merges second
+  may need a small manual rebase. The comment describes why there is no
   flush, not how the terminal guard works, so it stays true after SMA-892.
 - The Gemini callers of `finish()` that change with the type:
   `providers-gemini/src/translate/mod.rs` (`fixture_events`, which maps
@@ -125,12 +154,14 @@ moves to the infallible shape because its flush cannot.
 
 The diff touches source files in five published crates: anthropic, bedrock,
 gemini, openai and litellm. release-plz assigns bumps by file path, so each
-gets a patch bump, and the facade gets a cascade bump. No hand bump. Four of
-these releases contain only doc comments. No mdBook page or crate `README.md`
+gets a patch bump, and the facade gets a cascade bump. No hand bump. Three of
+these releases (anthropic, bedrock, litellm) contain only doc comments. The
+openai release contains the new log line. No mdBook page or crate `README.md`
 describes the translators, so no book or README edit is necessary.
 
 ## Left to the builder
 
 - The exact words of each doc comment.
-- The commit type. My call: `refactor(providers)`, because no behaviour
-  changes.
+- The commit type. My call: two commits. `refactor(providers)` for the
+  shape change and the doc comments. `fix(providers-openai)` for the log
+  line, because it fills a gap in the diagnostics.
