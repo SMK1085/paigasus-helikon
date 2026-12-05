@@ -26,12 +26,16 @@
 //! If (contrary to the typical wire order) `Metadata` arrives **before**
 //! `MessageStop`, `Usage` is emitted immediately on `Metadata` and `Finish`
 //! is emitted immediately on `MessageStop`, which also satisfies the contract.
+//!
+//! After the terminal event (`Finish` or an `Err`) the translator gives no
+//! item. The one exception is a `Usage` from a `Metadata` event that follows an
+//! `Err`, because the core contract lets `Usage` follow an `Err`.
 
 use std::collections::{HashMap, HashSet};
 
 use aws_sdk_bedrockruntime::types::{
     ContentBlockDelta, ContentBlockStart, ConverseStreamOutput, ReasoningContentBlockDelta,
-    StopReason,
+    StopReason, TokenUsage,
 };
 use paigasus_helikon_core::{FinishReason, ModelError, ModelEvent};
 
@@ -93,6 +97,14 @@ struct ReasoningState {
 /// which sends the repair turn.  If a *real* tool fires alongside the
 /// synthesized one, `ModelError::Other` is returned (protocol violation).
 ///
+/// ## After the terminal event
+///
+/// This translator follows the core `Model::invoke` contract: nothing follows
+/// `Finish`, and after an `Err` only `Usage` may follow. This differs on
+/// purpose from the Anthropic translator, which drops `Usage` after its `Err`
+/// too and does not guard content deltas. A change to match Anthropic needs a
+/// new decision.
+///
 /// A [`ToolNameRestore`] map turns a tool name that Nova 1 returned without its
 /// leading underscores back into the declared name.
 #[derive(Debug, Default)]
@@ -122,6 +134,9 @@ pub struct StreamTranslator {
     metadata_seen: bool,
     /// `true` once a terminal event (`Finish` or an `Err`) was produced.
     terminal_emitted: bool,
+    /// `true` once `Finish` was produced. It stays `false` after an `Err`,
+    /// so a later `Metadata` can still give its `Usage`.
+    finish_emitted: bool,
     /// Whether to write `ProviderData` events for the round trip (Claude family).
     keep_reasoning: bool,
     /// `content_block_index` → reasoning block under construction.
@@ -180,8 +195,57 @@ impl StreamTranslator {
 
     /// Consume one `ConverseStreamOutput` event and return zero or more
     /// `ModelEvent`s (or `ModelError`s) produced by it.
+    ///
+    /// One gate at the top handles every event that follows the terminal
+    /// event. After an `Err`, a `Metadata` event gives only its `Usage`. After
+    /// `Finish`, and for every other event after an `Err`, the gate gives no
+    /// item.
     pub fn consume(&mut self, ev: ConverseStreamOutput) -> Vec<Result<ModelEvent, ModelError>> {
         let mut out: Vec<Result<ModelEvent, ModelError>> = Vec::new();
+
+        if self.terminal_emitted {
+            match &ev {
+                ConverseStreamOutput::Metadata(e) if !self.finish_emitted => {
+                    // After an `Err` only `Usage` may follow. Leave
+                    // `pending_stop_reason` alone.
+                    if let Some(usage) = e.usage() {
+                        out.push(Ok(Self::usage_event(usage)));
+                    }
+                }
+                ConverseStreamOutput::Metadata(e) => {
+                    tracing::debug!(
+                        target: "paigasus::bedrock::stream",
+                        input_tokens = e.usage().map(|u| u.input_tokens()),
+                        output_tokens = e.usage().map(|u| u.output_tokens()),
+                        "metadata after Finish; usage dropped",
+                    );
+                }
+                ConverseStreamOutput::MessageStop(e) => {
+                    if self.refused_tool_call {
+                        tracing::debug!(
+                            target: "paigasus::bedrock::stream",
+                            stop_reason = e.stop_reason().as_str(),
+                            "stop after a refused tool call",
+                        );
+                    } else {
+                        tracing::debug!(
+                            target: "paigasus::bedrock::stream",
+                            stop_reason = e.stop_reason().as_str(),
+                            "message stop after the terminal event",
+                        );
+                    }
+                }
+                ConverseStreamOutput::ContentBlockStart(e) => {
+                    tracing::debug!(
+                        target: "paigasus::bedrock::stream",
+                        index = e.content_block_index(),
+                        "content block start after the terminal event",
+                    );
+                }
+                _ => {}
+            }
+            return out;
+        }
 
         match ev {
             // ── events that produce no output ─────────────────────────────────
@@ -189,10 +253,6 @@ impl StreamTranslator {
 
             // ── content block stop ────────────────────────────────────────────
             ConverseStreamOutput::ContentBlockStop(e) => {
-                // After a terminal event nothing may follow it.
-                if self.terminal_emitted {
-                    return out;
-                }
                 let idx = e.content_block_index();
                 if let Some(event) = self.emit_unnamed(idx) {
                     if let ModelEvent::ToolCallDelta { call_id, .. } = &event {
@@ -244,7 +304,7 @@ impl StreamTranslator {
                             // silent: the error is emitted once per stream.
                             if !self.refused_tool_call {
                                 self.refused_tool_call = true;
-                                self.terminal_emitted = true;
+                                self.mark_terminal(false);
                                 out.push(Err(ModelError::Other(anyhow::anyhow!(
                                     "the model called a tool, but tool_choice is None"
                                 ))));
@@ -380,21 +440,7 @@ impl StreamTranslator {
             ConverseStreamOutput::Metadata(e) => {
                 self.metadata_seen = true;
                 if let Some(usage) = e.usage() {
-                    // Bedrock `inputTokens` excludes cache reads and cache writes.
-                    // The core contract says `input_tokens` includes both.
-                    let uncached = usage.input_tokens().max(0) as u32;
-                    let read = usage.cache_read_input_tokens().map(|n| n.max(0) as u32);
-                    let write = usage.cache_write_input_tokens().map(|n| n.max(0) as u32);
-                    let input_tokens = uncached
-                        .saturating_add(read.unwrap_or(0))
-                        .saturating_add(write.unwrap_or(0));
-                    out.push(Ok(ModelEvent::Usage {
-                        input_tokens,
-                        output_tokens: usage.output_tokens().max(0) as u32,
-                        cached_input_tokens: read,
-                        cache_creation_input_tokens: write,
-                        reasoning_tokens: None,
-                    }));
+                    out.push(Ok(Self::usage_event(usage)));
                 }
                 // If a buffered stop reason is waiting, emit Finish now.
                 if let Some(reason) = self.pending_stop_reason.take() {
@@ -420,11 +466,15 @@ impl StreamTranslator {
     ///
     /// It can also return safety-net `ToolCallDelta`s, ahead of the terminal
     /// event, that name a tool block left open when the stream ended. It
-    /// returns an empty `Vec` after a refused tool call.
+    /// returns an empty `Vec` after a refused tool call, and after any other
+    /// terminal event.
     ///
     /// **Call this only on the EOF path, not on the cancellation path.**
     /// Cancellation must end the stream without emitting `Finish`.
     pub(crate) fn finish(&mut self) -> Vec<Result<ModelEvent, ModelError>> {
+        if self.terminal_emitted {
+            return Vec::new();
+        }
         match self.pending_stop_reason.take() {
             Some(reason) => self.finish_events(reason),
             None => Vec::new(),
@@ -432,6 +482,35 @@ impl StreamTranslator {
     }
 
     // ── private helpers ───────────────────────────────────────────────────────
+
+    /// Record the terminal event. `finished` is `true` for `Finish` and `false`
+    /// for an `Err`; only `Finish` sets `finish_emitted`.
+    fn mark_terminal(&mut self, finished: bool) {
+        self.terminal_emitted = true;
+        if finished {
+            self.finish_emitted = true;
+        }
+        debug_assert!(!self.finish_emitted || self.terminal_emitted);
+    }
+
+    /// Build the `Usage` event of a Bedrock token-usage record.
+    fn usage_event(usage: &TokenUsage) -> ModelEvent {
+        // Bedrock `inputTokens` excludes cache reads and cache writes.
+        // The core contract says `input_tokens` includes both.
+        let uncached = usage.input_tokens().max(0) as u32;
+        let read = usage.cache_read_input_tokens().map(|n| n.max(0) as u32);
+        let write = usage.cache_write_input_tokens().map(|n| n.max(0) as u32);
+        let input_tokens = uncached
+            .saturating_add(read.unwrap_or(0))
+            .saturating_add(write.unwrap_or(0));
+        ModelEvent::Usage {
+            input_tokens,
+            output_tokens: usage.output_tokens().max(0) as u32,
+            cached_input_tokens: read,
+            cache_creation_input_tokens: write,
+            reasoning_tokens: None,
+        }
+    }
 
     /// Handle a content-block stop for the round trip: write the reasoning
     /// block, the text position and the tool-use position of block `idx`.
@@ -540,8 +619,7 @@ impl StreamTranslator {
     /// after a real tool block outside synthesis (SMA-878). When the terminal
     /// is `Finish(ToolCalls)`, it first returns one zero-delta `ToolCallDelta`
     /// for each tool block that has no name sent (the safety net), in index
-    /// order. It sets
-    /// `terminal_emitted` when it returns a non-empty `Vec`.
+    /// order. It calls `mark_terminal` when it returns a non-empty `Vec`.
     fn finish_events(&mut self, reason: StopReason) -> Vec<Result<ModelEvent, ModelError>> {
         // A refused tool call already ended the stream with an error. As on the
         // both-tools-fired path, the error replaces the terminal `Finish`.
@@ -695,8 +773,8 @@ impl StreamTranslator {
                 }
             }
         }
+        self.mark_terminal(finish.is_ok());
         out.push(finish);
-        self.terminal_emitted = true;
         out
     }
 }
@@ -2854,5 +2932,305 @@ mod tests {
             let _ = t.consume(ev);
         }
         assert!(t.consume(content_block_stop(0)).is_empty());
+    }
+
+    // ── terminal gate (SMA-866) ───────────────────────────────────────────────
+
+    /// Check the `Model::invoke` ordering contract on a whole output: at most
+    /// one `Finish`, no item after a `Finish`, and only `Usage` after the
+    /// first `Err`.
+    fn assert_contract(out: &[Result<ModelEvent, ModelError>]) {
+        let finishes = out
+            .iter()
+            .filter(|r| matches!(r, Ok(ModelEvent::Finish { .. })))
+            .count();
+        assert!(finishes <= 1, "more than one Finish: {out:?}");
+        if let Some(pos) = out
+            .iter()
+            .position(|r| matches!(r, Ok(ModelEvent::Finish { .. })))
+        {
+            assert_eq!(pos, out.len() - 1, "item after Finish: {out:?}");
+        }
+        if let Some(pos) = out.iter().position(|r| r.is_err()) {
+            assert!(
+                out[pos + 1..]
+                    .iter()
+                    .all(|r| matches!(r, Ok(ModelEvent::Usage { .. }))),
+                "non-Usage item after Err: {out:?}"
+            );
+        }
+    }
+
+    fn feed(
+        t: &mut StreamTranslator,
+        events: Vec<ConverseStreamOutput>,
+    ) -> Vec<Result<ModelEvent, ModelError>> {
+        let mut out = Vec::new();
+        for ev in events {
+            out.extend(t.consume(ev));
+        }
+        out
+    }
+
+    fn assert_usage_then_stop(out: &[Result<ModelEvent, ModelError>]) {
+        assert_contract(out);
+        assert_eq!(out.len(), 2, "got {out:?}");
+        assert!(
+            matches!(out[0], Ok(ModelEvent::Usage { .. })),
+            "got {out:?}"
+        );
+        assert!(
+            matches!(
+                out[1],
+                Ok(ModelEvent::Finish {
+                    reason: FinishReason::Stop
+                })
+            ),
+            "got {out:?}"
+        );
+    }
+
+    #[test]
+    fn second_message_stop_after_metadata_gives_no_second_finish() {
+        let mut t = StreamTranslator::new(false);
+        let out = feed(
+            &mut t,
+            vec![
+                message_stop(StopReason::EndTurn),
+                metadata(1, 1, None),
+                message_stop(StopReason::EndTurn),
+            ],
+        );
+        assert_usage_then_stop(&out);
+    }
+
+    #[test]
+    fn second_metadata_after_finish_gives_no_usage() {
+        let mut t = StreamTranslator::new(false);
+        let out = feed(
+            &mut t,
+            vec![
+                message_stop(StopReason::EndTurn),
+                metadata(1, 1, None),
+                metadata(2, 2, None),
+            ],
+        );
+        assert_usage_then_stop(&out);
+    }
+
+    #[test]
+    fn metadata_first_second_metadata_gives_no_usage() {
+        let mut t = StreamTranslator::new(false);
+        let out = feed(
+            &mut t,
+            vec![
+                metadata(1, 1, None),
+                message_stop(StopReason::EndTurn),
+                metadata(2, 2, None),
+            ],
+        );
+        assert_usage_then_stop(&out);
+    }
+
+    #[test]
+    fn metadata_first_second_message_stop_gives_no_second_finish() {
+        let mut t = StreamTranslator::new(false);
+        let out = feed(
+            &mut t,
+            vec![
+                metadata(1, 1, None),
+                message_stop(StopReason::EndTurn),
+                message_stop(StopReason::ToolUse),
+            ],
+        );
+        assert_usage_then_stop(&out);
+    }
+
+    #[test]
+    fn refused_tool_start_after_finish_gives_no_err() {
+        let mut t = StreamTranslator::new(false).forbid_tool_calls(true);
+        let out = feed(
+            &mut t,
+            vec![
+                message_stop(StopReason::EndTurn),
+                metadata(1, 1, None),
+                tool_use_start(0, "tu_1", "get_balance"),
+            ],
+        );
+        assert_usage_then_stop(&out);
+    }
+
+    #[test]
+    fn deltas_after_finish_give_no_item() {
+        let mut t = StreamTranslator::new(false);
+        let out = feed(
+            &mut t,
+            vec![
+                message_stop(StopReason::EndTurn),
+                metadata(1, 1, None),
+                text_delta(0, "x"),
+                tool_use_start(1, "tu_1", "search"),
+                tool_delta(1, "{}"),
+                reasoning_delta(2, "r"),
+                content_block_stop(1),
+            ],
+        );
+        assert_usage_then_stop(&out);
+    }
+
+    #[test]
+    fn text_after_refused_tool_call_gives_no_item() {
+        let mut t = StreamTranslator::new(false).forbid_tool_calls(true);
+        let out = feed(
+            &mut t,
+            vec![
+                tool_use_start(0, "tu_1", "get_balance"),
+                text_delta(1, "hi"),
+                content_block_stop(1),
+                message_stop(StopReason::ToolUse),
+                metadata(3, 4, None),
+            ],
+        );
+        assert_contract(&out);
+        assert_eq!(out.len(), 2, "got {out:?}");
+        assert!(out[0].is_err(), "got {out:?}");
+        assert!(
+            matches!(out[1], Ok(ModelEvent::Usage { .. })),
+            "got {out:?}"
+        );
+    }
+
+    fn assert_usage_err_usage(out: &[Result<ModelEvent, ModelError>]) {
+        assert_contract(out);
+        assert_eq!(out.len(), 3, "got {out:?}");
+        assert!(
+            matches!(out[0], Ok(ModelEvent::Usage { .. })),
+            "got {out:?}"
+        );
+        assert!(out[1].is_err(), "got {out:?}");
+        assert!(
+            matches!(out[2], Ok(ModelEvent::Usage { .. })),
+            "got {out:?}"
+        );
+    }
+
+    fn both_tool_starts() -> Vec<ConverseStreamOutput> {
+        vec![
+            tool_use_start(0, "tu_s", SYNTHESIZED_TOOL_NAME),
+            tool_use_start(1, "tu_r", "search"),
+        ]
+    }
+
+    #[test]
+    fn both_tools_err_keeps_usage_message_stop_first() {
+        let mut t = StreamTranslator::new(true);
+        let mut events = both_tool_starts();
+        events.extend([
+            message_stop(StopReason::ToolUse),
+            metadata(1, 1, None),
+            metadata(2, 2, None),
+        ]);
+        let out = feed(&mut t, events);
+        assert_usage_err_usage(&out);
+        assert!(t.terminal_emitted && !t.finish_emitted);
+    }
+
+    #[test]
+    fn both_tools_err_keeps_usage_metadata_first() {
+        let mut t = StreamTranslator::new(true);
+        let mut events = both_tool_starts();
+        events.extend([
+            metadata(1, 1, None),
+            message_stop(StopReason::ToolUse),
+            metadata(2, 2, None),
+        ]);
+        let out = feed(&mut t, events);
+        assert_usage_err_usage(&out);
+    }
+
+    #[test]
+    fn both_tools_err_then_second_message_stop_gives_no_second_err() {
+        let mut t = StreamTranslator::new(true);
+        let mut events = both_tool_starts();
+        events.extend([
+            message_stop(StopReason::ToolUse),
+            metadata(1, 1, None),
+            message_stop(StopReason::ToolUse),
+        ]);
+        let out = feed(&mut t, events);
+        assert_contract(&out);
+        assert_eq!(out.len(), 2, "got {out:?}");
+        assert!(
+            matches!(out[0], Ok(ModelEvent::Usage { .. })),
+            "got {out:?}"
+        );
+        assert!(out[1].is_err(), "got {out:?}");
+    }
+
+    #[test]
+    fn finish_after_terminal_returns_nothing() {
+        let mut t = StreamTranslator::new(false);
+        t.pending_stop_reason = Some(StopReason::EndTurn);
+        t.terminal_emitted = true;
+        t.finish_emitted = true;
+        assert!(t.finish().is_empty());
+    }
+
+    #[test]
+    fn every_short_sequence_keeps_the_contract() {
+        fn alphabet() -> Vec<ConverseStreamOutput> {
+            vec![
+                message_stop(StopReason::EndTurn),
+                message_stop(StopReason::ToolUse),
+                metadata(1, 1, None),
+                tool_use_start(1, "tu_1", "search"),
+                text_delta(0, "x"),
+                tool_delta(1, "{}"),
+                content_block_stop(1),
+            ]
+        }
+        let n = alphabet().len();
+        let mut total = 0;
+        for len in 1..=4usize {
+            let mut idx = vec![0usize; len];
+            loop {
+                for mode in 0..3 {
+                    let mut t = match mode {
+                        0 => StreamTranslator::new(false),
+                        1 => StreamTranslator::new(false).forbid_tool_calls(true),
+                        _ => StreamTranslator::new(true),
+                    };
+                    let mut out = Vec::new();
+                    for &i in &idx {
+                        out.extend(t.consume(alphabet().swap_remove(i)));
+                    }
+                    out.extend(t.finish());
+                    let result = std::panic::catch_unwind(|| assert_contract(&out));
+                    assert!(
+                        result.is_ok(),
+                        "contract broken in mode {mode} for sequence {idx:?}: {out:?}"
+                    );
+                    total += 1;
+                }
+                // Advance the odometer.
+                let mut pos = len;
+                while pos > 0 {
+                    pos -= 1;
+                    idx[pos] += 1;
+                    if idx[pos] < n {
+                        break;
+                    }
+                    idx[pos] = 0;
+                    if pos == 0 {
+                        pos = usize::MAX;
+                        break;
+                    }
+                }
+                if pos == usize::MAX {
+                    break;
+                }
+            }
+        }
+        assert_eq!(total, 3 * (7 + 49 + 343 + 2401));
     }
 }
