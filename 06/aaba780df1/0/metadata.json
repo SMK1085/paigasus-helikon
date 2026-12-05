@@ -46,14 +46,14 @@
     "subagent_tokens_complete": true
   },
   "redaction": {
-    "replacements": 44,
+    "replacements": 45,
     "layers": {
       "betterleaks": 0,
       "connection_string": 0,
       "credential_key": 0,
       "credential_value": 0,
       "credentialed_uri": 0,
-      "entropy": 44,
+      "entropy": 45,
       "key_context": 0,
       "provider_token": 0,
       "shell_stdin": 0
@@ -204,6 +204,37 @@
       "collapse": {
         "target": "tool_pair",
         "label": "Skill: feature-factory:local-review",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01VygFfLECVirGdsg37eWj8E",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "feature-factory:coderabbit-loop"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "097f59269498",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 723,
+        "end": 724,
+        "entry_ids": [
+          "2ae655fc-f320-46ac-9e6b-b389f3a1c2c5"
+        ],
+        "tool_use_id": "toolu_01VygFfLECVirGdsg37eWj8E"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01VygFfLECVirGdsg37eWj8E"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: feature-factory:coderabbit-loop",
         "default_collapsed": true
       }
     }
