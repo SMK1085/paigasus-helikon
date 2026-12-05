@@ -4,13 +4,6 @@
 //! field path. It never carries a payload value. serde error messages can echo
 //! payload text, so this module drops them.
 
-// Items are used from the backend switch in later tasks.
-// Remove this expect when Task 3 and Task 4 use these items.
-#![expect(
-    dead_code,
-    reason = "used from the backend switch in Task 3 and Task 4"
-)]
-
 use std::fmt;
 
 use paigasus_helikon_core::ModelError;

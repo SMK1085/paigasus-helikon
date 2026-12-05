@@ -2114,6 +2114,8 @@ mod tests {
         let items = run_chat(&body).await;
         assert_no_sentinel(&items, "SMA893_SENTINEL_c3");
         assert!(matches!(items.last(), Some(Err(_))), "{items:?}");
+        let text = last_err_text(&items);
+        assert!(text.starts_with("malformed openai stream event:"), "{text}");
         assert!(
             !items
                 .iter()

@@ -12,7 +12,8 @@ use paigasus_helikon_core::{
     CancellationToken, ContentPart, FinishReason, Item, Model, ModelEvent, ModelRequest,
 };
 use paigasus_helikon_providers_openai::OpenAiModel;
-use wiremock::matchers::{body_string_contains, method, path};
+use serde_json::json;
+use wiremock::matchers::{body_partial_json, body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn user(text: &str) -> Item {
@@ -206,4 +207,32 @@ async fn trailing_done_sentinel_is_tolerated() {
         "{with_done_events:?}"
     );
     assert_eq!(format!("{plain_events:?}"), format!("{with_done_events:?}"));
+}
+
+/// The request body carries `stream: true`. The own SSE transport does not set
+/// it, so `build_request` must (SMA-893).
+#[tokio::test]
+async fn request_sets_stream_true() {
+    let server = MockServer::start().await;
+    let body = sse(&[completed_event(1, 1, 1)]);
+
+    Mock::given(method("POST"))
+        .and(path("/responses"))
+        .and(body_partial_json(json!({"stream": true})))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(body.as_bytes(), "text/event-stream"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let model = OpenAiModel::responses("gpt-5")
+        .api_key("sk-test")
+        .base_url(server.uri())
+        .build()
+        .unwrap();
+
+    let mut req = ModelRequest::new();
+    req.messages = vec![user("hi")];
+
+    let stream = model.invoke(req, CancellationToken::new()).await.unwrap();
+    let _: Vec<_> = stream.collect().await;
 }

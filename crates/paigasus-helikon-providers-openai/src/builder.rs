@@ -128,13 +128,10 @@ impl OpenAiModelBuilder {
         });
 
         let http = self.http_client.unwrap_or_default();
-        let client =
-            async_openai::Client::with_config(config.clone()).with_http_client(http.clone());
 
         Ok(OpenAiModel::new(
             self.model_id,
             self.backend,
-            client,
             http,
             config,
             caps,

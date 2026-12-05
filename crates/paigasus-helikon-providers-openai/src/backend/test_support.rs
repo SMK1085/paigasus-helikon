@@ -13,10 +13,9 @@ use crate::test_tracing;
 /// Serve `body` as SSE at `path`, run `model` against it, and collect every item.
 ///
 /// The log tests use the default current-thread `#[tokio::test]` runtime. The
-/// capture buffer in `test_tracing` is thread-local, so every task that logs
-/// must run on the test thread. On the old code async-openai parsed the
-/// stream in a spawned task. On a multi-thread runtime that task could log on
-/// another thread, and the test would miss the line.
+/// capture buffer in `test_tracing` is thread-local, so a line logged on
+/// another runtime thread would not be seen. Every task that logs must run on
+/// the test thread.
 pub(crate) async fn run_sse(
     model: OpenAiModel,
     server: &MockServer,
@@ -46,8 +45,10 @@ pub(crate) async fn run_sse(
 
 /// Prove that the capture sees a log line from a spawned task.
 ///
-/// A sentinel check passes vacuously if the capture misses a line from a
-/// spawned task. This canary fails the test first in that case.
+/// The capture buffer is thread-local, so a line logged on another runtime
+/// thread would not be seen. A sentinel check then passes with no meaning.
+/// This canary fails the test first if the capture misses a line from a
+/// spawned task.
 pub(crate) async fn assert_canary() {
     tokio::spawn(async {
         tracing::warn!(target: "sma893_canary", "canary");
