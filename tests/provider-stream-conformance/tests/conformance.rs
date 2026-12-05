@@ -1592,8 +1592,13 @@ mod bedrock {
     const ZERO_ARG_REQUEST: &str =
         include_str!("../fixtures/bedrock/zero_arg_tool_call.request.json");
 
-    /// HAND-AUTHORED: the CAPTURED zero_arg_tool_call.raw with the tool renamed
-    /// to the synthesized anchor.
+    /// Provenance: CAPTURED with named reconstructed parts. The base is
+    /// `fixtures/bedrock/zero_arg_tool_call.raw`, CAPTURED from the Bedrock
+    /// Runtime `converse-stream` endpoint (inference profile
+    /// `eu.anthropic.claude-haiku-5-5`, `eu-central-1`) on 2026-11-24. The
+    /// reconstructed part is the tool name in each payload.
+    /// Changed: tool name `get_current_time` -> `paigasus_structured_output`
+    /// in each payload. Removed: nothing. Added: nothing.
     ///
     /// The capture has one `toolUse.input` delta with the empty string. The
     /// test renames the tool in each payload to `paigasus_structured_output`.

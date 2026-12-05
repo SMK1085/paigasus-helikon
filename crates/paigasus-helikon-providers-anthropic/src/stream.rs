@@ -549,7 +549,7 @@ impl MessageTranslator {
         if braces {
             tracing::debug!(
                 target: "paigasus::anthropic::stream",
-                "synthesized block closed with blank input; emitting {{}}",
+                "synthesized block closed with blank input; emitting {{}} (SMA-865)",
             );
             out.push(Ok(ModelEvent::TokenDelta {
                 text: "{}".to_owned(),
@@ -2003,12 +2003,21 @@ mod tests {
             ],
         );
         assert!(!token_texts(&events).contains(&"{}".to_owned()));
+        assert!(matches!(
+            events.last(),
+            Some(ModelEvent::Finish {
+                reason: FinishReason::Stop
+            })
+        ));
     }
 
     /// HAND-AUTHORED: a text block followed by a blank synthesized block.
-    /// Derived from
+    /// The blank tool block is derived from
     /// `tests/provider-stream-conformance/fixtures/anthropic/zero_arg_tool_call.raw`
-    /// with the tool renamed to the synthesized tool.
+    /// with the tool renamed to the synthesized tool. The text block head
+    /// (`ContentBlockHead::Text`, a text delta, then a block stop) has the
+    /// shape that the test `text_before_first_kept_block_waits_then_flushes_in_order`
+    /// in this file uses. That shape is the Anthropic Messages `text` block.
     #[test]
     fn text_then_blank_synthesized_gives_no_braces() {
         let mut t = MessageTranslator::new(true);
@@ -2027,6 +2036,12 @@ mod tests {
             ],
         );
         assert!(!token_texts(&events).contains(&"{}".to_owned()));
+        assert!(matches!(
+            events.last(),
+            Some(ModelEvent::Finish {
+                reason: FinishReason::Stop
+            })
+        ));
     }
 
     /// HAND-AUTHORED: a stream that ends with no `message_stop`. Derived from

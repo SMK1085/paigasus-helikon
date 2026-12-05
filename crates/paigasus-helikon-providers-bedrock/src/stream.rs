@@ -3885,6 +3885,45 @@ mod tests {
         );
     }
 
+    /// HAND-AUTHORED: a blank synthesized call with no block stop. Derived from
+    /// `tests/provider-stream-conformance/fixtures/bedrock/zero_arg_tool_call.raw`
+    /// with the block stop removed and the tool renamed to the synthesized anchor.
+    #[test]
+    fn blank_synthesized_without_block_stop_gives_no_braces() {
+        let out = run(
+            true,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_s", SYNTHESIZED_TOOL_NAME),
+                tool_delta(0, ""),
+                message_stop(StopReason::ToolUse),
+                metadata(10, 5, None),
+            ],
+        );
+        assert!(!has_braces(&out), "{out:?}");
+        assert_last_finish(&out, FinishReason::Stop);
+    }
+
+    /// HAND-AUTHORED: a blank synthesized call on a held block with no block
+    /// stop. Derived from
+    /// `tests/provider-stream-conformance/fixtures/bedrock/zero_arg_tool_call.raw`
+    /// with the block stop removed and the tool renamed to the synthesized anchor.
+    #[test]
+    fn held_blank_synthesized_without_block_stop_gives_no_braces() {
+        let out = run_held(
+            true,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_s", SYNTHESIZED_TOOL_NAME),
+                tool_delta(0, ""),
+                message_stop(StopReason::ToolUse),
+                metadata(10, 5, None),
+            ],
+        );
+        assert!(!has_braces(&out), "{out:?}");
+        assert_last_finish(&out, FinishReason::Stop);
+    }
+
     /// HAND-AUTHORED: a native text block, then a blank anchor. Derived from
     /// `tests/provider-stream-conformance/fixtures/bedrock/zero_arg_tool_call.raw`
     /// with the tool renamed to the synthesized anchor.
