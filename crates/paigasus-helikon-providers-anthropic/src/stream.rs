@@ -436,6 +436,38 @@ impl MessageTranslator {
         self.terminal_events(&reason)
     }
 
+    /// Gate a stream error against the terminal event.
+    ///
+    /// Returns `Some(e)` and marks the stream terminal when no terminal event
+    /// was emitted yet. Returns `None` when one was, so the caller yields
+    /// nothing after the terminal event. It never flushes a buffered stop
+    /// reason: only [`Self::finish`] does that, on the clean-EOF path.
+    // The stream loop in `model.rs` calls this from the next task; drop the allow then.
+    #[allow(dead_code)]
+    pub(crate) fn gate_stream_error(&mut self, e: ModelError) -> Option<ModelError> {
+        if self.terminal_emitted {
+            let kind = match &e {
+                ModelError::Unavailable => "unavailable",
+                ModelError::RateLimited { .. } => "rate_limited",
+                ModelError::ContextLengthExceeded => "context_length_exceeded",
+                ModelError::Refused { .. } => "refused",
+                ModelError::Rejected { .. } => "rejected",
+                ModelError::Transport(_) => "transport",
+                ModelError::Other(_) => "other",
+                _ => "unknown",
+            };
+            tracing::debug!(
+                target: "paigasus::anthropic::stream",
+                kind,
+                len = e.to_string().len(),
+                "stream error after the terminal event",
+            );
+            return None;
+        }
+        self.terminal_emitted = true;
+        Some(e)
+    }
+
     /// Mark the terminal event as emitted and return the events that end the stream.
     fn terminal_events(&mut self, reason: &str) -> Vec<Result<ModelEvent, ModelError>> {
         self.terminal_emitted = true;
@@ -1121,6 +1153,102 @@ mod tests {
             Err(ModelError::Other(_)) => {}
             other => panic!("expected Err(Other), got {other:?}"),
         }
+    }
+
+    // --- SMA-891: terminal gate for stream errors ---
+
+    fn gate_delta(reason: &str) -> AnthropicEvent {
+        AnthropicEvent::MessageDelta {
+            delta: MessageDeltaPayload {
+                stop_reason: Some(reason.to_owned()),
+            },
+            usage: None,
+        }
+    }
+
+    #[test]
+    fn gate_before_terminal_gives_the_error() {
+        let mut t = MessageTranslator::new(false);
+        let _ = t.consume(message_start(10, None, None)).unwrap();
+        assert!(matches!(
+            t.gate_stream_error(ModelError::Transport("reset".into())),
+            Some(ModelError::Transport(_))
+        ));
+        assert!(
+            t.gate_stream_error(ModelError::Transport("reset".into()))
+                .is_none(),
+            "the second error must be gated"
+        );
+    }
+
+    #[test]
+    fn gate_after_finish_gives_nothing() {
+        let mut t = MessageTranslator::new(false);
+        let _ = t.consume(message_start(10, None, None)).unwrap();
+        let _ = t.consume(AnthropicEvent::ContentBlockStart {
+            index: 0,
+            content_block: ContentBlockHead::Text,
+        });
+        let _ = t.consume(text_delta(0, "hi")).unwrap();
+        let _ = t
+            .consume(AnthropicEvent::ContentBlockStop { index: 0 })
+            .unwrap();
+        let _ = t.consume(gate_delta("end_turn")).unwrap();
+        let out = t.consume(AnthropicEvent::MessageStop).unwrap();
+        assert!(matches!(out.last(), Some(Ok(ModelEvent::Finish { .. }))));
+        assert!(t
+            .gate_stream_error(ModelError::Transport("late".into()))
+            .is_none());
+    }
+
+    #[test]
+    fn gate_after_refusal_error_gives_nothing() {
+        let mut t = MessageTranslator::new(false);
+        let _ = t.consume(message_start(10, None, None)).unwrap();
+        let _ = t.consume(gate_delta("refusal")).unwrap();
+        let out = t.consume(AnthropicEvent::MessageStop).unwrap();
+        assert!(out
+            .iter()
+            .any(|r| matches!(r, Err(ModelError::Refused { .. }))));
+        assert!(t
+            .gate_stream_error(ModelError::Transport("late".into()))
+            .is_none());
+    }
+
+    #[test]
+    fn gate_after_both_tools_error_gives_nothing() {
+        let mut t = MessageTranslator::new(true);
+        let _ = t.consume(message_start(10, None, None)).unwrap();
+        for (index, id, name) in [(0, "tu_s", SYNTHESIZED_TOOL_NAME), (1, "tu_r", "search")] {
+            let _ = t.consume(AnthropicEvent::ContentBlockStart {
+                index,
+                content_block: ContentBlockHead::ToolUse {
+                    id: id.to_owned(),
+                    name: name.to_owned(),
+                    input: serde_json::json!({}),
+                },
+            });
+        }
+        let _ = t.consume(gate_delta("tool_use")).unwrap();
+        let out = t.consume(AnthropicEvent::MessageStop).unwrap();
+        assert!(out.iter().any(|r| r.is_err()));
+        assert!(t
+            .gate_stream_error(ModelError::Transport("late".into()))
+            .is_none());
+    }
+
+    #[test]
+    fn gate_does_not_flush_a_buffered_stop_reason() {
+        let mut t = MessageTranslator::new(false);
+        let _ = t.consume(message_start(10, None, None)).unwrap();
+        let _ = t.consume(gate_delta("end_turn")).unwrap();
+        assert!(t
+            .gate_stream_error(ModelError::Transport("reset".into()))
+            .is_some());
+        assert!(
+            t.finish().is_empty(),
+            "the gate must not flush the stop reason"
+        );
     }
 
     // --- SMA-840: thinking blocks and position records ---
