@@ -1274,3 +1274,54 @@ async fn tool_cancelling_its_own_token_does_not_end_the_run() {
     assert_eq!(model.requests().len(), 2);
     assert_tool_calls_paired(&model.requests()[1].messages);
 }
+
+/// A session whose reads never return, to model a hung store.
+struct HangingSession;
+
+#[async_trait]
+impl Session for HangingSession {
+    async fn append(
+        &self,
+        _events: &[SessionEvent],
+    ) -> Result<(), paigasus_helikon_core::SessionError> {
+        Ok(())
+    }
+    async fn events(
+        &self,
+        _since: Option<paigasus_helikon_core::SequenceId>,
+    ) -> Result<Vec<SessionEvent>, paigasus_helikon_core::SessionError> {
+        std::future::pending().await
+    }
+    async fn snapshot(
+        &self,
+    ) -> Result<paigasus_helikon_core::ConversationSnapshot, paigasus_helikon_core::SessionError>
+    {
+        std::future::pending().await
+    }
+}
+
+/// A cancel ends a run that is stuck in the session load (SMA-791 sweep).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_during_session_load_is_cancelled() {
+    let token = CancellationToken::new();
+    let model = CancelScriptModel::new(token.clone(), vec![]);
+    let agent = text_agent(model, Vec::new());
+    let canceller = token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        canceller.cancel();
+    });
+    let ctx = run_context_with_session_and_cancel(Arc::new(HangingSession), token);
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        TokioRunner.run(
+            &agent,
+            ctx,
+            AgentInput::from_user_text("go"),
+            RunConfig::default(),
+        ),
+    )
+    .await
+    .expect("a cancel must end a run that is stuck in the session load");
+    assert!(matches!(res, Err(RunError::Cancelled)), "got {res:?}");
+}

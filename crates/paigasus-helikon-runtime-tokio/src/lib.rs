@@ -86,6 +86,23 @@ fn controlled(
     (Box::pin(out), handle)
 }
 
+/// Race the session load against the run's cancel token.
+///
+/// A session read can hang. Without this race a cancel could not end the run
+/// until the read returned, because `controlled` starts only after the load.
+/// A cancel that wins drops the load future and gives `RunError::Cancelled`.
+/// The load runs first when both are ready, so a finished load is not lost.
+async fn load_unless_cancelled(
+    cancel: &CancellationToken,
+    load: impl std::future::Future<Output = Result<Loaded, RunError>>,
+) -> Result<Loaded, RunError> {
+    tokio::select! {
+        biased;
+        loaded = load => loaded,
+        () = cancel.cancelled() => Err(RunError::Cancelled),
+    }
+}
+
 /// What [`load_and_record`] gives the run.
 struct Loaded {
     /// The input for the agent.
@@ -209,12 +226,15 @@ where
             input,
             recorder,
             resuming,
-        } = load_and_record(
-            &session,
-            agent.name(),
-            input,
-            ctx.deferral_handle(),
-            max_agent_depth,
+        } = load_unless_cancelled(
+            &cancel,
+            load_and_record(
+                &session,
+                agent.name(),
+                input,
+                ctx.deferral_handle(),
+                max_agent_depth,
+            ),
         )
         .await?;
 
@@ -284,12 +304,15 @@ where
             input,
             recorder,
             resuming,
-        } = load_and_record(
-            &session,
-            agent.name(),
-            input,
-            ctx.deferral_handle(),
-            max_agent_depth,
+        } = load_unless_cancelled(
+            &cancel,
+            load_and_record(
+                &session,
+                agent.name(),
+                input,
+                ctx.deferral_handle(),
+                max_agent_depth,
+            ),
         )
         .await?;
 
