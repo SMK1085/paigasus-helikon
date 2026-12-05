@@ -92,8 +92,8 @@ async fn collect(base_url: String) -> Vec<Result<ModelEvent, ModelError>> {
             text: "hi".to_owned(),
         }],
     }];
-    let mut s = model.invoke(req, CancellationToken::new()).await.unwrap();
     tokio::time::timeout(Duration::from_secs(10), async move {
+        let mut s = model.invoke(req, CancellationToken::new()).await.unwrap();
         let mut out = Vec::new();
         while let Some(ev) = s.next().await {
             out.push(ev);
