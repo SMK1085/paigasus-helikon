@@ -275,6 +275,25 @@ pub(crate) fn parse_event<T: DeserializeOwned>(data: &str) -> Result<T, ParseFai
   against the variant names first (for example with a `Deserialize` of only
   the `type` field into a field-less tag enum, or a match on the path result;
   the builder picks). This is what SMA-896 matches on.
+- Implementation finding (Task 1, 2026-12-06): `ResponseStreamEvent` is an
+  internally tagged enum (`#[serde(tag = "type")]`). serde buffers the
+  content before it dispatches on the tag, so `serde_path_to_error` gives
+  the root path for every error inside it. The tests showed this. Two rules
+  follow:
+  - `UnknownType` vs `BadShape` does not use the path. The helper probes
+    `T` with `{"type": <raw type>}` only. If that probe error starts with
+    `unknown variant`, the type is unknown. Otherwise the type is known and
+    the failure is `BadShape`. No serde text is stored.
+  - The `BadShape` path for a root-path error comes from a bounded field
+    probe (`locate_field`): a "missing field `x`" error names `x`; else the
+    helper removes one top-level key at a time (at most 64 keys) and keeps
+    the key whose removal changes the error. Every key goes through the
+    field-name rule. If no key is found, the path is `.`. So the path is
+    exact for Chat chunks and one level deep for Responses events.
+- For SMA-896: `event_type` is `Some(SafeType)` only when `type` is a JSON
+  string. A missing `type` and a non-string `type` both give `None`. A
+  string `type` that fails the `SafeType` pattern gives `SafeType` with the
+  value `invalid`. `NotJson` stays a separate variant.
 - `ParseFailure` has a `Display` that renders only its own fields, and a
   method `to_model_error() -> ModelError::Other`. The text prefix is fixed:
   `malformed openai stream event:`.
