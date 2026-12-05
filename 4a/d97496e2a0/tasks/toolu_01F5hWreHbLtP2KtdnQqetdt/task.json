@@ -1,0 +1,7 @@
+{
+  "tool_use_id": "toolu_01F5hWreHbLtP2KtdnQqetdt",
+  "agent_id": "a61043cfdb006833e",
+  "subagent_type": "general-purpose",
+  "task_description": "Preserve raw values in restore",
+  "started_at": "2026-12-05T13:05:45.36038+01:00"
+}
