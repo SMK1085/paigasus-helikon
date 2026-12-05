@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_018MwgYLbtpY66S7EQLmDUu6",
+  "agent_id": "a1291996b36d085ad",
+  "subagent_type": "general-purpose",
+  "task_description": "Final whole-branch review SMA-893",
+  "token_usage": {
+    "input_tokens": 58,
+    "cache_creation_tokens": 148769,
+    "cache_read_tokens": 3666728,
+    "output_tokens": 24796,
+    "api_call_count": 29
+  },
+  "started_at": "2026-12-06T00:40:58.648186+01:00",
+  "completed_at": "2026-12-06T00:45:18.833965+01:00"
+}
