@@ -522,6 +522,12 @@ impl StreamTranslator {
     /// When no stop reason is pending and no terminal event went out, it
     /// returns the held input of the open blocks, and no terminal event.
     ///
+    /// Returns `Result`s because the flush can fail: a both-tools or
+    /// wrong-tool violation in synthesized-output mode gives `Err(Other)`.
+    /// When an item is `Err`, it is the only item. The driver does not stop
+    /// at an `Err`: it yields every item unless the stream is cancelled, so
+    /// this keeps core's rule that only `Usage` follows an `Err`. (SMA-564.)
+    ///
     /// **Call this only on the EOF path, not on the cancellation path.**
     /// Cancellation must end the stream without emitting `Finish`.
     pub(crate) fn finish(&mut self) -> Vec<Result<ModelEvent, ModelError>> {

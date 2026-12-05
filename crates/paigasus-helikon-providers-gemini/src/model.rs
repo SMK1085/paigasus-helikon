@@ -147,13 +147,13 @@ impl Model for GeminiModel {
                 };
                 match next {
                     None => {
-                        for ev in translator.finish() { yield ev; }
+                        for ev in translator.finish() { yield Ok(ev); }
                         return;
                     }
                     Some(Err(e)) => { yield Err(ModelError::Transport(e.to_string())); return; }
                     Some(Ok(event)) => {
                         if event.data == "[DONE]" {
-                            for ev in translator.finish() { yield ev; }
+                            for ev in translator.finish() { yield Ok(ev); }
                             return;
                         }
                         let chunk: GeminiChunk = match serde_json::from_str(&event.data) {
