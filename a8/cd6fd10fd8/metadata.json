@@ -1,0 +1,50 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "a8cd6fd10fd8",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-895-add-an-error-after-the-terminal-event",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "tests/provider-stream-conformance/src/declines.rs",
+    "tests/provider-stream-conformance/src/fakes.rs",
+    "tests/provider-stream-conformance/src/lib.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/a8/cd6fd10fd8/0/metadata.json",
+      "transcript": "/a8/cd6fd10fd8/0/full.jsonl",
+      "compact_transcript": "/a8/cd6fd10fd8/0/transcript.jsonl",
+      "content_hash": "/a8/cd6fd10fd8/0/content_hash.txt",
+      "prompt": "/a8/cd6fd10fd8/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 0,
+    "api_call_count": 0,
+    "subagent_tokens": {
+      "input_tokens": 46,
+      "cache_creation_tokens": 131564,
+      "cache_read_tokens": 3812232,
+      "output_tokens": 30716,
+      "api_call_count": 22
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 202,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 202,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
