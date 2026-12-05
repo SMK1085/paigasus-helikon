@@ -63,7 +63,21 @@ enum BlockState {
         /// `true` for the structured-output anchor block. It never emits a
         /// `ToolCallDelta`; its input is remapped to `TokenDelta`s.
         synthesized: bool,
+        /// The held input of a tool with an argument-name map (Nova 1).
+        /// `None` when the input goes out at once.
+        held: Option<Held>,
     },
+}
+
+/// The input of one tool block that waits for its argument-name restore.
+#[derive(Debug, Default)]
+struct Held {
+    /// The input deltas, joined.
+    buf: String,
+    /// `true` after the first input delta, also an empty one.
+    got_delta: bool,
+    /// `true` after the input went out. A later delta then goes out at once.
+    flushed: bool,
 }
 
 /// The parts of one reasoning block, gathered from its deltas.
@@ -106,7 +120,10 @@ struct ReasoningState {
 /// new decision.
 ///
 /// A [`NameRestore`] map turns a tool name that Nova 1 returned without its
-/// leading underscores back into the declared name.
+/// leading underscores back into the declared name. It also turns the
+/// top-level argument names back into the declared names. A call to a tool
+/// with such a map, and structured output with such a map, then arrives as
+/// one delta at the block stop and not as one delta per input chunk.
 #[derive(Debug, Default)]
 pub struct StreamTranslator {
     /// `content_block_index` → per-block state.
@@ -263,7 +280,11 @@ impl StreamTranslator {
             // ── content block stop ────────────────────────────────────────────
             ConverseStreamOutput::ContentBlockStop(e) => {
                 let idx = e.content_block_index();
-                if let Some(event) = self.emit_unnamed(idx) {
+                if self.is_held(idx) {
+                    if let Some(event) = self.flush_held(idx) {
+                        out.push(Ok(event));
+                    }
+                } else if let Some(event) = self.emit_unnamed(idx) {
                     if let ModelEvent::ToolCallDelta { call_id, .. } = &event {
                         tracing::debug!(
                             target: "paigasus::bedrock::stream",
@@ -331,6 +352,12 @@ impl StreamTranslator {
                             // (SMA-863). Nothing is emitted at the start, so
                             // the call_id→state map stays consistent.
                         }
+                        let map_key = if synthesized {
+                            SYNTHESIZED_TOOL_NAME
+                        } else {
+                            name.as_str()
+                        };
+                        let held = self.tool_names.args_for(map_key).map(|_| Held::default());
                         self.blocks.insert(
                             idx,
                             BlockState::ToolUse {
@@ -338,6 +365,7 @@ impl StreamTranslator {
                                 name,
                                 name_emitted: false,
                                 synthesized,
+                                held,
                             },
                         );
                     }
@@ -368,6 +396,17 @@ impl StreamTranslator {
                         let input = tu_delta.input().to_owned();
                         let is_synth = Some(idx) == self.synthesized_block_index;
 
+                        if let Some(BlockState::ToolUse {
+                            held: Some(held), ..
+                        }) = self.blocks.get_mut(&idx)
+                        {
+                            if !held.flushed {
+                                // Hold the input until the block stop.
+                                held.buf.push_str(&input);
+                                held.got_delta = true;
+                                return out;
+                            }
+                        }
                         if is_synth {
                             // Remap synthesized tool input to TokenDelta.
                             out.push(Ok(ModelEvent::TokenDelta { text: input }));
@@ -480,6 +519,9 @@ impl StreamTranslator {
     /// returns an empty `Vec` after a refused tool call, and after any other
     /// terminal event.
     ///
+    /// When no stop reason is pending and no terminal event went out, it
+    /// returns the held input of the open blocks, and no terminal event.
+    ///
     /// **Call this only on the EOF path, not on the cancellation path.**
     /// Cancellation must end the stream without emitting `Finish`.
     pub(crate) fn finish(&mut self) -> Vec<Result<ModelEvent, ModelError>> {
@@ -489,7 +531,13 @@ impl StreamTranslator {
         }
         match self.pending_stop_reason.take() {
             Some(reason) => self.finish_events(reason),
-            None => Vec::new(),
+            None => {
+                // EOF with no `MessageStop`: send the held input, but no
+                // `Finish`. The core then reports the missing finish event.
+                let mut out = Vec::new();
+                self.flush_all_held(&mut out);
+                out
+            }
         }
     }
 
@@ -610,6 +658,7 @@ impl StreamTranslator {
                 name,
                 name_emitted,
                 synthesized,
+                ..
             }) if !*name_emitted && !*synthesized => {
                 *name_emitted = true;
                 Some(ModelEvent::ToolCallDelta {
@@ -622,6 +671,98 @@ impl StreamTranslator {
         }
     }
 
+    /// Return `true` when the tool block at `idx` holds its input.
+    fn is_held(&self, idx: i32) -> bool {
+        matches!(
+            self.blocks.get(&idx),
+            Some(BlockState::ToolUse { held: Some(_), .. })
+        )
+    }
+
+    /// Send the held input of the tool block at `idx` and mark it flushed.
+    ///
+    /// For a real block it returns one `ToolCallDelta` with the name (if not
+    /// sent yet) and the restored input, or the original input when no key
+    /// changed. An empty input gives the name with empty args. For a
+    /// synthesized block it returns one `TokenDelta`, or nothing when the
+    /// input is empty. It returns nothing for a block that is not held or is
+    /// already flushed.
+    fn flush_held(&mut self, idx: i32) -> Option<ModelEvent> {
+        let Some(BlockState::ToolUse {
+            call_id,
+            name,
+            name_emitted,
+            synthesized,
+            held: Some(held),
+        }) = self.blocks.get_mut(&idx)
+        else {
+            return None;
+        };
+        if held.flushed {
+            return None;
+        }
+        held.flushed = true;
+        let buf = std::mem::take(&mut held.buf);
+        let map_key = if *synthesized {
+            SYNTHESIZED_TOOL_NAME
+        } else {
+            name.as_str()
+        };
+        let restored = self
+            .tool_names
+            .args_for(map_key)
+            .and_then(|map| map.restore(&buf));
+        if restored.is_some() {
+            tracing::debug!(
+                target: "paigasus::bedrock::stream",
+                tool = %map_key,
+                "restored top-level argument names that the model returned without their leading underscores",
+            );
+        }
+        let text = restored.unwrap_or(buf);
+        if *synthesized {
+            return (!text.is_empty()).then_some(ModelEvent::TokenDelta { text });
+        }
+        let emit_name = if *name_emitted {
+            None
+        } else {
+            *name_emitted = true;
+            Some(name.clone())
+        };
+        Some(ModelEvent::ToolCallDelta {
+            call_id: call_id.clone(),
+            name: emit_name,
+            args_delta: text,
+        })
+    }
+
+    /// Send the held input of each open block that got at least one delta,
+    /// in index order.
+    fn flush_all_held(&mut self, out: &mut Vec<Result<ModelEvent, ModelError>>) {
+        let mut open: Vec<i32> = self
+            .blocks
+            .iter()
+            .filter_map(|(idx, block)| match block {
+                BlockState::ToolUse {
+                    held:
+                        Some(Held {
+                            got_delta: true,
+                            flushed: false,
+                            ..
+                        }),
+                    ..
+                } => Some(*idx),
+                _ => None,
+            })
+            .collect();
+        open.sort_unstable();
+        for idx in open {
+            if let Some(event) = self.flush_held(idx) {
+                out.push(Ok(event));
+            }
+        }
+    }
+
     /// Translate a `StopReason` into the terminal event(s).
     ///
     /// Returns a single `Ok(Finish{..})` in normal cases, or a single
@@ -630,7 +771,9 @@ impl StreamTranslator {
     /// after a real tool block outside synthesis (SMA-878). When the terminal
     /// is `Finish(ToolCalls)`, it first returns one zero-delta `ToolCallDelta`
     /// for each tool block that has no name sent (the safety net), in index
-    /// order. It calls `mark_terminal` when it returns a non-empty `Vec`.
+    /// order. Before any `Finish`, it first sends the held input of each open
+    /// block that got a delta, in index order. It calls `mark_terminal` when
+    /// it returns a non-empty `Vec`.
     fn finish_events(&mut self, reason: StopReason) -> Vec<Result<ModelEvent, ModelError>> {
         // A refused tool call already ended the stream with an error. As on the
         // both-tools-fired path, the error replaces the terminal `Finish`.
@@ -722,6 +865,11 @@ impl StreamTranslator {
                 "reasoning block with no stop; not kept",
             );
         }
+        // A held block that never got its block stop still has its input.
+        // Send it before any `Finish`. An error terminal drops it.
+        if finish.is_ok() {
+            self.flush_all_held(&mut out);
+        }
         // Safety net: a tool block that never got its block stop still has no
         // name on the wire. Name it before the terminal `Finish(ToolCalls)`.
         if matches!(
@@ -806,6 +954,7 @@ mod tests {
 
     use super::StreamTranslator;
     use crate::provider_data::{BedrockData, ReasoningBlock};
+    use crate::translate::tool_names::{ArgNameRestore, NameRestore};
     use crate::translate::tools::{LEGACY_SYNTHESIZED_TOOL_NAME, SYNTHESIZED_TOOL_NAME};
 
     // ── helpers ───────────────────────────────────────────────────────────────
@@ -3248,5 +3397,413 @@ mod tests {
             }
         }
         assert_eq!(total, 3 * (8 + 64 + 512 + 4096));
+    }
+
+    // ── SMA-881: hold and restore of Nova 1 argument names ────────────────────
+
+    /// Drive a translator that holds the input of `_x_tool` (returned as
+    /// `x_tool`) and of the synthesized tool. Both have the declared
+    /// arguments `_id` and `_n`.
+    fn run_held(
+        synth: bool,
+        events: Vec<ConverseStreamOutput>,
+    ) -> Vec<Result<ModelEvent, ModelError>> {
+        let mut t = held_translator(synth);
+        events.into_iter().flat_map(|e| t.consume(e)).collect()
+    }
+
+    /// Make the translator that `run_held` uses.
+    fn held_translator(synth: bool) -> StreamTranslator {
+        let id = ArgNameRestore::from_schema(
+            "tool 't'",
+            &serde_json::json!({"type":"object","properties":{"_id":{"type":"string"},"_n":{"type":"number"}}}),
+        )
+        .unwrap();
+        let names = NameRestore::from_parts(
+            &[("x_tool", "_x_tool")],
+            vec![("_x_tool", id.clone()), (SYNTHESIZED_TOOL_NAME, id)],
+        );
+        StreamTranslator::new(synth).tool_names(names)
+    }
+
+    /// Parse a JSON text.
+    fn json(text: &str) -> serde_json::Value {
+        serde_json::from_str(text).unwrap()
+    }
+
+    /// Collect the `ToolCallDelta`s of a run as `(call_id, name, args_delta)`.
+    fn tool_deltas_by_call(
+        out: &[Result<ModelEvent, ModelError>],
+    ) -> Vec<(String, Option<String>, String)> {
+        out.iter()
+            .filter_map(|r| match r {
+                Ok(ModelEvent::ToolCallDelta {
+                    call_id,
+                    name,
+                    args_delta,
+                }) => Some((call_id.clone(), name.clone(), args_delta.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Collect the `TokenDelta` texts of a run.
+    fn token_texts(out: &[Result<ModelEvent, ModelError>]) -> Vec<String> {
+        out.iter()
+            .filter_map(|r| match r {
+                Ok(ModelEvent::TokenDelta { text }) => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Assert that the last event is `Finish` with `reason`.
+    fn assert_last_finish(out: &[Result<ModelEvent, ModelError>], reason: FinishReason) {
+        assert!(
+            matches!(
+                out.last().unwrap().as_ref().unwrap(),
+                ModelEvent::Finish { reason: r } if *r == reason
+            ),
+            "{out:?}"
+        );
+    }
+
+    /// HAND-AUTHORED: no capture splits a key across deltas. Built from the
+    /// SMA-881 Nova Pro probe shape (`id` for declared `_id`).
+    #[test]
+    fn held_block_restores_a_key_split_across_deltas() {
+        let out = run_held(
+            false,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_1", "x_tool"),
+                tool_delta(0, r#"{"i"#),
+                tool_delta(0, r#"d":"a"#),
+                tool_delta(0, r#"bc"}"#),
+                content_block_stop(0),
+                message_stop(StopReason::ToolUse),
+                metadata(10, 5, None),
+            ],
+        );
+        let deltas = tool_deltas(&out);
+        assert_eq!(deltas.len(), 1, "{out:?}");
+        assert_eq!(deltas[0].0.as_deref(), Some("_x_tool"));
+        assert_eq!(json(&deltas[0].1), serde_json::json!({"_id":"abc"}));
+        assert_last_finish(&out, FinishReason::ToolCalls);
+    }
+
+    /// HAND-AUTHORED: a held object that needs no rename goes out byte for byte.
+    #[test]
+    fn held_block_with_no_rename_is_byte_identical() {
+        let out = run_held(
+            false,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_1", "x_tool"),
+                tool_delta(0, r#"{"_id":"a","#),
+                tool_delta(0, r#""_n":4.50}"#),
+                content_block_stop(0),
+                message_stop(StopReason::ToolUse),
+                metadata(10, 5, None),
+            ],
+        );
+        let deltas = tool_deltas(&out);
+        assert_eq!(deltas.len(), 1, "{out:?}");
+        assert_eq!(deltas[0].1, r#"{"_id":"a","_n":4.50}"#);
+    }
+
+    /// HAND-AUTHORED: a tool with no argument map streams its deltas at once.
+    #[test]
+    fn unheld_block_streams_deltas_at_once() {
+        let mut t = held_translator(false);
+        let _ = t.consume(message_start());
+        let _ = t.consume(tool_use_start(0, "tu_1", "other"));
+        let first = t.consume(tool_delta(0, r#"{"a":"#));
+        assert_eq!(
+            tool_deltas(&first),
+            vec![(Some("other".to_owned()), r#"{"a":"#.to_owned())]
+        );
+        let mut out = first;
+        for ev in [
+            tool_delta(0, "1}"),
+            content_block_stop(0),
+            message_stop(StopReason::ToolUse),
+            metadata(10, 5, None),
+        ] {
+            out.extend(t.consume(ev));
+        }
+        assert_eq!(tool_deltas(&out).len(), 2, "{out:?}");
+    }
+
+    /// HAND-AUTHORED: two parallel calls to one held tool with interleaved deltas.
+    #[test]
+    fn interleaved_held_blocks_keep_their_own_args() {
+        let out = run_held(
+            false,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_0", "x_tool"),
+                tool_use_start(1, "tu_1", "x_tool"),
+                tool_delta(0, r#"{"id":"#),
+                tool_delta(1, r#"{"id":"#),
+                tool_delta(0, r#""a"}"#),
+                tool_delta(1, r#""b"}"#),
+                content_block_stop(0),
+                content_block_stop(1),
+                message_stop(StopReason::ToolUse),
+                metadata(10, 5, None),
+            ],
+        );
+        let deltas = tool_deltas_by_call(&out);
+        assert_eq!(deltas.len(), 2, "{out:?}");
+        assert_eq!(deltas[0].0, "tu_0");
+        assert_eq!(json(&deltas[0].2), serde_json::json!({"_id":"a"}));
+        assert_eq!(deltas[1].0, "tu_1");
+        assert_eq!(json(&deltas[1].2), serde_json::json!({"_id":"b"}));
+    }
+
+    /// HAND-AUTHORED: an unheld block keeps its timing next to a held block.
+    #[test]
+    fn held_and_unheld_blocks_keep_their_timing() {
+        let mut t = held_translator(false);
+        let _ = t.consume(message_start());
+        let _ = t.consume(tool_use_start(0, "tu_0", "other"));
+        let _ = t.consume(tool_use_start(1, "tu_1", "x_tool"));
+        let other = t.consume(tool_delta(0, "{}"));
+        assert_eq!(
+            tool_deltas_by_call(&other),
+            vec![("tu_0".to_owned(), Some("other".to_owned()), "{}".to_owned())]
+        );
+        assert!(t.consume(tool_delta(1, r#"{"id":"a"}"#)).is_empty());
+        assert!(t.consume(content_block_stop(0)).is_empty());
+        let stop = t.consume(content_block_stop(1));
+        let deltas = tool_deltas_by_call(&stop);
+        assert_eq!(deltas.len(), 1, "{stop:?}");
+        assert_eq!(deltas[0].0, "tu_1");
+        assert_eq!(deltas[0].1.as_deref(), Some("_x_tool"));
+        assert_eq!(json(&deltas[0].2), serde_json::json!({"_id":"a"}));
+    }
+
+    /// HAND-AUTHORED: a held tool whose `_` arguments are all optional can get
+    /// no input delta.
+    #[test]
+    fn held_block_with_zero_deltas_sends_name_with_empty_args() {
+        let out = run_held(
+            false,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_1", "x_tool"),
+                content_block_stop(0),
+                message_stop(StopReason::ToolUse),
+                metadata(10, 5, None),
+            ],
+        );
+        assert_eq!(
+            tool_deltas(&out),
+            vec![(Some("_x_tool".to_owned()), String::new())]
+        );
+    }
+
+    /// HAND-AUTHORED: truncated held input under `max_tokens` goes out as is.
+    #[test]
+    fn held_block_truncated_under_max_tokens_sends_original_text() {
+        let out = run_held(
+            false,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_1", "x_tool"),
+                tool_delta(0, r#"{"id":"ab"#),
+                content_block_stop(0),
+                message_stop(StopReason::MaxTokens),
+                metadata(10, 5, None),
+            ],
+        );
+        assert_eq!(
+            tool_deltas(&out),
+            vec![(Some("_x_tool".to_owned()), r#"{"id":"ab"#.to_owned())]
+        );
+        assert_last_finish(&out, FinishReason::Length);
+    }
+
+    /// HAND-AUTHORED: a delta after the flush of a held block goes out at once.
+    #[test]
+    fn late_delta_after_held_flush_goes_out_without_name() {
+        let out = run_held(
+            false,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_1", "x_tool"),
+                tool_delta(0, r#"{"id":"a"}"#),
+                content_block_stop(0),
+                tool_delta(0, "x"),
+                message_stop(StopReason::ToolUse),
+                metadata(10, 5, None),
+            ],
+        );
+        let deltas = tool_deltas(&out);
+        assert_eq!(deltas.len(), 2, "{out:?}");
+        assert_eq!(deltas[0].0.as_deref(), Some("_x_tool"));
+        assert_eq!(json(&deltas[0].1), serde_json::json!({"_id":"a"}));
+        assert_eq!(deltas[1], (None, "x".to_owned()));
+    }
+
+    /// HAND-AUTHORED: terminal-paths row 1 under `tool_use`, with no block stop.
+    #[test]
+    fn held_block_without_stop_is_flushed_before_tool_calls() {
+        let out = run_held(
+            false,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_1", "x_tool"),
+                tool_delta(0, r#"{"id":"a"}"#),
+                message_stop(StopReason::ToolUse),
+                metadata(10, 5, None),
+            ],
+        );
+        let deltas = tool_deltas(&out);
+        assert_eq!(deltas.len(), 1, "{out:?}");
+        assert_eq!(deltas[0].0.as_deref(), Some("_x_tool"));
+        assert_eq!(json(&deltas[0].1), serde_json::json!({"_id":"a"}));
+        assert!(matches!(
+            out[out.len() - 2].as_ref().unwrap(),
+            ModelEvent::ToolCallDelta { .. }
+        ));
+        assert_last_finish(&out, FinishReason::ToolCalls);
+    }
+
+    /// HAND-AUTHORED: terminal-paths row 1 under `max_tokens`, with no block stop.
+    #[test]
+    fn held_block_without_stop_is_flushed_before_length() {
+        let out = run_held(
+            false,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_1", "x_tool"),
+                tool_delta(0, r#"{"id":"a"}"#),
+                message_stop(StopReason::MaxTokens),
+                metadata(10, 5, None),
+            ],
+        );
+        let deltas = tool_deltas(&out);
+        assert_eq!(deltas.len(), 1, "{out:?}");
+        assert_eq!(deltas[0].0.as_deref(), Some("_x_tool"));
+        assert_eq!(json(&deltas[0].1), serde_json::json!({"_id":"a"}));
+        assert!(matches!(
+            out[out.len() - 2].as_ref().unwrap(),
+            ModelEvent::ToolCallDelta { .. }
+        ));
+        assert_last_finish(&out, FinishReason::Length);
+    }
+
+    /// HAND-AUTHORED: terminal-paths row 2. A held block with zero deltas and
+    /// no block stop gets no net before `Finish(Length)`.
+    #[test]
+    fn held_zero_delta_block_without_stop_gets_no_net_before_length() {
+        let out = run_held(
+            false,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_1", "x_tool"),
+                message_stop(StopReason::MaxTokens),
+                metadata(10, 5, None),
+            ],
+        );
+        assert!(tool_deltas(&out).is_empty(), "{out:?}");
+        assert_last_finish(&out, FinishReason::Length);
+    }
+
+    /// HAND-AUTHORED: terminal-paths row 3. A held synthesized block with no
+    /// block stop.
+    #[test]
+    fn held_synthesized_block_without_stop_is_flushed_before_stop() {
+        let out = run_held(
+            true,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_s", SYNTHESIZED_TOOL_NAME),
+                tool_delta(0, r#"{"id":"a"}"#),
+                message_stop(StopReason::ToolUse),
+                metadata(10, 5, None),
+            ],
+        );
+        let texts = token_texts(&out);
+        assert_eq!(texts.len(), 1, "{out:?}");
+        assert_eq!(json(&texts[0]), serde_json::json!({"_id":"a"}));
+        assert_last_finish(&out, FinishReason::Stop);
+    }
+
+    /// HAND-AUTHORED: terminal-paths row 4. EOF with no `MessageStop`.
+    #[test]
+    fn held_input_is_flushed_on_eof_without_message_stop() {
+        let mut t = held_translator(false);
+        let mut out = Vec::new();
+        for ev in [
+            message_start(),
+            tool_use_start(0, "tu_1", "x_tool"),
+            tool_delta(0, r#"{"id":"a"}"#),
+        ] {
+            out.extend(t.consume(ev));
+        }
+        assert!(out.is_empty(), "{out:?}");
+        let tail = t.finish();
+        let deltas = tool_deltas(&tail);
+        assert_eq!(deltas.len(), 1, "{tail:?}");
+        assert_eq!(deltas[0].0.as_deref(), Some("_x_tool"));
+        assert_eq!(json(&deltas[0].1), serde_json::json!({"_id":"a"}));
+        assert!(
+            !tail
+                .iter()
+                .any(|r| matches!(r, Ok(ModelEvent::Finish { .. }))),
+            "{tail:?}"
+        );
+    }
+
+    /// HAND-AUTHORED: terminal-paths row 5. The both-tools error drops the
+    /// held input.
+    #[test]
+    fn held_input_is_dropped_on_both_tools_error() {
+        let out = run_held(
+            true,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_1", "x_tool"),
+                tool_delta(0, r#"{"id":"a"}"#),
+                tool_use_start(1, "tu_s", SYNTHESIZED_TOOL_NAME),
+                tool_delta(1, r#"{"id":"b"}"#),
+                message_stop(StopReason::ToolUse),
+                metadata(10, 5, None),
+            ],
+        );
+        assert!(out.last().unwrap().is_err(), "{out:?}");
+        assert!(
+            !tool_deltas(&out)
+                .iter()
+                .any(|(_, args)| args.contains("_id")),
+            "{out:?}"
+        );
+        assert!(tool_deltas(&out).is_empty(), "{out:?}");
+        assert!(token_texts(&out).is_empty(), "{out:?}");
+    }
+
+    /// HAND-AUTHORED: a synthesized block with a top-level `_id`, split over
+    /// two deltas.
+    #[test]
+    fn synthesized_block_restores_keys_into_one_token_delta() {
+        let out = run_held(
+            true,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_s", SYNTHESIZED_TOOL_NAME),
+                tool_delta(0, r#"{"i"#),
+                tool_delta(0, r#"d":"a"}"#),
+                content_block_stop(0),
+                message_stop(StopReason::ToolUse),
+                metadata(10, 5, None),
+            ],
+        );
+        let texts = token_texts(&out);
+        assert_eq!(texts.len(), 1, "{out:?}");
+        assert_eq!(json(&texts[0]), serde_json::json!({"_id":"a"}));
+        assert_last_finish(&out, FinishReason::Stop);
     }
 }

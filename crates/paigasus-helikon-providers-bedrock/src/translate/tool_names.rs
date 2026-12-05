@@ -112,8 +112,6 @@ impl NameRestore {
     /// Return the argument-name map of a declared tool.
     ///
     /// `Some` means that the tool has at least one underscore-led argument.
-    // Used from Task 3 (SMA-881).
-    #[allow(dead_code)]
     pub(crate) fn args_for(&self, declared_tool: &str) -> Option<&ArgNameRestore> {
         self.args.get(declared_tool)
     }
@@ -186,8 +184,6 @@ impl ArgNameRestore {
     /// Each declared name is the target of one rename only. A second key that
     /// maps to the same declared name keeps its own name.
     /// Returns `None` when the text is not a JSON object or no key changed.
-    // Used from Task 3 (SMA-881).
-    #[allow(dead_code)]
     pub(crate) fn restore(&self, input: &str) -> Option<String> {
         if self.map.is_empty() {
             return None;
