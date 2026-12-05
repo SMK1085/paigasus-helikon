@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** The crate no longer retries a failed request. In 0.5.x and before, async-openai retried 429, 5xx and connect errors up to 3 times inside the client. Now the first failure reaches you. Wrap the model in `RetryingModel` to keep retries.
+
 ### Fixed
 
+- No log line or error text holds a raw SSE payload. An unparseable stream event gives `ModelError::Other` with the prefix `malformed openai stream event:`.
 - Map `prompt_tokens_details.cache_write_tokens` to the cache-write count in `Usage` for Chat Completions. Before, the count was always `None`.
 
 ## [0.5.1](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.5.0...paigasus-helikon-providers-openai-v0.5.1) - 2026-12-04

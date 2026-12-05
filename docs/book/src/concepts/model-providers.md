@@ -127,6 +127,8 @@ let model = OpenAiModel::chat("gpt-5-mini").build()?;
 `OpenAiModel::chat(id)` returns an `OpenAiModelBuilder`; `build()` yields a
 `Result<OpenAiModel, BuildError>`.
 
+The adapter sends each request once and does not retry. To retry transient errors, wrap the model in `RetryingModel`. See [Retrying transient errors](#retrying-transient-errors).
+
 OpenAI does not use provider tool types. It sends the generic schema for every tool. See [Provider tool types](./tools.md#provider-tool-types).
 
 ### Anthropic — `paigasus-helikon-providers-anthropic`

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Upgrade note, `openai` feature:** In 0.5.x and before of `paigasus-helikon-providers-openai`, async-openai retried 429, 5xx and connect errors up to 3 times inside the client. Now the first failure reaches you. Wrap the model in `RetryingModel` to keep retries.
+
 ## [0.12.2](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-v0.12.1...paigasus-helikon-v0.12.2) - 2026-12-05
 
 ### Other

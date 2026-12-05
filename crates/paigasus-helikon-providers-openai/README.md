@@ -30,6 +30,12 @@ once, on the first delta it can establish the name is complete from — in
 practice the delta carrying the first arguments chunk. A tool call that never
 carries arguments has its name emitted at end-of-stream, before `Finish`.
 
+## Errors, retries and logging
+
+The crate sends each request once. It does not retry. To retry transient errors, wrap the model in `RetryingModel` from `paigasus-helikon-runtime-tokio` (ADR-10).
+
+No log line or error text of this crate holds a raw response payload. An unparseable stream event gives `ModelError::Other`. The text of this error starts with `malformed openai stream event:`.
+
 ## Links
 
 - [API reference (docs.rs)](https://docs.rs/paigasus-helikon-providers-openai)
