@@ -139,6 +139,12 @@ async fn transport_error_before_message_stop_gives_transport_err() {
     let events = collect(url).await;
 
     assert!(
+        events
+            .iter()
+            .any(|r| matches!(r, Ok(ModelEvent::TokenDelta { text }) if text == "Hello")),
+        "expected the Hello token before the error, got {events:#?}"
+    );
+    assert!(
         matches!(events.last(), Some(Err(ModelError::Transport(_)))),
         "expected a trailing Transport error, got {events:#?}"
     );

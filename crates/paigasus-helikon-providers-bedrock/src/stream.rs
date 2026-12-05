@@ -2313,8 +2313,21 @@ mod tests {
     #[test]
     fn gate_after_refused_tool_call_gives_nothing() {
         let mut t = StreamTranslator::new(false).forbid_tool_calls(true);
-        t.consume(tool_use_start(0, "tu", "t"));
+        let out = t.consume(tool_use_start(0, "tu", "t"));
+        assert!(out.iter().any(|r| r.is_err()), "got {out:?}");
         assert!(t.gate_stream_error(reset()).is_none());
+    }
+
+    #[test]
+    fn gate_after_message_stop_without_metadata_gives_the_error() {
+        let mut t = StreamTranslator::new(false);
+        t.consume(message_stop(StopReason::EndTurn));
+        assert!(matches!(
+            t.gate_stream_error(reset()),
+            Some(ModelError::Transport(_))
+        ));
+        assert!(t.finish().is_empty());
+        assert!(!t.finish_emitted);
     }
 
     #[test]
@@ -3322,7 +3335,16 @@ mod tests {
                             out.extend(t.consume(alphabet().swap_remove(i)));
                         }
                         if gated {
-                            if let Some(e) = t.gate_stream_error(reset()) {
+                            let had_terminal = out
+                                .iter()
+                                .any(|r| r.is_err() || matches!(r, Ok(ModelEvent::Finish { .. })));
+                            let gate_result = t.gate_stream_error(reset());
+                            assert_eq!(
+                                gate_result.is_some(),
+                                !had_terminal,
+                                "gate result wrong in mode {mode} for sequence {idx:?}: {out:?}"
+                            );
+                            if let Some(e) = gate_result {
                                 out.push(Err(e));
                             }
                         } else {
