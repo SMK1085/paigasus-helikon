@@ -111,9 +111,9 @@ Collision check: when two different declared top-level names in one schema have 
 2. For each key `k` in the object that is **not** a declared top-level name, find the declared name `d` whose stripped form equals the stripped form of `k`. Matching on the stripped form of both sides makes the rule work for any count of removed underscores.
 3. Rename `k` to `d` only when `d` exists, `d` starts with `_`, and `d` is not already a key in the object.
 4. If no key was renamed, return `None`. The caller then sends the original text.
-5. Otherwise build a new object by iterating the entries in order and replacing the renamed keys, and serialize it.
+5. Otherwise build a new object by iterating the entries and replacing the renamed keys, and serialize it. The values stay as raw JSON text (`serde_json::value::RawValue`).
 
-`serde_json`'s `preserve_order` is off in this workspace, so the output keys are sorted, and numbers go through `f64` (for example `4.50` becomes `4.5`). This applies only to a renamed object. Tests compare parsed values, never strings.
+In a renamed object the keys come out sorted, and every value keeps its exact text. For example, `4.50` stays `4.50`. A renamed object is the only case that changes the text. Tests that check key names compare parsed values.
 
 Known ambiguity: JSON Schema allows extra properties by default. With `_id` declared, a returned plain `id` can be a real extra key, and the rule renames it. This is accepted, because Nova 1 cannot send `_id`.
 

@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use aws_sdk_bedrockruntime::types::{Tool, ToolInputSchema};
 use paigasus_helikon_core::ModelError;
+use serde_json::value::RawValue;
 use serde_json::Value;
 
 use crate::document::document_to_value;
@@ -185,13 +186,12 @@ impl ArgNameRestore {
     /// to the same declared name, the key with the fewest leading underscores
     /// wins. The other key keeps its own name.
     /// Returns `None` when the text is not a JSON object or no key changed.
+    /// In a renamed object the keys come out sorted, and every value keeps its exact text.
     pub(crate) fn restore(&self, input: &str) -> Option<String> {
         if self.map.is_empty() {
             return None;
         }
-        let Value::Object(obj) = serde_json::from_str::<Value>(input).ok()? else {
-            return None;
-        };
+        let obj: BTreeMap<String, Box<RawValue>> = serde_json::from_str(input).ok()?;
         // Nova 1 removes all leading underscores, so the key with the fewest
         // leading underscores is the expected one for a declared name.
         // Choose one winner key per declared name before the rename pass.
@@ -215,8 +215,8 @@ impl ArgNameRestore {
             }
         }
         let mut changed = false;
-        let mut out = serde_json::Map::new();
-        for (key, value) in &obj {
+        let mut out: BTreeMap<String, Box<RawValue>> = BTreeMap::new();
+        for (key, value) in obj.iter() {
             let new_key = if self.declared.contains(key) {
                 None
             } else {
@@ -241,7 +241,7 @@ impl ArgNameRestore {
         if !changed {
             return None;
         }
-        serde_json::to_string(&Value::Object(out)).ok()
+        serde_json::to_string(&out).ok()
     }
 
     /// Build the maps for all tools of one request, keyed by tool name.
@@ -395,6 +395,18 @@ mod tests {
             parsed(args(props(&["_id", "name"])).restore(r#"{"id":1,"name":"a"}"#)),
             serde_json::json!({"_id":1,"name":"a"})
         );
+    }
+    #[test]
+    fn restore_keeps_value_text_when_renaming() {
+        let out = args(props(&["_id", "n"]))
+            .restore(r#"{"id":"a","n":18446744073709551617,"f":4.50}"#)
+            .expect("the id key is renamed");
+        assert!(out.contains("18446744073709551617"), "{out}");
+        assert!(out.contains("4.50"), "{out}");
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let obj = v.as_object().unwrap();
+        assert!(obj.contains_key("_id"));
+        assert!(!obj.contains_key("id"));
     }
     #[test]
     fn restore_keeps_key_when_declared_name_present() {
