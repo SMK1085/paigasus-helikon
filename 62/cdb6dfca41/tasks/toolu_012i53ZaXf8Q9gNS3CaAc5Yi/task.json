@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_012i53ZaXf8Q9gNS3CaAc5Yi",
+  "agent_id": "a728bddb3b18d40ef",
+  "subagent_type": "feature-factory:spec-challenger",
+  "task_description": "Challenge SMA-865 spec",
+  "token_usage": {
+    "input_tokens": 106,
+    "cache_creation_tokens": 215482,
+    "cache_read_tokens": 7164175,
+    "output_tokens": 61775,
+    "api_call_count": 53
+  },
+  "started_at": "2026-12-05T21:35:13.12727+01:00",
+  "completed_at": "2026-12-05T21:45:19.893755+01:00"
+}

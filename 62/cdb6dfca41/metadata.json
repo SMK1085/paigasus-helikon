@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "62cdb6dfca41",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-865-a-zero-argument-structured-output-call-gives",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-05-sma-865-zero-arg-structured-output-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/62/cdb6dfca41/0/metadata.json",
+      "transcript": "/62/cdb6dfca41/0/full.jsonl",
+      "compact_transcript": "/62/cdb6dfca41/0/transcript.jsonl",
+      "content_hash": "/62/cdb6dfca41/0/content_hash.txt",
+      "prompt": "/62/cdb6dfca41/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 58,
+    "cache_creation_tokens": 243324,
+    "cache_read_tokens": 2593864,
+    "output_tokens": 19073,
+    "api_call_count": 24,
+    "subagent_tokens": {
+      "input_tokens": 106,
+      "cache_creation_tokens": 215482,
+      "cache_read_tokens": 7164175,
+      "output_tokens": 61775,
+      "api_call_count": 53
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 29,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 29,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
