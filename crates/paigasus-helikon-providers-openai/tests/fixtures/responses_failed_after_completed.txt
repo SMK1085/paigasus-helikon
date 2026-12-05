@@ -1,0 +1,13 @@
+: Provenance: HAND-AUTHORED under SMA-892, not captured from the wire.
+: The event shapes follow the async-openai `ResponseStreamEvent` types.
+:
+: This is a protocol-violation fixture. No capture shows an event after
+: `response.completed`. The late event is a response.failed.
+: The sentinel is omitted because no capture on record ends with it.
+
+data: {"type":"response.output_text.delta","sequence_number":1,"item_id":"msg_01","output_index":0,"content_index":0,"delta":"Hello"}
+
+data: {"type":"response.completed","sequence_number":2,"response":{"id":"resp_05","object":"response","created_at":1,"model":"gpt-5","output":[],"status":"completed","usage":{"input_tokens":10,"output_tokens":50,"input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":0},"total_tokens":60}}}
+
+data: {"type":"response.failed","sequence_number":3,"response":{"id":"resp_04","object":"response","created_at":1,"model":"gpt-5","output":[],"status":"failed","error":{"code":"server_error","message":"upstream model unavailable"}}}
+
