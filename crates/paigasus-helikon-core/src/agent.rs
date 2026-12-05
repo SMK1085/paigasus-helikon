@@ -2031,6 +2031,16 @@ pub enum AgentError {
         finish_reason: crate::FinishReason,
     },
 
+    /// The agent set `tool_choice` to `ToolChoice::None`, but the model turn
+    /// held a tool call. The loop fails the run and does not run the tool calls.
+    /// A handoff call counts as a tool call.
+    #[error("tool_choice is ToolChoice::None, but the model called tools, so the tool calls were not run: {}", crate::model::cap_names(.tool_names))]
+    #[non_exhaustive]
+    ToolCallsForbidden {
+        /// Names of the tool calls the loop did not run.
+        tool_names: Vec<String>,
+    },
+
     /// Escape hatch.
     #[error(transparent)]
     Other(#[from] anyhow::Error),

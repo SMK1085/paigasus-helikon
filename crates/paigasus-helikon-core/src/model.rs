@@ -603,6 +603,9 @@ pub enum ToolChoice {
     /// The model **must** call at least one tool.
     Required,
     /// The model **must not** call a tool this turn.
+    ///
+    /// The agent loop enforces this. A model turn with a tool call fails the
+    /// run with [`crate::AgentError::ToolCallsForbidden`].
     None,
     /// The model **must** call exactly the named tool.
     Tool {

@@ -4,7 +4,7 @@
 use paigasus_helikon_core::{
     transition, AgentError, AgentEvent, ContentPart, FinishReason, HandoffDef, Item, LoopState,
     ModelSettings, NextAction, OutputType, PendingToolCall, ResponseFormat, TokenUsage,
-    ToolCallOutcome, ToolCallRequest, TransitionCtx, TransitionInput,
+    ToolCallOutcome, ToolCallRequest, ToolChoice, TransitionCtx, TransitionInput,
 };
 
 /// Minimal schema struct for structured-output tests.
@@ -1255,4 +1255,235 @@ fn model_response_emits_model_usage_first() {
         other => panic!("expected ModelUsage first, got {other:?}"),
     }
     assert_matches!(&outcome.events[1], AgentEvent::MessageOutput { .. });
+}
+
+// --- SMA-871: a tool call under `ToolChoice::None` fails the run. ---
+
+fn none_settings() -> ModelSettings {
+    let mut settings = ModelSettings::new();
+    settings.tool_choice = Some(ToolChoice::None);
+    settings
+}
+
+fn respond_with(
+    settings: &ModelSettings,
+    items: Vec<Item>,
+    finish_reason: FinishReason,
+    handoffs: &[HandoffDef],
+    output: Option<&OutputType>,
+) -> paigasus_helikon_core::TransitionOutcome {
+    let state = LoopState::CallingModel {
+        turn: 0,
+        usage: TokenUsage::default(),
+    };
+    let conversation = vec![];
+    let ctx = TransitionCtx {
+        tools: &[],
+        model_settings: settings,
+        max_turns: 16,
+        conversation: &conversation,
+        output,
+        handoffs,
+    };
+    let input = TransitionInput::ModelResponse {
+        items,
+        usage: TokenUsage::default(),
+        finish_reason,
+    };
+    transition(&state, input, &ctx)
+}
+
+fn assert_forbidden(outcome: &paigasus_helikon_core::TransitionOutcome, names: &[&str]) {
+    match &outcome.next_state {
+        LoopState::Failed(AgentError::ToolCallsForbidden { tool_names, .. }) => {
+            assert_eq!(tool_names, names);
+        }
+        other => panic!("expected Failed(ToolCallsForbidden), got {other:?}"),
+    }
+    assert_matches!(&outcome.next_action, NextAction::Terminate);
+    assert!(!outcome
+        .events
+        .iter()
+        .any(|e| matches!(e, AgentEvent::ToolCallItem { .. })));
+}
+
+#[test]
+fn tool_choice_none_fails_a_tool_call_turn() {
+    let settings = none_settings();
+    let outcome = respond_with(
+        &settings,
+        vec![cut_turn_text(), call_item("c1", "search")],
+        FinishReason::ToolCalls,
+        &[],
+        None,
+    );
+    assert_forbidden(&outcome, &["search"]);
+    let kinds: Vec<&AgentEvent> = outcome
+        .events
+        .iter()
+        .filter(|e| !matches!(e, AgentEvent::ModelUsage { .. }))
+        .collect();
+    assert_eq!(kinds.len(), 2);
+    assert_matches!(kinds[0], AgentEvent::MessageOutput { .. });
+    match kinds[1] {
+        AgentEvent::RunFailed { error, .. } => {
+            assert!(error.contains("ToolChoice::None"), "{error}");
+            assert!(error.contains("search"), "{error}");
+        }
+        other => panic!("expected RunFailed, got {other:?}"),
+    }
+}
+
+#[test]
+fn tool_choice_none_fails_a_stop_turn_with_a_tool_call() {
+    let settings = none_settings();
+    let outcome = respond_with(
+        &settings,
+        vec![call_item("c1", "search")],
+        FinishReason::Stop,
+        &[],
+        None,
+    );
+    assert_forbidden(&outcome, &["search"]);
+    let kinds: Vec<&AgentEvent> = outcome
+        .events
+        .iter()
+        .filter(|e| !matches!(e, AgentEvent::ModelUsage { .. }))
+        .collect();
+    assert_eq!(kinds.len(), 1);
+    assert_matches!(kinds[0], AgentEvent::RunFailed { .. });
+}
+
+#[test]
+fn tool_choice_none_blocks_a_handoff_call() {
+    let defs = vec![HandoffDef {
+        tool_name: "transfer_to_budgeting_specialist".to_owned(),
+        target: "budgeting specialist".to_owned(),
+        description: "Handles budgeting.".to_owned(),
+    }];
+    let settings = none_settings();
+    let outcome = respond_with(
+        &settings,
+        vec![call_item("c1", "transfer_to_budgeting_specialist")],
+        FinishReason::ToolCalls,
+        &defs,
+        None,
+    );
+    assert_forbidden(&outcome, &["transfer_to_budgeting_specialist"]);
+}
+
+#[test]
+fn tool_choice_none_keeps_tool_calls_not_run_for_a_length_turn() {
+    let settings = none_settings();
+    let outcome = respond_with(
+        &settings,
+        vec![call_item("c1", "search")],
+        FinishReason::Length,
+        &[],
+        None,
+    );
+    assert_matches!(
+        outcome.next_state,
+        LoopState::Failed(AgentError::ToolCallsNotRun { .. })
+    );
+}
+
+#[test]
+fn tool_choice_none_text_turn_completes() {
+    let settings = none_settings();
+    let outcome = respond_with(
+        &settings,
+        vec![cut_turn_text()],
+        FinishReason::Stop,
+        &[],
+        None,
+    );
+    assert_matches!(outcome.next_state, LoopState::Done(_));
+}
+
+#[test]
+fn tool_choice_none_text_turn_with_output_type_finalizes() {
+    let settings = none_settings();
+    let output_type = OutputType::from_schema::<Answer>();
+    let outcome = respond_with(
+        &settings,
+        vec![cut_turn_text()],
+        FinishReason::Stop,
+        &[],
+        Some(&output_type),
+    );
+    assert_matches!(outcome.next_state, LoopState::Finalizing { .. });
+}
+
+#[test]
+fn unset_and_auto_tool_choice_still_execute_tools() {
+    for choice in [None, Some(ToolChoice::Auto)] {
+        let mut settings = ModelSettings::new();
+        settings.tool_choice = choice;
+        let outcome = respond_with(
+            &settings,
+            vec![call_item("c1", "search")],
+            FinishReason::ToolCalls,
+            &[],
+            None,
+        );
+        assert_matches!(outcome.next_state, LoopState::ExecutingTools { .. });
+    }
+}
+
+#[test]
+fn call_model_request_carries_ctx_tool_choice() {
+    // After the start input.
+    let state = LoopState::CallingModel {
+        turn: 0,
+        usage: TokenUsage::default(),
+    };
+    let user_msg = Item::UserMessage {
+        content: vec![ContentPart::Text { text: "hi".into() }],
+    };
+    let conversation = vec![user_msg.clone()];
+    let settings = none_settings();
+    let outcome = transition(
+        &state,
+        TransitionInput::Start {
+            messages: vec![user_msg],
+        },
+        &ctx_with(16, &conversation, &settings),
+    );
+    match &outcome.next_action {
+        NextAction::CallModel { request } => {
+            assert_eq!(request.model_settings.tool_choice, Some(ToolChoice::None));
+        }
+        other => panic!("expected CallModel, got {other:?}"),
+    }
+
+    // After a tool-results input.
+    let state = LoopState::ExecutingTools {
+        calls: vec![ToolCallRequest {
+            call_id: "1".into(),
+            name: "a".into(),
+            args: serde_json::json!({}),
+        }],
+        turn: 0,
+        usage: TokenUsage::default(),
+    };
+    let mut settings = ModelSettings::new();
+    settings.tool_choice = Some(ToolChoice::Auto);
+    let conversation = vec![];
+    let outcome = transition(
+        &state,
+        TransitionInput::ToolResults {
+            outcomes: vec![ToolCallOutcome {
+                call_id: "1".into(),
+                result: Ok(vec![ContentPart::Text { text: "ok".into() }]),
+            }],
+        },
+        &ctx_with(16, &conversation, &settings),
+    );
+    match &outcome.next_action {
+        NextAction::CallModel { request } => {
+            assert_eq!(request.model_settings.tool_choice, Some(ToolChoice::Auto));
+        }
+        other => panic!("expected CallModel, got {other:?}"),
+    }
 }
