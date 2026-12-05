@@ -526,6 +526,11 @@ impl ChatTranslator {
     /// observed, so a truncated stream is never reported as a clean stop, and
     /// nothing at all when an earlier call already drained both buffers.
     /// `Finish` stays last, preserving core's terminal-event contract.
+    ///
+    /// Returns plain events, not `Result`s: this flush cannot fail. It only
+    /// releases buffered tool names and the buffered stop reason. (SMA-564: a
+    /// translator whose flush can fail returns
+    /// `Vec<Result<ModelEvent, ModelError>>`.)
     pub(crate) fn finish(&mut self) -> Vec<ModelEvent> {
         let mut out = self.flush_buffered_names();
         let Some(reason) = self.finish_reason.take() else {

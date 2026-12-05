@@ -95,7 +95,11 @@ impl StreamTranslator {
     }
 
     /// Emit the terminal `Finish` — only when a `finishReason` was observed.
-    pub(crate) fn finish(&mut self) -> Vec<Result<ModelEvent, ModelError>> {
+    ///
+    /// Returns plain events, not `Result`s: this flush cannot fail. It only
+    /// releases the buffered stop reason. (SMA-564: a translator whose flush
+    /// can fail returns `Vec<Result<ModelEvent, ModelError>>`.)
+    pub(crate) fn finish(&mut self) -> Vec<ModelEvent> {
         let Some(reason) = self.finish_reason.take() else {
             return Vec::new();
         };
@@ -124,7 +128,7 @@ impl StreamTranslator {
             | "MALFORMED_RESPONSE" => FinishReason::MalformedOutput(reason.clone()),
             other => FinishReason::Other(other.to_owned()),
         };
-        vec![Ok(ModelEvent::Finish { reason: fr })]
+        vec![ModelEvent::Finish { reason: fr }]
     }
 }
 
@@ -213,9 +217,9 @@ mod tests {
         let fin = t.finish();
         assert!(matches!(
             &fin[0],
-            Ok(ModelEvent::Finish {
+            ModelEvent::Finish {
                 reason: FinishReason::Stop
-            })
+            }
         ));
     }
 
@@ -228,9 +232,9 @@ mod tests {
         let fin = t.finish();
         assert!(matches!(
             &fin[0],
-            Ok(ModelEvent::Finish {
+            ModelEvent::Finish {
                 reason: FinishReason::ToolCalls
-            })
+            }
         ));
     }
 
@@ -261,9 +265,9 @@ mod tests {
         let fin = t.finish();
         assert!(matches!(
             &fin[0],
-            Ok(ModelEvent::Finish {
+            ModelEvent::Finish {
                 reason: FinishReason::ContentFilter
-            })
+            }
         ));
     }
 
@@ -318,7 +322,7 @@ mod tests {
             ));
             let fin = t.finish();
             assert!(
-                matches!(&fin[0], Ok(ModelEvent::Finish { reason }) if *reason == expected),
+                matches!(&fin[0], ModelEvent::Finish { reason } if *reason == expected),
                 "{raw}: expected {expected:?}, got {fin:?}"
             );
         }
@@ -347,9 +351,9 @@ mod tests {
         let fin = t.finish();
         assert!(matches!(
             &fin[0],
-            Ok(ModelEvent::Finish {
+            ModelEvent::Finish {
                 reason: FinishReason::MalformedOutput(s)
-            }) if s == "MALFORMED_FUNCTION_CALL"
+            } if s == "MALFORMED_FUNCTION_CALL"
         ));
     }
 

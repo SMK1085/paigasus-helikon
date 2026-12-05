@@ -360,7 +360,7 @@ mod round_trip {
             let chunk: GeminiChunk = serde_json::from_str(json).unwrap();
             events.extend(translator.consume(chunk).into_iter().map(Result::unwrap));
         }
-        events.extend(translator.finish().into_iter().map(Result::unwrap));
+        events.extend(translator.finish());
         events
     }
 
