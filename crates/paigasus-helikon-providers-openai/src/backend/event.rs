@@ -134,6 +134,10 @@ fn name_segment(name: &str) -> String {
 }
 
 /// Render a serde path without any payload text.
+///
+/// serde_path_to_error reports struct fields and map keys the same way. A
+/// real map key that matches the field-name rule is therefore shown. Today no
+/// Chat chunk type has a map, and Responses paths are top-level only.
 fn render_path(path: &serde_path_to_error::Path) -> String {
     let mut out = String::new();
     for seg in path.iter() {
@@ -365,15 +369,24 @@ mod tests {
 
     #[test]
     fn many_keys_still_finish() {
+        // The faulty field `sequence_number` sorts after the first 64 probed
+        // keys (`a00000`..), so the probe cap stops the search: no path found.
         let mut obj = serde_json::Map::new();
         obj.insert("type".into(), "response.output_text.delta".into());
-        obj.insert("delta".into(), 7.into());
+        obj.insert("item_id".into(), "msg_01".into());
+        obj.insert("output_index".into(), 0.into());
+        obj.insert("content_index".into(), 0.into());
+        obj.insert("delta".into(), "ok".into());
+        obj.insert("sequence_number".into(), "bad".into());
         for i in 0..10_000 {
-            obj.insert(format!("k{i:05}"), i.into());
+            obj.insert(format!("a{i:05}"), i.into());
         }
         let data = Value::Object(obj).to_string();
         let f = parse_event::<ResponseStreamEvent>(&data).unwrap_err();
-        assert!(matches!(f, ParseFailure::BadShape { .. }));
+        match f {
+            ParseFailure::BadShape { path, .. } => assert_eq!(path, ""),
+            other => panic!("expected BadShape, got {other:?}"),
+        }
     }
 
     #[test]

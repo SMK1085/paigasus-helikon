@@ -5,7 +5,7 @@
 //! response body.
 
 use async_openai::config::{Config, OpenAIConfig};
-use async_openai::error::{ApiError, ApiErrorResponse, OpenAIError, WrappedError};
+use async_openai::error::{ApiErrorResponse, OpenAIError, WrappedError};
 use eventsource_stream::Eventsource;
 use futures_core::stream::BoxStream;
 use futures_util::StreamExt;
@@ -36,12 +36,13 @@ pub(crate) async fn post_sse<B: serde::Serialize>(
         .map_err(|e| ModelError::Transport(e.to_string()))?;
 
     let status = response.status();
+    let headers = response.headers().clone();
     if !status.is_success() {
         let bytes = response
             .bytes()
             .await
             .map_err(|e| ModelError::Transport(e.to_string()))?;
-        return Err(map_error_status(status, &bytes));
+        return Err(map_error_status(status, &headers, &bytes));
     }
 
     let mut events = response.bytes_stream().eventsource();
@@ -69,30 +70,45 @@ pub(crate) async fn post_sse<B: serde::Serialize>(
 
 /// Map a non-2xx status and its body to a [`ModelError`].
 ///
-/// The body never reaches an error text or a log line.
-pub(crate) fn map_error_status(status: reqwest::StatusCode, body: &[u8]) -> ModelError {
+/// Every 5xx status gives `Unavailable`. The body of a 5xx response is not
+/// read. A 429 status takes its `Retry-After` value (whole seconds) from
+/// `headers`. For a 4xx status the error text can hold the server's error
+/// message from the JSON error object. A body that is not that object never
+/// reaches the error text. No response body reaches a log line.
+pub(crate) fn map_error_status(
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+    body: &[u8],
+) -> ModelError {
     if status.is_server_error() {
-        return map_openai_error(OpenAIError::ApiError(ApiErrorResponse {
-            status_code: status,
-            api_error: ApiError {
-                message: String::from_utf8_lossy(body).into_owned(),
-                r#type: None,
-                param: None,
-                code: None,
-                misalignment: None,
-            },
-        }));
+        return ModelError::Unavailable;
     }
+    let retry_after_ms = parse_retry_after_ms(headers);
     match serde_json::from_slice::<WrappedError>(body) {
-        Ok(wrapped) => map_openai_error(OpenAIError::ApiError(ApiErrorResponse {
-            status_code: status,
-            api_error: wrapped.error,
-        })),
+        Ok(wrapped) => map_openai_error(
+            OpenAIError::ApiError(ApiErrorResponse {
+                status_code: status,
+                api_error: wrapped.error,
+            }),
+            retry_after_ms,
+        ),
         Err(_) => ModelError::Other(anyhow::anyhow!(
             "malformed openai error response (status {status}, {} bytes)",
             body.len()
         )),
     }
+}
+
+/// Parse `Retry-After` as whole seconds. The HTTP-date form gives `None`.
+fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .map(|s| s.saturating_mul(1000))
 }
 
 #[cfg(test)]
@@ -208,21 +224,30 @@ mod tests {
 
     #[test]
     fn status_mapping() {
+        use reqwest::header::HeaderMap;
         use reqwest::StatusCode;
         let err = br#"{"error":{"message":"m","type":"t","param":null,"code":null}}"#;
         assert!(matches!(
-            map_error_status(StatusCode::UNAUTHORIZED, err),
+            map_error_status(StatusCode::UNAUTHORIZED, &HeaderMap::new(), err),
             ModelError::Refused { .. }
         ));
         assert!(matches!(
-            map_error_status(StatusCode::TOO_MANY_REQUESTS, err),
+            map_error_status(StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new(), err),
             ModelError::RateLimited { .. }
         ));
         assert!(matches!(
-            map_error_status(StatusCode::SERVICE_UNAVAILABLE, b"anything"),
+            map_error_status(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &HeaderMap::new(),
+                b"anything"
+            ),
             ModelError::Unavailable
         ));
-        let e = map_error_status(StatusCode::BAD_REQUEST, b"<html>SMA893_SENTINEL_t</html>");
+        let e = map_error_status(
+            StatusCode::BAD_REQUEST,
+            &HeaderMap::new(),
+            b"<html>SMA893_SENTINEL_t</html>",
+        );
         assert!(matches!(e, ModelError::Other(_)));
         let text = e.to_string();
         assert!(!text.contains("SMA893_SENTINEL_t"), "{text}");
@@ -230,6 +255,46 @@ mod tests {
             text.contains("malformed openai error response (status 400"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn every_5xx_gives_unavailable_and_hides_the_body() {
+        use reqwest::header::HeaderMap;
+        use reqwest::StatusCode;
+        for code in [500u16, 501, 502, 505, 599] {
+            let e = map_error_status(
+                StatusCode::from_u16(code).unwrap(),
+                &HeaderMap::new(),
+                b"SMA893_SENTINEL_5xx",
+            );
+            assert!(matches!(e, ModelError::Unavailable), "{code}: {e:?}");
+            assert!(!e.to_string().contains("SMA893_SENTINEL_5xx"));
+        }
+    }
+
+    #[test]
+    fn retry_after_seconds_is_read_for_429() {
+        use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+        use reqwest::StatusCode;
+        let err = br#"{"error":{"message":"m","type":"t","param":null,"code":null}}"#;
+        let mut h = HeaderMap::new();
+        h.insert(RETRY_AFTER, HeaderValue::from_static("7"));
+        match map_error_status(StatusCode::TOO_MANY_REQUESTS, &h, err) {
+            ModelError::RateLimited { retry_after_ms } => assert_eq!(retry_after_ms, Some(7000)),
+            other => panic!("expected RateLimited, got {other:?}"),
+        }
+        match map_error_status(StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new(), err) {
+            ModelError::RateLimited { retry_after_ms } => assert_eq!(retry_after_ms, None),
+            other => panic!("expected RateLimited, got {other:?}"),
+        }
+        h.insert(
+            RETRY_AFTER,
+            HeaderValue::from_static("Wed, 21 Oct 2026 07:28:00 GMT"),
+        );
+        match map_error_status(StatusCode::TOO_MANY_REQUESTS, &h, err) {
+            ModelError::RateLimited { retry_after_ms } => assert_eq!(retry_after_ms, None),
+            other => panic!("expected RateLimited, got {other:?}"),
+        }
     }
 
     #[tokio::test]

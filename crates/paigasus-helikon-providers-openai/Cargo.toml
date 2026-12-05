@@ -13,6 +13,9 @@ categories.workspace   = true
 
 [dependencies]
 paigasus-helikon-core = { workspace = true }
+# The reqwest TLS backend (rustls with aws-lc-rs) of this crate comes from the
+# default `rustls` feature of async-openai. Setting `default-features = false`
+# on async-openai removes https support at runtime, with no compile error.
 async-openai          = { workspace = true, features = ["chat-completion", "responses"] }
 async-trait           = { workspace = true }
 async-stream          = { workspace = true }
