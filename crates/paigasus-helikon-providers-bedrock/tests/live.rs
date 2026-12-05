@@ -263,6 +263,64 @@ async fn tool_with_tagged_enum_and_nested_generic() {
     assert!(!had_error, "stream must complete without a transport error");
 }
 
+/// Nova 1 removes leading underscores from top-level argument names. The
+/// provider must restore `_id` in structured output on every model.
+#[tokio::test]
+#[ignore]
+async fn nova_1_underscore_structured_output() {
+    let Some(model_id) = skip_if_missing_env() else {
+        return;
+    };
+
+    let model = BedrockModel::from_env(&model_id)
+        .await
+        .expect("from_env should succeed");
+
+    let mut req = ModelRequest::new();
+    req.messages = vec![user("Record id abc-1 and name Bob.")];
+    req.model_settings.response_format = Some(ResponseFormat::JsonSchema {
+        name: "Record".to_owned(),
+        schema: serde_json::json!({
+            "type": "object",
+            "properties": {
+                "_id": { "type": "string" },
+                "name": { "type": "string" }
+            },
+            "required": ["_id", "name"]
+        }),
+        strict: false,
+    });
+    req.model_settings.max_output_tokens = Some(256);
+
+    let mut s = model
+        .invoke(req, CancellationToken::new())
+        .await
+        .expect("invoke should succeed");
+
+    let mut text = String::new();
+    let mut finish = None;
+    while let Some(ev) = s.next().await {
+        match ev.expect("stream must complete without error") {
+            ModelEvent::TokenDelta { text: t } => text.push_str(&t),
+            ModelEvent::Finish { reason } => finish = Some(reason),
+            _ => {}
+        }
+    }
+    eprintln!("[live] structured output: text={text:?} finish={finish:?}");
+    let parsed: serde_json::Value = serde_json::from_str(&text)
+        .unwrap_or_else(|e| panic!("structured output must be JSON ({e}); got: {text}"));
+    assert_eq!(
+        parsed.get("_id").and_then(|v| v.as_str()),
+        Some("abc-1"),
+        "structured output must keep `_id`: {text}"
+    );
+    assert!(
+        parsed.get("id").is_none(),
+        "structured output must not contain `id`: {text}"
+    );
+    assert_eq!(finish, Some(FinishReason::Stop));
+}
+
 /// Structured-output synthesis test: send a JSON schema request and verify the
 /// stream completes without errors and emits valid JSON tokens.
 #[tokio::test]
@@ -954,8 +1012,15 @@ async fn nova_1_underscore_tool_round_trip() {
     assert_eq!(finish, Some(FinishReason::ToolCalls));
     let parsed: serde_json::Value = serde_json::from_str(&args)
         .unwrap_or_else(|e| panic!("turn 1 args must be JSON ({e}); got: {args}"));
-    let has_id_key = parsed.get("_id").is_some();
-    eprintln!("[live] turn 1 args contain the key `_id`: {has_id_key}");
+    assert_eq!(
+        parsed.get("_id").and_then(|v| v.as_str()),
+        Some("abc-1"),
+        "turn 1 args must keep `_id`: {args}"
+    );
+    assert!(
+        parsed.get("id").is_none(),
+        "turn 1 args must not contain `id`: {args}"
+    );
 
     // Turn 2.
     let mut req = ModelRequest::new();

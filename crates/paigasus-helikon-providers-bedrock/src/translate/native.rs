@@ -18,7 +18,7 @@ use crate::translate::native_schema::native_output_schema;
 use crate::translate::response_format::synthesize;
 use crate::translate::schema::Ruleset;
 use crate::translate::tool_choice_none::{apply_tool_choice_none, has_tool_round};
-use crate::translate::tool_names::ToolNameRestore;
+use crate::translate::tool_names::NameRestore;
 use crate::translate::tools::{partition_tools, placeholder_spec, ToolSet};
 use crate::translate::{
     assemble_tool_config, build_inference_config, check_tool_name, required_without_tools_error,
@@ -167,7 +167,7 @@ pub(crate) fn build_native(
         output_config,
         notices,
         additional,
-        tool_names: ToolNameRestore::default(),
+        tool_names: NameRestore::default(),
     })
 }
 
