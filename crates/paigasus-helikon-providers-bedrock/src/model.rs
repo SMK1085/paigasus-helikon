@@ -172,9 +172,13 @@ impl Model for BedrockModel {
                             yield result;
                         }
                     }
-                    // Transport-level error on the event stream.
+                    // Error on the event stream. It covers transport errors and
+                    // in-band service exceptions. The gate drops the error when
+                    // the terminal event was already emitted.
                     Err(e) => {
-                        yield Err(map_sdk_error(e));
+                        if let Some(e) = translator.gate_stream_error(map_sdk_error(e)) {
+                            yield Err(e);
+                        }
                         return;
                     }
                 }
