@@ -86,6 +86,31 @@ fn controlled(
     (Box::pin(out), handle)
 }
 
+/// Race the session load against the run's cancel token.
+///
+/// A session read can hang. Without this race a cancel could not end the run
+/// until the read returned, because `controlled` starts only after the load.
+/// A cancel that wins drops the load future and gives `RunError::Cancelled`.
+/// The load runs first when both are ready, so a finished load is not lost.
+/// This is on purpose: a token that fired before the call, with a load that is
+/// ready, still starts the run. The run then ends `Cancelled` and its
+/// finalize step records the close-out of open deferrals on a resume (the
+/// `prefired_cancel_on_*resume*` tests pin this). Only a cancel that fires
+/// while the load is still pending, and wins the select, skips the run and
+/// appends nothing. A cancel that races a load that becomes ready can still
+/// start the run, and the run can append its input. After
+/// `RunError::Cancelled`, a caller must not assume that no append happened.
+async fn load_unless_cancelled(
+    cancel: &CancellationToken,
+    load: impl std::future::Future<Output = Result<Loaded, RunError>>,
+) -> Result<Loaded, RunError> {
+    tokio::select! {
+        biased;
+        loaded = load => loaded,
+        () = cancel.cancelled() => Err(RunError::Cancelled),
+    }
+}
+
 /// What [`load_and_record`] gives the run.
 struct Loaded {
     /// The input for the agent.
@@ -209,12 +234,15 @@ where
             input,
             recorder,
             resuming,
-        } = load_and_record(
-            &session,
-            agent.name(),
-            input,
-            ctx.deferral_handle(),
-            max_agent_depth,
+        } = load_unless_cancelled(
+            &cancel,
+            load_and_record(
+                &session,
+                agent.name(),
+                input,
+                ctx.deferral_handle(),
+                max_agent_depth,
+            ),
         )
         .await?;
 
@@ -284,12 +312,15 @@ where
             input,
             recorder,
             resuming,
-        } = load_and_record(
-            &session,
-            agent.name(),
-            input,
-            ctx.deferral_handle(),
-            max_agent_depth,
+        } = load_unless_cancelled(
+            &cancel,
+            load_and_record(
+                &session,
+                agent.name(),
+                input,
+                ctx.deferral_handle(),
+                max_agent_depth,
+            ),
         )
         .await?;
 

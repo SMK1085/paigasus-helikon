@@ -1274,3 +1274,97 @@ async fn tool_cancelling_its_own_token_does_not_end_the_run() {
     assert_eq!(model.requests().len(), 2);
     assert_tool_calls_paired(&model.requests()[1].messages);
 }
+
+/// A session whose reads never return, to model a hung store. It counts
+/// `append` calls.
+struct HangingSession {
+    appends: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl Session for HangingSession {
+    async fn append(
+        &self,
+        _events: &[SessionEvent],
+    ) -> Result<(), paigasus_helikon_core::SessionError> {
+        self.appends.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+    async fn events(
+        &self,
+        _since: Option<paigasus_helikon_core::SequenceId>,
+    ) -> Result<Vec<SessionEvent>, paigasus_helikon_core::SessionError> {
+        std::future::pending().await
+    }
+    async fn snapshot(
+        &self,
+    ) -> Result<paigasus_helikon_core::ConversationSnapshot, paigasus_helikon_core::SessionError>
+    {
+        std::future::pending().await
+    }
+}
+
+/// Build a context over a hanging session and cancel it after 50 ms.
+fn hanging_ctx() -> (RunContext<()>, Arc<AtomicUsize>, CancellationToken) {
+    let token = CancellationToken::new();
+    let appends = Arc::new(AtomicUsize::new(0));
+    let session = HangingSession {
+        appends: Arc::clone(&appends),
+    };
+    let canceller = token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        canceller.cancel();
+    });
+    (
+        run_context_with_session_and_cancel(Arc::new(session), token.clone()),
+        appends,
+        token,
+    )
+}
+
+/// A cancel ends a run that is stuck in the session load, and the input is
+/// not appended to the session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_during_session_load_is_cancelled() {
+    let (ctx, appends, token) = hanging_ctx();
+    let agent = text_agent(CancelScriptModel::new(token, vec![]), Vec::new());
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        TokioRunner.run(
+            &agent,
+            ctx,
+            AgentInput::from_user_text("go"),
+            RunConfig::default(),
+        ),
+    )
+    .await
+    .expect("a cancel must end a run that is stuck in the session load");
+    assert!(matches!(res, Err(RunError::Cancelled)), "got {res:?}");
+    assert_eq!(appends.load(Ordering::SeqCst), 0, "no session append");
+}
+
+/// The streaming twin: `run_streamed` returns `Err(Cancelled)` before a
+/// stream exists.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_during_session_load_is_cancelled_streamed() {
+    let (ctx, appends, token) = hanging_ctx();
+    let agent = text_agent(CancelScriptModel::new(token, vec![]), Vec::new());
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        TokioRunner.run_streamed(
+            &agent,
+            ctx,
+            AgentInput::from_user_text("go"),
+            RunConfig::default(),
+        ),
+    )
+    .await
+    .expect("a cancel must end a streamed run that is stuck in the session load");
+    assert!(
+        matches!(res.as_ref().err(), Some(RunError::Cancelled)),
+        "expected Err(Cancelled), got {:?}",
+        res.as_ref().err()
+    );
+    assert_eq!(appends.load(Ordering::SeqCst), 0, "no session append");
+}

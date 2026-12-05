@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Map `prompt_tokens_details.cache_write_tokens` to the cache-write count in `Usage` for Chat Completions. Before, the count was always `None`.
+
 ## [0.5.1](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.5.0...paigasus-helikon-providers-openai-v0.5.1) - 2026-12-04
 
 ### Other

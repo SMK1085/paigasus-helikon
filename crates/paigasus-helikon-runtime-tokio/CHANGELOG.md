@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- End a run with `RunError::Cancelled` when the cancel token fires while the session load is pending. When the cancel wins the race, the run does not start and does not append its input to the session. A cancel can race a load that becomes ready. A token that fired before the call, with a load that is ready, behaves the same way. In both cases the run can start and append its input. After `RunError::Cancelled`, do not assume that no append happened. Before, a hung session read blocked the cancel.
+
 ## [0.4.1](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-tokio-v0.4.0...paigasus-helikon-runtime-tokio-v0.4.1) - 2026-12-04
 
 ### Other
