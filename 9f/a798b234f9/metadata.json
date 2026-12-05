@@ -1,0 +1,50 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "9fa798b234f9",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-894-openai-responses-yields-finish-after-a",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-openai/src/backend/chat.rs",
+    "crates/paigasus-helikon-providers-openai/src/backend/responses.rs",
+    "crates/paigasus-helikon-providers-openai/tests/cancellation.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/9f/a798b234f9/0/metadata.json",
+      "transcript": "/9f/a798b234f9/0/full.jsonl",
+      "compact_transcript": "/9f/a798b234f9/0/transcript.jsonl",
+      "content_hash": "/9f/a798b234f9/0/content_hash.txt",
+      "prompt": "/9f/a798b234f9/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 0,
+    "api_call_count": 0,
+    "subagent_tokens": {
+      "input_tokens": 66,
+      "cache_creation_tokens": 121704,
+      "cache_read_tokens": 4006743,
+      "output_tokens": 25088,
+      "api_call_count": 32
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 210,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 210,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
