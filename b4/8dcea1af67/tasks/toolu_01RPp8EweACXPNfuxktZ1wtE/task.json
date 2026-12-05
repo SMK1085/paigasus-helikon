@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01RPp8EweACXPNfuxktZ1wtE",
+  "agent_id": "a2b208217fcf296ba",
+  "subagent_type": "general-purpose",
+  "task_description": "Final-review fix wave SMA-891",
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 69650,
+    "cache_read_tokens": 625576,
+    "output_tokens": 4409,
+    "api_call_count": 9
+  },
+  "started_at": "2026-12-05T15:30:57.282761+01:00",
+  "completed_at": "2026-12-05T15:31:42.360752+01:00"
+}
