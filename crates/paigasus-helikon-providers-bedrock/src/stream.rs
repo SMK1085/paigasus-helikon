@@ -493,6 +493,37 @@ impl StreamTranslator {
         }
     }
 
+    /// Gate a stream error against the terminal event.
+    ///
+    /// Returns `Some(e)` and marks the stream terminal when no terminal event
+    /// was emitted yet. Returns `None` when one was, so the caller yields
+    /// nothing after the terminal event. It never flushes a pending stop
+    /// reason: only [`Self::finish`] does that, on the clean-EOF path.
+    pub(crate) fn gate_stream_error(&mut self, e: ModelError) -> Option<ModelError> {
+        debug_assert!(!self.finish_emitted || self.terminal_emitted);
+        if self.terminal_emitted {
+            let kind = match &e {
+                ModelError::Unavailable => "unavailable",
+                ModelError::RateLimited { .. } => "rate_limited",
+                ModelError::ContextLengthExceeded => "context_length_exceeded",
+                ModelError::Refused { .. } => "refused",
+                ModelError::Rejected { .. } => "rejected",
+                ModelError::Transport(_) => "transport",
+                ModelError::Other(_) => "other",
+                _ => "unknown",
+            };
+            tracing::debug!(
+                target: "paigasus::bedrock::stream",
+                kind,
+                len = e.to_string().len(),
+                "stream error after the terminal event",
+            );
+            return None;
+        }
+        self.mark_terminal(false);
+        Some(e)
+    }
+
     // ── private helpers ───────────────────────────────────────────────────────
 
     /// Record the terminal event. `finished` is `true` for `Finish` and `false`
@@ -2246,6 +2277,88 @@ mod tests {
         assert!(t.terminal_emitted);
     }
 
+    fn reset() -> ModelError {
+        ModelError::Transport("reset".into())
+    }
+
+    #[test]
+    fn gate_before_terminal_gives_the_error() {
+        let mut t = StreamTranslator::new(false);
+        assert!(matches!(
+            t.gate_stream_error(reset()),
+            Some(ModelError::Transport(_))
+        ));
+        assert!(t.terminal_emitted);
+        assert!(!t.finish_emitted);
+        assert!(t.finish().is_empty());
+        assert!(
+            t.gate_stream_error(reset()).is_none(),
+            "the second error must be gated"
+        );
+    }
+
+    #[test]
+    fn gate_after_finish_gives_nothing() {
+        let mut t = StreamTranslator::new(false);
+        let mut out = t.consume(message_stop(StopReason::EndTurn));
+        out.extend(t.consume(metadata(1, 1, None)));
+        assert!(
+            out.iter()
+                .any(|r| matches!(r, Ok(ModelEvent::Finish { .. }))),
+            "got {out:?}"
+        );
+        assert!(t.gate_stream_error(reset()).is_none());
+    }
+
+    #[test]
+    fn gate_after_refused_tool_call_gives_nothing() {
+        let mut t = StreamTranslator::new(false).forbid_tool_calls(true);
+        let out = t.consume(tool_use_start(0, "tu", "t"));
+        assert!(out.iter().any(|r| r.is_err()), "got {out:?}");
+        assert!(t.gate_stream_error(reset()).is_none());
+    }
+
+    #[test]
+    fn gate_after_message_stop_without_metadata_gives_the_error() {
+        let mut t = StreamTranslator::new(false);
+        t.consume(message_stop(StopReason::EndTurn));
+        assert!(matches!(
+            t.gate_stream_error(reset()),
+            Some(ModelError::Transport(_))
+        ));
+        assert!(t.finish().is_empty());
+        assert!(!t.finish_emitted);
+    }
+
+    #[test]
+    fn gate_after_both_tools_error_gives_nothing() {
+        let mut t = StreamTranslator::new(true);
+        let out = feed(
+            &mut t,
+            vec![
+                tool_use_start(0, "tu_synth", SYNTHESIZED_TOOL_NAME),
+                tool_use_start(1, "tu_real", "search"),
+                message_stop(StopReason::ToolUse),
+                metadata(1, 1, None),
+            ],
+        );
+        assert!(matches!(out.last(), Some(Err(_))), "got {out:?}");
+        assert!(t.gate_stream_error(reset()).is_none());
+    }
+
+    #[test]
+    fn usage_after_refused_tool_then_gate_gives_nothing() {
+        let mut t = StreamTranslator::new(false).forbid_tool_calls(true);
+        let first = t.consume(tool_use_start(0, "tu", "t"));
+        assert!(first.iter().any(|r| r.is_err()), "got {first:?}");
+        let usage = t.consume(metadata(3, 4, None));
+        assert_eq!(usage.len(), 1, "got {usage:?}");
+        assert!(matches!(usage[0], Ok(ModelEvent::Usage { .. })));
+        assert!(t.gate_stream_error(reset()).is_none());
+        assert!(!t.finish_emitted);
+        assert!(t.finish().is_empty());
+    }
+
     /// Collect the tool-call names and the final event of a run.
     fn tool_call_names(out: &[Result<ModelEvent, ModelError>]) -> Vec<String> {
         out.iter()
@@ -3211,22 +3324,39 @@ mod tests {
             let mut idx = vec![0usize; len];
             loop {
                 for mode in 0..3 {
-                    let mut t = match mode {
-                        0 => StreamTranslator::new(false),
-                        1 => StreamTranslator::new(false).forbid_tool_calls(true),
-                        _ => StreamTranslator::new(true),
-                    };
-                    let mut out = Vec::new();
-                    for &i in &idx {
-                        out.extend(t.consume(alphabet().swap_remove(i)));
+                    for gated in [false, true] {
+                        let mut t = match mode {
+                            0 => StreamTranslator::new(false),
+                            1 => StreamTranslator::new(false).forbid_tool_calls(true),
+                            _ => StreamTranslator::new(true),
+                        };
+                        let mut out = Vec::new();
+                        for &i in &idx {
+                            out.extend(t.consume(alphabet().swap_remove(i)));
+                        }
+                        if gated {
+                            let had_terminal = out
+                                .iter()
+                                .any(|r| r.is_err() || matches!(r, Ok(ModelEvent::Finish { .. })));
+                            let gate_result = t.gate_stream_error(reset());
+                            assert_eq!(
+                                gate_result.is_some(),
+                                !had_terminal,
+                                "gate result wrong in mode {mode} for sequence {idx:?}: {out:?}"
+                            );
+                            if let Some(e) = gate_result {
+                                out.push(Err(e));
+                            }
+                        } else {
+                            out.extend(t.finish());
+                        }
+                        let result = std::panic::catch_unwind(|| assert_contract(&out));
+                        assert!(
+                            result.is_ok(),
+                            "contract broken in mode {mode} (gated {gated}) for sequence {idx:?}: {out:?}"
+                        );
+                        total += 1;
                     }
-                    out.extend(t.finish());
-                    let result = std::panic::catch_unwind(|| assert_contract(&out));
-                    assert!(
-                        result.is_ok(),
-                        "contract broken in mode {mode} for sequence {idx:?}: {out:?}"
-                    );
-                    total += 1;
                 }
                 // Advance the odometer.
                 let mut pos = len;
@@ -3247,6 +3377,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(total, 3 * (8 + 64 + 512 + 4096));
+        assert_eq!(total, 2 * 3 * (8 + 64 + 512 + 4096));
     }
 }

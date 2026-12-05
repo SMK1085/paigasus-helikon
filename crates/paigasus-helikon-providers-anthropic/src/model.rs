@@ -114,7 +114,10 @@ impl Model for AnthropicModel {
                     // reason buffered by `message_delta` when `message_stop`
                     // never arrived, so the consumer always sees a terminal
                     // event. Deliberately NOT done on the cancellation arm
-                    // above or the transport-error arm (below).
+                    // above or the transport-error arm (below). The
+                    // transport-error arm and the translator-error arm send
+                    // their error through `gate_stream_error`, which drops
+                    // an error after the terminal event.
                     None => {
                         for terminal in translator.finish() {
                             // No event after cancellation, so no Finish after cancel.
@@ -124,7 +127,11 @@ impl Model for AnthropicModel {
                         return;
                     }
                     Some(Err(e)) => {
-                        yield Err(ModelError::Transport(e.to_string()));
+                        if let Some(e) = translator
+                            .gate_stream_error(ModelError::Transport(e.to_string()))
+                        {
+                            yield Err(e);
+                        }
                         return;
                     }
                     Some(Ok(event)) => {
@@ -146,7 +153,9 @@ impl Model for AnthropicModel {
                         };
                         match translator.consume(parsed) {
                             Err(e) => {
-                                yield Err(e);
+                                if let Some(e) = translator.gate_stream_error(e) {
+                                    yield Err(e);
+                                }
                                 return;
                             }
                             Ok(events) => {
