@@ -1,0 +1,78 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "text": "Record id abc-1, meta key k1 and plain p1, two tags t1 and t2, name Bob. Use the tool."
+        }
+      ]
+    }
+  ],
+  "toolConfig": {
+    "tools": [
+      {
+        "toolSpec": {
+          "name": "paigasus_structured_output",
+          "description": "Record a lookup. Fill every field.",
+          "inputSchema": {
+            "json": {
+              "type": "object",
+              "properties": {
+                "_id": {
+                  "type": "string"
+                },
+                "_meta": {
+                  "type": "object",
+                  "properties": {
+                    "_k": {
+                      "type": "string"
+                    },
+                    "plain": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "_k",
+                    "plain"
+                  ]
+                },
+                "_tags": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "_v": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "_v"
+                    ]
+                  }
+                },
+                "name__": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "_id",
+                "_meta",
+                "_tags",
+                "name__"
+              ]
+            }
+          }
+        }
+      }
+    ],
+    "toolChoice": {
+      "tool": {
+        "name": "paigasus_structured_output"
+      }
+    }
+  },
+  "inferenceConfig": {
+    "maxTokens": 512
+  }
+}

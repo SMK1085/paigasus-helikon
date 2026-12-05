@@ -1228,6 +1228,317 @@ mod bedrock {
         assert_eq!(name, "__a__");
     }
 
+    /// The tool capture of Nova Pro for the argument names of SMA-881.
+    const NOVA_PRO_ARGS_TOOL_RAW: &[u8] =
+        include_bytes!("../fixtures/bedrock/nova_pro_underscore_args_tool.raw");
+
+    /// The request of [`NOVA_PRO_ARGS_TOOL_RAW`].
+    const NOVA_PRO_ARGS_TOOL_REQUEST: &str =
+        include_str!("../fixtures/bedrock/nova_pro_underscore_args_tool.request.json");
+
+    /// The structured-output capture of Nova Pro for the argument names of SMA-881.
+    const NOVA_PRO_ARGS_STRUCTURED_RAW: &[u8] =
+        include_bytes!("../fixtures/bedrock/nova_pro_underscore_args_structured.raw");
+
+    /// The request of [`NOVA_PRO_ARGS_STRUCTURED_RAW`].
+    const NOVA_PRO_ARGS_STRUCTURED_REQUEST: &str =
+        include_str!("../fixtures/bedrock/nova_pro_underscore_args_structured.request.json");
+
+    /// The tool capture of Nova 2 Lite for the argument names of SMA-881.
+    const NOVA_2_LITE_ARGS_TOOL_RAW: &[u8] =
+        include_bytes!("../fixtures/bedrock/nova_2_lite_underscore_args_tool.raw");
+
+    /// The request of [`NOVA_2_LITE_ARGS_TOOL_RAW`].
+    const NOVA_2_LITE_ARGS_TOOL_REQUEST: &str =
+        include_str!("../fixtures/bedrock/nova_2_lite_underscore_args_tool.request.json");
+
+    /// The structured-output capture of Nova 2 Lite for the argument names of SMA-881.
+    const NOVA_2_LITE_ARGS_STRUCTURED_RAW: &[u8] =
+        include_bytes!("../fixtures/bedrock/nova_2_lite_underscore_args_structured.raw");
+
+    /// The request of [`NOVA_2_LITE_ARGS_STRUCTURED_RAW`].
+    const NOVA_2_LITE_ARGS_STRUCTURED_REQUEST: &str =
+        include_str!("../fixtures/bedrock/nova_2_lite_underscore_args_structured.request.json");
+
+    /// The four argument-name captures are intact: the event count, the byte
+    /// length and the first and last event types match the capture.
+    ///
+    /// Provenance: CAPTURED from
+    /// `https://bedrock-runtime.eu-central-1.amazonaws.com/model/eu.amazon.nova-pro-v1%3A0/converse-stream`
+    /// and from the same URL with the model `eu.amazon.nova-2-lite-v1%3A0`,
+    /// signed with botocore SigV4 (run with `uv run --no-project --with
+    /// botocore`). The models are the inference profiles
+    /// `eu.amazon.nova-pro-v1:0` and `eu.amazon.nova-2-lite-v1:0`. The region
+    /// is `eu-central-1`. The captures ran on 2026-12-05. The request files
+    /// are `tests/provider-stream-conformance/fixtures/bedrock/nova_pro_underscore_args_tool.request.json`
+    /// and the three files with the same stem (`nova_pro_underscore_args_structured`,
+    /// `nova_2_lite_underscore_args_tool`, `nova_2_lite_underscore_args_structured`).
+    /// The tool requests declare `lookup_record` with `toolChoice: auto`. The
+    /// structured requests force `paigasus_structured_output`.
+    ///
+    /// The files (the time is the file time, in UTC):
+    ///
+    /// - `nova_pro_underscore_args_tool.raw`: 12162 bytes, 64 events, 10:19:48.
+    ///   SHA-256 `69861d8bf47c75c821f26d42d9f0b46cc36ac607daeddaf1039f2b36aff8b31b`.
+    /// - `nova_pro_underscore_args_structured.raw`: 1287 bytes, 6 events, 10:19:50.
+    ///   SHA-256 `ace8a9a8da97fa5744d79eb02bdd0ff4343033aa1b6b8e4e4debe73944689a66`.
+    /// - `nova_2_lite_underscore_args_tool.raw`: 1346 bytes, 6 events, 10:19:51.
+    ///   SHA-256 `74c2d1f6995937c1e54df32e624fe0c381bde4b9ba6bc6d6b8e4a2d4b8ea1896`.
+    /// - `nova_2_lite_underscore_args_structured.raw`: 1331 bytes, 6 events, 10:19:53.
+    ///   SHA-256 `3da12e80a06d93685bc287417d0104dc8823d6eaa033598e80406114386d2a01`.
+    ///
+    /// Finding: the schema has the top-level properties `_id`, `_meta`, `_tags`
+    /// and `name__`. Nova Pro returns `id`, `meta` and `tags`. It removes the
+    /// leading underscores from the top-level names only. It keeps `_k`, `_v`
+    /// and `name__` (SMA-881). Nova 2 Lite returns all names as declared.
+    ///
+    /// The probe request is not the request that the provider sends. The tool
+    /// description differs (`Record a lookup. Fill every field.`). The probe
+    /// applies no Nova schema rewrite. `inferenceConfig.maxTokens` is 512.
+    ///
+    /// `.raw` file: Removed: nothing. Added: nothing. Changed: nothing.
+    #[test]
+    fn nova_pro_underscore_args_captures_are_intact() {
+        let captures: [(&[u8], usize, usize); 4] = [
+            (NOVA_PRO_ARGS_TOOL_RAW, 12162, 64),
+            (NOVA_PRO_ARGS_STRUCTURED_RAW, 1287, 6),
+            (NOVA_2_LITE_ARGS_TOOL_RAW, 1346, 6),
+            (NOVA_2_LITE_ARGS_STRUCTURED_RAW, 1331, 6),
+        ];
+        for (raw, length, count) in captures {
+            let frames = decode_frames(raw);
+            assert_eq!(raw.len(), length);
+            assert_eq!(frames.len(), count);
+            assert_eq!(frames.first().map(|f| f.0.as_str()), Some("messageStart"));
+            assert_eq!(frames.last().map(|f| f.0.as_str()), Some("metadata"));
+        }
+    }
+
+    /// Serve the capture `raw`, byte for byte, and collect the events of the
+    /// stream. The request comes from `request_fixture`. If `structured` is
+    /// true, the request asks for the schema as structured output. If not, it
+    /// declares the tool from the request file.
+    ///
+    /// Served script: the suite encodes the prelude, the header block and the
+    /// CRCs again. The header order is `:message-type`, `:event-type`,
+    /// `:content-type`. The capture has `:event-type`, `:content-type`,
+    /// `:message-type`. The payload bytes are unchanged.
+    async fn run_args_replay(
+        model_id: &str,
+        raw: &[u8],
+        request_fixture: &str,
+        structured: bool,
+    ) -> Vec<paigasus_helikon_core::ModelEvent> {
+        use futures_util::StreamExt;
+        use paigasus_helikon_core::ResponseFormat;
+
+        let request_json: serde_json::Value =
+            serde_json::from_str(request_fixture).expect("the request fixture is JSON");
+        let text = request_json["messages"][0]["content"][0]["text"]
+            .as_str()
+            .expect("the request fixture holds the user text")
+            .to_owned();
+        let spec = &request_json["toolConfig"]["tools"][0]["toolSpec"];
+        let schema = spec["inputSchema"]["json"].clone();
+        assert!(schema.is_object(), "the request fixture holds a schema");
+
+        let server = PacedServer::start(Script {
+            content_type: "application/vnd.amazon.eventstream",
+            chunks: decode_frames(raw)
+                .iter()
+                .map(|(event, payload)| frame_raw(event, payload))
+                .collect(),
+            gate_after: None,
+            ending: Ending::Clean,
+        })
+        .await;
+        let model = build_model_against_id(&server.base_url(), model_id);
+
+        let mut req = ModelRequest::new();
+        req.messages = vec![Item::UserMessage {
+            content: vec![ContentPart::Text { text }],
+        }];
+        if structured {
+            req.model_settings.response_format = Some(ResponseFormat::JsonSchema {
+                name: "Record".into(),
+                schema,
+                strict: false,
+            });
+        } else {
+            let name = spec["name"].as_str().expect("the request names the tool");
+            req.tools = vec![ToolDef::new(
+                name,
+                spec["description"]
+                    .as_str()
+                    .expect("the tool has a description"),
+                schema,
+            )];
+            req.model_settings.tool_choice = Some(ToolChoice::Auto);
+        }
+
+        let stream = model
+            .invoke(req, CancellationToken::new())
+            .await
+            .expect("bedrock invoke should reach the local paced server");
+        let items: Vec<_> = stream.collect().await;
+        let mut events = Vec::new();
+        for item in items {
+            events.push(item.expect("the stream must not carry an error"));
+        }
+        events
+    }
+
+    /// The arguments of the tool calls in `events`: the joined argument
+    /// text, and the tool name.
+    fn joined_tool_call(events: &[paigasus_helikon_core::ModelEvent]) -> (String, String) {
+        let mut name = String::new();
+        let mut args = String::new();
+        for e in events {
+            if let paigasus_helikon_core::ModelEvent::ToolCallDelta {
+                name: n,
+                args_delta,
+                ..
+            } = e
+            {
+                if let Some(n) = n {
+                    name.push_str(n);
+                }
+                args.push_str(args_delta);
+            }
+        }
+        (name, args)
+    }
+
+    /// The joined text of the `TokenDelta` events in `events`.
+    fn joined_text(events: &[paigasus_helikon_core::ModelEvent]) -> String {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                paigasus_helikon_core::ModelEvent::TokenDelta { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The object the probe asked the model to fill, with the declared names.
+    fn declared_record() -> serde_json::Value {
+        json!({
+            "_id": "abc-1",
+            "_meta": {"_k": "k1", "plain": "p1"},
+            "_tags": [{"_v": "t1"}, {"_v": "t2"}],
+            "name__": "Bob"
+        })
+    }
+
+    /// Nova Pro removes the leading underscores from the top-level argument
+    /// names. The provider gives the declared names back.
+    #[tokio::test]
+    async fn nova_pro_tool_call_gets_declared_argument_names() {
+        let events = run_args_replay(
+            "eu.amazon.nova-pro-v1:0",
+            NOVA_PRO_ARGS_TOOL_RAW,
+            NOVA_PRO_ARGS_TOOL_REQUEST,
+            false,
+        )
+        .await;
+        let (name, args) = joined_tool_call(&events);
+        assert_eq!(name, "lookup_record");
+        let parsed: serde_json::Value = serde_json::from_str(&args).expect("the args are JSON");
+        assert_eq!(parsed, declared_record());
+        assert!(
+            matches!(
+                events.last(),
+                Some(paigasus_helikon_core::ModelEvent::Finish {
+                    reason: FinishReason::ToolCalls,
+                    ..
+                })
+            ),
+            "the last event must be Finish(ToolCalls): {events:?}"
+        );
+    }
+
+    /// The Nova Pro capture on a Nova 2 model id. The gate is the model id
+    /// only, so the provider does not restore any name.
+    #[tokio::test]
+    async fn nova_2_model_id_does_not_restore_argument_names() {
+        let events = run_args_replay(
+            "eu.amazon.nova-2-lite-v1:0",
+            NOVA_PRO_ARGS_TOOL_RAW,
+            NOVA_PRO_ARGS_TOOL_REQUEST,
+            false,
+        )
+        .await;
+        let (_name, args) = joined_tool_call(&events);
+        let parsed: serde_json::Value = serde_json::from_str(&args).expect("the args are JSON");
+        let mut keys: Vec<&str> = parsed
+            .as_object()
+            .expect("the args are an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["id", "meta", "name__", "tags"]);
+    }
+
+    /// A structured-output reply of Nova Pro. The provider gives the
+    /// declared property names back and the stream ends with `Finish(Stop)`.
+    #[tokio::test]
+    async fn nova_pro_structured_output_gets_declared_property_names() {
+        let events = run_args_replay(
+            "eu.amazon.nova-pro-v1:0",
+            NOVA_PRO_ARGS_STRUCTURED_RAW,
+            NOVA_PRO_ARGS_STRUCTURED_REQUEST,
+            true,
+        )
+        .await;
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, paigasus_helikon_core::ModelEvent::ToolCallDelta { .. })),
+            "no tool call delta expected: {events:?}"
+        );
+        let parsed: serde_json::Value =
+            serde_json::from_str(&joined_text(&events)).expect("the text is JSON");
+        assert_eq!(parsed, declared_record());
+        assert!(
+            matches!(
+                events.last(),
+                Some(paigasus_helikon_core::ModelEvent::Finish {
+                    reason: FinishReason::Stop,
+                    ..
+                })
+            ),
+            "the last event must be Finish(Stop): {events:?}"
+        );
+    }
+
+    /// Nova 2 Lite keeps the leading underscores. The provider passes the
+    /// tool arguments and the structured text through.
+    #[tokio::test]
+    async fn nova_2_lite_captures_keep_underscore_names() {
+        let tool = run_args_replay(
+            "eu.amazon.nova-2-lite-v1:0",
+            NOVA_2_LITE_ARGS_TOOL_RAW,
+            NOVA_2_LITE_ARGS_TOOL_REQUEST,
+            false,
+        )
+        .await;
+        let (_name, args) = joined_tool_call(&tool);
+        let parsed: serde_json::Value = serde_json::from_str(&args).expect("the args are JSON");
+        assert_eq!(parsed, declared_record());
+
+        let structured = run_args_replay(
+            "eu.amazon.nova-2-lite-v1:0",
+            NOVA_2_LITE_ARGS_STRUCTURED_RAW,
+            NOVA_2_LITE_ARGS_STRUCTURED_REQUEST,
+            true,
+        )
+        .await;
+        let parsed: serde_json::Value =
+            serde_json::from_str(&joined_text(&structured)).expect("the text is JSON");
+        assert_eq!(parsed, declared_record());
+    }
+
     #[tokio::test]
     async fn conforms() {
         assert_conforms(&Bedrock).await;
