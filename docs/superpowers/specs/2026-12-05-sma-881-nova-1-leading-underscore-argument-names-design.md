@@ -125,7 +125,7 @@ In the `ContentBlockStart::ToolUse` arm, after the tool name restore, look up th
 - **Real block, held:** append each input delta to the buffer and send nothing. At `ContentBlockStop`, run `restore`, and send one `ToolCallDelta` with the name (if not sent yet) and the renamed input (or the original buffer). If the buffer is empty, send the name with empty args, as `emit_unnamed` does today. Mark the block as flushed.
 - **Synthesized block, held:** append each input delta to the buffer and send nothing. At `ContentBlockStop`, run `restore`, and send one `TokenDelta` with the renamed text (or the original buffer). Mark the block as flushed.
 - **Late delta after the flush of a held block:** send it at once without a name, as `delta_after_block_stop_carries_no_name` shows for an unheld block today. For a synthesized block, send it as a `TokenDelta`. The core then sees the same text as today.
-- Log each rename at `debug` level on target `paigasus::bedrock::stream`, with the tool name, the returned key and the declared key.
+- Log each rename at `debug` level on target `paigasus::bedrock::stream`, with the tool name only. `ArgNameRestore::restore` returns only the new text, so the log cannot name the keys.
 
 A held call now arrives as one delta at its block stop, after the deltas of other blocks that arrived earlier. The core accumulator is keyed by `call_id` and joins the text at the end, so the agent does not see a difference. A raw stream reader does see it, and the README says so.
 

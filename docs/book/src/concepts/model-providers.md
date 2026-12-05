@@ -275,7 +275,9 @@ result against the original schema.
 `JsonObject` degrades to text on this path. The provider omits `ToolChoice::Required` and `ToolChoice::Tool` with a
 warning. `ToolChoice::Tool` with an undefined name is still an error. For the full rules, see the crate README.
 
-In a live test, Nova Pro, Lite and Micro returned a tool name without its leading underscores. The provider maps it back to the declared name. The provider applies the same map to Nova Premier. Nova Premier is not tested. Two tool names that are equal without their leading underscores fail at request build. The provider also maps top-level argument names back, in tool calls and in structured output. For the limits, see the [crate README](https://docs.rs/paigasus-helikon-providers-bedrock).
+In a live test, Nova Pro, Lite and Micro returned a tool name without its leading underscores. The provider maps it back to the declared name. The provider applies the same map to Nova Premier. Nova Premier is not tested.
+
+Two tool names that are equal without their leading underscores fail at request build. The provider also maps top-level argument names back, in tool calls and in structured output. For the limits, see the [crate README](https://docs.rs/paigasus-helikon-providers-bedrock).
 
 Family detection reads the first segment of the model ID. If the first segment
 is not a provider name, detection reads the second segment. This skips a
