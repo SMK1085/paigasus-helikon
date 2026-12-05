@@ -66,7 +66,11 @@ This is the SMA-531 rule: an error wins over a buffered stop reason. The test
 - An error before the terminal event must not disappear. A dropped real error
   would make a cut response look complete.
 - In Bedrock, a `Metadata` event after a terminal `Err` must still give its
-  `Usage` (SMA-866). The loop must keep reading after an `Err`.
+  `Usage` (SMA-866). The loop must keep reading after an `Err` item that
+  `consume()` gives (a refused tool call, the both-tools error). The `Err` arm
+  of `recv()` still returns: after an in-band service exception the SDK ends
+  the receiver, so no event follows, and after a transport error the body is
+  broken.
 - The debug log must not contain raw payload bytes. The crates already forbid
   raw payload in logs.
 
@@ -88,7 +92,8 @@ This is the SMA-531 rule: an error wins over a buffered stop reason. The test
 4. **Stop reading right after the terminal event.** Rejected for two reasons.
    The body is then not read to its end, so hyper cannot return the HTTP/1.1
    connection to the pool, and the next turn needs a new TLS handshake. And
-   Bedrock must keep reading after an `Err` to get the `Usage` of `Metadata`.
+   Bedrock must keep reading after an `Err` item from `consume()` to get the
+   `Usage` of `Metadata`.
 
 Sven picked approach 1 on 2026-12-05.
 
