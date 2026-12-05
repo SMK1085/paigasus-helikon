@@ -249,7 +249,14 @@ Tests (name → assertion):
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
-Run: `cargo test -p paigasus-helikon-providers-bedrock --all-features --lib stream::tests::held stream::tests::synthesized_block_restores stream::tests::interleaved stream::tests::late_delta stream::tests::unheld`
+Run each of these commands (Cargo accepts one filter per command):
+
+- `cargo test -p paigasus-helikon-providers-bedrock --all-features --lib stream::tests::held`
+- `cargo test -p paigasus-helikon-providers-bedrock --all-features --lib stream::tests::synthesized_block_restores`
+- `cargo test -p paigasus-helikon-providers-bedrock --all-features --lib stream::tests::interleaved`
+- `cargo test -p paigasus-helikon-providers-bedrock --all-features --lib stream::tests::late_delta`
+- `cargo test -p paigasus-helikon-providers-bedrock --all-features --lib stream::tests::unheld`
+
 Expected: FAIL (deltas go out at once; keys not restored).
 
 - [ ] **Step 3: Implement the hold and the terminal rules** as listed above. Update the `StreamTranslator` doc comment: a call to a tool with a restored argument name, and such structured output, arrives as one delta at the block stop.
@@ -299,7 +306,14 @@ Tests:
 
 - [ ] **Step 2: Run the tests**
 
-Run: `cargo test -p paigasus-helikon-provider-stream-conformance --all-features underscore_args nova_2_model_id nova_pro_tool_call_gets nova_pro_structured_output_gets nova_2_lite_captures`
+Run each of these commands (Cargo accepts one filter per command):
+
+- `cargo test -p paigasus-helikon-provider-stream-conformance --all-features underscore_args`
+- `cargo test -p paigasus-helikon-provider-stream-conformance --all-features nova_2_model_id`
+- `cargo test -p paigasus-helikon-provider-stream-conformance --all-features nova_pro_tool_call_gets`
+- `cargo test -p paigasus-helikon-provider-stream-conformance --all-features nova_pro_structured_output_gets`
+- `cargo test -p paigasus-helikon-provider-stream-conformance --all-features nova_2_lite_captures`
+
 Expected: all PASS (Tasks 1-3 are done). To check that the tests have force, temporarily make `NameRestore::args_for` return `None`, run again, and confirm the three Nova Pro restore tests FAIL; then revert that change (do not commit it).
 
 - [ ] **Step 3: Commit**

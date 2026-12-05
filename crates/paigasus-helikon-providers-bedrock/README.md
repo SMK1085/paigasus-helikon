@@ -99,7 +99,7 @@ In a live test, Nova Pro, Lite and Micro (Nova 1) returned a tool name without i
 
 In a live test, these models returned the argument `_id` as `id`. The provider also maps top-level argument names back. This applies to structured output too. In a probe, nested names in an object and in array items kept their underscores. The provider does not restore a key that the top-level `properties` do not declare. When `_id` is declared, a returned extra key `id` is renamed to `_id`.
 
-A call to a tool with such an argument arrives as one delta at the end of its block. Structured output with such an argument also arrives as one delta at the end of its block. Two top-level argument names that are equal without their leading underscores fail at request build.
+A call to a tool with such an argument arrives as one delta at the end of its block. Structured output with such an argument also arrives as one delta at the end of its block. Two top-level argument names that are equal without their leading underscores fail at request build. This check applies to the tool schemas that the request sends, including the structured-output schema. For example, a request with `ToolChoice::None` sends no tools on Nova, so it does not check them.
 
 The map-back for tool names reads the model ID. An opaque ARN does not contain the model name, so the map-back does not apply. This includes an application inference profile, provisioned throughput and a custom Nova model. On such a profile, do not start a tool name or a top-level argument name with `_`. The Nova prompt router is not covered.
 
