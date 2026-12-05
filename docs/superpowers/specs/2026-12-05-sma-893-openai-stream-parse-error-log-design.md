@@ -7,8 +7,19 @@ SMA-896 (unknown Responses event type), SMA-894 (cancel check in the Responses
 loop), SMA-895 (conformance scenario), SMA-897 (filed during this spec: the
 crate does not compile with async-openai's `middleware` feature).
 
-Status: revised after the adversarial challenge, for Gate 1. Items marked
-"recommended, pending Gate 1" need Sven's decision.
+Status: approved. Sven approved every recommended answer at Gate 1
+(2026-12-06). The decisions:
+
+1. Approach 2 (own SSE transport). Decided by Sven at Gate 1 (2026-12-06).
+2. Remove the hidden 3x retry of async-openai (ADR-10). The docs point to
+   `RetryingModel`. Decided by Sven at Gate 1 (2026-12-06).
+3. Mark the change as breaking (a minor bump on 0.x), with a CHANGELOG
+   upgrade note. Decided by Sven at Gate 1 (2026-12-06).
+4. One upstream issue at `64bit/async-openai` about the ERROR log, after the
+   PR is open, with no private data. Decided by Sven at Gate 1 (2026-12-06).
+5. A Linear follow-up for Chat `{"error": {...}}` in the stream: map it to an
+   API error type. Not in this change. Decided by Sven at Gate 1
+   (2026-12-06).
 
 ## Intent
 
@@ -144,7 +155,7 @@ that parses to `Value` first.
      also a latent bug today: a user crate that turns on `byot` (or `full`)
      makes our Responses request go out without `stream`, and the turn ends
      empty with no error. Approach 2 removes the bug too.
-2. **Own SSE transport in this crate (recommended, pending Gate 1).** Send the
+2. **Own SSE transport in this crate (decided by Sven at Gate 1, 2026-12-06).** Send the
    request with `reqwest`, read the body with `eventsource-stream`, and parse
    each event in this crate. Keep async-openai for the request and event
    types and for `OpenAIConfig` (URL, headers, query, through the public
@@ -163,7 +174,7 @@ that parses to `Value` first.
      hidden retry, so it follows ADR-10. But it is a behaviour change: a 429
      now reaches the caller on the first attempt. Users who do not wrap the
      model in `RetryingModel` see more `RateLimited` and `Unavailable` errors.
-     (Recommended: accept it and document it, pending Gate 1.)
+     (Accept it and document it: decided by Sven at Gate 1, 2026-12-06.)
    - Costs: a larger diff (one transport module, the builder and the model
      struct). The crate must copy the status mapping of
      `read_error_response`. Two dependencies become direct:
@@ -174,7 +185,8 @@ that parses to `Value` first.
    to log the error and the length without the payload. This fixes everything
    with no code here, but the timing is not in our control. With Approach 2 it
    is not needed for this crate. It is still good for other async-openai
-   users (open question, pending Gate 1: a public action on another project).
+   users. One upstream issue, after the PR is open: decided by Sven at Gate 1
+   (2026-12-06).
 4. **Docs only** (`async_openai::error=off`). Does not meet the acceptance
    criteria. Rejected.
 5. **A `tracing` filter set by this crate.** Rejected: a library must not
@@ -308,9 +320,11 @@ pub(crate) fn parse_event<T: DeserializeOwned>(data: &str) -> Result<T, ParseFai
 - `docs/book/src/concepts/model-providers.md`, OpenAI section: one sentence on
   the same retry rule. This is a user-visible behaviour change, so the book
   edit is in scope (decided, not left to the builder).
-- `CHANGELOG` through release-plz. Version bump: open question for Sven
-  (patch through release-plz, or a hand-marked breaking change because the
-  retry behaviour changes).
+- Version: a breaking change (a minor bump on 0.x), with an upgrade note in
+  the CHANGELOG, because the retry behaviour changes. Decided by Sven at
+  Gate 1 (2026-12-06). The release mechanics follow
+  `docs/runbooks/release-ascend.md`, "A breaking change in a crate with
+  dependents".
 
 ## Tests
 
