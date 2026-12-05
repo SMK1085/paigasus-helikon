@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01GmQ6z5JoEW9MP6ACnig9nq",
+  "agent_id": "aa3066925b1d7c461",
+  "subagent_type": "Explore",
+  "task_description": "Survey six stream drivers",
+  "token_usage": {
+    "input_tokens": 28,
+    "cache_creation_tokens": 77225,
+    "cache_read_tokens": 769578,
+    "output_tokens": 13383,
+    "api_call_count": 14
+  },
+  "started_at": "2026-12-05T21:29:06.630807+01:00",
+  "completed_at": "2026-12-05T21:30:38.778161+01:00"
+}

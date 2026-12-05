@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "583557b51eaf",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-564-unify-the-stream-translator-finish-return",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-05-sma-564-stream-finish-shape-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/58/3557b51eaf/0/metadata.json",
+      "transcript": "/58/3557b51eaf/0/full.jsonl",
+      "compact_transcript": "/58/3557b51eaf/0/transcript.jsonl",
+      "content_hash": "/58/3557b51eaf/0/content_hash.txt",
+      "prompt": "/58/3557b51eaf/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 40,
+    "cache_creation_tokens": 112884,
+    "cache_read_tokens": 1588231,
+    "output_tokens": 13071,
+    "api_call_count": 15,
+    "subagent_tokens": {
+      "input_tokens": 112,
+      "cache_creation_tokens": 245259,
+      "cache_read_tokens": 5390250,
+      "output_tokens": 60225,
+      "api_call_count": 56
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 17,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 17,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
