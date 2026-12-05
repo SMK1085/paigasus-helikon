@@ -22,6 +22,8 @@
 //! is `Finish(ToolCalls)`, then `Finish`.
 //! The core contract allows `Usage` anywhere and only requires `Finish` to be
 //! terminal, so the deltas between `Usage` and `Finish` are valid.
+//! A closed synthesized block with blank input, in a turn with no other
+//! text, gives the text `{}` directly before `Finish(Stop)` (SMA-865).
 //!
 //! If (contrary to the typical wire order) `Metadata` arrives **before**
 //! `MessageStop`, `Usage` is emitted immediately on `Metadata` and `Finish`
@@ -124,6 +126,9 @@ struct ReasoningState {
 /// top-level argument names back into the declared names. A call to a tool
 /// with such a map, and structured output with such a map, then arrives as
 /// one delta at the block stop and not as one delta per input chunk.
+///
+/// A closed synthesized block with blank input, in a turn with no other text,
+/// gives the text `{}` directly before `Finish(Stop)` (SMA-865).
 #[derive(Debug, Default)]
 pub struct StreamTranslator {
     /// `content_block_index` → per-block state.
@@ -140,6 +145,10 @@ pub struct StreamTranslator {
     refused_tool_call: bool,
     /// The content-block index of the synthesized tool's block (if any).
     synthesized_block_index: Option<i32>,
+    /// The synthesized block has closed before the terminal event.
+    synthesized_closed: bool,
+    /// A `TokenDelta` with non-blank text has been sent.
+    text_sent: bool,
     /// `true` if at least one *real* (non-synthesized) tool block started.
     real_tool_fired: bool,
     /// The name of the first real tool block that started (if any).
@@ -280,8 +289,15 @@ impl StreamTranslator {
             // ── content block stop ────────────────────────────────────────────
             ConverseStreamOutput::ContentBlockStop(e) => {
                 let idx = e.content_block_index();
+                if Some(idx) == self.synthesized_block_index {
+                    self.synthesized_closed = true;
+                }
                 if self.is_held(idx) {
                     if let Some(event) = self.flush_held(idx) {
+                        if matches!(&event, ModelEvent::TokenDelta { text } if !text.trim().is_empty())
+                        {
+                            self.text_sent = true;
+                        }
                         out.push(Ok(event));
                     }
                 } else if let Some(event) = self.emit_unnamed(idx) {
@@ -387,6 +403,9 @@ impl StreamTranslator {
                 let idx = e.content_block_index();
                 match e.delta() {
                     Some(ContentBlockDelta::Text(text)) => {
+                        if !text.trim().is_empty() {
+                            self.text_sent = true;
+                        }
                         out.push(Ok(ModelEvent::TokenDelta { text: text.clone() }));
                         if self.keep_reasoning {
                             *self.text_bytes.entry(idx).or_insert(0) += text.len() as u64;
@@ -409,6 +428,9 @@ impl StreamTranslator {
                         }
                         if is_synth {
                             // Remap synthesized tool input to TokenDelta.
+                            if !input.trim().is_empty() {
+                                self.text_sent = true;
+                            }
                             out.push(Ok(ModelEvent::TokenDelta { text: input }));
                         } else if let Some(BlockState::ToolUse {
                             call_id,
@@ -722,7 +744,8 @@ impl StreamTranslator {
     /// sent yet) and the restored input, or the original input when no key
     /// changed. An empty input gives the name with empty args. For a
     /// synthesized block it returns one `TokenDelta`, or nothing when the
-    /// input is empty. It returns nothing for a block that is not held or is
+    /// input is empty. An empty input can still give `{}` at the terminal
+    /// event (SMA-865). It returns nothing for a block that is not held or is
     /// already flushed.
     fn flush_held(&mut self, idx: i32) -> Option<ModelEvent> {
         let Some(BlockState::ToolUse {
@@ -810,7 +833,10 @@ impl StreamTranslator {
     /// for each tool block that has no name sent (the safety net), in index
     /// order. Before any `Finish`, it first sends the held input of each open
     /// block that got a delta, in index order. It calls `mark_terminal` when
-    /// it returns a non-empty `Vec`.
+    /// it returns a non-empty `Vec`. A closed synthesized block with blank
+    /// input, in a turn with no other text, and a `Finish(Stop)` from
+    /// `tool_use` or `end_turn`, gives `TokenDelta("{}")` directly before
+    /// `Finish` (SMA-865).
     fn finish_events(&mut self, reason: StopReason) -> Vec<Result<ModelEvent, ModelError>> {
         // A refused tool call already ended the stream with an error. As on the
         // both-tools-fired path, the error replaces the terminal `Finish`.
@@ -820,6 +846,7 @@ impl StreamTranslator {
             return Vec::new();
         }
         let raw_reason = reason.as_str().to_owned();
+        let braces_reason = matches!(reason, StopReason::ToolUse | StopReason::EndTurn);
         // Devstral 2 ends a forced tool call with `end_turn` (SMA-878). Outside
         // synthesis, `end_turn` after a real tool block takes the `tool_use`
         // result. `stop_sequence` stays `Stop`: it may cut a block open.
@@ -970,6 +997,24 @@ impl StreamTranslator {
                     );
                 }
             }
+        }
+        if self.synthesized_closed
+            && !self.text_sent
+            && braces_reason
+            && matches!(
+                finish,
+                Ok(ModelEvent::Finish {
+                    reason: FinishReason::Stop
+                })
+            )
+        {
+            tracing::debug!(
+                target: "paigasus::bedrock::stream",
+                "synthesized block closed with blank input; emitting {{}} (SMA-865)",
+            );
+            out.push(Ok(ModelEvent::TokenDelta {
+                text: "{}".to_owned(),
+            }));
         }
         self.mark_terminal(finish.is_ok());
         out.push(finish);
@@ -2618,7 +2663,7 @@ mod tests {
     /// tests/provider-stream-conformance/fixtures/bedrock/zero_arg_tool_call.raw (SMA-860)
     /// with the one empty input delta removed and the tool renamed to the synthesized anchor.
     #[test]
-    fn synthesized_tool_without_delta_emits_no_tool_call_delta() {
+    fn synthesized_tool_without_delta_gives_braces() {
         let out = run(
             true,
             vec![
@@ -2634,10 +2679,8 @@ mod tests {
                 .any(|r| matches!(r, Ok(ModelEvent::ToolCallDelta { .. }))),
             "{out:?}"
         );
-        assert!(matches!(
-            out.last().unwrap().as_ref().unwrap(),
-            ModelEvent::Finish { reason } if *reason == FinishReason::Stop
-        ));
+        assert_eq!(token_texts(&out), vec!["{}"]);
+        assert_braces_before_stop(&out);
     }
 
     /// HAND-AUTHORED: no capture shows this wire shape. Built from the
@@ -3471,6 +3514,7 @@ mod tests {
                 text_delta(0, "x"),
                 tool_delta(1, "{}"),
                 content_block_stop(1),
+                content_block_stop(0),
             ]
         }
         let n = alphabet().len();
@@ -3532,7 +3576,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(total, 2 * 3 * (8 + 64 + 512 + 4096));
+        assert_eq!(total, 2 * 3 * (9 + 81 + 729 + 6561));
     }
 
     // ── SMA-881: hold and restore of Nova 1 argument names ────────────────────
@@ -3602,6 +3646,242 @@ mod tests {
             ),
             "{out:?}"
         );
+    }
+
+    /// Assert that the last two events are `TokenDelta("{}")` then `Finish(Stop)`.
+    fn assert_braces_before_stop(out: &[Result<ModelEvent, ModelError>]) {
+        let n = out.len();
+        assert!(
+            matches!(
+                &out[n - 2],
+                Ok(ModelEvent::TokenDelta { text }) if text == "{}"
+            ),
+            "{out:?}"
+        );
+        assert_last_finish(out, FinishReason::Stop);
+    }
+
+    /// Whether `"{}"` appears in the `TokenDelta` texts.
+    fn has_braces(out: &[Result<ModelEvent, ModelError>]) -> bool {
+        token_texts(out).iter().any(|t| t == "{}")
+    }
+
+    /// Run a blank synthesized call that ends with `reason`.
+    fn run_blank_synth(reason: StopReason) -> Vec<Result<ModelEvent, ModelError>> {
+        run(
+            true,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_s", SYNTHESIZED_TOOL_NAME),
+                tool_delta(0, ""),
+                content_block_stop(0),
+                message_stop(reason),
+                metadata(10, 5, None),
+            ],
+        )
+    }
+
+    /// HAND-AUTHORED: the blank delta shape. Derived from
+    /// `tests/provider-stream-conformance/fixtures/bedrock/zero_arg_tool_call.raw`
+    /// with the tool renamed to the synthesized anchor.
+    #[test]
+    fn empty_synthesized_delta_gives_braces() {
+        let out = run_blank_synth(StopReason::ToolUse);
+        assert_eq!(token_texts(&out), vec!["", "{}"]);
+        assert_braces_before_stop(&out);
+    }
+
+    /// HAND-AUTHORED: the blank delta shape on a held block. Derived from
+    /// `tests/provider-stream-conformance/fixtures/bedrock/zero_arg_tool_call.raw`
+    /// with the tool renamed to the synthesized anchor.
+    #[test]
+    fn held_empty_synthesized_delta_gives_braces() {
+        let out = run_held(
+            true,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_s", SYNTHESIZED_TOOL_NAME),
+                tool_delta(0, ""),
+                content_block_stop(0),
+                message_stop(StopReason::ToolUse),
+                metadata(10, 5, None),
+            ],
+        );
+        assert_eq!(token_texts(&out), vec!["{}"]);
+        assert_braces_before_stop(&out);
+    }
+
+    /// HAND-AUTHORED: a repeated block stop on a held block. Derived from
+    /// `tests/provider-stream-conformance/fixtures/bedrock/zero_arg_tool_call.raw`
+    /// with the tool renamed to the synthesized anchor.
+    #[test]
+    fn held_synthesized_input_with_repeated_stop_gives_no_braces() {
+        let out = run_held(
+            true,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_s", SYNTHESIZED_TOOL_NAME),
+                tool_delta(0, "{\"id\":\"a\"}"),
+                content_block_stop(0),
+                content_block_stop(0),
+                message_stop(StopReason::ToolUse),
+                metadata(10, 5, None),
+            ],
+        );
+        assert!(!has_braces(&out), "{out:?}");
+        let texts = token_texts(&out);
+        assert_eq!(
+            texts.iter().filter(|t| !t.trim().is_empty()).count(),
+            1,
+            "{out:?}"
+        );
+    }
+
+    /// HAND-AUTHORED: a delta after the block stop. Derived from
+    /// `tests/provider-stream-conformance/fixtures/bedrock/zero_arg_tool_call.raw`
+    /// with the tool renamed to the synthesized anchor.
+    #[test]
+    fn late_synthesized_delta_gives_no_braces() {
+        let out = run(
+            true,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_s", SYNTHESIZED_TOOL_NAME),
+                tool_delta(0, ""),
+                content_block_stop(0),
+                tool_delta(0, "{\"a\":1}"),
+                message_stop(StopReason::ToolUse),
+                metadata(10, 5, None),
+            ],
+        );
+        assert!(!has_braces(&out), "{out:?}");
+    }
+
+    /// HAND-AUTHORED: the max_tokens stop reason. Derived from
+    /// `tests/provider-stream-conformance/fixtures/bedrock/zero_arg_tool_call.raw`
+    /// with the tool renamed to the synthesized anchor.
+    #[test]
+    fn blank_synthesized_with_max_tokens_gives_no_braces() {
+        let out = run_blank_synth(StopReason::MaxTokens);
+        assert!(!has_braces(&out), "{out:?}");
+        assert_last_finish(&out, FinishReason::Length);
+    }
+
+    /// HAND-AUTHORED: the guardrail stop reason. Derived from
+    /// `tests/provider-stream-conformance/fixtures/bedrock/zero_arg_tool_call.raw`
+    /// with the tool renamed to the synthesized anchor.
+    #[test]
+    fn blank_synthesized_with_guardrail_gives_no_braces() {
+        let out = run_blank_synth(StopReason::GuardrailIntervened);
+        assert!(!has_braces(&out), "{out:?}");
+        assert_last_finish(&out, FinishReason::ContentFilter);
+    }
+
+    /// HAND-AUTHORED: the stop_sequence stop reason. Derived from
+    /// `tests/provider-stream-conformance/fixtures/bedrock/zero_arg_tool_call.raw`
+    /// with the tool renamed to the synthesized anchor.
+    #[test]
+    fn blank_synthesized_with_stop_sequence_gives_no_braces() {
+        let out = run_blank_synth(StopReason::StopSequence);
+        assert!(!has_braces(&out), "{out:?}");
+        assert_last_finish(&out, FinishReason::Stop);
+    }
+
+    /// HAND-AUTHORED: the end_turn stop reason. Derived from
+    /// `tests/provider-stream-conformance/fixtures/bedrock/zero_arg_tool_call.raw`
+    /// with the tool renamed to the synthesized anchor.
+    #[test]
+    fn blank_synthesized_with_end_turn_gives_braces() {
+        let out = run_blank_synth(StopReason::EndTurn);
+        assert_eq!(token_texts(&out), vec!["", "{}"]);
+        assert_last_finish(&out, FinishReason::Stop);
+    }
+
+    /// HAND-AUTHORED: `Metadata` before `MessageStop`. Derived from
+    /// `tests/provider-stream-conformance/fixtures/bedrock/zero_arg_tool_call.raw`
+    /// with the tool renamed to the synthesized anchor.
+    #[test]
+    fn blank_synthesized_metadata_first_gives_braces() {
+        let out = run(
+            true,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_s", SYNTHESIZED_TOOL_NAME),
+                tool_delta(0, ""),
+                content_block_stop(0),
+                metadata(10, 5, None),
+                message_stop(StopReason::ToolUse),
+            ],
+        );
+        assert_eq!(token_texts(&out).iter().filter(|t| *t == "{}").count(), 1);
+        assert_braces_before_stop(&out);
+    }
+
+    /// HAND-AUTHORED: a stream that ends with no `Metadata`. Derived from
+    /// `tests/provider-stream-conformance/fixtures/bedrock/zero_arg_tool_call.raw`
+    /// with the tool renamed to the synthesized anchor.
+    #[test]
+    fn blank_synthesized_finish_without_metadata_gives_braces() {
+        let mut t = StreamTranslator::new(true);
+        let mut out = Vec::new();
+        for ev in [
+            message_start(),
+            tool_use_start(0, "tu_s", SYNTHESIZED_TOOL_NAME),
+            tool_delta(0, ""),
+            content_block_stop(0),
+            message_stop(StopReason::ToolUse),
+        ] {
+            out.extend(t.consume(ev));
+        }
+        out.extend(t.finish());
+        assert_braces_before_stop(&out);
+    }
+
+    /// HAND-AUTHORED: a stream that ends with no `MessageStop`. Derived from
+    /// `tests/provider-stream-conformance/fixtures/bedrock/zero_arg_tool_call.raw`
+    /// with the tool renamed to the synthesized anchor.
+    #[test]
+    fn blank_synthesized_without_message_stop_gives_no_braces() {
+        let mut t = StreamTranslator::new(true);
+        let mut out = Vec::new();
+        for ev in [
+            message_start(),
+            tool_use_start(0, "tu_s", SYNTHESIZED_TOOL_NAME),
+            tool_delta(0, ""),
+            content_block_stop(0),
+        ] {
+            out.extend(t.consume(ev));
+        }
+        out.extend(t.finish());
+        assert!(!has_braces(&out), "{out:?}");
+        assert!(
+            !out.iter()
+                .any(|r| matches!(r, Ok(ModelEvent::Finish { .. }))),
+            "{out:?}"
+        );
+    }
+
+    /// HAND-AUTHORED: a native text block, then a blank anchor. Derived from
+    /// `tests/provider-stream-conformance/fixtures/bedrock/zero_arg_tool_call.raw`
+    /// with the tool renamed to the synthesized anchor.
+    #[test]
+    fn native_text_then_blank_anchor_gives_no_braces() {
+        let mut t = StreamTranslator::new(true).native(true);
+        let mut out = Vec::new();
+        for ev in [
+            message_start(),
+            text_delta(0, "{\"a\":1}"),
+            content_block_stop(0),
+            tool_use_start(1, "tu_s", SYNTHESIZED_TOOL_NAME),
+            tool_delta(1, ""),
+            content_block_stop(1),
+            message_stop(StopReason::EndTurn),
+            metadata(10, 5, None),
+        ] {
+            out.extend(t.consume(ev));
+        }
+        assert_eq!(token_texts(&out).concat(), "{\"a\":1}");
+        assert!(!has_braces(&out), "{out:?}");
     }
 
     /// HAND-AUTHORED: no capture splits a key across deltas. Built from the
