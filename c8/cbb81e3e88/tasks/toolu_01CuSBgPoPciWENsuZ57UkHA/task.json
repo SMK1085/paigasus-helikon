@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01CuSBgPoPciWENsuZ57UkHA",
+  "agent_id": "abadf48f043579cf6",
+  "task_description": "Final whole-branch review SMA-865",
+  "token_usage": {
+    "input_tokens": 54,
+    "cache_creation_tokens": 130279,
+    "cache_read_tokens": 3066477,
+    "output_tokens": 17009,
+    "api_call_count": 27
+  },
+  "started_at": "2026-12-05T23:14:28.157678+01:00",
+  "completed_at": "2026-12-05T23:17:58.99457+01:00"
+}
