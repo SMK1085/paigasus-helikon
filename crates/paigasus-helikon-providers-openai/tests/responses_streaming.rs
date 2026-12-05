@@ -18,6 +18,9 @@ const FILTER: &str = include_str!("fixtures/responses_incomplete_filter.txt");
 const FAILED: &str = include_str!("fixtures/responses_failed.txt");
 const TOOL_CALL: &str = include_str!("fixtures/responses_tool_call.txt");
 const ZERO_ARGS: &str = include_str!("fixtures/responses_tool_call_zero_args.txt");
+const FAILED_AFTER_COMPLETED: &str = include_str!("fixtures/responses_failed_after_completed.txt");
+const ERROR_AFTER_COMPLETED: &str = include_str!("fixtures/responses_error_after_completed.txt");
+const DELTA_AFTER_COMPLETED: &str = include_str!("fixtures/responses_delta_after_completed.txt");
 
 /// No Responses fixture may carry a `data: [DONE]` line: the OpenAI
 /// Responses API does not send one (SMA-585; captures on 2026-08-22 and
@@ -33,6 +36,12 @@ fn no_responses_fixture_carries_a_done_sentinel() {
         ("responses_failed.txt", FAILED),
         ("responses_tool_call.txt", TOOL_CALL),
         ("responses_tool_call_zero_args.txt", ZERO_ARGS),
+        (
+            "responses_failed_after_completed.txt",
+            FAILED_AFTER_COMPLETED,
+        ),
+        ("responses_error_after_completed.txt", ERROR_AFTER_COMPLETED),
+        ("responses_delta_after_completed.txt", DELTA_AFTER_COMPLETED),
     ] {
         assert!(
             !fixture
@@ -302,4 +311,70 @@ async fn failed_event_is_the_last_stream_item() {
         events.last().is_some_and(Result::is_err),
         "expected the Err to be the last item in: {events:#?}"
     );
+}
+
+/// SMA-892: nothing may follow `Finish`, so a late `response.failed` gives no `Err`.
+#[tokio::test]
+async fn failed_after_completed_gives_no_err() {
+    let events = run(FAILED_AFTER_COMPLETED).await;
+    assert!(
+        !events.iter().any(|r| r.is_err()),
+        "no Err may follow Finish: {events:#?}"
+    );
+    assert!(
+        matches!(
+            events.last(),
+            Some(Ok(ModelEvent::Finish {
+                reason: FinishReason::Stop
+            }))
+        ),
+        "{events:#?}"
+    );
+}
+
+/// SMA-892: a late `error` event gives no `Err` either.
+#[tokio::test]
+async fn error_after_completed_gives_no_err() {
+    let events = run(ERROR_AFTER_COMPLETED).await;
+    assert!(
+        !events.iter().any(|r| r.is_err()),
+        "no Err may follow Finish: {events:#?}"
+    );
+    assert!(
+        matches!(
+            events.last(),
+            Some(Ok(ModelEvent::Finish {
+                reason: FinishReason::Stop
+            }))
+        ),
+        "{events:#?}"
+    );
+}
+
+/// SMA-892: a late text delta gives no `TokenDelta` after `Finish`.
+#[tokio::test]
+async fn delta_after_completed_gives_nothing_after_finish() {
+    let events = run(DELTA_AFTER_COMPLETED).await;
+    assert!(
+        matches!(
+            events.last(),
+            Some(Ok(ModelEvent::Finish {
+                reason: FinishReason::Stop
+            }))
+        ),
+        "{events:#?}"
+    );
+    let finishes = events
+        .iter()
+        .filter(|r| matches!(r, Ok(ModelEvent::Finish { .. })))
+        .count();
+    assert_eq!(finishes, 1, "{events:#?}");
+    let tokens: Vec<_> = events
+        .iter()
+        .filter_map(|r| match r {
+            Ok(ModelEvent::TokenDelta { text }) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tokens, ["Hello"], "{events:#?}");
 }
