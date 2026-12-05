@@ -124,6 +124,11 @@ async fn transport_error_after_message_stop_gives_no_err() {
         ),
         "the Finish must be the last item, got {events:#?}"
     );
+    let finishes = events
+        .iter()
+        .filter(|r| matches!(r, Ok(ModelEvent::Finish { .. })))
+        .count();
+    assert_eq!(finishes, 1, "expected exactly one Finish, got {events:#?}");
 }
 
 /// Control case: a transport error before `message_stop` still gives a

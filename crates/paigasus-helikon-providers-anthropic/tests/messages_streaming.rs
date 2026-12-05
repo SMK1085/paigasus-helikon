@@ -448,6 +448,8 @@ async fn error_event_after_message_stop_gives_no_err() {
         ),
         "the Finish must be the last item, got {events:#?}"
     );
+    let oks: Vec<_> = events.into_iter().map(Result::unwrap).collect();
+    assert_exactly_one_terminal_finish(&oks);
 }
 
 /// SMA-891: a stray content delta after `message_stop` makes the translator
@@ -472,4 +474,6 @@ async fn stray_delta_after_message_stop_gives_no_err() {
         ),
         "the Finish must be the last item, got {events:#?}"
     );
+    let oks: Vec<_> = events.into_iter().map(Result::unwrap).collect();
+    assert_exactly_one_terminal_finish(&oks);
 }
