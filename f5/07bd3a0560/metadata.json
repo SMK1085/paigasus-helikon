@@ -1,0 +1,52 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "f507bd3a0560",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-881-bedrock-nova-1-removes-leading-underscores",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-bedrock/src/fallback.rs",
+    "crates/paigasus-helikon-providers-bedrock/src/stream.rs",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/mod.rs",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/native.rs",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/tool_names.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/f5/07bd3a0560/0/metadata.json",
+      "transcript": "/f5/07bd3a0560/0/full.jsonl",
+      "compact_transcript": "/f5/07bd3a0560/0/transcript.jsonl",
+      "content_hash": "/f5/07bd3a0560/0/content_hash.txt",
+      "prompt": "/f5/07bd3a0560/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 9515,
+    "cache_read_tokens": 1716267,
+    "output_tokens": 4593,
+    "api_call_count": 7,
+    "subagent_tokens": {
+      "input_tokens": 32,
+      "cache_creation_tokens": 161035,
+      "cache_read_tokens": 1225724,
+      "output_tokens": 14953,
+      "api_call_count": 16
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 57,
+    "layers": {
+      "betterleaks": 10,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 197,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
