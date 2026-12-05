@@ -201,6 +201,7 @@ impl StreamTranslator {
     /// `Finish`, and for every other event after an `Err`, the gate gives no
     /// item.
     pub fn consume(&mut self, ev: ConverseStreamOutput) -> Vec<Result<ModelEvent, ModelError>> {
+        debug_assert!(!self.finish_emitted || self.terminal_emitted);
         let mut out: Vec<Result<ModelEvent, ModelError>> = Vec::new();
 
         if self.terminal_emitted {
@@ -236,11 +237,19 @@ impl StreamTranslator {
                     }
                 }
                 ConverseStreamOutput::ContentBlockStart(e) => {
-                    tracing::debug!(
-                        target: "paigasus::bedrock::stream",
-                        index = e.content_block_index(),
-                        "content block start after the terminal event",
-                    );
+                    if self.refused_tool_call {
+                        tracing::debug!(
+                            target: "paigasus::bedrock::stream",
+                            index = e.content_block_index(),
+                            "content block start after a refused tool call",
+                        );
+                    } else {
+                        tracing::debug!(
+                            target: "paigasus::bedrock::stream",
+                            index = e.content_block_index(),
+                            "content block start after the terminal event",
+                        );
+                    }
                 }
                 _ => {}
             }
@@ -300,8 +309,10 @@ impl StreamTranslator {
                             self.synthesized_block_index = Some(idx);
                         } else if self.forbid_tool_calls {
                             // Record no block: its deltas then emit nothing.
-                            // A second refused block at another index is
-                            // silent: the error is emitted once per stream.
+                            // The terminal gate in `consume()` drops a later
+                            // refused block, so the error is emitted once per
+                            // stream. The `!self.refused_tool_call` check
+                            // stays as defence in depth.
                             if !self.refused_tool_call {
                                 self.refused_tool_call = true;
                                 self.mark_terminal(false);
@@ -472,6 +483,7 @@ impl StreamTranslator {
     /// **Call this only on the EOF path, not on the cancellation path.**
     /// Cancellation must end the stream without emitting `Finish`.
     pub(crate) fn finish(&mut self) -> Vec<Result<ModelEvent, ModelError>> {
+        debug_assert!(!self.finish_emitted || self.terminal_emitted);
         if self.terminal_emitted {
             return Vec::new();
         }
@@ -490,7 +502,6 @@ impl StreamTranslator {
         if finished {
             self.finish_emitted = true;
         }
-        debug_assert!(!self.finish_emitted || self.terminal_emitted);
     }
 
     /// Build the `Usage` event of a Bedrock token-usage record.
@@ -623,6 +634,8 @@ impl StreamTranslator {
     fn finish_events(&mut self, reason: StopReason) -> Vec<Result<ModelEvent, ModelError>> {
         // A refused tool call already ended the stream with an error. As on the
         // both-tools-fired path, the error replaces the terminal `Finish`.
+        // Unreachable today: both callers are gated on `terminal_emitted`.
+        // Kept as defence in depth (SMA-866).
         if self.refused_tool_call {
             return Vec::new();
         }
@@ -3121,6 +3134,7 @@ mod tests {
         ]
     }
 
+    /// Regression pin, not a RED test: `Usage` after an `Err` must survive (approach A).
     #[test]
     fn both_tools_err_keeps_usage_message_stop_first() {
         let mut t = StreamTranslator::new(true);
@@ -3135,6 +3149,7 @@ mod tests {
         assert!(t.terminal_emitted && !t.finish_emitted);
     }
 
+    /// Regression pin, not a RED test: `Usage` after an `Err` must survive (approach A).
     #[test]
     fn both_tools_err_keeps_usage_metadata_first() {
         let mut t = StreamTranslator::new(true);
@@ -3184,6 +3199,7 @@ mod tests {
                 message_stop(StopReason::ToolUse),
                 metadata(1, 1, None),
                 tool_use_start(1, "tu_1", "search"),
+                tool_use_start(0, "tu_s", SYNTHESIZED_TOOL_NAME),
                 text_delta(0, "x"),
                 tool_delta(1, "{}"),
                 content_block_stop(1),
@@ -3231,6 +3247,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(total, 3 * (7 + 49 + 343 + 2401));
+        assert_eq!(total, 3 * (8 + 64 + 512 + 4096));
     }
 }
