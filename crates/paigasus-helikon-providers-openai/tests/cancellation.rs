@@ -88,11 +88,12 @@ async fn cancellation_before_first_chunk_yields_no_events() {
 /// is neither dropped nor double-flushed.
 ///
 /// The complementary case (cancel firing AFTER the finish chunk but BEFORE
-/// EOF) is deliberately not tested here: wiremock's `set_delay` delays the
-/// whole response, so that interleaving is unreachable and any test of it
-/// would assert whatever the scheduler happened to do. It is guaranteed
-/// structurally instead — the `tokio::select!` cancel arms in
-/// `backend/chat.rs` `return` without calling `translator.finish()`.
+/// EOF) is not tested here. `set_delay` delays the whole response, so a
+/// timer-based cancel cannot reach that interleaving. A cancel from the
+/// consumer side when it receives `Usage` reaches it deterministically (the
+/// SMA-894 tests below use that technique). In that case the
+/// `tokio::select!` cancel arm in `backend/chat.rs` returns without calling
+/// `translator.finish()`, so no `Finish` follows.
 #[tokio::test]
 async fn uncancelled_stream_emits_exactly_one_finish() {
     let server = MockServer::start().await;
@@ -143,5 +144,184 @@ async fn uncancelled_stream_emits_exactly_one_finish() {
     assert!(
         matches!(emitted.last().unwrap(), ModelEvent::Finish { .. }),
         "Finish must be last, got {emitted:#?}"
+    );
+}
+
+/// Serve `body` as an SSE stream on `route`, and return the server.
+async fn serve(route: &str, body: &'static str) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(route))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(body.as_bytes(), "text/event-stream"))
+        .mount(&server)
+        .await;
+    server
+}
+
+fn request() -> ModelRequest {
+    let mut req = ModelRequest::new();
+    req.messages = vec![user("hi")];
+    req
+}
+
+/// SMA-894: `response.completed` gives `[Usage, Finish]` in one batch. A
+/// consumer that cancels when it receives `Usage` must get nothing more.
+/// Before the fix, the loop yielded `Finish` on the next poll, because it
+/// checked the token only before it read the next SSE event.
+///
+/// The cancel comes from the consumer side between two polls, so the result
+/// does not depend on timing.
+#[tokio::test]
+async fn responses_cancel_on_usage_yields_no_finish() {
+    let server = serve(
+        "/responses",
+        include_str!("fixtures/responses_tool_call.txt"),
+    )
+    .await;
+    let model = OpenAiModel::responses("gpt-5")
+        .api_key("sk-test")
+        .base_url(server.uri())
+        .build()
+        .unwrap();
+
+    let cancel = CancellationToken::new();
+    let mut s = model
+        .invoke(request(), cancel.clone())
+        .await
+        .expect("invoke should succeed");
+
+    let mut saw_usage = false;
+    while let Some(item) = s.next().await {
+        let ev = item.expect("no error expected before the cancel");
+        assert!(
+            !matches!(ev, ModelEvent::Finish { .. }),
+            "Finish arrived before Usage: the fixture must carry usage"
+        );
+        if matches!(ev, ModelEvent::Usage { .. }) {
+            saw_usage = true;
+            cancel.cancel();
+            break;
+        }
+    }
+    assert!(saw_usage, "control: the fixture must give a Usage item");
+
+    let after = s.next().await;
+    assert!(
+        after.is_none(),
+        "no item may follow a cancel, got {after:?}"
+    );
+}
+
+/// SMA-894: a Chat tool call that never gets an `arguments` fragment keeps
+/// its name in a buffer, and `finish()` gives `[ToolCallDelta(name), Finish]`.
+/// A consumer that cancels on the flushed name must not get `Finish`.
+///
+/// Provenance: HAND-AUTHORED, not captured. The tool-call delta with no
+/// `arguments` key is a shape the vendored type permits:
+/// `FunctionCallStream.arguments` is `Option<String>` (async-openai 0.43,
+/// `src/types/chat/chat_.rs`). The chunk order (tool call, finish chunk,
+/// usage chunk with `"choices":[]`, `[DONE]`) follows the capture
+/// `tests/provider-stream-conformance/fixtures/openai_chat/zero_arg_tool_call.raw`.
+/// api.openai.com does not send this tool-call shape: that capture sends
+/// `"arguments":""` and then `"arguments":"{}"`. Only an OpenAI-compatible
+/// server that sends no `arguments` fragment reaches this path. The envelope
+/// values (`id` "x", `created` 1, model "gpt-4o") are not from a capture.
+#[tokio::test]
+async fn chat_cancel_on_flushed_tool_name_yields_no_finish() {
+    let body = concat!(
+        "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4o\",",
+        "\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",",
+        "\"type\":\"function\",\"function\":{\"name\":\"get_current_time\"}}]},",
+        "\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4o\",",
+        "\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4o\",",
+        "\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let server = serve("/chat/completions", body).await;
+    let model = OpenAiModel::chat("gpt-4o")
+        .api_key("sk-test")
+        .base_url(server.uri())
+        .build()
+        .unwrap();
+
+    let cancel = CancellationToken::new();
+    let mut s = model
+        .invoke(request(), cancel.clone())
+        .await
+        .expect("invoke should succeed");
+
+    let mut saw_usage = false;
+    let mut saw_name = false;
+    while let Some(item) = s.next().await {
+        match item.expect("no error expected before the cancel") {
+            ModelEvent::Usage { .. } => saw_usage = true,
+            ModelEvent::ToolCallDelta { name: Some(_), .. } => {
+                // The name must come from `finish()`, after `Usage`. If it
+                // came earlier, this test would pass for the wrong reason.
+                assert!(
+                    saw_usage,
+                    "the name must be flushed by finish(), after Usage"
+                );
+                saw_name = true;
+                cancel.cancel();
+                break;
+            }
+            ModelEvent::Finish { .. } => panic!("Finish arrived before the flushed name"),
+            _ => {}
+        }
+    }
+    assert!(
+        saw_name,
+        "control: the stream must give the flushed tool name"
+    );
+
+    let after = s.next().await;
+    assert!(
+        after.is_none(),
+        "no item may follow a cancel, got {after:?}"
+    );
+}
+
+/// SMA-894: one Chat chunk can give several items. Here one chunk carries
+/// `content` and `usage`, so `consume` gives `[TokenDelta, Usage]`. A
+/// consumer that cancels on the `TokenDelta` must not get the `Usage`.
+///
+/// Provenance: HAND-AUTHORED, not captured. `choices` and `usage` in one
+/// chunk is a shape the vendored type `CreateChatCompletionStreamResponse`
+/// permits (async-openai 0.43). The envelope values are not from a capture.
+#[tokio::test]
+async fn chat_cancel_inside_one_chunk_yields_nothing_more() {
+    let body = concat!(
+        "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4o\",",
+        "\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}],",
+        "\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let server = serve("/chat/completions", body).await;
+    let model = OpenAiModel::chat("gpt-4o")
+        .api_key("sk-test")
+        .base_url(server.uri())
+        .build()
+        .unwrap();
+
+    let cancel = CancellationToken::new();
+    let mut s = model
+        .invoke(request(), cancel.clone())
+        .await
+        .expect("invoke should succeed");
+
+    let first = s.next().await;
+    assert!(
+        matches!(&first, Some(Ok(ModelEvent::TokenDelta { text })) if text == "hi"),
+        "control: the first item must be the TokenDelta, got {first:?}"
+    );
+    cancel.cancel();
+
+    let after = s.next().await;
+    assert!(
+        after.is_none(),
+        "no item may follow a cancel, got {after:?}"
     );
 }

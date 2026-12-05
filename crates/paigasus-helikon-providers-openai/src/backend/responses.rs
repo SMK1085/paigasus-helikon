@@ -33,7 +33,9 @@ use crate::translate::{request::to_responses_input, tools::to_strict_schema};
 ///
 /// Cancellation via [`CancellationToken`] is honoured at both the initial
 /// request future and each poll of the upstream SSE stream (`tokio::select!`
-/// biased toward the cancel arm).
+/// biased toward the cancel arm). The loop also checks the token before each
+/// item it yields, so no item follows a cancel, also inside the items of one
+/// SSE event (`response.completed` gives `Usage` and then `Finish`; SMA-894).
 ///
 /// A stream error goes through [`ResponsesTranslator::gate_stream_error`]. After
 /// the terminal event the loop drops it and keeps reading until the stream ends
@@ -89,6 +91,8 @@ pub(crate) async fn invoke(
                 Some(Ok(event)) => match translator.consume(event) {
                     Ok(events) => {
                         for ev in events {
+                            // No item after cancellation, so no Finish after cancel (SMA-894).
+                            if cancel.is_cancelled() { return; }
                             yield Ok(ev);
                         }
                     }
