@@ -144,7 +144,8 @@ pub struct StreamTranslator {
     refused_tool_call: bool,
     /// The content-block index of the synthesized tool's block (if any).
     synthesized_block_index: Option<i32>,
-    /// The synthesized block has closed before the terminal event.
+    /// The most recent synthesized block got its block stop before the
+    /// terminal event. A new synthesized block resets it to `false`.
     synthesized_closed: bool,
     /// A `TokenDelta` with non-blank text has been sent.
     text_sent: bool,
@@ -339,6 +340,7 @@ impl StreamTranslator {
                                 );
                             }
                             self.synthesized_block_index = Some(idx);
+                            self.synthesized_closed = false;
                         } else if self.forbid_tool_calls {
                             // Record no block: its deltas then emit nothing.
                             // The terminal gate in `consume()` drops a later
@@ -3707,6 +3709,54 @@ mod tests {
         );
         assert_eq!(token_texts(&out), vec!["{}"]);
         assert_braces_before_stop(&out);
+    }
+
+    /// HAND-AUTHORED: a blank synthesized block closes, then a second one
+    /// starts and gets no block stop. Derived from
+    /// `tests/provider-stream-conformance/fixtures/bedrock/zero_arg_tool_call.raw`
+    /// with the tool renamed to the synthesized anchor, the block repeated,
+    /// and the second block stop removed.
+    #[test]
+    fn held_restarted_blank_synthesized_without_block_stop_gives_no_braces() {
+        let out = run_held(
+            true,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_s", SYNTHESIZED_TOOL_NAME),
+                tool_delta(0, ""),
+                content_block_stop(0),
+                tool_use_start(0, "tu_s2", SYNTHESIZED_TOOL_NAME),
+                tool_delta(0, ""),
+                message_stop(StopReason::ToolUse),
+                metadata(10, 5, None),
+            ],
+        );
+        assert!(!has_braces(&out), "{out:?}");
+        assert_last_finish(&out, FinishReason::Stop);
+    }
+
+    /// HAND-AUTHORED: a blank synthesized block closes, then a second one
+    /// starts and gets no block stop. Derived from
+    /// `tests/provider-stream-conformance/fixtures/bedrock/zero_arg_tool_call.raw`
+    /// with the tool renamed to the synthesized anchor, the block repeated,
+    /// and the second block stop removed.
+    #[test]
+    fn restarted_blank_synthesized_without_block_stop_gives_no_braces() {
+        let out = run(
+            true,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_s", SYNTHESIZED_TOOL_NAME),
+                tool_delta(0, ""),
+                content_block_stop(0),
+                tool_use_start(0, "tu_s2", SYNTHESIZED_TOOL_NAME),
+                tool_delta(0, ""),
+                message_stop(StopReason::ToolUse),
+                metadata(10, 5, None),
+            ],
+        );
+        assert!(!has_braces(&out), "{out:?}");
+        assert_last_finish(&out, FinishReason::Stop);
     }
 
     /// HAND-AUTHORED: a repeated block stop on a held block. Derived from

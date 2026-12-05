@@ -72,7 +72,8 @@ pub(crate) struct MessageTranslator {
     synthesizing_output: bool,
     synthesized_tool_index: Option<u32>,
     other_tool_fired: bool,
-    /// The synthesized block has closed before the terminal event.
+    /// The most recent synthesized block got its block stop before the
+    /// terminal event. A new synthesized block resets it to `false`.
     synthesized_closed: bool,
     /// A `TokenDelta` with non-blank text has been sent.
     text_sent: bool,
@@ -172,6 +173,7 @@ impl MessageTranslator {
                     let synthesized = self.synthesizing_output && name == SYNTHESIZED_TOOL_NAME;
                     if synthesized {
                         self.synthesized_tool_index = Some(index);
+                        self.synthesized_closed = false;
                     } else {
                         self.other_tool_fired = true;
                     }
@@ -1839,6 +1841,36 @@ mod tests {
             }
         ));
         assert_eq!(token_texts(&events), vec!["", "{}"]);
+    }
+
+    /// HAND-AUTHORED: a blank synthesized block closes, then a second one
+    /// starts and gets no block stop. Derived from
+    /// `tests/provider-stream-conformance/fixtures/anthropic/zero_arg_tool_call.raw`
+    /// with the tool renamed to the synthesized tool, the block repeated,
+    /// and the second block stop removed.
+    #[test]
+    fn restarted_blank_synthesized_without_block_stop_gives_no_braces() {
+        let mut t = MessageTranslator::new(true);
+        let events = run(
+            &mut t,
+            vec![
+                message_start(5, None, None),
+                start(0, tool_head("tu_s", SYNTHESIZED_TOOL_NAME)),
+                json_delta(0, ""),
+                stop(0),
+                start(1, tool_head("tu_s2", SYNTHESIZED_TOOL_NAME)),
+                json_delta(1, ""),
+                message_delta("tool_use"),
+                AnthropicEvent::MessageStop,
+            ],
+        );
+        assert!(!token_texts(&events).iter().any(|t| t == "{}"));
+        assert!(matches!(
+            events.last().unwrap(),
+            ModelEvent::Finish {
+                reason: FinishReason::Stop
+            }
+        ));
     }
 
     /// HAND-AUTHORED: the whitespace delta shape. Derived from
