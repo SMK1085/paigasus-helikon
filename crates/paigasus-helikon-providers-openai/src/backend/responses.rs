@@ -2011,6 +2011,18 @@ mod tests {
     }
 
     #[test]
+    fn completed_with_two_orphans_reports_the_count() {
+        crate::test_tracing::start();
+        let mut t = ResponsesTranslator::new();
+        t.consume(delta_event("x", "SECRET")).unwrap();
+        t.consume(delta_event("y", "SECRET")).unwrap();
+        t.consume(completed_event("[]")).unwrap();
+        let warns = orphan_warns();
+        assert_eq!(warns.len(), 1, "got {warns:?}");
+        assert!(warns[0].1.contains("orphans=2"), "got {warns:?}");
+    }
+
+    #[test]
     fn completed_then_eof_warns_once() {
         crate::test_tracing::start();
         let mut t = ResponsesTranslator::new();
@@ -2026,6 +2038,12 @@ mod tests {
         let mut t = ResponsesTranslator::new();
         t.consume(delta_event("x", "SECRET")).unwrap();
         let evs = t.consume(incomplete_event()).unwrap();
+        assert_eq!(
+            orphan_warns().len(),
+            1,
+            "the incomplete arm must log; got {:?}",
+            orphan_warns()
+        );
         t.warn_unresolved_pending();
         assert!(
             matches!(
