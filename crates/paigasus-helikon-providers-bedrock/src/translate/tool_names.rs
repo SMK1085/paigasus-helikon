@@ -181,8 +181,9 @@ impl ArgNameRestore {
     ///
     /// A key is renamed when it is not declared, its stripped form is in the
     /// map, and the declared name is not already a key of the object.
-    /// Each declared name is the target of one rename only. A second key that
-    /// maps to the same declared name keeps its own name.
+    /// Each declared name is the target of one rename only. When two keys map
+    /// to the same declared name, the key with the fewest leading underscores
+    /// wins. The other key keeps its own name.
     /// Returns `None` when the text is not a JSON object or no key changed.
     pub(crate) fn restore(&self, input: &str) -> Option<String> {
         if self.map.is_empty() {
@@ -191,8 +192,29 @@ impl ArgNameRestore {
         let Value::Object(obj) = serde_json::from_str::<Value>(input).ok()? else {
             return None;
         };
+        // Nova 1 removes all leading underscores, so the key with the fewest
+        // leading underscores is the expected one for a declared name.
+        // Choose one winner key per declared name before the rename pass.
+        let mut winners: HashMap<&str, (&str, usize)> = HashMap::new();
+        for key in obj.keys() {
+            if self.declared.contains(key) {
+                continue;
+            }
+            let Some(declared) = self.map.get(key.trim_start_matches('_')) else {
+                continue;
+            };
+            if obj.contains_key(declared) {
+                continue;
+            }
+            let underscores = key.len() - key.trim_start_matches('_').len();
+            let better = winners
+                .get(declared.as_str())
+                .is_none_or(|(_, best)| underscores < *best);
+            if better {
+                winners.insert(declared.as_str(), (key.as_str(), underscores));
+            }
+        }
         let mut changed = false;
-        let mut used: BTreeSet<&str> = BTreeSet::new();
         let mut out = serde_json::Map::new();
         for (key, value) in &obj {
             let new_key = if self.declared.contains(key) {
@@ -200,8 +222,11 @@ impl ArgNameRestore {
             } else {
                 self.map
                     .get(key.trim_start_matches('_'))
-                    .filter(|declared| !obj.contains_key(*declared))
-                    .filter(|declared| used.insert(declared.as_str()))
+                    .filter(|declared| {
+                        winners
+                            .get(declared.as_str())
+                            .is_some_and(|(winner, _)| *winner == key.as_str())
+                    })
             };
             match new_key {
                 Some(declared) => {
@@ -397,7 +422,15 @@ mod tests {
         let out = parsed(args(props(&["_id"])).restore(r#"{"id":1,"__id":2}"#));
         let obj = out.as_object().unwrap();
         assert_eq!(obj.len(), 2, "{out}");
-        assert!(obj.contains_key("_id"), "{out}");
+        assert_eq!(obj["_id"], 1, "{out}");
+        assert_eq!(obj["__id"], 2, "{out}");
+    }
+    #[test]
+    fn restore_prefers_the_key_with_fewest_underscores() {
+        assert_eq!(
+            parsed(args(props(&["_id"])).restore(r#"{"__id":"other","id":"abc-1"}"#)),
+            serde_json::json!({"_id":"abc-1","__id":"other"})
+        );
     }
     #[test]
     fn restore_leaves_invalid_json_and_arrays() {

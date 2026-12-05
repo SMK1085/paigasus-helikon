@@ -1012,8 +1012,9 @@ async fn nova_1_underscore_tool_round_trip() {
     assert_eq!(finish, Some(FinishReason::ToolCalls));
     let parsed: serde_json::Value = serde_json::from_str(&args)
         .unwrap_or_else(|e| panic!("turn 1 args must be JSON ({e}); got: {args}"));
-    assert!(
-        parsed.get("_id").is_some(),
+    assert_eq!(
+        parsed.get("_id").and_then(|v| v.as_str()),
+        Some("abc-1"),
         "turn 1 args must keep `_id`: {args}"
     );
     assert!(

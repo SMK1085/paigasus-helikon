@@ -975,14 +975,24 @@ mod tests {
         let b = p.tool_names.args_for("b_tool").unwrap();
         assert_eq!(parsed_text(b.restore(r#"{"a":"1"}"#)), json!({"_a":"1"}));
         // The map must follow the schema that is on the wire.
-        let w = to_wire_json(&p);
-        let c_schema = &w["toolConfig"]["tools"][2]["toolSpec"]["inputSchema"]["json"];
+        let tools = p.tool_config.as_ref().unwrap().tools();
+        let aws_sdk_bedrockruntime::types::Tool::ToolSpec(spec) = &tools[2] else {
+            panic!("third tool must be a tool spec");
+        };
+        let Some(aws_sdk_bedrockruntime::types::ToolInputSchema::Json(doc)) = spec.input_schema()
+        else {
+            panic!("third tool must have a JSON schema");
+        };
+        let c_schema = crate::document::document_to_value(doc);
         let on_wire = c_schema["properties"].get("_s").is_some();
         let renames = p
             .tool_names
             .args_for("c_tool")
             .and_then(|c| c.restore(r#"{"s":"1"}"#))
             .is_some();
+        // The rewrite replaces a root combinator with its first branch and
+        // drops the sibling `properties`, so `_s` is not on the wire.
+        assert!(!on_wire, "wire schema: {c_schema}");
         assert_eq!(on_wire, renames, "wire schema: {c_schema}");
     }
 
