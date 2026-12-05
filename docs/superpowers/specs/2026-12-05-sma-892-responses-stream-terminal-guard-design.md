@@ -194,7 +194,9 @@ The first new end-to-end test must fail on the current code before the fix.
     `response.output_text.delta`.
   - A fixture-shape test: for each new fixture, read it with `include_str!`
     and check that each `data:` line parses to the intended
-    `ResponseStreamEvent` variant. `ResponseStreamEvent` has no catch-all
+    `ResponseStreamEvent` variant. The one exception is the line with the
+    unknown `type` in the unknown-event fixture: the test checks that this
+    line does not parse. `ResponseStreamEvent` has no catch-all
     variant, so a fixture line that does not match the vendored type becomes
     `JSONDeserialize` on the `Some(Err)` arm. The end-to-end test would then
     pass through the gate and not through the `consume()` check it claims to
