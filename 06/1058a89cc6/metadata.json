@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "061058a89cc6",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-892-openai-responses-stream-loop-yields-an-error",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-05-sma-892-responses-stream-terminal-guard-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/06/1058a89cc6/0/metadata.json",
+      "transcript": "/06/1058a89cc6/0/full.jsonl",
+      "compact_transcript": "/06/1058a89cc6/0/transcript.jsonl",
+      "content_hash": "/06/1058a89cc6/0/content_hash.txt",
+      "prompt": "/06/1058a89cc6/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 42,
+    "cache_creation_tokens": 120342,
+    "cache_read_tokens": 2024893,
+    "output_tokens": 16418,
+    "api_call_count": 18,
+    "subagent_tokens": {
+      "input_tokens": 106,
+      "cache_creation_tokens": 201547,
+      "cache_read_tokens": 6960731,
+      "output_tokens": 48933,
+      "api_call_count": 53
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 20,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 20,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
