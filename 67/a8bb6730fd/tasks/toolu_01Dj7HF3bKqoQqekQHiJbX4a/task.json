@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01Dj7HF3bKqoQqekQHiJbX4a",
+  "agent_id": "a8f3a8215b89b0fe2",
+  "subagent_type": "general-purpose",
+  "task_description": "Builder check on SMA-881 spec",
+  "token_usage": {
+    "input_tokens": 10,
+    "cache_creation_tokens": 87853,
+    "cache_read_tokens": 304178,
+    "output_tokens": 2421,
+    "api_call_count": 5
+  },
+  "started_at": "2026-12-05T11:09:11.172566+01:00",
+  "completed_at": "2026-12-05T11:09:35.153346+01:00"
+}
