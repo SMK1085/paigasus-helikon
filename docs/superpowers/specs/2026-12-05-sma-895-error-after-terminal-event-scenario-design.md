@@ -336,7 +336,7 @@ table from `lib.rs` next to `DECLINED` and `UNCAPTURED`.
   the new scenario served by all six subjects.
 - The six "no cut" guard tests above.
 - Unit tests for the new floor rules in `lib.rs` (with the existing fakes):
-  - in-band, `[TokenDelta, Finish]` → no floor result;
+  - in-band, `[TokenDelta, Usage, Finish]` → no floor result;
   - in-band, `[TokenDelta, Finish, Err]` → no floor result, and `classify`
     gives `EventAfterFinish`;
   - in-band, `[TokenDelta, Usage, Err]` → `NoFinishAtTerminalEvent`;
