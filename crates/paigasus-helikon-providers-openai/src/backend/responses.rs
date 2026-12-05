@@ -72,7 +72,10 @@ pub(crate) async fn invoke(
                 n = upstream.next() => n,
             };
             match next {
-                None => return,
+                None => {
+                    translator.warn_unresolved_pending();
+                    return;
+                }
                 Some(Err(e)) => {
                     let source = openai_error_source(&e);
                     match translator.gate_stream_error(map_openai_error(e), source) {
@@ -251,6 +254,19 @@ fn translate_tool_choice(tc: &ToolChoice) -> ToolChoiceParam {
 
 /// Accumulates Responses API SSE events and emits [`ModelEvent`]s.
 ///
+/// This type has no `finish()` method, for two reasons.
+///
+/// 1. The stop reason and the optional `Usage` arrive in one event, either
+///    `response.completed` or `response.incomplete`. One `consume` call emits
+///    `Usage` when present, then `Finish`. So a stop reason is never buffered.
+/// 2. The only buffer, `pending_args`, holds argument deltas that have no
+///    `call_id` and no name. No end of stream can emit them, because a
+///    synthetic `ToolCallDelta` is not allowed. `warn_unresolved_pending`
+///    logs and drops them.
+///
+/// A stream that ends with no terminal event is a truncation. The driver emits
+/// no `Finish` for it.
+///
 /// The covered event types are:
 ///
 /// - `response.output_text.delta` → `TokenDelta`
@@ -362,7 +378,8 @@ pub(crate) struct ResponsesTranslator {
     /// Since SMA-562 a buffer may instead be *discarded* by
     /// `emit_call_if_unseen`, which prefers the complete `arguments` string the
     /// terminal item carries; the buffer wins only when that string is empty.
-    /// Buffers still unresolved at `response.completed` are logged and dropped.
+    /// Buffers still unresolved at a terminal event or at the end of the stream
+    /// are logged once by `warn_unresolved_pending` and dropped.
     pending_args: HashMap<String, String>,
     /// `true` once `consume` returned a `Finish` or an `Err`, or once
     /// `gate_stream_error` passed an error through. Every later event is then
@@ -371,6 +388,23 @@ pub(crate) struct ResponsesTranslator {
 }
 
 impl ResponsesTranslator {
+    /// Log the argument deltas that never resolved, then drop them.
+    ///
+    /// Does nothing when no buffer is left. It emits no event. It clears
+    /// `pending_args`, so a second call logs nothing. The log records only
+    /// the count, never the argument text.
+    pub(crate) fn warn_unresolved_pending(&mut self) {
+        if self.pending_args.is_empty() {
+            return;
+        }
+        tracing::warn!(
+            target: "paigasus::openai::responses",
+            orphans = self.pending_args.len(),
+            "argument deltas for item_ids that never resolved were dropped; they are not emitted"
+        );
+        self.pending_args.clear();
+    }
+
     /// Create a fresh translator for a new streaming response.
     pub(crate) fn new() -> Self {
         Self {
@@ -755,14 +789,7 @@ impl ResponsesTranslator {
                     .iter()
                     .filter_map(|item| self.emit_call_if_unseen(item))
                     .collect();
-                if !self.pending_args.is_empty() {
-                    tracing::warn!(
-                        target: "paigasus::openai::responses",
-                        orphans = self.pending_args.len(),
-                        "argument deltas remained buffered for item_ids that never resolved \
-                         (no matching function_call in response.output); they are not emitted"
-                    );
-                }
+                self.warn_unresolved_pending();
                 out.extend(terminal_events(
                     e.response.usage,
                     e.response.status,
@@ -779,6 +806,7 @@ impl ResponsesTranslator {
                     .incomplete_details
                     .as_ref()
                     .map(|d| d.reason.as_str());
+                self.warn_unresolved_pending();
                 Ok(terminal_events(
                     e.response.usage,
                     e.response.status,
@@ -1953,6 +1981,140 @@ mod tests {
             1,
             "expected exactly one alias warning naming both items; got {alias_warns:?}"
         );
+    }
+
+    /// Build a `response.incomplete` event (shape copied from
+    /// `tests/fixtures/responses_incomplete_length.txt`).
+    fn incomplete_event() -> ResponseStreamEvent {
+        let raw = r#"{"type":"response.incomplete","sequence_number":2,"response":{"id":"resp_02","object":"response","created_at":1,"model":"gpt-5","output":[],"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":10,"output_tokens":50,"input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":0},"total_tokens":60}}}"#;
+        serde_json::from_str(raw).expect("incomplete_event JSON must parse")
+    }
+
+    /// The warns this translator logged on this thread.
+    fn orphan_warns() -> Vec<(String, String)> {
+        crate::test_tracing::captured()
+            .into_iter()
+            .filter(|(target, _)| target == "paigasus::openai::responses")
+            .collect()
+    }
+
+    #[test]
+    fn completed_with_orphans_warns_once() {
+        crate::test_tracing::start();
+        let mut t = ResponsesTranslator::new();
+        t.consume(delta_event("x", "SECRET")).unwrap();
+        t.consume(completed_event("[]")).unwrap();
+        let warns = orphan_warns();
+        assert_eq!(warns.len(), 1, "got {warns:?}");
+        assert!(warns[0].1.contains("orphans=1"), "got {warns:?}");
+        assert!(!warns[0].1.contains("SECRET"), "got {warns:?}");
+    }
+
+    #[test]
+    fn completed_then_eof_warns_once() {
+        crate::test_tracing::start();
+        let mut t = ResponsesTranslator::new();
+        t.consume(delta_event("x", "SECRET")).unwrap();
+        t.consume(completed_event("[]")).unwrap();
+        t.warn_unresolved_pending();
+        assert_eq!(orphan_warns().len(), 1, "got {:?}", orphan_warns());
+    }
+
+    #[test]
+    fn incomplete_then_eof_warns_once() {
+        crate::test_tracing::start();
+        let mut t = ResponsesTranslator::new();
+        t.consume(delta_event("x", "SECRET")).unwrap();
+        let evs = t.consume(incomplete_event()).unwrap();
+        t.warn_unresolved_pending();
+        assert!(
+            matches!(
+                evs.as_slice(),
+                [
+                    ModelEvent::Usage { .. },
+                    ModelEvent::Finish {
+                        reason: FinishReason::Length
+                    }
+                ]
+            ),
+            "got {evs:?}"
+        );
+        let warns = orphan_warns();
+        assert_eq!(warns.len(), 1, "got {warns:?}");
+        assert!(warns[0].1.contains("orphans=1"), "got {warns:?}");
+        assert!(!warns[0].1.contains("SECRET"), "got {warns:?}");
+    }
+
+    #[test]
+    fn eof_with_orphans_warns_once() {
+        crate::test_tracing::start();
+        let mut t = ResponsesTranslator::new();
+        t.consume(delta_event("x", "SECRET")).unwrap();
+        t.warn_unresolved_pending();
+        t.warn_unresolved_pending();
+        assert_eq!(orphan_warns().len(), 1, "got {:?}", orphan_warns());
+    }
+
+    #[test]
+    fn resolved_orphans_do_not_warn() {
+        crate::test_tracing::start();
+        let mut t = ResponsesTranslator::new();
+        t.consume(delta_event("x", "a")).unwrap();
+        t.consume(added_event("x", "c1", "fn")).unwrap();
+        t.consume(completed_event("[]")).unwrap();
+        t.warn_unresolved_pending();
+        assert!(orphan_warns().is_empty(), "got {:?}", orphan_warns());
+    }
+
+    #[test]
+    fn no_orphans_no_warn() {
+        crate::test_tracing::start();
+        let mut t = ResponsesTranslator::new();
+        t.consume(completed_event("[]")).unwrap();
+        t.warn_unresolved_pending();
+        assert!(orphan_warns().is_empty(), "got {:?}", orphan_warns());
+    }
+
+    /// A stream that ends with no terminal event logs the orphans once and
+    /// emits no `Finish`.
+    #[tokio::test]
+    async fn truncated_stream_warns_about_orphans() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        crate::test_tracing::start();
+        let body = concat!(
+            "data: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_01\",\"object\":\"response\",\"created_at\":1,\"model\":\"gpt-5\",\"output\":[],\"status\":\"in_progress\"}}\n\n",
+            "data: {\"type\":\"response.function_call_arguments.delta\",\"sequence_number\":1,\"item_id\":\"fc_x\",\"output_index\":0,\"delta\":\"SECRET\"}\n\n",
+        );
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/responses"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(body.as_bytes(), "text/event-stream"),
+            )
+            .mount(&server)
+            .await;
+        let model = OpenAiModel::responses("gpt-5")
+            .api_key("sk-test")
+            .base_url(server.uri())
+            .build()
+            .unwrap();
+        let stream = invoke(&model, ModelRequest::new(), CancellationToken::new())
+            .await
+            .unwrap();
+        let items: Vec<_> = stream.collect().await;
+        assert!(items.iter().all(|i| i.is_ok()), "got {items:?}");
+        assert!(
+            !items
+                .iter()
+                .any(|i| matches!(i, Ok(ModelEvent::Finish { .. }))),
+            "got {items:?}"
+        );
+        let warns = orphan_warns();
+        assert_eq!(warns.len(), 1, "got {warns:?}");
+        assert!(warns[0].1.contains("orphans=1"), "got {warns:?}");
+        assert!(!warns[0].1.contains("SECRET"), "got {warns:?}");
     }
 
     #[test]
