@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "6c9befcb0caa",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-895-add-an-error-after-the-terminal-event",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "tests/provider-stream-conformance/src/lib.rs",
+    "tests/provider-stream-conformance/tests/conformance.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/6c/9befcb0caa/0/metadata.json",
+      "transcript": "/6c/9befcb0caa/0/full.jsonl",
+      "compact_transcript": "/6c/9befcb0caa/0/transcript.jsonl",
+      "content_hash": "/6c/9befcb0caa/0/content_hash.txt",
+      "prompt": "/6c/9befcb0caa/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 6,
+    "cache_creation_tokens": 3269,
+    "cache_read_tokens": 578159,
+    "output_tokens": 1284,
+    "api_call_count": 2,
+    "subagent_tokens": {
+      "input_tokens": 104,
+      "cache_creation_tokens": 209759,
+      "cache_read_tokens": 7452704,
+      "output_tokens": 36342,
+      "api_call_count": 49
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 256,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 256,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
