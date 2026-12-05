@@ -1350,6 +1350,26 @@ mod bedrock {
         request_fixture: &str,
         structured: bool,
     ) -> Vec<paigasus_helikon_core::ModelEvent> {
+        run_frames_replay(
+            model_id,
+            decode_frames(raw)
+                .iter()
+                .map(|(event, payload)| frame_raw(event, payload))
+                .collect(),
+            request_fixture,
+            structured,
+        )
+        .await
+    }
+
+    /// Serve `frames`, one chunk each, and collect the events of the stream.
+    /// The request comes from `request_fixture`, as in [`run_args_replay`].
+    async fn run_frames_replay(
+        model_id: &str,
+        frames: Vec<Vec<u8>>,
+        request_fixture: &str,
+        structured: bool,
+    ) -> Vec<paigasus_helikon_core::ModelEvent> {
         use futures_util::StreamExt;
         use paigasus_helikon_core::ResponseFormat;
 
@@ -1365,10 +1385,7 @@ mod bedrock {
 
         let server = PacedServer::start(Script {
             content_type: "application/vnd.amazon.eventstream",
-            chunks: decode_frames(raw)
-                .iter()
-                .map(|(event, payload)| frame_raw(event, payload))
-                .collect(),
+            chunks: frames,
             gate_after: None,
             ending: Ending::Clean,
         })
@@ -1568,6 +1585,76 @@ mod bedrock {
         assert_eq!(cut.ending, Ending::Abort);
         assert_eq!(cut.gate_after, None);
         assert_eq!(cut.chunks, script(Scenario::CleanStop).unwrap().chunks);
+    }
+
+    /// The request of `fixtures/bedrock/zero_arg_tool_call.request.json`. Its
+    /// schema `{"type":"object","properties":{}}` accepts `{}`.
+    const ZERO_ARG_REQUEST: &str =
+        include_str!("../fixtures/bedrock/zero_arg_tool_call.request.json");
+
+    /// HAND-AUTHORED: the CAPTURED zero_arg_tool_call.raw with the tool renamed
+    /// to the synthesized anchor.
+    ///
+    /// The capture has one `toolUse.input` delta with the empty string. The
+    /// test renames the tool in each payload to `paigasus_structured_output`.
+    /// That is the value of `SYNTHESIZED_TOOL_NAME` in
+    /// `paigasus-helikon-providers-bedrock` (the constant is not public). The
+    /// text that the stream gives must parse the way `collect_typed` in core
+    /// parses it: `serde_json::from_str(final_text.trim())`. This crate has no
+    /// `serde` derive, so the test parses to a `serde_json::Value` and checks
+    /// for an empty object. A struct with only optional fields parses from
+    /// `{}` the same way.
+    #[tokio::test]
+    async fn blank_synthesized_call_parses_as_empty_object() {
+        let frames: Vec<Vec<u8>> = decode_frames(ZERO_ARG_RAW)
+            .iter()
+            .map(|(event, payload)| {
+                let payload = String::from_utf8(payload.clone())
+                    .expect("the payload is UTF-8")
+                    .replace("\"get_current_time\"", "\"paigasus_structured_output\"");
+                frame_raw(event, payload.as_bytes())
+            })
+            .collect();
+        let events = run_frames_replay(
+            "eu.anthropic.claude-haiku-5-5",
+            frames,
+            ZERO_ARG_REQUEST,
+            true,
+        )
+        .await;
+
+        let mut acc = paigasus_helikon_core::ModelTurnAccumulator::new("t");
+        for e in &events {
+            acc.observe(e);
+        }
+        let turn = acc.finish().expect("the turn is whole");
+        let final_text: String = turn
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::AssistantMessage { content, .. } => Some(content),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|p| match p {
+                ContentPart::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let parsed: serde_json::Value =
+            serde_json::from_str(final_text.trim()).expect("the final text is JSON");
+        assert!(parsed.is_object(), "{parsed:?}");
+        assert_eq!(parsed, json!({}));
+        assert!(
+            matches!(
+                events.last(),
+                Some(paigasus_helikon_core::ModelEvent::Finish {
+                    reason: FinishReason::Stop,
+                    ..
+                })
+            ),
+            "the last event must be Finish(Stop): {events:?}"
+        );
     }
 
     #[tokio::test]
