@@ -150,7 +150,7 @@ before the end of the body. See "Observation (not a contract violation)".
    the real Gemini wire never sends, so it gives a false sense of coverage
    for the real case.
 
-Approach 1 is the recommended approach (pending Gate 1). The design below
+Approach 1 was decided by Sven at Gate 1 (2026-12-06). The design below
 uses it.
 
 ## Design
@@ -408,7 +408,7 @@ drops the connection after the `finish_reason` and usage chunks but before
 is always the last data chunk before `[DONE]`. A possible low-priority
 ticket covers all three subjects: "Decide whether a cut after the last data
 chunk, before the end of the body or `[DONE]`, should complete the turn
-(Gemini, OpenAI Chat, LiteLLM)". It is not filed.
+(Gemini, OpenAI Chat, LiteLLM)". Filed as SMA-898 after Gate 1.
 
 ## Follow-ups (not in this change)
 
@@ -417,11 +417,11 @@ chunk, before the end of the body or `[DONE]`, should complete the turn
 - A tool-call variant of this scenario, if a future bug shows that the
   translator, not the loop, can add an item after `Finish`.
 
-## Open questions for Gate 1
+## Decisions at Gate 1
 
 1. **Approach.** Approach 1 (per-subject result, Gemini serves with `Err`
-   expected, pinned `END_OF_BODY_TERMINATION` table) is recommended, pending
-   Gate 1.
+   expected, pinned `END_OF_BODY_TERMINATION` table). Decided by Sven at
+   Gate 1 (2026-12-06).
 2. **The terminal event of a `[DONE]` wire.** This spec treats `[DONE]` as
    the terminal event of `openai/chat` and `litellm`, so both are in-band
    rows (cut after `[DONE]`, expect `Finish`). This guards against a loop
@@ -429,9 +429,10 @@ chunk, before the end of the body or `[DONE]`, should complete the turn
    terminal event: then both rows are end-of-body (cut before `[DONE]`,
    expect `Err`). That gives new coverage (`[TokenDelta, TokenDelta, Usage,
    Err]` is in no scenario today) but loses the `[DONE]` guard.
-   Recommended: `[DONE]`, as written (pending Gate 1).
+   Decided by Sven at Gate 1 (2026-12-06): `[DONE]`, as written.
 3. **The possible ticket** in "Observation": file it now or not.
-   Recommended: file it at low priority.
+   Decided by Sven at Gate 1 (2026-12-06): file it at low priority. Filed as
+   SMA-898.
 
 ## Left to the builder
 
