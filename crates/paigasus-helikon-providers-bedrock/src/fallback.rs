@@ -25,7 +25,7 @@ use paigasus_helikon_core::ModelError;
 use crate::error::SendFailure;
 use crate::family::ModelFamily;
 use crate::policy::{ForcedChoicePolicy, OutputPath};
-use crate::translate::tool_names::ToolNameRestore;
+use crate::translate::tool_names::NameRestore;
 use crate::translate::PreparedConverse;
 
 /// The output of a send, with the `synthesizing` value of the request that
@@ -39,7 +39,7 @@ pub(crate) struct Sent<T> {
     /// `true` when the request that was sent used native structured output.
     pub(crate) native: bool,
     /// The tool-name map of the request that was sent.
-    pub(crate) tool_names: ToolNameRestore,
+    pub(crate) tool_names: NameRestore,
 }
 
 /// Send `first`. If the service rejects its forced tool choice, send the
@@ -128,7 +128,7 @@ mod tests {
     use crate::error::SendFailure;
     use crate::family::ModelFamily;
     use crate::policy::{ForcedChoicePolicy, OutputPath};
-    use crate::translate::tool_names::ToolNameRestore;
+    use crate::translate::tool_names::NameRestore;
     use crate::translate::tools::SYNTHESIZED_TOOL_NAME;
     use crate::translate::{build_request, to_wire_json};
 
@@ -403,10 +403,10 @@ mod tests {
         let cfg = offline_config(CLAUDE);
         let policy = ForcedChoicePolicy::without_static_rule(ModelFamily::Anthropic);
         let mut first = build_request(&cfg, &transaction_request(), policy.path()).unwrap();
-        first.tool_names = ToolNameRestore::from_pairs(&[("x", "_x")]);
+        first.tool_names = NameRestore::from_parts(&[("x", "_x")], vec![]);
         let second = build_request(&cfg, &transaction_request(), OutputPath::Native).unwrap();
         let sent = drive_prepared(&policy, first, second, vec![Ok(())]).expect("send succeeds");
-        assert_eq!(sent.tool_names.restore("x"), Some("_x"));
+        assert_eq!(sent.tool_names.restore_tool("x"), Some("_x"));
     }
 
     #[test]
@@ -414,7 +414,7 @@ mod tests {
         let cfg = offline_config(CLAUDE);
         let policy = ForcedChoicePolicy::without_static_rule(ModelFamily::Anthropic);
         let mut first = build_request(&cfg, &transaction_request(), policy.path()).unwrap();
-        first.tool_names = ToolNameRestore::from_pairs(&[("x", "_x")]);
+        first.tool_names = NameRestore::from_parts(&[("x", "_x")], vec![]);
         let second = build_request(&cfg, &transaction_request(), OutputPath::Native).unwrap();
         let sent = drive_prepared(&policy, first, second, vec![Err(rejected()), Ok(())])
             .expect("the fallback send succeeds");
