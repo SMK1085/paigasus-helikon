@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "a0ff5fec1bcc",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-896-openai-responses-fails-the-whole-turn-on-an",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-05-sma-896-responses-unknown-event-type-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/a0/ff5fec1bcc/0/metadata.json",
+      "transcript": "/a0/ff5fec1bcc/0/full.jsonl",
+      "compact_transcript": "/a0/ff5fec1bcc/0/transcript.jsonl",
+      "content_hash": "/a0/ff5fec1bcc/0/content_hash.txt",
+      "prompt": "/a0/ff5fec1bcc/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 4,
+    "cache_creation_tokens": 4388,
+    "cache_read_tokens": 261324,
+    "output_tokens": 1179,
+    "api_call_count": 1,
+    "subagent_tokens": {
+      "input_tokens": 20,
+      "cache_creation_tokens": 15536,
+      "cache_read_tokens": 1894658,
+      "output_tokens": 16989,
+      "api_call_count": 10
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 169,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 169,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
