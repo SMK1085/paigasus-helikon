@@ -2,12 +2,19 @@
 //!
 //! Nova 1 models remove leading underscores from tool names (SMA-877). This map
 //! restores the declared name when the model returns the stripped name.
+//!
+//! The same models also remove leading underscores from top-level argument
+//! names (SMA-881). [`ArgNameRestore`] restores the declared argument names.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use aws_sdk_bedrockruntime::types::{Tool, ToolInputSchema};
 use paigasus_helikon_core::ModelError;
+use serde_json::Value;
 
+use crate::document::document_to_value;
 use crate::family::strips_leading_underscores;
+use crate::translate::tools::SYNTHESIZED_TOOL_NAME;
 
 /// Maps a stripped tool name to the declared tool name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -76,6 +83,129 @@ impl ToolNameRestore {
                 .map(|(s, d)| ((*s).to_owned(), (*d).to_owned()))
                 .collect(),
         }
+    }
+}
+
+/// Maps stripped top-level argument names to the declared argument names.
+// Used from Task 2 (SMA-881).
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ArgNameRestore {
+    /// All declared top-level names.
+    declared: BTreeSet<String>,
+    /// Stripped name to declared name. Only declared names with a leading underscore.
+    map: BTreeMap<String, String>,
+}
+
+// Used from Task 2 (SMA-881).
+#[allow(dead_code)]
+impl ArgNameRestore {
+    /// Build the map from the top-level `properties` of a JSON schema.
+    ///
+    /// `label` names the tool or schema in the error text. A schema without an
+    /// object `properties` gives an empty map. Returns an error when two
+    /// declared names are equal without their leading underscores. The error
+    /// names the pair in sorted order.
+    pub(crate) fn from_schema(label: &str, schema: &Value) -> Result<Self, ModelError> {
+        let Some(props) = schema.get("properties").and_then(Value::as_object) else {
+            return Ok(Self::default());
+        };
+        let declared: BTreeSet<String> = props.keys().cloned().collect();
+        let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
+        let mut map = BTreeMap::new();
+        for name in &declared {
+            let stripped = name.trim_start_matches('_');
+            if let Some(first) = seen.get(stripped) {
+                return Err(ModelError::Other(anyhow::anyhow!(
+                    "{label}: the top-level argument names '{first}' and '{name}' are equal without their leading underscores. \
+                     Nova 1 models remove leading underscores from top-level argument names, so the model cannot tell these arguments apart. \
+                     Rename one of the arguments."
+                )));
+            }
+            seen.insert(stripped, name);
+            if name.starts_with('_') {
+                map.insert(stripped.to_owned(), name.clone());
+            }
+        }
+        Ok(Self { declared, map })
+    }
+
+    /// Return `true` when no declared name starts with an underscore.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    /// Rename the stripped top-level keys of a JSON object text.
+    ///
+    /// A key is renamed when it is not declared, its stripped form is in the
+    /// map, and the declared name is not already a key of the object.
+    /// Returns `None` when the text is not a JSON object or no key changed.
+    pub(crate) fn restore(&self, input: &str) -> Option<String> {
+        if self.map.is_empty() {
+            return None;
+        }
+        let Value::Object(obj) = serde_json::from_str::<Value>(input).ok()? else {
+            return None;
+        };
+        let mut changed = false;
+        let mut out = serde_json::Map::new();
+        for (key, value) in &obj {
+            let new_key = if self.declared.contains(key) {
+                None
+            } else {
+                self.map
+                    .get(key.trim_start_matches('_'))
+                    .filter(|declared| !obj.contains_key(*declared))
+            };
+            match new_key {
+                Some(declared) => {
+                    changed = true;
+                    out.insert(declared.clone(), value.clone());
+                }
+                None => {
+                    out.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        if !changed {
+            return None;
+        }
+        serde_json::to_string(&Value::Object(out)).ok()
+    }
+
+    /// Build the maps for all tools of one request, keyed by tool name.
+    ///
+    /// The result is empty when the model does not remove leading underscores.
+    /// A tool with no underscore-led argument has no entry.
+    pub(crate) fn for_tools(
+        model_id: &str,
+        tools: &[Tool],
+        format_name: Option<&str>,
+    ) -> Result<HashMap<String, Self>, ModelError> {
+        let mut out = HashMap::new();
+        if !strips_leading_underscores(model_id) {
+            return Ok(out);
+        }
+        for tool in tools {
+            let Tool::ToolSpec(spec) = tool else { continue };
+            let Some(ToolInputSchema::Json(doc)) = spec.input_schema() else {
+                continue;
+            };
+            let name = spec.name();
+            let label = if name == SYNTHESIZED_TOOL_NAME {
+                format!(
+                    "structured-output schema '{}'",
+                    format_name.unwrap_or("json_object")
+                )
+            } else {
+                format!("tool '{name}'")
+            };
+            let restore = Self::from_schema(&label, &document_to_value(doc))?;
+            if !restore.is_empty() {
+                out.insert(name.to_owned(), restore);
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -160,5 +290,133 @@ mod tests {
     fn only_underscores_name_maps_from_empty() {
         let r = ToolNameRestore::for_request(NOVA_PRO, ["_"]).unwrap();
         assert_eq!(r.restore(""), Some("_"));
+    }
+
+    use aws_sdk_bedrockruntime::types::ToolSpecification;
+
+    fn args(schema: Value) -> ArgNameRestore {
+        ArgNameRestore::from_schema("tool 't'", &schema).unwrap()
+    }
+    fn props(names: &[&str]) -> Value {
+        let mut p = serde_json::Map::new();
+        for n in names {
+            p.insert((*n).into(), serde_json::json!({"type":"string"}));
+        }
+        serde_json::json!({"type":"object","properties":p})
+    }
+    fn parsed(s: Option<String>) -> Value {
+        serde_json::from_str(&s.expect("renamed")).unwrap()
+    }
+    fn spec(name: &str, schema: &Value) -> Tool {
+        Tool::ToolSpec(
+            ToolSpecification::builder()
+                .name(name)
+                .input_schema(ToolInputSchema::Json(crate::document::value_to_document(
+                    schema,
+                )))
+                .build()
+                .unwrap(),
+        )
+    }
+
+    #[test]
+    fn restore_renames_a_stripped_top_level_key() {
+        assert_eq!(
+            parsed(args(props(&["_id", "name"])).restore(r#"{"id":1,"name":"a"}"#)),
+            serde_json::json!({"_id":1,"name":"a"})
+        );
+    }
+    #[test]
+    fn restore_keeps_key_when_declared_name_present() {
+        assert_eq!(args(props(&["_id"])).restore(r#"{"id":1,"_id":2}"#), None);
+    }
+    #[test]
+    fn restore_returns_none_when_nothing_changes() {
+        let a = args(props(&["_id", "name"]));
+        assert_eq!(a.restore(r#"{"name":"a","other":4.50}"#), None);
+        assert_eq!(a.restore(r#"{"_id":"x"}"#), None);
+    }
+    #[test]
+    fn restore_matches_any_count_of_removed_underscores() {
+        assert_eq!(
+            parsed(args(props(&["__x"])).restore(r#"{"x":1}"#)),
+            serde_json::json!({"__x":1})
+        );
+        assert_eq!(
+            parsed(args(props(&["__x"])).restore(r#"{"_x":1}"#)),
+            serde_json::json!({"__x":1})
+        );
+    }
+    #[test]
+    fn restore_leaves_invalid_json_and_arrays() {
+        let a = args(props(&["_id"]));
+        assert_eq!(a.restore(r#"{"id":"#), None);
+        assert_eq!(a.restore(r#"[{"id":1}]"#), None);
+    }
+    #[test]
+    fn restore_renames_only_the_top_level() {
+        assert_eq!(
+            parsed(args(props(&["_meta"])).restore(r#"{"meta":{"_k":1,"k":2}}"#)),
+            serde_json::json!({"_meta":{"_k":1,"k":2}})
+        );
+    }
+    #[test]
+    fn nested_underscore_names_are_not_in_the_map() {
+        let s = serde_json::json!({"type":"object","properties":{"meta":{"type":"object","properties":{"_k":{"type":"string"}}},"tags":{"type":"array","items":{"type":"object","properties":{"_v":{"type":"string"}}}}}});
+        assert!(args(s).is_empty());
+    }
+    #[test]
+    fn schema_without_properties_gives_empty_map() {
+        assert!(args(serde_json::json!({"type":"object"})).is_empty());
+    }
+    #[test]
+    fn collision_names_label_both_properties_and_cause() {
+        for (names, a, b) in [(["id", "_id"], "_id", "id"), (["_x", "__x"], "__x", "_x")] {
+            let m = ArgNameRestore::from_schema("tool 'lookup'", &props(&names))
+                .unwrap_err()
+                .to_string();
+            assert!(m.contains("tool 'lookup'"), "{m}");
+            assert!(m.contains(&format!("'{a}' and '{b}'")), "{m}");
+            assert!(
+                m.contains(
+                    "Nova 1 models remove leading underscores from top-level argument names"
+                ),
+                "{m}"
+            );
+        }
+    }
+    #[test]
+    fn for_tools_labels_the_structured_output_schema() {
+        let tools = [spec(SYNTHESIZED_TOOL_NAME, &props(&["id", "_id"]))];
+        let m = ArgNameRestore::for_tools(NOVA_PRO, &tools, Some("City"))
+            .unwrap_err()
+            .to_string();
+        assert!(m.contains("structured-output schema 'City'"), "{m}");
+    }
+    #[test]
+    fn for_tools_keys_by_spec_name_and_skips_empty() {
+        let tools = [
+            spec("_x_tool", &props(&["_id"])),
+            spec("plain", &props(&["a"])),
+        ];
+        let m = ArgNameRestore::for_tools(NOVA_PRO, &tools, None).unwrap();
+        assert_eq!(m.len(), 1);
+        assert!(m.contains_key("_x_tool"));
+    }
+    #[test]
+    fn not_nova_1_gives_empty_maps_and_no_error() {
+        let tools = [spec("t", &props(&["id", "_id"]))];
+        for id in [
+            "global.amazon.nova-2-lite-v1:0",
+            "eu.anthropic.claude-sonnet-4-6",
+            "arn:aws:bedrock:eu-central-1:123456789012:application-inference-profile/abc123",
+        ] {
+            assert!(
+                ArgNameRestore::for_tools(id, &tools, None)
+                    .unwrap()
+                    .is_empty(),
+                "{id}"
+            );
+        }
     }
 }
