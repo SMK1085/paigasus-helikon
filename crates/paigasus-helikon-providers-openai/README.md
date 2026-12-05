@@ -34,7 +34,9 @@ carries arguments has its name emitted at end-of-stream, before `Finish`.
 
 The crate sends each request once. It does not retry. To retry transient errors, wrap the model in `RetryingModel` from `paigasus-helikon-runtime-tokio` (ADR-10).
 
-No log line or error text of this crate holds a raw response payload. An unparseable stream event gives `ModelError::Other`. The text of this error starts with `malformed openai stream event:`.
+HTTP 429 gives `ModelError::RateLimited`. It holds the `Retry-After` value when the server sends whole seconds. Every HTTP 5xx status gives `ModelError::Unavailable`. `RetryingModel` retries both errors.
+
+No log line of this crate holds a response body. The payload of an SSE stream event never reaches a log line or an error text. For an HTTP error, the error text can hold the server's error message from the JSON error object. An unparseable stream event gives `ModelError::Other`. The text of this error starts with `malformed openai stream event:`.
 
 ## Links
 

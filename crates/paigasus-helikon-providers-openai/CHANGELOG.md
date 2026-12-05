@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Breaking:** The crate no longer retries a failed request. In 0.5.x and before, async-openai retried 429, 5xx and connect errors up to 3 times inside the client. Now the first failure reaches you. Wrap the model in `RetryingModel` to keep retries.
+- **Breaking:** The crate no longer retries a failed request. In 0.5.x and before, async-openai retried 429, 5xx and connect errors up to 3 times inside the client. Now the first failure reaches you. HTTP 429 gives `RateLimited` (with the `Retry-After` value when the server sends whole seconds). Every HTTP 5xx status gives `Unavailable`. Wrap the model in `RetryingModel` to retry these errors.
+- HTTP 500, 501 and 505 and above now give `Unavailable` instead of `Other`. The text of a transport error in the middle of a stream no longer has the `EventStream error:` prefix.
 
 ### Fixed
 
