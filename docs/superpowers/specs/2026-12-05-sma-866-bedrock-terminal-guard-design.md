@@ -97,7 +97,9 @@ Add a test helper `assert_contract(&[Result<ModelEvent, ModelError>])` that
 checks: at most one `Finish`; no item after `Finish`; only `Usage` after the
 first `Err`. Use it in every new test. Each new test must fail against the
 unchanged code; the implementer runs each one once against `main` and records
-the failure.
+the failure. Exception: the two `both_tools_err_keeps_usage_*` tests are
+regression pins. They keep the `Usage` after an `Err` (approach A), so they
+pass on both the unchanged and the changed code.
 
 - `MessageStop`, `Metadata`, `MessageStop`: exactly `[Usage, Finish]`.
 - `MessageStop`, `Metadata`, `Metadata`: exactly `[Usage, Finish]`.

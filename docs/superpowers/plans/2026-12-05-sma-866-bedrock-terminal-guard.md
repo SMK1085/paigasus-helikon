@@ -89,7 +89,7 @@ every_short_sequence_keeps_the_contract
 - [ ] **Step 2: Run the tests and record that each one fails on the unchanged code**
 
 Run: `cargo test -p paigasus-helikon-providers-bedrock --lib stream::tests 2>&1 | tail -40`
-Expected: compile error on `finish_emitted` for the two tests that read it. Comment out the `finish_emitted` lines in those two tests for this run only; then every new test listed in Step 1 FAILS, and every existing test passes. Write the list of failing test names into the task report. Put the lines back.
+Expected: compile error on `finish_emitted` for the two tests that read it. Comment out the `finish_emitted` lines in those two tests for this run only; then every new test listed in Step 1 FAILS, except the two `both_tools_err_keeps_usage_*` regression pins, which pass on both versions; every existing test passes. Write the list of failing test names into the task report. Put the lines back.
 
 - [ ] **Step 3: Implement the gate**
 
@@ -115,7 +115,7 @@ Expected: compile error on `finish_emitted` for the two tests that read it. Comm
 
 - [ ] **Step 5: Run the crate tests**
 
-Run: `cargo test -p paigasus-helikon-providers-bedrock --all-features 2>&1 | grep -E "^test result|FAILED|panicked"`
+Run: `set -o pipefail; cargo test -p paigasus-helikon-providers-bedrock --all-features 2>&1 | grep -E "^test result|FAILED|panicked"`
 Expected: every `test result:` line says `0 failed`.
 
 - [ ] **Step 6: Run the gates and commit**
@@ -138,7 +138,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 Run, in the worktree, one at a time:
 `cargo clippy --workspace --all-features --all-targets -- -D warnings`
-`cargo test --workspace --all-features 2>&1 | grep -E "^test result|FAILED|panicked"`
+`set -o pipefail; cargo test --workspace --all-features 2>&1 | grep -E "^test result|FAILED|panicked"`
 `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps`
 Expected: clippy and doc finish with no warning; every `test result:` line says `0 failed`.
 
