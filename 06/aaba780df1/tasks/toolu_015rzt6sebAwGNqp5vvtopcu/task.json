@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_015rzt6sebAwGNqp5vvtopcu",
+  "agent_id": "a5f0ac95794b658b6",
+  "subagent_type": "general-purpose",
+  "task_description": "Apply final-review fix wave",
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 63526,
+    "cache_read_tokens": 436243,
+    "output_tokens": 2926,
+    "api_call_count": 7
+  },
+  "started_at": "2026-12-05T23:05:17.628234+01:00",
+  "completed_at": "2026-12-05T23:05:54.925727+01:00"
+}
