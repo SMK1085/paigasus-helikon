@@ -5,8 +5,11 @@
 //! payload text, so this module drops them.
 
 // Items are used from the backend switch in later tasks.
-// Remove this allow when Task 3 and Task 4 use `to_model_error`.
-#![allow(dead_code)]
+// Remove this expect when Task 3 and Task 4 use these items.
+#![expect(
+    dead_code,
+    reason = "used from the backend switch in Task 3 and Task 4"
+)]
 
 use std::fmt;
 
@@ -157,19 +160,36 @@ fn render_path(path: &serde_path_to_error::Path) -> String {
 /// Removing a correct field leaves the error unchanged. Removing the faulty
 /// field changes it. This finds the first level only.
 fn locate_field<T: DeserializeOwned>(value: &Value, original: &str) -> Option<String> {
+    if let Some(rest) = original.strip_prefix("missing field `") {
+        let name = rest.split('`').next()?;
+        return is_field_name(name).then(|| name.to_owned());
+    }
     let obj = value.as_object()?;
     obj.keys()
         .filter(|k| k.as_str() != "type" && is_field_name(k))
+        .take(MAX_PROBED_KEYS)
         .find(|k| {
             let mut copy = obj.clone();
             copy.remove(k.as_str());
             match serde_json::from_value::<T>(Value::Object(copy)) {
                 Ok(_) => true,
-                Err(e) => e.to_string() != original,
+                Err(e) => {
+                    let text = e.to_string();
+                    // Removing the faulty required field gives "missing field
+                    // `k`". Any other changed missing-field error is noise.
+                    text != original
+                        && (!text.starts_with("missing field `")
+                            || text.starts_with(&format!("missing field `{k}`")))
+                }
             }
         })
         .cloned()
 }
+
+/// Upper bound on the keys that `locate_field` probes. Each probe clones the
+/// object and parses it again, so an event with many keys must not make the
+/// cost grow without limit.
+const MAX_PROBED_KEYS: usize = 64;
 
 /// Parse one SSE `data:` string as `T`, without keeping any payload text.
 pub(crate) fn parse_event<T: DeserializeOwned>(data: &str) -> Result<T, ParseFailure> {
@@ -319,13 +339,48 @@ mod tests {
 
     #[test]
     fn map_key_that_is_not_a_field_name_is_hidden() {
-        let data = r#"{"SMA893 SENTINEL_7":"x"}"#;
+        let data = r#"{"SMA893_SENTINEL_7":"x"}"#;
         let f = parse_event::<HashMap<String, u32>>(data).unwrap_err();
         match &f {
             ParseFailure::BadShape { path, .. } => assert_eq!(path, "{}"),
             other => panic!("unexpected {other:?}"),
         }
         clean(&f);
+    }
+
+    #[test]
+    fn missing_field_names_the_missing_field() {
+        let data = r#"{"type":"response.output_text.delta","sequence_number":1,"item_id":"SMA893_SENTINEL_8","output_index":0,"content_index":0}"#;
+        let f = parse_event::<ResponseStreamEvent>(data).unwrap_err();
+        match &f {
+            ParseFailure::BadShape { path, .. } => assert_eq!(path, "delta"),
+            other => panic!("unexpected {other:?}"),
+        }
+        clean(&f);
+    }
+
+    #[test]
+    fn sentinel_as_bad_value_is_hidden() {
+        let data = r#"{"type":"response.output_text.delta","sequence_number":1,"item_id":"msg_01","output_index":0,"content_index":0,"delta":{"x":"SMA893_SENTINEL_5b"}}"#;
+        let f = parse_event::<ResponseStreamEvent>(data).unwrap_err();
+        match &f {
+            ParseFailure::BadShape { path, .. } => assert_eq!(path, "delta"),
+            other => panic!("unexpected {other:?}"),
+        }
+        clean(&f);
+    }
+
+    #[test]
+    fn many_keys_still_finish() {
+        let mut obj = serde_json::Map::new();
+        obj.insert("type".into(), "response.output_text.delta".into());
+        obj.insert("delta".into(), 7.into());
+        for i in 0..10_000 {
+            obj.insert(format!("k{i:05}"), i.into());
+        }
+        let data = Value::Object(obj).to_string();
+        let f = parse_event::<ResponseStreamEvent>(&data).unwrap_err();
+        assert!(matches!(f, ParseFailure::BadShape { .. }));
     }
 
     #[test]
