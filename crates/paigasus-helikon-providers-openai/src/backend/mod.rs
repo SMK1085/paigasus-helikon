@@ -2,4 +2,6 @@
 pub(crate) mod chat;
 pub(crate) mod event;
 pub(crate) mod responses;
+#[cfg(test)]
+mod test_support;
 pub(crate) mod transport;

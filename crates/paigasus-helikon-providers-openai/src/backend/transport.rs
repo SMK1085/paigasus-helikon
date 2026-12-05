@@ -4,12 +4,6 @@
 //! body into a stream of raw `data:` strings. It does no retry and it logs no
 //! response body.
 
-// Items are used from the backend switch in Task 3.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used from the backend switch in Task 3")
-)]
-
 use async_openai::config::{Config, OpenAIConfig};
 use async_openai::error::{ApiError, ApiErrorResponse, OpenAIError, WrappedError};
 use eventsource_stream::Eventsource;

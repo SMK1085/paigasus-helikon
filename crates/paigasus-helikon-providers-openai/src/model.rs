@@ -21,9 +21,7 @@ pub struct OpenAiModel {
     pub(crate) model_id: String,
     pub(crate) backend: Backend,
     pub(crate) client: Client<OpenAIConfig>,
-    #[expect(dead_code, reason = "used from the backend switch in Task 3")]
     pub(crate) http: reqwest::Client,
-    #[expect(dead_code, reason = "used from the backend switch in Task 3")]
     pub(crate) config: OpenAIConfig,
     pub(crate) capabilities: ModelCapabilities,
 }

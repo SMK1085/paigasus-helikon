@@ -21,7 +21,8 @@ use paigasus_helikon_core::{
     CancellationToken, FinishReason, ModelError, ModelEvent, ModelRequest, ToolChoice,
 };
 
-use crate::error::map_openai_error;
+use crate::backend::event::parse_event;
+use crate::backend::transport::post_sse;
 use crate::model::OpenAiModel;
 use crate::translate::{
     request::to_chat_messages, response_format::to_openai_response_format, tools::to_strict_schema,
@@ -29,10 +30,13 @@ use crate::translate::{
 
 /// Entry point for Chat Completions backend. Always streams.
 ///
-/// Builds a streaming Chat Completions request via async-openai (with
-/// `stream_options.include_usage = true` so the final chunk carries
-/// the full token-usage snapshot), then translates the SSE stream through
-/// [`ChatTranslator`] into a `BoxStream<Result<ModelEvent, ModelError>>`.
+/// Builds a streaming Chat Completions request via async-openai's request
+/// types (with `stream_options.include_usage = true` so the final chunk
+/// carries the full token-usage snapshot). The crate's own SSE transport
+/// (`post_sse`) sends it with no retry. Each `data:` string is parsed by
+/// `parse_event`, which never puts payload text in an error or a log line.
+/// [`ChatTranslator`] then turns the chunks into a
+/// `BoxStream<Result<ModelEvent, ModelError>>`.
 ///
 /// Cancellation via [`CancellationToken`] is honoured at both the initial
 /// request future and each poll of the upstream SSE stream (`tokio::select!`
@@ -46,25 +50,22 @@ pub(crate) async fn invoke(
     cancel: CancellationToken,
 ) -> Result<BoxStream<'static, Result<ModelEvent, ModelError>>, ModelError> {
     let body = build_request(model, &request, /* streaming */ true)?;
-    let client = model.client.clone();
+    let http = model.http.clone();
+    let config = model.config.clone();
 
     let s = stream! {
-        // `client.chat()` returns a `Chat<'_, C>` that borrows `client`.
-        // We must bind it to a local so the borrow lives long enough for
-        // `create_stream(body)` to be awaited.
-        let chat_client = client.chat();
-        let create_fut = chat_client.create_stream(body);
+        let post_fut = post_sse(http, config, "/chat/completions", &body);
 
         let response = tokio::select! {
             biased;
             _ = cancel.cancelled() => return,
-            r = create_fut => r,
+            r = post_fut => r,
         };
 
         let mut upstream = match response {
             Ok(s) => s,
             Err(e) => {
-                yield Err(map_openai_error(e));
+                yield Err(e);
                 return;
             }
         };
@@ -78,9 +79,8 @@ pub(crate) async fn invoke(
             };
             match next {
                 None => {
-                    // `async-openai`'s `create_stream` consumes `[DONE]`
-                    // internally and ends iteration, so this is the single
-                    // end-of-stream site.
+                    // `post_sse` consumes `[DONE]` internally and ends
+                    // iteration, so this is the single end-of-stream site.
                     for ev in translator.finish() {
                         // No item after cancellation, so no Finish after cancel (SMA-894).
                         if cancel.is_cancelled() { return; }
@@ -89,14 +89,28 @@ pub(crate) async fn invoke(
                     return;
                 }
                 Some(Err(e)) => {
-                    yield Err(map_openai_error(e));
+                    yield Err(e);
                     return;
                 }
-                Some(Ok(chunk)) => {
-                    for ev in translator.consume(chunk) {
-                        // No item after cancellation (SMA-894).
-                        if cancel.is_cancelled() { return; }
-                        yield Ok(ev);
+                Some(Ok(data)) => {
+                    match parse_event::<CreateChatCompletionStreamResponse>(&data) {
+                        Ok(chunk) => {
+                            for ev in translator.consume(chunk) {
+                                // No item after cancellation (SMA-894).
+                                if cancel.is_cancelled() { return; }
+                                yield Ok(ev);
+                            }
+                        }
+                        Err(f) => {
+                            tracing::debug!(
+                                target: "paigasus::openai::chat",
+                                kind = f.kind(),
+                                %f,
+                                "unparseable stream event"
+                            );
+                            yield Err(f.to_model_error());
+                            return;
+                        }
                     }
                 }
             }
@@ -2027,5 +2041,108 @@ mod tests {
             serde_json::to_value(build_request(&model, &req, true).unwrap()).unwrap()
         };
         assert_eq!(body(typed), body(plain));
+    }
+
+    // ---- SMA-893: no payload text in logs or error texts ----------------
+
+    use crate::backend::test_support::{assert_canary, assert_no_sentinel, run_sse};
+    use crate::test_tracing;
+    use wiremock::MockServer;
+
+    const OK_CHUNK: &str = "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"},\"finish_reason\":null}]}\n\n";
+    const FINISH_CHUNK: &str = "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
+    const USAGE_CHUNK: &str = "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1,\"total_tokens\":4}}\n\n";
+
+    fn bad_chunk(sentinel: &str) -> String {
+        format!(
+            "data: {{\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":\"{sentinel}\",\"model\":\"m\",\"choices\":[]}}\n\n"
+        )
+    }
+
+    async fn run_chat(body: &str) -> Vec<Result<ModelEvent, ModelError>> {
+        let server = MockServer::start().await;
+        let model = OpenAiModel::chat("gpt-4o")
+            .api_key("sk-test")
+            .base_url(server.uri())
+            .build()
+            .unwrap();
+        run_sse(model, &server, "/chat/completions", body).await
+    }
+
+    fn last_err_text(items: &[Result<ModelEvent, ModelError>]) -> String {
+        match items.last() {
+            Some(Err(e)) => e.to_string(),
+            other => panic!("expected a final Err, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn bad_chunk_gives_err_without_payload() {
+        test_tracing::start();
+        assert_canary().await;
+        let body = format!("{OK_CHUNK}{}", bad_chunk("SMA893_SENTINEL_c1"));
+        let items = run_chat(&body).await;
+        assert_no_sentinel(&items, "SMA893_SENTINEL_c1");
+        assert_eq!(items.len(), 2, "{items:?}");
+        assert!(matches!(items[0], Ok(ModelEvent::TokenDelta { .. })));
+        assert!(matches!(items[1], Err(ModelError::Other(_))));
+        let text = last_err_text(&items);
+        assert!(text.starts_with("malformed openai stream event:"), "{text}");
+        assert!(text.contains("created"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn error_object_chunk_gives_err_without_payload() {
+        test_tracing::start();
+        assert_canary().await;
+        let body =
+            format!("{OK_CHUNK}data: {{\"error\":{{\"message\":\"SMA893_SENTINEL_c2\"}}}}\n\n");
+        let items = run_chat(&body).await;
+        assert_no_sentinel(&items, "SMA893_SENTINEL_c2");
+        let text = last_err_text(&items);
+        assert!(text.starts_with("malformed openai stream event:"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn bad_chunk_after_finish_reason_still_fails() {
+        test_tracing::start();
+        assert_canary().await;
+        let body = format!(
+            "{OK_CHUNK}{FINISH_CHUNK}{USAGE_CHUNK}{}",
+            bad_chunk("SMA893_SENTINEL_c3")
+        );
+        let items = run_chat(&body).await;
+        assert_no_sentinel(&items, "SMA893_SENTINEL_c3");
+        assert!(matches!(items.last(), Some(Err(_))), "{items:?}");
+        assert!(
+            !items
+                .iter()
+                .any(|i| matches!(i, Ok(ModelEvent::Finish { .. }))),
+            "no Finish after a failed stream: {items:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn lone_surrogate_chunk_is_not_json_without_payload() {
+        test_tracing::start();
+        assert_canary().await;
+        let body = format!(
+            "{OK_CHUNK}data: {{\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"SMA893_SENTINEL_c4 \\ud83d\"}},\"finish_reason\":null}}]}}\n\n"
+        );
+        let items = run_chat(&body).await;
+        assert_no_sentinel(&items, "SMA893_SENTINEL_c4");
+        let text = last_err_text(&items);
+        assert!(text.contains("not JSON"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn non_json_chunk_without_payload() {
+        test_tracing::start();
+        assert_canary().await;
+        let body = format!("{OK_CHUNK}data: SMA893_SENTINEL_c5 not json\n\n");
+        let items = run_chat(&body).await;
+        assert_no_sentinel(&items, "SMA893_SENTINEL_c5");
+        let text = last_err_text(&items);
+        assert!(text.contains("not JSON"), "{text}");
     }
 }
