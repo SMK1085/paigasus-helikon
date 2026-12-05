@@ -420,7 +420,8 @@ impl MessageTranslator {
     /// event, that name a tool block left open when the stream ended.
     ///
     /// **Clean-EOF path only.** Never call this on the cancellation or
-    /// transport-error paths — see `model.rs`.
+    /// transport-error paths — see `model.rs`. Those paths use
+    /// [`Self::gate_stream_error`].
     pub(crate) fn finish(&mut self) -> Vec<Result<ModelEvent, ModelError>> {
         if self.terminal_emitted {
             return Vec::new();
@@ -442,8 +443,6 @@ impl MessageTranslator {
     /// was emitted yet. Returns `None` when one was, so the caller yields
     /// nothing after the terminal event. It never flushes a buffered stop
     /// reason: only [`Self::finish`] does that, on the clean-EOF path.
-    // The stream loop in `model.rs` calls this from the next task; drop the allow then.
-    #[allow(dead_code)]
     pub(crate) fn gate_stream_error(&mut self, e: ModelError) -> Option<ModelError> {
         if self.terminal_emitted {
             let kind = match &e {

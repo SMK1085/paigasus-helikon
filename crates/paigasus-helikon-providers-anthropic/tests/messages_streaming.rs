@@ -425,3 +425,51 @@ async fn thinking_text_tool_use_stream_emits_provider_data() {
     assert_eq!(count_provider_data(&oks), 3, "got {oks:#?}");
     assert_exactly_one_terminal_finish(&oks);
 }
+
+/// SMA-891: an in-band `error` event after `message_stop` must not follow the
+/// `Finish`. The core contract says nothing follows the terminal event.
+#[tokio::test]
+async fn error_event_after_message_stop_gives_no_err() {
+    let server = MockServer::start().await;
+    let fixture = include_str!("fixtures/error_after_message_stop.txt");
+    let events = run_stream(&server, fixture).await;
+
+    assert!(
+        !events.iter().any(|r| r.is_err()),
+        "no Err may follow the terminal event, got {events:#?}"
+    );
+    assert!(
+        matches!(
+            events.last(),
+            Some(Ok(ModelEvent::Finish {
+                reason: FinishReason::Stop,
+                ..
+            }))
+        ),
+        "the Finish must be the last item, got {events:#?}"
+    );
+}
+
+/// SMA-891: a stray content delta after `message_stop` makes the translator
+/// return an error. The loop must drop it.
+#[tokio::test]
+async fn stray_delta_after_message_stop_gives_no_err() {
+    let server = MockServer::start().await;
+    let fixture = include_str!("fixtures/stray_delta_after_message_stop.txt");
+    let events = run_stream(&server, fixture).await;
+
+    assert!(
+        !events.iter().any(|r| r.is_err()),
+        "no Err may follow the terminal event, got {events:#?}"
+    );
+    assert!(
+        matches!(
+            events.last(),
+            Some(Ok(ModelEvent::Finish {
+                reason: FinishReason::Stop,
+                ..
+            }))
+        ),
+        "the Finish must be the last item, got {events:#?}"
+    );
+}
