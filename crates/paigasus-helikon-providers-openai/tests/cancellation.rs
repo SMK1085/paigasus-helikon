@@ -88,12 +88,14 @@ async fn cancellation_before_first_chunk_yields_no_events() {
 /// is neither dropped nor double-flushed.
 ///
 /// The complementary case (cancel firing AFTER the finish chunk but BEFORE
-/// EOF) is not tested here. `set_delay` delays the whole response, so a
+/// EOF) has no test of its own. `set_delay` delays the whole response, so a
 /// timer-based cancel cannot reach that interleaving. A cancel from the
 /// consumer side when it receives `Usage` reaches it deterministically (the
 /// SMA-894 tests below use that technique). In that case the
 /// `tokio::select!` cancel arm in `backend/chat.rs` returns without calling
-/// `translator.finish()`, so no `Finish` follows.
+/// `translator.finish()`, so no `Finish` follows. That test would pass on the
+/// code before SMA-894 too, so it would add no proof of a fix. The SMA-894
+/// tests below cover the cases that did fail: a cancel inside one batch.
 #[tokio::test]
 async fn uncancelled_stream_emits_exactly_one_finish() {
     let server = MockServer::start().await;
@@ -212,34 +214,59 @@ async fn responses_cancel_on_usage_yields_no_finish() {
     );
 }
 
-/// SMA-894: a Chat tool call that never gets an `arguments` fragment keeps
-/// its name in a buffer, and `finish()` gives `[ToolCallDelta(name), Finish]`.
-/// A consumer that cancels on the flushed name must not get `Finish`.
+/// A Chat stream with one tool call that never gets a non-empty `arguments`
+/// fragment, so `ChatTranslator` keeps the name in a buffer until `finish()`.
 ///
 /// Provenance: HAND-AUTHORED, not captured. The tool-call delta with no
 /// `arguments` key is a shape the vendored type permits:
 /// `FunctionCallStream.arguments` is `Option<String>` (async-openai 0.43,
-/// `src/types/chat/chat_.rs`). The chunk order (tool call, finish chunk,
-/// usage chunk with `"choices":[]`, `[DONE]`) follows the capture
+/// `src/types/chat/chat_.rs`). The translator reads an absent key and
+/// `"arguments":""` the same way. The `data:` framing and the chunk order
+/// (tool call, finish chunk, usage chunk with `"choices":[]`, `[DONE]`)
+/// follow the capture
 /// `tests/provider-stream-conformance/fixtures/openai_chat/zero_arg_tool_call.raw`.
-/// api.openai.com does not send this tool-call shape: that capture sends
-/// `"arguments":""` and then `"arguments":"{}"`. Only an OpenAI-compatible
-/// server that sends no `arguments` fragment reaches this path. The envelope
-/// values (`id` "x", `created` 1, model "gpt-4o") are not from a capture.
+/// In that capture api.openai.com sends `"arguments":""` and then a second
+/// delta with `"arguments":"{}"`, which releases the name from `consume`.
+/// So this path needs a server that sends no non-empty `arguments` fragment
+/// and no later delta for the call, for example an OpenAI-compatible server.
+/// The envelope values (`id` "x", `created` 1, model "gpt-4o") are not from a
+/// capture.
+const NAME_ONLY_TOOL_CALL_BODY: &str = concat!(
+    "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4o\",",
+    "\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",",
+    "\"type\":\"function\",\"function\":{\"name\":\"get_current_time\"}}]},",
+    "\"finish_reason\":null}]}\n\n",
+    "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4o\",",
+    "\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+    "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4o\",",
+    "\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\n",
+    "data: [DONE]\n\n",
+);
+
+/// One Chat chunk that carries `content` and `usage` together, then `[DONE]`.
+///
+/// Provenance: HAND-AUTHORED, not captured. `choices` and `usage` in one
+/// chunk is a shape the vendored type `CreateChatCompletionStreamResponse`
+/// permits (async-openai 0.43). The `data:` framing and the `[DONE]`
+/// terminator follow the capture
+/// `tests/provider-stream-conformance/fixtures/openai_chat/zero_arg_tool_call.raw`.
+/// In that capture api.openai.com sends `usage` on a separate last chunk with
+/// `"choices":[]`, so it does not send this combined shape. An
+/// OpenAI-compatible server can. The envelope values are not from a capture.
+const CONTENT_AND_USAGE_BODY: &str = concat!(
+    "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4o\",",
+    "\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}],",
+    "\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\n",
+    "data: [DONE]\n\n",
+);
+
+/// SMA-894: a Chat tool call whose name stays in a buffer gives
+/// `[ToolCallDelta(name), Finish]` from `finish()`. A consumer that cancels on
+/// the flushed name must not get `Finish`. The body is
+/// [`NAME_ONLY_TOOL_CALL_BODY`].
 #[tokio::test]
 async fn chat_cancel_on_flushed_tool_name_yields_no_finish() {
-    let body = concat!(
-        "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4o\",",
-        "\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",",
-        "\"type\":\"function\",\"function\":{\"name\":\"get_current_time\"}}]},",
-        "\"finish_reason\":null}]}\n\n",
-        "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4o\",",
-        "\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
-        "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4o\",",
-        "\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\n",
-        "data: [DONE]\n\n",
-    );
-    let server = serve("/chat/completions", body).await;
+    let server = serve("/chat/completions", NAME_ONLY_TOOL_CALL_BODY).await;
     let model = OpenAiModel::chat("gpt-4o")
         .api_key("sk-test")
         .base_url(server.uri())
@@ -284,22 +311,12 @@ async fn chat_cancel_on_flushed_tool_name_yields_no_finish() {
     );
 }
 
-/// SMA-894: one Chat chunk can give several items. Here one chunk carries
-/// `content` and `usage`, so `consume` gives `[TokenDelta, Usage]`. A
-/// consumer that cancels on the `TokenDelta` must not get the `Usage`.
-///
-/// Provenance: HAND-AUTHORED, not captured. `choices` and `usage` in one
-/// chunk is a shape the vendored type `CreateChatCompletionStreamResponse`
-/// permits (async-openai 0.43). The envelope values are not from a capture.
+/// SMA-894: one Chat chunk can give several items. [`CONTENT_AND_USAGE_BODY`]
+/// gives `[TokenDelta, Usage]` from one `consume` call. A consumer that
+/// cancels on the `TokenDelta` must not get the `Usage`.
 #[tokio::test]
 async fn chat_cancel_inside_one_chunk_yields_nothing_more() {
-    let body = concat!(
-        "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4o\",",
-        "\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}],",
-        "\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\n",
-        "data: [DONE]\n\n",
-    );
-    let server = serve("/chat/completions", body).await;
+    let server = serve("/chat/completions", CONTENT_AND_USAGE_BODY).await;
     let model = OpenAiModel::chat("gpt-4o")
         .api_key("sk-test")
         .base_url(server.uri())
@@ -323,5 +340,68 @@ async fn chat_cancel_inside_one_chunk_yields_nothing_more() {
     assert!(
         after.is_none(),
         "no item may follow a cancel, got {after:?}"
+    );
+}
+
+/// Collect every item of `body` served on `route`, with no cancel.
+async fn collect_uncancelled(route: &str, body: &'static str) -> Vec<ModelEvent> {
+    let server = serve(route, body).await;
+    let model = if route == "/responses" {
+        OpenAiModel::responses("gpt-5")
+    } else {
+        OpenAiModel::chat("gpt-4o")
+    }
+    .api_key("sk-test")
+    .base_url(server.uri())
+    .build()
+    .unwrap();
+    let s = model
+        .invoke(request(), CancellationToken::new())
+        .await
+        .expect("invoke should succeed");
+    s.map(|item| item.expect("no error expected"))
+        .collect()
+        .await
+}
+
+/// SMA-894 control: with no cancel, each body that the cancel tests use
+/// gives the item that the cancel must cut. Without this test, a body that
+/// stops giving that item would let its cancel test pass with no fix in
+/// place.
+#[tokio::test]
+async fn uncancelled_bodies_give_the_items_that_the_cancel_tests_cut() {
+    let responses = collect_uncancelled(
+        "/responses",
+        include_str!("fixtures/responses_tool_call.txt"),
+    )
+    .await;
+    assert!(
+        matches!(
+            responses.as_slice(),
+            [.., ModelEvent::Usage { .. }, ModelEvent::Finish { .. }]
+        ),
+        "the Responses fixture must end with [Usage, Finish], got {responses:#?}"
+    );
+
+    let name_only = collect_uncancelled("/chat/completions", NAME_ONLY_TOOL_CALL_BODY).await;
+    assert!(
+        matches!(
+            name_only.as_slice(),
+            [
+                ModelEvent::Usage { .. },
+                ModelEvent::ToolCallDelta { name: Some(_), .. },
+                ModelEvent::Finish { .. },
+            ]
+        ),
+        "the name-only body must give [Usage, ToolCallDelta(name), Finish], got {name_only:#?}"
+    );
+
+    let content_and_usage = collect_uncancelled("/chat/completions", CONTENT_AND_USAGE_BODY).await;
+    assert!(
+        matches!(
+            content_and_usage.as_slice(),
+            [ModelEvent::TokenDelta { .. }, ModelEvent::Usage { .. }]
+        ),
+        "the content-and-usage body must give [TokenDelta, Usage], got {content_and_usage:#?}"
     );
 }

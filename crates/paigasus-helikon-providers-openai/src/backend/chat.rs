@@ -37,7 +37,7 @@ use crate::translate::{
 /// Cancellation via [`CancellationToken`] is honoured at both the initial
 /// request future and each poll of the upstream SSE stream (`tokio::select!`
 /// biased toward the cancel arm). The loop also checks the token before each
-/// item it yields, so no item follows a cancel, also inside one batch: one
+/// `Ok` item of a batch, so no item follows a cancel, also inside one batch: one
 /// chunk can give several items, and `finish()` can give a flushed tool name
 /// and then `Finish` (SMA-894).
 pub(crate) async fn invoke(
