@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "ae6f180d518d",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-866-bedrock-stream-can-emit-a-second-finish-or",
+  "checkpoints_count": 5,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-bedrock/src/stream.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/ae/6f180d518d/0/metadata.json",
+      "transcript": "/ae/6f180d518d/0/full.jsonl",
+      "compact_transcript": "/ae/6f180d518d/0/transcript.jsonl",
+      "content_hash": "/ae/6f180d518d/0/content_hash.txt",
+      "prompt": "/ae/6f180d518d/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 48,
+    "cache_creation_tokens": 29189,
+    "cache_read_tokens": 3397577,
+    "output_tokens": 10110,
+    "api_call_count": 19,
+    "subagent_tokens": {
+      "input_tokens": 76,
+      "cache_creation_tokens": 340996,
+      "cache_read_tokens": 2665892,
+      "output_tokens": 25231,
+      "api_call_count": 36
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 24,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 24,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
