@@ -477,8 +477,34 @@ async fn assert_conforms_with(
             );
         };
 
+        // Check the declaration against the table before the floors. A wrong
+        // declaration would otherwise give the floor a misleading diagnosis.
         if scenario == Scenario::ErrorAfterTerminalEvent {
-            end_of_body = Some(subject.fixture_finish_reason(scenario).is_none());
+            let declares_end_of_body = subject.fixture_finish_reason(scenario).is_none();
+            let has_row = pinned_end_of_body.iter().any(|(n, _)| *n == name);
+            end_of_body = Some(declares_end_of_body);
+            if declares_end_of_body && !has_row {
+                fail(
+                    name,
+                    scenario,
+                    &Violation::InsufficientEvidence(
+                        "the subject declares no FinishReason for ErrorAfterTerminalEvent but \
+                         has no row in END_OF_BODY_TERMINATION",
+                    ),
+                    "add a reviewed row, or declare the FinishReason of the terminal event",
+                );
+            }
+            if !declares_end_of_body && has_row {
+                fail(
+                    name,
+                    scenario,
+                    &Violation::InsufficientEvidence(
+                        "the subject has a row in END_OF_BODY_TERMINATION but declares a \
+                         FinishReason for ErrorAfterTerminalEvent",
+                    ),
+                    "the row is stale: remove it, so it cannot excuse a future regression",
+                );
+            }
         }
 
         if let Some(violation) = floor_violation(
@@ -533,21 +559,14 @@ async fn assert_conforms_with(
         &uncaptured,
         &expected_uncaptured,
     ));
-    // The end-of-body declaration, in both directions. A row for a subject that
-    // did not serve the scenario is stale too.
-    let pinned_row = pinned_end_of_body.iter().any(|(n, _)| *n == name);
-    match (end_of_body.unwrap_or(false), pinned_row) {
-        (true, false) => problems.push(format!(
-            "  {name} declares end-of-body termination for ErrorAfterTerminalEvent but has no \
-             row in END_OF_BODY_TERMINATION. Add a reviewed row, or declare the FinishReason \
-             of the terminal event."
-        )),
-        (false, true) => problems.push(format!(
-            "  {name} has a row in END_OF_BODY_TERMINATION but did not declare end-of-body \
-             termination for ErrorAfterTerminalEvent. The row is stale: remove it, so it \
-             cannot excuse a future regression."
-        )),
-        _ => {}
+    // The loop checked the declaration of a subject that served the scenario.
+    // A row for a subject that did not serve it is stale too.
+    if end_of_body.is_none() && pinned_end_of_body.iter().any(|(n, _)| *n == name) {
+        problems.push(format!(
+            "  {name} has a row in END_OF_BODY_TERMINATION but did not serve \
+             ErrorAfterTerminalEvent (declined or uncaptured). The row is stale: remove it, \
+             so it cannot excuse a future regression."
+        ));
     }
     assert!(
         problems.is_empty(),
@@ -994,6 +1013,10 @@ fn floor_violation(
                 let Some(observed) = first_finish else {
                     return Some(Violation::NoFinishAtTerminalEvent);
                 };
+                // This floor is vacuous for anthropic, whose `message_start`
+                // emits a `Usage` before any content. There only the `Finish`
+                // check above and the guard test prove that `message_stop` was
+                // served.
                 if !events
                     .iter()
                     .any(|e| matches!(e, Ok(ModelEvent::Usage { .. })))
@@ -1017,16 +1040,17 @@ fn floor_violation(
                 }
                 if !has_err {
                     return Some(Violation::InsufficientEvidence(
-                        "the subject is pinned as end-of-body termination but emitted a \
-                         Finish; if the driver now ends the turn in-band, move it out of \
-                         END_OF_BODY_TERMINATION and declare Some(reason)",
+                        "the subject declares end-of-body termination (no FinishReason) but \
+                         emitted a Finish; if the driver now ends the turn in-band, move it \
+                         out of END_OF_BODY_TERMINATION and declare Some(reason)",
                     ));
                 }
             }
         }
     }
 
-    // Outside the two error scenarios no `Err` is expected. This is a fidelity
+    // Outside the two error scenarios and `ErrorAfterTerminalEvent` no `Err` is
+    // expected. This is a fidelity
     // floor on the scripts, stricter than the contract: a translator may
     // legally turn a truncated body into an `Err`, but the scripts of the
     // clean scenarios do not do so. Without this, a
@@ -1548,7 +1572,10 @@ mod tests {
                 | Scenario::ZeroArgToolCallCleanStop => Some(FinishReason::ToolCalls),
                 Scenario::ErrorAfterTerminalEvent => match self.finish_reason {
                     FinishDecl::EndOfBody => None,
-                    _ => Some(FinishReason::Stop),
+                    FinishDecl::Truthful
+                    | FinishDecl::WrongOnCleanStop
+                    | FinishDecl::WrongOnTruncation
+                    | FinishDecl::Absent => Some(FinishReason::Stop),
                 },
                 Scenario::TruncatedMidGeneration
                 | Scenario::ErrorMidGeneration
@@ -2215,7 +2242,7 @@ mod tests {
 
     /// A pinned row for a subject that has in-band termination is stale.
     #[tokio::test]
-    #[should_panic(expected = "has a row in END_OF_BODY_TERMINATION but did not declare")]
+    #[should_panic(expected = "has a row in END_OF_BODY_TERMINATION but declares a FinishReason")]
     async fn a_stale_end_of_body_row_fails() {
         let subject = Subject::conforming("openai/chat");
         assert_conforms_with(
@@ -2225,6 +2252,49 @@ mod tests {
             &[("openai/chat", "the end of the body is the terminator")],
         )
         .await;
+    }
+
+    /// A row for a subject that declined the scenario is stale too. The check
+    /// after the loop catches it, because the loop never saw a declaration.
+    #[tokio::test]
+    #[should_panic(expected = "has a row in END_OF_BODY_TERMINATION but did not serve")]
+    async fn an_end_of_body_row_for_a_declined_scenario_fails() {
+        const DECLINE_REASON: &str = "the scenario serves no terminal event";
+        let subject = Subject {
+            declines: &[
+                THINKING_DECLINE,
+                CHAT_REASONING_DECLINE,
+                (Scenario::ErrorAfterTerminalEvent, DECLINE_REASON),
+            ],
+            ..Subject::conforming("openai/chat")
+        };
+        let mut declined = DECLINED.to_vec();
+        declined.push((
+            "openai/chat",
+            Scenario::ErrorAfterTerminalEvent,
+            DECLINE_REASON,
+        ));
+        assert_conforms_with(
+            &subject,
+            &declined,
+            &[],
+            &[("openai/chat", "the end of the body is the terminator")],
+        )
+        .await;
+    }
+
+    /// An in-band subject that declares no `FinishReason` by mistake gets the
+    /// table diagnosis, not the floor's claim that the subject is pinned.
+    #[tokio::test]
+    #[should_panic(expected = "but has no row in END_OF_BODY_TERMINATION")]
+    async fn a_mistaken_end_of_body_declaration_is_reported_before_the_floor() {
+        let in_band = || vec![delta(), usage_event(), finish_event(FinishReason::Stop)];
+        let subject = Subject {
+            finish_reason: FinishDecl::EndOfBody,
+            substitute: Some((Scenario::ErrorAfterTerminalEvent, Box::new(in_band))),
+            ..Subject::conforming("openai/chat")
+        };
+        assert_conforms_with(&subject, DECLINED, &[], &[]).await;
     }
 
     /// The call that the conforming reasoning sequence carries.

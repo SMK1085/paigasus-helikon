@@ -433,8 +433,9 @@ mod bedrock {
             // `metadata`, which comes after `messageStop`. Then the body is
             // aborted. A TCP reset or a proxy can cut the body after the last
             // event. The turn is complete, so the translator must not send the
-            // transport error. This depends on the one-poll abort deferral in
-            // `script_frames`.
+            // transport error. The stream error gate (`gate_stream_error`)
+            // drops the cut after the terminal event. This depends on the
+            // one-poll abort deferral in `script_frames`.
             Scenario::ErrorAfterTerminalEvent => (clean_stop(), None, Ending::Abort),
             // The stop reason is observed, then the body simply ends — no
             // `metadata`, so the translator's buffered stop reason has to be
@@ -1914,8 +1915,11 @@ mod openai_chat {
             // The same bytes as `CleanStop`: the terminal event is `data:
             // [DONE]`. Then the body is aborted. A TCP reset or a proxy can
             // cut the body after the last event. The turn is complete, so the
-            // driver must not send the transport error. This depends on the
-            // one-poll abort deferral in `script_frames`.
+            // driver must not send the transport error. This subject passes
+            // for a plain reason: `async-openai`'s `create_stream` consumes
+            // `[DONE]` and ends iteration (`backend/chat.rs`), so the driver
+            // never reads the cut. This depends on the one-poll abort
+            // deferral in `script_frames`.
             Scenario::ErrorAfterTerminalEvent => (clean_stop(), None, Ending::Abort),
             // The stop reason is observed, then the body simply ends — no
             // usage, no [DONE] — so the translator's buffered stop reason has
@@ -2592,8 +2596,10 @@ mod litellm {
             // The same bytes as `CleanStop`: the terminal event is `data:
             // [DONE]`. Then the body is aborted. A TCP reset or a proxy can
             // cut the body after the last event. The turn is complete, so the
-            // driver must not send the transport error. This depends on the
-            // one-poll abort deferral in `script_frames`.
+            // driver must not send the transport error. This subject passes
+            // for a plain reason: the driver returns at `[DONE]`
+            // (`litellm/src/model.rs`), so it never reads the cut. This
+            // depends on the one-poll abort deferral in `script_frames`.
             Scenario::ErrorAfterTerminalEvent => (clean_stop(), None, Ending::Abort),
             // The stop reason is observed, then the body simply ends — no
             // usage, no [DONE] — so the translator's buffered stop reason has
@@ -3676,8 +3682,10 @@ mod anthropic {
             // The same bytes as `CleanStop`: the terminal event is
             // `message_stop`. Then the body is aborted. A TCP reset or a proxy
             // can cut the body after the last event. The turn is complete, so
-            // the translator must not send the transport error. This depends
-            // on the one-poll abort deferral in `script_frames`.
+            // the translator must not send the transport error. The stream
+            // error gate (`gate_stream_error`) drops the cut after
+            // `message_stop`. This depends on the one-poll abort deferral in
+            // `script_frames`.
             Scenario::ErrorAfterTerminalEvent => (clean_stop(), None, Ending::Abort),
             // The exact SMA-531 shape: `message_delta` is observed, then the
             // body simply ends — no `message_stop` — so the translator's
@@ -5440,8 +5448,10 @@ mod openai_responses {
             // The same bytes as `CleanStop`: the terminal event is
             // `response.completed`. Then the body is aborted. A TCP reset or a
             // proxy can cut the body after the last event. The turn is
-            // complete, so the driver must not send the transport error. This
-            // depends on the one-poll abort deferral in `script_frames`.
+            // complete, so the driver must not send the transport error. The
+            // stream error gate (`gate_stream_error`) drops the cut after the
+            // terminal event. This depends on the one-poll abort deferral in
+            // `script_frames`.
             Scenario::ErrorAfterTerminalEvent => (clean_stop(), None, Ending::Abort),
             // Declined — `Usage`/`Finish` are built from one upstream event
             // with no earlier point at which a stop reason is buffered but
