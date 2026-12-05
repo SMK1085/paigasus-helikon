@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Map `cache_creation_input_tokens` and `prompt_tokens_details.cache_write_tokens` to the cache-write count in `Usage`. The top-level field wins when both are present. Before, the count was always `None`.
+
 ## [0.4.1](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-litellm-v0.4.0...paigasus-helikon-providers-litellm-v0.4.1) - 2026-12-04
 
 ### Other

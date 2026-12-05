@@ -382,7 +382,13 @@ impl ChatTranslator {
                     .prompt_tokens_details
                     .as_ref()
                     .and_then(|d| d.cached_tokens),
-                cache_creation_input_tokens: None,
+                // Top-level field wins; the details field is the fallback.
+                // Both count parts of `prompt_tokens`, so no double count.
+                cache_creation_input_tokens: u.cache_creation_input_tokens.or_else(|| {
+                    u.prompt_tokens_details
+                        .as_ref()
+                        .and_then(|d| d.cache_write_tokens)
+                }),
                 reasoning_tokens: u
                     .completion_tokens_details
                     .as_ref()
@@ -968,6 +974,58 @@ mod tests {
             .position(|e| matches!(e, ModelEvent::Usage { .. }))
             .expect("usage must be emitted");
         assert!(usage_pos < all.len() - 1, "Usage must precede Finish");
+    }
+
+    /// Runs one usage object through the translator; returns the mapped
+    /// `cache_creation_input_tokens`.
+    fn cache_write_of(usage: serde_json::Value) -> Option<u32> {
+        let mut t = ChatTranslator::new();
+        let evs = t.consume(chunk(serde_json::json!({"choices": [], "usage": usage})));
+        match &evs[0] {
+            ModelEvent::Usage {
+                cache_creation_input_tokens,
+                ..
+            } => *cache_creation_input_tokens,
+            other => panic!("expected Usage, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn usage_maps_top_level_cache_creation_tokens() {
+        let got = cache_write_of(serde_json::json!({
+            "prompt_tokens": 10, "completion_tokens": 4,
+            "cache_creation_input_tokens": 6
+        }));
+        assert_eq!(got, Some(6));
+    }
+
+    #[test]
+    fn usage_maps_details_cache_write_tokens() {
+        let got = cache_write_of(serde_json::json!({
+            "prompt_tokens": 10, "completion_tokens": 4,
+            "prompt_tokens_details": {"cached_tokens": 3, "cache_write_tokens": 5}
+        }));
+        assert_eq!(got, Some(5));
+    }
+
+    #[test]
+    fn usage_top_level_cache_creation_wins_over_details() {
+        let got = cache_write_of(serde_json::json!({
+            "prompt_tokens": 10, "completion_tokens": 4,
+            "cache_creation_input_tokens": 6,
+            "prompt_tokens_details": {"cache_write_tokens": 5}
+        }));
+        assert_eq!(got, Some(6));
+    }
+
+    #[test]
+    fn usage_without_cache_write_fields_maps_none() {
+        let got = cache_write_of(serde_json::json!({
+            "prompt_tokens": 10, "completion_tokens": 4,
+            "cache_creation_input_tokens": null,
+            "prompt_tokens_details": {"cached_tokens": 3}
+        }));
+        assert_eq!(got, None);
     }
 
     #[test]

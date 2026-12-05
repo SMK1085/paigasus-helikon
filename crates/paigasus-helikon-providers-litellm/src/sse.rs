@@ -119,6 +119,12 @@ pub(crate) struct Usage {
     /// Absent entirely in observed LiteLLM traffic — the whole object, not
     /// just the field.
     pub(crate) prompt_tokens_details: Option<PromptTokensDetails>,
+    /// Prompt tokens that the backend wrote to its cache, when it reports a
+    /// top-level count (LiteLLM does for Anthropic-style caching).
+    ///
+    /// Takes precedence over `prompt_tokens_details.cache_write_tokens`. A
+    /// part of `prompt_tokens`, as in the core usage contract.
+    pub(crate) cache_creation_input_tokens: Option<u32>,
     /// Reasoning-token breakdown, when the backend reports one.
     pub(crate) completion_tokens_details: Option<CompletionTokensDetails>,
 }
@@ -129,6 +135,9 @@ pub(crate) struct Usage {
 pub(crate) struct PromptTokensDetails {
     /// Prompt tokens served from cache.
     pub(crate) cached_tokens: Option<u32>,
+    /// Prompt tokens written to cache. Used only when the top-level
+    /// `cache_creation_input_tokens` is absent.
+    pub(crate) cache_write_tokens: Option<u32>,
 }
 
 /// Completion-token reasoning breakdown.

@@ -402,7 +402,16 @@ impl ChatTranslator {
                     .prompt_tokens_details
                     .as_ref()
                     .and_then(|d| d.cached_tokens),
-                cache_creation_input_tokens: None,
+                // Chat Completions documents no cache-write field, so this is
+                // usually `None`. OpenAI-compatible servers may send
+                // `prompt_tokens_details.cache_write_tokens`; map it when
+                // present, as the responses backend does. It is a part of
+                // `prompt_tokens`. A negative value maps to `None`.
+                cache_creation_input_tokens: u
+                    .prompt_tokens_details
+                    .as_ref()
+                    .and_then(|d| d.cache_write_tokens)
+                    .and_then(|n| u32::try_from(n).ok()),
                 reasoning_tokens: u
                     .completion_tokens_details
                     .as_ref()
@@ -881,6 +890,52 @@ impl ChatTranslator {
 mod tests {
     use super::*;
     use async_openai::types::chat::{ChatCompletionMessageToolCallChunk, FunctionCallStream};
+
+    fn usage_chunk(details: serde_json::Value) -> CreateChatCompletionStreamResponse {
+        serde_json::from_value(serde_json::json!({
+            "id": "c1", "object": "chat.completion.chunk", "created": 0,
+            "model": "m", "choices": [],
+            "usage": {
+                "prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14,
+                "prompt_tokens_details": details
+            }
+        }))
+        .expect("valid usage chunk")
+    }
+
+    fn cache_write_of(details: serde_json::Value) -> Option<u32> {
+        let mut t = ChatTranslator::new();
+        match &t.consume(usage_chunk(details))[0] {
+            ModelEvent::Usage {
+                cache_creation_input_tokens,
+                ..
+            } => *cache_creation_input_tokens,
+            other => panic!("expected Usage, got {other:?}"),
+        }
+    }
+
+    /// `prompt_tokens_details.cache_write_tokens` reaches the emitted
+    /// `Usage`; a negative value maps to `None`.
+    #[test]
+    fn usage_maps_cache_write_tokens() {
+        assert_eq!(
+            cache_write_of(serde_json::json!({"cached_tokens": 3, "cache_write_tokens": 7})),
+            Some(7)
+        );
+        assert_eq!(
+            cache_write_of(serde_json::json!({"cache_write_tokens": -1})),
+            None
+        );
+    }
+
+    /// Plain Chat Completions sends no write field: `None`.
+    #[test]
+    fn usage_without_cache_write_tokens_maps_none() {
+        assert_eq!(
+            cache_write_of(serde_json::json!({"cached_tokens": 3})),
+            None
+        );
+    }
 
     fn make_chunk(
         index: u32,
