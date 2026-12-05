@@ -1,0 +1,7 @@
+<task-notification>
+<task-id>bcqq60u9o</task-id>
+<tool-use-id>toolu_01PKrmrXoqQGy1wQt9ErmDPB</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-smaschek-dev-paigasus-paigasus-helikon/b6f6410c-d26d-472f-8705-f07946fa4b0a/tasks/bcqq60u9o.output</output-file>
+<status>completed</status>
+<summary>Background command "Wait for the CodeRabbit review of PR 435" completed (exit code 0)</summary>
+</task-notification>
