@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01Ecoi11SRgYK8iySGhPFfeT",
+  "agent_id": "a569322b84ee9381f",
+  "task_description": "Implement Task 2: Bedrock rule",
+  "token_usage": {
+    "input_tokens": 34,
+    "cache_creation_tokens": 97229,
+    "cache_read_tokens": 1463003,
+    "output_tokens": 13231,
+    "api_call_count": 16
+  },
+  "started_at": "2026-12-05T23:06:33.676942+01:00",
+  "completed_at": "2026-12-05T23:08:27.902229+01:00"
+}
