@@ -1,0 +1,40 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "587199ec774e",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-866-bedrock-stream-can-emit-a-second-finish-or",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "docs/superpowers/plans/2026-12-05-sma-866-bedrock-terminal-guard.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/58/7199ec774e/0/metadata.json",
+      "transcript": "/58/7199ec774e/0/full.jsonl",
+      "compact_transcript": "/58/7199ec774e/0/transcript.jsonl",
+      "content_hash": "/58/7199ec774e/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 10,
+    "cache_creation_tokens": 14893,
+    "cache_read_tokens": 559178,
+    "output_tokens": 8021,
+    "api_call_count": 4
+  },
+  "redaction": {
+    "replacements": 10,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 10,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
