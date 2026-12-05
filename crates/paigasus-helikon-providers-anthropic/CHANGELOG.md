@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-anthropic-v0.5.1...paigasus-helikon-providers-anthropic-v0.5.2) - 2026-12-05
+
+### Other
+
+- *(providers-anthropic)* SMA-879 record that every probed anthropic tool call ended with tool_use ([#433](https://github.com/SMK1085/paigasus-helikon/pull/433))
+
 ## [0.5.1](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-anthropic-v0.5.0...paigasus-helikon-providers-anthropic-v0.5.1) - 2026-12-04
 
 ### Other
