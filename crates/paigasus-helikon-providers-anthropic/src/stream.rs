@@ -422,8 +422,9 @@ impl MessageTranslator {
     /// Returns `Result`s because the flush can fail: a buffered `refusal`
     /// gives `Err(Refused)`, and a synthesized-output turn that also called a
     /// real tool gives `Err(Other)`. When an item is `Err`, it is the only
-    /// item. The driver yields every item with no early return, so this keeps
-    /// core's rule that only `Usage` follows an `Err`. (SMA-564.)
+    /// item. The driver does not stop at an `Err`: it yields every item unless
+    /// the stream is cancelled, so this keeps core's rule that only `Usage`
+    /// follows an `Err`. (SMA-564.)
     ///
     /// **Clean-EOF path only.** Never call this on the cancellation or
     /// transport-error paths — see `model.rs`. Those paths use

@@ -745,7 +745,7 @@ impl ChatTranslator {
     /// truncation is signalled by the absent `Finish`.
     ///
     /// Returns plain events, not `Result`s: this flush cannot fail. It only
-    /// releases buffered tool names and the buffered stop reason. (SMA-564: a
+    /// emits buffered tool names and the buffered stop reason. (SMA-564: a
     /// translator whose flush can fail returns
     /// `Vec<Result<ModelEvent, ModelError>>`.)
     pub(crate) fn finish(&mut self) -> Vec<ModelEvent> {
