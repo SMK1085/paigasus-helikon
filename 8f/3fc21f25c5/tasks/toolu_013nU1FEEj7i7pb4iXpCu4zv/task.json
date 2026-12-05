@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_013nU1FEEj7i7pb4iXpCu4zv",
+  "agent_id": "a52b1bd0d2f008e3e",
+  "task_description": "Fix two restore() review findings",
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 83984,
+    "cache_read_tokens": 530688,
+    "output_tokens": 5465,
+    "api_call_count": 8
+  },
+  "started_at": "2026-12-05T16:50:05.317773+01:00",
+  "completed_at": "2026-12-05T16:51:08.652258+01:00"
+}
