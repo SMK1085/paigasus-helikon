@@ -38,14 +38,14 @@
     "subagent_tokens_complete": true
   },
   "redaction": {
-    "replacements": 27,
+    "replacements": 30,
     "layers": {
       "betterleaks": 0,
       "connection_string": 0,
       "credential_key": 0,
       "credential_value": 0,
       "credentialed_uri": 0,
-      "entropy": 27,
+      "entropy": 30,
       "key_context": 0,
       "provider_token": 0,
       "shell_stdin": 0
@@ -134,6 +134,37 @@
       "collapse": {
         "target": "tool_pair",
         "label": "Skill: superpowers:writing-plans",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_017cS1JRWDuwTp8JZpUiNF4t",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:subagent-driven-development"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "1c40f0906cdf",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 439,
+        "end": 440,
+        "entry_ids": [
+          "fcbec9d1-ab49-4c2d-9a6c-ec55fd2dbc1b"
+        ],
+        "tool_use_id": "toolu_017cS1JRWDuwTp8JZpUiNF4t"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_017cS1JRWDuwTp8JZpUiNF4t"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:subagent-driven-development",
         "default_collapsed": true
       }
     }
