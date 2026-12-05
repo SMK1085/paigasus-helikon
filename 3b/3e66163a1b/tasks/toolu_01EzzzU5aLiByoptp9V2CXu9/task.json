@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01EzzzU5aLiByoptp9V2CXu9",
+  "agent_id": "a5b17ab5200e869c8",
+  "subagent_type": "general-purpose",
+  "task_description": "Final review of SMA-894 branch",
+  "token_usage": {
+    "input_tokens": 28,
+    "cache_creation_tokens": 89439,
+    "cache_read_tokens": 1147368,
+    "output_tokens": 10166,
+    "api_call_count": 14
+  },
+  "started_at": "2026-12-06T00:26:38.424747+01:00",
+  "completed_at": "2026-12-06T00:28:34.567041+01:00"
+}
