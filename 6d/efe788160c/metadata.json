@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "6defe788160c",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-891-anthropic-and-bedrock-stream-loops-yield-a",
+  "checkpoints_count": 5,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-bedrock/src/model.rs",
+    "crates/paigasus-helikon-providers-bedrock/src/stream.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/6d/efe788160c/0/metadata.json",
+      "transcript": "/6d/efe788160c/0/full.jsonl",
+      "compact_transcript": "/6d/efe788160c/0/transcript.jsonl",
+      "content_hash": "/6d/efe788160c/0/content_hash.txt",
+      "prompt": "/6d/efe788160c/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 52,
+    "cache_creation_tokens": 26535,
+    "cache_read_tokens": 4217714,
+    "output_tokens": 10638,
+    "api_call_count": 21,
+    "subagent_tokens": {
+      "input_tokens": 36,
+      "cache_creation_tokens": 224011,
+      "cache_read_tokens": 1232120,
+      "output_tokens": 13900,
+      "api_call_count": 18
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 34,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 34,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
