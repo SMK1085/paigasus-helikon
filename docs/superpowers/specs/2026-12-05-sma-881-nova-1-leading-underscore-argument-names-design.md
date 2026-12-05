@@ -109,7 +109,8 @@ Collision check: when two different declared top-level names in one schema have 
 
 1. Parse `input` as JSON. If it does not parse, or it is not an object, return `None`.
 2. For each key `k` in the object that is **not** a declared top-level name, find the declared name `d` whose stripped form equals the stripped form of `k`. Matching on the stripped form of both sides makes the rule work for any count of removed underscores.
-3. Rename `k` to `d` only when `d` exists, `d` starts with `_`, and `d` is not already a key in the object.
+3. Rename `k` to `d` only when `d` exists, `d` starts with `_`, and `d` is not already a key in the object. Rename `k` only when it has fewer leading underscores than `d`, because Nova 1 only removes underscores. When several keys match one `d`, the key with the fewest leading underscores wins.
+   If the top-level object has a duplicate member name, do not rewrite it. Return `None`.
 4. If no key was renamed, return `None`. The caller then sends the original text.
 5. Otherwise build a new object by iterating the entries and replacing the renamed keys, and serialize it. The values stay as raw JSON text (`serde_json::value::RawValue`).
 
