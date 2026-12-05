@@ -62,7 +62,8 @@ Expected: PASS, all tests.
 
 ```bash
 git add crates/paigasus-helikon-providers-anthropic/src/stream.rs
-git commit -m "fix(providers): SMA-891 add a terminal gate for anthropic stream errors"
+git commit -m "fix(providers): SMA-891 add a terminal gate for anthropic stream errors" \
+  -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ```
 
 ### Task 2: Anthropic loop uses the gate, with end-to-end tests
@@ -95,7 +96,11 @@ git commit -m "fix(providers): SMA-891 add a terminal gate for anthropic stream 
 
 - [ ] **Step 4: Run the new tests on the unchanged loop and make sure they fail**
 
-Run: `cargo test -p paigasus-helikon-providers-anthropic --test messages_streaming after_message_stop && cargo test -p paigasus-helikon-providers-anthropic --test transport_error`
+Run these two commands separately. With `&&`, the first expected failure stops the second command.
+
+- `cargo test -p paigasus-helikon-providers-anthropic --test messages_streaming after_message_stop`
+- `cargo test -p paigasus-helikon-providers-anthropic --test transport_error`
+
 Expected: the two wiremock tests and `transport_error_after_message_stop_gives_no_err` FAIL with a trailing `Err`. The control case PASSES. If the after-stop raw-TCP test passes here, the server does not make a transport error: stop and report.
 
 - [ ] **Step 5: Change the two error arms in `model.rs`.** The `Some(Err(e))` arm sends `ModelError::Transport(e.to_string())` through `translator.gate_stream_error`. The `Err(e)` arm of `translator.consume(parsed)` sends `e` through it. In both arms: `if let Some(e) = .. { yield Err(e); } return;`. Update the comment that names the transport-error arm, so that it says the gate drops an error after the terminal event.
@@ -109,7 +114,8 @@ Expected: PASS. This includes `error_after_buffered_stop_reason_emits_no_finish`
 
 ```bash
 git add crates/paigasus-helikon-providers-anthropic
-git commit -m "fix(providers): SMA-891 give no anthropic stream error after the terminal event"
+git commit -m "fix(providers): SMA-891 give no anthropic stream error after the terminal event" \
+  -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ```
 
 ### Task 3: Bedrock translator gate and loop
@@ -130,7 +136,7 @@ git commit -m "fix(providers): SMA-891 give no anthropic stream error after the 
 
 - [ ] **Step 2: Run the tests and make sure they fail to compile**
 
-Run: `cargo test -p paigasus-helikon-providers-bedrock --lib gate_ usage_after_refused`
+Run: `cargo test -p paigasus-helikon-providers-bedrock --lib -- gate_ usage_after_refused`
 Expected: FAIL, `no method named gate_stream_error`.
 
 - [ ] **Step 3: Implement `gate_stream_error`** in `impl StreamTranslator`, with the same rules as Task 1. The target is `paigasus::bedrock::stream`. The not-terminal path calls `self.mark_terminal(false)`. Keep the existing `debug_assert!(!self.finish_emitted || self.terminal_emitted);` line at the top, as `consume` and `finish` have it.
@@ -148,7 +154,8 @@ Expected: PASS.
 
 ```bash
 git add crates/paigasus-helikon-providers-bedrock
-git commit -m "fix(providers): SMA-891 give no bedrock stream error after the terminal event"
+git commit -m "fix(providers): SMA-891 give no bedrock stream error after the terminal event" \
+  -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ```
 
 ### Task 4: Workspace gates
