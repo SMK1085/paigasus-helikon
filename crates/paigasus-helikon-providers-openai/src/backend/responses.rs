@@ -108,12 +108,12 @@ fn openai_error_source(e: &async_openai::error::OpenAIError) -> &'static str {
         OpenAIError::Reqwest(_) => "reqwest",
         OpenAIError::ApiError(_) => "api_error",
         OpenAIError::JSONDeserialize(..) => "json_deserialize",
+        #[cfg(not(target_family = "wasm"))]
         OpenAIError::FileSaveError(_) => "file_save_error",
+        #[cfg(not(target_family = "wasm"))]
         OpenAIError::FileReadError(_) => "file_read_error",
         OpenAIError::StreamError(_) => "stream_error",
         OpenAIError::InvalidArgument(_) => "invalid_argument",
-        #[allow(unreachable_patterns)]
-        _ => "unknown",
     }
 }
 
@@ -296,6 +296,8 @@ fn translate_tool_choice(tc: &ToolChoice) -> ToolChoiceParam {
 ///
 /// After the terminal event (a `Finish`, or an `Err`), every event is dropped
 /// with a `tracing::debug!` log (SMA-892). Nothing may follow `Finish`.
+/// The `invoke` loop sends each stream error from async-openai through
+/// [`Self::gate_stream_error`], which drops it after the terminal event.
 ///
 /// ## id vs call_id
 ///
@@ -362,8 +364,9 @@ pub(crate) struct ResponsesTranslator {
     /// terminal item carries; the buffer wins only when that string is empty.
     /// Buffers still unresolved at `response.completed` are logged and dropped.
     pending_args: HashMap<String, String>,
-    /// `true` once `consume` returned a `Finish` or an `Err`. Every later event
-    /// is then dropped (SMA-892).
+    /// `true` once `consume` returned a `Finish` or an `Err`, or once
+    /// `gate_stream_error` passed an error through. Every later event is then
+    /// dropped (SMA-892).
     terminal_emitted: bool,
 }
 
@@ -560,6 +563,7 @@ impl ResponsesTranslator {
                 ModelError::Rejected { .. } => "rejected",
                 ModelError::Transport(_) => "transport",
                 ModelError::Other(_) => "other",
+                // `ModelError` is `#[non_exhaustive]`, so a wildcard is required.
                 _ => "unknown",
             };
             tracing::debug!(
