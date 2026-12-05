@@ -28,7 +28,7 @@ use crate::translate::request::{
 use crate::translate::response_format::{synthesize, Synthesized};
 use crate::translate::schema::Ruleset;
 use crate::translate::tool_choice_none::{apply_tool_choice_none, has_tool_round};
-use crate::translate::tool_names::ToolNameRestore;
+use crate::translate::tool_names::{ArgNameRestore, NameRestore, ToolNameRestore};
 use crate::translate::tools::{partition_tools, placeholder_spec, ToolSet, SYNTHESIZED_TOOL_NAME};
 
 /// A fully-assembled Bedrock Converse request, ready to send.
@@ -59,8 +59,9 @@ pub(crate) struct PreparedConverse {
     /// The fields for `additionalModelRequestFields`.
     pub(crate) additional: AdditionalFields,
     /// Maps a tool name that a Nova 1 model returned without its leading
-    /// underscores back to the declared name. Empty on every other path.
-    pub(crate) tool_names: ToolNameRestore,
+    /// underscores back to the declared name. It also holds the maps for the
+    /// top-level argument names of each tool. Empty on every other path.
+    pub(crate) tool_names: NameRestore,
 }
 
 impl PreparedConverse {
@@ -328,7 +329,7 @@ fn build_prepared(
             output_config: None,
             notices: Vec::new(),
             additional: outcome.additional,
-            tool_names: ToolNameRestore::default(),
+            tool_names: NameRestore::default(),
         });
     }
 
@@ -352,6 +353,14 @@ fn build_prepared(
     if let Some(st) = synth_tool {
         all_tools.push(Tool::ToolSpec(st));
     }
+
+    // Argument-name maps for Nova 1. The synthesized tool is in `all_tools`.
+    let format_name = match req.model_settings.response_format.as_ref() {
+        Some(paigasus_helikon_core::ResponseFormat::JsonSchema { name, .. }) => Some(name.as_str()),
+        _ => None,
+    };
+    let arg_names = ArgNameRestore::for_tools(&cfg.model_id, &all_tools, format_name)?;
+    let tool_names = NameRestore::new(tool_names, arg_names);
 
     // Build ToolConfiguration (only when there are tools or a tool_choice).
     let caller_tc = req
@@ -886,7 +895,7 @@ mod tests {
         let p = build(&make_cfg("eu.amazon.nova-pro-v1:0"), &req).unwrap();
         let w = to_wire_json(&p);
         assert_eq!(w["toolConfig"]["tools"][0]["toolSpec"]["name"], "_x_tool");
-        assert_eq!(p.tool_names.restore("x_tool"), Some("_x_tool"));
+        assert_eq!(p.tool_names.restore_tool("x_tool"), Some("_x_tool"));
     }
 
     #[test]
@@ -898,6 +907,125 @@ mod tests {
         let p = build(&make_cfg("eu.amazon.nova-pro-v1:0"), &req).unwrap();
         let w = to_wire_json(&p);
         assert_eq!(w["toolConfig"]["toolChoice"]["tool"]["name"], "_x_tool");
+    }
+
+    const NOVA_PRO_ID: &str = "eu.amazon.nova-pro-v1:0";
+
+    fn prop(name: &str) -> serde_json::Value {
+        json!({"type":"object","properties":{ name: {"type":"string"} }})
+    }
+
+    fn schema_tool(name: &str, schema: serde_json::Value) -> ToolDef {
+        ToolDef::new(name, "A tool", schema)
+    }
+
+    fn parsed_text(s: Option<String>) -> serde_json::Value {
+        serde_json::from_str(&s.expect("renamed")).unwrap()
+    }
+
+    #[test]
+    fn nova_1_request_builds_argument_maps_for_tools_and_structured_output() {
+        let mut req = ModelRequest::new();
+        req.messages = vec![user_text("hi")];
+        req.tools = vec![schema_tool("_x_tool", prop("_id"))];
+        req.model_settings.response_format = Some(ResponseFormat::JsonSchema {
+            name: "Rec".to_owned(),
+            schema: prop("_id"),
+            strict: false,
+        });
+        let p = build(&make_cfg(NOVA_PRO_ID), &req).unwrap();
+        let tool = p.tool_names.args_for("_x_tool").unwrap();
+        assert_eq!(
+            parsed_text(tool.restore(r#"{"id":"a"}"#)),
+            json!({"_id":"a"})
+        );
+        let synth = p.tool_names.args_for(SYNTHESIZED_TOOL_NAME).unwrap();
+        assert_eq!(
+            parsed_text(synth.restore(r#"{"id":"a"}"#)),
+            json!({"_id":"a"})
+        );
+        assert_eq!(p.tool_names.restore_tool("x_tool"), Some("_x_tool"));
+    }
+
+    #[test]
+    fn nova_1_root_ref_and_any_of_schemas_are_mapped() {
+        let mut req = ModelRequest::new();
+        req.messages = vec![user_text("hi")];
+        req.tools = vec![
+            schema_tool(
+                "a_tool",
+                json!({"$ref":"#/$defs/R","$defs":{"R":{"type":"object","properties":{"_id":{"type":"string"}}}}}),
+            ),
+            schema_tool(
+                "b_tool",
+                json!({"anyOf":[
+                    {"type":"object","properties":{"_a":{"type":"string"}}},
+                    {"type":"object","properties":{"b":{"type":"string"}}}
+                ]}),
+            ),
+            schema_tool(
+                "c_tool",
+                json!({"anyOf":[{"type":"object","properties":{"x":{"type":"string"}}}],
+                       "properties":{"_s":{"type":"string"}}}),
+            ),
+        ];
+        let p = build(&make_cfg(NOVA_PRO_ID), &req).unwrap();
+        let a = p.tool_names.args_for("a_tool").unwrap();
+        assert_eq!(parsed_text(a.restore(r#"{"id":"1"}"#)), json!({"_id":"1"}));
+        let b = p.tool_names.args_for("b_tool").unwrap();
+        assert_eq!(parsed_text(b.restore(r#"{"a":"1"}"#)), json!({"_a":"1"}));
+        // The map must follow the schema that is on the wire.
+        let w = to_wire_json(&p);
+        let c_schema = &w["toolConfig"]["tools"][2]["toolSpec"]["inputSchema"]["json"];
+        let on_wire = c_schema["properties"].get("_s").is_some();
+        let renames = p
+            .tool_names
+            .args_for("c_tool")
+            .and_then(|c| c.restore(r#"{"s":"1"}"#))
+            .is_some();
+        assert_eq!(on_wire, renames, "wire schema: {c_schema}");
+    }
+
+    #[test]
+    fn nova_1_argument_collision_fails_the_build() {
+        let mut req = ModelRequest::new();
+        req.messages = vec![user_text("hi")];
+        req.tools = vec![schema_tool(
+            "lookup",
+            json!({"type":"object","properties":{"id":{"type":"string"},"_id":{"type":"string"}}}),
+        )];
+        let err = build(&make_cfg(NOVA_PRO_ID), &req).unwrap_err().to_string();
+        assert!(err.contains("tool 'lookup'"), "{err}");
+        assert!(err.contains("'_id' and 'id'"), "{err}");
+
+        let mut req = ModelRequest::new();
+        req.messages = vec![user_text("hi")];
+        req.model_settings.response_format = Some(ResponseFormat::JsonSchema {
+            name: "Rec".to_owned(),
+            schema: json!({"type":"object","properties":{"id":{"type":"string"},"_id":{"type":"string"}}}),
+            strict: false,
+        });
+        let err = build(&make_cfg(NOVA_PRO_ID), &req).unwrap_err().to_string();
+        assert!(err.contains("structured-output schema 'Rec'"), "{err}");
+    }
+
+    #[test]
+    fn tool_choice_none_and_other_families_have_no_argument_maps() {
+        let mut req = ModelRequest::new();
+        req.messages = vec![user_text("hi")];
+        req.tools = vec![schema_tool("t", prop("_id"))];
+        req.model_settings.tool_choice = Some(ToolChoice::None);
+        let p = build(&make_cfg(NOVA_PRO_ID), &req).unwrap();
+        assert!(p.tool_names.args_for("t").is_none());
+
+        let mut req = ModelRequest::new();
+        req.messages = vec![user_text("hi")];
+        req.tools = vec![schema_tool(
+            "t",
+            json!({"type":"object","properties":{"id":{"type":"string"},"_id":{"type":"string"}}}),
+        )];
+        let p = build(&make_cfg("global.amazon.nova-2-lite-v1:0"), &req).unwrap();
+        assert!(p.tool_names.args_for("t").is_none());
     }
 
     #[test]

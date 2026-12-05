@@ -86,9 +86,55 @@ impl ToolNameRestore {
     }
 }
 
+/// The name maps for one request.
+///
+/// It holds the tool-name map and the argument-name maps. The argument maps
+/// are keyed by the declared tool name. Only a non-empty map is stored.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct NameRestore {
+    /// Stripped tool name to declared tool name.
+    tools: ToolNameRestore,
+    /// Declared tool name to the argument-name map of that tool.
+    args: HashMap<String, ArgNameRestore>,
+}
+
+impl NameRestore {
+    /// Build the maps for one request.
+    pub(crate) fn new(tools: ToolNameRestore, args: HashMap<String, ArgNameRestore>) -> Self {
+        Self { tools, args }
+    }
+
+    /// Return the declared tool name for a returned tool name, if the map has one.
+    pub(crate) fn restore_tool(&self, returned: &str) -> Option<&str> {
+        self.tools.restore(returned)
+    }
+
+    /// Return the argument-name map of a declared tool.
+    ///
+    /// `Some` means that the tool has at least one underscore-led argument.
+    // Used from Task 3 (SMA-881).
+    #[allow(dead_code)]
+    pub(crate) fn args_for(&self, declared_tool: &str) -> Option<&ArgNameRestore> {
+        self.args.get(declared_tool)
+    }
+
+    /// Return `true` when no tool-name map and no argument-name map has an entry.
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.tools.is_empty() && self.args.is_empty()
+    }
+
+    /// Build the maps from `(stripped, declared)` tool pairs and argument maps.
+    #[cfg(test)]
+    pub(crate) fn from_parts(tools: &[(&str, &str)], args: Vec<(&str, ArgNameRestore)>) -> Self {
+        Self {
+            tools: ToolNameRestore::from_pairs(tools),
+            args: args.into_iter().map(|(k, v)| (k.to_owned(), v)).collect(),
+        }
+    }
+}
+
 /// Maps stripped top-level argument names to the declared argument names.
-// Used from Task 2 (SMA-881).
-#[allow(dead_code)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ArgNameRestore {
     /// All declared top-level names.
@@ -97,8 +143,6 @@ pub(crate) struct ArgNameRestore {
     map: BTreeMap<String, String>,
 }
 
-// Used from Task 2 (SMA-881).
-#[allow(dead_code)]
 impl ArgNameRestore {
     /// Build the map from the top-level `properties` of a JSON schema.
     ///
@@ -139,7 +183,11 @@ impl ArgNameRestore {
     ///
     /// A key is renamed when it is not declared, its stripped form is in the
     /// map, and the declared name is not already a key of the object.
+    /// Each declared name is the target of one rename only. A second key that
+    /// maps to the same declared name keeps its own name.
     /// Returns `None` when the text is not a JSON object or no key changed.
+    // Used from Task 3 (SMA-881).
+    #[allow(dead_code)]
     pub(crate) fn restore(&self, input: &str) -> Option<String> {
         if self.map.is_empty() {
             return None;
@@ -148,6 +196,7 @@ impl ArgNameRestore {
             return None;
         };
         let mut changed = false;
+        let mut used: BTreeSet<&str> = BTreeSet::new();
         let mut out = serde_json::Map::new();
         for (key, value) in &obj {
             let new_key = if self.declared.contains(key) {
@@ -156,6 +205,7 @@ impl ArgNameRestore {
                 self.map
                     .get(key.trim_start_matches('_'))
                     .filter(|declared| !obj.contains_key(*declared))
+                    .filter(|declared| used.insert(declared.as_str()))
             };
             match new_key {
                 Some(declared) => {
@@ -212,6 +262,7 @@ impl ArgNameRestore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aws_sdk_bedrockruntime::types::ToolSpecification;
 
     const NOVA_PRO: &str = "eu.amazon.nova-pro-v1:0";
 
@@ -292,8 +343,6 @@ mod tests {
         assert_eq!(r.restore(""), Some("_"));
     }
 
-    use aws_sdk_bedrockruntime::types::ToolSpecification;
-
     fn args(schema: Value) -> ArgNameRestore {
         ArgNameRestore::from_schema("tool 't'", &schema).unwrap()
     }
@@ -346,6 +395,13 @@ mod tests {
             parsed(args(props(&["__x"])).restore(r#"{"_x":1}"#)),
             serde_json::json!({"__x":1})
         );
+    }
+    #[test]
+    fn restore_does_not_map_two_keys_to_one_name() {
+        let out = parsed(args(props(&["_id"])).restore(r#"{"id":1,"__id":2}"#));
+        let obj = out.as_object().unwrap();
+        assert_eq!(obj.len(), 2, "{out}");
+        assert!(obj.contains_key("_id"), "{out}");
     }
     #[test]
     fn restore_leaves_invalid_json_and_arrays() {

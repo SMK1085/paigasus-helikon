@@ -40,7 +40,7 @@ use aws_sdk_bedrockruntime::types::{
 use paigasus_helikon_core::{FinishReason, ModelError, ModelEvent};
 
 use crate::provider_data::{BedrockData, ReasoningBlock};
-use crate::translate::tool_names::ToolNameRestore;
+use crate::translate::tool_names::NameRestore;
 use crate::translate::tools::SYNTHESIZED_TOOL_NAME;
 
 // ── internal block state ──────────────────────────────────────────────────────
@@ -105,7 +105,7 @@ struct ReasoningState {
 /// too and does not guard content deltas. A change to match Anthropic needs a
 /// new decision.
 ///
-/// A [`ToolNameRestore`] map turns a tool name that Nova 1 returned without its
+/// A [`NameRestore`] map turns a tool name that Nova 1 returned without its
 /// leading underscores back into the declared name.
 #[derive(Debug, Default)]
 pub struct StreamTranslator {
@@ -118,7 +118,7 @@ pub struct StreamTranslator {
     /// Whether the request set `tool_choice` to `None`. A tool call is then an error.
     forbid_tool_calls: bool,
     /// Maps a returned tool name back to the declared name.
-    tool_names: ToolNameRestore,
+    tool_names: NameRestore,
     /// `true` once a refused tool call produced its error.
     refused_tool_call: bool,
     /// The content-block index of the synthesized tool's block (if any).
@@ -188,7 +188,7 @@ impl StreamTranslator {
 
     /// Give the translator the map from returned tool names to declared names.
     /// Nova 1 returns some names without their leading underscores.
-    pub(crate) fn tool_names(mut self, map: ToolNameRestore) -> Self {
+    pub(crate) fn tool_names(mut self, map: NameRestore) -> Self {
         self.tool_names = map;
         self
     }
@@ -289,7 +289,7 @@ impl StreamTranslator {
 
                         let synthesized = self.synthesizing && name == SYNTHESIZED_TOOL_NAME;
                         if !synthesized {
-                            if let Some(declared) = self.tool_names.restore(&name) {
+                            if let Some(declared) = self.tool_names.restore_tool(&name) {
                                 tracing::debug!(
                                     target: "paigasus::bedrock::stream",
                                     returned = %name,
@@ -1970,7 +1970,7 @@ mod tests {
         events: Vec<ConverseStreamOutput>,
     ) -> Vec<Result<ModelEvent, ModelError>> {
         let mut t = StreamTranslator::new(synthesizing).tool_names(
-            crate::translate::tool_names::ToolNameRestore::from_pairs(pairs),
+            crate::translate::tool_names::NameRestore::from_parts(pairs, vec![]),
         );
         let mut out = Vec::new();
         for ev in events {
