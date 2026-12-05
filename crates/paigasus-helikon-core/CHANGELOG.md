@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- This change is replay-breaking for a Temporal run that is in progress. It affects a run with a `ToolChoice::None` model turn that holds a tool call and that already scheduled the tool activity. On replay, `transition` now fails the run at that turn, so Temporal reports a non-determinism error. Bedrock runs are not affected, because Bedrock never gives such a turn to the loop.
+- Before the upgrade, drain the in-flight runs, or use a blue-green task queue. See "Upgrade Discipline and Determinism" in the `paigasus-helikon-runtime-temporal` crate docs.
+- An agent with `tool_choice` set to `Some(ToolChoice::None)` now fails the run with `AgentError::ToolCallsForbidden` when a model turn holds a tool call or a handoff call. Before, the tool ran, or an unknown tool name got `unknown tool` and the run continued. No tool call runs now. A `Length`, `ContentFilter` or `MalformedOutput` turn keeps `AgentError::ToolCallsNotRun`.
+- Bedrock keeps its own refusal. It fails in the stream with `AgentError::Model(ModelError::Other(..))`. On Temporal, the new error arrives as `AgentError::Other` with the same text.
+- A streaming client can already have received the tool call deltas before `RunFailed`.
+- With `tool_choice` unset or set to another value, nothing changes.
+
 ## [0.9.1](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.0...paigasus-helikon-core-v0.9.1) - 2026-12-04
 
 ### Fixed

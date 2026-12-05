@@ -54,6 +54,16 @@ A model turn can end with `FinishReason::Length` or `FinishReason::ContentFilter
 
 A model turn can also end with `FinishReason::MalformedOutput`. The provider reports that the model made malformed output or a bad tool call. The loop never runs the tool calls of that turn. If the turn has tool calls, the run fails with `AgentError::ToolCallsNotRun`. If the turn has no tool calls, the run fails with `AgentError::MalformedModelTurn`. To detect a malformed turn, match both errors.
 
+An agent can set `ToolChoice::None` in `ModelSettings::tool_choice`. The model must then not call a tool. If a model turn holds a tool call anyway, the loop fails the run with `AgentError::ToolCallsForbidden { tool_names }`. The finish reason does not matter. No tool call runs. A handoff call does not run either. Before, the loop ran the tool, or it sent `unknown tool` to the model for an unregistered name. A turn with no tool call is not affected. To detect a refused tool call, match these errors:
+
+- `AgentError::ToolCallsForbidden` for a complete turn from most providers.
+- `AgentError::Model(ModelError::Other(..))` for Bedrock. Bedrock refuses in its stream with the text "the model called a tool, but tool_choice is None".
+- `AgentError::ToolCallsNotRun` for a `Length`, `ContentFilter` or `MalformedOutput` turn.
+- `AgentError::ToolCallsNotRun { finish_reason: None, .. }` or `AgentError::Other` for a stream with no `Finish` event, tool call arguments that are not complete JSON, or ambiguous tool calls.
+- `AgentError::Other` with the same text as `ToolCallsForbidden`, on the Temporal runtime.
+
+A streaming client can already have received the tool call deltas before `RunFailed`.
+
 A structured-output finalizing turn goes to the repair turn instead, if its tool call arguments parse (see [Structured Output](./structured-output-builder.md)). On the structured-output finalizing and repair turns, the failure arrives as `AgentError::InvalidStructuredOutput`. On the Temporal runtime, both errors arrive as `AgentError::Other` with the same text, and a turn with broken tool call arguments fails inside the `call_model` activity.
 
 ## The event stream
