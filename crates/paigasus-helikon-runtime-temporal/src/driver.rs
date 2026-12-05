@@ -396,7 +396,7 @@ fn state_usage(state: &LoopState) -> Option<TokenUsage> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use paigasus_helikon_core::{FinishReason, ModelTurn};
+    use paigasus_helikon_core::{FinishReason, ModelTurn, ToolChoice};
 
     macro_rules! assert_matches {
         ($expr:expr, $pat:pat if $guard:expr $(,)?) => {
@@ -699,6 +699,38 @@ mod tests {
         };
         assert!(message.contains("not run"), "got: {message}");
         assert!(message.contains("Length"), "got: {message}");
+    }
+
+    #[test]
+    fn tool_choice_none_turn_with_tool_call_finishes_failed_without_tools() {
+        let mut plan = plan_no_tools();
+        plan.model_settings.tool_choice = Some(ToolChoice::None);
+        let mut d = DurableDriver::new(input(vec![user("hi")]), plan);
+        assert_matches!(d.next_effect(), DriverEffect::RenderInstructions);
+        d.apply_instructions(String::new());
+        assert_matches!(d.next_effect(), DriverEffect::CallModel(_));
+
+        d.apply_model(ModelTurnResult(ModelTurn::new(
+            vec![Item::ToolCall {
+                call_id: "c1".into(),
+                name: "search".into(),
+                args: serde_json::json!({}),
+            }],
+            usage(1, 1),
+            FinishReason::Stop,
+        )));
+
+        // The forbidden tool call must never yield `ExecuteTools`.
+        let outcome = match d.next_effect() {
+            DriverEffect::Finished(o) => o,
+            other => panic!("expected Finished (no ExecuteTools), got {other:?}"),
+        };
+        let RunStatusPayload::AgentFailed(ErrorKindPayload::Other { message }) = outcome.status
+        else {
+            panic!("expected AgentFailed(Other), got {:?}", outcome.status);
+        };
+        assert!(message.contains("ToolChoice::None"), "got: {message}");
+        assert!(message.contains("search"), "got: {message}");
     }
 
     #[test]
