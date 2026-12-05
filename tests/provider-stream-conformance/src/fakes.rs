@@ -308,6 +308,11 @@ mod tests {
                 Violation::EventAfterFinish,
             ),
             (
+                Fake::ErrAfterFinish,
+                Scenario::ErrorAfterTerminalEvent,
+                Violation::EventAfterFinish,
+            ),
+            (
                 Fake::DoubleFinish,
                 Scenario::CleanStop,
                 Violation::DuplicateFinish,
@@ -400,13 +405,20 @@ mod tests {
     /// agree, and deriving one from the other would make that check tautological.
     fn declared_finish_reason(scenario: Scenario) -> Option<FinishReason> {
         match scenario {
-            Scenario::CleanStop | Scenario::TruncatedAfterStopReason => Some(FinishReason::Stop),
+            Scenario::CleanStop
+            | Scenario::TruncatedAfterStopReason
+            | Scenario::ErrorAfterTerminalEvent => Some(FinishReason::Stop),
             Scenario::ToolCallCleanStop
             | Scenario::ThinkingToolCallCleanStop
             | Scenario::ReasoningCleanStop
             | Scenario::ParallelToolCallCleanStop
             | Scenario::ZeroArgToolCallCleanStop => Some(FinishReason::ToolCalls),
-            _ => None,
+            Scenario::TruncatedMidGeneration
+            | Scenario::ErrorMidGeneration
+            | Scenario::ErrorAfterStopReason
+            | Scenario::CancelMidGeneration
+            | Scenario::CancelAfterStopReason
+            | Scenario::FragmentedToolName => None,
         }
     }
 
@@ -423,6 +435,7 @@ mod tests {
             | Scenario::TruncatedMidGeneration
             | Scenario::ErrorMidGeneration
             | Scenario::ErrorAfterStopReason
+            | Scenario::ErrorAfterTerminalEvent
             | Scenario::CancelMidGeneration
             | Scenario::CancelAfterStopReason
             | Scenario::FragmentedToolName
@@ -461,6 +474,7 @@ mod tests {
             | Scenario::TruncatedMidGeneration
             | Scenario::ErrorMidGeneration
             | Scenario::ErrorAfterStopReason
+            | Scenario::ErrorAfterTerminalEvent
             | Scenario::CancelMidGeneration
             | Scenario::CancelAfterStopReason
             | Scenario::FragmentedToolName

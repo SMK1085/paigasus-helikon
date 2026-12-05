@@ -11,6 +11,10 @@
 //! The SMA-567 design,
 //! `docs/superpowers/specs/2026-11-22-sma-567-stream-conformance-extensions-design.md`,
 //! records assertions 9 and 10, the added floors and the `UNCAPTURED` table.
+//! The SMA-895 design,
+//! `docs/superpowers/specs/2026-12-05-sma-895-error-after-terminal-event-scenario-design.md`,
+//! records the `ErrorAfterTerminalEvent` scenario and the
+//! `END_OF_BODY_TERMINATION` table.
 #![forbid(unsafe_code)]
 
 mod check;
@@ -21,7 +25,7 @@ mod fakes;
 mod server;
 
 pub use check::classify;
-pub use declines::{DECLINED, UNCAPTURED};
+pub use declines::{DECLINED, END_OF_BODY_TERMINATION, UNCAPTURED};
 pub use server::{Ending, PacedServer, Script};
 
 use std::time::Duration;
@@ -48,6 +52,9 @@ pub enum Scenario {
     ErrorMidGeneration,
     /// Stop reason observed, then the body is aborted.
     ErrorAfterStopReason,
+    /// A complete turn through the terminal event of the wire, then the body is
+    /// aborted.
+    ErrorAfterTerminalEvent,
     /// Cancelled mid-generation; no stop reason is ever observed.
     CancelMidGeneration,
     /// Stop reason observed, then cancelled before end-of-stream.
@@ -77,6 +84,7 @@ impl Scenario {
         Scenario::TruncatedMidGeneration,
         Scenario::ErrorMidGeneration,
         Scenario::ErrorAfterStopReason,
+        Scenario::ErrorAfterTerminalEvent,
         Scenario::CancelMidGeneration,
         Scenario::CancelAfterStopReason,
         Scenario::FragmentedToolName,
@@ -96,6 +104,7 @@ impl Scenario {
             Scenario::CleanStop
                 | Scenario::TruncatedAfterStopReason
                 | Scenario::ErrorAfterStopReason
+                | Scenario::ErrorAfterTerminalEvent
                 | Scenario::CancelAfterStopReason
                 | Scenario::ToolCallCleanStop
                 | Scenario::ThinkingToolCallCleanStop
@@ -152,6 +161,11 @@ pub enum Violation {
     FinishOnCancel,
     /// A `Finish` was emitted after a mid-stream error (assertion 6).
     FinishAfterError,
+    /// The subject has in-band termination, but the stream ended with no
+    /// `Finish`, so the cut after the terminal event lost a complete turn.
+    /// This is a fidelity expectation for in-band subjects. It is stricter than
+    /// the contract, which allows an `Err` with no `Finish` after a cut.
+    NoFinishAtTerminalEvent,
     /// An event other than `Usage` followed the first `Err` (assertion 9).
     EventAfterError,
     /// A `call_id` carried a number of name-bearing deltas other than one, or
@@ -279,15 +293,19 @@ pub trait StreamUnderTest {
     /// The `FinishReason` this subject's fixture for `scenario` declares, or
     /// `None` for scenarios that must not produce a `Finish` at all.
     ///
-    /// Exactly seven scenarios end with a `Finish`, and the floor checks this
-    /// value for all seven: `CleanStop`, `ToolCallCleanStop`,
+    /// Exactly seven scenarios always end with a `Finish`, and the floor checks
+    /// this value for all seven: `CleanStop`, `ToolCallCleanStop`,
     /// `ThinkingToolCallCleanStop`, `ReasoningCleanStop`,
     /// `ParallelToolCallCleanStop`, `ZeroArgToolCallCleanStop`, and
     /// `TruncatedAfterStopReason`, where
     /// assertion 3 requires the buffered stop reason to be flushed at
-    /// end-of-stream. Every other scenario must return `None` — a cancelled or
-    /// errored stream withholds `Finish`, and a truncation with no stop reason
-    /// observed never had one to emit.
+    /// end-of-stream. `ErrorAfterTerminalEvent` is the one scenario where the
+    /// subject chooses: `Some(reason)` means in-band termination (the stream
+    /// ends with that `Finish` and no `Err`), and `None` means end-of-body
+    /// termination (an `Err` and no `Finish`). A `None` needs a row in
+    /// [`END_OF_BODY_TERMINATION`]. Every other scenario must return `None` — a
+    /// cancelled or errored stream withholds `Finish`, and a truncation with no
+    /// stop reason observed never had one to emit.
     ///
     /// The seven differ in one way only: for the six clean stops a missing
     /// `Finish` fails the floor, whereas for `TruncatedAfterStopReason` it is
@@ -384,9 +402,11 @@ const GATE_QUIESCENCE: Duration = Duration::from_millis(400);
 ///    `classify` function.
 ///
 /// Afterwards the observed declines and uncaptured pairs are compared against
-/// the pinned [`DECLINED`] and [`UNCAPTURED`] tables in both directions.
+/// the pinned [`DECLINED`] and [`UNCAPTURED`] tables in both directions. So is
+/// the end-of-body declaration for `ErrorAfterTerminalEvent`, against
+/// [`END_OF_BODY_TERMINATION`].
 pub async fn assert_conforms(subject: &impl StreamUnderTest) {
-    assert_conforms_with(subject, DECLINED, UNCAPTURED).await;
+    assert_conforms_with(subject, DECLINED, UNCAPTURED, END_OF_BODY_TERMINATION).await;
 }
 
 /// [`assert_conforms`] against explicit pinned tables, so the unit tests can
@@ -395,8 +415,12 @@ async fn assert_conforms_with(
     subject: &impl StreamUnderTest,
     pinned_declined: &[(&str, Scenario, &str)],
     pinned_uncaptured: &[(&str, Scenario, &str, &str)],
+    pinned_end_of_body: &[(&str, &str)],
 ) {
     let name = subject.name();
+    // Set when the subject serves `ErrorAfterTerminalEvent`: whether it
+    // declared end-of-body termination (no `FinishReason`).
+    let mut end_of_body: Option<bool> = None;
     let mut declined: Vec<(Scenario, &'static str)> = Vec::new();
     let mut uncaptured: Vec<(Scenario, &'static str)> = Vec::new();
 
@@ -453,6 +477,10 @@ async fn assert_conforms_with(
             );
         };
 
+        if scenario == Scenario::ErrorAfterTerminalEvent {
+            end_of_body = Some(subject.fixture_finish_reason(scenario).is_none());
+        }
+
         if let Some(violation) = floor_violation(
             scenario,
             &drained.events,
@@ -505,10 +533,27 @@ async fn assert_conforms_with(
         &uncaptured,
         &expected_uncaptured,
     ));
+    // The end-of-body declaration, in both directions. A row for a subject that
+    // did not serve the scenario is stale too.
+    let pinned_row = pinned_end_of_body.iter().any(|(n, _)| *n == name);
+    match (end_of_body.unwrap_or(false), pinned_row) {
+        (true, false) => problems.push(format!(
+            "  {name} declares end-of-body termination for ErrorAfterTerminalEvent but has no \
+             row in END_OF_BODY_TERMINATION. Add a reviewed row, or declare the FinishReason \
+             of the terminal event."
+        )),
+        (false, true) => problems.push(format!(
+            "  {name} has a row in END_OF_BODY_TERMINATION but did not declare end-of-body \
+             termination for ErrorAfterTerminalEvent. The row is stale: remove it, so it \
+             cannot excuse a future regression."
+        )),
+        _ => {}
+    }
     assert!(
         problems.is_empty(),
-        "conformance: {name} — the observed decline or uncaptured set does not match the \
-         pinned DECLINED or UNCAPTURED table (SMA-533 design §6.2, SMA-567 design §6.4):\n{}",
+        "conformance: {name} — the observed decline, uncaptured or end-of-body set does not \
+         match the pinned DECLINED, UNCAPTURED or END_OF_BODY_TERMINATION table (SMA-533 \
+         design §6.2, SMA-567 design §6.4, SMA-895 design):\n{}",
         problems.join("\n")
     );
 }
@@ -656,8 +701,15 @@ async fn drain(
 /// (`EventAfterError`), which classifies it.
 ///
 /// Two further floors report missing evidence only: no `Err` outside the two
-/// error scenarios (cancellation scenarios included), and a `Usage` in
-/// `CleanStop`.
+/// error scenarios and `ErrorAfterTerminalEvent` (cancellation scenarios
+/// included), and a `Usage` in `CleanStop`.
+///
+/// `ErrorAfterTerminalEvent` has two rules, chosen by `finish_reason`. With
+/// `Some(reason)` (in-band termination), the stream needs a `Finish`
+/// (`NoFinishAtTerminalEvent`), a `Usage`, and a first `Finish` with `reason`.
+/// An `Err` after the `Finish` is left to `classify` (`EventAfterFinish`). With
+/// `None` (end-of-body termination), the stream needs an `Err`, and a `Finish`
+/// with no `Err` means that the table `END_OF_BODY_TERMINATION` is stale.
 ///
 /// `ReasoningCleanStop` has two more floors: at least one `ReasoningDelta`,
 /// and a declared channel order. When a subject declares a channel order
@@ -707,6 +759,7 @@ fn floor_violation(
         | Scenario::TruncatedMidGeneration
         | Scenario::ErrorMidGeneration
         | Scenario::ErrorAfterStopReason
+        | Scenario::ErrorAfterTerminalEvent
         | Scenario::CancelMidGeneration
         | Scenario::CancelAfterStopReason => {
             if !events
@@ -914,7 +967,7 @@ fn floor_violation(
             }
             None => {}
             Some(observed) => {
-                let Some(expected) = finish_reason else {
+                let Some(expected) = finish_reason.clone() else {
                     return Some(Violation::InsufficientEvidence(
                         "this scenario must end with a Finish, but the subject declares no \
                          FinishReason for it, so its fixture is not the one the scenario \
@@ -923,6 +976,51 @@ fn floor_violation(
                 };
                 if observed != expected {
                     return Some(Violation::FinishReasonMismatch { expected, observed });
+                }
+            }
+        }
+    }
+
+    if scenario == Scenario::ErrorAfterTerminalEvent {
+        let first_finish = events.iter().find_map(|event| match event {
+            Ok(ModelEvent::Finish { reason }) => Some(reason.clone()),
+            _ => None,
+        });
+        let has_err = events.iter().any(Result::is_err);
+        match finish_reason.clone() {
+            // In-band termination: the cut after the terminal event must not
+            // cost the turn its `Finish`.
+            Some(expected) => {
+                let Some(observed) = first_finish else {
+                    return Some(Violation::NoFinishAtTerminalEvent);
+                };
+                if !events
+                    .iter()
+                    .any(|e| matches!(e, Ok(ModelEvent::Usage { .. })))
+                {
+                    return Some(Violation::InsufficientEvidence(
+                        "no Usage in ErrorAfterTerminalEvent: the script carries the usage \
+                         chunk, so a stream without one did not serve the scenario's bytes",
+                    ));
+                }
+                if observed != expected {
+                    return Some(Violation::FinishReasonMismatch { expected, observed });
+                }
+            }
+            // End-of-body termination: the cut is the terminator.
+            None => {
+                if !has_err && first_finish.is_none() {
+                    return Some(Violation::InsufficientEvidence(
+                        "an error scenario must yield an Err: none means the aborted body was \
+                         read as a clean end-of-stream",
+                    ));
+                }
+                if !has_err {
+                    return Some(Violation::InsufficientEvidence(
+                        "the subject is pinned as end-of-body termination but emitted a \
+                         Finish; if the driver now ends the turn in-band, move it out of \
+                         END_OF_BODY_TERMINATION and declare Some(reason)",
+                    ));
                 }
             }
         }
@@ -938,7 +1036,9 @@ fn floor_violation(
     // This also covers both cancellation scenarios.
     if !matches!(
         scenario,
-        Scenario::ErrorMidGeneration | Scenario::ErrorAfterStopReason
+        Scenario::ErrorMidGeneration
+            | Scenario::ErrorAfterStopReason
+            | Scenario::ErrorAfterTerminalEvent
     ) && events.iter().any(Result::is_err)
     {
         return Some(Violation::InsufficientEvidence(
@@ -1209,6 +1309,7 @@ mod tests {
             Scenario::TruncatedMidGeneration,
             Scenario::ErrorMidGeneration,
             Scenario::ErrorAfterStopReason,
+            Scenario::ErrorAfterTerminalEvent,
             Scenario::CancelMidGeneration,
             Scenario::CancelAfterStopReason,
             Scenario::FragmentedToolName,
@@ -1224,6 +1325,7 @@ mod tests {
                 | Scenario::TruncatedMidGeneration
                 | Scenario::ErrorMidGeneration
                 | Scenario::ErrorAfterStopReason
+                | Scenario::ErrorAfterTerminalEvent
                 | Scenario::CancelMidGeneration
                 | Scenario::CancelAfterStopReason
                 | Scenario::FragmentedToolName
@@ -1272,6 +1374,8 @@ mod tests {
         WrongOnTruncation,
         /// `None` for `CleanStop`, which must end with a `Finish`.
         Absent,
+        /// `None` for `ErrorAfterTerminalEvent`: end-of-body termination.
+        EndOfBody,
     }
 
     /// A `StreamUnderTest` built from in-memory event vectors, so the harness
@@ -1442,7 +1546,16 @@ mod tests {
                 | Scenario::ReasoningCleanStop
                 | Scenario::ParallelToolCallCleanStop
                 | Scenario::ZeroArgToolCallCleanStop => Some(FinishReason::ToolCalls),
-                _ => None,
+                Scenario::ErrorAfterTerminalEvent => match self.finish_reason {
+                    FinishDecl::EndOfBody => None,
+                    _ => Some(FinishReason::Stop),
+                },
+                Scenario::TruncatedMidGeneration
+                | Scenario::ErrorMidGeneration
+                | Scenario::ErrorAfterStopReason
+                | Scenario::CancelMidGeneration
+                | Scenario::CancelAfterStopReason
+                | Scenario::FragmentedToolName => None,
             }
         }
 
@@ -1457,6 +1570,7 @@ mod tests {
                 | Scenario::TruncatedMidGeneration
                 | Scenario::ErrorMidGeneration
                 | Scenario::ErrorAfterStopReason
+                | Scenario::ErrorAfterTerminalEvent
                 | Scenario::CancelMidGeneration
                 | Scenario::CancelAfterStopReason
                 | Scenario::FragmentedToolName
@@ -1796,7 +1910,7 @@ mod tests {
             .iter()
             .map(|(sc, r)| (subject.name, *sc, *r, "SMA-1"))
             .collect();
-        assert_conforms_with(subject, DECLINED, &rows).await;
+        assert_conforms_with(subject, DECLINED, &rows, END_OF_BODY_TERMINATION).await;
     }
 
     /// An uncaptured pair that no row pins is an escape hatch.
@@ -1899,6 +2013,218 @@ mod tests {
             }
             other => panic!("expected InsufficientEvidence, got {other:?}"),
         }
+    }
+
+    /// The floor result for `ErrorAfterTerminalEvent` on `events`.
+    fn terminal_floor(
+        events: &[Result<ModelEvent, ModelError>],
+        finish_reason: Option<FinishReason>,
+    ) -> Option<Violation> {
+        crate::floor_violation(
+            Scenario::ErrorAfterTerminalEvent,
+            events,
+            TOOL_NAME,
+            finish_reason,
+            None,
+            &[],
+        )
+    }
+
+    fn delta() -> Result<ModelEvent, ModelError> {
+        Ok(ModelEvent::TokenDelta { text: "hi".into() })
+    }
+
+    fn usage_event() -> Result<ModelEvent, ModelError> {
+        Ok(ModelEvent::Usage {
+            input_tokens: 7,
+            output_tokens: 3,
+            cached_input_tokens: None,
+            cache_creation_input_tokens: None,
+            reasoning_tokens: None,
+        })
+    }
+
+    fn finish_event(reason: FinishReason) -> Result<ModelEvent, ModelError> {
+        Ok(ModelEvent::Finish { reason })
+    }
+
+    /// Assert that `violation` is an `InsufficientEvidence` with `needle` in
+    /// its text.
+    fn assert_insufficient(violation: Option<Violation>, needle: &str) {
+        match violation {
+            Some(Violation::InsufficientEvidence(text)) => {
+                assert!(text.contains(needle), "{text}")
+            }
+            other => panic!("expected InsufficientEvidence, got {other:?}"),
+        }
+    }
+
+    /// In-band termination: a complete turn and no `Err` is the good shape.
+    #[test]
+    fn terminal_event_in_band_complete_turn_passes_its_floor() {
+        let events = vec![delta(), usage_event(), finish_event(FinishReason::Stop)];
+        assert_eq!(terminal_floor(&events, Some(FinishReason::Stop)), None);
+    }
+
+    /// The SMA-891/892 shape passes the floor, so `classify` names it.
+    #[test]
+    fn terminal_event_in_band_err_after_finish_reaches_classify() {
+        let events = vec![
+            delta(),
+            usage_event(),
+            finish_event(FinishReason::Stop),
+            Err(ModelError::Unavailable),
+        ];
+        assert_eq!(terminal_floor(&events, Some(FinishReason::Stop)), None);
+        assert_eq!(
+            classify(&events, Scenario::ErrorAfterTerminalEvent, false),
+            Some(Violation::EventAfterFinish)
+        );
+    }
+
+    /// An in-band subject that lost its `Finish` to the cut fails.
+    #[test]
+    fn terminal_event_in_band_without_finish_fails() {
+        let events = vec![delta(), usage_event(), Err(ModelError::Unavailable)];
+        assert_eq!(
+            terminal_floor(&events, Some(FinishReason::Stop)),
+            Some(Violation::NoFinishAtTerminalEvent)
+        );
+    }
+
+    /// The script carries usage, so a stream with none served other bytes.
+    #[test]
+    fn terminal_event_in_band_without_usage_fails() {
+        let events = vec![delta(), finish_event(FinishReason::Stop)];
+        assert_insufficient(
+            terminal_floor(&events, Some(FinishReason::Stop)),
+            "no Usage",
+        );
+    }
+
+    /// The `Finish` carries the declared reason.
+    #[test]
+    fn terminal_event_in_band_wrong_reason_fails() {
+        let events = vec![
+            delta(),
+            usage_event(),
+            finish_event(FinishReason::ToolCalls),
+        ];
+        assert_eq!(
+            terminal_floor(&events, Some(FinishReason::Stop)),
+            Some(Violation::FinishReasonMismatch {
+                expected: FinishReason::Stop,
+                observed: FinishReason::ToolCalls,
+            })
+        );
+    }
+
+    /// End-of-body termination: an `Err` and no `Finish` is the good shape.
+    #[test]
+    fn terminal_event_end_of_body_err_without_finish_passes_its_floor() {
+        let events = vec![delta(), usage_event(), Err(ModelError::Unavailable)];
+        assert_eq!(terminal_floor(&events, None), None);
+    }
+
+    /// End-of-body termination: a clean end means the cut was not read.
+    #[test]
+    fn terminal_event_end_of_body_clean_end_fails() {
+        let events = vec![delta(), usage_event()];
+        assert_insufficient(
+            terminal_floor(&events, None),
+            "read as a clean end-of-stream",
+        );
+    }
+
+    /// End-of-body termination: a `Finish` with no `Err` means the table is
+    /// stale.
+    #[test]
+    fn terminal_event_end_of_body_with_finish_names_the_table() {
+        let events = vec![delta(), usage_event(), finish_event(FinishReason::Stop)];
+        assert_insufficient(terminal_floor(&events, None), "END_OF_BODY_TERMINATION");
+    }
+
+    /// End-of-body termination: `[.., Finish, Err]` is left to `classify`.
+    #[test]
+    fn terminal_event_end_of_body_err_after_finish_reaches_classify() {
+        let events = vec![
+            delta(),
+            usage_event(),
+            finish_event(FinishReason::Stop),
+            Err(ModelError::Unavailable),
+        ];
+        assert_eq!(terminal_floor(&events, None), None);
+        assert_eq!(
+            classify(&events, Scenario::ErrorAfterTerminalEvent, false),
+            Some(Violation::EventAfterFinish)
+        );
+    }
+
+    /// The generic "Err outside an error scenario" floor still fires for
+    /// `CleanStop`.
+    #[test]
+    fn an_err_after_finish_in_clean_stop_still_fails_its_floor() {
+        let events = vec![
+            delta(),
+            usage_event(),
+            finish_event(FinishReason::Stop),
+            Err(ModelError::Unavailable),
+        ];
+        let violation = crate::floor_violation(
+            Scenario::CleanStop,
+            &events,
+            TOOL_NAME,
+            Some(FinishReason::Stop),
+            None,
+            &[],
+        );
+        assert_insufficient(violation, "an Err outside an error scenario");
+    }
+
+    /// The SMA-891/892 shape through the harness is classified, not floored.
+    #[tokio::test]
+    #[should_panic(expected = "ErrorAfterTerminalEvent — EventAfterFinish")]
+    async fn an_err_after_the_terminal_event_is_classified_not_floored() {
+        let after_finish = || {
+            vec![
+                delta(),
+                usage_event(),
+                finish_event(FinishReason::Stop),
+                Err(ModelError::Unavailable),
+            ]
+        };
+        let subject = Subject {
+            substitute: Some((Scenario::ErrorAfterTerminalEvent, Box::new(after_finish))),
+            ..Subject::conforming("anthropic")
+        };
+        assert_conforms(&subject).await;
+    }
+
+    /// A subject that declares end-of-body termination needs a reviewed row.
+    #[tokio::test]
+    #[should_panic(expected = "but has no row in END_OF_BODY_TERMINATION")]
+    async fn an_unpinned_end_of_body_declaration_fails() {
+        let cut = || vec![delta(), usage_event(), Err(ModelError::Unavailable)];
+        let subject = Subject {
+            finish_reason: FinishDecl::EndOfBody,
+            substitute: Some((Scenario::ErrorAfterTerminalEvent, Box::new(cut))),
+            ..Subject::conforming("openai/chat")
+        };
+        assert_conforms_with(&subject, DECLINED, &[], &[]).await;
+    }
+
+    /// A pinned row for a subject that has in-band termination is stale.
+    #[tokio::test]
+    #[should_panic(expected = "has a row in END_OF_BODY_TERMINATION but did not declare")]
+    async fn a_stale_end_of_body_row_fails() {
+        let subject = Subject::conforming("openai/chat");
+        assert_conforms_with(
+            &subject,
+            DECLINED,
+            &[],
+            &[("openai/chat", "the end of the body is the terminator")],
+        )
+        .await;
     }
 
     /// The call that the conforming reasoning sequence carries.

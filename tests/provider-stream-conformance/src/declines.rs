@@ -1,5 +1,5 @@
-//! The pinned decline set (`DECLINED`) and the pinned uncaptured set
-//! (`UNCAPTURED`).
+//! The pinned decline set (`DECLINED`), the pinned uncaptured set
+//! (`UNCAPTURED`) and the pinned end-of-body set (`END_OF_BODY_TERMINATION`).
 
 use crate::Scenario;
 
@@ -162,6 +162,18 @@ pub const UNCAPTURED: &[(&str, Scenario, &str, &str)] = &[
     ),
 ];
 
+/// Every subject whose wire has no in-band terminal event, with its reason.
+/// For `ErrorAfterTerminalEvent`, such a subject declares no `FinishReason`,
+/// and its stream must end with an `Err` and no `Finish`.
+///
+/// Like [`DECLINED`], the suite checks it in both directions. A subject cannot
+/// move between in-band and end-of-body termination with a one-line change in
+/// a match arm. The change needs a reviewed edit to this table.
+pub const END_OF_BODY_TERMINATION: &[(&str, &str)] = &[(
+    "gemini",
+    "the wire has no in-band terminal event; the end of the body is the terminator",
+)];
+
 /// The scenarios that [`UNCAPTURED`] may name. Moving an older scenario into
 /// the table needs a reviewed edit to this list.
 #[cfg(test)]
@@ -208,6 +220,18 @@ mod tests {
                 REGISTERED_SUBJECTS.contains(subject),
                 "DECLINED names {subject:?} for {scenario:?} ({reason:?}), which is not a \
                  registered subject name ({REGISTERED_SUBJECTS:?}) — check for a typo"
+            );
+        }
+    }
+
+    /// A typo'd subject in `END_OF_BODY_TERMINATION` would never be compared.
+    #[test]
+    fn every_end_of_body_subject_is_registered() {
+        for (subject, reason) in END_OF_BODY_TERMINATION {
+            assert!(
+                REGISTERED_SUBJECTS.contains(subject),
+                "END_OF_BODY_TERMINATION names {subject:?} ({reason:?}), which is not a \
+                 registered subject name ({REGISTERED_SUBJECTS:?})"
             );
         }
     }
