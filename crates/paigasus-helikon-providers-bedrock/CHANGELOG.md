@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-bedrock-v0.5.1...paigasus-helikon-providers-bedrock-v0.5.2) - 2026-12-05
+
+### Fixed
+
+- *(providers)* SMA-881 map nova 1 argument names back to their declared names ([#432](https://github.com/SMK1085/paigasus-helikon/pull/432))
+- *(providers)* SMA-891 give no stream error after the terminal event in anthropic and bedrock ([#435](https://github.com/SMK1085/paigasus-helikon/pull/435))
+- *(providers)* SMA-866 give no bedrock stream item after the terminal event ([#431](https://github.com/SMK1085/paigasus-helikon/pull/431))
+
 ## [0.5.1](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-bedrock-v0.5.0...paigasus-helikon-providers-bedrock-v0.5.1) - 2026-12-04
 
 ### Fixed
