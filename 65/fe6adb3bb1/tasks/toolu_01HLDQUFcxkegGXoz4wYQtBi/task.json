@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01HLDQUFcxkegGXoz4wYQtBi",
+  "agent_id": "a50b44b31dc7f1222",
+  "subagent_type": "general-purpose",
+  "task_description": "Implement Task 4: Responses switch",
+  "token_usage": {
+    "input_tokens": 22,
+    "cache_creation_tokens": 90052,
+    "cache_read_tokens": 907068,
+    "output_tokens": 9993,
+    "api_call_count": 11
+  },
+  "started_at": "2026-12-06T00:35:37.727725+01:00",
+  "completed_at": "2026-12-06T00:38:38.546225+01:00"
+}
