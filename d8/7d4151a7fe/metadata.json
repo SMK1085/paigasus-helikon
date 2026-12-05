@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "d87d4151a7fe",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-881-bedrock-nova-1-removes-leading-underscores",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-bedrock/README.md",
+    "docs/superpowers/plans/2026-12-05-sma-881-nova-1-leading-underscore-argument-names.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/d8/7d4151a7fe/0/metadata.json",
+      "transcript": "/d8/7d4151a7fe/0/full.jsonl",
+      "compact_transcript": "/d8/7d4151a7fe/0/transcript.jsonl",
+      "content_hash": "/d8/7d4151a7fe/0/content_hash.txt",
+      "prompt": "/d8/7d4151a7fe/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 42,
+    "cache_creation_tokens": 22675,
+    "cache_read_tokens": 5000049,
+    "output_tokens": 8658,
+    "api_call_count": 16,
+    "subagent_tokens": {
+      "input_tokens": 22,
+      "cache_creation_tokens": 148376,
+      "cache_read_tokens": 683971,
+      "output_tokens": 7484,
+      "api_call_count": 11
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 100,
+    "layers": {
+      "betterleaks": 10,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 240,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
