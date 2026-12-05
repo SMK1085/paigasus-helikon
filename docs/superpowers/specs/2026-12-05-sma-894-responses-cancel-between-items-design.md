@@ -3,8 +3,10 @@
 Linear: [SMA-894](https://linear.app/smaschek/issue/SMA-894). Found in the
 SMA-892 spec challenge (PR #438). Related: SMA-891 (PR #435).
 
-Parts marked "recommended, pending Gate 1" are decisions that Sven must
-confirm.
+Parts marked "decided by Sven at Gate 1 (2026-12-06)" are decisions that Sven made at Gate 1. He
+accepted every recommended answer. The PR text says that the Chat `Finish`
+fix matters only for OpenAI-compatible servers that send a tool call with no
+`arguments` fragment (decided by Sven at Gate 1 (2026-12-06)).
 
 ## Intent
 
@@ -85,8 +87,8 @@ Notes on the table:
 
 - After the consumer cancels, the OpenAI Responses stream gives no more items.
   This includes the items of one SSE event.
-- The same for the OpenAI Chat loop, in the same crate. (Recommended, pending
-  Gate 1. The ticket asks to check Chat. The gap there is real and the fix is
+- The same for the OpenAI Chat loop, in the same crate. (decided by Sven at Gate 1 (2026-12-06).
+  The ticket asks to check Chat. The gap there is real and the fix is
   the same two lines.)
 - A test for each loop shows the fix. Each test fails on `main`.
 
@@ -112,7 +114,7 @@ Notes on the table:
 
 ## Approaches
 
-**A. Check before each yield in the batch loops (recommended, pending Gate 1).**
+**A. Check before each yield in the batch loops (decided by Sven at Gate 1 (2026-12-06)).**
 Add `if cancel.is_cancelled() { return; }` before each `yield Ok(ev)` inside a
 `for` loop over a batch. This is the Anthropic and Bedrock pattern, and the
 pattern the ticket names. The change is local to the yield path: one line per
@@ -246,7 +248,9 @@ tests, must stay green. They show that an uncancelled stream still ends with
   the `is_cancelled` check before each `yield Ok(..)` that is inside a loop
   over a batch. SMA-893 also touches the Chat backend; the same rule applies
   there.
-- **Build order (recommended):** merge SMA-894 first. It is three lines and a
+- **Build order (decided by Sven at Gate 1 (2026-12-06)):** SMA-894 builds in parallel with SMA-895 (no
+  shared files). SMA-893 builds after SMA-894 and rebases on its branch.
+  The original recommendation was: merge SMA-894 first. It is three lines and a
   test file, so it is the fastest to review. SMA-893 and SMA-896 then rebase
   onto it and keep the check. If they merge first, SMA-894 rebases and puts the
   check into their new loop. The test in `tests/cancellation.rs` goes through
@@ -259,7 +263,7 @@ The suite declines `CancelAfterStopReason` for openai/responses with the reason
 server holds back the next wire chunk (a wire gate). On this wire `Usage` and
 `Finish` come from one event, so no wire gate can fall between them. That
 reason stays true after this fix. So this fix does not change the decline
-(recommended, pending Gate 1).
+(decided by Sven at Gate 1 (2026-12-06)).
 
 To test the in-batch window for every subject, the suite needs a different
 mode: cancel when the consumer receives a given item. That is new harness work,
@@ -268,7 +272,7 @@ event (its design, section 6.1), because Anthropic emits `Usage` from
 `message_start` (`tests/provider-stream-conformance/src/lib.rs`, around lines
 336-344). So such a mode must choose the item per subject. See "Follow-ups".
 
-## Follow-ups (not in this change, not filed yet)
+## Follow-ups (not in this change)
 
 1. `providers-litellm`: the same gaps as openai Chat. `finish()` flushes
    buffered tool names before `Finish`, and `consume` gives several items.
@@ -283,8 +287,7 @@ event (its design, section 6.1), because Anthropic emits `Usage` from
    X", with X chosen per subject), so that every subject is tested for the
    in-batch window.
 
-Recommended: one Linear issue for 1 and 2 together, and one for 3. They are
-listed as an open question for Gate 1.
+One Linear issue for 1 and 2 together, and one for 3 (decided by Sven at Gate 1 (2026-12-06)).
 
 ## Left to the builder
 
