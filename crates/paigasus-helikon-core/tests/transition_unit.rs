@@ -1457,33 +1457,35 @@ fn call_model_request_carries_ctx_tool_choice() {
         other => panic!("expected CallModel, got {other:?}"),
     }
 
-    // After a tool-results input.
-    let state = LoopState::ExecutingTools {
-        calls: vec![ToolCallRequest {
-            call_id: "1".into(),
-            name: "a".into(),
-            args: serde_json::json!({}),
-        }],
-        turn: 0,
-        usage: TokenUsage::default(),
-    };
-    let mut settings = ModelSettings::new();
-    settings.tool_choice = Some(ToolChoice::Auto);
-    let conversation = vec![];
-    let outcome = transition(
-        &state,
-        TransitionInput::ToolResults {
-            outcomes: vec![ToolCallOutcome {
+    // After a tool-results input, for both settings.
+    for choice in [ToolChoice::None, ToolChoice::Auto] {
+        let state = LoopState::ExecutingTools {
+            calls: vec![ToolCallRequest {
                 call_id: "1".into(),
-                result: Ok(vec![ContentPart::Text { text: "ok".into() }]),
+                name: "a".into(),
+                args: serde_json::json!({}),
             }],
-        },
-        &ctx_with(16, &conversation, &settings),
-    );
-    match &outcome.next_action {
-        NextAction::CallModel { request } => {
-            assert_eq!(request.model_settings.tool_choice, Some(ToolChoice::Auto));
+            turn: 0,
+            usage: TokenUsage::default(),
+        };
+        let mut settings = ModelSettings::new();
+        settings.tool_choice = Some(choice.clone());
+        let conversation = vec![];
+        let outcome = transition(
+            &state,
+            TransitionInput::ToolResults {
+                outcomes: vec![ToolCallOutcome {
+                    call_id: "1".into(),
+                    result: Ok(vec![ContentPart::Text { text: "ok".into() }]),
+                }],
+            },
+            &ctx_with(16, &conversation, &settings),
+        );
+        match &outcome.next_action {
+            NextAction::CallModel { request } => {
+                assert_eq!(request.model_settings.tool_choice, Some(choice));
+            }
+            other => panic!("expected CallModel, got {other:?}"),
         }
-        other => panic!("expected CallModel, got {other:?}"),
     }
 }
