@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01TYMJBmqpYjyGvnckwFFLn6",
+  "agent_id": "a852b5a9a3678f73a",
+  "subagent_type": "general-purpose",
+  "task_description": "Pipeline SMA-893 to Gate 1",
+  "token_usage": {
+    "input_tokens": 82,
+    "cache_creation_tokens": 137897,
+    "cache_read_tokens": 4303567,
+    "output_tokens": 29733,
+    "api_call_count": 39
+  },
+  "started_at": "2026-12-05T23:56:46.215678+01:00",
+  "completed_at": "2026-12-06T00:02:24.521835+01:00"
+}
