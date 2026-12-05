@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "03e2f1f4107c",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-894-openai-responses-yields-finish-after-a",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "docs/superpowers/plans/2026-12-05-sma-894-responses-cancel-between-items.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/03/e2f1f4107c/0/metadata.json",
+      "transcript": "/03/e2f1f4107c/0/full.jsonl",
+      "compact_transcript": "/03/e2f1f4107c/0/transcript.jsonl",
+      "content_hash": "/03/e2f1f4107c/0/content_hash.txt",
+      "prompt": "/03/e2f1f4107c/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 20,
+    "cache_creation_tokens": 21559,
+    "cache_read_tokens": 1653143,
+    "output_tokens": 9902,
+    "api_call_count": 6,
+    "subagent_tokens": {
+      "input_tokens": 140,
+      "cache_creation_tokens": 823036,
+      "cache_read_tokens": 10131734,
+      "output_tokens": 64572,
+      "api_call_count": 59
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 184,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 184,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
