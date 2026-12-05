@@ -3712,6 +3712,26 @@ mod tests {
         assert_last_finish(&out, FinishReason::Length);
     }
 
+    /// HAND-AUTHORED: terminal-paths row 2, named case. A held block with zero
+    /// deltas and no block stop still gets its name before `Finish(ToolCalls)`.
+    #[test]
+    fn held_zero_delta_block_without_stop_is_named_before_tool_calls() {
+        let out = run_held(
+            false,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_1", "x_tool"),
+                message_stop(StopReason::ToolUse),
+                metadata(10, 5, None),
+            ],
+        );
+        let deltas = tool_deltas(&out);
+        assert_eq!(deltas.len(), 1, "{out:?}");
+        assert_eq!(deltas[0].0.as_deref(), Some("_x_tool"));
+        assert_eq!(deltas[0].1, "");
+        assert_last_finish(&out, FinishReason::ToolCalls);
+    }
+
     /// HAND-AUTHORED: terminal-paths row 3. A held synthesized block with no
     /// block stop.
     #[test]
@@ -3729,6 +3749,30 @@ mod tests {
         let texts = token_texts(&out);
         assert_eq!(texts.len(), 1, "{out:?}");
         assert_eq!(json(&texts[0]), serde_json::json!({"_id":"a"}));
+        assert_last_finish(&out, FinishReason::Stop);
+    }
+
+    /// HAND-AUTHORED: a delta after the flush of a held synthesized block is a
+    /// plain token delta. It is not renamed.
+    #[test]
+    fn late_delta_after_held_synthesized_flush_is_a_token_delta() {
+        let out = run_held(
+            true,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_s", SYNTHESIZED_TOOL_NAME),
+                tool_delta(0, r#"{"id":"a"}"#),
+                content_block_stop(0),
+                tool_delta(0, "x"),
+                message_stop(StopReason::ToolUse),
+                metadata(10, 5, None),
+            ],
+        );
+        let texts = token_texts(&out);
+        assert_eq!(texts.len(), 2, "{out:?}");
+        assert_eq!(json(&texts[0]), serde_json::json!({"_id":"a"}));
+        assert_eq!(texts[1], "x");
+        assert!(tool_deltas(&out).is_empty(), "{out:?}");
         assert_last_finish(&out, FinishReason::Stop);
     }
 
@@ -3775,12 +3819,6 @@ mod tests {
             ],
         );
         assert!(out.last().unwrap().is_err(), "{out:?}");
-        assert!(
-            !tool_deltas(&out)
-                .iter()
-                .any(|(_, args)| args.contains("_id")),
-            "{out:?}"
-        );
         assert!(tool_deltas(&out).is_empty(), "{out:?}");
         assert!(token_texts(&out).is_empty(), "{out:?}");
     }
