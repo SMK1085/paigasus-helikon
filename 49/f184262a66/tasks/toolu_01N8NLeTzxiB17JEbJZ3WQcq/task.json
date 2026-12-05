@@ -1,0 +1,18 @@
+{
+  "tool_use_id": "toolu_01N8NLeTzxiB17JEbJZ3WQcq",
+  "agent_id": "a961a92f68f31df71",
+  "task_description": "Doc fix: reset rule in spec/plan",
+  "files": [
+    "docs/superpowers/plans/2026-12-05-sma-865-zero-arg-structured-output.md",
+    "docs/superpowers/specs/2026-12-05-sma-865-zero-arg-structured-output-design.md"
+  ],
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 87713,
+    "cache_read_tokens": 231445,
+    "output_tokens": 2884,
+    "api_call_count": 4
+  },
+  "started_at": "2026-12-05T23:32:21.055074+01:00",
+  "completed_at": "2026-12-05T23:32:36.932547+01:00"
+}

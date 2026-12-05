@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01Te9a4njYinrjGPaWgv3fpw",
+  "agent_id": "a15977087af9973ea",
+  "task_description": "Final-review fix wave SMA-865",
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 77050,
+    "cache_read_tokens": 641894,
+    "output_tokens": 5822,
+    "api_call_count": 9
+  },
+  "started_at": "2026-12-05T23:18:58.338156+01:00",
+  "completed_at": "2026-12-05T23:20:01.096037+01:00"
+}

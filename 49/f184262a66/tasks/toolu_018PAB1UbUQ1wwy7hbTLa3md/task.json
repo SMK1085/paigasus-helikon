@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_018PAB1UbUQ1wwy7hbTLa3md",
+  "agent_id": "a426aa94c91eca73b",
+  "task_description": "Fix synthesized restart edge case",
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 67140,
+    "cache_read_tokens": 377073,
+    "output_tokens": 3996,
+    "api_call_count": 6
+  },
+  "started_at": "2026-12-05T23:27:22.559604+01:00",
+  "completed_at": "2026-12-05T23:28:12.011853+01:00"
+}
