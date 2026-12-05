@@ -4357,6 +4357,7 @@ dependencies = [
  "async-openai",
  "async-stream",
  "async-trait",
+ "eventsource-stream",
  "futures-core",
  "futures-util",
  "insta",

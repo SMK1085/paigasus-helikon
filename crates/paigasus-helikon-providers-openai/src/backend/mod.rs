@@ -2,3 +2,4 @@
 pub(crate) mod chat;
 pub(crate) mod event;
 pub(crate) mod responses;
+pub(crate) mod transport;
