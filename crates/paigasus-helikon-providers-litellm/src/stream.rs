@@ -1019,6 +1019,16 @@ mod tests {
     }
 
     #[test]
+    fn usage_null_top_level_falls_back_to_details() {
+        let got = cache_write_of(serde_json::json!({
+            "prompt_tokens": 10, "completion_tokens": 4,
+            "cache_creation_input_tokens": null,
+            "prompt_tokens_details": {"cache_write_tokens": 5}
+        }));
+        assert_eq!(got, Some(5));
+    }
+
+    #[test]
     fn usage_without_cache_write_fields_maps_none() {
         let got = cache_write_of(serde_json::json!({
             "prompt_tokens": 10, "completion_tokens": 4,

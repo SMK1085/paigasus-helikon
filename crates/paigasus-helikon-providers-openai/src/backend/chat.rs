@@ -904,8 +904,12 @@ mod tests {
     }
 
     fn cache_write_of(details: serde_json::Value) -> Option<u32> {
+        cache_write_of_chunk(usage_chunk(details))
+    }
+
+    fn cache_write_of_chunk(chunk: CreateChatCompletionStreamResponse) -> Option<u32> {
         let mut t = ChatTranslator::new();
-        match &t.consume(usage_chunk(details))[0] {
+        match &t.consume(chunk)[0] {
             ModelEvent::Usage {
                 cache_creation_input_tokens,
                 ..
@@ -935,6 +939,18 @@ mod tests {
             cache_write_of(serde_json::json!({"cached_tokens": 3})),
             None
         );
+    }
+
+    /// `prompt_tokens_details` missing entirely: `None`.
+    #[test]
+    fn usage_without_prompt_tokens_details_maps_none() {
+        let chunk = serde_json::from_value(serde_json::json!({
+            "id": "c1", "object": "chat.completion.chunk", "created": 0,
+            "model": "m", "choices": [],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14}
+        }))
+        .expect("valid usage chunk");
+        assert_eq!(cache_write_of_chunk(chunk), None);
     }
 
     fn make_chunk(

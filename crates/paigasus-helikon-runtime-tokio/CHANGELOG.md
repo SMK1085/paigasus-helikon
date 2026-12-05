@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- End a run with `RunError::Cancelled` when the cancel token fires during the session load. Before, a hung session read blocked the cancel.
+- End a run with `RunError::Cancelled` when the cancel token fires during the session load. The run does not append its input to the session. Before, a hung session read blocked the cancel.
 
 ## [0.4.1](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-tokio-v0.4.0...paigasus-helikon-runtime-tokio-v0.4.1) - 2026-12-04
 
