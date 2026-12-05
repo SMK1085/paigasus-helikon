@@ -85,7 +85,7 @@ Sven picked approach 1 on 2026-12-05.
   that emits a `TokenDelta`, from any block: text blocks, synthesized deltas
   before or after a block stop, and the synthesized return of `flush_held`.
 - **Synthesized block closed:** a translator fact that becomes `true` when a
-  block stop arrives for the index of a synthesized block.
+  block stop arrives for the index of a synthesized block. It becomes `false` again when a new synthesized block starts. So a restarted synthesized block with no block stop gives no `{}`.
 
 ### Condition
 
