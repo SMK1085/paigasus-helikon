@@ -96,7 +96,10 @@ fn controlled(
 /// ready, still starts the run. The run then ends `Cancelled` and its
 /// finalize step records the close-out of open deferrals on a resume (the
 /// `prefired_cancel_on_*resume*` tests pin this). Only a cancel that fires
-/// while the load is still pending skips the run and appends nothing.
+/// while the load is still pending, and wins the select, skips the run and
+/// appends nothing. A cancel that races a load that becomes ready can still
+/// start the run, and the run can append its input. After
+/// `RunError::Cancelled`, a caller must not assume that no append happened.
 async fn load_unless_cancelled(
     cancel: &CancellationToken,
     load: impl std::future::Future<Output = Result<Loaded, RunError>>,
