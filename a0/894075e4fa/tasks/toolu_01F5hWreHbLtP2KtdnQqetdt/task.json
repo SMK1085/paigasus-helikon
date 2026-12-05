@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01F5hWreHbLtP2KtdnQqetdt",
+  "agent_id": "a61043cfdb006833e",
+  "subagent_type": "general-purpose",
+  "task_description": "Preserve raw values in restore",
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 79355,
+    "cache_read_tokens": 362591,
+    "output_tokens": 3309,
+    "api_call_count": 6
+  },
+  "started_at": "2026-12-05T13:05:45.36038+01:00",
+  "completed_at": "2026-12-05T13:06:44.131151+01:00"
+}

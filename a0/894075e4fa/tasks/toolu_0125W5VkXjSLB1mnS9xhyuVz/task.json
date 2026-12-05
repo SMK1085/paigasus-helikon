@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_0125W5VkXjSLB1mnS9xhyuVz",
+  "agent_id": "a0c95b2eaaac881d7",
+  "task_description": "Rebase SMA-881 onto main",
+  "token_usage": {
+    "input_tokens": 48,
+    "cache_creation_tokens": 86121,
+    "cache_read_tokens": 1997376,
+    "output_tokens": 9334,
+    "api_call_count": 24
+  },
+  "started_at": "2026-12-05T15:07:41.571616+01:00",
+  "completed_at": "2026-12-05T15:11:42.164807+01:00"
+}
