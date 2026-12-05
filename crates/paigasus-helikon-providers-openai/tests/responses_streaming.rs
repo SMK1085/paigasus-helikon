@@ -21,6 +21,8 @@ const ZERO_ARGS: &str = include_str!("fixtures/responses_tool_call_zero_args.txt
 const FAILED_AFTER_COMPLETED: &str = include_str!("fixtures/responses_failed_after_completed.txt");
 const ERROR_AFTER_COMPLETED: &str = include_str!("fixtures/responses_error_after_completed.txt");
 const DELTA_AFTER_COMPLETED: &str = include_str!("fixtures/responses_delta_after_completed.txt");
+const UNKNOWN_AFTER_COMPLETED: &str =
+    include_str!("fixtures/responses_unknown_after_completed.txt");
 
 /// No Responses fixture may carry a `data: [DONE]` line: the OpenAI
 /// Responses API does not send one (SMA-585; captures on 2026-08-22 and
@@ -42,6 +44,10 @@ fn no_responses_fixture_carries_a_done_sentinel() {
         ),
         ("responses_error_after_completed.txt", ERROR_AFTER_COMPLETED),
         ("responses_delta_after_completed.txt", DELTA_AFTER_COMPLETED),
+        (
+            "responses_unknown_after_completed.txt",
+            UNKNOWN_AFTER_COMPLETED,
+        ),
     ] {
         assert!(
             !fixture
@@ -377,4 +383,29 @@ async fn delta_after_completed_gives_nothing_after_finish() {
         })
         .collect();
     assert_eq!(tokens, ["Hello"], "{events:#?}");
+}
+
+/// SMA-892: an event of an unknown type after `Finish` gives a stream error in
+/// async-openai. The loop must drop it. One `TokenDelta`, one `Finish`, no `Err`.
+#[tokio::test]
+async fn unknown_event_after_completed_gives_no_err() {
+    let events = run(UNKNOWN_AFTER_COMPLETED).await;
+    assert!(
+        !events.iter().any(|r| r.is_err()),
+        "no Err may follow Finish: {events:#?}"
+    );
+    assert!(
+        matches!(
+            events.last(),
+            Some(Ok(ModelEvent::Finish {
+                reason: FinishReason::Stop
+            }))
+        ),
+        "{events:#?}"
+    );
+    let tokens = events
+        .iter()
+        .filter(|r| matches!(r, Ok(ModelEvent::TokenDelta { .. })))
+        .count();
+    assert_eq!(tokens, 1, "{events:#?}");
 }

@@ -34,6 +34,10 @@ use crate::translate::{request::to_responses_input, tools::to_strict_schema};
 /// Cancellation via [`CancellationToken`] is honoured at both the initial
 /// request future and each poll of the upstream SSE stream (`tokio::select!`
 /// biased toward the cancel arm).
+///
+/// A stream error goes through [`ResponsesTranslator::gate_stream_error`]. After
+/// the terminal event the loop drops it and keeps reading until the stream ends
+/// (SMA-892).
 pub(crate) async fn invoke(
     model: &OpenAiModel,
     request: ModelRequest,
@@ -70,8 +74,14 @@ pub(crate) async fn invoke(
             match next {
                 None => return,
                 Some(Err(e)) => {
-                    yield Err(map_openai_error(e));
-                    return;
+                    let source = openai_error_source(&e);
+                    match translator.gate_stream_error(map_openai_error(e), source) {
+                        Some(e) => {
+                            yield Err(e);
+                            return;
+                        }
+                        None => continue,
+                    }
                 }
                 Some(Ok(event)) => match translator.consume(event) {
                     Ok(events) => {
@@ -89,6 +99,22 @@ pub(crate) async fn invoke(
     };
 
     Ok(Box::pin(s))
+}
+
+/// Name the `OpenAIError` variant for the log. Never returns the error text.
+fn openai_error_source(e: &async_openai::error::OpenAIError) -> &'static str {
+    use async_openai::error::OpenAIError;
+    match e {
+        OpenAIError::Reqwest(_) => "reqwest",
+        OpenAIError::ApiError(_) => "api_error",
+        OpenAIError::JSONDeserialize(..) => "json_deserialize",
+        OpenAIError::FileSaveError(_) => "file_save_error",
+        OpenAIError::FileReadError(_) => "file_read_error",
+        OpenAIError::StreamError(_) => "stream_error",
+        OpenAIError::InvalidArgument(_) => "invalid_argument",
+        #[allow(unreachable_patterns)]
+        _ => "unknown",
+    }
 }
 
 /// Build the typed request for the Responses API.
@@ -512,6 +538,41 @@ impl ResponsesTranslator {
             Ok(_) => {}
         }
         result
+    }
+
+    /// Gate a stream error from the upstream.
+    ///
+    /// Before the terminal event, the error is returned and the translator
+    /// counts it as terminal. After the terminal event, the error is dropped
+    /// and `None` is returned. The log line holds the error kind and the
+    /// message length only, never the message (SMA-892).
+    pub(crate) fn gate_stream_error(
+        &mut self,
+        e: ModelError,
+        source: &'static str,
+    ) -> Option<ModelError> {
+        if self.terminal_emitted {
+            let kind = match &e {
+                ModelError::Unavailable => "unavailable",
+                ModelError::RateLimited { .. } => "rate_limited",
+                ModelError::ContextLengthExceeded => "context_length_exceeded",
+                ModelError::Refused { .. } => "refused",
+                ModelError::Rejected { .. } => "rejected",
+                ModelError::Transport(_) => "transport",
+                ModelError::Other(_) => "other",
+                _ => "unknown",
+            };
+            tracing::debug!(
+                target: "paigasus::openai::responses",
+                source,
+                kind,
+                len = e.to_string().len(),
+                "stream error after the terminal event"
+            );
+            return None;
+        }
+        self.terminal_emitted = true;
+        Some(e)
     }
 
     /// Translate one event, without the terminal guard of [`Self::consume`].
@@ -2026,6 +2087,79 @@ mod tests {
                 .map(|l| parse_event(l).event_type().to_owned())
                 .collect();
             assert_eq!(types, expected);
+        }
+    }
+
+    /// SMA-892: before the terminal event the gate gives the error once.
+    #[test]
+    fn gate_before_terminal_gives_error_once() {
+        let mut t = ResponsesTranslator::new();
+        let e = ModelError::Transport("x".into());
+        assert!(matches!(
+            t.gate_stream_error(e, "reqwest"),
+            Some(ModelError::Transport(_))
+        ));
+        let e = ModelError::Transport("y".into());
+        assert!(t.gate_stream_error(e, "reqwest").is_none());
+    }
+
+    /// SMA-892: after `response.completed` the gate drops the error.
+    #[test]
+    fn gate_after_completed_gives_none() {
+        let mut t = ResponsesTranslator::new();
+        t.consume(completed_event("[]")).unwrap();
+        let e = ModelError::Transport("x".into());
+        assert!(t.gate_stream_error(e, "reqwest").is_none());
+    }
+
+    /// SMA-892: after `response.incomplete` the gate drops the error.
+    #[test]
+    fn gate_after_incomplete_gives_none() {
+        let mut t = ResponsesTranslator::new();
+        t.consume(incomplete_event()).unwrap();
+        let e = ModelError::Transport("x".into());
+        assert!(t.gate_stream_error(e, "reqwest").is_none());
+    }
+
+    /// SMA-892: after `response.failed` the gate drops the error.
+    #[test]
+    fn gate_after_failed_gives_none() {
+        let mut t = ResponsesTranslator::new();
+        assert!(t.consume(failed_event()).is_err());
+        let e = ModelError::Transport("x".into());
+        assert!(t.gate_stream_error(e, "reqwest").is_none());
+    }
+
+    /// SMA-892: after an `error` event the gate drops the error.
+    #[test]
+    fn gate_after_error_event_gives_none() {
+        let mut t = ResponsesTranslator::new();
+        assert!(t.consume(error_event()).is_err());
+        let e = ModelError::Transport("x".into());
+        assert!(t.gate_stream_error(e, "reqwest").is_none());
+    }
+
+    /// SMA-892: a gated `Some` is terminal, so `consume` drops later events.
+    #[test]
+    fn gate_some_then_consume_drops_events() {
+        let mut t = ResponsesTranslator::new();
+        let e = ModelError::Transport("x".into());
+        assert!(t.gate_stream_error(e, "reqwest").is_some());
+        assert!(t.consume(text_delta_event()).unwrap().is_empty());
+    }
+
+    /// The unknown-type fixture line does not parse; the other lines do.
+    #[test]
+    fn unknown_fixture_third_line_does_not_parse() {
+        let fixture = include_str!("../../tests/fixtures/responses_unknown_after_completed.txt");
+        let lines: Vec<&str> = fixture
+            .lines()
+            .filter_map(|l| l.strip_prefix("data: "))
+            .collect();
+        assert_eq!(lines.len(), 4);
+        for (i, l) in lines.iter().enumerate() {
+            let parsed = serde_json::from_str::<ResponseStreamEvent>(l);
+            assert_eq!(parsed.is_ok(), i != 2, "line {i}");
         }
     }
 }
