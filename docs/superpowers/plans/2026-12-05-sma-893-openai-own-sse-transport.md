@@ -34,7 +34,7 @@ both. async-openai stays for the request and event types and for
 - A path segment that is a map key is shown only if it matches
   `^[a-z_][a-z0-9_]{0,63}$`; otherwise it is `{}`. (serde_path_to_error
   reports struct fields as map keys too, so this rule keeps field names and
-  hides other keys. This refines the spec's "no map keys" rule.)
+  hides other keys. The spec records the same rule under "Path rendering".)
 - Log targets stay `paigasus::openai::chat` and `paigasus::openai::responses`.
   A parse failure is logged at `debug` level only, with the `ParseFailure`
   fields only.
