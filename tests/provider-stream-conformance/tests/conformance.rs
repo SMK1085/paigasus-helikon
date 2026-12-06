@@ -14,6 +14,13 @@
 //! a per-subject prefix, and it keeps six subjects' worth of near-identical
 //! names from colliding in one flat namespace.
 //!
+//! A new subject also adds a guard test for `ErrorAfterTerminalEvent`. The test
+//! asserts that the script ends with `Ending::Abort`, has no gate, and sends
+//! the bytes of the clean-stop script. A script with `Ending::Clean` passes
+//! without a cut. A subject whose wire has no terminal event (the end of the
+//! body is the terminator) declares `None` for the finish reason of this
+//! scenario. It needs a row in `END_OF_BODY_TERMINATION`.
+//!
 //! Two rules apply to every subject, and both exist because breaking them makes
 //! a check pass without measuring anything:
 //!
@@ -410,14 +417,26 @@ mod bedrock {
             chunks
         };
 
+        // The full stream: through the stop reason, then the usage-bearing
+        // `metadata` event.
+        let clean_stop = || {
+            let mut chunks = through_stop();
+            chunks.push(metadata());
+            chunks
+        };
+
         let (chunks, gate_after, ending) = match scenario {
             // Full stream: deltas, stop reason, then the usage-bearing metadata
             // event after it, then a clean end of body.
-            Scenario::CleanStop => {
-                let mut chunks = through_stop();
-                chunks.push(metadata());
-                (chunks, None, Ending::Clean)
-            }
+            Scenario::CleanStop => (clean_stop(), None, Ending::Clean),
+            // The same bytes as `CleanStop`: the terminal event here is
+            // `metadata`, which comes after `messageStop`. Then the body is
+            // aborted. A TCP reset or a proxy can cut the body after the last
+            // event. The turn is complete, so the translator must not send the
+            // transport error. The stream error gate (`gate_stream_error`)
+            // drops the cut after the terminal event. This depends on the
+            // one-poll abort deferral in `script_frames`.
+            Scenario::ErrorAfterTerminalEvent => (clean_stop(), None, Ending::Abort),
             // The stop reason is observed, then the body simply ends — no
             // `metadata`, so the translator's buffered stop reason has to be
             // flushed by the EOF path in `model.rs` (`translator.finish()`).
@@ -645,10 +664,12 @@ mod bedrock {
                 // `FinishReason::Stop` (`stream.rs`'s `finish_events`). Both of
                 // these scenarios reach a `Finish`: `CleanStop` through the
                 // `Metadata` path, `TruncatedAfterStopReason` through the EOF
-                // flush.
-                Scenario::CleanStop | Scenario::TruncatedAfterStopReason => {
-                    Some(FinishReason::Stop)
-                }
+                // flush. `ErrorAfterTerminalEvent` has the `CleanStop` bytes,
+                // so its turn also ends in a `Finish`, and the abort after
+                // `metadata` adds no `Err`.
+                Scenario::CleanStop
+                | Scenario::TruncatedAfterStopReason
+                | Scenario::ErrorAfterTerminalEvent => Some(FinishReason::Stop),
                 // `"tool_use"` maps to `StopReason::ToolUse` and then to
                 // `FinishReason::ToolCalls`, since this request is not a
                 // structured-output synthesis.
@@ -1539,6 +1560,16 @@ mod bedrock {
         assert_eq!(parsed, declared_record());
     }
 
+    /// `ErrorAfterTerminalEvent` sends the `CleanStop` bytes and then aborts.
+    /// With `Ending::Clean` the scenario would pass without a cut.
+    #[test]
+    fn error_after_terminal_event_script_cuts_after_the_turn() {
+        let cut = script(Scenario::ErrorAfterTerminalEvent).expect("served");
+        assert_eq!(cut.ending, Ending::Abort);
+        assert_eq!(cut.gate_after, None);
+        assert_eq!(cut.chunks, script(Scenario::CleanStop).unwrap().chunks);
+    }
+
     #[tokio::test]
     async fn conforms() {
         assert_conforms(&Bedrock).await;
@@ -1866,18 +1897,30 @@ mod openai_chat {
             chunks
         };
 
+        // The full stream: through the stop reason, then usage, then [DONE].
+        let clean_stop = || {
+            let mut chunks = through_stop();
+            chunks.push(usage_chunk());
+            chunks.push(done());
+            chunks
+        };
+
         let (chunks, gate_after, ending) = match scenario {
             // Full stream: deltas, stop reason, then usage AFTER it, then
             // [DONE] and a clean end of body. Usage-after-finish_reason is
             // the order the SMA-522 LiteLLM proxy capture shows
             // (`chat_text_usage_trailing.txt`) and the exact shape SMA-522
             // got wrong — see the module doc.
-            Scenario::CleanStop => {
-                let mut chunks = through_stop();
-                chunks.push(usage_chunk());
-                chunks.push(done());
-                (chunks, None, Ending::Clean)
-            }
+            Scenario::CleanStop => (clean_stop(), None, Ending::Clean),
+            // The same bytes as `CleanStop`: the terminal event is `data:
+            // [DONE]`. Then the body is aborted. A TCP reset or a proxy can
+            // cut the body after the last event. The turn is complete, so the
+            // driver must not send the transport error. This subject passes
+            // for a plain reason: `async-openai`'s `create_stream` consumes
+            // `[DONE]` and ends iteration (`backend/chat.rs`), so the driver
+            // never reads the cut. This depends on the one-poll abort
+            // deferral in `script_frames`.
+            Scenario::ErrorAfterTerminalEvent => (clean_stop(), None, Ending::Abort),
             // The stop reason is observed, then the body simply ends — no
             // usage, no [DONE] — so the translator's buffered stop reason has
             // to be flushed by the EOF path (`ChatTranslator::finish`).
@@ -2064,9 +2107,9 @@ mod openai_chat {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
-                Scenario::CleanStop | Scenario::TruncatedAfterStopReason => {
-                    Some(FinishReason::Stop)
-                }
+                Scenario::CleanStop
+                | Scenario::TruncatedAfterStopReason
+                | Scenario::ErrorAfterTerminalEvent => Some(FinishReason::Stop),
                 Scenario::ToolCallCleanStop | Scenario::ZeroArgToolCallCleanStop => {
                     Some(FinishReason::ToolCalls)
                 }
@@ -2188,6 +2231,16 @@ mod openai_chat {
         let script = script(Scenario::ZeroArgToolCallCleanStop).expect("served");
         assert_eq!(script.chunks.len(), 5);
         assert_eq!(script.chunks.concat(), ZERO_ARG_RAW);
+    }
+
+    /// `ErrorAfterTerminalEvent` sends the `CleanStop` bytes and then aborts.
+    /// With `Ending::Clean` the scenario would pass without a cut.
+    #[test]
+    fn error_after_terminal_event_script_cuts_after_the_turn() {
+        let cut = script(Scenario::ErrorAfterTerminalEvent).expect("served");
+        assert_eq!(cut.ending, Ending::Abort);
+        assert_eq!(cut.gate_after, None);
+        assert_eq!(cut.chunks, script(Scenario::CleanStop).unwrap().chunks);
     }
 
     #[tokio::test]
@@ -2526,17 +2579,28 @@ mod litellm {
             chunks
         };
 
+        // The full stream: through the stop reason, then usage, then [DONE].
+        let clean_stop = || {
+            let mut chunks = through_stop();
+            chunks.push(usage_chunk());
+            chunks.push(done());
+            chunks
+        };
+
         let (chunks, gate_after, ending) = match scenario {
             // Full stream: deltas, stop reason, then usage AFTER it, then
             // [DONE] and a clean end of body — the order the
             // `text_then_trailing_usage.txt` capture shows (SMA-451 design,
             // Appendix B, probe P1).
-            Scenario::CleanStop => {
-                let mut chunks = through_stop();
-                chunks.push(usage_chunk());
-                chunks.push(done());
-                (chunks, None, Ending::Clean)
-            }
+            Scenario::CleanStop => (clean_stop(), None, Ending::Clean),
+            // The same bytes as `CleanStop`: the terminal event is `data:
+            // [DONE]`. Then the body is aborted. A TCP reset or a proxy can
+            // cut the body after the last event. The turn is complete, so the
+            // driver must not send the transport error. This subject passes
+            // for a plain reason: the driver returns at `[DONE]`
+            // (`litellm/src/model.rs`), so it never reads the cut. This
+            // depends on the one-poll abort deferral in `script_frames`.
+            Scenario::ErrorAfterTerminalEvent => (clean_stop(), None, Ending::Abort),
             // The stop reason is observed, then the body simply ends — no
             // usage, no [DONE] — so the translator's buffered stop reason has
             // to be flushed by the EOF path (`ChatTranslator::finish`).
@@ -2729,9 +2793,9 @@ mod litellm {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
-                Scenario::CleanStop | Scenario::TruncatedAfterStopReason => {
-                    Some(FinishReason::Stop)
-                }
+                Scenario::CleanStop
+                | Scenario::TruncatedAfterStopReason
+                | Scenario::ErrorAfterTerminalEvent => Some(FinishReason::Stop),
                 Scenario::ToolCallCleanStop | Scenario::ZeroArgToolCallCleanStop => {
                     Some(FinishReason::ToolCalls)
                 }
@@ -2882,6 +2946,16 @@ mod litellm {
         let script = script(Scenario::ZeroArgToolCallCleanStop).expect("served");
         assert_eq!(script.chunks.len(), 6);
         assert_eq!(script.chunks.concat(), ZERO_ARG_RAW);
+    }
+
+    /// `ErrorAfterTerminalEvent` sends the `CleanStop` bytes and then aborts.
+    /// With `Ending::Clean` the scenario would pass without a cut.
+    #[test]
+    fn error_after_terminal_event_script_cuts_after_the_turn() {
+        let cut = script(Scenario::ErrorAfterTerminalEvent).expect("served");
+        assert_eq!(cut.ending, Ending::Abort);
+        assert_eq!(cut.gate_after, None);
+        assert_eq!(cut.chunks, script(Scenario::CleanStop).unwrap().chunks);
     }
 
     #[tokio::test]
@@ -3587,6 +3661,14 @@ mod anthropic {
             chunks
         };
 
+        // The full stream: through the populated `message_delta`, then
+        // `message_stop`.
+        let clean_stop = || {
+            let mut chunks = through_stop();
+            chunks.push(message_stop());
+            chunks
+        };
+
         let (chunks, gate_after, ending) = match scenario {
             // Full stream: deltas, then message_delta (stop reason + usage in
             // one event), then message_stop, then a clean end of body — every
@@ -3596,11 +3678,15 @@ mod anthropic {
             // `model` and the delta text are this module's own values, not
             // the fixture's `"msg_01"`/`"claude-sonnet-4-6"`/`"Hello"`/
             // `" world"`.
-            Scenario::CleanStop => {
-                let mut chunks = through_stop();
-                chunks.push(message_stop());
-                (chunks, None, Ending::Clean)
-            }
+            Scenario::CleanStop => (clean_stop(), None, Ending::Clean),
+            // The same bytes as `CleanStop`: the terminal event is
+            // `message_stop`. Then the body is aborted. A TCP reset or a proxy
+            // can cut the body after the last event. The turn is complete, so
+            // the translator must not send the transport error. The stream
+            // error gate (`gate_stream_error`) drops the cut after
+            // `message_stop`. This depends on the one-poll abort deferral in
+            // `script_frames`.
+            Scenario::ErrorAfterTerminalEvent => (clean_stop(), None, Ending::Abort),
             // The exact SMA-531 shape: `message_delta` is observed, then the
             // body simply ends — no `message_stop` — so the translator's
             // buffered stop reason has to be flushed by the EOF path
@@ -3890,9 +3976,11 @@ mod anthropic {
                 // (`stream.rs`'s `finish_or_error`). Both of these scenarios
                 // reach a `Finish`: `CleanStop` through `message_stop`,
                 // `TruncatedAfterStopReason` through the EOF flush.
-                Scenario::CleanStop | Scenario::TruncatedAfterStopReason => {
-                    Some(FinishReason::Stop)
-                }
+                // `ErrorAfterTerminalEvent` has the `CleanStop` bytes, so it
+                // also reaches a `Finish`.
+                Scenario::CleanStop
+                | Scenario::TruncatedAfterStopReason
+                | Scenario::ErrorAfterTerminalEvent => Some(FinishReason::Stop),
                 // `"tool_use"` maps to `FinishReason::ToolCalls` when no
                 // structured-output synthesis is in play.
                 // Run C's `message_delta` carries `"tool_use"` too.
@@ -3927,6 +4015,7 @@ mod anthropic {
                 | Scenario::TruncatedMidGeneration
                 | Scenario::ErrorMidGeneration
                 | Scenario::ErrorAfterStopReason
+                | Scenario::ErrorAfterTerminalEvent
                 | Scenario::CancelMidGeneration
                 | Scenario::CancelAfterStopReason
                 | Scenario::FragmentedToolName
@@ -3951,6 +4040,7 @@ mod anthropic {
                 | Scenario::TruncatedMidGeneration
                 | Scenario::ErrorMidGeneration
                 | Scenario::ErrorAfterStopReason
+                | Scenario::ErrorAfterTerminalEvent
                 | Scenario::CancelMidGeneration
                 | Scenario::CancelAfterStopReason
                 | Scenario::FragmentedToolName
@@ -4080,6 +4170,16 @@ mod anthropic {
         let script = script(Scenario::ZeroArgToolCallCleanStop).expect("served");
         assert_eq!(script.chunks.len(), 7);
         assert_eq!(script.chunks.concat(), ZERO_ARG_RAW);
+    }
+
+    /// `ErrorAfterTerminalEvent` sends the `CleanStop` bytes and then aborts.
+    /// With `Ending::Clean` the scenario would pass without a cut.
+    #[test]
+    fn error_after_terminal_event_script_cuts_after_the_turn() {
+        let cut = script(Scenario::ErrorAfterTerminalEvent).expect("served");
+        assert_eq!(cut.ending, Ending::Abort);
+        assert_eq!(cut.gate_after, None);
+        assert_eq!(cut.chunks, script(Scenario::CleanStop).unwrap().chunks);
     }
 
     #[tokio::test]
@@ -4234,6 +4334,14 @@ mod anthropic {
 /// the same shape of floor-vacuity narrowing (message-level, not chunk-level,
 /// since anthropic's unconditional `Usage` comes from one event —
 /// `message_start` — rather than every chunk).
+///
+/// # `ErrorAfterTerminalEvent` is end-of-body termination
+///
+/// On the real wire, the end of the body is the terminator for this subject.
+/// A cut after the last chunk gives an `Err` and no `Finish`. The contract
+/// allows that. The script is byte identical to `ErrorAfterStopReason`. The
+/// row in `END_OF_BODY_TERMINATION` records the expected result for this bug
+/// class. Follow-up: SMA-898.
 ///
 /// # Why `FragmentedToolName` is declined
 ///
@@ -4546,6 +4654,14 @@ mod gemini {
             // scan is what keeps the two distinguishable at the fixture
             // level regardless of which of those it is.
             Scenario::ErrorAfterStopReason => (through_stop(), None, Ending::Abort),
+            // This subject has no terminal event. The end of the body is the
+            // terminator. A TCP reset or a proxy can cut the body after the
+            // last chunk. These bytes are the same as `ErrorAfterStopReason`.
+            // The transport error reaches the caller as an `Err` with no
+            // `Finish`, and the contract allows that. The row in
+            // `END_OF_BODY_TERMINATION` records this expected result. It
+            // depends on the one-poll abort deferral in `script_frames`.
+            Scenario::ErrorAfterTerminalEvent => (through_stop(), None, Ending::Abort),
             // One content delta goes out, then the server parks holding the
             // second back (`gate_after: Some(1)` pauses *before* the chunk at
             // index 1, per `server.rs`'s `feed` loop) — no `finishReason`
@@ -4793,6 +4909,10 @@ mod gemini {
                 | Scenario::ErrorAfterStopReason
                 | Scenario::CancelMidGeneration
                 | Scenario::CancelAfterStopReason => None,
+                // End-of-body termination: this subject has no terminal event,
+                // so the abort after the last chunk gives an `Err` and no
+                // `Finish`. Pinned by `END_OF_BODY_TERMINATION`.
+                Scenario::ErrorAfterTerminalEvent => None,
                 // Declined or uncaptured; never reached.
                 Scenario::FragmentedToolName
                 | Scenario::ThinkingToolCallCleanStop
@@ -4820,6 +4940,7 @@ mod gemini {
                 | Scenario::TruncatedMidGeneration
                 | Scenario::ErrorMidGeneration
                 | Scenario::ErrorAfterStopReason
+                | Scenario::ErrorAfterTerminalEvent
                 | Scenario::CancelMidGeneration
                 | Scenario::CancelAfterStopReason
                 | Scenario::FragmentedToolName
@@ -4949,6 +5070,20 @@ mod gemini {
         assert_eq!(script.chunks.concat(), ZERO_ARG_RAW);
     }
 
+    /// `ErrorAfterTerminalEvent` sends the `ErrorAfterStopReason` bytes and
+    /// then aborts. There is no terminal event on this wire, so the script
+    /// cuts the body after the last chunk.
+    #[test]
+    fn error_after_terminal_event_script_cuts_after_the_turn() {
+        let cut = script(Scenario::ErrorAfterTerminalEvent).expect("served");
+        assert_eq!(cut.ending, Ending::Abort);
+        assert_eq!(cut.gate_after, None);
+        assert_eq!(
+            cut.chunks,
+            script(Scenario::ErrorAfterStopReason).unwrap().chunks
+        );
+    }
+
     #[tokio::test]
     async fn conforms() {
         assert_conforms(&Gemini).await;
@@ -4973,6 +5108,11 @@ mod gemini {
 /// reason every other subject with a whole-name tool-call shape declines it:
 /// `response.output_item.added` carries the complete function `name` in one
 /// event, so there is no second event a name fragment could split across.
+///
+/// `ErrorAfterTerminalEvent` is served, not declined. The terminal event
+/// `response.completed` comes before the end of the body, so an abort after it
+/// is a cut that follows a complete turn. `ErrorAfterStopReason` stays
+/// declined: no stop reason is buffered before the terminal event.
 ///
 /// The exact strings below are copied by hand from `src/declines.rs` — see
 /// this file's top-level module doc for why that duplication is load-bearing.
@@ -5292,17 +5432,27 @@ mod openai_responses {
         // The two-delta opening every text scenario shares. The content is
         // arbitrary, as in every other subject in this file.
         let opening = || vec![text_delta("Hel"), text_delta("lo")];
+        // The full stream: the opening, then `response.completed`.
+        let clean_stop = || {
+            let mut chunks = opening();
+            chunks.push(completed(json!([]), 8, 6));
+            chunks
+        };
 
         let (chunks, gate_after, ending) = match scenario {
             // Full stream: deltas, then the one event that carries the stop
             // reason and usage, then a clean end of body. On this wire
             // `response.completed` is both the stop reason and the
             // terminator. There is no separate sentinel.
-            Scenario::CleanStop => {
-                let mut chunks = opening();
-                chunks.push(completed(json!([]), 8, 6));
-                (chunks, None, Ending::Clean)
-            }
+            Scenario::CleanStop => (clean_stop(), None, Ending::Clean),
+            // The same bytes as `CleanStop`: the terminal event is
+            // `response.completed`. Then the body is aborted. A TCP reset or a
+            // proxy can cut the body after the last event. The turn is
+            // complete, so the driver must not send the transport error. The
+            // stream error gate (`gate_stream_error`) drops the cut after the
+            // terminal event. This depends on the one-poll abort deferral in
+            // `script_frames`.
+            Scenario::ErrorAfterTerminalEvent => (clean_stop(), None, Ending::Abort),
             // Declined — `Usage`/`Finish` are built from one upstream event
             // with no earlier point at which a stop reason is buffered but
             // unflushed, and `invoke`'s driver has no flush-on-EOF path at
@@ -5493,7 +5643,7 @@ mod openai_responses {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
-                Scenario::CleanStop => Some(FinishReason::Stop),
+                Scenario::CleanStop | Scenario::ErrorAfterTerminalEvent => Some(FinishReason::Stop),
                 Scenario::ToolCallCleanStop | Scenario::ZeroArgToolCallCleanStop => {
                     Some(FinishReason::ToolCalls)
                 }
@@ -5528,6 +5678,7 @@ mod openai_responses {
                 | Scenario::TruncatedMidGeneration
                 | Scenario::ErrorMidGeneration
                 | Scenario::ErrorAfterStopReason
+                | Scenario::ErrorAfterTerminalEvent
                 | Scenario::CancelMidGeneration
                 | Scenario::CancelAfterStopReason
                 | Scenario::FragmentedToolName
@@ -5635,6 +5786,16 @@ mod openai_responses {
                  reason for scripts that encode none."
             );
         }
+    }
+
+    /// `ErrorAfterTerminalEvent` sends the `CleanStop` bytes and then aborts.
+    /// With `Ending::Clean` the scenario would pass without a cut.
+    #[test]
+    fn error_after_terminal_event_script_cuts_after_the_turn() {
+        let cut = script(Scenario::ErrorAfterTerminalEvent).expect("served");
+        assert_eq!(cut.ending, Ending::Abort);
+        assert_eq!(cut.gate_after, None);
+        assert_eq!(cut.chunks, script(Scenario::CleanStop).unwrap().chunks);
     }
 
     #[tokio::test]
