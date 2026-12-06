@@ -1,0 +1,14 @@
+: Provenance: HAND-AUTHORED under SMA-896, not captured from the wire.
+: The event shapes follow the async-openai `ResponseStreamEvent` types.
+:
+: This is a protocol-violation fixture. The second data line has a used
+: event type (`response.output_text.delta`) with no `delta` field. It does
+: not parse. The stream loop must fail the turn. The file has no
+: `data: [DONE]` line.
+
+data: {"type":"response.output_text.delta","sequence_number":1,"item_id":"msg_01","output_index":0,"content_index":0,"delta":"Hello"}
+
+data: {"type":"response.output_text.delta","sequence_number":2,"item_id":"msg_01","output_index":0,"content_index":0}
+
+data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_05","object":"response","created_at":1,"model":"gpt-5","output":[],"status":"completed","usage":{"input_tokens":10,"output_tokens":50,"input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":0},"total_tokens":60}}}
+

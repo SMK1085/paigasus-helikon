@@ -1,0 +1,9 @@
+: Provenance: HAND-AUTHORED under SMA-896, not captured from the wire.
+: The event shapes follow the async-openai `ResponseStreamEvent` types.
+:
+: This is a control fixture. The body ends with no terminal event and no
+: event was dropped, so the stream loop gives no error. The file has no
+: `data: [DONE]` line.
+
+data: {"type":"response.output_text.delta","sequence_number":1,"item_id":"msg_01","output_index":0,"content_index":0,"delta":"Hello"}
+

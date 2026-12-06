@@ -1,0 +1,12 @@
+: Provenance: HAND-AUTHORED under SMA-896, not captured from the wire.
+: The event shapes follow the async-openai `ResponseStreamEvent` types.
+:
+: This is a protocol-violation fixture. The second data line has an unknown
+: event type. The body then ends with no terminal event. The stream loop
+: dropped an event, so it gives an error at the end of the stream. The file
+: has no `data: [DONE]` line.
+
+data: {"type":"response.output_text.delta","sequence_number":1,"item_id":"msg_01","output_index":0,"content_index":0,"delta":"Hello"}
+
+data: {"type":"response.sma896_unknown","sequence_number":2}
+
