@@ -22,7 +22,7 @@ use paigasus_helikon_core::{
     ToolChoice,
 };
 
-use crate::backend::event::parse_event;
+use crate::backend::event::{parse_event, ParseFailure};
 use crate::backend::transport::post_sse;
 use crate::model::OpenAiModel;
 use crate::translate::{request::to_responses_input, tools::to_strict_schema};
@@ -397,9 +397,38 @@ pub(crate) struct ResponsesTranslator {
     pending_args: HashMap<String, String>,
     /// `true` once `consume` returned a `Finish` or an `Err`, or once
     /// `gate_stream_error` passed an error through. Every later event is then
-    /// dropped (SMA-892).
+    /// dropped (SMA-892). `consume`, `gate_stream_error`, `on_parse_failure`
+    /// and `end_of_stream` all set it through `mark_terminal()`.
     terminal_emitted: bool,
+    /// Count of parse failures that `on_parse_failure` dropped (SMA-896).
+    parse_drops: usize,
+    /// Event types of dropped `UnknownType` failures. Distinct, at most 8.
+    dropped_unknown: Vec<String>,
+    /// Event types of dropped `BadShape` failures. Distinct, at most 8.
+    dropped_malformed: Vec<String>,
+    /// `true` once the "dropped stream events" WARN line was written.
+    drop_warned: bool,
 }
+
+impl Drop for ResponsesTranslator {
+    fn drop(&mut self) {
+        self.warn_drops();
+    }
+}
+
+/// What to do with one parse failure (SMA-896).
+#[derive(Debug, PartialEq, Eq)]
+enum ParseAction {
+    /// The stream already ended. Ignore the failure.
+    AfterTerminal,
+    /// The event type is not used. Skip the event.
+    Drop,
+    /// The failure can hide a used event. End the stream with an error.
+    Error,
+}
+
+/// The most distinct event types the drop WARN line names per list.
+const MAX_DROPPED_NAMES: usize = 8;
 
 /// The event types `ResponsesTranslator::consume_inner` translates.
 ///
@@ -447,6 +476,10 @@ impl ResponsesTranslator {
             item_to_call: HashMap::new(),
             pending_args: HashMap::new(),
             terminal_emitted: false,
+            parse_drops: 0,
+            dropped_unknown: Vec::new(),
+            dropped_malformed: Vec::new(),
+            drop_warned: false,
         }
     }
 
@@ -602,9 +635,9 @@ impl ResponsesTranslator {
         }
         let result = self.consume_inner(event);
         match &result {
-            Err(_) => self.terminal_emitted = true,
+            Err(_) => self.mark_terminal(),
             Ok(evs) if evs.iter().any(|e| matches!(e, ModelEvent::Finish { .. })) => {
-                self.terminal_emitted = true;
+                self.mark_terminal();
             }
             Ok(_) => {}
         }
@@ -643,8 +676,112 @@ impl ResponsesTranslator {
             );
             return None;
         }
-        self.terminal_emitted = true;
+        self.mark_terminal();
         Some(e)
+    }
+
+    /// Decide what to do with a parse failure.
+    #[cfg_attr(not(test), allow(dead_code))] // used by the invoke loop in the next commit
+    fn decide(&self, f: &ParseFailure) -> ParseAction {
+        if self.terminal_emitted {
+            return ParseAction::AfterTerminal;
+        }
+        match f.event_type() {
+            Some(t) if !USED_TYPES.contains(&t.as_str()) => ParseAction::Drop,
+            _ => ParseAction::Error,
+        }
+    }
+
+    /// Handle one parse failure. Return an error only when the stream must end.
+    ///
+    /// It writes one debug line per call. The line holds the failure kind,
+    /// the validated event type, the length and the action. It holds no
+    /// payload and no serde error text.
+    #[cfg_attr(not(test), allow(dead_code))] // used by the invoke loop in the next commit
+    pub(crate) fn on_parse_failure(&mut self, f: ParseFailure) -> Option<ModelError> {
+        let action = self.decide(&f);
+        let len = match &f {
+            ParseFailure::NotJson { len }
+            | ParseFailure::UnknownType { len, .. }
+            | ParseFailure::BadShape { len, .. } => *len,
+        };
+        tracing::debug!(
+            target: "paigasus::openai::responses",
+            kind = f.kind(),
+            event_type = f.event_type().map_or("none", |t| t.as_str()),
+            len,
+            action = match action {
+                ParseAction::AfterTerminal => "after_terminal",
+                ParseAction::Drop => "dropped",
+                ParseAction::Error => "error",
+            },
+            "stream event did not parse"
+        );
+        match action {
+            ParseAction::AfterTerminal => None,
+            ParseAction::Drop => {
+                self.parse_drops += 1;
+                let (list, name) = match &f {
+                    ParseFailure::UnknownType { event_type, .. } => {
+                        (&mut self.dropped_unknown, Some(event_type))
+                    }
+                    ParseFailure::BadShape { event_type, .. } => {
+                        (&mut self.dropped_malformed, event_type.as_ref())
+                    }
+                    ParseFailure::NotJson { .. } => (&mut self.dropped_malformed, None),
+                };
+                if let Some(name) = name {
+                    let name = name.as_str();
+                    if list.len() < MAX_DROPPED_NAMES && !list.iter().any(|n| n == name) {
+                        list.push(name.to_owned());
+                    }
+                }
+                None
+            }
+            ParseAction::Error => {
+                self.mark_terminal();
+                Some(f.to_model_error())
+            }
+        }
+    }
+
+    /// Check the end of the upstream stream.
+    ///
+    /// If the translator dropped an event and saw no terminal event, the
+    /// dropped event can have been the terminal one. Return an error then.
+    #[cfg_attr(not(test), allow(dead_code))] // used by the invoke loop in the next commit
+    pub(crate) fn end_of_stream(&mut self) -> Option<ModelError> {
+        if !self.terminal_emitted && self.parse_drops > 0 {
+            self.mark_terminal();
+            return Some(ModelError::Other(anyhow::anyhow!(
+                "openai responses stream ended before a terminal event"
+            )));
+        }
+        None
+    }
+
+    /// Set `terminal_emitted`. Write the drop WARN line once, if events were dropped.
+    fn mark_terminal(&mut self) {
+        if self.terminal_emitted {
+            return;
+        }
+        self.terminal_emitted = true;
+        self.warn_drops();
+    }
+
+    /// Write the drop WARN line once. It holds counts and type names only.
+    fn warn_drops(&mut self) {
+        if self.parse_drops == 0 || self.drop_warned {
+            return;
+        }
+        self.drop_warned = true;
+        tracing::warn!(
+            target: "paigasus::openai::responses",
+            dropped = self.parse_drops,
+            unknown = ?self.dropped_unknown,
+            malformed = ?self.dropped_malformed,
+            "dropped stream events that did not parse"
+        );
     }
 
     /// Translate one event, without the terminal guard of [`Self::consume`].
@@ -2271,6 +2408,233 @@ mod tests {
         assert!(t.consume(ev).unwrap().is_empty());
         let out = t.consume(text_delta_event()).unwrap();
         assert!(matches!(out.as_slice(), [ModelEvent::TokenDelta { .. }]));
+    }
+
+    fn fail(json: &str) -> ParseFailure {
+        crate::backend::event::parse_event::<ResponseStreamEvent>(json).unwrap_err()
+    }
+
+    fn unknown_failure() -> ParseFailure {
+        fail(r#"{"type":"response.sma896_new","x":1}"#)
+    }
+
+    fn unused_bad_shape_failure() -> ParseFailure {
+        fail(r#"{"type":"response.content_part.added","sequence_number":1}"#)
+    }
+
+    fn used_bad_shape_failure() -> ParseFailure {
+        fail(
+            r#"{"type":"response.output_text.delta","sequence_number":1,"item_id":"m","output_index":0,"content_index":0,"delta":7}"#,
+        )
+    }
+
+    fn error_class_failures() -> Vec<ParseFailure> {
+        vec![
+            fail("{"),
+            fail(r#"{"sequence_number":1}"#),
+            fail(r#"{"type":5}"#),
+            fail(r#"{"type":null}"#),
+            fail("[]"),
+        ]
+    }
+
+    #[test]
+    fn decide_unknown_type_is_drop() {
+        let t = ResponsesTranslator::new();
+        let f = unknown_failure();
+        assert!(matches!(f, ParseFailure::UnknownType { .. }));
+        assert_eq!(t.decide(&f), ParseAction::Drop);
+    }
+
+    #[test]
+    fn decide_unknown_invalid_string_type_is_drop() {
+        let t = ResponsesTranslator::new();
+        let f = fail(r#"{"type":"Response.NEW"}"#);
+        assert!(matches!(f, ParseFailure::UnknownType { .. }));
+        assert_eq!(f.event_type().unwrap().as_str(), "invalid");
+        assert_eq!(t.decide(&f), ParseAction::Drop);
+    }
+
+    #[test]
+    fn decide_bad_shape_unused_type_is_drop() {
+        let t = ResponsesTranslator::new();
+        let f = unused_bad_shape_failure();
+        assert!(matches!(f, ParseFailure::BadShape { .. }));
+        assert_eq!(t.decide(&f), ParseAction::Drop);
+    }
+
+    #[test]
+    fn decide_bad_shape_used_type_is_error() {
+        let t = ResponsesTranslator::new();
+        let f = used_bad_shape_failure();
+        assert!(matches!(f, ParseFailure::BadShape { .. }));
+        assert_eq!(t.decide(&f), ParseAction::Error);
+    }
+
+    #[test]
+    fn decide_not_json_missing_and_non_string_type_are_error() {
+        let t = ResponsesTranslator::new();
+        for f in error_class_failures() {
+            assert_eq!(t.decide(&f), ParseAction::Error, "{f:?}");
+        }
+    }
+
+    #[test]
+    fn decide_after_terminal_is_after_terminal() {
+        let mut t = ResponsesTranslator::new();
+        t.consume(completed_event("[]")).unwrap();
+        let mut all = error_class_failures();
+        all.extend([
+            unknown_failure(),
+            unused_bad_shape_failure(),
+            used_bad_shape_failure(),
+        ]);
+        for f in all {
+            assert_eq!(t.decide(&f), ParseAction::AfterTerminal, "{f:?}");
+        }
+    }
+
+    #[test]
+    fn every_used_type_with_bad_shape_is_error() {
+        let t = ResponsesTranslator::new();
+        for ty in USED_TYPES {
+            let json = format!(r#"{{"type":"{ty}","sequence_number":1}}"#);
+            let f = fail(&json);
+            assert_eq!(t.decide(&f), ParseAction::Error, "{ty}");
+        }
+    }
+
+    #[test]
+    fn drop_then_delta_still_translates() {
+        let mut t = ResponsesTranslator::new();
+        assert!(t.on_parse_failure(unknown_failure()).is_none());
+        let out = t.consume(text_delta_event()).unwrap();
+        assert!(matches!(out.as_slice(), [ModelEvent::TokenDelta { .. }]));
+    }
+
+    #[test]
+    fn error_then_consume_gives_nothing() {
+        let mut t = ResponsesTranslator::new();
+        assert!(t.on_parse_failure(used_bad_shape_failure()).is_some());
+        assert!(t.consume(text_delta_event()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn end_of_stream_cases() {
+        let text = "openai responses stream ended before a terminal event";
+        let mut t = ResponsesTranslator::new();
+        t.on_parse_failure(unknown_failure());
+        match t.end_of_stream() {
+            Some(ModelError::Other(e)) => assert_eq!(e.to_string(), text),
+            other => panic!("expected Other, got {other:?}"),
+        }
+
+        let mut t = ResponsesTranslator::new();
+        assert!(t.end_of_stream().is_none());
+
+        let mut t = ResponsesTranslator::new();
+        t.on_parse_failure(unknown_failure());
+        t.consume(completed_event("[]")).unwrap();
+        assert!(t.end_of_stream().is_none());
+
+        let mut t = ResponsesTranslator::new();
+        t.on_parse_failure(unused_bad_shape_failure());
+        assert!(t.end_of_stream().is_some());
+    }
+
+    const DROP_WARN: &str = "dropped stream events that did not parse";
+
+    fn drop_warns() -> Vec<String> {
+        crate::test_tracing::captured()
+            .into_iter()
+            .filter(|(target, f)| target == "paigasus::openai::responses" && f.contains(DROP_WARN))
+            .map(|(_, f)| f)
+            .collect()
+    }
+
+    #[test]
+    fn drop_warn_once_at_completed() {
+        crate::test_tracing::start();
+        let mut t = ResponsesTranslator::new();
+        t.on_parse_failure(unknown_failure());
+        t.on_parse_failure(unused_bad_shape_failure());
+        t.consume(completed_event("[]")).unwrap();
+        assert!(t.end_of_stream().is_none());
+        let w = drop_warns();
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("response.sma896_new"), "{w:?}");
+        assert!(w[0].contains("response.content_part.added"), "{w:?}");
+        assert!(w[0].contains("dropped=2"), "{w:?}");
+    }
+
+    #[test]
+    fn drop_warn_once_at_gated_stream_error() {
+        crate::test_tracing::start();
+        let mut t = ResponsesTranslator::new();
+        t.on_parse_failure(unknown_failure());
+        assert!(t
+            .gate_stream_error(ModelError::Transport("x".into()), "transport")
+            .is_some());
+        assert_eq!(drop_warns().len(), 1);
+    }
+
+    #[test]
+    fn drop_warn_once_at_parse_error() {
+        crate::test_tracing::start();
+        let mut t = ResponsesTranslator::new();
+        t.on_parse_failure(unknown_failure());
+        assert!(t.on_parse_failure(used_bad_shape_failure()).is_some());
+        assert!(t.end_of_stream().is_none());
+        assert_eq!(drop_warns().len(), 1);
+    }
+
+    #[test]
+    fn drop_warn_once_at_translator_drop() {
+        crate::test_tracing::start();
+        {
+            let mut t = ResponsesTranslator::new();
+            t.on_parse_failure(unknown_failure());
+        }
+        assert_eq!(drop_warns().len(), 1);
+    }
+
+    #[test]
+    fn drop_warn_caps_names_at_eight() {
+        crate::test_tracing::start();
+        let mut t = ResponsesTranslator::new();
+        for i in 0..10 {
+            t.on_parse_failure(fail(&format!(r#"{{"type":"response.sma896_n{i}"}}"#)));
+        }
+        t.consume(completed_event("[]")).unwrap();
+        let w = drop_warns();
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("dropped=10"), "{w:?}");
+        assert_eq!(w[0].matches("response.sma896_n").count(), 8, "{w:?}");
+    }
+
+    #[test]
+    fn no_drop_no_warn() {
+        crate::test_tracing::start();
+        let mut t = ResponsesTranslator::new();
+        t.consume(completed_event("[]")).unwrap();
+        drop(t);
+        assert!(drop_warns().is_empty());
+    }
+
+    #[test]
+    fn drop_debug_line_has_no_sentinel() {
+        crate::test_tracing::start();
+        let mut t = ResponsesTranslator::new();
+        t.on_parse_failure(fail(
+            r#"{"type":"response.sma896_new","x":"SMA896_SENTINEL_d1"}"#,
+        ));
+        let lines = crate::test_tracing::captured_with_debug();
+        let dropped = lines
+            .iter()
+            .filter(|(_, f)| f.contains("action=\"dropped\""))
+            .count();
+        assert_eq!(dropped, 1, "{lines:?}");
+        assert!(lines.iter().all(|(_, f)| !f.contains("SMA896_SENTINEL_d1")));
     }
 
     /// SMA-892: nothing follows `Finish` after `response.completed`.

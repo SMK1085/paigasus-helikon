@@ -30,6 +30,11 @@ impl SafeType {
             "invalid".to_owned()
         })
     }
+
+    /// The validated type name, or `invalid`.
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 impl fmt::Display for SafeType {
@@ -76,6 +81,17 @@ impl ParseFailure {
             Self::NotJson { .. } => "not_json",
             Self::UnknownType { .. } => "unknown_type",
             Self::BadShape { .. } => "bad_shape",
+        }
+    }
+
+    /// The event type, when the JSON `type` was a string.
+    ///
+    /// `NotJson` has none. A missing or non-string `type` gives `None`.
+    pub(crate) fn event_type(&self) -> Option<&SafeType> {
+        match self {
+            Self::NotJson { .. } => None,
+            Self::UnknownType { event_type, .. } => Some(event_type),
+            Self::BadShape { event_type, .. } => event_type.as_ref(),
         }
     }
 
