@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_0111FsK9SHBVRwpvs99BuxgT",
+  "agent_id": "a39ee8f5dfafc164d",
+  "subagent_type": "general-purpose",
+  "task_description": "Final whole-branch review SMA-901",
+  "token_usage": {
+    "input_tokens": 38,
+    "cache_creation_tokens": 117824,
+    "cache_read_tokens": 1911574,
+    "output_tokens": 15913,
+    "api_call_count": 19
+  },
+  "started_at": "2026-12-06T23:23:27.976956+01:00",
+  "completed_at": "2026-12-06T23:26:11.930117+01:00"
+}
