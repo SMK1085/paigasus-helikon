@@ -62,7 +62,7 @@ An agent can set `ToolChoice::None` in `ModelSettings::tool_choice`. The model m
 - `AgentError::ToolCallsNotRun { finish_reason: None, .. }` or `AgentError::Other` for a stream with no `Finish` event, tool call arguments that are not complete JSON, or ambiguous tool calls.
 - `AgentError::Other` on the Temporal runtime. Temporal maps both `ToolCallsForbidden` and `ToolCallsNotRun` to `AgentError::Other`, and keeps the text of the original error.
 
-A finalizing turn for an output type is different. The loop clears `tool_choice` on that turn. A tool call on that turn does not run either, but the loop sends one repair turn. If the repair turn is valid, the run completes. If not, the run fails with `AgentError::InvalidStructuredOutput`.
+A finalizing turn for an output type is different. The loop clears `tool_choice` on that turn. A tool call on that turn does not run either. If the driver can reassemble the tool call, the loop sends one repair turn. If the repair turn is valid, the run completes. If the repair turn reaches validation and is invalid, the run fails with `AgentError::InvalidStructuredOutput`. If the driver cannot reassemble a tool call on either turn, for example because the arguments are not complete JSON, the run fails with `AgentError::ToolCallsNotRun` or `AgentError::Other`, and the loop sends no repair turn.
 
 A streaming client can already have received the tool call deltas before `RunFailed`.
 
