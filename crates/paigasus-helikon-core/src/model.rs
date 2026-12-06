@@ -617,10 +617,11 @@ pub enum ToolChoice {
     /// either. If the driver can reassemble the tool call, the loop sends one
     /// repair turn. If the repair turn is valid, the run completes. If the
     /// repair turn reaches validation and is invalid, the run fails with
-    /// [`crate::AgentError::InvalidStructuredOutput`]. If the driver cannot
-    /// reassemble a tool call on either turn (for example, the arguments are
-    /// not complete JSON), the run fails with `AgentError::ToolCallsNotRun` or
-    /// `AgentError::Other`, and the loop sends no repair turn.
+    /// [`crate::AgentError::InvalidStructuredOutput`]. Sometimes the driver
+    /// cannot reassemble a tool call on either turn, for example because the
+    /// arguments are not complete JSON. Then the run fails with
+    /// `AgentError::ToolCallsNotRun` or `AgentError::Other`, and the loop
+    /// sends no repair turn.
     None,
     /// The model **must** call exactly the named tool.
     Tool {
