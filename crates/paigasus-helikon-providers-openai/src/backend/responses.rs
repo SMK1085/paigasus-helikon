@@ -22,10 +22,11 @@ use paigasus_helikon_core::{
     ToolChoice,
 };
 
-use crate::backend::event::{parse_event, ParseFailure};
+use crate::backend::event::{parse_event, ParseFailure, SafeType};
 use crate::backend::transport::post_sse;
 use crate::model::OpenAiModel;
 use crate::translate::{request::to_responses_input, tools::to_strict_schema};
+use serde_json::Value;
 
 /// Entry point for the Responses API backend. Always streams.
 ///
@@ -455,6 +456,99 @@ const USED_TYPES: [&str; 11] = [
     "response.failed",
     "error",
 ];
+
+/// The output item types that the translator reads. The pre-pass removes
+/// every other item. Change this list together with the `OutputItem` matches
+/// in `consume_inner` and `emit_call_if_unseen`.
+#[cfg_attr(not(test), allow(dead_code))]
+const READ_ITEM_TYPES: [&str; 1] = ["function_call"];
+
+/// The `response` keys that the pre-pass keeps.
+#[cfg_attr(not(test), allow(dead_code))]
+const RESPONSE_KEYS: [&str; 9] = [
+    "id",
+    "object",
+    "created_at",
+    "model",
+    "output",
+    "status",
+    "usage",
+    "incomplete_details",
+    "error",
+];
+
+/// The result of `prune_unread`.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, PartialEq, Eq)]
+enum Prune {
+    /// An `output_item.*` event whose item the translator does not read.
+    SkipEvent {
+        /// The validated type of the skipped item.
+        item_type: SafeType,
+    },
+    /// The event stays. `removed` has one entry for each removed item.
+    Keep {
+        /// The validated types of the removed `response.output` items.
+        removed: Vec<SafeType>,
+    },
+}
+
+/// The item `type`, when it is a string that the translator does not read.
+fn unread_item_type(item: &Value) -> Option<&str> {
+    item.get("type")
+        .and_then(Value::as_str)
+        .filter(|t| !READ_ITEM_TYPES.contains(t))
+}
+
+/// Whether the item `type` is a string that the translator reads.
+fn is_read_item(item: &Value) -> bool {
+    item.get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|t| READ_ITEM_TYPES.contains(&t))
+}
+
+/// Remove the `caller` key of a read item.
+fn drop_caller(item: &mut Value) {
+    if is_read_item(item) {
+        if let Some(obj) = item.as_object_mut() {
+            obj.remove("caller");
+        }
+    }
+}
+
+/// Remove the parts of one Responses event that the translator does not read.
+#[cfg_attr(not(test), allow(dead_code))]
+fn prune_unread(value: &mut Value) -> Prune {
+    let is_item_event = matches!(
+        value.get("type").and_then(Value::as_str),
+        Some("response.output_item.added" | "response.output_item.done")
+    );
+    if is_item_event {
+        if let Some(item) = value.get_mut("item") {
+            if let Some(t) = unread_item_type(item) {
+                return Prune::SkipEvent {
+                    item_type: SafeType::new(t),
+                };
+            }
+            drop_caller(item);
+        }
+    }
+    let mut removed = Vec::new();
+    if let Some(resp) = value.get_mut("response").and_then(Value::as_object_mut) {
+        resp.retain(|k, _| RESPONSE_KEYS.contains(&k.as_str()));
+        if let Some(Value::Array(output)) = resp.get_mut("output") {
+            output.retain(|item| match unread_item_type(item) {
+                Some(t) => {
+                    removed.push(SafeType::new(t));
+                    false
+                }
+                None => true,
+            });
+            output.iter_mut().for_each(drop_caller);
+        }
+    }
+    Prune::Keep { removed }
+}
 
 impl ResponsesTranslator {
     /// Log the argument deltas that never resolved, then drop them.
@@ -1168,6 +1262,130 @@ mod tests {
             output_index: 0,
             item: function_item(item_id, call_id, name, arguments),
         })
+    }
+
+    fn fc_item(extra: serde_json::Value) -> serde_json::Value {
+        let mut v = serde_json::json!({
+            "type":"function_call","id":"i","call_id":"c","name":"n","arguments":"{}"
+        });
+        v.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        v
+    }
+
+    #[test]
+    fn prune_skips_unknown_item_in_added_and_done() {
+        for t in ["response.output_item.added", "response.output_item.done"] {
+            let mut v = serde_json::json!({"type":t,"item":{"type":"sma901_new","id":"x"}});
+            match prune_unread(&mut v) {
+                Prune::SkipEvent { item_type } => assert_eq!(item_type.as_str(), "sma901_new"),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn prune_skips_message_item_in_done() {
+        let mut v = serde_json::json!({
+            "type":"response.output_item.done","item":{"type":"message","id":"m"}
+        });
+        assert!(matches!(prune_unread(&mut v), Prune::SkipEvent { .. }));
+    }
+
+    #[test]
+    fn prune_keeps_function_call_item_and_drops_caller() {
+        let mut v = serde_json::json!({
+            "type":"response.output_item.done",
+            "item": fc_item(serde_json::json!({"caller":{"type":"sma901_new"}}))
+        });
+        assert_eq!(prune_unread(&mut v), Prune::Keep { removed: vec![] });
+        assert!(v["item"].get("caller").is_none());
+    }
+
+    #[test]
+    fn prune_keeps_item_with_missing_or_numeric_type() {
+        for item in [serde_json::json!({"id":"x"}), serde_json::json!({"type":7})] {
+            let mut v = serde_json::json!({"type":"response.output_item.added","item":item});
+            let before = v.clone();
+            assert_eq!(prune_unread(&mut v), Prune::Keep { removed: vec![] });
+            assert_eq!(v, before);
+        }
+    }
+
+    #[test]
+    fn prune_filters_response_output() {
+        let mut v = serde_json::json!({
+            "type":"response.completed",
+            "response":{"output":[
+                {"type":"message","id":"m"},
+                {"type":"sma901_new"},
+                fc_item(serde_json::json!({"caller":{"type":"sma901_new"}})),
+                {"id":"no_type"},
+                {"type":7}
+            ]}
+        });
+        let r = prune_unread(&mut v);
+        assert_eq!(
+            r,
+            Prune::Keep {
+                removed: vec![SafeType::new("message"), SafeType::new("sma901_new")]
+            }
+        );
+        let out = v["response"]["output"].as_array().unwrap();
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0]["type"], "function_call");
+        assert!(out[0].get("caller").is_none());
+        assert_eq!(out[1], serde_json::json!({"id":"no_type"}));
+        assert_eq!(out[2], serde_json::json!({"type":7}));
+    }
+
+    #[test]
+    fn prune_keeps_only_allowlisted_response_keys() {
+        let mut resp = serde_json::Map::new();
+        for k in RESPONSE_KEYS {
+            resp.insert(k.to_owned(), serde_json::json!(k));
+        }
+        let expected = resp.clone();
+        for k in ["service_tier", "reasoning", "tools", "text"] {
+            resp.insert(k.to_owned(), serde_json::json!(1));
+        }
+        let mut v = serde_json::json!({"type":"response.completed","response":resp});
+        assert_eq!(prune_unread(&mut v), Prune::Keep { removed: vec![] });
+        assert_eq!(v["response"], serde_json::Value::Object(expected));
+    }
+
+    #[test]
+    fn prune_leaves_other_events_unchanged() {
+        for mut v in [
+            serde_json::json!({"type":"response.output_text.delta","delta":"a"}),
+            serde_json::json!({"type":"response.completed","response":null}),
+        ] {
+            let before = v.clone();
+            assert_eq!(prune_unread(&mut v), Prune::Keep { removed: vec![] });
+            assert_eq!(v, before);
+        }
+    }
+
+    #[test]
+    fn prune_keeps_broken_function_call() {
+        use crate::backend::event::parse_value;
+        let mut v = serde_json::json!({
+            "type":"response.output_item.done",
+            "item": fc_item(serde_json::json!({
+                "caller":{"type":"sma901_new"},"arguments":5
+            }))
+        });
+        prune_unread(&mut v);
+        let r = parse_value::<ResponseStreamEvent>(v, 0);
+        assert!(matches!(r, Err(ParseFailure::BadShape { .. })), "{r:?}");
+    }
+
+    #[test]
+    fn read_item_types_match_function_call_tag() {
+        let item = function_item("i", "c", "n", "{}");
+        let v = serde_json::to_value(item).unwrap();
+        assert_eq!(v["type"], READ_ITEM_TYPES[0]);
     }
 
     /// Baseline: `output_item.added` arrives before any deltas (happy path).
