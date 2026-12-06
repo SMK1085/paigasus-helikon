@@ -51,14 +51,14 @@ pub(crate) async fn run_sse(
 /// spawned task.
 pub(crate) async fn assert_canary() {
     tokio::spawn(async {
-        tracing::warn!(target: "sma893_canary", "canary");
+        tracing::warn!(target: "paigasus::openai::test_canary", "canary");
     })
     .await
     .expect("canary task");
     assert!(
         test_tracing::captured()
             .iter()
-            .any(|(target, _)| target == "sma893_canary"),
+            .any(|(target, _)| target == "paigasus::openai::test_canary"),
         "the capture did not see a warn from a spawned task"
     );
 }
