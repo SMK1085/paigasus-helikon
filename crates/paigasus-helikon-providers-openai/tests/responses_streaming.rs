@@ -643,6 +643,16 @@ async fn unknown_caller_is_ignored() {
         })
         .collect();
     assert_eq!(args, "{\"city\":\"Berlin\"}", "{events:#?}");
+    // Every delta carries the stable `call_id`, never the `fc_01` item id.
+    let call_ids: Vec<&str> = events
+        .iter()
+        .filter_map(|r| match r {
+            Ok(ModelEvent::ToolCallDelta { call_id, .. }) => Some(call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(!call_ids.is_empty(), "{events:#?}");
+    assert!(call_ids.iter().all(|id| *id == "call_01"), "{events:#?}");
     assert!(
         matches!(
             events.last(),
