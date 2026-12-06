@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- This change is replay-breaking for a Temporal run that is in progress. It affects a run with a `ToolChoice::None` model turn that holds a tool call and that already scheduled the tool activity. On replay, `transition` now fails the run at that turn, so Temporal reports a non-determinism error. Bedrock runs are not affected.
+- Before the upgrade, drain the in-flight runs, or use a blue-green task queue. See "Upgrade Discipline and Determinism" in the crate docs.
+- The new `AgentError::ToolCallsForbidden` arrives on Temporal as `AgentError::Other` with the same text.
+
 ## [0.8.1](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-temporal-v0.8.0...paigasus-helikon-runtime-temporal-v0.8.1) - 2026-12-04
 
 ### Other

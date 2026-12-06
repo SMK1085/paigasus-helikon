@@ -9,7 +9,7 @@
 
 use crate::{
     AgentError, AgentEvent, ContentPart, FinishReason, Item, ModelRequest, ModelSettings,
-    ResponseFormat, TokenUsage, ToolDef,
+    ResponseFormat, TokenUsage, ToolChoice, ToolDef,
 };
 
 /// The explicit, observable state of the agent loop.
@@ -193,7 +193,9 @@ pub enum NextAction {
 pub struct TransitionCtx<'a> {
     /// Tool definitions available this run.
     pub tools: &'a [ToolDef],
-    /// Provider-tuning knobs.
+    /// Provider-tuning knobs. These settings also drive the
+    /// `ToolChoice::None` rule, so a driver must pass the settings it built
+    /// the model request with.
     pub model_settings: &'a ModelSettings,
     /// Maximum number of turns before the loop fails.
     pub max_turns: u32,
@@ -338,6 +340,20 @@ fn transition_inner(
         ) if items.iter().any(|i| matches!(i, Item::ToolCall { .. })) => {
             let err = AgentError::ToolCallsNotRun {
                 finish_reason: Some(reason),
+                tool_names: tool_call_names(&items),
+            };
+            fail_turn(&items, err)
+        }
+        // `ToolChoice::None` means the model must not call a tool. If it does,
+        // fail the run and run no call. A handoff call is a tool call, so it is
+        // blocked too: the turn is one unit. Invariant: the request for this
+        // turn was built from `ctx.model_settings`. A per-turn override must
+        // keep the request and `ctx.model_settings` equal.
+        (LoopState::CallingModel { .. }, TransitionInput::ModelResponse { items, .. })
+            if ctx.model_settings.tool_choice == Some(ToolChoice::None)
+                && items.iter().any(|i| matches!(i, Item::ToolCall { .. })) =>
+        {
+            let err = AgentError::ToolCallsForbidden {
                 tool_names: tool_call_names(&items),
             };
             fail_turn(&items, err)

@@ -603,6 +603,25 @@ pub enum ToolChoice {
     /// The model **must** call at least one tool.
     Required,
     /// The model **must not** call a tool this turn.
+    ///
+    /// The agent loop enforces this. On an ordinary model turn, a complete
+    /// turn with a tool call fails the run with
+    /// [`crate::AgentError::ToolCallsForbidden`]. A cut or malformed turn with
+    /// a tool call gives `AgentError::ToolCallsNotRun`. Some providers refuse
+    /// the call in the stream with a model error. On the Temporal runtime,
+    /// `ToolCallsForbidden` and `ToolCallsNotRun` arrive as
+    /// `AgentError::Other` with the same text.
+    ///
+    /// A finalizing turn for an output type is different. The loop clears
+    /// `tool_choice` on that turn. A tool call on that turn does not run
+    /// either. If the driver can reassemble the tool call, the loop sends one
+    /// repair turn. If the repair turn is valid, the run completes. If the
+    /// repair turn reaches validation and is invalid, the run fails with
+    /// [`crate::AgentError::InvalidStructuredOutput`]. Sometimes the driver
+    /// cannot reassemble a tool call on either turn, for example because the
+    /// arguments are not complete JSON. Then the run fails with
+    /// `AgentError::ToolCallsNotRun` or `AgentError::Other`, and the loop
+    /// sends no repair turn.
     None,
     /// The model **must** call exactly the named tool.
     Tool {

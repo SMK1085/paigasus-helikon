@@ -50,6 +50,7 @@ These live in `paigasus_helikon::core` (re-exported from
 - `ModelSettings` — `temperature`, `top_p`, `max_output_tokens`, a `tool_choice`
   (`ToolChoice`), a `response_format` (`ResponseFormat`), a per-request `cache` hint (`CacheHint`), and OpenAI Responses'
   `previous_response_id`.
+  The agent loop enforces `ToolChoice::None`; see [The agent loop](./agent-loop.md).
 - `ResponseFormat` — `Text`, `JsonObject`, or `JsonSchema { name, schema, strict }`.
   Used to request structured output; see [Structured Output](./structured-output-builder.md).
 - `ModelEvent` — the streaming union: `TokenDelta`, `ReasoningDelta`,
