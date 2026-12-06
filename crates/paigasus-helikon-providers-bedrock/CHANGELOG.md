@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.3](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-bedrock-v0.5.2...paigasus-helikon-providers-bedrock-v0.5.3) - 2026-12-06
+
+### Fixed
+
+- *(providers)* SMA-865 give {} for a blank structured-output call in anthropic and bedrock ([#440](https://github.com/SMK1085/paigasus-helikon/pull/440))
+
+### Other
+
+- *(providers)* SMA-564 give finish() one shape rule across the stream translators ([#441](https://github.com/SMK1085/paigasus-helikon/pull/441))
+
 ## [0.5.2](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-bedrock-v0.5.1...paigasus-helikon-providers-bedrock-v0.5.2) - 2026-12-05
 
 ### Fixed

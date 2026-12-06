@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.2](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.1...paigasus-helikon-core-v0.9.2) - 2026-12-06
+
+### Fixed
+
+- *(core)* SMA-871 fail the run when the model calls a tool under tool_choice none ([#439](https://github.com/SMK1085/paigasus-helikon/pull/439))
+
 ### Upgrade notes
 
 - This change is replay-breaking for a Temporal run that is in progress. It affects a run with a `ToolChoice::None` model turn that holds a tool call and that already scheduled the tool activity. On replay, `transition` now fails the run at that turn, so Temporal reports a non-determinism error. Bedrock runs are not affected, because Bedrock never gives such a turn to the loop.

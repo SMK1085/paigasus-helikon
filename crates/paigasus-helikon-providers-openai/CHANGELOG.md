@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.5.1...paigasus-helikon-providers-openai-v0.6.0) - 2026-12-06
+
+### Fixed
+
+- *(providers-openai)* SMA-896 drop an unparseable responses event of a type the crate does not read ([#445](https://github.com/SMK1085/paigasus-helikon/pull/445))
+- *(providers-openai)* [**breaking**] SMA-893 read the sse streams without async-openai so no raw payload is logged ([#444](https://github.com/SMK1085/paigasus-helikon/pull/444))
+- *(providers-openai)* SMA-894 give no stream item after a cancel inside one batch ([#442](https://github.com/SMK1085/paigasus-helikon/pull/442))
+- *(providers-openai)* SMA-892 give no responses stream item after the terminal event ([#438](https://github.com/SMK1085/paigasus-helikon/pull/438))
+- *(providers)* map cache-write tokens in the litellm and openai chat backends ([#436](https://github.com/SMK1085/paigasus-helikon/pull/436))
+
+### Other
+
+- *(providers)* SMA-564 give finish() one shape rule across the stream translators ([#441](https://github.com/SMK1085/paigasus-helikon/pull/441))
+
 ### Changed
 
 - **Breaking:** The crate no longer retries a failed request. In 0.5.x and before, async-openai retried 429, 5xx and connect errors up to 3 times inside the client. Now the first failure reaches you. HTTP 429 gives `RateLimited` (with the `Retry-After` value when the server sends whole seconds). Every HTTP 5xx status gives `Unavailable`. Wrap the model in `RetryingModel` to retry these errors.
