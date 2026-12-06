@@ -245,8 +245,10 @@ Relative to the SMA-893 design:
   line. That now includes the new drop WARN line. The checks on the
   `UnknownType` error text move to a unit test of the `ParseFailure`
   `Display`, because no stream gives that text after this change.
-- README and mdBook: no change. No public API changes, and the book does not
-  describe event parsing. This is a conscious decision.
+- Crate README: the paragraph on parse failures (added by SMA-893) gets the
+  second Responses exception, the end-of-stream error text and the WARN
+  line. The final review found that the first version of this spec missed
+  it. mdBook: no change, because the book does not describe event parsing.
 
 ## Tests
 
