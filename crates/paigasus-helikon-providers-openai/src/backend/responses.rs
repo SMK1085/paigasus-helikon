@@ -3155,6 +3155,32 @@ mod tests {
         }
     }
 
+    /// SMA-901: each fixture line that carries an unread shape fails the
+    /// plain async-openai parse. So the stream tests for these fixtures
+    /// fail on code without the pre-pass.
+    #[test]
+    fn sma901_unknown_lines_do_not_parse_today() {
+        for name in [
+            include_str!("../../tests/fixtures/responses_unknown_item_in_completed.txt"),
+            include_str!("../../tests/fixtures/responses_unknown_item_in_incomplete.txt"),
+            include_str!("../../tests/fixtures/responses_unknown_item_in_failed.txt"),
+            include_str!("../../tests/fixtures/responses_unknown_caller.txt"),
+        ] {
+            let unknown: Vec<&str> = name
+                .lines()
+                .filter_map(|l| l.strip_prefix("data: "))
+                .filter(|l| l.contains("sma901_new"))
+                .collect();
+            assert!(!unknown.is_empty(), "fixture has no sma901_new line");
+            for l in unknown {
+                assert!(
+                    serde_json::from_str::<ResponseStreamEvent>(l).is_err(),
+                    "line parses: {l}"
+                );
+            }
+        }
+    }
+
     // ---- SMA-893: no payload text in logs or error texts ----------------
 
     use crate::backend::test_support::{assert_canary, assert_no_sentinel, run_sse};

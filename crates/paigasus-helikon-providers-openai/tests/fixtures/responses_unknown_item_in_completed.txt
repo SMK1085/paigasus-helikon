@@ -1,0 +1,18 @@
+: Provenance: HAND-AUTHORED under SMA-901, not captured from the wire.
+: The event shapes follow the async-openai `ResponseStreamEvent` types and
+: the fixtures `responses_tool_call.txt` and `responses_incomplete_length.txt`.
+:
+: This fixture has no capture. It has an output item of an unknown type, in
+: `response.output_item.added`, `.done` and `response.completed`. It has an
+: unknown content part and an unknown `response` field. The turn must finish
+: with a tool call.
+: The file has no `data: [DONE]` line.
+
+data: {"type":"response.output_text.delta","sequence_number":1,"item_id":"msg_01","output_index":0,"content_index":0,"delta":"Hello"}
+
+data: {"type":"response.output_item.added","sequence_number":2,"output_index":1,"item":{"type":"sma901_new_call","id":"x_01","status":"completed"}}
+
+data: {"type":"response.output_item.done","sequence_number":3,"output_index":1,"item":{"type":"sma901_new_call","id":"x_01","status":"completed"}}
+
+data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_01","object":"response","created_at":1,"model":"gpt-5","service_tier":"sma901_tier","output":[{"type":"message","id":"msg_01","role":"assistant","status":"completed","content":[{"type":"sma901_new_part"}]},{"type":"sma901_new_call","id":"x_01","status":"completed"},{"type":"function_call","id":"fc_01","status":"completed","arguments":"{\"city\":\"Berlin\"}","call_id":"call_01","name":"get_weather"}],"status":"completed","incomplete_details":null,"usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":0},"output_tokens":50,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":60}}}
+
