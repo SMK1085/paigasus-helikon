@@ -23,7 +23,7 @@
 //! The core contract allows `Usage` anywhere and only requires `Finish` to be
 //! terminal, so the deltas between `Usage` and `Finish` are valid.
 //! A closed synthesized block with blank input, in a turn with no other
-//! text, gives the text `{}` directly before `Finish(Stop)` (SMA-865).
+//! text and no real tool call, gives the text `{}` directly before `Finish(Stop)` (SMA-865).
 //!
 //! If (contrary to the typical wire order) `Metadata` arrives **before**
 //! `MessageStop`, `Usage` is emitted immediately on `Metadata` and `Finish`
@@ -112,8 +112,8 @@ struct ReasoningState {
 /// `end_turn` also stays `Stop`, and a real tool call then reaches the core,
 /// which sends the repair turn.  If a *real* tool fires alongside the
 /// synthesized one, `ModelError::Other` is returned (protocol violation).
-/// A closed synthesized block with blank input, in a turn with no other text,
-/// gives the text `{}` directly before `Finish(Stop)` (SMA-865).
+/// A closed synthesized block with blank input, in a turn with no other text
+/// and no real tool call, gives the text `{}` directly before `Finish(Stop)` (SMA-865).
 ///
 /// ## After the terminal event
 ///
@@ -834,7 +834,8 @@ impl StreamTranslator {
     /// order. Before any `Finish`, it first sends the held input of each open
     /// block that got a delta, in index order. It calls `mark_terminal` when
     /// it returns a non-empty `Vec`. A closed synthesized block with blank
-    /// input, in a turn with no other text, and a `Finish(Stop)` from
+    /// input, in a turn with no other text and no real tool call, and a
+    /// `Finish(Stop)` from
     /// `tool_use` or `end_turn`, gives `TokenDelta("{}")` directly before
     /// `Finish` (SMA-865).
     fn finish_events(&mut self, reason: StopReason) -> Vec<Result<ModelEvent, ModelError>> {
@@ -1000,6 +1001,7 @@ impl StreamTranslator {
         }
         if self.synthesized_closed
             && !self.text_sent
+            && !self.real_tool_fired
             && braces_reason
             && matches!(
                 finish,
@@ -3679,6 +3681,27 @@ mod tests {
                 metadata(10, 5, None),
             ],
         )
+    }
+
+    /// SYNTHETIC: a real tool call, then a blank synthesized block, end with
+    /// `end_turn` in synthesis mode (SMA-865). No capture has this shape.
+    #[test]
+    fn real_tool_and_blank_synthesized_block_end_turn_gives_no_braces() {
+        let out = run(
+            true,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_1", "search"),
+                tool_delta(0, r#"{"q":"x"}"#),
+                content_block_stop(0),
+                tool_use_start(1, "tu_s", SYNTHESIZED_TOOL_NAME),
+                tool_delta(1, ""),
+                content_block_stop(1),
+                message_stop(StopReason::EndTurn),
+                metadata(10, 5, None),
+            ],
+        );
+        assert!(!has_braces(&out), "{out:?}");
     }
 
     /// HAND-AUTHORED: the blank delta shape. Derived from
