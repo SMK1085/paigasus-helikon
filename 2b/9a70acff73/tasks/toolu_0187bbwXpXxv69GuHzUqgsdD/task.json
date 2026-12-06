@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_0187bbwXpXxv69GuHzUqgsdD",
+  "agent_id": "adaddaab32b80bbde",
+  "subagent_type": "general-purpose",
+  "task_description": "Final-review fix wave: doc wording",
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 64007,
+    "cache_read_tokens": 588335,
+    "output_tokens": 4469,
+    "api_call_count": 9
+  },
+  "started_at": "2026-12-05T23:45:21.055101+01:00",
+  "completed_at": "2026-12-05T23:45:54.305484+01:00"
+}
