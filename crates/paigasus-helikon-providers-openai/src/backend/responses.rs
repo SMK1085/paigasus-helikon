@@ -22,7 +22,7 @@ use paigasus_helikon_core::{
     ToolChoice,
 };
 
-use crate::backend::event::{parse_event, ParseFailure, SafeType};
+use crate::backend::event::{parse_json, parse_value, ParseFailure, SafeType};
 use crate::backend::transport::post_sse;
 use crate::model::OpenAiModel;
 use crate::translate::{request::to_responses_input, tools::to_strict_schema};
@@ -32,8 +32,10 @@ use serde_json::Value;
 ///
 /// Builds a streaming Responses request with async-openai's request types.
 /// The crate's own SSE transport (`post_sse`) sends it with no retry. Each
-/// `data:` string is parsed by `parse_event`, which never puts payload text in
-/// an error or a log line. [`ResponsesTranslator`] then turns the events into a
+/// `data:` string is parsed to JSON by `parse_json`. A pre-pass (`prune_unread`)
+/// then removes the output items and fields that the translator does not read
+/// (SMA-901), and `parse_value` builds the typed event. Neither step puts
+/// payload text in an error or a log line. [`ResponsesTranslator`] then turns the events into a
 /// `BoxStream<Result<ModelEvent, ModelError>>`.
 ///
 /// Cancellation via [`CancellationToken`] is honoured at both the initial
@@ -41,6 +43,10 @@ use serde_json::Value;
 /// biased toward the cancel arm). The loop also checks the token before each
 /// `Ok` item of a batch, so no item follows a cancel, also inside the items of
 /// one SSE event (`response.completed` gives `Usage` and then `Finish`; SMA-894).
+///
+/// The pre-pass skips an `output_item.*` event of an unread item type. It
+/// removes unread items from `response.output`. One WARN line names the removed
+/// item types that `OutputItem` does not know (SMA-901).
 ///
 /// A transport error goes through [`ResponsesTranslator::gate_stream_error`]. A
 /// parse failure goes through [`ResponsesTranslator::on_parse_failure`]. After
@@ -102,7 +108,47 @@ pub(crate) async fn invoke(
                     }
                 }
                 Some(Ok(data)) => {
-                    let event = match parse_event::<ResponseStreamEvent>(&data) {
+                    let mut value = match parse_json(&data) {
+                        Ok(value) => value,
+                        Err(f) => {
+                            match translator.on_parse_failure(f) {
+                                Some(e) => {
+                                    yield Err(e);
+                                    return;
+                                }
+                                None => continue,
+                            }
+                        }
+                    };
+                    let event_type = value
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .map_or_else(|| "none".to_owned(), |t| SafeType::new(t).as_str().to_owned());
+                    match prune_unread(&mut value) {
+                        Prune::SkipEvent { item_type } => {
+                            translator.note_removed_items(std::slice::from_ref(&item_type));
+                            tracing::debug!(
+                                target: "paigasus::openai::responses",
+                                event_type = %event_type,
+                                item_type = item_type.as_str(),
+                                removed = 1_usize,
+                                "pruned unread output items"
+                            );
+                            continue;
+                        }
+                        Prune::Keep { removed } => {
+                            translator.note_removed_items(&removed);
+                            if !removed.is_empty() {
+                                tracing::debug!(
+                                    target: "paigasus::openai::responses",
+                                    event_type = %event_type,
+                                    removed = removed.len(),
+                                    "pruned unread output items"
+                                );
+                            }
+                        }
+                    }
+                    let event = match parse_value::<ResponseStreamEvent>(value, data.len()) {
                         Ok(event) => event,
                         Err(f) => {
                             match translator.on_parse_failure(f) {
@@ -332,6 +378,13 @@ fn translate_tool_choice(tc: &ToolChoice) -> ToolChoiceParam {
 /// The `invoke` loop sends each transport error and parse failure through
 /// [`Self::gate_stream_error`], which drops it after the terminal event.
 ///
+/// ## Removed output items (SMA-901)
+///
+/// The loop removes output items that the translator does not read before
+/// the typed parse. `note_removed_items` records their types. One WARN line
+/// names the types that `OutputItem` does not know. It is separate from the
+/// drop WARN line, and it counts no drops. It is silent after the terminal event.
+///
 /// ## id vs call_id
 ///
 /// The Responses API distinguishes two identifiers on function-call items:
@@ -411,6 +464,12 @@ pub(crate) struct ResponsesTranslator {
     dropped_malformed: Vec<String>,
     /// `true` once the "dropped stream events" WARN line was written.
     drop_warned: bool,
+    /// Item types the pre-pass removed, that this stream has seen (SMA-901).
+    seen_items: HashSet<String>,
+    /// Removed item types that `OutputItem` does not know. Distinct, at most 8.
+    unknown_items: Vec<String>,
+    /// `true` once the "removed output items" WARN line was written.
+    items_warned: bool,
 }
 
 impl Drop for ResponsesTranslator {
@@ -420,6 +479,7 @@ impl Drop for ResponsesTranslator {
             return;
         }
         self.warn_drops();
+        self.warn_unknown_items();
     }
 }
 
@@ -460,11 +520,9 @@ const USED_TYPES: [&str; 11] = [
 /// The output item types that the translator reads. The pre-pass removes
 /// every other item. Change this list together with the `OutputItem` matches
 /// in `consume_inner` and `emit_call_if_unseen`.
-#[cfg_attr(not(test), allow(dead_code))]
 const READ_ITEM_TYPES: [&str; 1] = ["function_call"];
 
 /// The `response` keys that the pre-pass keeps.
-#[cfg_attr(not(test), allow(dead_code))]
 const RESPONSE_KEYS: [&str; 9] = [
     "id",
     "object",
@@ -478,7 +536,6 @@ const RESPONSE_KEYS: [&str; 9] = [
 ];
 
 /// The result of `prune_unread`.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 enum Prune {
     /// An `output_item.*` event whose item the translator does not read.
@@ -517,7 +574,6 @@ fn drop_caller(item: &mut Value) {
 }
 
 /// Remove the parts of one Responses event that the translator does not read.
-#[cfg_attr(not(test), allow(dead_code))]
 fn prune_unread(value: &mut Value) -> Prune {
     let is_item_event = matches!(
         value.get("type").and_then(Value::as_str),
@@ -580,6 +636,9 @@ impl ResponsesTranslator {
             dropped_unknown: Vec::new(),
             dropped_malformed: Vec::new(),
             drop_warned: false,
+            seen_items: HashSet::new(),
+            unknown_items: Vec::new(),
+            items_warned: false,
         }
     }
 
@@ -864,6 +923,42 @@ impl ResponsesTranslator {
         }
         self.terminal_emitted = true;
         self.warn_drops();
+        self.warn_unknown_items();
+    }
+
+    /// Record the item types that the pre-pass removed (SMA-901).
+    ///
+    /// A type that `OutputItem` does not know goes to the unknown list. It
+    /// records nothing after the terminal event. It never touches the drop lists.
+    fn note_removed_items(&mut self, types: &[SafeType]) {
+        if self.terminal_emitted {
+            return;
+        }
+        for t in types {
+            let name = t.as_str();
+            if !self.seen_items.insert(name.to_owned()) {
+                continue;
+            }
+            let unknown = serde_json::from_value::<OutputItem>(serde_json::json!({ "type": name }))
+                .err()
+                .is_some_and(|e| e.to_string().starts_with("unknown variant"));
+            if unknown && self.unknown_items.len() < MAX_DROPPED_NAMES {
+                self.unknown_items.push(name.to_owned());
+            }
+        }
+    }
+
+    /// Write the unknown-item WARN line once. It holds type names only.
+    fn warn_unknown_items(&mut self) {
+        if self.unknown_items.is_empty() || self.items_warned {
+            return;
+        }
+        self.items_warned = true;
+        tracing::warn!(
+            target: "paigasus::openai::responses",
+            unknown_items = ?self.unknown_items,
+            "removed output items of an unknown type"
+        );
     }
 
     /// Write the drop WARN line once. It holds counts and type names only.
@@ -3189,6 +3284,142 @@ mod tests {
         let items = run_responses(&body).await;
         assert_no_sentinel(&items, "SMA893_SENTINEL_r10");
         assert_dropped_after_terminal(&items);
+    }
+
+    // ---- SMA-901: unread output items -----------------------------------
+
+    const UNKNOWN_ITEM_WARN: &str = "removed output items of an unknown type";
+
+    fn unknown_item_warns() -> Vec<String> {
+        test_tracing::captured()
+            .into_iter()
+            .filter(|(target, f)| {
+                target == "paigasus::openai::responses" && f.contains(UNKNOWN_ITEM_WARN)
+            })
+            .map(|(_, f)| f)
+            .collect()
+    }
+
+    fn added_unknown(sentinel: &str, t: &str) -> String {
+        format!(
+            "data: {{\"type\":\"response.output_item.added\",\"sequence_number\":3,\"output_index\":0,\"item\":{{\"type\":\"{t}\",\"id\":\"x\",\"secret\":\"{sentinel}\"}}}}\n\n"
+        )
+    }
+
+    fn done_unknown(sentinel: &str, t: &str) -> String {
+        format!(
+            "data: {{\"type\":\"response.output_item.done\",\"sequence_number\":4,\"output_index\":0,\"item\":{{\"type\":\"{t}\",\"id\":\"x\",\"secret\":\"{sentinel}\"}}}}\n\n"
+        )
+    }
+
+    fn completed_with_unknown(sentinel: &str, t: &str) -> String {
+        COMPLETED.replace(
+            "\"output\":[]",
+            &format!("\"output\":[{{\"type\":\"{t}\",\"secret\":\"{sentinel}\"}}]"),
+        )
+    }
+
+    #[tokio::test]
+    async fn unknown_item_then_eof_gives_no_err() {
+        test_tracing::start();
+        let body = format!("{GOOD_DELTA}{}", added_unknown("S1", "sma901_new"));
+        let items = run_responses(&body).await;
+        assert!(items.iter().all(|i| i.is_ok()), "{items:?}");
+        assert!(
+            matches!(items.as_slice(), [Ok(ModelEvent::TokenDelta { .. })]),
+            "{items:?}"
+        );
+        assert!(drop_warns().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unknown_items_do_not_count_as_drops() {
+        test_tracing::start();
+        let body = format!(
+            "{GOOD_DELTA}{}{}",
+            added_unknown("S1", "sma901_new"),
+            completed_with_unknown("S2", "sma901_new")
+        );
+        let items = run_responses(&body).await;
+        assert!(items.iter().all(|i| i.is_ok()), "{items:?}");
+        assert!(
+            matches!(items.last(), Some(Ok(ModelEvent::Finish { .. }))),
+            "{items:?}"
+        );
+        assert!(drop_warns().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unknown_item_warn_names_type_once() {
+        test_tracing::start();
+        let body = format!(
+            "{GOOD_DELTA}{}{}{}",
+            added_unknown("S1", "sma901_new"),
+            done_unknown("S2", "sma901_new"),
+            completed_with_unknown("S3", "sma901_new")
+        );
+        let items = run_responses(&body).await;
+        assert!(items.iter().all(|i| i.is_ok()), "{items:?}");
+        let w = unknown_item_warns();
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert_eq!(w[0].matches("sma901_new").count(), 1, "{w:?}");
+    }
+
+    #[tokio::test]
+    async fn known_unread_item_gives_no_warn() {
+        test_tracing::start();
+        let body = format!("{GOOD_DELTA}{}", completed_with_unknown("S1", "message"));
+        let items = run_responses(&body).await;
+        assert!(items.iter().all(|i| i.is_ok()), "{items:?}");
+        assert!(unknown_item_warns().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unsafe_item_type_shows_invalid() {
+        test_tracing::start();
+        let body = format!("{GOOD_DELTA}{}", completed_with_unknown("S1", "Bad-Type"));
+        let items = run_responses(&body).await;
+        assert!(items.iter().all(|i| i.is_ok()), "{items:?}");
+        let w = unknown_item_warns();
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("invalid"), "{w:?}");
+        assert!(!w[0].contains("Bad-Type"), "{w:?}");
+    }
+
+    #[tokio::test]
+    async fn unknown_item_after_terminal_gives_nothing() {
+        test_tracing::start();
+        let body = format!(
+            "{GOOD_DELTA}{COMPLETED}{}",
+            added_unknown("S1", "sma901_new")
+        );
+        let items = run_responses(&body).await;
+        assert_dropped_after_terminal(&items);
+        assert!(drop_warns().is_empty());
+        assert!(unknown_item_warns().is_empty());
+    }
+
+    #[tokio::test]
+    async fn removed_items_leak_no_payload() {
+        test_tracing::start();
+        assert_canary().await;
+        let body = format!(
+            "{GOOD_DELTA}{}{}",
+            added_unknown("SMA901_SENTINEL_a", "sma901_new"),
+            completed_with_unknown("SMA901_SENTINEL_b", "sma901_new")
+        );
+        let items = run_responses(&body).await;
+        assert_no_sentinel(&items, "SMA901_SENTINEL_a");
+        assert_no_sentinel(&items, "SMA901_SENTINEL_b");
+    }
+
+    #[tokio::test]
+    async fn failed_with_unknown_item_gives_server_message() {
+        test_tracing::start();
+        let failed = "data: {\"type\":\"response.failed\",\"sequence_number\":2,\"response\":{\"id\":\"resp_05\",\"object\":\"response\",\"created_at\":1,\"model\":\"gpt-5\",\"output\":[{\"type\":\"sma901_new\"}],\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"upstream model unavailable\"}}}\n\n";
+        let body = format!("{GOOD_DELTA}{failed}");
+        let items = run_responses(&body).await;
+        assert_eq!(last_err_text(&items), "upstream model unavailable");
     }
 
     #[test]
