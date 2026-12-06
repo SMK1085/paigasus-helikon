@@ -75,6 +75,10 @@ pub(crate) struct MessageTranslator {
     /// The most recent synthesized block got its block stop before the
     /// terminal event. A new synthesized block resets it to `false`.
     synthesized_closed: bool,
+    /// The start `input` of the most recent synthesized block, as JSON text.
+    /// It is empty unless that input is a non-empty object. The stream sends it
+    /// when no non-blank delta arrived. A new synthesized block resets it.
+    synthesized_start_args: String,
     /// A `TokenDelta` with non-blank text has been sent.
     text_sent: bool,
     terminal_emitted: bool,
@@ -96,6 +100,7 @@ impl MessageTranslator {
             synthesized_tool_index: None,
             other_tool_fired: false,
             synthesized_closed: false,
+            synthesized_start_args: String::new(),
             text_sent: false,
             terminal_emitted: false,
             block_emitted: false,
@@ -174,6 +179,7 @@ impl MessageTranslator {
                     if synthesized {
                         self.synthesized_tool_index = Some(index);
                         self.synthesized_closed = false;
+                        self.synthesized_start_args = start_args(&input);
                     } else {
                         self.other_tool_fired = true;
                     }
@@ -500,6 +506,7 @@ impl MessageTranslator {
         let mut out = Vec::new();
         let braces = self.synthesized_closed
             && !self.text_sent
+            && !self.other_tool_fired
             && matches!(reason, "tool_use" | "end_turn")
             && matches!(
                 result,
@@ -551,11 +558,14 @@ impl MessageTranslator {
         if braces {
             tracing::debug!(
                 target: "paigasus::anthropic::stream",
-                "synthesized block closed with blank input; emitting {{}} (SMA-865)",
+                "synthesized block sent no delta text; emitting its start input or {{}} (SMA-865)",
             );
-            out.push(Ok(ModelEvent::TokenDelta {
-                text: "{}".to_owned(),
-            }));
+            let text = if self.synthesized_start_args.is_empty() {
+                "{}".to_owned()
+            } else {
+                self.synthesized_start_args.clone()
+            };
+            out.push(Ok(ModelEvent::TokenDelta { text }));
         }
         out.push(result);
         out
@@ -1363,6 +1373,76 @@ mod tests {
                 data: data.to_owned(),
             },
         }
+    }
+
+    fn stop_reason_delta(reason: &str) -> AnthropicEvent {
+        AnthropicEvent::MessageDelta {
+            delta: MessageDeltaPayload {
+                stop_reason: Some(reason.to_owned()),
+            },
+            usage: None,
+        }
+    }
+
+    #[test]
+    fn synthesized_start_input_without_delta_gives_start_input() {
+        let mut t = MessageTranslator::new(true);
+        let events = run(
+            &mut t,
+            vec![
+                message_start(10, None, None),
+                start(
+                    0,
+                    ContentBlockHead::ToolUse {
+                        id: "tu_s".to_owned(),
+                        name: SYNTHESIZED_TOOL_NAME.to_owned(),
+                        input: serde_json::json!({"a": 1}),
+                    },
+                ),
+                stop(0),
+                stop_reason_delta("tool_use"),
+                AnthropicEvent::MessageStop,
+            ],
+        );
+        let texts: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                ModelEvent::TokenDelta { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, vec![r#"{"a":1}"#]);
+        assert!(matches!(
+            events.last(),
+            Some(ModelEvent::Finish {
+                reason: FinishReason::Stop
+            })
+        ));
+    }
+
+    #[test]
+    fn real_tool_and_blank_synthesized_block_end_turn_gives_no_braces() {
+        let mut t = MessageTranslator::new(true);
+        let events = run(
+            &mut t,
+            vec![
+                message_start(10, None, None),
+                start(0, tool_head("tu_r", "search")),
+                json_delta(0, r#"{"q":"x"}"#),
+                stop(0),
+                start(1, tool_head("tu_s", SYNTHESIZED_TOOL_NAME)),
+                json_delta(1, ""),
+                stop(1),
+                stop_reason_delta("end_turn"),
+                AnthropicEvent::MessageStop,
+            ],
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ModelEvent::TokenDelta { text } if text == "{}")),
+            "no made-up braces after a real tool: {events:?}"
+        );
     }
 
     fn start(index: u32, content_block: ContentBlockHead) -> AnthropicEvent {
