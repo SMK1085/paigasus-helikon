@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-v0.12.2...paigasus-helikon-v0.13.0) - 2026-12-06
+
+### Fixed
+
+- *(providers-openai)* [**breaking**] SMA-893 read the sse streams without async-openai so no raw payload is logged ([#444](https://github.com/SMK1085/paigasus-helikon/pull/444))
+
 ### Changed
 
 - **Upgrade note, `openai` feature:** In 0.5.x and before of `paigasus-helikon-providers-openai`, async-openai retried 429, 5xx and connect errors up to 3 times inside the client. Now the first failure reaches you. HTTP 429 gives `RateLimited` (with the `Retry-After` value when the server sends whole seconds). Every HTTP 5xx status gives `Unavailable`. Wrap the model in `RetryingModel` to retry these errors.

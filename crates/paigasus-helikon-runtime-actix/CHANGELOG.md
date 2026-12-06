@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-actix-v0.5.1...paigasus-helikon-runtime-actix-v0.5.2) - 2026-12-06
+
+### Other
+
+- updated the following local packages: paigasus-helikon-core, paigasus-helikon-runtime-tokio
+
 ## [0.5.1](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-actix-v0.5.0...paigasus-helikon-runtime-actix-v0.5.1) - 2026-12-04
 
 ### Other

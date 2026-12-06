@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-litellm-v0.4.1...paigasus-helikon-providers-litellm-v0.4.2) - 2026-12-06
+
+### Fixed
+
+- *(providers)* map cache-write tokens in the litellm and openai chat backends ([#436](https://github.com/SMK1085/paigasus-helikon/pull/436))
+
+### Other
+
+- *(providers)* SMA-564 give finish() one shape rule across the stream translators ([#441](https://github.com/SMK1085/paigasus-helikon/pull/441))
+
 ### Fixed
 
 - Map `cache_creation_input_tokens` and `prompt_tokens_details.cache_write_tokens` to the cache-write count in `Usage`. The top-level field wins when both are present. Before, the count was always `None`.
