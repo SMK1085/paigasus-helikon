@@ -198,6 +198,11 @@ jobs:
       # Both TLS features off must still build; build() then needs http_client.
       - run: cargo build -p paigasus-helikon-providers-anthropic --no-default-features
       - run: cargo test -p paigasus-helikon-providers-anthropic --no-default-features -F rustls-no-provider
+      # SMA-897: a user's build can turn on async-openai's `middleware` feature
+      # (or `full`), which adds the `OpenAIError::Boxed` variant. Cargo unifies
+      # features, so an exhaustive `OpenAIError` match in this crate would stop
+      # compiling for that user. No other job builds that combination.
+      - run: cargo check -p paigasus-helikon-providers-openai --all-targets --features async-openai/middleware
       - name: Assert no rustls crypto provider under rustls-no-provider
         run: |
           set -euo pipefail
