@@ -47,8 +47,8 @@ impl fmt::Display for SafeType {
 ///
 /// This type never holds a payload value. It holds only lengths, a validated
 /// type name and a field path, so `Display` and `Debug` are safe to log.
-/// SMA-896 matches [`ParseFailure::UnknownType`] to skip an unknown Responses
-/// event.
+/// The Responses loop drops a failure whose type is a string that the
+/// translator does not use (SMA-896).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ParseFailure {
     /// The data is not valid JSON.
