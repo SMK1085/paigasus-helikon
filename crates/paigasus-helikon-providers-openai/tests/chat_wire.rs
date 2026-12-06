@@ -151,3 +151,33 @@ async fn rate_limited_response_maps_to_rate_limited_or_other() {
         Err(other) => panic!("expected RateLimited or Other, got {other:?}"),
     }
 }
+
+/// A 429 maps to one error and the crate sends exactly one request. The old
+/// async-openai client retried with backoff; the crate must not retry
+/// (ADR-10). `RetryingModel` is the place for retries.
+#[tokio::test]
+async fn rate_limit_is_not_retried() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(429).set_body_raw(
+            br#"{"error":{"message":"Rate limit reached","type":"requests","param":null,"code":"rate_limit_exceeded"}}"#.to_vec(),
+            "application/json",
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let model = OpenAiModel::chat("gpt-4o")
+        .api_key("sk-test")
+        .base_url(server.uri())
+        .build()
+        .unwrap();
+    let mut req = ModelRequest::new();
+    req.messages = vec![user_msg("hi")];
+
+    if let Ok(stream) = model.invoke(req, CancellationToken::new()).await {
+        let _: Vec<_> = stream.collect().await;
+    }
+    // `MockServer` verifies `.expect(1)` on drop.
+}

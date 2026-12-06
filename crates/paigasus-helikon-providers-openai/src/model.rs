@@ -3,7 +3,6 @@
 //! Chat-Completions or Responses-API code paths.
 
 use async_openai::config::OpenAIConfig;
-use async_openai::Client;
 use async_trait::async_trait;
 use futures_core::stream::BoxStream;
 use paigasus_helikon_core::{
@@ -20,7 +19,8 @@ use crate::capabilities::Backend;
 pub struct OpenAiModel {
     pub(crate) model_id: String,
     pub(crate) backend: Backend,
-    pub(crate) client: Client<OpenAIConfig>,
+    pub(crate) http: reqwest::Client,
+    pub(crate) config: OpenAIConfig,
     pub(crate) capabilities: ModelCapabilities,
 }
 
@@ -38,13 +38,15 @@ impl OpenAiModel {
     pub(crate) fn new(
         model_id: String,
         backend: Backend,
-        client: Client<OpenAIConfig>,
+        http: reqwest::Client,
+        config: OpenAIConfig,
         capabilities: ModelCapabilities,
     ) -> Self {
         Self {
             model_id,
             backend,
-            client,
+            http,
+            config,
             capabilities,
         }
     }

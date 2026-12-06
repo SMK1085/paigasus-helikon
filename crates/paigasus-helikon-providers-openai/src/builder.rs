@@ -127,12 +127,15 @@ impl OpenAiModelBuilder {
             capabilities::mask_for_backend(capabilities::lookup(&self.model_id), self.backend)
         });
 
-        let client = match self.http_client {
-            Some(hc) => async_openai::Client::with_config(config).with_http_client(hc),
-            None => async_openai::Client::with_config(config),
-        };
+        let http = self.http_client.unwrap_or_default();
 
-        Ok(OpenAiModel::new(self.model_id, self.backend, client, caps))
+        Ok(OpenAiModel::new(
+            self.model_id,
+            self.backend,
+            http,
+            config,
+            caps,
+        ))
     }
 }
 

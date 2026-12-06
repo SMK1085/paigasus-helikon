@@ -1,7 +1,8 @@
 //! Responses API backend.
 //!
-//! Always streams (async-openai's `create_stream` sets `stream: true`
-//! automatically). The SSE stream is translated by [`ResponsesTranslator`]
+//! Always streams. `build_request` sets `stream: true` itself, because the
+//! crate's own SSE transport (`post_sse`) does not set it. Each `data:` string
+//! is parsed by `parse_event`, and [`ResponsesTranslator`] turns the events
 //! into `ModelEvent`s.
 
 use std::collections::hash_map::Entry;
@@ -21,14 +22,17 @@ use paigasus_helikon_core::{
     ToolChoice,
 };
 
-use crate::error::map_openai_error;
+use crate::backend::event::parse_event;
+use crate::backend::transport::post_sse;
 use crate::model::OpenAiModel;
 use crate::translate::{request::to_responses_input, tools::to_strict_schema};
 
 /// Entry point for the Responses API backend. Always streams.
 ///
-/// Builds a streaming Responses request via async-openai, translates
-/// the SSE stream through [`ResponsesTranslator`] into a
+/// Builds a streaming Responses request with async-openai's request types.
+/// The crate's own SSE transport (`post_sse`) sends it with no retry. Each
+/// `data:` string is parsed by `parse_event`, which never puts payload text in
+/// an error or a log line. [`ResponsesTranslator`] then turns the events into a
 /// `BoxStream<Result<ModelEvent, ModelError>>`.
 ///
 /// Cancellation via [`CancellationToken`] is honoured at both the initial
@@ -37,31 +41,32 @@ use crate::translate::{request::to_responses_input, tools::to_strict_schema};
 /// `Ok` item of a batch, so no item follows a cancel, also inside the items of
 /// one SSE event (`response.completed` gives `Usage` and then `Finish`; SMA-894).
 ///
-/// A stream error goes through [`ResponsesTranslator::gate_stream_error`]. After
-/// the terminal event the loop drops it and keeps reading until the stream ends
-/// (SMA-892).
+/// A transport error or a parse failure goes through
+/// [`ResponsesTranslator::gate_stream_error`]. After the terminal event the loop
+/// drops it and keeps reading until the stream ends (SMA-892). Before the
+/// terminal event an unknown event type is an error (skipping it is SMA-896).
 pub(crate) async fn invoke(
     model: &OpenAiModel,
     request: ModelRequest,
     cancel: CancellationToken,
 ) -> Result<BoxStream<'static, Result<ModelEvent, ModelError>>, ModelError> {
     let body = build_request(model, &request)?;
-    let client = model.client.clone();
+    let http = model.http.clone();
+    let config = model.config.clone();
 
     let s = stream! {
-        let responses_client = client.responses();
-        let create_fut = responses_client.create_stream(body);
+        let post_fut = post_sse(http, config, "/responses", &body);
 
         let response = tokio::select! {
             biased;
             _ = cancel.cancelled() => return,
-            r = create_fut => r,
+            r = post_fut => r,
         };
 
         let mut upstream = match response {
             Ok(s) => s,
             Err(e) => {
-                yield Err(map_openai_error(e));
+                yield Err(e);
                 return;
             }
         };
@@ -79,8 +84,7 @@ pub(crate) async fn invoke(
                     return;
                 }
                 Some(Err(e)) => {
-                    let source = openai_error_source(&e);
-                    match translator.gate_stream_error(map_openai_error(e), source) {
+                    match translator.gate_stream_error(e, "transport") {
                         Some(e) => {
                             yield Err(e);
                             return;
@@ -88,17 +92,37 @@ pub(crate) async fn invoke(
                         None => continue,
                     }
                 }
-                Some(Ok(event)) => match translator.consume(event) {
-                    Ok(events) => {
-                        for ev in events {
-                            // No item after cancellation, so no Finish after cancel (SMA-894).
-                            if cancel.is_cancelled() { return; }
-                            yield Ok(ev);
+                Some(Ok(data)) => {
+                    let event = match parse_event::<ResponseStreamEvent>(&data) {
+                        Ok(event) => event,
+                        Err(f) => {
+                            tracing::debug!(
+                                target: "paigasus::openai::responses",
+                                kind = f.kind(),
+                                %f,
+                                "unparseable stream event"
+                            );
+                            match translator.gate_stream_error(f.to_model_error(), f.kind()) {
+                                Some(e) => {
+                                    yield Err(e);
+                                    return;
+                                }
+                                None => continue,
+                            }
                         }
-                    }
-                    Err(e) => {
-                        yield Err(e);
-                        return;
+                    };
+                    match translator.consume(event) {
+                        Ok(events) => {
+                            for ev in events {
+                                // No item after cancellation, so no Finish after cancel (SMA-894).
+                                if cancel.is_cancelled() { return; }
+                                yield Ok(ev);
+                            }
+                        }
+                        Err(e) => {
+                            yield Err(e);
+                            return;
+                        }
                     }
                 }
             }
@@ -106,22 +130,6 @@ pub(crate) async fn invoke(
     };
 
     Ok(Box::pin(s))
-}
-
-/// Name the `OpenAIError` variant for the log. Never returns the error text.
-fn openai_error_source(e: &async_openai::error::OpenAIError) -> &'static str {
-    use async_openai::error::OpenAIError;
-    match e {
-        OpenAIError::Reqwest(_) => "reqwest",
-        OpenAIError::ApiError(_) => "api_error",
-        OpenAIError::JSONDeserialize(..) => "json_deserialize",
-        #[cfg(not(target_family = "wasm"))]
-        OpenAIError::FileSaveError(_) => "file_save_error",
-        #[cfg(not(target_family = "wasm"))]
-        OpenAIError::FileReadError(_) => "file_read_error",
-        OpenAIError::StreamError(_) => "stream_error",
-        OpenAIError::InvalidArgument(_) => "invalid_argument",
-    }
 }
 
 /// Build the typed request for the Responses API.
@@ -137,6 +145,8 @@ fn build_request(
     let mut body = CreateResponse {
         model: Some(model.model_id.clone()),
         input: InputParam::Items(input_items),
+        // The own SSE transport does not set the flag.
+        stream: Some(true),
         ..Default::default()
     };
 
@@ -316,7 +326,7 @@ fn translate_tool_choice(tc: &ToolChoice) -> ToolChoiceParam {
 ///
 /// After the terminal event (a `Finish`, or an `Err`), every event is dropped
 /// with a `tracing::debug!` log (SMA-892). Nothing may follow `Finish`.
-/// The `invoke` loop sends each stream error from async-openai through
+/// The `invoke` loop sends each transport error and parse failure through
 /// [`Self::gate_stream_error`], which drops it after the terminal event.
 ///
 /// ## id vs call_id
@@ -2342,5 +2352,120 @@ mod tests {
             let parsed = serde_json::from_str::<ResponseStreamEvent>(l);
             assert_eq!(parsed.is_ok(), i != 2, "line {i}");
         }
+    }
+
+    // ---- SMA-893: no payload text in logs or error texts ----------------
+
+    use crate::backend::test_support::{assert_canary, assert_no_sentinel, run_sse};
+    use crate::test_tracing;
+    use wiremock::MockServer;
+
+    const CREATED: &str = "data: {\"type\":\"response.in_progress\",\"sequence_number\":0,\"response\":{\"id\":\"resp_01\",\"object\":\"response\",\"created_at\":1,\"model\":\"gpt-5\",\"output\":[],\"status\":\"in_progress\"}}\n\n";
+    const GOOD_DELTA: &str = "data: {\"type\":\"response.output_text.delta\",\"sequence_number\":1,\"item_id\":\"msg_01\",\"output_index\":0,\"content_index\":0,\"delta\":\"Hello\"}\n\n";
+    const COMPLETED: &str = "data: {\"type\":\"response.completed\",\"sequence_number\":2,\"response\":{\"id\":\"resp_05\",\"object\":\"response\",\"created_at\":1,\"model\":\"gpt-5\",\"output\":[],\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":50,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens_details\":{\"reasoning_tokens\":0},\"total_tokens\":60}}}\n\n";
+
+    fn unknown_event(sentinel: &str) -> String {
+        format!("data: {{\"type\":\"response.sma893_unknown\",\"x\":\"{sentinel}\"}}\n\n")
+    }
+
+    fn bad_delta(sentinel: &str) -> String {
+        format!(
+            "data: {{\"type\":\"response.output_text.delta\",\"sequence_number\":3,\"item_id\":\"{sentinel}\",\"output_index\":0,\"content_index\":0,\"delta\":7}}\n\n"
+        )
+    }
+
+    async fn run_responses(body: &str) -> Vec<Result<ModelEvent, ModelError>> {
+        let server = MockServer::start().await;
+        let model = OpenAiModel::responses("gpt-5")
+            .api_key("sk-test")
+            .base_url(server.uri())
+            .build()
+            .unwrap();
+        run_sse(model, &server, "/responses", body).await
+    }
+
+    fn last_err_text(items: &[Result<ModelEvent, ModelError>]) -> String {
+        match items.last() {
+            Some(Err(e)) => e.to_string(),
+            other => panic!("expected a final Err, got {other:?}"),
+        }
+    }
+
+    fn assert_dropped_after_terminal(items: &[Result<ModelEvent, ModelError>]) {
+        assert!(
+            matches!(items.last(), Some(Ok(ModelEvent::Finish { .. }))),
+            "{items:?}"
+        );
+        assert!(items.iter().all(|i| i.is_ok()), "{items:?}");
+    }
+
+    #[tokio::test]
+    async fn unknown_type_before_terminal_gives_err_without_payload() {
+        test_tracing::start();
+        assert_canary().await;
+        let body = format!("{CREATED}{}", unknown_event("SMA893_SENTINEL_r6"));
+        let items = run_responses(&body).await;
+        assert_no_sentinel(&items, "SMA893_SENTINEL_r6");
+        let text = last_err_text(&items);
+        assert!(text.starts_with("malformed openai stream event:"), "{text}");
+        assert!(text.contains("unknown type"), "{text}");
+        assert!(text.contains("response.sma893_unknown"), "{text}");
+        assert!(!text.contains("response.in_progress"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn bad_delta_before_terminal_gives_err_without_payload() {
+        test_tracing::start();
+        assert_canary().await;
+        let body = format!("{CREATED}{}", bad_delta("SMA893_SENTINEL_r7"));
+        let items = run_responses(&body).await;
+        assert_no_sentinel(&items, "SMA893_SENTINEL_r7");
+        let text = last_err_text(&items);
+        assert!(text.contains("bad shape at `delta`"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn bad_delta_after_terminal_is_dropped() {
+        test_tracing::start();
+        assert_canary().await;
+        let body = format!("{GOOD_DELTA}{COMPLETED}{}", bad_delta("SMA893_SENTINEL_r8"));
+        let items = run_responses(&body).await;
+        assert_no_sentinel(&items, "SMA893_SENTINEL_r8");
+        assert_dropped_after_terminal(&items);
+    }
+
+    #[tokio::test]
+    async fn unknown_type_after_terminal_is_dropped() {
+        test_tracing::start();
+        assert_canary().await;
+        let body = format!(
+            "{GOOD_DELTA}{COMPLETED}{}",
+            unknown_event("SMA893_SENTINEL_r9")
+        );
+        let items = run_responses(&body).await;
+        assert_no_sentinel(&items, "SMA893_SENTINEL_r9");
+        assert_dropped_after_terminal(&items);
+    }
+
+    #[tokio::test]
+    async fn lone_surrogate_after_terminal_is_dropped() {
+        test_tracing::start();
+        assert_canary().await;
+        let body = format!(
+            "{GOOD_DELTA}{COMPLETED}data: {{\"type\":\"response.output_text.delta\",\"sequence_number\":3,\"item_id\":\"msg_01\",\"output_index\":0,\"content_index\":0,\"delta\":\"SMA893_SENTINEL_r10 \\ud83d\"}}\n\n"
+        );
+        let items = run_responses(&body).await;
+        assert_no_sentinel(&items, "SMA893_SENTINEL_r10");
+        assert_dropped_after_terminal(&items);
+    }
+
+    #[test]
+    fn build_request_sets_stream_true() {
+        let model = OpenAiModel::responses("gpt-5")
+            .api_key("sk-test")
+            .build()
+            .unwrap();
+        let body = build_request(&model, &ModelRequest::new()).unwrap();
+        assert_eq!(body.stream, Some(true));
     }
 }
