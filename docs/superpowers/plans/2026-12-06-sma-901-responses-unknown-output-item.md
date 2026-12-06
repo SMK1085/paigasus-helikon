@@ -128,6 +128,8 @@ Rules of `prune_unread`, in order (from the spec, "Design → responses.rs"):
   - `prune_keeps_broken_function_call`: after `prune_unread`, a `.done` with a `function_call` item that has `"caller":{"type":"sma901_new"}` and `"arguments":5` still fails `parse_value::<ResponseStreamEvent>` with `ParseFailure::BadShape`.
   - `read_item_types_match_function_call_tag`: `serde_json::to_value(OutputItem::FunctionCall(<minimal FunctionToolCall>)).unwrap()["type"] == READ_ITEM_TYPES[0]`.
 - [ ] **Step 2: Run** `cargo test -p paigasus-helikon-providers-openai --lib prune_ read_item_types` and expect a compile failure.
+
+  > **Correction (local review, 2026-12-06):** `cargo test` accepts only one test-name filter. Run one command for each filter, or run `cargo test -p paigasus-helikon-providers-openai --lib`. Step 4 uses the same command, so the same correction applies there.
 - [ ] **Step 3: Implement** `READ_ITEM_TYPES`, `RESPONSE_KEYS`, `Prune` and `prune_unread` in `responses.rs`. Mark them `#[cfg_attr(not(test), allow(dead_code))]` only if clippy needs it before Task 3 wires them in; Task 3 removes that attribute.
 - [ ] **Step 4: Run** the same command. Expected: all pass.
 - [ ] **Step 5: Commit** `fix(providers-openai): SMA-901 add a pre-pass that removes unread responses items and fields`.
@@ -157,6 +159,8 @@ Loop change: `parse_json(&data)` (a failure goes to `on_parse_failure`) → `pru
   - `removed_items_leak_no_payload`: `assert_canary().await`, then a stream with `added_unknown("SMA901_SENTINEL_a", ..)` and `completed_with_unknown("SMA901_SENTINEL_b", ..)` → `assert_no_sentinel` for both sentinels.
   - `failed_with_unknown_item_gives_server_message`: a `response.failed` line with `output` = `[{"type":"sma901_new"}]` and `error.message = "upstream model unavailable"` → the final `Err` text equals `upstream model unavailable`.
 - [ ] **Step 2: Run** `cargo test -p paigasus-helikon-providers-openai --lib unknown_item known_unread unsafe_item removed_items failed_with_unknown` and expect failures (the turn fails with `malformed openai stream event` today).
+
+  > **Correction (local review, 2026-12-06):** `cargo test` accepts only one test-name filter. Run one command for each filter, or run `cargo test -p paigasus-helikon-providers-openai --lib`.
 - [ ] **Step 3: Implement** the loop change, the translator fields (unknown list, seen-types set, warned flag), `note_removed_items`, and the WARN from `mark_terminal` and `Drop`. Drop the non-test `parse_event` import if it is now unused. Update the doc comments of `invoke` and `ResponsesTranslator` to describe the pre-pass and the new WARN line. Remove any `dead_code` attribute from Task 2.
 - [ ] **Step 4: Run** `cargo test -p paigasus-helikon-providers-openai --lib`. Expected: all pass, also the SMA-893 and SMA-896 tests.
 - [ ] **Step 5: Commit** `fix(providers-openai): SMA-901 skip unread responses output items in the stream loop`.
