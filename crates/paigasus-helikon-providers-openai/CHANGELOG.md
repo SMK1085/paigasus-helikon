@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.5.1...paigasus-helikon-providers-openai-v0.5.2) - 2026-12-06
+
+### Fixed
+
+- *(providers-openai)* SMA-894 give no stream item after a cancel inside one batch ([#442](https://github.com/SMK1085/paigasus-helikon/pull/442))
+- *(providers-openai)* SMA-892 give no responses stream item after the terminal event ([#438](https://github.com/SMK1085/paigasus-helikon/pull/438))
+- *(providers)* map cache-write tokens in the litellm and openai chat backends ([#436](https://github.com/SMK1085/paigasus-helikon/pull/436))
+
+### Other
+
+- *(providers)* SMA-564 give finish() one shape rule across the stream translators ([#441](https://github.com/SMK1085/paigasus-helikon/pull/441))
+
 ### Fixed
 
 - Map `prompt_tokens_details.cache_write_tokens` to the cache-write count in `Usage` for Chat Completions. Before, the count was always `None`.
