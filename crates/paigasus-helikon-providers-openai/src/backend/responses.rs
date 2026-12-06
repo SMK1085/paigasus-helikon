@@ -414,6 +414,10 @@ pub(crate) struct ResponsesTranslator {
 
 impl Drop for ResponsesTranslator {
     fn drop(&mut self) {
+        // No log during unwinding.
+        if std::thread::panicking() {
+            return;
+        }
         self.warn_drops();
     }
 }
@@ -1015,6 +1019,8 @@ impl ResponsesTranslator {
             }
 
             // All other events → drop with debug log.
+            // Unreachable in practice: the `USED_TYPES` gate at the top of
+            // `consume_inner` drops every other type. Kept for exhaustiveness.
             other => {
                 tracing::debug!(
                     target: "paigasus::openai::responses",
@@ -2373,7 +2379,7 @@ mod tests {
 
     /// SMA-896: every `consume_inner` arm has an entry in `USED_TYPES`.
     #[test]
-    fn used_types_cover_every_arm() {
+    fn used_types_match_listed_events() {
         let events = [
             text_delta_event(),
             refusal_delta_event(),

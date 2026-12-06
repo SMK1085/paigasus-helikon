@@ -486,7 +486,15 @@ async fn malformed_unused_event_before_completed_is_dropped() {
 #[tokio::test]
 async fn unknown_event_then_eof_fails() {
     let events = run(UNKNOWN_THEN_EOF).await;
-    assert!(matches!(events.last(), Some(Err(_))), "{events:#?}");
+    assert_eq!(token_texts(&events), ["Hello"], "{events:#?}");
+    match events.last() {
+        Some(Err(e)) => assert_eq!(
+            e.to_string(),
+            "openai responses stream ended before a terminal event",
+            "{events:#?}"
+        ),
+        other => panic!("expected a final Err, got {other:?}"),
+    }
     assert!(
         !events
             .iter()
