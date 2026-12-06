@@ -465,6 +465,8 @@ pub(crate) struct ResponsesTranslator {
     /// `true` once the "dropped stream events" WARN line was written.
     drop_warned: bool,
     /// Item types the pre-pass removed, that this stream has seen (SMA-901).
+    /// It stops growing when the unknown list is full, so a stream of new
+    /// type names cannot make it grow without limit.
     seen_items: HashSet<String>,
     /// Removed item types that `OutputItem` does not know. Distinct, at most 8.
     unknown_items: Vec<String>,
@@ -929,12 +931,16 @@ impl ResponsesTranslator {
     /// Record the item types that the pre-pass removed (SMA-901).
     ///
     /// A type that `OutputItem` does not know goes to the unknown list. It
-    /// records nothing after the terminal event. It never touches the drop lists.
+    /// records nothing after the terminal event or when the unknown list is full.
+    /// It never touches the drop lists.
     fn note_removed_items(&mut self, types: &[SafeType]) {
         if self.terminal_emitted {
             return;
         }
         for t in types {
+            if self.unknown_items.len() >= MAX_DROPPED_NAMES {
+                return;
+            }
             let name = t.as_str();
             if !self.seen_items.insert(name.to_owned()) {
                 continue;
@@ -3373,6 +3379,21 @@ mod tests {
             "{items:?}"
         );
         assert!(drop_warns().is_empty());
+    }
+
+    /// SMA-901: many new type names do not make the seen set grow without
+    /// limit. It stops when the unknown list is full.
+    #[test]
+    fn seen_items_stop_growing_when_unknown_list_is_full() {
+        let mut t = ResponsesTranslator::new();
+        let types: Vec<SafeType> = (0..20)
+            .map(|i| SafeType::new(&format!("sma901_new_{i}")))
+            .collect();
+        t.note_removed_items(&types);
+        t.note_removed_items(&[SafeType::new("sma901_new_late")]);
+        assert_eq!(t.unknown_items.len(), MAX_DROPPED_NAMES);
+        assert_eq!(t.seen_items.len(), MAX_DROPPED_NAMES);
+        assert!(!t.seen_items.contains("sma901_new_late"));
     }
 
     #[tokio::test]
