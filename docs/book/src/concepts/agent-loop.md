@@ -60,7 +60,9 @@ An agent can set `ToolChoice::None` in `ModelSettings::tool_choice`. The model m
 - `AgentError::Model(ModelError::Other(..))` for Bedrock. Bedrock refuses in its stream with the text "the model called a tool, but tool_choice is None". On Temporal, this refusal arrives as a failure of the `call_model` activity. The refusal happens inside the model stream, so no tool-call turn reaches the workflow.
 - `AgentError::ToolCallsNotRun` for a `Length`, `ContentFilter` or `MalformedOutput` turn.
 - `AgentError::ToolCallsNotRun { finish_reason: None, .. }` or `AgentError::Other` for a stream with no `Finish` event, tool call arguments that are not complete JSON, or ambiguous tool calls.
-- `AgentError::Other` with the same text as `ToolCallsForbidden`, on the Temporal runtime.
+- `AgentError::Other` on the Temporal runtime. Temporal maps both `ToolCallsForbidden` and `ToolCallsNotRun` to `AgentError::Other`, and keeps the text of the original error.
+
+A finalizing turn for an output type is different. The loop clears `tool_choice` on that turn. A tool call on that turn does not run either, but the loop sends one repair turn. If the repair turn is valid, the run completes. If not, the run fails with `AgentError::InvalidStructuredOutput`.
 
 A streaming client can already have received the tool call deltas before `RunFailed`.
 

@@ -604,10 +604,17 @@ pub enum ToolChoice {
     Required,
     /// The model **must not** call a tool this turn.
     ///
-    /// The agent loop enforces this. A complete model turn with a tool call
-    /// fails the run with [`crate::AgentError::ToolCallsForbidden`]. A cut or
-    /// malformed turn with a tool call gives `AgentError::ToolCallsNotRun`.
-    /// Some providers refuse the call in the stream with a model error.
+    /// The agent loop enforces this. On an ordinary model turn, a complete
+    /// turn with a tool call fails the run with
+    /// [`crate::AgentError::ToolCallsForbidden`]. A cut or malformed turn with
+    /// a tool call gives `AgentError::ToolCallsNotRun`. Some providers refuse
+    /// the call in the stream with a model error.
+    ///
+    /// A finalizing turn for an output type is different. The loop clears
+    /// `tool_choice` on that turn. A tool call on that turn does not run
+    /// either, but the loop sends one repair turn. If the repair turn is
+    /// valid, the run completes. If not, the run fails with
+    /// [`crate::AgentError::InvalidStructuredOutput`].
     None,
     /// The model **must** call exactly the named tool.
     Tool {
