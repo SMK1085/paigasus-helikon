@@ -108,7 +108,8 @@ that parses to `Value` first.
     change the unknown-type case to "skip".
 - The error text keeps enough information to find a schema drift: the path of
   the field that failed (for example `choices[0].delta.created`), with no
-  values and no map keys.
+  values. A map key is shown only if it matches the field-name pattern
+  `^[a-z_][a-z0-9_]{0,63}$` (see "Path rendering" below).
 - Tests show each point for both backends (acceptance criterion 2).
 
 ## Non-goals
@@ -268,9 +269,16 @@ pub(crate) fn parse_event<T: DeserializeOwned>(data: &str) -> Result<T, ParseFai
   string only if it matches `^[a-z0-9_.]{1,64}$`; otherwise it holds
   `invalid`.
 - Typed parse with `serde_path_to_error::deserialize(&value)` (by reference,
-  so `value` stays readable). On failure, keep only the path. Render map keys
-  as `{}`, so a key from the payload does not appear. Drop the inner serde
-  message: it can quote values.
+  so `value` stays readable). On failure, keep only the path. Drop the inner
+  serde message: it can quote values.
+- Path rendering (decided in the plan, recorded here after review):
+  serde_path_to_error reports a struct field and a map key with the same
+  segment kind, so the renderer cannot tell them apart. A segment is shown
+  only if it matches `^[a-z_][a-z0-9_]{0,63}$`; otherwise it is `{}`. Thus a
+  payload map key that matches this pattern can appear in the error text.
+  The limit is the pattern: at most 64 lowercase ASCII characters, digits and
+  `_`. No Chat or Responses event type that this crate parses has a map
+  field today, so only a future map-typed field can expose a key.
 - `UnknownType` vs `BadShape`: the Responses wrapper checks the `type`
   against the variant names first (for example with a `Deserialize` of only
   the `type` field into a field-less tag enum, or a match on the path result;

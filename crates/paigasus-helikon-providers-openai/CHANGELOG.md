@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- An unparseable SSE stream event no longer puts its raw payload into a log line or an error text. Before, async-openai logged the full event at ERROR. The event now gives `ModelError::Other` with the prefix `malformed openai stream event:`.
+- An unparseable SSE stream event no longer puts its raw payload into a log line or an error text. Before, async-openai logged the full event at ERROR. The event now gives `ModelError::Other` with the prefix `malformed openai stream event:`. The error text holds only the event type (Responses API) and the field path, each limited to a safe pattern. For the Responses API, an unparseable event after the terminal event of the turn gives no error.
 - An HTTP 429 gives `RateLimited` for any response body, also for an empty or non-JSON body.
 - Map `prompt_tokens_details.cache_write_tokens` to the cache-write count in `Usage` for Chat Completions. Before, the count was always `None`.
 

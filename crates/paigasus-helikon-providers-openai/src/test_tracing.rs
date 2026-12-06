@@ -1,4 +1,9 @@
-//! Crate-wide WARN-event capture for this crate's `tracing` tests.
+//! Crate-wide event capture for this crate's `tracing` tests.
+//!
+//! The capture records DEBUG and above. [`captured`] and [`targets`] return
+//! only WARN and above, so a new `debug!` line cannot change a test that
+//! counts warnings. [`captured_with_debug`] also returns DEBUG events, for
+//! the tests that prove no log line holds a payload (SMA-893).
 //!
 //! **Why one shared, process-global subscriber rather than a
 //! `with_default` per test.** `tracing` caches one `Interest` per callsite
@@ -45,9 +50,9 @@ use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 use tracing_subscriber::registry::LookupSpan;
 
 thread_local! {
-    /// WARN-or-above events recorded on *this* thread, as
-    /// `(target, rendered fields)`.
-    static CAPTURED: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+    /// DEBUG-or-above events recorded on *this* thread, as
+    /// `(level, target, rendered fields)`.
+    static CAPTURED: RefCell<Vec<(tracing::Level, String, String)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Renders every field of one event as `name=value;`.
@@ -60,24 +65,24 @@ impl Visit for FieldSink {
     }
 }
 
-/// Records every WARN-or-above event into the emitting thread's buffer.
+/// Records every DEBUG-or-above event into the emitting thread's buffer.
 ///
-/// Filtering in `enabled` rather than in `on_event` keeps unrelated
-/// `debug!`/`trace!`/`info!` calls on the exercised code paths out of the
-/// capture entirely, so a routine unrelated log addition cannot make a test
-/// that asserts on captured events fail.
+/// TRACE stays out in `enabled`. INFO and DEBUG events are recorded, but
+/// [`captured`] and [`targets`] drop them, so a routine unrelated log
+/// addition cannot make a test that counts warnings fail.
 struct WarnCapture;
 
 impl<S: tracing::Subscriber + for<'l> LookupSpan<'l>> Layer<S> for WarnCapture {
     fn enabled(&self, metadata: &tracing::Metadata<'_>, _ctx: Context<'_, S>) -> bool {
-        *metadata.level() <= tracing::Level::WARN
+        *metadata.level() <= tracing::Level::DEBUG
     }
 
     fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
         let mut sink = FieldSink(String::new());
         event.record(&mut sink);
+        let level = *event.metadata().level();
         let target = event.metadata().target().to_owned();
-        CAPTURED.with(|c| c.borrow_mut().push((target, sink.0)));
+        CAPTURED.with(|c| c.borrow_mut().push((level, target, sink.0)));
     }
 }
 
@@ -103,10 +108,27 @@ pub(crate) fn start() {
 /// `(target, rendered fields)` for every WARN-or-above event on this thread
 /// since [`start`].
 pub(crate) fn captured() -> Vec<(String, String)> {
-    CAPTURED.with(|c| c.borrow().clone())
+    CAPTURED.with(|c| {
+        c.borrow()
+            .iter()
+            .filter(|(l, _, _)| *l <= tracing::Level::WARN)
+            .map(|(_, t, f)| (t.clone(), f.clone()))
+            .collect()
+    })
+}
+
+/// `(target, rendered fields)` for every DEBUG-or-above event on this thread
+/// since [`start`].
+pub(crate) fn captured_with_debug() -> Vec<(String, String)> {
+    CAPTURED.with(|c| {
+        c.borrow()
+            .iter()
+            .map(|(_, t, f)| (t.clone(), f.clone()))
+            .collect()
+    })
 }
 
 /// Just the targets of [`captured`], in emission order.
 pub(crate) fn targets() -> Vec<String> {
-    CAPTURED.with(|c| c.borrow().iter().map(|(t, _)| t.clone()).collect())
+    captured().into_iter().map(|(t, _)| t).collect()
 }

@@ -48,24 +48,31 @@ pub(crate) async fn run_sse(
 /// The capture buffer is thread-local, so a line logged on another runtime
 /// thread would not be seen. A sentinel check then passes with no meaning.
 /// This canary fails the test first if the capture misses a line from a
-/// spawned task.
+/// spawned task. The parse diagnostics log at DEBUG, so the canary also
+/// proves that the capture sees a DEBUG line.
 pub(crate) async fn assert_canary() {
     tokio::spawn(async {
-        tracing::warn!(target: "paigasus::openai::test_canary", "canary");
+        tracing::warn!(target: "paigasus::openai::test_canary", "warn canary");
+        tracing::debug!(target: "paigasus::openai::test_canary", "debug canary");
     })
     .await
     .expect("canary task");
-    assert!(
-        test_tracing::captured()
-            .iter()
-            .any(|(target, _)| target == "paigasus::openai::test_canary"),
-        "the capture did not see a warn from a spawned task"
-    );
+    let lines = test_tracing::captured_with_debug();
+    for level in ["warn canary", "debug canary"] {
+        assert!(
+            lines
+                .iter()
+                .any(|(target, fields)| target == "paigasus::openai::test_canary"
+                    && fields.contains(level)),
+            "the capture did not see the {level} from a spawned task"
+        );
+    }
 }
 
-/// Assert that `sentinel` is in no captured log line and in no `Err` text.
+/// Assert that `sentinel` is in no captured log line (DEBUG and above) and
+/// in no `Err` text.
 pub(crate) fn assert_no_sentinel(items: &[Result<ModelEvent, ModelError>], sentinel: &str) {
-    for (target, fields) in test_tracing::captured() {
+    for (target, fields) in test_tracing::captured_with_debug() {
         assert!(
             !target.contains(sentinel) && !fields.contains(sentinel),
             "sentinel in log line: target={target} fields={fields}"
