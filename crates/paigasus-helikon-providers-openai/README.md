@@ -36,7 +36,9 @@ The crate sends each request once. It does not retry. To retry transient errors,
 
 HTTP 429 gives `ModelError::RateLimited`. It holds the `Retry-After` value when the server sends whole seconds. Every HTTP 5xx status gives `ModelError::Unavailable`. `RetryingModel` retries both errors.
 
-No log line of this crate holds a response body. The payload of an SSE stream event never reaches a log line or an error text. For an HTTP error, the error text can hold the server's error message from the JSON error object. An unparseable stream event gives `ModelError::Other`. The text of this error starts with `malformed openai stream event:`.
+No log line of this crate holds a response body. An unparseable SSE stream event gives `ModelError::Other`, and its payload never reaches a log line or an error text. The text of this error starts with `malformed openai stream event:`.
+
+The server's own error message can reach you in two cases. For an HTTP error, the error text can hold the message from the JSON error object. For a Responses `error` or `response.failed` stream event, the error text holds the message of that event, and a WARN log line holds the message of an `error` event.
 
 ## Links
 

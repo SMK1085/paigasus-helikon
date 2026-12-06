@@ -21,7 +21,7 @@ use paigasus_helikon_core::{
     CancellationToken, FinishReason, ModelError, ModelEvent, ModelRequest, ToolChoice,
 };
 
-use crate::backend::event::parse_event;
+use crate::backend::event::{parse_event, ParseFailure};
 use crate::backend::transport::post_sse;
 use crate::model::OpenAiModel;
 use crate::translate::{
@@ -93,7 +93,9 @@ pub(crate) async fn invoke(
                     return;
                 }
                 Some(Ok(data)) => {
-                    match parse_event::<CreateChatCompletionStreamResponse>(&data) {
+                    match parse_event::<CreateChatCompletionStreamResponse>(&data)
+                        .map_err(ParseFailure::without_event_type)
+                    {
                         Ok(chunk) => {
                             for ev in translator.consume(chunk) {
                                 // No item after cancellation (SMA-894).

@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- No log line or error text holds a raw SSE payload. An unparseable stream event gives `ModelError::Other` with the prefix `malformed openai stream event:`.
+- An unparseable SSE stream event no longer puts its raw payload into a log line or an error text. Before, async-openai logged the full event at ERROR. The event now gives `ModelError::Other` with the prefix `malformed openai stream event:`.
+- An HTTP 429 gives `RateLimited` for any response body, also for an empty or non-JSON body.
 - Map `prompt_tokens_details.cache_write_tokens` to the cache-write count in `Usage` for Chat Completions. Before, the count was always `None`.
 
 ## [0.5.1](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.5.0...paigasus-helikon-providers-openai-v0.5.1) - 2026-12-04

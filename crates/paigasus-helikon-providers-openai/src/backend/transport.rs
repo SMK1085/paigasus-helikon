@@ -36,8 +36,13 @@ pub(crate) async fn post_sse<B: serde::Serialize>(
         .map_err(|e| ModelError::Transport(e.to_string()))?;
 
     let status = response.status();
-    let headers = response.headers().clone();
     if !status.is_success() {
+        let headers = response.headers().clone();
+        // A 5xx or a 429 maps from the status (and headers) alone. Do not
+        // wait for a body that a stalled server may never finish.
+        if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Err(map_error_status(status, &headers, &[]));
+        }
         let bytes = response
             .bytes()
             .await
@@ -70,11 +75,13 @@ pub(crate) async fn post_sse<B: serde::Serialize>(
 
 /// Map a non-2xx status and its body to a [`ModelError`].
 ///
-/// Every 5xx status gives `Unavailable`. The body of a 5xx response is not
-/// read. A 429 status takes its `Retry-After` value (whole seconds) from
-/// `headers`. For a 4xx status the error text can hold the server's error
-/// message from the JSON error object. A body that is not that object never
-/// reaches the error text. No response body reaches a log line.
+/// Every 5xx status gives `Unavailable`. Every 429 status gives
+/// `RateLimited`, with the `Retry-After` value (whole seconds) from
+/// `headers`, whatever the body is. `post_sse` does not read the body for
+/// these statuses. For another 4xx status the error text can hold the
+/// server's error message from the JSON error object. A body that is not
+/// that object never reaches the error text. No response body reaches a log
+/// line.
 pub(crate) fn map_error_status(
     status: reqwest::StatusCode,
     headers: &reqwest::header::HeaderMap,
@@ -84,6 +91,9 @@ pub(crate) fn map_error_status(
         return ModelError::Unavailable;
     }
     let retry_after_ms = parse_retry_after_ms(headers);
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return ModelError::RateLimited { retry_after_ms };
+    }
     match serde_json::from_slice::<WrappedError>(body) {
         Ok(wrapped) => map_openai_error(
             OpenAIError::ApiError(ApiErrorResponse {
@@ -294,6 +304,20 @@ mod tests {
         match map_error_status(StatusCode::TOO_MANY_REQUESTS, &h, err) {
             ModelError::RateLimited { retry_after_ms } => assert_eq!(retry_after_ms, None),
             other => panic!("expected RateLimited, got {other:?}"),
+        }
+    }
+
+    /// A 429 maps from its status, whatever the body is: an empty body and
+    /// a non-JSON proxy page both give `RateLimited`.
+    #[test]
+    fn a_429_is_rate_limited_for_any_body() {
+        use reqwest::header::HeaderMap;
+        use reqwest::StatusCode;
+        for body in [&b""[..], &b"<html>slow down</html>"[..]] {
+            match map_error_status(StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new(), body) {
+                ModelError::RateLimited { retry_after_ms } => assert_eq!(retry_after_ms, None),
+                other => panic!("expected RateLimited, got {other:?}"),
+            }
         }
     }
 

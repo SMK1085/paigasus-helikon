@@ -83,6 +83,25 @@ impl ParseFailure {
     pub(crate) fn to_model_error(&self) -> ModelError {
         ModelError::Other(anyhow::anyhow!("{self}"))
     }
+
+    /// Remove the event type. A Chat chunk has no `type` field, so a `type`
+    /// string in a Chat frame is payload, not a schema name. Only the
+    /// Responses event type may reach a log line or an error text.
+    pub(crate) fn without_event_type(self) -> Self {
+        match self {
+            Self::BadShape { path, len, .. } => Self::BadShape {
+                event_type: None,
+                path,
+                len,
+            },
+            Self::UnknownType { len, .. } => Self::BadShape {
+                event_type: None,
+                path: String::new(),
+                len,
+            },
+            other => other,
+        }
+    }
 }
 
 impl fmt::Display for ParseFailure {
@@ -277,6 +296,27 @@ mod tests {
         assert_eq!(f.kind(), "bad_shape");
         assert!(f.to_string().starts_with("malformed openai stream event:"));
         clean(&f);
+    }
+
+    /// A `type` string in a Chat frame is payload. The Chat backend strips
+    /// it, so a lowercase, safe-name value never reaches the text.
+    #[test]
+    fn chat_frame_type_is_removed() {
+        let sentinel = "sma893_chat_type_sentinel";
+        let data = format!(r#"{{"type":"{sentinel}","created":"x"}}"#);
+        let f = parse_event::<CreateChatCompletionStreamResponse>(&data)
+            .unwrap_err()
+            .without_event_type();
+        assert!(matches!(
+            f,
+            ParseFailure::BadShape {
+                event_type: None,
+                ..
+            }
+        ));
+        assert!(!f.to_string().contains(sentinel));
+        assert!(!format!("{f:?}").contains(sentinel));
+        assert!(!f.to_model_error().to_string().contains(sentinel));
     }
 
     #[test]
