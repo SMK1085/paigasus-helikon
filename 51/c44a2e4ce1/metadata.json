@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "51c44a2e4ce1",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-865-a-zero-argument-structured-output-call-gives",
+  "checkpoints_count": 11,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-anthropic/src/stream.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/51/c44a2e4ce1/0/metadata.json",
+      "transcript": "/51/c44a2e4ce1/0/full.jsonl",
+      "compact_transcript": "/51/c44a2e4ce1/0/transcript.jsonl",
+      "content_hash": "/51/c44a2e4ce1/0/content_hash.txt",
+      "prompt": "/51/c44a2e4ce1/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 108,
+    "cache_creation_tokens": 135312,
+    "cache_read_tokens": 10442027,
+    "output_tokens": 18020,
+    "api_call_count": 45,
+    "subagent_tokens": {
+      "input_tokens": 48,
+      "cache_creation_tokens": 222538,
+      "cache_read_tokens": 2283953,
+      "output_tokens": 17676,
+      "api_call_count": 24
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 106,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 106,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
