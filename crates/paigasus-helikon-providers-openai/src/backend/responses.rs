@@ -916,7 +916,7 @@ impl ResponsesTranslator {
         None
     }
 
-    /// Set `terminal_emitted`. Write the drop WARN line once, if events were dropped.
+    /// Set `terminal_emitted`. Write the drop WARN line and the unknown-item WARN line once, when each has content.
     fn mark_terminal(&mut self) {
         if self.terminal_emitted {
             return;

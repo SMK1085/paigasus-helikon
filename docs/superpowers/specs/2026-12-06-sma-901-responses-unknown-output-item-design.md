@@ -184,7 +184,7 @@ distinct type in a stream.
 - One DEBUG line on target `paigasus::openai::responses` for each event that
   the pre-pass changes. It holds the event type (`SafeType`), the count of
   removed items, and for `SkipEvent` the item type (`SafeType`). It holds no
-  payload. Removed `response` keys and `caller` keys are not logged.
+  payload. Removed `response` keys and `caller` keys are not logged. The implementation writes the line only when an event is skipped or loses an item, because almost every terminal event loses some `response` keys (decided in the final review).
 - One WARN line for each stream, when the unknown-item list is not empty:
   `removed output items of an unknown type`, with the list. It is written at
   the same points as the SMA-896 WARN line (`mark_terminal` and `Drop`), once.
