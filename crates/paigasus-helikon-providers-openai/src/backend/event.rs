@@ -30,6 +30,11 @@ impl SafeType {
             "invalid".to_owned()
         })
     }
+
+    /// The validated type name, or `invalid`.
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 impl fmt::Display for SafeType {
@@ -42,8 +47,8 @@ impl fmt::Display for SafeType {
 ///
 /// This type never holds a payload value. It holds only lengths, a validated
 /// type name and a field path, so `Display` and `Debug` are safe to log.
-/// SMA-896 matches [`ParseFailure::UnknownType`] to skip an unknown Responses
-/// event.
+/// The Responses loop drops a failure whose type is a string that the
+/// translator does not use (SMA-896).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ParseFailure {
     /// The data is not valid JSON.
@@ -76,6 +81,17 @@ impl ParseFailure {
             Self::NotJson { .. } => "not_json",
             Self::UnknownType { .. } => "unknown_type",
             Self::BadShape { .. } => "bad_shape",
+        }
+    }
+
+    /// The event type, when the JSON `type` was a string.
+    ///
+    /// `NotJson` has none. A missing or non-string `type` gives `None`.
+    pub(crate) fn event_type(&self) -> Option<&SafeType> {
+        match self {
+            Self::NotJson { .. } => None,
+            Self::UnknownType { event_type, .. } => Some(event_type),
+            Self::BadShape { event_type, .. } => event_type.as_ref(),
         }
     }
 

@@ -23,6 +23,14 @@ const ERROR_AFTER_COMPLETED: &str = include_str!("fixtures/responses_error_after
 const DELTA_AFTER_COMPLETED: &str = include_str!("fixtures/responses_delta_after_completed.txt");
 const UNKNOWN_AFTER_COMPLETED: &str =
     include_str!("fixtures/responses_unknown_after_completed.txt");
+const UNKNOWN_BEFORE_COMPLETED: &str =
+    include_str!("fixtures/responses_unknown_before_completed.txt");
+const BAD_USED_BEFORE_COMPLETED: &str =
+    include_str!("fixtures/responses_bad_used_before_completed.txt");
+const BAD_UNUSED_BEFORE_COMPLETED: &str =
+    include_str!("fixtures/responses_bad_unused_before_completed.txt");
+const UNKNOWN_THEN_EOF: &str = include_str!("fixtures/responses_unknown_then_eof.txt");
+const TEXT_THEN_EOF: &str = include_str!("fixtures/responses_text_then_eof.txt");
 
 /// No Responses fixture may carry a `data: [DONE]` line: the OpenAI
 /// Responses API does not send one (SMA-585; captures on 2026-08-22 and
@@ -48,6 +56,20 @@ fn no_responses_fixture_carries_a_done_sentinel() {
             "responses_unknown_after_completed.txt",
             UNKNOWN_AFTER_COMPLETED,
         ),
+        (
+            "responses_unknown_before_completed.txt",
+            UNKNOWN_BEFORE_COMPLETED,
+        ),
+        (
+            "responses_bad_used_before_completed.txt",
+            BAD_USED_BEFORE_COMPLETED,
+        ),
+        (
+            "responses_bad_unused_before_completed.txt",
+            BAD_UNUSED_BEFORE_COMPLETED,
+        ),
+        ("responses_unknown_then_eof.txt", UNKNOWN_THEN_EOF),
+        ("responses_text_then_eof.txt", TEXT_THEN_EOF),
     ] {
         assert!(
             !fixture
@@ -385,8 +407,9 @@ async fn delta_after_completed_gives_nothing_after_finish() {
     assert_eq!(tokens, ["Hello"], "{events:#?}");
 }
 
-/// SMA-892: an event of an unknown type after `Finish` gives a stream error in
-/// async-openai. The loop must drop it. One `TokenDelta`, one `Finish`, no `Err`.
+/// SMA-892: an event of an unknown type after `Finish` does not parse. The
+/// terminal guard in `on_parse_failure` drops it. One `TokenDelta`, one
+/// `Finish`, no `Err`.
 #[tokio::test]
 async fn unknown_event_after_completed_gives_no_err() {
     let events = run(UNKNOWN_AFTER_COMPLETED).await;
@@ -408,4 +431,83 @@ async fn unknown_event_after_completed_gives_no_err() {
         .filter(|r| matches!(r, Ok(ModelEvent::TokenDelta { .. })))
         .count();
     assert_eq!(tokens, 1, "{events:#?}");
+}
+
+/// The tokens of the `TokenDelta` items, in order.
+fn token_texts(events: &[Result<ModelEvent, paigasus_helikon_core::ModelError>]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|r| match r {
+            Ok(ModelEvent::TokenDelta { text }) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// SMA-896: an event of an unknown type before `Finish` is dropped. The turn
+/// finishes with both tokens and no `Err`.
+#[tokio::test]
+async fn unknown_event_before_completed_is_dropped() {
+    let events = run(UNKNOWN_BEFORE_COMPLETED).await;
+    assert!(!events.iter().any(|r| r.is_err()), "{events:#?}");
+    assert_eq!(token_texts(&events), ["Hello", " world"], "{events:#?}");
+    assert!(
+        matches!(events.last(), Some(Ok(ModelEvent::Finish { .. }))),
+        "{events:#?}"
+    );
+}
+
+/// SMA-896: a malformed event of a used type still fails the turn.
+#[tokio::test]
+async fn malformed_used_event_before_completed_fails() {
+    let events = run(BAD_USED_BEFORE_COMPLETED).await;
+    assert!(matches!(events.last(), Some(Err(_))), "{events:#?}");
+    assert!(
+        !events
+            .iter()
+            .any(|r| matches!(r, Ok(ModelEvent::Finish { .. }))),
+        "{events:#?}"
+    );
+}
+
+/// SMA-896: a malformed event of a known but unused type is dropped.
+#[tokio::test]
+async fn malformed_unused_event_before_completed_is_dropped() {
+    let events = run(BAD_UNUSED_BEFORE_COMPLETED).await;
+    assert!(!events.iter().any(|r| r.is_err()), "{events:#?}");
+    assert!(
+        matches!(events.last(), Some(Ok(ModelEvent::Finish { .. }))),
+        "{events:#?}"
+    );
+}
+
+/// SMA-896: a dropped event and then the end of the body, with no terminal
+/// event, gives an error and no `Finish`.
+#[tokio::test]
+async fn unknown_event_then_eof_fails() {
+    let events = run(UNKNOWN_THEN_EOF).await;
+    assert_eq!(token_texts(&events), ["Hello"], "{events:#?}");
+    match events.last() {
+        Some(Err(e)) => assert_eq!(
+            e.to_string(),
+            "openai responses stream ended before a terminal event",
+            "{events:#?}"
+        ),
+        other => panic!("expected a final Err, got {other:?}"),
+    }
+    assert!(
+        !events
+            .iter()
+            .any(|r| matches!(r, Ok(ModelEvent::Finish { .. }))),
+        "{events:#?}"
+    );
+}
+
+/// SMA-896 control: the body ends with no terminal event, but no event was
+/// dropped. The loop gives no error.
+#[tokio::test]
+async fn text_then_eof_gives_no_err() {
+    let events = run(TEXT_THEN_EOF).await;
+    assert!(!events.iter().any(|r| r.is_err()), "{events:#?}");
+    assert_eq!(token_texts(&events), ["Hello"], "{events:#?}");
 }

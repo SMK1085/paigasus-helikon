@@ -3,8 +3,8 @@
 :
 : This is a protocol-violation fixture. No capture shows an event after
 : `response.completed`. The third data line has an unknown event type on
-: purpose. It does not parse as a `ResponseStreamEvent`, so the stream loop
-: sees a stream error after the terminal event.
+: purpose. It does not parse as a `ResponseStreamEvent`. The terminal guard
+: in `on_parse_failure` drops it, because the stream already ended.
 : The sentinel is omitted because no capture on record ends with it.
 
 data: {"type":"response.output_text.delta","sequence_number":1,"item_id":"msg_01","output_index":0,"content_index":0,"delta":"Hello"}
