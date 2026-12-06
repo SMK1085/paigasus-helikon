@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01DJ5cfSj1vfFndp8UgrbgLM",
+  "agent_id": "a2ca8f8122a8842e2",
+  "task_description": "Fix Bedrock guard and doc drift",
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 86937,
+    "cache_read_tokens": 614534,
+    "output_tokens": 4279,
+    "api_call_count": 9
+  },
+  "started_at": "2026-12-06T10:48:11.94493+01:00",
+  "completed_at": "2026-12-06T10:50:18.229574+01:00"
+}
