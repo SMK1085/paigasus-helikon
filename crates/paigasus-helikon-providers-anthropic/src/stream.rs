@@ -60,8 +60,10 @@ fn emit_unnamed(call_id: &str, name: &str, start_args: &str) -> ModelEvent {
 /// request was sent. When the synthesized tool's content block starts, its
 /// `input_json_delta` events are remapped to `TokenDelta`s and the
 /// `stop_reason: "tool_use"` is rewritten to `Stop` if it was the only tool fired.
-/// A closed synthesized block with blank input, in a turn with no other text,
-/// gives the text `{}` before `Finish(Stop)` (SMA-865).
+/// A closed synthesized block, in a turn with no other text and no real tool
+/// call, gives its start `input` as text when that is a non-empty JSON object
+/// and no non-blank delta came. Otherwise it gives the text `{}`. The text goes
+/// before `Finish(Stop)` (SMA-865).
 pub(crate) struct MessageTranslator {
     blocks: HashMap<u32, BlockState>,
     /// Uncached input tokens, as the API reports them.

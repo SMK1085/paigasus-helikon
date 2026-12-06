@@ -99,6 +99,8 @@ the terminal `Finish`, only when all of these are true:
    on Anthropic, `StopReason::ToolUse` or `StopReason::EndTurn` on Bedrock.
    A `stop_sequence` also maps to `Stop`, but it can cut a block, so it gives
    no `{}`.
+5. No real tool fired in the turn. This applies to both providers. The
+   text would follow a real tool call, so it would be wrong.
 
 The decision is made only in the terminal function: `terminal_events` on
 Anthropic, `finish_events` on Bedrock. It is never made at the block stop,
@@ -122,10 +124,11 @@ the turn ends with `tool_use`. This is stricter than the real-tool safety net
 (which sends the held text of a block with no stop). A missing block stop is
 a protocol fault, and an empty structured output is the less safe guess.
 
-**Decision: no `start_args` rule.** The real API always sends `"input": {}`
-at `content_block_start`, so `start_args` is empty for the synthesized block.
-No capture supports a non-empty start input. The synthesized path keeps
-ignoring `start_args`.
+**Decision: a start input rule on Anthropic only.** On Anthropic, the
+synthesized block can carry a non-empty object in `input` at
+`content_block_start`. If it does, and no non-blank delta came, the text is
+that start input. Otherwise the text is `{}`. Bedrock ConverseStream block
+starts carry no input. So Bedrock always gives `{}`.
 
 ### Anthropic (`crates/paigasus-helikon-providers-anthropic/src/stream.rs`)
 
