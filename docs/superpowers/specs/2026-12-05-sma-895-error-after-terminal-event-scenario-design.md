@@ -186,6 +186,10 @@ uses it.
       is a fidelity expectation for in-band subjects and is stricter than
       the contract, which allows an `Err` with no `Finish` after a cut. Use
       the wording of the "no `Err` outside an error scenario" floor.
+    - Any event after the first `Finish` → no floor result, so that
+      `classify` names it (`EventAfterFinish`, `UsageAfterFinish`,
+      `DuplicateFinish`). This check runs before the `Usage` and reason
+      checks, so they cannot hide the name.
     - No `Usage` in the stream → `InsufficientEvidence`, as for
       `CleanStop`. The script is the `CleanStop` bytes, which carry usage.
     - The first `Finish` has a reason other than `expected` →

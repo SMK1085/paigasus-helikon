@@ -130,11 +130,11 @@ git commit -m "test(providers): SMA-895 serve the error-after-terminal-event sce
 
 ### Task 3: Mutation checks and CI gates (no commit unless a gate needs a fix)
 
-- [ ] **Step 1: Mutation checks.** Start from a clean working tree (`git status --short` empty), because the restore discards every edit in the file. For each, edit, run `cargo test -p paigasus-helikon-provider-stream-conformance --test conformance <subject>::conforms`, record the panic line, then restore with `git checkout -- <file>` (file paths only, never a branch):
+- [ ] **Step 1: Mutation checks.** Start from a clean working tree (`git status --short` empty), because the restore discards every edit in the file. For each, edit, run `cargo test -p paigasus-helikon-provider-stream-conformance --test conformance <module>::conforms` (the Rust module name: `anthropic`, `bedrock`, `openai_responses`), record the panic line, then restore with `git checkout -- <file>` (file paths only, never a branch):
   - Anthropic: in `crates/paigasus-helikon-providers-anthropic/src/model.rs`, make the stream-error arm yield every error (skip the terminal gate). Expected: `anthropic / ErrorAfterTerminalEvent — EventAfterFinish`.
   - Bedrock: the same in `crates/paigasus-helikon-providers-bedrock/src/model.rs`. Expected: `bedrock / ErrorAfterTerminalEvent — EventAfterFinish`.
   - Responses: make `gate_stream_error` in `crates/paigasus-helikon-providers-openai/src/backend/responses.rs` always return `Some(e)`. Expected: `openai/responses / ErrorAfterTerminalEvent — EventAfterFinish`.
-  - One subject's new script arm with `Ending::Clean`: its guard test fails. Run it with the filter `<subject>::error_after_terminal_event_script_cuts_after_the_turn`, because `<subject>::conforms` still passes for an in-band subject.
+  - One subject's new script arm with `Ending::Clean`: its guard test fails. Run it with the filter `<module>::error_after_terminal_event_script_cuts_after_the_turn` (for example `openai_chat::...`), because `<module>::conforms` still passes for an in-band subject.
   - Confirm `git status --short` is clean after the restores.
 - [ ] **Step 2: CI gates**
 

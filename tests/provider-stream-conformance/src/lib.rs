@@ -1013,6 +1013,16 @@ fn floor_violation(
                 let Some(observed) = first_finish else {
                     return Some(Violation::NoFinishAtTerminalEvent);
                 };
+                // Any event after the first `Finish` is for `classify`, which
+                // names it (`EventAfterFinish`, `UsageAfterFinish`,
+                // `DuplicateFinish`). A floor result here would hide that
+                // name, for example when the stream also lost its `Usage`.
+                let finish_at = events
+                    .iter()
+                    .position(|e| matches!(e, Ok(ModelEvent::Finish { .. })));
+                if finish_at.is_some_and(|at| at + 1 < events.len()) {
+                    return None;
+                }
                 // This floor is vacuous for anthropic, whose `message_start`
                 // emits a `Usage` before any content. There only the `Finish`
                 // check above and the guard test prove that `message_stop` was
@@ -2099,6 +2109,22 @@ mod tests {
         let events = vec![
             delta(),
             usage_event(),
+            finish_event(FinishReason::Stop),
+            Err(ModelError::Unavailable),
+        ];
+        assert_eq!(terminal_floor(&events, Some(FinishReason::Stop)), None);
+        assert_eq!(
+            classify(&events, Scenario::ErrorAfterTerminalEvent, false),
+            Some(Violation::EventAfterFinish)
+        );
+    }
+
+    /// An `Err` after `Finish` keeps its `classify` name even when the stream
+    /// also has no `Usage`: the no-Usage floor must not hide it.
+    #[test]
+    fn terminal_event_in_band_err_after_finish_without_usage_reaches_classify() {
+        let events = vec![
+            delta(),
             finish_event(FinishReason::Stop),
             Err(ModelError::Unavailable),
         ];
