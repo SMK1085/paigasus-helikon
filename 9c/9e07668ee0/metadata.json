@@ -1,0 +1,50 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "9c9e07668ee0",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-871-gemini-sends-a-real-functioncall-with-stop",
+  "checkpoints_count": 7,
+  "files_touched": [
+    "crates/paigasus-helikon-core/CHANGELOG.md",
+    "crates/paigasus-helikon-core/src/model.rs",
+    "docs/book/src/concepts/agent-loop.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/9c/9e07668ee0/0/metadata.json",
+      "transcript": "/9c/9e07668ee0/0/full.jsonl",
+      "compact_transcript": "/9c/9e07668ee0/0/transcript.jsonl",
+      "content_hash": "/9c/9e07668ee0/0/content_hash.txt",
+      "prompt": "/9c/9e07668ee0/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 102,
+    "cache_creation_tokens": 137738,
+    "cache_read_tokens": 8669566,
+    "output_tokens": 20104,
+    "api_call_count": 43,
+    "subagent_tokens": {
+      "input_tokens": 8,
+      "cache_creation_tokens": 64658,
+      "cache_read_tokens": 225919,
+      "output_tokens": 2179,
+      "api_call_count": 4
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 64,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 64,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
