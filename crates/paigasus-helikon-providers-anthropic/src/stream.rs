@@ -60,10 +60,13 @@ fn emit_unnamed(call_id: &str, name: &str, start_args: &str) -> ModelEvent {
 /// request was sent. When the synthesized tool's content block starts, its
 /// `input_json_delta` events are remapped to `TokenDelta`s and the
 /// `stop_reason: "tool_use"` is rewritten to `Stop` if it was the only tool fired.
-/// A closed synthesized block, in a turn with no other text and no real tool
-/// call, gives its start `input` as text when that is a non-empty JSON object
-/// and no non-blank delta came. Otherwise it gives the text `{}`. The text goes
-/// before `Finish(Stop)` (SMA-865).
+/// The rule below applies only when the raw stop reason is `tool_use` or
+/// `end_turn`. A `stop_sequence` gives no text. A closed synthesized block, in a
+/// turn with no other text and no real tool call, gives its start `input` as
+/// text when that is a non-empty JSON object and no non-blank delta came. An
+/// empty start `input` never replaces a non-empty one from an earlier block.
+/// The text `{}` is the fallback only when the start `input` is empty and no
+/// non-blank delta came. The text goes before `Finish(Stop)` (SMA-865).
 pub(crate) struct MessageTranslator {
     blocks: HashMap<u32, BlockState>,
     /// Uncached input tokens, as the API reports them.
@@ -181,7 +184,10 @@ impl MessageTranslator {
                     if synthesized {
                         self.synthesized_tool_index = Some(index);
                         self.synthesized_closed = false;
-                        self.synthesized_start_args = start_args(&input);
+                        let args = start_args(&input);
+                        if !args.is_empty() {
+                            self.synthesized_start_args = args;
+                        }
                     } else {
                         self.other_tool_fired = true;
                     }
@@ -1414,6 +1420,53 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, vec![r#"{"a":1}"#]);
+        assert!(matches!(
+            events.last(),
+            Some(ModelEvent::Finish {
+                reason: FinishReason::Stop
+            })
+        ));
+    }
+
+    #[test]
+    fn second_blank_synthesized_block_keeps_first_start_input() {
+        let mut t = MessageTranslator::new(true);
+        let events = run(
+            &mut t,
+            vec![
+                message_start(10, None, None),
+                start(
+                    0,
+                    ContentBlockHead::ToolUse {
+                        id: "tu_s0".to_owned(),
+                        name: SYNTHESIZED_TOOL_NAME.to_owned(),
+                        input: serde_json::json!({"a": 1}),
+                    },
+                ),
+                stop(0),
+                start(
+                    1,
+                    ContentBlockHead::ToolUse {
+                        id: "tu_s1".to_owned(),
+                        name: SYNTHESIZED_TOOL_NAME.to_owned(),
+                        input: serde_json::json!({}),
+                    },
+                ),
+                json_delta(1, ""),
+                stop(1),
+                stop_reason_delta("tool_use"),
+                AnthropicEvent::MessageStop,
+            ],
+        );
+        let texts: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                ModelEvent::TokenDelta { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        // The empty delta of block 1 still passes through as an empty TokenDelta.
+        assert_eq!(texts, vec!["", r#"{"a":1}"#]);
         assert!(matches!(
             events.last(),
             Some(ModelEvent::Finish {

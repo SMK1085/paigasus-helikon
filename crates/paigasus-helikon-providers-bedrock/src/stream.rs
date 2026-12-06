@@ -23,7 +23,9 @@
 //! The core contract allows `Usage` anywhere and only requires `Finish` to be
 //! terminal, so the deltas between `Usage` and `Finish` are valid.
 //! A closed synthesized block with blank input, in a turn with no other
-//! text and no real tool call, gives the text `{}` directly before `Finish(Stop)` (SMA-865).
+//! text and no real tool call, gives the text `{}` directly before `Finish(Stop)`.
+//! This applies only when the stop reason is `ToolUse` or `EndTurn`.
+//! A `StopSequence` gives no `{}` (SMA-865).
 //!
 //! If (contrary to the typical wire order) `Metadata` arrives **before**
 //! `MessageStop`, `Usage` is emitted immediately on `Metadata` and `Finish`
@@ -113,7 +115,9 @@ struct ReasoningState {
 /// which sends the repair turn.  If a *real* tool fires alongside the
 /// synthesized one, `ModelError::Other` is returned (protocol violation).
 /// A closed synthesized block with blank input, in a turn with no other text
-/// and no real tool call, gives the text `{}` directly before `Finish(Stop)` (SMA-865).
+/// and no real tool call, gives the text `{}` directly before `Finish(Stop)`.
+/// This applies only when the stop reason is `ToolUse` or `EndTurn`. A
+/// `StopSequence` gives no `{}` (SMA-865).
 ///
 /// ## After the terminal event
 ///
