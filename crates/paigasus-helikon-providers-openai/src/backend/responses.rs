@@ -401,6 +401,26 @@ pub(crate) struct ResponsesTranslator {
     terminal_emitted: bool,
 }
 
+/// The event types `ResponsesTranslator::consume_inner` translates.
+///
+/// This list is the only gate: an event whose type is not here is dropped
+/// before the `match`, and `decide` treats a parse failure of such a type as
+/// droppable. An arm in `consume_inner` with no entry here is dead code.
+/// Change the list and the arms together.
+const USED_TYPES: [&str; 11] = [
+    "response.output_text.delta",
+    "response.refusal.delta",
+    "response.reasoning_summary_text.delta",
+    "response.reasoning_text.delta",
+    "response.output_item.added",
+    "response.output_item.done",
+    "response.function_call_arguments.delta",
+    "response.completed",
+    "response.incomplete",
+    "response.failed",
+    "error",
+];
+
 impl ResponsesTranslator {
     /// Log the argument deltas that never resolved, then drop them.
     ///
@@ -629,6 +649,14 @@ impl ResponsesTranslator {
 
     /// Translate one event, without the terminal guard of [`Self::consume`].
     fn consume_inner(&mut self, event: ResponseStreamEvent) -> Result<Vec<ModelEvent>, ModelError> {
+        if !USED_TYPES.contains(&event.event_type()) {
+            tracing::debug!(
+                target: "paigasus::openai::responses",
+                event_type = event.event_type(),
+                "unhandled Responses API event"
+            );
+            return Ok(vec![]);
+        }
         match event {
             // Text token delta.
             ResponseStreamEvent::ResponseOutputTextDelta(e) => {
@@ -2161,32 +2189,88 @@ mod tests {
         assert_eq!(body(typed), body(plain));
     }
 
-    fn parse_event(raw: &str) -> ResponseStreamEvent {
+    fn event_from_json(raw: &str) -> ResponseStreamEvent {
         serde_json::from_str(raw).expect("event JSON must parse")
     }
 
     fn text_delta_event() -> ResponseStreamEvent {
-        parse_event(
+        event_from_json(
             r#"{"type":"response.output_text.delta","sequence_number":3,"item_id":"msg_01","output_index":0,"content_index":0,"delta":"late"}"#,
         )
     }
 
     fn failed_event() -> ResponseStreamEvent {
-        parse_event(
+        event_from_json(
             r#"{"type":"response.failed","sequence_number":3,"response":{"id":"resp_04","object":"response","created_at":1,"model":"gpt-5","output":[],"status":"failed","error":{"code":"server_error","message":"upstream model unavailable"}}}"#,
         )
     }
 
     fn error_event() -> ResponseStreamEvent {
-        parse_event(
+        event_from_json(
             r#"{"type":"error","sequence_number":3,"code":"server_error","message":"late error","param":null}"#,
         )
     }
 
     fn incomplete_event() -> ResponseStreamEvent {
-        parse_event(
+        event_from_json(
             r#"{"type":"response.incomplete","sequence_number":2,"response":{"id":"resp_02","object":"response","created_at":1,"model":"gpt-5","output":[],"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":10,"output_tokens":50,"input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":0},"total_tokens":60}}}"#,
         )
+    }
+
+    fn refusal_delta_event() -> ResponseStreamEvent {
+        event_from_json(
+            r#"{"type":"response.refusal.delta","sequence_number":3,"item_id":"msg_01","output_index":0,"content_index":0,"delta":"no"}"#,
+        )
+    }
+
+    fn reasoning_summary_delta_event() -> ResponseStreamEvent {
+        event_from_json(
+            r#"{"type":"response.reasoning_summary_text.delta","sequence_number":3,"item_id":"rs_01","output_index":0,"summary_index":0,"delta":"hm"}"#,
+        )
+    }
+
+    fn reasoning_text_delta_event() -> ResponseStreamEvent {
+        event_from_json(
+            r#"{"type":"response.reasoning_text.delta","sequence_number":3,"item_id":"rs_01","output_index":0,"content_index":0,"delta":"hm"}"#,
+        )
+    }
+
+    /// SMA-896: every `consume_inner` arm has an entry in `USED_TYPES`.
+    #[test]
+    fn used_types_cover_every_arm() {
+        let events = [
+            text_delta_event(),
+            refusal_delta_event(),
+            reasoning_summary_delta_event(),
+            reasoning_text_delta_event(),
+            added_event("fc_1", "call_1", "search"),
+            done_event("fc_1", "call_1", "search", "{}"),
+            delta_event("fc_1", "{}"),
+            completed_event("[]"),
+            incomplete_event(),
+            failed_event(),
+            error_event(),
+        ];
+        assert_eq!(events.len(), USED_TYPES.len());
+        let mut seen = HashSet::new();
+        for ev in &events {
+            assert!(USED_TYPES.contains(&ev.event_type()), "{}", ev.event_type());
+            seen.insert(ev.event_type());
+        }
+        assert_eq!(seen.len(), 11);
+    }
+
+    /// SMA-896: a known but unused type is dropped by the list gate.
+    #[test]
+    fn unused_type_is_dropped_by_list_gate() {
+        let mut t = ResponsesTranslator::new();
+        let ev = event_from_json(
+            r#"{"type":"response.content_part.added","sequence_number":1,"item_id":"msg_01","output_index":0,"content_index":0,"part":{"type":"output_text","text":"","annotations":[]}}"#,
+        );
+        assert!(!USED_TYPES.contains(&ev.event_type()));
+        assert!(t.consume(ev).unwrap().is_empty());
+        let out = t.consume(text_delta_event()).unwrap();
+        assert!(matches!(out.as_slice(), [ModelEvent::TokenDelta { .. }]));
     }
 
     /// SMA-892: nothing follows `Finish` after `response.completed`.
@@ -2275,7 +2359,7 @@ mod tests {
             let types: Vec<String> = fixture
                 .lines()
                 .filter_map(|l| l.strip_prefix("data: "))
-                .map(|l| parse_event(l).event_type().to_owned())
+                .map(|l| event_from_json(l).event_type().to_owned())
                 .collect();
             assert_eq!(types, expected);
         }
