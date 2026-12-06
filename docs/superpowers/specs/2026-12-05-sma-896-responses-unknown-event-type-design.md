@@ -5,9 +5,8 @@ SMA-893. Related: SMA-892 (the terminal guard, PR #438), SMA-894 (a cancel
 check in the same `invoke` loop), SMA-897 (the `middleware` / `Boxed`
 compile hazard).
 
-Status: revised after Gate 1 (2026-12-06). This change builds on the
-SMA-893 design: `docs/superpowers/specs/2026-12-05-sma-893-openai-stream-parse-error-log-design.md`
-on the SMA-893 branch. Do not plan or build it before SMA-893 is merged.
+Status: approved at Gate 1 (2026-12-06), checked against the merged SMA-893
+code (PR #444, commit 2487b118). See "Check against the merged SMA-893 code".
 
 ## Intent
 
@@ -152,12 +151,13 @@ list entry is dead code, and the behaviour test of that arm fails. The
 `other =>` arm stays as a fallback. A comment on the list says this.
 
 **What SMA-896 needs from `ParseFailure`.** Whether `type` was a JSON
-string, and its `SafeType`. If the SMA-893 code gives `None` for both a
-missing and a non-string `type`, that is enough: `None` means "not a
-string". If SMA-893 maps a non-string `type` to `UnknownType(invalid)`, the
-builder adds a field that tells the two apart. A string that fails the
-`SafeType` pattern is still a string that is not a used type (all 11 used
-types match the pattern), so it is droppable.
+string, and its `SafeType`. The merged code gives exactly that: in
+`parse_event` (`backend/event.rs`), `event_type` is `Some(SafeType)` only
+when `type` is a JSON string. A missing or non-string `type` gives
+`BadShape { event_type: None, .. }`. `UnknownType` is made only from a
+string `type`. A string that fails the `SafeType` pattern gives the value
+`invalid`. It is still a string that is not a used type (all 11 used types
+match the pattern), so it is droppable. No new field is necessary.
 
 New state in `ResponsesTranslator`:
 
@@ -221,8 +221,11 @@ Relative to the SMA-893 design:
   line and calls `gate_stream_error`. This change calls
   `translator.on_parse_failure(f)` instead, and removes the loop's debug
   line. `Some(err)`: yield it and return. `None`: continue.
-- `None` (end of body): `if let Some(e) = translator.end_of_stream() { yield
-  Err(e); }` then return.
+- The `cancel.is_cancelled()` check before each batched `yield Ok(ev)`
+  (PR #442) stays. The `None` arm keeps `warn_unresolved_pending()`, and
+  calls `end_of_stream()` after it.
+- `None` (end of body): `warn_unresolved_pending()`, then `if let Some(e) =
+  translator.end_of_stream() { yield Err(e); }`, then return.
 - No other arm changes.
 
 ### Docs
@@ -309,6 +312,38 @@ hand-made fixtures:
 - Each fixture has a provenance header (`CONTRIBUTING.md`, "Wire-format
   fixtures"): hand-made, with shapes copied from the existing fixtures and
   the async-openai types.
+
+## Check against the merged SMA-893 code (2026-12-06)
+
+Changes to this spec after the check:
+
+- The `ParseFailure` classifier gives the distinction that this spec needs
+  (see "What SMA-896 needs from `ParseFailure`"). The branch "the builder
+  adds a field" is void.
+- `src/test_tracing.rs` now has `captured_with_debug()`, and
+  `backend/test_support.rs` has `run_sse`, `assert_canary` and
+  `assert_no_sentinel`. So the debug lines can be tested now. Add a test:
+  one drop gives exactly one debug line from `on_parse_failure` with
+  `action` `dropped`, and no sentinel in any line.
+- SMA-893 test case 6 is the lib test
+  `unknown_type_before_terminal_gives_err_without_payload` in
+  `backend/responses.rs`. Its new expectation is the one in "Docs". Its
+  checks on the `UnknownType` text move to a `Display` unit test in
+  `backend/event.rs`, if that module does not have one yet.
+- The doc comment of `invoke` ("skipping it is SMA-896") and the doc
+  comment of `ParseFailure` ("SMA-896 matches `UnknownType`") change to the
+  type-string rule.
+- `consume` sets `terminal_emitted` in two places, and `gate_stream_error`
+  in one. All three go through `mark_terminal()`.
+- The `None` arm calls `warn_unresolved_pending()` (SMA-893). It stays.
+- The ErrorAfterTerminalEvent conformance scenario (PR #443) must keep
+  passing.
+
+Release: this change is not breaking. No public type, function or feature
+changes, and no `Cargo.toml` changes. A stream that gave `Err` for an
+unknown type now continues. A stream that dropped an event and has no
+terminal event gives `Err(Other)`, where today it gives an `Err` earlier.
+The commit type is `fix`. PR #444 already gives the crate a minor bump.
 
 ## Relation to the sibling tickets
 
