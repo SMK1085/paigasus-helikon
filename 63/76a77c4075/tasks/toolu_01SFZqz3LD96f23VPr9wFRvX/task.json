@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01SFZqz3LD96f23VPr9wFRvX",
+  "agent_id": "afe9e4c8e6029d30d",
+  "task_description": "Fix start-args overwrite and docs",
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 70671,
+    "cache_read_tokens": 611740,
+    "output_tokens": 4194,
+    "api_call_count": 9
+  },
+  "started_at": "2026-12-06T12:42:41.10816+01:00",
+  "completed_at": "2026-12-06T12:44:31.683677+01:00"
+}
