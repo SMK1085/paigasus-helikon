@@ -15,7 +15,7 @@
 - No change to production code. The `warn!` in `src/stream.rs` (about line 341) stays as it is.
 - No `Cargo.toml` change. `tracing-subscriber = { workspace = true }` is already a bedrock dev-dependency.
 - Exactly one `set_global_default` call in the crate, inside `test_tracing::start()`.
-- Do not return `Interest::sometimes()` and do not call `rebuild_interest_cache()` in a test. The one rebuild is inside the install `call_once`.
+- Do not return `Interest::sometimes()` and do not call `rebuild_interest_cache()` in a test body. `start()` calls it on every call, after the install `call_once` and before the dispatcher assertion.
 - Commit scope is `providers` (`providers-bedrock` is not in `.versionrc`). Commit type for code is `test`.
 - Work synchronously in the foreground. Do not end a step while a cargo command still runs.
 - Git: no `checkout`, `switch`, `reset`, `rebase`, `stash` or branch moves. Work only in `/Users/smaschek/dev/paigasus/paigasus-helikon/.claude/worktrees/sma-904`. Use `git add` with explicit paths only.
@@ -101,7 +101,7 @@ Expected: FAIL with unresolved `test_tracing` and `drive_anchor`.
 Start from the litellm file (same `thread_local!` buffer of `(String, String)`, `FieldSink`, `WarnCapture` layer that is enabled for WARN and above, `static INSTALL: Once`). The differences:
 
 - `on_event` pushes with `CAPTURED.try_with(..)` and ignores the `Err` (thread teardown).
-- In `start()`, inside `INSTALL.call_once`, after `let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry().with(WarnCapture));`, call `tracing::callsite::rebuild_interest_cache();`.
+- In `start()`, after the `INSTALL.call_once` block and before the dispatcher assertion, call `tracing::callsite::rebuild_interest_cache();` on every call.
 - After the `call_once`, `start()` asserts:
 
   ```rust

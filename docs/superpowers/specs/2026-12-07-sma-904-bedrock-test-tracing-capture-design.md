@@ -61,8 +61,10 @@ unsubscribed first hit caches `Interest::never()`.
 ## Anti-goals
 
 - Do not return `Interest::sometimes()` from the capture and call
-  `rebuild_interest_cache()` in each test. SMA-619 measured that this only
-  reduces the failure rate (35 in 200 for litellm).
+  `rebuild_interest_cache()` in each test while a scoped subscriber is in
+  use. SMA-619 measured that this only reduces the failure rate (35 in 200
+  for litellm). A rebuild in every `start()` is allowed, because the
+  subscriber is global there.
 - Do not add a second `set_global_default` call in the crate. A process has
   one global default. A second call fails, and its test then asserts against
   an empty buffer.
@@ -104,15 +106,18 @@ unsubscribed first hit caches `Interest::never()`.
    the litellm helper with these differences:
    - The module docs give the root cause above, with the window, the sibling
      test, and the `tracing-core` version. They name SMA-904 and the CI run.
-   - Inside the `call_once`, after `set_global_default`, call
-     `tracing::callsite::rebuild_interest_cache()` one time. Reason: a sibling
-     that registers the callsite between the max-level raise and the global
-     install still reads the no-op default and caches `never`. The rebuild
-     repairs that. A registration that runs at the same time as the rebuild
-     can still overwrite it, so the docs say that a window of nanoseconds,
-     one time per process, remains. This is not the anti-goal: it is one
-     rebuild at install time, not a rebuild in each test. The docs record
-     that the bedrock copy is different from the openai and litellm copies.
+   - In `start()`, after the `call_once` and before the dispatcher assertion,
+     call `tracing::callsite::rebuild_interest_cache()` on every call.
+     Reason: a sibling that registers the callsite before the global install
+     can store `never`. After the install, the default dispatcher of every
+     thread is the capture, so each rebuild computes the correct interest. A
+     stale store can only land between a test's own rebuild and its own
+     `warn!`, at most at the start of the process, and the next `start()`
+     repairs it. This is not the anti-goal: the subscriber is global, so a
+     rebuild cannot compute `never` for an enabled level. The PR #451 review
+     led the repo owner to choose a rebuild in every `start()` (2026-12-07).
+     The docs record that the bedrock copy is different from the openai and
+     litellm copies.
    - `start()` asserts that the default dispatcher on the calling thread is
      the capture (`tracing::dispatcher::get_default(|d| d.is::<Layered<WarnCapture,
      Registry>>())`). If the install is lost, every capture test fails, the

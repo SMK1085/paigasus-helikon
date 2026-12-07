@@ -31,16 +31,21 @@
 //! assertion runs, and to never remove it. Then every callsite registers
 //! against a subscriber that enables WARN, and the cache stays correct.
 //!
-//! **Why `start` rebuilds the interest cache once.** A sibling can register a
-//! callsite between the max-level raise and the global install. It then
-//! reads the no-op default and caches `never`. `start` calls
-//! `rebuild_interest_cache()` one time, inside the install, to repair this.
-//! A registration that runs at the same time as the rebuild can still
-//! overwrite it. So a very short window remains, one time per process. It is
-//! usually nanoseconds, but an OS preemption of that thread can make it
-//! longer. If the race occurs, the callsite stays `never` for the rest of
-//! the process run.
-//! This is one rebuild at install time. It is not a rebuild in each test.
+//! **Why `start` rebuilds the interest cache on every call.** A sibling can
+//! register a callsite between the max-level raise and the global install. It
+//! then reads the no-op default and caches `never`. `start()` rebuilds the
+//! interest cache on every call. After the install, the default dispatcher of
+//! every thread is the capture, so each rebuild computes the correct interest
+//! from any thread. This repairs a callsite that a thread stored as `never`
+//! from a computation made before the install. A test can still lose its own
+//! events only if such a stale store lands between its own rebuild and its own
+//! `warn!`. That can happen at most at the start of the process, and the next
+//! `start()` repairs it.
+//!
+//! This is not the rejected SMA-619 approach. That approach rebuilt the cache
+//! while each test used a scoped (thread-local) subscriber. A rebuild on
+//! another thread could then compute `never` again. Here the subscriber is
+//! global, so a rebuild cannot compute `never` for an enabled level.
 //! This copy is different from the openai and litellm copies, which have
 //! neither the rebuild nor the dispatcher assertion.
 //!
@@ -118,8 +123,8 @@ pub(crate) fn start() {
         let _ = tracing::subscriber::set_global_default(
             tracing_subscriber::registry().with(WarnCapture),
         );
-        tracing::callsite::rebuild_interest_cache();
     });
+    tracing::callsite::rebuild_interest_cache();
     assert!(
         tracing::dispatcher::get_default(|d| d.is::<Layered<WarnCapture, Registry>>()),
         "test_tracing: the capture is not the active subscriber; another global default was installed first",
