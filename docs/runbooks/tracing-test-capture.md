@@ -95,10 +95,11 @@ because `get_default` gives the no-op dispatcher. The tests do not do either.
 Use only one global capture in each crate. A second `set_global_default` fails,
 and the assertion above reports it.
 
-The rule for the same thread: a test must call `start()` on the thread that
-emits the event, or on a thread that shares the global default. The global
-capture covers every thread, so this holds for spawned threads too. Do not add
-a scoped subscriber in a test of these crates, because it changes the thread
+The rule for the same thread: the capture buffer is thread-local. A test must
+emit the events it asserts on its own thread. Events from a spawned thread go
+to the buffer of that thread, so they are not in the buffer of the test. An
+async test must use the default current-thread `#[tokio::test]`. Do not add a
+scoped subscriber in a test of these crates, because it changes the thread
 default and brings back the `JustOne` window.
 
 ## Core and facade tracing tests have no window
@@ -150,7 +151,10 @@ test alone with `--exact`.
 
 **(b) The rebuild.**
 
-1. Call `start()`.
+1. Call `start()`. Drive the withheld upgrade once, so the callsite
+   registers. `rebuild_interest_cache()` changes only callsites that are
+   already registered (`TC/callsite.rs:222-224`). Without this step, the proof
+   has no effect.
 2. On a spawned thread, run the call below, and join the thread:
 
    ```rust
@@ -160,12 +164,16 @@ test alone with `--exact`.
    )
    ```
 
-3. Call `start()` again and drive the withheld upgrade.
+3. Call `start()` again and drive the withheld upgrade again.
 4. Expect one captured warn. With the rebuild line removed from `start()`,
    expect zero.
 
 This works because `Dispatch::none()` does not register. So `has_just_one`
 stays true, and `JustOne` asks the scoped no-op dispatcher on that thread.
+
+Measured result on 2026-12-07: openai and litellm both gave n = 1 with the
+rebuild line and n = 0 without it. A control run without the poison step gave
+n = 1.
 
 **Warning:** proof (b) poisons the callsite cache for the whole process. Never
 commit it, and never put it in the shared suite.
