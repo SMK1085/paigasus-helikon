@@ -65,6 +65,8 @@ mod policy;
 mod provider_data;
 mod settings;
 mod stream;
+#[cfg(test)]
+mod test_tracing;
 mod translate;
 
 pub use builder::{BedrockModelBuilder, BuildError};
