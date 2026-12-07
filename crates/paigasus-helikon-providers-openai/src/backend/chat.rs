@@ -1982,6 +1982,36 @@ mod tests {
         use super::{drive, make_chunk, named, ChatTranslator};
         use crate::test_tracing;
 
+        /// Builds a fresh translator and drives the two chunks that reach the
+        /// withheld-upgrade `warn!`.
+        fn drive_withheld() {
+            let mut t = ChatTranslator::new();
+            let _ = drive(
+                &mut t,
+                vec![
+                    make_chunk(0, Some(""), Some("alpha"), Some("{}")),
+                    make_chunk(0, Some("c1"), None, Some("[]")),
+                ],
+            );
+        }
+
+        /// SMA-906: another thread reaches the withheld-upgrade `warn!` first.
+        /// With a scoped `with_default` capture this cached
+        /// `Interest::never()` and the test thread captured nothing. Run alone
+        /// with `--exact` to force that order.
+        #[test]
+        fn withheld_upgrade_warn_is_captured_after_another_thread_registers_it() {
+            test_tracing::start();
+            std::thread::spawn(drive_withheld).join().unwrap();
+            drive_withheld();
+            let withheld: Vec<(String, String)> = test_tracing::captured()
+                .into_iter()
+                .filter(|(_, f)| f.contains("discarded_id="))
+                .collect();
+            assert_eq!(withheld.len(), 1, "captured: {withheld:?}");
+            assert_eq!(withheld[0].0, "paigasus::openai::chat");
+        }
+
         #[test]
         fn a_withheld_upgrade_warns_once_naming_the_discarded_id() {
             test_tracing::start();
