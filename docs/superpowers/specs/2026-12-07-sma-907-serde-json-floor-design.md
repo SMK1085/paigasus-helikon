@@ -101,7 +101,7 @@ bumps. This is accepted for a remote denial-of-service advisory.
   ### Security
 
   - Require `serde_json` 1.0.157 or later. This addresses RUSTSEC-2026-0649 (deserializing `RawValue` from a map skips JSON validation) and RUSTSEC-2026-0650 (parsing a `Value` from untrusted input can overflow the stack). With the `raw_value` feature, which axum's `json` feature enables, a request body can make a server crash.
-  - The new floor does not update an existing lockfile. Run `cargo update -p serde_json`, then check that `cargo tree -i serde_json` shows 1.0.157 or later.
+  - The new floor does not update an existing lockfile. Run `cargo update -p serde_json@1`, then check that `cargo tree -i serde_json@1` shows 1.0.157 or later. The `@1` selects the 1.x package if your graph also has an older major version. If a requirement in your graph pins an older version, such as `=1.0.156`, change that requirement and run the update again.
   ```
 
 - Commit type: `chore(deps)`, as SMA-763 did. The commit now changes files in
