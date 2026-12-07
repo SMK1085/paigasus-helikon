@@ -170,7 +170,7 @@ Expected: `forced_anchor_call_does_not_warn` FAILS. Undo the edit; `git diff --s
 
 - [ ] **Step 3: The 200-run loop, no filter**
 
-Run (zsh): `BIN=$(cargo test -p paigasus-helikon-providers-bedrock --lib --no-run 2>&1 | sed -n 's/.*(\(target[^)]*\)).*/\1/p'); cd crates/paigasus-helikon-providers-bedrock || exit 1; fails=0; for i in $(seq 1 200); do $BIN -q > /dev/null 2>&1 || fails=$((fails+1)); done; echo "failures: $fails / 200"`
+Run (zsh): `BIN=$(cargo test -p paigasus-helikon-providers-bedrock --lib --no-run 2>&1 | sed -n 's/.*(\(target[^)]*\)).*/\1/p'); BIN="$PWD/$BIN"; cd crates/paigasus-helikon-providers-bedrock || exit 1; fails=0; for i in $(seq 1 200); do $BIN -q > /dev/null 2>&1 || fails=$((fails+1)); done; echo "failures: $fails / 200"`
 Expected: `failures: 0 / 200`. Use no test-name filter. If any run fails, rerun that run with output and report the failing test names.
 
 - [ ] **Step 4: The full CI gate set for this change**
