@@ -19,7 +19,7 @@ numbers are valid for these versions only. Read the source again after a bump.
 - Before any `Dispatch::new`, the global max level is `OFF`
   (`TC/metadata.rs:245`). A `warn!` does not register its callsite.
   `has_just_one` starts as `true` (`TC/callsite.rs:538-541`).
-- `DefaultCallsite::register` (`TC/callsite.rs:309-323`) computes the first
+- `DefaultCallsite::register` (`TC/callsite.rs:308-323`) computes the first
   interest with `DISPATCHERS.rebuilder()` (`TC/callsite.rs:544-549`). The
   result is `JustOne` when `has_just_one` is true. Otherwise it is `Read`.
 - `JustOne` asks `dispatcher::get_default` of the **calling** thread
@@ -31,11 +31,12 @@ numbers are valid for these versions only. Read the source again after a bump.
   (`TC/callsite.rs:551-557`). It is true when at most one dispatcher was live
   at the last `Dispatch::new`.
 - `Dispatch::new` (`TC/dispatcher.rs:472-481`) calls `register_dispatch`. This
-  rebuilds every registered callsite with the `Write` rebuilder and raises the
-  max level (`TC/callsite.rs:407-422`, `484-488`). So it repairs an old
-  `never` for every live dispatcher.
-- Dropping a dispatcher never lowers the max level. `LevelFilter::set_max` has
-  one caller (`TC/callsite.rs:421`).
+  rebuilds every registered callsite with the `Write` rebuilder
+  (`TC/callsite.rs:484-488`). So it repairs an old `never` for every live
+  dispatcher.
+- Each rebuild sets the max level to the highest hint of the dispatchers that
+  it asks, starting from `OFF` (`TC/callsite.rs:407-421`). A rebuild with no
+  live dispatcher sets it to `OFF`. Dropping a dispatcher does not change it.
 - `rebuild_interest_cache()` uses the same rebuilder as a registration
   (`TC/callsite.rs:222-224`). Under `JustOne` on a thread with no capture, it
   writes `never` to every callsite. This is the SMA-619 failure mode.
@@ -81,16 +82,20 @@ All three `test_tracing.rs` modules follow the same design:
    and a negative test passes with no capture.
 
 The SMA-619 fix also rebuilt the cache, and it still failed 35 times in 200
-runs (litellm). The reason is the thread default. That rebuild ran while each
-test used a scoped subscriber. A rebuild on a thread with no capture computes
-`never` under `JustOne`, so the rebuild could write the failure it tried to
-repair. With a global capture, every thread has the capture as its default. A
+runs (litellm). That rebuild ran while each test used a scoped subscriber.
+With a scoped capture, a rebuild does not close the window. A sibling with
+no capture can register the callsite, or store a stale `never`, after the
+rebuild and before the capture test's `warn!`. A rebuild on a thread with no
+capture also writes `never`. With a global capture, every thread has the capture as its default. A
 rebuild on any thread computes the interest from the capture, so it cannot
 give `never` for an enabled level.
 
 There are two exceptions. A caller whose scoped default is `Dispatch::none()`
 can still compute `never`. A re-entrant caller can also compute `never`,
-because `get_default` gives the no-op dispatcher. The tests do not do either.
+because `get_default` gives the no-op dispatcher. This applies only while some
+thread has a scoped default. With no scoped default, `get_default` takes the
+fast path to the global (`TC/dispatcher.rs:383-386`). The tests do not do
+either.
 
 Use only one global capture in each crate. A second `set_global_default` fails,
 and the assertion above reports it.
