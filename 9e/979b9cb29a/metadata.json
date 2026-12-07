@@ -1,0 +1,59 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "9e979b9cb29a",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-907-raise-the-workspace-serde_json-requirement",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-cli/CHANGELOG.md",
+    "crates/paigasus-helikon-core/CHANGELOG.md",
+    "crates/paigasus-helikon-evals/CHANGELOG.md",
+    "crates/paigasus-helikon-mcp/CHANGELOG.md",
+    "crates/paigasus-helikon-providers-anthropic/CHANGELOG.md",
+    "crates/paigasus-helikon-providers-bedrock/CHANGELOG.md",
+    "crates/paigasus-helikon-providers-gemini/CHANGELOG.md",
+    "crates/paigasus-helikon-providers-litellm/CHANGELOG.md",
+    "crates/paigasus-helikon-providers-openai/CHANGELOG.md",
+    "crates/paigasus-helikon-runtime-actix/CHANGELOG.md",
+    "crates/paigasus-helikon-runtime-agentcore/CHANGELOG.md",
+    "crates/paigasus-helikon-runtime-axum/CHANGELOG.md",
+    "crates/paigasus-helikon-runtime-temporal/CHANGELOG.md",
+    "crates/paigasus-helikon-sessions-postgres/CHANGELOG.md",
+    "crates/paigasus-helikon-sessions-redis/CHANGELOG.md",
+    "crates/paigasus-helikon-sessions-sqlite/CHANGELOG.md",
+    "crates/paigasus-helikon-sessions-testkit/CHANGELOG.md",
+    "crates/paigasus-helikon-tools/CHANGELOG.md",
+    "crates/paigasus-helikon/CHANGELOG.md",
+    "docs/superpowers/specs/2026-12-07-sma-907-serde-json-floor-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/9e/979b9cb29a/0/metadata.json",
+      "transcript": "/9e/979b9cb29a/0/full.jsonl",
+      "compact_transcript": "/9e/979b9cb29a/0/transcript.jsonl",
+      "content_hash": "/9e/979b9cb29a/0/content_hash.txt",
+      "prompt": "/9e/979b9cb29a/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 26,
+    "cache_creation_tokens": 10152,
+    "cache_read_tokens": 2222755,
+    "output_tokens": 5827,
+    "api_call_count": 11
+  },
+  "redaction": {
+    "replacements": 77,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 77,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
