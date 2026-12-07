@@ -2555,6 +2555,40 @@ mod tests {
         use super::{drive, named, tc_chunk, ChatTranslator};
         use crate::test_tracing;
 
+        /// Builds a fresh translator and drives the two chunks that reach the
+        /// withheld-upgrade `warn!`.
+        fn drive_withheld() {
+            let mut t = ChatTranslator::new();
+            let _ = drive(
+                &mut t,
+                vec![
+                    tc_chunk(serde_json::json!([
+                        {"index": 0, "id": "", "function": {"name": "alpha", "arguments": "{}"}}
+                    ])),
+                    tc_chunk(serde_json::json!([
+                        {"index": 0, "id": "c1", "function": {"arguments": "[]"}}
+                    ])),
+                ],
+            );
+        }
+
+        /// SMA-906: another thread reaches the withheld-upgrade `warn!` first.
+        /// With a scoped `with_default` capture this cached
+        /// `Interest::never()` and the test thread captured nothing. Run alone
+        /// with `--exact` to force that order.
+        #[test]
+        fn withheld_upgrade_warn_is_captured_after_another_thread_registers_it() {
+            test_tracing::start();
+            std::thread::spawn(drive_withheld).join().unwrap();
+            drive_withheld();
+            let withheld: Vec<(String, String)> = test_tracing::captured()
+                .into_iter()
+                .filter(|(_, f)| f.contains("discarded_id="))
+                .collect();
+            assert_eq!(withheld.len(), 1, "captured: {withheld:?}");
+            assert_eq!(withheld[0].0, "paigasus::litellm::stream");
+        }
+
         #[test]
         fn a_withheld_upgrade_warns_once_naming_the_discarded_id() {
             test_tracing::start();
