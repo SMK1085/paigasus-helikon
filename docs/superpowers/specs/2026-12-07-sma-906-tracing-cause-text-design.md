@@ -24,7 +24,7 @@ Paths: `TC` is `tracing-core-0.1.36/src`, `TR` is `tracing-0.1.44/src`.
 - Before any `Dispatch::new`, the global max level is `OFF`
   (`TC/metadata.rs:245`), so a `warn!` does not register its callsite.
   `has_just_one` starts as `true` (`TC/callsite.rs:538-541`).
-- `DefaultCallsite::register` (`TC/callsite.rs:309-323`) computes the first
+- `DefaultCallsite::register` (`TC/callsite.rs:308-323`) computes the first
   interest with `DISPATCHERS.rebuilder()` (`TC/callsite.rs:544-549`). That
   gives `JustOne` when `has_just_one` is true, else `Read`.
 - `JustOne` asks `dispatcher::get_default` of the **calling** thread
@@ -36,11 +36,12 @@ Paths: `TC` is `tracing-core-0.1.36/src`, `TR` is `tracing-0.1.44/src`.
   (`TC/callsite.rs:551-557`). It is true when at most one dispatcher was live
   at the last `Dispatch::new`.
 - `Dispatch::new` (`TC/dispatcher.rs:472-481`) calls `register_dispatch`, which
-  rebuilds every registered callsite with the `Write` rebuilder and raises the
-  max level (`TC/callsite.rs:407-422`, `484-488`). So it repairs an old `never`
-  for every live dispatcher.
-- Dropping a dispatcher never lowers the max level. `LevelFilter::set_max` has
-  one caller (`TC/callsite.rs:421`).
+  rebuilds every registered callsite with the `Write` rebuilder
+  (`TC/callsite.rs:484-488`). So it repairs an old `never` for every live
+  dispatcher.
+- Each rebuild sets the max level to the highest hint of the dispatchers that
+  it asks, starting from `OFF` (`TC/callsite.rs:407-421`). A rebuild with no
+  live dispatcher sets it to `OFF`. Dropping a dispatcher does not change it.
 - `rebuild_interest_cache()` uses the same rebuilder as a registration
   (`TC/callsite.rs:222-224`). Under `JustOne` on a thread with no capture, it
   writes `never` to every callsite. This is the SMA-619 failure mode.
@@ -85,15 +86,20 @@ except for the crate history:
    with a scoped capture. Sibling tests in the same module reach the same
    withheld-upgrade `warn!` with no capture (litellm:
    `complete_args_on_both_deltas_fail_the_turn_when_withheld`,
-   `withheld_upgrades_make_parallel_blank_calls_fail_loudly`; openai: the
+   `withheld_upgrades_make_parallel_blank_calls_fail_loudly`,
+   `a_real_id_does_not_replace_a_blank_one_after_the_key_emitted`,
+   `the_gate_fires_on_an_args_only_emission`; openai: the
    implementer names them from `backend/chat.rs`, or says that SMA-619 did not
    record them). Keep the measured numbers (52 in 200 for litellm, the openai
    copy never failed) and the `test (macos-latest, stable)` leg.
 3. **Why `start` rebuilds the interest cache on every call.** From bedrock.
 4. **This is not the rejected SMA-619 approach.** From bedrock. This section
-   must explain the old "35 in 200" number: that rebuild ran while each test
-   used a scoped subscriber, so a rebuild on a thread with no capture could
-   compute `never` again. With a global capture, it cannot.
+   must explain the old "35 in 200" number: with a scoped capture, a rebuild
+   does not close the window. A sibling with no capture can register the
+   callsite, or store a stale `never`, after the rebuild and before the
+   capture test's `warn!`. A rebuild on a thread with no capture also writes
+   `never`. With a global capture, a rebuild from a normal thread cannot give
+   `never` for an enabled level.
 5. **Why only one global per crate.** From bedrock.
 6. **The same-thread rule.** From bedrock.
 7. **The dispatcher assertion.** From bedrock.
