@@ -1042,6 +1042,7 @@ mod tests {
 
     use super::StreamTranslator;
     use crate::provider_data::{BedrockData, ReasoningBlock};
+    use crate::test_tracing;
     use crate::translate::tool_names::{ArgNameRestore, NameRestore};
     use crate::translate::tools::{LEGACY_SYNTHESIZED_TOOL_NAME, SYNTHESIZED_TOOL_NAME};
 
@@ -1970,80 +1971,84 @@ mod tests {
         ));
     }
 
-    /// A writer that collects the formatted tracing output of a test.
-    #[derive(Clone, Default)]
-    struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Capture {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
+    /// Run the anchor events through a translator and return the text deltas.
+    /// It does no capture; see [`run_anchor_captured`].
+    fn drive_anchor(native: bool) -> Vec<String> {
+        let mut t = StreamTranslator::new(true);
+        if native {
+            t = t.native(true);
         }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
+        let mut out = Vec::new();
+        for ev in [
+            tool_use_start(0, "tu_synth", SYNTHESIZED_TOOL_NAME),
+            tool_delta(0, "{\"answer\":"),
+            tool_delta(0, "42}"),
+            content_block_stop(0),
+            message_stop(StopReason::ToolUse),
+            metadata(10, 5, None),
+        ] {
+            out.extend(t.consume(ev));
         }
-    }
-
-    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
-        type Writer = Capture;
-        fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
-        }
-    }
-
-    /// Run the anchor events through a translator and return the text deltas
-    /// and the captured log output.
-    fn run_anchor_captured(native: bool) -> (Vec<String>, String) {
-        let capture = Capture::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(capture.clone())
-            .with_ansi(false)
-            .finish();
-        let out = tracing::subscriber::with_default(subscriber, || {
-            let mut t = StreamTranslator::new(true);
-            if native {
-                t = t.native(true);
-            }
-            let mut out = Vec::new();
-            for ev in [
-                tool_use_start(0, "tu_synth", SYNTHESIZED_TOOL_NAME),
-                tool_delta(0, "{\"answer\":"),
-                tool_delta(0, "42}"),
-                content_block_stop(0),
-                message_stop(StopReason::ToolUse),
-                metadata(10, 5, None),
-            ] {
-                out.extend(t.consume(ev));
-            }
-            out
-        });
-        let texts = out
-            .into_iter()
+        out.into_iter()
             .filter_map(|r| match r {
                 Ok(ModelEvent::TokenDelta { text }) => Some(text),
                 _ => None,
             })
-            .collect();
-        let log = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
-        (texts, log)
+            .collect()
+    }
+
+    /// Run the anchor events and return the text deltas and the WARN-or-above
+    /// events that the test thread emitted.
+    fn run_anchor_captured(native: bool) -> (Vec<String>, Vec<(String, String)>) {
+        test_tracing::start();
+        let texts = drive_anchor(native);
+        (texts, test_tracing::captured())
+    }
+
+    /// SMA-904: another thread reaches the anchor `warn!` first. With a scoped
+    /// `with_default` capture this cached `Interest::never()` and the test
+    /// thread captured nothing. Run alone with `--exact` to force that order.
+    #[test]
+    fn anchor_warn_is_captured_after_another_thread_registers_it() {
+        test_tracing::start();
+        let other = std::thread::spawn(|| drive_anchor(true)).join().unwrap();
+        assert_eq!(other, vec!["{\"answer\":", "42}"]);
+        let texts = drive_anchor(true);
+        let events = test_tracing::captured();
+        assert_eq!(texts, vec!["{\"answer\":", "42}"]);
+        assert_eq!(events.len(), 1, "captured: {events:?}");
+        assert_eq!(
+            events[0].0, "paigasus::bedrock::stream",
+            "captured: {events:?}"
+        );
+        assert!(
+            events[0].1.contains("structured-output anchor"),
+            "captured: {events:?}"
+        );
     }
 
     /// Native path: the anchor call logs one warning and still emits the text.
     #[test]
     fn native_anchor_call_warns_once_and_still_emits_text() {
-        let (texts, log) = run_anchor_captured(true);
+        let (texts, events) = run_anchor_captured(true);
         assert_eq!(texts, vec!["{\"answer\":", "42}"]);
-        assert_eq!(log.matches("WARN").count(), 1, "log: {log}");
-        assert!(log.contains("paigasus::bedrock::stream"), "log: {log}");
-        assert!(log.contains("structured-output anchor"), "log: {log}");
+        assert_eq!(events.len(), 1, "captured: {events:?}");
+        assert_eq!(
+            events[0].0, "paigasus::bedrock::stream",
+            "captured: {events:?}"
+        );
+        assert!(
+            events[0].1.contains("structured-output anchor"),
+            "captured: {events:?}"
+        );
     }
 
     /// Forced path: the same events log no warning.
     #[test]
     fn forced_anchor_call_does_not_warn() {
-        let (texts, log) = run_anchor_captured(false);
+        let (texts, events) = run_anchor_captured(false);
         assert_eq!(texts, vec!["{\"answer\":", "42}"]);
-        assert!(!log.contains("WARN"), "log: {log}");
+        assert!(events.is_empty(), "captured: {events:?}");
     }
 
     #[test]
