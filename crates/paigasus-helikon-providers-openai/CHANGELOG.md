@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.0...paigasus-helikon-providers-openai-v0.6.1) - 2026-12-07
+
+### Fixed
+
+- *(providers-openai)* SMA-897 compile with the async-openai middleware feature ([#447](https://github.com/SMK1085/paigasus-helikon/pull/447))
+- *(providers-openai)* SMA-901 ignore unread output items and fields in the responses stream ([#446](https://github.com/SMK1085/paigasus-helikon/pull/446))
+
 ## [0.6.0](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.5.1...paigasus-helikon-providers-openai-v0.6.0) - 2026-12-06
 
 ### Fixed
