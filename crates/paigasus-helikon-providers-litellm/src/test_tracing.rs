@@ -20,8 +20,9 @@
 //!   the event on every thread.
 //! - `Dispatch::new` rebuilds the interest of every registered callsite
 //!   against every live dispatcher (`tracing-core/src/dispatcher.rs:472-481`,
-//!   `callsite.rs:484-488`). This repairs an old `never`. It also raises the
-//!   max level, and no later step lowers it (`callsite.rs:421`).
+//!   `callsite.rs:484-488`). This repairs an old `never`. Each rebuild also
+//!   sets the max level from the dispatchers that it asks
+//!   (`callsite.rs:407-421`). Dropping a dispatcher does not change it.
 //! - The failure window for a scoped capture: the capture is the only live
 //!   dispatcher, and a sibling test with no subscriber reaches the callsite
 //!   for the first time. The sibling caches `never`, and the capture test
@@ -29,16 +30,19 @@
 //!
 //! In this crate the capture test is
 //! `withheld_upgrade_warn::a_withheld_upgrade_warns_once_naming_the_discarded_id`
-//! in `stream.rs` (SMA-619). Its siblings are
-//! `complete_args_on_both_deltas_fail_the_turn_when_withheld` and
-//! `withheld_upgrades_make_parallel_blank_calls_fail_loudly`. They reach the
+//! in `stream.rs` (SMA-619). Its siblings are four tests:
+//! `complete_args_on_both_deltas_fail_the_turn_when_withheld`,
+//! `withheld_upgrades_make_parallel_blank_calls_fail_loudly`,
+//! `a_real_id_does_not_replace_a_blank_one_after_the_key_emitted` and
+//! `the_gate_fires_on_an_args_only_emission`. They reach the
 //! same withheld-upgrade `warn!` with no capture. With a scoped capture, the
 //! test failed 52 times in 200 runs of this crate's lib suite and turned
 //! `test (macos-latest, stable)` red in CI.
 //!
 //! The fix is to install the capture as the process-wide default before any
 //! assertion runs, and to never remove it. Then every callsite registers
-//! against a subscriber that enables WARN, and the cache stays correct.
+//! against a subscriber that enables WARN, and the cache stays correct
+//! after the install.
 //!
 //! **Why `start` rebuilds the interest cache on every call.**
 //! `set_global_default` calls `Dispatch::new` before it stores the global
@@ -55,9 +59,11 @@
 //!
 //! This is not the rejected SMA-619 approach. That approach rebuilt the cache
 //! while each test used a scoped (thread-local) subscriber, and it only
-//! reduced the litellm failures from 52 to 35 in 200 runs. A rebuild on a
-//! thread with no capture computed `never` again. Here the subscriber is
-//! global, so a rebuild from a normal test thread cannot compute `never` for
+//! reduced the litellm failures from 52 to 35 in 200 runs. With a scoped
+//! capture, a rebuild does not close the window. A sibling with no capture can
+//! register the callsite, or store a stale `never`, after the rebuild and
+//! before the capture test's `warn!`. A rebuild on a thread with no capture
+//! also writes `never`. Here the subscriber is global, so a rebuild from a normal test thread cannot compute `never` for
 //! an enabled level. Two exceptions remain: a caller whose scoped default is
 //! `Dispatch::none()`, and a re-entrant caller
 //! (`tracing-core/src/dispatcher.rs:389-397`). No test in this crate does
