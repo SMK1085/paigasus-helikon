@@ -1,0 +1,10 @@
+: Provenance: HAND-AUTHORED under SMA-901, not captured from the wire.
+: The event shapes follow the async-openai `ResponseStreamEvent` types and
+: the fixtures `responses_tool_call.txt` and `responses_incomplete_length.txt`.
+:
+: This fixture has no capture. The `response.failed` event has an output item
+: of an unknown type. The turn must fail with the server message.
+: The file has no `data: [DONE]` line.
+
+data: {"type":"response.failed","sequence_number":1,"response":{"id":"resp_03","object":"response","created_at":1,"model":"gpt-5","output":[{"type":"sma901_new_call","id":"x_01"}],"status":"failed","error":{"code":"server_error","message":"upstream model unavailable"}}}
+

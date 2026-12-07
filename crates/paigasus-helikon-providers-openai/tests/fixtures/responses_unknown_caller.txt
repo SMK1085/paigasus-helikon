@@ -1,0 +1,17 @@
+: Provenance: HAND-AUTHORED under SMA-901, not captured from the wire.
+: The event shapes follow the async-openai `ResponseStreamEvent` types and
+: the fixtures `responses_tool_call.txt` and `responses_incomplete_length.txt`.
+:
+: This fixture has no capture. The `function_call` item has a `caller` of an
+: unknown type, in `.added`, `.done` and `response.completed`. The turn must
+: finish with a tool call.
+: The file has no `data: [DONE]` line.
+
+data: {"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"function_call","id":"fc_01","status":"in_progress","arguments":"","call_id":"call_01","name":"get_weather","caller":{"type":"sma901_new_caller"}}}
+
+data: {"type":"response.function_call_arguments.delta","sequence_number":2,"item_id":"fc_01","output_index":0,"delta":"{\"city\":\"Berlin\"}"}
+
+data: {"type":"response.output_item.done","sequence_number":3,"output_index":0,"item":{"type":"function_call","id":"fc_01","status":"completed","arguments":"{\"city\":\"Berlin\"}","call_id":"call_01","name":"get_weather","caller":{"type":"sma901_new_caller"}}}
+
+data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_04","object":"response","created_at":1,"model":"gpt-5","output":[{"type":"function_call","id":"fc_01","status":"completed","arguments":"{\"city\":\"Berlin\"}","call_id":"call_01","name":"get_weather","caller":{"type":"sma901_new_caller"}}],"status":"completed","incomplete_details":null,"usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":0},"output_tokens":50,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":60}}}
+

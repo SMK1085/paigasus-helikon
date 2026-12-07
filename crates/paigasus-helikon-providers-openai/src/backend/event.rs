@@ -19,7 +19,7 @@ pub(crate) struct SafeType(String);
 
 impl SafeType {
     /// Keep `raw` if it matches the safe-name rule, else store `invalid`.
-    fn new(raw: &str) -> Self {
+    pub(crate) fn new(raw: &str) -> Self {
         let ok = (1..=64).contains(&raw.len())
             && raw
                 .bytes()
@@ -223,10 +223,23 @@ fn locate_field<T: DeserializeOwned>(value: &Value, original: &str) -> Option<St
 /// cost grow without limit.
 const MAX_PROBED_KEYS: usize = 64;
 
+/// Parse one SSE `data:` string as JSON, without keeping any payload text.
+pub(crate) fn parse_json(data: &str) -> Result<Value, ParseFailure> {
+    serde_json::from_str(data).map_err(|_| ParseFailure::NotJson { len: data.len() })
+}
+
 /// Parse one SSE `data:` string as `T`, without keeping any payload text.
 pub(crate) fn parse_event<T: DeserializeOwned>(data: &str) -> Result<T, ParseFailure> {
-    let len = data.len();
-    let value: Value = serde_json::from_str(data).map_err(|_| ParseFailure::NotJson { len })?;
+    parse_value(parse_json(data)?, data.len())
+}
+
+/// Parse a JSON value as `T`, without keeping any payload text.
+///
+/// `len` is the byte length of the original data. It goes into each failure.
+pub(crate) fn parse_value<T: DeserializeOwned>(
+    value: Value,
+    len: usize,
+) -> Result<T, ParseFailure> {
     let raw_type = value.get("type").and_then(Value::as_str);
     let event_type = raw_type.map(SafeType::new);
     match serde_path_to_error::deserialize::<_, T>(&value) {
@@ -271,6 +284,33 @@ mod tests {
     fn clean(f: &ParseFailure) {
         assert!(!f.to_string().contains("SMA893_SENTINEL"));
         assert!(!format!("{f:?}").contains("SMA893_SENTINEL"));
+    }
+
+    #[test]
+    fn parse_json_not_json() {
+        assert_eq!(
+            parse_json("{x").unwrap_err(),
+            ParseFailure::NotJson { len: 2 }
+        );
+    }
+
+    #[test]
+    fn parse_value_uses_given_len() {
+        let v = parse_json(r#"{"type":"response.sma901_new"}"#).unwrap();
+        let f = parse_value::<ResponseStreamEvent>(v, 999).unwrap_err();
+        assert!(
+            matches!(f, ParseFailure::UnknownType { len: 999, .. }),
+            "{f:?}"
+        );
+    }
+
+    #[test]
+    fn parse_event_equals_the_two_steps() {
+        let data = r#"{"type":"response.output_text.delta","delta":7}"#;
+        let a = parse_event::<ResponseStreamEvent>(data).unwrap_err();
+        let b =
+            parse_value::<ResponseStreamEvent>(parse_json(data).unwrap(), data.len()).unwrap_err();
+        assert_eq!(a, b);
     }
 
     fn chat(created: &str, content: &str) -> String {

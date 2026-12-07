@@ -31,6 +31,16 @@ const BAD_UNUSED_BEFORE_COMPLETED: &str =
     include_str!("fixtures/responses_bad_unused_before_completed.txt");
 const UNKNOWN_THEN_EOF: &str = include_str!("fixtures/responses_unknown_then_eof.txt");
 const TEXT_THEN_EOF: &str = include_str!("fixtures/responses_text_then_eof.txt");
+const UNKNOWN_ITEM_IN_COMPLETED: &str =
+    include_str!("fixtures/responses_unknown_item_in_completed.txt");
+const UNKNOWN_ITEM_IN_INCOMPLETE: &str =
+    include_str!("fixtures/responses_unknown_item_in_incomplete.txt");
+const UNKNOWN_ITEM_IN_FAILED: &str = include_str!("fixtures/responses_unknown_item_in_failed.txt");
+const UNKNOWN_CALLER: &str = include_str!("fixtures/responses_unknown_caller.txt");
+const BAD_FUNCTION_CALL_IN_COMPLETED: &str =
+    include_str!("fixtures/responses_bad_function_call_in_completed.txt");
+const BAD_FUNCTION_CALL_IN_DONE: &str =
+    include_str!("fixtures/responses_bad_function_call_in_done.txt");
 
 /// No Responses fixture may carry a `data: [DONE]` line: the OpenAI
 /// Responses API does not send one (SMA-585; captures on 2026-08-22 and
@@ -70,6 +80,27 @@ fn no_responses_fixture_carries_a_done_sentinel() {
         ),
         ("responses_unknown_then_eof.txt", UNKNOWN_THEN_EOF),
         ("responses_text_then_eof.txt", TEXT_THEN_EOF),
+        (
+            "responses_unknown_item_in_completed.txt",
+            UNKNOWN_ITEM_IN_COMPLETED,
+        ),
+        (
+            "responses_unknown_item_in_incomplete.txt",
+            UNKNOWN_ITEM_IN_INCOMPLETE,
+        ),
+        (
+            "responses_unknown_item_in_failed.txt",
+            UNKNOWN_ITEM_IN_FAILED,
+        ),
+        ("responses_unknown_caller.txt", UNKNOWN_CALLER),
+        (
+            "responses_bad_function_call_in_completed.txt",
+            BAD_FUNCTION_CALL_IN_COMPLETED,
+        ),
+        (
+            "responses_bad_function_call_in_done.txt",
+            BAD_FUNCTION_CALL_IN_DONE,
+        ),
     ] {
         assert!(
             !fixture
@@ -510,4 +541,155 @@ async fn text_then_eof_gives_no_err() {
     let events = run(TEXT_THEN_EOF).await;
     assert!(!events.iter().any(|r| r.is_err()), "{events:#?}");
     assert_eq!(token_texts(&events), ["Hello"], "{events:#?}");
+}
+
+/// The `Usage` event of a run, as `(input_tokens, output_tokens)`.
+fn usage_tokens(
+    events: &[Result<ModelEvent, paigasus_helikon_core::ModelError>],
+) -> Option<(u32, u32)> {
+    events.iter().find_map(|r| match r {
+        Ok(ModelEvent::Usage {
+            input_tokens,
+            output_tokens,
+            ..
+        }) => Some((*input_tokens, *output_tokens)),
+        _ => None,
+    })
+}
+
+/// The text of the last item, if it is an `Err`.
+fn last_err_text(events: &[Result<ModelEvent, paigasus_helikon_core::ModelError>]) -> String {
+    match events.last() {
+        Some(Err(e)) => e.to_string(),
+        other => panic!("expected a last Err, got {other:?}\n{events:#?}"),
+    }
+}
+
+/// SMA-901: an output item, a content part and a `response` field that the
+/// translator does not read do not fail the turn.
+#[tokio::test]
+async fn unknown_item_in_completed_is_ignored() {
+    let events = run(UNKNOWN_ITEM_IN_COMPLETED).await;
+    assert!(!events.iter().any(|r| r.is_err()), "{events:#?}");
+    assert_eq!(token_texts(&events), ["Hello"], "{events:#?}");
+    let calls: Vec<_> = events
+        .iter()
+        .filter_map(|r| match r {
+            Ok(ModelEvent::ToolCallDelta {
+                call_id,
+                name,
+                args_delta,
+            }) => Some((call_id.as_str(), name.as_deref(), args_delta.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [("call_01", Some("get_weather"), "{\"city\":\"Berlin\"}")],
+        "{events:#?}"
+    );
+    assert_eq!(usage_tokens(&events), Some((10, 50)), "{events:#?}");
+    assert!(
+        matches!(
+            events.last(),
+            Some(Ok(ModelEvent::Finish {
+                reason: FinishReason::ToolCalls
+            }))
+        ),
+        "{events:#?}"
+    );
+}
+
+/// SMA-901: an unknown output item in `response.incomplete` does not fail the turn.
+#[tokio::test]
+async fn unknown_item_in_incomplete_is_ignored() {
+    let events = run(UNKNOWN_ITEM_IN_INCOMPLETE).await;
+    assert!(!events.iter().any(|r| r.is_err()), "{events:#?}");
+    assert_eq!(usage_tokens(&events), Some((10, 50)), "{events:#?}");
+    assert!(
+        matches!(
+            events.last(),
+            Some(Ok(ModelEvent::Finish {
+                reason: FinishReason::Length
+            }))
+        ),
+        "{events:#?}"
+    );
+}
+
+/// SMA-901: an unknown output item in `response.failed` does not hide the
+/// server message.
+#[tokio::test]
+async fn unknown_item_in_failed_gives_server_message() {
+    let events = run(UNKNOWN_ITEM_IN_FAILED).await;
+    let text = last_err_text(&events);
+    assert!(text.contains("upstream model unavailable"), "{text}");
+    assert!(
+        !text.starts_with("malformed openai stream event:"),
+        "{text}"
+    );
+}
+
+/// SMA-901: a `caller` of an unknown type on a `function_call` does not fail the turn.
+#[tokio::test]
+async fn unknown_caller_is_ignored() {
+    let events = run(UNKNOWN_CALLER).await;
+    assert!(!events.iter().any(|r| r.is_err()), "{events:#?}");
+    let args: String = events
+        .iter()
+        .filter_map(|r| match r {
+            Ok(ModelEvent::ToolCallDelta { args_delta, .. }) => Some(args_delta.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(args, "{\"city\":\"Berlin\"}", "{events:#?}");
+    // Every delta carries the stable `call_id`, never the `fc_01` item id.
+    let call_ids: Vec<&str> = events
+        .iter()
+        .filter_map(|r| match r {
+            Ok(ModelEvent::ToolCallDelta { call_id, .. }) => Some(call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(!call_ids.is_empty(), "{events:#?}");
+    assert!(call_ids.iter().all(|id| *id == "call_01"), "{events:#?}");
+    assert!(
+        matches!(
+            events.last(),
+            Some(Ok(ModelEvent::Finish {
+                reason: FinishReason::ToolCalls
+            }))
+        ),
+        "{events:#?}"
+    );
+}
+
+/// SMA-901: a malformed `function_call` in `response.completed` still fails the turn.
+#[tokio::test]
+async fn bad_function_call_in_completed_fails() {
+    let events = run(BAD_FUNCTION_CALL_IN_COMPLETED).await;
+    let text = last_err_text(&events);
+    assert!(text.starts_with("malformed openai stream event:"), "{text}");
+    assert!(text.contains("response.completed"), "{text}");
+    assert!(
+        !events
+            .iter()
+            .any(|r| matches!(r, Ok(ModelEvent::Finish { .. }))),
+        "{events:#?}"
+    );
+}
+
+/// SMA-901: a malformed `function_call` in `response.output_item.done` still fails the turn.
+#[tokio::test]
+async fn bad_function_call_in_done_fails() {
+    let events = run(BAD_FUNCTION_CALL_IN_DONE).await;
+    let text = last_err_text(&events);
+    assert!(text.starts_with("malformed openai stream event:"), "{text}");
+    assert!(text.contains("response.output_item.done"), "{text}");
+    assert!(
+        !events
+            .iter()
+            .any(|r| matches!(r, Ok(ModelEvent::Finish { .. }))),
+        "{events:#?}"
+    );
 }

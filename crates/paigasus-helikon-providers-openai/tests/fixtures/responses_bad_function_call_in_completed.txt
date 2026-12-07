@@ -1,0 +1,10 @@
+: Provenance: HAND-AUTHORED under SMA-901, not captured from the wire.
+: The event shapes follow the async-openai `ResponseStreamEvent` types and
+: the fixtures `responses_tool_call.txt` and `responses_incomplete_length.txt`.
+:
+: This fixture has no capture. The `function_call` in `response.completed` has
+: `arguments` as a number, not a string. The turn must fail.
+: The file has no `data: [DONE]` line.
+
+data: {"type":"response.completed","sequence_number":1,"response":{"id":"resp_05","object":"response","created_at":1,"model":"gpt-5","output":[{"type":"function_call","id":"fc_01","status":"completed","arguments":5,"call_id":"call_01","name":"get_weather"}],"status":"completed","incomplete_details":null,"usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":0},"output_tokens":50,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":60}}}
+
