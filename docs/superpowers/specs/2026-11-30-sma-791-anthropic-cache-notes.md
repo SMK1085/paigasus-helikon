@@ -85,11 +85,37 @@ So on the models in scope, a plain user message after a tool loop does not break
 
 Lookback, live quote: "The system checks at most 20 positions for each breakpoint, counting the breakpoint itself as the first." On the Claude API, a run of consecutive `tool_use` blocks counts as one position. A run of consecutive `tool_result` blocks also counts as one position. The page states the run rule for the Claude API. It does not confirm the rule for other platforms.
 
-Live check pending, Task 7: the two-run sequence with tool calls and thinking blocks. No live request was made in Task 1.
+No live request was made in Task 1.
 
-Source: live prompt caching page and live context windows page (2026-11-30). Skill reference.
+Live check, Task 7 (2026-12-01): the test `live_cache_hint_reads_across_runs_with_tool_calls_and_thinking` (`tests/live.rs`, `#[ignore]`) passed against the real API. It made six requests: three runs (A, B, C), each with one tool call and one final answer. Token counts from the provider's usage events:
 
-Status: confirmed from the docs. The live behavior is not yet measured.
+| Call | Input | Cache read | Cache write |
+| --- | ---: | ---: | ---: |
+| A1 | 9836 | 0 | 9832 |
+| A2 | 9895 | 9832 | 61 |
+| B1 | 9908 | 9727 | 177 |
+| B2 | 10060 | 9904 | 154 |
+| C1 | 9985 | 9869 | 112 |
+| C2 | 10098 | 9981 | 115 |
+
+Measured:
+
+- Inside a run, the second call reads the first call's prompt from the cache.
+- Between runs, the first call of B and of C reads about 98% and 99% of its input from the cache.
+- Over the six calls, 82% of the input tokens are cache reads.
+
+Inferred, not measured: B1 reads 9727 tokens, which is less than the 9832 tokens that A1 writes. So B1 probably reuses the fixed prefix but not the history of run A. C1 reads 9869 tokens, so it probably reuses the history end that B marked. The output does not show the marker positions.
+
+Limits of this check:
+
+- It does not prove that thinking blocks survive in the cache.
+- It finds a marker that is missing from run B, or from runs B and C. It does not find a marker that is missing from run C only.
+- The history is small. The part that C1 reuses beyond B1's read is 142 tokens.
+- It tests this provider only. It does not test the breakpoints of the Paigasus agent host.
+
+Source: live prompt caching page and live context windows page (2026-11-30). Skill reference. Live run (2026-12-01).
+
+Status: confirmed from the docs. Cache reads inside a run and between runs are measured. Thinking blocks are not measured.
 
 ## Minimum cacheable prefix per model
 
