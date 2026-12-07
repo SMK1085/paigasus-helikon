@@ -405,6 +405,7 @@ async fn cache_run(
     let first_new = messages.len();
 
     let mut usages = Vec::new();
+    let mut finished = false;
     for call_no in 1..=5 {
         let req = req_with(messages.clone(), |r| {
             r.model_settings.max_output_tokens = Some(4096);
@@ -458,12 +459,17 @@ async fn cache_run(
             .collect();
         messages.extend(turn.items);
         if calls.is_empty() {
+            finished = true;
             break;
         }
         for id in calls {
             messages.push(result(&id));
         }
     }
+    assert!(
+        finished,
+        "{label}: the fifth response still holds a tool call, so no final answer came"
+    );
     (messages.split_off(first_new), usages)
 }
 
@@ -547,7 +553,7 @@ async fn live_cache_hint_reads_across_runs_with_tool_calls_and_thinking() {
     history.push(b_stored);
     history.extend(b_items.iter().cloned());
     let (c_msg, _) = run_user("run C", &ask("C"));
-    let (_c_items, c_usage) = cache_run(&model, "run C", &system, &history, c_msg, true).await;
+    let (c_items, c_usage) = cache_run(&model, "run C", &system, &history, c_msg, true).await;
 
     assert!(
         has_tool_call(&a_items) && has_thinking_block(&a_items),
@@ -556,6 +562,10 @@ async fn live_cache_hint_reads_across_runs_with_tool_calls_and_thinking() {
     assert!(
         has_tool_call(&b_items) && has_thinking_block(&b_items),
         "run B has no tool call or no thinking block part"
+    );
+    assert!(
+        has_tool_call(&c_items) && has_thinking_block(&c_items),
+        "run C has no tool call or no thinking block part"
     );
     let (a1, b1, c1) = (a_usage[0], b_usage[0], c_usage[0]);
     println!("first calls: A={a1:?} B={b1:?} C={c1:?}");
