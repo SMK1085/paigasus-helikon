@@ -5,13 +5,13 @@
 //! response body.
 
 use async_openai::config::{Config, OpenAIConfig};
-use async_openai::error::{ApiErrorResponse, OpenAIError, WrappedError};
+use async_openai::error::{ApiErrorResponse, WrappedError};
 use eventsource_stream::Eventsource;
 use futures_core::stream::BoxStream;
 use futures_util::StreamExt;
 use paigasus_helikon_core::ModelError;
 
-use crate::error::map_openai_error;
+use crate::error::map_api_error_response;
 
 /// A stream of raw SSE `data:` strings.
 pub(crate) type SseStream = BoxStream<'static, Result<String, ModelError>>;
@@ -95,11 +95,11 @@ pub(crate) fn map_error_status(
         return ModelError::RateLimited { retry_after_ms };
     }
     match serde_json::from_slice::<WrappedError>(body) {
-        Ok(wrapped) => map_openai_error(
-            OpenAIError::ApiError(ApiErrorResponse {
+        Ok(wrapped) => map_api_error_response(
+            ApiErrorResponse {
                 status_code: status,
                 api_error: wrapped.error,
-            }),
+            },
             retry_after_ms,
         ),
         Err(_) => ModelError::Other(anyhow::anyhow!(
