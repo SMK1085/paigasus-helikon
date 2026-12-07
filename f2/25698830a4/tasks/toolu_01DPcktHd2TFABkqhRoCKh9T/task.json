@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01DPcktHd2TFABkqhRoCKh9T",
+  "agent_id": "a17ba8aef17f405fe",
+  "subagent_type": "general-purpose",
+  "task_description": "Review Task 4 (runbook)",
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 69633,
+    "cache_read_tokens": 233061,
+    "output_tokens": 2962,
+    "api_call_count": 4
+  },
+  "started_at": "2026-12-07T23:50:18.96684+01:00",
+  "completed_at": "2026-12-07T23:50:44.369474+01:00"
+}
