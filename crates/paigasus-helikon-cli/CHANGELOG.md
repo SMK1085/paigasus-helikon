@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.65](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-cli-v0.1.64...paigasus-helikon-cli-v0.1.65) - 2026-12-07
+
+### Other
+
+- update Cargo.lock dependencies
+
 ## [0.1.64](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-cli-v0.1.63...paigasus-helikon-cli-v0.1.64) - 2026-12-06
 
 ### Other
