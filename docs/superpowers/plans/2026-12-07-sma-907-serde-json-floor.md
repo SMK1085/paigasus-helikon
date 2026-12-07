@@ -75,6 +75,12 @@ git commit -m "chore(deps): SMA-907 require serde_json 1.0.157 for rustsec-2026-
 Run: `for f in <the 19 files>; do awk '/^## \[Unreleased\]/{u=1;next} u&&/^## /{exit} u&&/RUSTSEC-2026-0650/{print FILENAME}' "$f"; done | wc -l`
 Expected: `19`.
 
+> **Correction (local review):** the count above counts matched lines, not
+> files, so one file with two matches can hide a file with none. Use a check
+> per file instead: for each of the 19 files, run
+> `awk '/^## \[Unreleased\]/{u=1;next} u&&/^## /{exit} u&&/RUSTSEC-2026-0650/{found=1} END{exit !found}' "$f"`.
+> Expected: every file exits 0. (Result on this branch: all 19 files exit 0.)
+
 Run: `git diff --stat "$(git merge-base origin/main HEAD)"`
 Expected: only the root `Cargo.toml`, the 19 CHANGELOGs, the spec and this plan.
 
