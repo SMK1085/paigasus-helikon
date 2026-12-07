@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Require `serde_json` 1.0.157 or later. This addresses RUSTSEC-2026-0649 (deserializing `RawValue` from a map skips JSON validation) and RUSTSEC-2026-0650 (parsing a `Value` from untrusted input can overflow the stack). With the `raw_value` feature, which axum's `json` feature enables, a request body can make a server crash.
+- The new floor does not update an existing lockfile. Run `cargo update -p serde_json`, then check that `cargo tree -i serde_json` shows 1.0.157 or later.
+
 ## [0.4.2](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-mcp-v0.4.1...paigasus-helikon-mcp-v0.4.2) - 2026-12-06
 
 ### Other
