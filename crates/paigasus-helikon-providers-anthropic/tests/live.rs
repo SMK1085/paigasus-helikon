@@ -6,10 +6,13 @@
 
 use futures_util::StreamExt;
 use paigasus_helikon_core::{
-    CancellationToken, ContentPart, Item, Model, ModelEvent, ModelRequest, ProviderToolType,
-    ResponseFormat, ToolDef,
+    CacheBreakpoints, CacheHint, CacheTtl, CancellationToken, ContentPart, FinishReason, Item,
+    Model, ModelEvent, ModelRequest, ModelTurnAccumulator, ProviderToolType, ResponseFormat,
+    ToolDef,
 };
-use paigasus_helikon_providers_anthropic::{AnthropicModel, CacheStrategy, PROVIDER_ID};
+use paigasus_helikon_providers_anthropic::{
+    AnthropicModel, CacheStrategy, Effort, ExtendedThinking, PROVIDER_ID,
+};
 
 fn skip_if_no_key() -> bool {
     if std::env::var("ANTHROPIC_API_KEY").is_err() {
@@ -362,4 +365,228 @@ async fn memory_typed_tool_smoke() {
             panic!("stream error: {e:?}");
         }
     }
+}
+
+/// Token counts of one model call: the last `Usage` event of its stream.
+#[derive(Debug, Clone, Copy, Default)]
+struct CallUsage {
+    cached: u32,
+    created: u32,
+}
+
+/// Run one agent run against the model: call the model until it makes no tool
+/// call (at most five calls). `history` holds the stored items of earlier runs,
+/// without the system item. Returns the items that the run added after its
+/// user message (model items and tool results), and the usage of each call.
+async fn cache_run(
+    model: &AnthropicModel,
+    label: &str,
+    system: &str,
+    history: &[Item],
+    user_message: Item,
+    with_after_message: bool,
+) -> (Vec<Item>, Vec<CallUsage>) {
+    // The system item is messages[0], so history item k is at index k + 1.
+    // The last stored item is history[len - 1], at index len.
+    let mut breakpoints = CacheBreakpoints::none().with_system();
+    if with_after_message {
+        breakpoints = breakpoints.with_after_message(history.len());
+    }
+    let breakpoints = breakpoints.with_last_message();
+    let hint = CacheHint::new(breakpoints, CacheTtl::FiveMinutes);
+
+    let mut messages = vec![Item::System {
+        content: vec![ContentPart::Text {
+            text: system.to_owned(),
+        }],
+    }];
+    messages.extend(history.iter().cloned());
+    messages.push(user_message);
+    let first_new = messages.len();
+
+    let mut usages = Vec::new();
+    let mut finished = false;
+    for call_no in 1..=5 {
+        let req = req_with(messages.clone(), |r| {
+            r.model_settings.max_output_tokens = Some(4096);
+            r.model_settings.cache = Some(hint);
+            r.tools = vec![ToolDef::new(
+                "ping",
+                "Ping the service. Returns pong.",
+                serde_json::json!({"type": "object"}),
+            )];
+        });
+        let mut stream = model.invoke(req, CancellationToken::new()).await.unwrap();
+        let mut acc = ModelTurnAccumulator::new("root");
+        let mut last = CallUsage::default();
+        while let Some(ev) = stream.next().await {
+            let ev = ev.unwrap_or_else(|e| panic!("{label} call {call_no}: stream error: {e:?}"));
+            if let ModelEvent::Usage {
+                input_tokens,
+                output_tokens,
+                cached_input_tokens,
+                cache_creation_input_tokens,
+                ..
+            } = &ev
+            {
+                println!(
+                    "usage {label} call {call_no}: input={input_tokens} output={output_tokens} \
+                     cached={cached_input_tokens:?} created={cache_creation_input_tokens:?}"
+                );
+                last = CallUsage {
+                    cached: cached_input_tokens.unwrap_or(0),
+                    created: cache_creation_input_tokens.unwrap_or(0),
+                };
+            }
+            acc.observe(&ev);
+        }
+        usages.push(last);
+        let turn = acc
+            .finish()
+            .unwrap_or_else(|e| panic!("{label} call {call_no}: turn does not assemble: {e}"));
+        println!("finish {label} call {call_no}: {:?}", turn.finish_reason);
+        assert!(
+            !matches!(turn.finish_reason, FinishReason::Length),
+            "{label} call {call_no}: the output hit the length limit"
+        );
+        let calls: Vec<String> = turn
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::ToolCall { call_id, .. } => Some(call_id.clone()),
+                _ => None,
+            })
+            .collect();
+        messages.extend(turn.items);
+        if calls.is_empty() {
+            finished = true;
+            break;
+        }
+        for id in calls {
+            messages.push(result(&id));
+        }
+    }
+    assert!(
+        finished,
+        "{label}: the fifth response still holds a tool call, so no final answer came"
+    );
+    (messages.split_off(first_new), usages)
+}
+
+/// True when the items hold a tool call.
+fn has_tool_call(items: &[Item]) -> bool {
+    items.iter().any(|i| matches!(i, Item::ToolCall { .. }))
+}
+
+/// True when an assistant message holds a `ProviderData` part whose data has
+/// the kind `block` (a thinking block).
+fn has_thinking_block(items: &[Item]) -> bool {
+    items.iter().any(|i| match i {
+        Item::AssistantMessage { content, .. } => content.iter().any(|p| {
+            matches!(p, ContentPart::ProviderData { data, .. }
+                if data.get("kind").and_then(|k| k.as_str()) == Some("block"))
+        }),
+        _ => false,
+    })
+}
+
+/// The user message of a run with a memory part, and its stored form. The
+/// stored form (what the host keeps) has no memory part.
+fn run_user(memory: &str, event: &str) -> (Item, Item) {
+    let with_memory = Item::UserMessage {
+        content: vec![
+            ContentPart::Text {
+                text: format!("MEMORY: {memory}"),
+            },
+            ContentPart::Text {
+                text: event.to_owned(),
+            },
+        ],
+    };
+    (with_memory, user(event))
+}
+
+/// Live check of the cache hint across three runs.
+///
+/// A pass proves the cache read of the stored form. It does not prove that the
+/// stored thinking blocks survive: the request asks for `drop_block`, the
+/// removed memory part edits the history before them, and the stream does not
+/// report a drop.
+#[tokio::test]
+#[ignore]
+async fn live_cache_hint_reads_across_runs_with_tool_calls_and_thinking() {
+    if skip_if_no_key() {
+        eprintln!("SKIPPED: ANTHROPIC_API_KEY is not set; nothing was tested");
+        return;
+    }
+    let model = AnthropicModel::messages("claude-sonnet-5-5")
+        .extended_thinking(ExtendedThinking::Adaptive)
+        .effort(Effort::Max)
+        .build()
+        .unwrap();
+    // About 6000 tokens: above every cache minimum.
+    // A value that is unique per execution, so an earlier run cannot fill the cache.
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let system = format!(
+        "Session {nonce}. {}",
+        "You are a careful assistant. Follow the user instructions exactly. ".repeat(450)
+    );
+
+    let ask = |n: &str| {
+        format!("Call the ping tool once. Then reply with one short sentence. This is request {n}.")
+    };
+
+    // Run A.
+    let (a_msg, a_stored) = run_user("run A", &ask("A"));
+    let (a_items, a_usage) = cache_run(&model, "run A", &system, &[], a_msg, false).await;
+
+    // Run B: the stored form of run A, then a new user message.
+    let mut history = vec![a_stored];
+    history.extend(a_items.iter().cloned());
+    let (b_msg, b_stored) = run_user("run B", &ask("B"));
+    let (b_items, b_usage) = cache_run(&model, "run B", &system, &history, b_msg, true).await;
+
+    // Run C: the stored form of runs A and B, then a new user message.
+    history.push(b_stored);
+    history.extend(b_items.iter().cloned());
+    let (c_msg, _) = run_user("run C", &ask("C"));
+    let (c_items, c_usage) = cache_run(&model, "run C", &system, &history, c_msg, true).await;
+
+    assert!(
+        has_tool_call(&a_items) && has_thinking_block(&a_items),
+        "run A has no tool call or no thinking block part"
+    );
+    assert!(
+        has_tool_call(&b_items) && has_thinking_block(&b_items),
+        "run B has no tool call or no thinking block part"
+    );
+    assert!(
+        has_tool_call(&c_items) && has_thinking_block(&c_items),
+        "run C has no tool call or no thinking block part"
+    );
+    let (a1, b1, c1) = (a_usage[0], b_usage[0], c_usage[0]);
+    println!("first calls: A={a1:?} B={b1:?} C={c1:?}");
+    assert!(
+        b1.cached > 0,
+        "run B first call read no cache: {b1:?} (run A: {a1:?})"
+    );
+    assert_eq!(a1.cached, 0, "run A first call read a cache: {a1:?}");
+    // Sanity check only: run B writes its own entries.
+    assert!(
+        b1.created > 0,
+        "run B first call wrote no cache: {b1:?} (run A: {a1:?})"
+    );
+    assert!(
+        c1.cached > b1.cached,
+        "run C first call did not read more than run B: C={c1:?} B={b1:?}"
+    );
+    // Run C must read the stored-history entry of run B, not the last_message
+    // entry that run B wrote.
+    assert!(
+        c1.cached < b1.cached + b1.created,
+        "run C first call read the last_message entry of run B: C={c1:?} B={b1:?}"
+    );
 }
