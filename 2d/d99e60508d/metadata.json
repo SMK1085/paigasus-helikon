@@ -1,0 +1,40 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "2dd99e60508d",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-882-live-cache-check",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-anthropic/tests/live.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/2d/d99e60508d/0/metadata.json",
+      "transcript": "/2d/d99e60508d/0/full.jsonl",
+      "compact_transcript": "/2d/d99e60508d/0/transcript.jsonl",
+      "content_hash": "/2d/d99e60508d/0/content_hash.txt",
+      "prompt": "/2d/d99e60508d/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 22,
+    "cache_creation_tokens": 8086,
+    "cache_read_tokens": 2503014,
+    "output_tokens": 4783,
+    "api_call_count": 10
+  },
+  "redaction": {
+    "replacements": 94,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 94,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
