@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "5ec20d00d6ae",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-906-correct-the-tracing-cause-text-in-openai-and",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-openai/src/backend/chat.rs",
+    "crates/paigasus-helikon-providers-openai/src/test_tracing.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/5e/c20d00d6ae/0/metadata.json",
+      "transcript": "/5e/c20d00d6ae/0/full.jsonl",
+      "compact_transcript": "/5e/c20d00d6ae/0/transcript.jsonl",
+      "content_hash": "/5e/c20d00d6ae/0/content_hash.txt",
+      "prompt": "/5e/c20d00d6ae/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 20,
+    "cache_creation_tokens": 15425,
+    "cache_read_tokens": 1507064,
+    "output_tokens": 4057,
+    "api_call_count": 8,
+    "subagent_tokens": {
+      "input_tokens": 10,
+      "cache_creation_tokens": 88283,
+      "cache_read_tokens": 310473,
+      "output_tokens": 5231,
+      "api_call_count": 5
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 23,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 23,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
