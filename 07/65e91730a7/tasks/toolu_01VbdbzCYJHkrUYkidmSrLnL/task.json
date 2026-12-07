@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01VbdbzCYJHkrUYkidmSrLnL",
+  "agent_id": "a81a1ca31085ef75e",
+  "subagent_type": "general-purpose",
+  "task_description": "Triage windows 1.94 CI failure",
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 89665,
+    "cache_read_tokens": 504236,
+    "output_tokens": 2798,
+    "api_call_count": 8
+  },
+  "started_at": "2026-12-07T00:02:55.323996+01:00",
+  "completed_at": "2026-12-07T00:03:24.849816+01:00"
+}

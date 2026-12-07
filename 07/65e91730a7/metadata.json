@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "0765e91730a7",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-907-raise-the-workspace-serde_json-requirement",
+  "checkpoints_count": 17,
+  "files_touched": [
+    "Cargo.toml"
+  ],
+  "sessions": [
+    {
+      "metadata": "/07/65e91730a7/0/metadata.json",
+      "transcript": "/07/65e91730a7/0/full.jsonl",
+      "compact_transcript": "/07/65e91730a7/0/transcript.jsonl",
+      "content_hash": "/07/65e91730a7/0/content_hash.txt",
+      "prompt": "/07/65e91730a7/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 178,
+    "cache_creation_tokens": 271502,
+    "cache_read_tokens": 12607364,
+    "output_tokens": 36908,
+    "api_call_count": 73,
+    "subagent_tokens": {
+      "input_tokens": 116,
+      "cache_creation_tokens": 296900,
+      "cache_read_tokens": 5107136,
+      "output_tokens": 53089,
+      "api_call_count": 58
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 71,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 71,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
