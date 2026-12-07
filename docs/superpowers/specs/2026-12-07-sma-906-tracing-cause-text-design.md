@@ -226,7 +226,10 @@ of openai and litellm, run alone with `--exact`:
 - **(a) Assertion.** Call
   `tracing::subscriber::set_global_default(tracing_subscriber::registry())`,
   then `test_tracing::start()`. Expect a panic with the assertion message.
-- **(b) Rebuild.** Call `start()`. On a spawned thread, run
+- **(b) Rebuild.** Call `start()`, then drive the withheld upgrade once, so
+  the callsite is registered. (`rebuild_interest_cache()` changes only
+  registered callsites. Without this step the poison has no effect; the first
+  run of this proof showed that.) On a spawned thread, run
   `tracing::dispatcher::with_default(&tracing::Dispatch::none(), tracing::callsite::rebuild_interest_cache)`
   and join it. Call `start()` again and drive the withheld upgrade. Expect one
   captured warn. With the rebuild line removed from `start()`, expect zero.
