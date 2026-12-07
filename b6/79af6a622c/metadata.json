@@ -1,0 +1,33 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "b679af6a622c",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-906-correct-the-tracing-cause-text-in-openai-and",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-07-sma-906-tracing-cause-text-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/b6/79af6a622c/0/metadata.json",
+      "transcript": "/b6/79af6a622c/0/full.jsonl",
+      "compact_transcript": "/b6/79af6a622c/0/transcript.jsonl",
+      "content_hash": "/b6/79af6a622c/0/content_hash.txt",
+      "prompt": "/b6/79af6a622c/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 63,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 63,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
