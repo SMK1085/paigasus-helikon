@@ -52,7 +52,7 @@ globset               = "0.4"
 # major version is a breaking change of core and the facade. Its PR title
 # must carry `!` (SMA-831).
 jiff                  = { version = "1", features = ["serde"] }
-jsonschema            = { version = "0.63", default-features = false }
+jsonschema            = { version = "0.64", default-features = false }
 landlock              = "0.4"
 libc                  = "0.2"
 notify                = "9"
@@ -104,7 +104,7 @@ url                   = "2"
 utoipa                = { version = "6.0.0", default-features = false, features = ["macros", "axum_extras"] }
 uuid                  = { version = "1.23.4", default-features = false, features = ["v4"] }
 dom_smoothie          = "0.20"
-htmd                  = "0.6"
+htmd                  = "0.7"
 wiremock              = "0.6"
 rcgen                 = "0.14"
 tokio-rustls          = "0.26"
@@ -116,7 +116,7 @@ rustls                = { version = "0.23", default-features = false }
 # SECURITY_ATTRIBUTES. Win32_Foundation is transitively implied
 # (Win32_System_JobObjects -> Win32_System -> Win32 -> Win32_Foundation) and is
 # listed only because the code names its types directly.
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Security",
   "Win32_System_JobObjects",
