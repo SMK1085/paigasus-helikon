@@ -36,7 +36,10 @@
 //! reads the no-op default and caches `never`. `start` calls
 //! `rebuild_interest_cache()` one time, inside the install, to repair this.
 //! A registration that runs at the same time as the rebuild can still
-//! overwrite it. So a window of nanoseconds remains, one time per process.
+//! overwrite it. So a very short window remains, one time per process. It is
+//! usually nanoseconds, but an OS preemption of that thread can make it
+//! longer. If the race occurs, the callsite stays `never` for the rest of
+//! the process run.
 //! This is one rebuild at install time. It is not a rebuild in each test.
 //! This copy is different from the openai and litellm copies, which have
 //! neither the rebuild nor the dispatcher assertion.
