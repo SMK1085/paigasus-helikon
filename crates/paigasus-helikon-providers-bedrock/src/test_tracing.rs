@@ -3,51 +3,66 @@
 //! **Why one shared, process-global subscriber rather than a
 //! `with_default` per test.** A callsite caches one `Interest` for the whole
 //! process. A scoped `with_default` capture can lose a race against another
-//! test thread. This is the cause (SMA-904), from `tracing` 0.1.44 and
-//! `tracing-core` 0.1.36:
+//! test thread. This is the cause, from `tracing` 0.1.44 and `tracing-core`
+//! 0.1.36. The full mechanism is in `docs/runbooks/tracing-test-capture.md`.
 //!
 //! - Before any `Dispatch` exists, the global max level is `OFF`
 //!   (`tracing-core/src/metadata.rs:245`). A `warn!` then does not register
-//!   its callsite. So an unsubscribed first hit is not the cause.
-//! - `with_default` calls `Dispatch::new`. That call registers the dispatcher
-//!   and rebuilds the interest of every registered callsite
-//!   (`tracing-core/src/dispatcher.rs:472-481`). It also raises the max level.
-//! - The failure window is after that call and before the capture test
-//!   reaches its own `warn!`. A sibling test on another thread can reach the
-//!   callsite for the first time in this window. Only one dispatcher is live,
-//!   so the registration uses the `JustOne` rebuilder. It asks the default
-//!   dispatcher of the *sibling's* thread
-//!   (`tracing-core/src/callsite.rs:316-320`, `544-566`). That default is the
-//!   no-op dispatcher, so the callsite caches `Interest::never()`. The
-//!   capture test then skips its `warn!`.
-//! - In this crate the sibling is
-//!   `native_text_then_blank_anchor_gives_no_braces`. It reaches the same
-//!   anchor `warn!` as the capture tests.
+//!   its callsite. In that state, an unsubscribed first hit is not the cause.
+//! - The first hit after that registers the callsite and computes its
+//!   interest. If at most one dispatcher was live at the last
+//!   `Dispatch::new`, the `JustOne` rebuilder asks the default dispatcher of
+//!   the *calling* thread (`tracing-core/src/callsite.rs:544-549`,
+//!   `561-566`). Otherwise the rebuilder asks every live registered
+//!   dispatcher, and gives `never` if none is live (`callsite.rs:496-505`).
+//! - So the callsite caches `Interest::never()` if the calling thread's own
+//!   default is the no-op dispatcher under `JustOne`. The macro then skips
+//!   the event on every thread.
+//! - `Dispatch::new` rebuilds the interest of every registered callsite
+//!   against every live dispatcher (`tracing-core/src/dispatcher.rs:472-481`,
+//!   `callsite.rs:484-488`). This repairs an old `never`. Each rebuild also
+//!   sets the max level from the dispatchers that it asks
+//!   (`callsite.rs:407-421`). Dropping a dispatcher does not change it.
+//! - The failure window for a scoped capture: the capture is the only live
+//!   dispatcher, and a sibling test with no subscriber reaches the callsite
+//!   for the first time. The sibling caches `never`, and the capture test
+//!   then skips its own `warn!`.
 //!
-//! This failed one time on the `test (windows-latest, stable)` leg (CI run
-//! 47665282683). The captured log was empty.
+//! In this crate the sibling is
+//! `native_text_then_blank_anchor_gives_no_braces`. It reaches the same
+//! anchor `warn!` as the capture tests. This failed one time on the
+//! `test (windows-latest, stable)` leg (CI run 47665282683). The captured
+//! log was empty.
 //!
 //! The fix is to install the capture as the process-wide default before any
 //! assertion runs, and to never remove it. Then every callsite registers
-//! against a subscriber that enables WARN, and the cache stays correct.
+//! against a subscriber that enables WARN, and the cache stays correct
+//! after the install.
 //!
-//! **Why `start` rebuilds the interest cache on every call.** A sibling can
-//! register a callsite between the max-level raise and the global install. It
-//! then reads the no-op default and caches `never`. `start()` rebuilds the
-//! interest cache on every call. After the install, the default dispatcher of
-//! every thread is the capture, so each rebuild computes the correct interest
-//! from any thread. This repairs a callsite that a thread stored as `never`
-//! from a computation made before the install. A test can still lose its own
-//! events only if such a stale store lands between its own rebuild and its own
+//! **Why `start` rebuilds the interest cache on every call.**
+//! `set_global_default` calls `Dispatch::new` before it stores the global
+//! (`tracing/src/subscriber.rs:42`, `tracing-core/src/dispatcher.rs:299-327`).
+//! A sibling can register a callsite between the two. It then reads the
+//! no-op default and caches `never`. `start()` rebuilds the interest cache on
+//! every call. After the install, the default dispatcher of every thread is
+//! the capture, so each rebuild computes the correct interest from any
+//! thread. This repairs a callsite that a thread stored as `never` from a
+//! computation made before the install. A test can still lose its own events
+//! only if such a stale store lands between its own rebuild and its own
 //! `warn!`. That can happen at most at the start of the process, and the next
 //! `start()` repairs it.
 //!
 //! This is not the rejected SMA-619 approach. That approach rebuilt the cache
-//! while each test used a scoped (thread-local) subscriber. A rebuild on
-//! another thread could then compute `never` again. Here the subscriber is
-//! global, so a rebuild cannot compute `never` for an enabled level.
-//! This copy is different from the openai and litellm copies, which have
-//! neither the rebuild nor the dispatcher assertion.
+//! while each test used a scoped (thread-local) subscriber, and it only
+//! reduced the litellm failures from 52 to 35 in 200 runs. With a scoped
+//! capture, a rebuild does not close the window. A sibling with no capture can
+//! register the callsite, or store a stale `never`, after the rebuild and
+//! before the capture test's `warn!`. A rebuild on a thread with no capture
+//! also writes `never`. Here the subscriber is global, so a rebuild from a normal test thread cannot compute `never` for
+//! an enabled level. Two exceptions remain: a caller whose scoped default is
+//! `Dispatch::none()`, and a re-entrant caller
+//! (`tracing-core/src/dispatcher.rs:389-397`). No test in this crate does
+//! either.
 //!
 //! **Why only one global per crate.** A process has one global default. A
 //! second `set_global_default` fails, and its test then asserts against an

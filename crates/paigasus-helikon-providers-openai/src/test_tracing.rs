@@ -6,48 +6,94 @@
 //! the tests that prove no log line holds a payload (SMA-893).
 //!
 //! **Why one shared, process-global subscriber rather than a
-//! `with_default` per test.** `tracing` caches one `Interest` per callsite
-//! for the whole process, computed against whichever dispatcher happened to
-//! be current the first time that callsite was reached. A callsite first
-//! reached while *no* subscriber is in scope caches as `Interest::never()`,
-//! after which the macro short-circuits and no later thread-local subscriber
-//! can ever observe it. Any crate whose tests both (a) install a scoped
-//! subscriber to assert on a `warn!` and (b) reach that same `warn!` from
-//! other tests that install nothing, therefore has a test decided by thread
-//! scheduling.
+//! `with_default` per test.** A callsite caches one `Interest` for the whole
+//! process. A scoped `with_default` capture can lose a race against another
+//! test thread. This is the cause, from `tracing` 0.1.44 and `tracing-core`
+//! 0.1.36. The full mechanism is in `docs/runbooks/tracing-test-capture.md`.
 //!
-//! That is not hypothetical. SMA-619 added such a test to `backend/chat.rs`
-//! and an identical one to `providers-litellm`'s `stream.rs`; the litellm
-//! twin was measured at **52 failures in 200 runs** of that crate's lib
-//! suite and turned `test (macos-latest, stable)` red in CI. This crate's
-//! copy never failed under measurement — it has fewer sibling tests
-//! reaching the same callsite unsubscribed, so it wins the race more often
-//! — which is exactly why it is not left as it was. Returning
-//! `Interest::sometimes()` from `register_callsite` and calling
-//! `rebuild_interest_cache()` only narrowed the litellm rate to 35 in 200 —
-//! the rebuild races the sibling tests rather than beating them.
+//! - Before any `Dispatch` exists, the global max level is `OFF`
+//!   (`tracing-core/src/metadata.rs:245`). A `warn!` then does not register
+//!   its callsite. In that state, an unsubscribed first hit is not the cause.
+//! - The first hit after that registers the callsite and computes its
+//!   interest. If at most one dispatcher was live at the last
+//!   `Dispatch::new`, the `JustOne` rebuilder asks the default dispatcher of
+//!   the *calling* thread (`tracing-core/src/callsite.rs:544-549`,
+//!   `561-566`). Otherwise the rebuilder asks every live registered
+//!   dispatcher, and gives `never` if none is live (`callsite.rs:496-505`).
+//! - So the callsite caches `Interest::never()` if the calling thread's own
+//!   default is the no-op dispatcher under `JustOne`. The macro then skips
+//!   the event on every thread.
+//! - `Dispatch::new` rebuilds the interest of every registered callsite
+//!   against every live dispatcher (`tracing-core/src/dispatcher.rs:472-481`,
+//!   `callsite.rs:484-488`). This repairs an old `never`. Each rebuild also
+//!   sets the max level from the dispatchers that it asks
+//!   (`callsite.rs:407-421`). Dropping a dispatcher does not change it.
+//! - The failure window for a scoped capture: the capture is the only live
+//!   dispatcher, and a sibling test with no subscriber reaches the callsite
+//!   for the first time. The sibling caches `never`, and the capture test
+//!   then skips its own `warn!`.
 //!
-//! Installing the capture as the process-wide default before any assertion
-//! runs, and never tearing it down, removes the race at its source: every
-//! callsite resolves against a subscriber that enables WARN, and the cache
-//! stays correct for the life of the process.
+//! In this crate the capture test is
+//! `withheld_upgrade_warn::a_withheld_upgrade_warns_once_naming_the_discarded_id`
+//! (SMA-619). Its sibling is
+//! `a_real_id_does_not_replace_a_blank_one_after_the_index_emitted`. It
+//! reaches the same withheld-upgrade `warn!` with no capture. This copy never
+//! failed under measurement. Its litellm twin failed 52 times in 200 runs of
+//! that crate's lib suite and turned `test (macos-latest, stable)` red in CI.
+//! Fewer tests reach this callsite with no capture here, so the capture test
+//! wins the race more often. It is the same race.
 //!
-//! **Why it must be shared rather than one per test module.** A process gets
-//! exactly one global default. Two modules each calling
-//! `set_global_default` would leave whichever lost the race silently
-//! uninstalled, and its test asserting against an empty buffer. Every
-//! tracing test in this crate goes through [`start`].
+//! The fix is to install the capture as the process-wide default before any
+//! assertion runs, and to never remove it. Then every callsite registers
+//! against a subscriber that enables DEBUG, and the cache stays correct
+//! after the install.
 //!
-//! Per-test isolation comes from the buffer being thread-local: libtest runs
-//! each test on its own thread, so a parallel test's warns land in its own
-//! buffer rather than this one's.
+//! **Why `start` rebuilds the interest cache on every call.**
+//! `set_global_default` calls `Dispatch::new` before it stores the global
+//! (`tracing/src/subscriber.rs:42`, `tracing-core/src/dispatcher.rs:299-327`).
+//! A sibling can register a callsite between the two. It then reads the
+//! no-op default and caches `never`. `start()` rebuilds the interest cache on
+//! every call. After the install, the default dispatcher of every thread is
+//! the capture, so each rebuild computes the correct interest from any
+//! thread. This repairs a callsite that a thread stored as `never` from a
+//! computation made before the install. A test can still lose its own events
+//! only if such a stale store lands between its own rebuild and its own
+//! `warn!`. That can happen at most at the start of the process, and the next
+//! `start()` repairs it.
+//!
+//! This is not the rejected SMA-619 approach. That approach rebuilt the cache
+//! while each test used a scoped (thread-local) subscriber, and it only
+//! reduced the litellm failures from 52 to 35 in 200 runs. With a scoped
+//! capture, a rebuild does not close the window. A sibling with no capture can
+//! register the callsite, or store a stale `never`, after the rebuild and
+//! before the capture test's `warn!`. A rebuild on a thread with no capture
+//! also writes `never`. Here the subscriber is global, so a rebuild from a normal test thread cannot compute `never` for
+//! an enabled level. Two exceptions remain: a caller whose scoped default is
+//! `Dispatch::none()`, and a re-entrant caller
+//! (`tracing-core/src/dispatcher.rs:389-397`). No test in this crate does
+//! either.
+//!
+//! **Why only one global per crate.** A process has one global default. A
+//! second `set_global_default` fails, and its test then asserts against an
+//! empty buffer. Every tracing test in this crate goes through [`start`].
+//!
+//! **The same-thread rule.** The buffer is thread-local. A test must emit the
+//! events it asserts on its own thread. Events from a spawned thread are not
+//! in the test's buffer. An async test must use the default current-thread
+//! `#[tokio::test]`.
+//!
+//! **The dispatcher assertion.** [`start`] asserts that the capture is the
+//! active dispatcher on the calling thread. If another global default was
+//! installed first, every capture test fails. This includes a negative test,
+//! which would otherwise pass against an empty buffer.
 
 use std::cell::RefCell;
 use std::sync::Once;
 
 use tracing::field::{Field, Visit};
-use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+use tracing_subscriber::layer::{Context, Layer, Layered, SubscriberExt};
 use tracing_subscriber::registry::LookupSpan;
+use tracing_subscriber::Registry;
 
 thread_local! {
     /// DEBUG-or-above events recorded on *this* thread, as
@@ -82,7 +128,8 @@ impl<S: tracing::Subscriber + for<'l> LookupSpan<'l>> Layer<S> for WarnCapture {
         event.record(&mut sink);
         let level = *event.metadata().level();
         let target = event.metadata().target().to_owned();
-        CAPTURED.with(|c| c.borrow_mut().push((level, target, sink.0)));
+        // The buffer is gone while the thread shuts down. Ignore that error.
+        let _ = CAPTURED.try_with(|c| c.borrow_mut().push((level, target, sink.0)));
     }
 }
 
@@ -92,16 +139,21 @@ static INSTALL: Once = Once::new();
 ///
 /// Call at the top of every test that asserts on captured events.
 ///
-/// `set_global_default` is allowed to fail: if some future test installs its
-/// own global default first, this capture is not installed and the calling
-/// test's assertions fail loudly against an empty buffer rather than passing
-/// vacuously. That is the intended failure direction — see the module docs.
+/// # Panics
+///
+/// Panics if the capture is not the active subscriber on this thread. That
+/// happens when another global default was installed first.
 pub(crate) fn start() {
     INSTALL.call_once(|| {
         let _ = tracing::subscriber::set_global_default(
             tracing_subscriber::registry().with(WarnCapture),
         );
     });
+    tracing::callsite::rebuild_interest_cache();
+    assert!(
+        tracing::dispatcher::get_default(|d| d.is::<Layered<WarnCapture, Registry>>()),
+        "test_tracing: the capture is not the active subscriber; another global default was installed first",
+    );
     CAPTURED.with(|c| c.borrow_mut().clear());
 }
 
