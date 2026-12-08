@@ -1886,6 +1886,23 @@ fn unknown_turns_renamed_tool_with_real_result_is_known() {
 }
 
 #[test]
+fn unknown_turns_result_from_another_turn_is_not_used() {
+    // Call ids can repeat across turns. The older turn calls "x" as "c1" and
+    // gets a real result. The newer turn reuses the id "c1" and gets the
+    // unknown-tool result. The older call must be judged only against its own
+    // result group, so it is known and the count stops at 2. A search of the
+    // whole conversation would find the newer "c1" result, count 3 and fail.
+    let outcome = run_unknown(
+        vec![
+            vec![call("c1", "x"), result("c1", "42")],
+            unknown_round("c1", "x"),
+        ],
+        vec![call("c3", "x")],
+    );
+    assert_fans_out(&outcome);
+}
+
+#[test]
 fn unknown_turns_call_without_result_is_known() {
     // Two unknown rounds (c0, c2) surround the deferred call "c1", which has no
     // result. "c1" and "c2" share one segment, and "c1" is known because it has

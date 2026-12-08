@@ -848,8 +848,12 @@ const UNKNOWN_TOOL_TURN_LIMIT: u32 = 3;
 
 /// True when the earlier call `call_id` named `name` got the executors' result
 /// for an unknown tool: exactly one text part, `unknown tool: <name>`.
-fn is_recorded_unknown(conversation: &[Item], call_id: &str, name: &str) -> bool {
-    conversation.iter().any(|i| match i {
+///
+/// `results` is the group of `ToolResult` items that directly follows the
+/// call's own turn. Only that group is searched, because call ids can repeat
+/// across turns. No matching result in the group means the call is known.
+fn is_recorded_unknown(results: &[Item], call_id: &str, name: &str) -> bool {
+    results.iter().any(|i| match i {
         Item::ToolResult {
             call_id: id,
             content,
@@ -870,7 +874,8 @@ fn is_recorded_unknown(conversation: &[Item], call_id: &str, name: &str) -> bool
 ///
 /// A call of the current turn is known when `ctx.tools` or `ctx.handoffs` name
 /// it. A call of an earlier turn is unknown only when its recorded
-/// `ToolResult` is the executors' unknown-tool text. The walk fails open: a
+/// `ToolResult`, in the result group that directly follows its turn, is the
+/// executors' unknown-tool text. The walk fails open: a
 /// conversation that does not end with the current turn gives 1.
 fn unknown_only_turns(items: &[Item], ctx: &TransitionCtx<'_>) -> u32 {
     let mut any_call = false;
@@ -903,22 +908,23 @@ fn unknown_only_turns(items: &[Item], ctx: &TransitionCtx<'_>) -> u32 {
     let earlier = &conv[..=last_result];
     // Split `earlier` into segments. Each segment ends before a group of
     // consecutive `ToolResult` items.
-    let mut segments: Vec<&[Item]> = Vec::new();
+    let mut segments: Vec<(&[Item], &[Item])> = Vec::new();
     let mut start = 0;
     let mut idx = 0;
     while idx < earlier.len() {
         if matches!(earlier[idx], Item::ToolResult { .. }) {
-            segments.push(&earlier[start..idx]);
+            let results_start = idx;
             while idx < earlier.len() && matches!(earlier[idx], Item::ToolResult { .. }) {
                 idx += 1;
             }
+            segments.push((&earlier[start..results_start], &earlier[results_start..idx]));
             start = idx;
         } else {
             idx += 1;
         }
     }
     let mut count = 1;
-    for segment in segments.iter().rev() {
+    for (segment, results) in segments.iter().rev() {
         if count >= UNKNOWN_TOOL_TURN_LIMIT {
             break;
         }
@@ -926,7 +932,7 @@ fn unknown_only_turns(items: &[Item], ctx: &TransitionCtx<'_>) -> u32 {
         for item in *segment {
             if let Item::ToolCall { call_id, name, .. } = item {
                 has_call = true;
-                if !is_recorded_unknown(conv, call_id, name) {
+                if !is_recorded_unknown(results, call_id, name) {
                     return count;
                 }
             }
