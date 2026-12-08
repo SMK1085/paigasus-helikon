@@ -783,10 +783,6 @@ where
 
     let futures = calls.iter().map(|call| {
         let tool = tools.iter().find(|t| t.name() == call.name).cloned();
-        let effect = tool
-            .as_ref()
-            .map(|t| t.effect())
-            .unwrap_or(crate::ToolEffect::SideEffect);
         let call_id = call.call_id.clone();
         let name = call.name.clone();
         let orig_args = call.args.clone();
@@ -799,6 +795,17 @@ where
                 tracing::Span::current().record("paigasus.tool.not_run", true);
                 return ConcurrentOutcome::NotRun { call_id };
             }
+            // A call to a tool that the agent does not have: report the error
+            // to the model. Do not fire the hook, check the permission policy
+            // or ask the user, because no tool will run.
+            let Some(tool) = tool else {
+                tracing::Span::current().record("otel.status_code", "ERROR");
+                return ConcurrentOutcome::Done(crate::ToolCallOutcome {
+                    call_id,
+                    result: Err(format!("unknown tool: {name}")),
+                });
+            };
+            let effect = tool.effect();
             // PreToolUse hook.
             let pre = interceptors
                 .fire(&crate::HookEvent::PreToolUse {
@@ -848,15 +855,6 @@ where
                     prompt,
                     args: effective,
                 } => {
-                    // A call to a tool that the agent does not have is not
-                    // deferred: an approval for it would be wasted.
-                    if tool.is_none() {
-                        tracing::Span::current().record("otel.status_code", "ERROR");
-                        return ConcurrentOutcome::Done(crate::ToolCallOutcome {
-                            call_id,
-                            result: Err(format!("unknown tool: {name}")),
-                        });
-                    }
                     return ConcurrentOutcome::Deferred(crate::PendingToolCall::new(
                         crate::deferral::new_deferral_id(),
                         call_id,
@@ -869,21 +867,14 @@ where
             }
 
             // Invoke, PostToolUse, then redaction (the final transform).
-            let outcome = match tool {
-                Some(t) => {
-                    // An approval handler can cancel the run: do not invoke.
-                    if run_cancel.is_cancelled() {
-                        tracing::Span::current().record("paigasus.tool.not_run", true);
-                        return ConcurrentOutcome::NotRun { call_id };
-                    }
-                    invoke_and_finalize(&t, tool_ctx, args, interceptors, redact_output, secrets)
-                        .await
-                }
-                None => {
-                    tracing::Span::current().record("otel.status_code", "ERROR");
-                    Err(format!("unknown tool: {name}"))
-                }
-            };
+            // An approval handler can cancel the run: do not invoke.
+            if run_cancel.is_cancelled() {
+                tracing::Span::current().record("paigasus.tool.not_run", true);
+                return ConcurrentOutcome::NotRun { call_id };
+            }
+            let outcome =
+                invoke_and_finalize(&tool, tool_ctx, args, interceptors, redact_output, secrets)
+                    .await;
 
             ConcurrentOutcome::Done(crate::ToolCallOutcome {
                 call_id,
