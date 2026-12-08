@@ -63,8 +63,10 @@ The affected agent now follows the same rules as an agent with tools:
 - `ToolChoice::Required` or `ToolChoice::Tool { name }`: before the fix,
   `constrained_settings` cleared these. Now the first turn sends them. With
   `Required`, or a `Tool { name }` that names a transfer tool, the model must
-  call a transfer tool, and every run hands off. This is what the setting asks
-  for. A `Tool { name }` that names a different tool fails the first request
+  call a transfer tool, and every run hands off when the provider sends the
+  choice. Bedrock omits a forced choice when extended thinking is on or the
+  model rejects it, so that model can answer with text. This is what the
+  setting asks for. A `Tool { name }` that names a different tool fails the first request
   on Bedrock and Gemini, because the first turn does not declare that tool.
   The upgrade note states both cases.
 
