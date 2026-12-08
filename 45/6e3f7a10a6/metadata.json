@@ -1,0 +1,50 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "456e3f7a10a6",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-909-an-agent-with-an-output-type-handoffs-and-no",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "crates/paigasus-helikon-core/CHANGELOG.md",
+    "docs/book/src/concepts/structured-output-builder.md",
+    "docs/superpowers/specs/2026-12-08-sma-909-output-type-handoffs-no-tools-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/45/6e3f7a10a6/0/metadata.json",
+      "transcript": "/45/6e3f7a10a6/0/full.jsonl",
+      "compact_transcript": "/45/6e3f7a10a6/0/transcript.jsonl",
+      "content_hash": "/45/6e3f7a10a6/0/content_hash.txt",
+      "prompt": "/45/6e3f7a10a6/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 48,
+    "cache_creation_tokens": 23075,
+    "cache_read_tokens": 4350006,
+    "output_tokens": 8040,
+    "api_call_count": 21,
+    "subagent_tokens": {
+      "input_tokens": 16,
+      "cache_creation_tokens": 65379,
+      "cache_read_tokens": 537666,
+      "output_tokens": 4724,
+      "api_call_count": 8
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 33,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 33,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
