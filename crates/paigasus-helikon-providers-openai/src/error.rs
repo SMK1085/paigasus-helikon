@@ -28,8 +28,6 @@ pub(crate) enum ErrorOrigin {
     /// An HTTP error response with its status.
     Http(StatusCode),
     /// An in-band stream error, with a status when one could be derived.
-    // SMA-902: the stream callers arrive in later tasks; remove this allow then.
-    #[allow(dead_code)]
     Stream(Option<StatusCode>),
 }
 
@@ -94,8 +92,6 @@ pub(crate) fn classify_api_error(
 /// 4. `code` or `ty` is `server_error`, or `ty` is `internal_server_error`
 ///    → 500.
 /// 5. Else `None`.
-// SMA-902: the stream callers arrive in later tasks; remove this allow then.
-#[allow(dead_code)]
 pub(crate) fn inband_status(code: Option<&str>, ty: Option<&str>) -> Option<StatusCode> {
     if let Some(c) = code {
         if c.len() == 3 && c.bytes().all(|b| b.is_ascii_digit()) {

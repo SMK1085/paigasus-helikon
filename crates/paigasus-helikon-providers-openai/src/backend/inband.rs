@@ -1,0 +1,139 @@
+//! Read an in-band error object from a chat stream chunk (SMA-902).
+//!
+//! The server can send an error object inside a stream chunk, after the HTTP
+//! status line. This read is more tolerant than `WrappedError` on purpose
+//! (spec decision 3). It takes `code` as a string or an integer. It treats a
+//! `message` that is not a string as empty. It ignores all other keys, and it
+//! never fails.
+
+use paigasus_helikon_core::ModelError;
+use serde_json::{Map, Value};
+
+use crate::error::{classify_api_error, inband_status, ErrorOrigin};
+
+/// Map an in-band error object to a [`ModelError`].
+///
+/// Reads `message` (a string, else empty), `type` (a string) and `code` (a
+/// string, else an unsigned integer as a decimal string). The status comes
+/// from `inband_status`.
+// SMA-902 Task 3 removes this allow: the stream caller arrives there.
+#[allow(dead_code)]
+pub(crate) fn map_inband_error(error: &Map<String, Value>) -> ModelError {
+    let message = error.get("message").and_then(Value::as_str).unwrap_or("");
+    let ty = error.get("type").and_then(Value::as_str);
+    let code: Option<String> = match error.get("code") {
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(Value::Number(n)) => n.as_u64().map(|u| u.to_string()),
+        _ => None,
+    };
+    let code = code.as_deref();
+    classify_api_error(
+        ErrorOrigin::Stream(inband_status(code, ty)),
+        code,
+        ty,
+        message,
+        None,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::transport::map_error_status;
+    use crate::error::model_error_kind;
+    use reqwest::header::HeaderMap;
+
+    fn obj(json: &str) -> Map<String, Value> {
+        match serde_json::from_str::<Value>(json).unwrap() {
+            Value::Object(m) => m,
+            other => panic!("not an object: {other}"),
+        }
+    }
+
+    fn other_text(e: ModelError) -> String {
+        match e {
+            ModelError::Other(err) => err.to_string(),
+            other => panic!("expected Other, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tolerant_read() {
+        match map_inband_error(&obj(r#"{"message":"m","code":401}"#)) {
+            ModelError::Refused { reason } => assert_eq!(reason, "m"),
+            other => panic!("expected Refused, got {other:?}"),
+        }
+        let t = other_text(map_inband_error(&obj(r#"{"message":"m","code":400}"#)));
+        assert!(t.contains("[400 Bad Request]"), "{t}");
+        match map_inband_error(&obj(r#"{"message":7,"code":"401"}"#)) {
+            ModelError::Refused { reason } => assert_eq!(reason, ""),
+            other => panic!("expected Refused, got {other:?}"),
+        }
+        let t = other_text(map_inband_error(&obj(
+            r#"{"message":"m","type":5,"code":null,"param":{}}"#,
+        )));
+        assert_eq!(t, "openai stream error: m");
+        let t = other_text(map_inband_error(&obj("{}")));
+        assert_eq!(t, "openai stream error: ");
+        let t = other_text(map_inband_error(&obj(
+            r#"{"message":"m","provider_specific_fields":{"a":1},"object":"error"}"#,
+        )));
+        assert_eq!(t, "openai stream error: m");
+    }
+
+    #[test]
+    fn parity_with_http_path() {
+        let rows: &[(&str, &str)] = &[
+            (r#"{"message":"m","code":"429"}"#, "rate_limited"),
+            (r#"{"message":"m","code":"500"}"#, "unavailable"),
+            (r#"{"message":"m","code":"503"}"#, "unavailable"),
+            (r#"{"message":"m","code":"401"}"#, "refused"),
+            (r#"{"message":"m","code":"403"}"#, "refused"),
+            (r#"{"message":"m","code":"400"}"#, "other"),
+            (r#"{"message":"m","code":"404"}"#, "other"),
+            (
+                r#"{"message":"m","type":"content_filter","code":"500"}"#,
+                "unavailable",
+            ),
+            (
+                r#"{"message":"m","type":"content_filter","code":"429"}"#,
+                "rate_limited",
+            ),
+            (
+                r#"{"message":"m","type":"server_error","code":"context_length_exceeded"}"#,
+                "unavailable",
+            ),
+            (
+                r#"{"message":"m","type":"throttling_error","code":null}"#,
+                "rate_limited",
+            ),
+            (
+                r#"{"message":"m","type":"authentication_error","code":null}"#,
+                "refused",
+            ),
+            (
+                r#"{"message":"m","type":"invalid_request_error","param":"messages","code":"400"}"#,
+                "other",
+            ),
+        ];
+        for (e, expected) in rows {
+            let map = obj(e);
+            let code = map.get("code").and_then(Value::as_str);
+            let ty = map.get("type").and_then(Value::as_str);
+            let status = inband_status(code, ty).unwrap_or_else(|| panic!("no status for {e}"));
+            let stream = map_inband_error(&map);
+            let http = map_error_status(
+                status,
+                &HeaderMap::new(),
+                format!("{{\"error\":{e}}}").as_bytes(),
+            );
+            assert_eq!(model_error_kind(&stream), *expected, "stream kind for {e}");
+            assert_eq!(model_error_kind(&http), *expected, "http kind for {e}");
+            assert_eq!(
+                std::mem::discriminant(&stream),
+                std::mem::discriminant(&http),
+                "parity for {e}"
+            );
+        }
+    }
+}
