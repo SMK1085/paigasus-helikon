@@ -74,6 +74,11 @@ pub enum DriverEffect {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AgentPlan {
     /// Tool definitions available this run.
+    ///
+    /// This field must hold the same tools that the worker executes. When it
+    /// is empty, a tool call on a normal model turn fails the run. With an
+    /// output type, the run starts with the finalizing turn, which does not
+    /// use this rule.
     pub tool_defs: Vec<ToolDef>,
     /// Provider-tuning knobs.
     pub model_settings: ModelSettings,
@@ -450,6 +455,14 @@ mod tests {
         }
     }
 
+    fn plan_with_tool() -> AgentPlan {
+        AgentPlan {
+            tool_defs: vec![ToolDef::new("search", "test tool", serde_json::json!({}))],
+            model_settings: ModelSettings::new(),
+            output: None,
+        }
+    }
+
     fn plan_with_output() -> AgentPlan {
         AgentPlan {
             tool_defs: Vec::new(),
@@ -540,7 +553,7 @@ mod tests {
 
     #[test]
     fn tool_roundtrip_appends_in_call_order() {
-        let mut d = DurableDriver::new(input(vec![user("hi")]), plan_no_tools());
+        let mut d = DurableDriver::new(input(vec![user("hi")]), plan_with_tool());
         assert_matches!(d.next_effect(), DriverEffect::RenderInstructions);
         d.apply_instructions("sys".to_owned());
         assert_matches!(d.next_effect(), DriverEffect::CallModel(_));
@@ -636,7 +649,7 @@ mod tests {
         //    call using a conventional handoff-tool name is executed as a
         //    REGULAR tool call rather than being special-cased, since
         //    `transition` only recognizes names present in `ctx.handoffs`.
-        let mut d = DurableDriver::new(input(vec![user("hi")]), plan_no_tools());
+        let mut d = DurableDriver::new(input(vec![user("hi")]), plan_with_tool());
         assert_matches!(d.next_effect(), DriverEffect::RenderInstructions);
         d.apply_instructions(String::new());
         assert_matches!(d.next_effect(), DriverEffect::CallModel(_));
@@ -699,6 +712,39 @@ mod tests {
         };
         assert!(message.contains("not run"), "got: {message}");
         assert!(message.contains("Length"), "got: {message}");
+    }
+
+    #[test]
+    fn no_tools_turn_with_tool_call_finishes_failed_without_tools() {
+        let mut d = DurableDriver::new(input(vec![user("hi")]), plan_no_tools());
+        assert_matches!(d.next_effect(), DriverEffect::RenderInstructions);
+        d.apply_instructions(String::new());
+        assert_matches!(d.next_effect(), DriverEffect::CallModel(_));
+
+        d.apply_model(ModelTurnResult(ModelTurn::new(
+            vec![Item::ToolCall {
+                call_id: "c1".into(),
+                name: "search".into(),
+                args: serde_json::json!({}),
+            }],
+            usage(1, 1),
+            FinishReason::Stop,
+        )));
+
+        // The call must never yield `ExecuteTools`.
+        let outcome = match d.next_effect() {
+            DriverEffect::Finished(o) => o,
+            other => panic!("expected Finished (no ExecuteTools), got {other:?}"),
+        };
+        let RunStatusPayload::AgentFailed(ErrorKindPayload::Other { message }) = outcome.status
+        else {
+            panic!("expected AgentFailed(Other), got {:?}", outcome.status);
+        };
+        assert!(
+            message.contains("no tools and no handoffs"),
+            "got: {message}"
+        );
+        assert!(message.contains("search"), "got: {message}");
     }
 
     #[test]
@@ -799,7 +845,7 @@ mod tests {
     fn max_turns_exceeded_maps_to_typed_error() {
         let mut cfg_input = input(vec![user("hi")]);
         cfg_input.config.max_turns = 1;
-        let mut d = DurableDriver::new(cfg_input, plan_no_tools());
+        let mut d = DurableDriver::new(cfg_input, plan_with_tool());
         assert_matches!(d.next_effect(), DriverEffect::RenderInstructions);
         d.apply_instructions(String::new());
         assert_matches!(d.next_effect(), DriverEffect::CallModel(_));
@@ -832,7 +878,7 @@ mod tests {
 
     #[test]
     fn interrupt_returns_partial_events() {
-        let mut d = DurableDriver::new(input(vec![user("hi")]), plan_no_tools());
+        let mut d = DurableDriver::new(input(vec![user("hi")]), plan_with_tool());
         assert_matches!(d.next_effect(), DriverEffect::RenderInstructions);
         d.apply_instructions("sys".to_owned());
         assert_matches!(d.next_effect(), DriverEffect::CallModel(_));

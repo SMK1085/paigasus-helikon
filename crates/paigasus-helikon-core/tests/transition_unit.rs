@@ -4,7 +4,7 @@
 use paigasus_helikon_core::{
     transition, AgentError, AgentEvent, ContentPart, FinishReason, HandoffDef, Item, LoopState,
     ModelSettings, NextAction, OutputType, PendingToolCall, ResponseFormat, TokenUsage,
-    ToolCallOutcome, ToolCallRequest, ToolChoice, TransitionCtx, TransitionInput,
+    ToolCallOutcome, ToolCallRequest, ToolChoice, ToolDef, TransitionCtx, TransitionInput,
 };
 
 /// Minimal schema struct for structured-output tests.
@@ -27,13 +27,19 @@ macro_rules! assert_matches {
     };
 }
 
+/// One registered tool, so a tool call reaches the fan-out (SMA-903).
+fn one_tool() -> &'static [ToolDef] {
+    static TOOLS: std::sync::OnceLock<Vec<ToolDef>> = std::sync::OnceLock::new();
+    TOOLS.get_or_init(|| vec![ToolDef::new("search", "test tool", serde_json::json!({}))])
+}
+
 fn ctx_with<'a>(
     max_turns: u32,
     conversation: &'a [Item],
     settings: &'a ModelSettings,
 ) -> TransitionCtx<'a> {
     TransitionCtx {
-        tools: &[],
+        tools: one_tool(),
         model_settings: settings,
         max_turns,
         conversation,
@@ -855,7 +861,7 @@ fn respond(
     let conversation = vec![];
     let settings = ModelSettings::new();
     let ctx = TransitionCtx {
-        tools: &[],
+        tools: one_tool(),
         model_settings: &settings,
         max_turns: 16,
         conversation: &conversation,
@@ -1278,7 +1284,7 @@ fn respond_with(
     };
     let conversation = vec![];
     let ctx = TransitionCtx {
-        tools: &[],
+        tools: one_tool(),
         model_settings: settings,
         max_turns: 16,
         conversation: &conversation,
@@ -1488,4 +1494,151 @@ fn call_model_request_carries_ctx_tool_choice() {
             other => panic!("expected CallModel, got {other:?}"),
         }
     }
+}
+
+// --- SMA-903: a tool call from an agent with no tools and no handoffs. ---
+
+fn respond_no_tools(
+    settings: &ModelSettings,
+    items: Vec<Item>,
+    finish_reason: FinishReason,
+    handoffs: &[HandoffDef],
+    output: Option<&OutputType>,
+) -> paigasus_helikon_core::TransitionOutcome {
+    let state = LoopState::CallingModel {
+        turn: 0,
+        usage: TokenUsage::default(),
+    };
+    let conversation = vec![];
+    let ctx = TransitionCtx {
+        tools: &[],
+        model_settings: settings,
+        max_turns: 16,
+        conversation: &conversation,
+        output,
+        handoffs,
+    };
+    let input = TransitionInput::ModelResponse {
+        items,
+        usage: TokenUsage::default(),
+        finish_reason,
+    };
+    transition(&state, input, &ctx)
+}
+
+fn assert_without_tools(outcome: &paigasus_helikon_core::TransitionOutcome, names: &[&str]) {
+    match &outcome.next_state {
+        LoopState::Failed(AgentError::ToolCallsWithoutTools { tool_names, .. }) => {
+            assert_eq!(tool_names, names);
+        }
+        other => panic!("expected ToolCallsWithoutTools, got {other:?}"),
+    }
+    assert_matches!(&outcome.next_action, NextAction::Terminate);
+    assert!(outcome
+        .events
+        .iter()
+        .any(|e| matches!(e, AgentEvent::ModelUsage { .. })));
+    assert!(!outcome
+        .events
+        .iter()
+        .any(|e| matches!(e, AgentEvent::ToolCallItem { .. })));
+    assert_matches!(outcome.events.last().unwrap(), AgentEvent::RunFailed { .. });
+}
+
+#[test]
+fn no_tools_tool_call_fails_for_stop_and_tool_calls() {
+    for reason in [FinishReason::Stop, FinishReason::ToolCalls] {
+        let outcome = respond_no_tools(
+            &ModelSettings::new(),
+            vec![cut_turn_text(), call_item("c1", "x")],
+            reason,
+            &[],
+            None,
+        );
+        assert_without_tools(&outcome, &["x"]);
+        assert!(outcome
+            .events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::MessageOutput { .. })));
+    }
+}
+
+#[test]
+fn handoffs_only_unknown_call_still_fans_out() {
+    let defs = vec![HandoffDef {
+        tool_name: "transfer_to_budgeting_specialist".to_owned(),
+        target: "budgeting specialist".to_owned(),
+        description: "Handles budgeting.".to_owned(),
+    }];
+    let outcome = respond_no_tools(
+        &ModelSettings::new(),
+        vec![call_item("c1", "x")],
+        FinishReason::ToolCalls,
+        &defs,
+        None,
+    );
+    assert_matches!(outcome.next_state, LoopState::ExecutingTools { .. });
+}
+
+#[test]
+fn tool_choice_none_without_tools_keeps_forbidden() {
+    let settings = none_settings();
+    let outcome = respond_no_tools(
+        &settings,
+        vec![call_item("c1", "x")],
+        FinishReason::ToolCalls,
+        &[],
+        None,
+    );
+    assert_forbidden(&outcome, &["x"]);
+}
+
+#[test]
+fn cut_or_malformed_turn_without_tools_keeps_not_run() {
+    let outcome = respond_no_tools(
+        &ModelSettings::new(),
+        vec![call_item("c1", "x")],
+        FinishReason::Length,
+        &[],
+        None,
+    );
+    assert_not_run(&outcome, FinishReason::Length, &["x"]);
+
+    let outcome = respond_no_tools(
+        &ModelSettings::new(),
+        vec![call_item("c1", "x")],
+        malformed(),
+        &[],
+        None,
+    );
+    assert_not_run(&outcome, malformed(), &["x"]);
+}
+
+#[test]
+fn output_type_without_tools_starts_finalizing() {
+    let output_type = OutputType::from_schema::<Answer>();
+    let settings = ModelSettings::new();
+    let conversation: Vec<Item> = vec![];
+    let ctx = TransitionCtx {
+        tools: &[],
+        model_settings: &settings,
+        max_turns: 16,
+        conversation: &conversation,
+        output: Some(&output_type),
+        handoffs: &[],
+    };
+    let state = LoopState::CallingModel {
+        turn: 0,
+        usage: TokenUsage::default(),
+    };
+    let outcome = transition(
+        &state,
+        TransitionInput::Start {
+            messages: vec![Item::UserMessage {
+                content: vec![ContentPart::Text { text: "hi".into() }],
+            }],
+        },
+        &ctx,
+    );
+    assert_matches!(outcome.next_state, LoopState::Finalizing { .. });
 }

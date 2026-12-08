@@ -9,7 +9,7 @@ use std::sync::Arc;
 use common::{MockModel, MockTool};
 use futures_util::StreamExt as _;
 use paigasus_helikon_core::{
-    Agent, AgentError, AgentEvent, AgentInput, CancellationToken, FinishReason, HookRegistry, Item,
+    Agent, AgentError, AgentEvent, AgentInput, CancellationToken, FinishReason, HookRegistry,
     LlmAgent, MemorySession, ModelEvent, ModelSettings, RunContext, RunError, RunResultStreaming,
     Session, SessionEvent, SessionRecorder, Tool, ToolChoice, TracerHandle,
 };
@@ -144,64 +144,5 @@ async fn refused_call_is_not_recorded_in_the_session() {
             SessionEvent::ToolCalled { .. } | SessionEvent::ToolReturned { .. }
         )),
         "{log:?}"
-    );
-}
-
-// SYNTHETIC: this test uses a mock model; no provider fixture replaces it.
-// The mock does not record requests, so the check reads the tool-result event instead.
-#[tokio::test]
-async fn unknown_tool_without_tools_does_not_run_and_continues() {
-    let model = MockModel::with_scripts(vec![
-        vec![
-            ModelEvent::ToolCallDelta {
-                call_id: "c1".into(),
-                name: Some("x".into()),
-                args_delta: "{}".into(),
-            },
-            ModelEvent::Finish {
-                reason: FinishReason::ToolCalls,
-            },
-        ],
-        vec![
-            ModelEvent::TokenDelta {
-                text: "done".into(),
-            },
-            ModelEvent::Finish {
-                reason: FinishReason::Stop,
-            },
-        ],
-    ]);
-    let agent = LlmAgent::builder::<()>()
-        .name("root")
-        .shared_model(model)
-        .build();
-    let ctx = RunContext::ephemeral(());
-    let events: Vec<AgentEvent> = agent
-        .run(ctx, AgentInput::from_user_text("go"))
-        .await
-        .unwrap()
-        .collect()
-        .await;
-    assert!(
-        !events
-            .iter()
-            .any(|e| matches!(e, AgentEvent::RunFailed { .. })),
-        "{events:?}"
-    );
-    assert!(
-        events.iter().any(|e| match e {
-            AgentEvent::MessageOutput { item, .. } => format!("{item:?}").contains("done"),
-            _ => false,
-        }),
-        "{events:?}"
-    );
-    assert!(
-        events.iter().any(|e| match e {
-            AgentEvent::ToolOutputItem {
-                item: Item::ToolResult { content, .. },
-            } => format!("{content:?}").contains("unknown tool: x"),
-            _ => false,
-        }),
-        "{events:?}"
     );
 }

@@ -200,10 +200,38 @@ async fn deferred_denial_keeps_the_prompt_without_redaction() {
         .with_extra_secrets(vec![PROMPT_SECRET.into()])
         .with_permission_policy(Arc::new(DeferWithSecret));
     let tool_ctx = ctx.to_tool_context();
-    let tools: Vec<Arc<dyn Tool<()>>> = Vec::new();
+    let tools: Vec<Arc<dyn Tool<()>>> =
+        vec![MockTool::new("pay", serde_json::json!({})) as Arc<dyn Tool<()>>];
 
     let (outcome, _) = execute_tool_call(&tools, &ctx, &tool_ctx, &call("pay")).await;
 
     let err = outcome.result.expect_err("a deferral is a deny here");
     assert!(err.contains(PROMPT_SECRET), "{err}");
+}
+
+struct DenyAll;
+#[async_trait::async_trait]
+impl PermissionPolicy<()> for DenyAll {
+    async fn check(
+        &self,
+        _: &RunContext<()>,
+        _: &str,
+        _: &serde_json::Value,
+    ) -> PermissionDecision {
+        PermissionDecision::Deny {
+            reason: "no".into(),
+        }
+    }
+}
+
+#[tokio::test]
+async fn unknown_tool_skips_the_permission_check() {
+    let ctx = noop_run_context::<()>().with_permission_policy(Arc::new(DenyAll));
+    let tool_ctx = ctx.to_tool_context();
+    let tools: Vec<Arc<dyn Tool<()>>> = Vec::new();
+
+    let (outcome, event) = execute_tool_call(&tools, &ctx, &tool_ctx, &call("pay")).await;
+
+    assert_eq!(outcome.result, Err("unknown tool: pay".to_owned()));
+    assert!(event.is_none());
 }
