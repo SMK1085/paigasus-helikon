@@ -52,7 +52,7 @@ On a `CallingModel` turn, the items decide. If the turn holds a tool call and en
 
 An agent can have no tools and no handoffs. If a complete model turn of such an agent holds a tool call, the loop fails the run with `AgentError::ToolCallsWithoutTools { tool_names }`. The tool call does not run. A cut turn, a malformed turn and a turn under `ToolChoice::None` keep their own errors, which the next paragraphs describe. The text is "the agent has no tools and no handoffs, but the model called tools, so the tool calls were not run".
 
-An agent with tools does not fail in this way. It sends `unknown tool: <name>` to the model for an unknown name, and the run continues. An agent with an output type and no tools does not change. On the Temporal runtime, the error arrives as `AgentError::Other` with the same text.
+An agent with tools does not fail in this way. It sends `unknown tool: <name>` to the model for an unknown name, and the run continues. The run fails with `AgentError::UnknownToolCallsRepeated { turns, tool_names }` after 3 model turns in sequence that hold only unknown tool calls. The last tool calls do not run. The limit is fixed. New input, a handoff, a turn-checkpoint `Inject` and a turn with a known tool call reset the count. A continuation with no new input continues the count. An agent with an output type and no tools does not change. On the Temporal runtime, the error arrives as `AgentError::Other` with the same text.
 
 A model turn can end with `FinishReason::Length` or `FinishReason::ContentFilter` and still hold tool calls. The provider cut that turn, so the tool call arguments can be incomplete. The loop fails the run with `AgentError::ToolCallsNotRun`. No tool call and no handoff from that turn runs. A stream that ended early with tool calls and no `Finish` event fails in the same way, with `finish_reason: None`. A custom `Model` must emit `Finish`.
 
@@ -65,7 +65,7 @@ An agent can set `ToolChoice::None` in `ModelSettings::tool_choice`. The model m
 - `AgentError::ToolCallsNotRun` for a `Length`, `ContentFilter` or `MalformedOutput` turn.
 - `AgentError::ToolCallsNotRun { finish_reason: None, .. }` or `AgentError::Other` for a stream with no `Finish` event, tool call arguments that are not complete JSON, or ambiguous tool calls.
 - `AgentError::ToolCallsWithoutTools` for an agent with no tools and no handoffs, when `tool_choice` is not `ToolChoice::None`. With `ToolChoice::None`, the loop gives `ToolCallsForbidden` instead.
-- `AgentError::Other` on the Temporal runtime. Temporal maps `ToolCallsForbidden`, `ToolCallsNotRun` and `ToolCallsWithoutTools` to `AgentError::Other`, and keeps the text of the original error.
+- `AgentError::Other` on the Temporal runtime. Temporal maps `ToolCallsForbidden`, `ToolCallsNotRun`, `ToolCallsWithoutTools` and `UnknownToolCallsRepeated` to `AgentError::Other`, and keeps the text of the original error.
 
 A finalizing turn for an output type is different. The loop clears `tool_choice` on that turn. A tool call on that turn does not run either. If the driver can reassemble the tool call, the loop sends one repair turn. If the repair turn is valid, the run completes. If the repair turn reaches validation and is invalid, the run fails with `AgentError::InvalidStructuredOutput`. Sometimes the driver cannot reassemble a tool call on either turn, for example because the arguments are not complete JSON. Then the run fails with `AgentError::ToolCallsNotRun` or `AgentError::Other`, and the loop sends no repair turn.
 

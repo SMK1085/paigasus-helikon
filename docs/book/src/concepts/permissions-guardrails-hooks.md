@@ -344,6 +344,6 @@ For a single tool call, the layers run in this order:
 3. The tool runs; the `PostToolUse` hook fires — it may `ReplaceOutput`.
 4. Secret redaction runs as the final transform on the output before it enters the model context.
 
-A call to an unknown tool skips all of these steps. The hook, the permission check and the approval do not run, and the model gets `unknown tool: <name>` at once. This applies to an agent that has tools or handoffs. For an agent with no tools and no handoffs, the run fails with `AgentError::ToolCallsWithoutTools` before any tool step. See [The Agent Loop](./agent-loop.md).
+A call to an unknown tool skips all of these steps. The hook, the permission check and the approval do not run, and the model gets `unknown tool: <name>` at once. This applies to an agent that has tools or handoffs. If the model calls only unknown tools on 3 turns in sequence, the run fails with `AgentError::UnknownToolCallsRepeated`. For an agent with no tools and no handoffs, the run fails with `AgentError::ToolCallsWithoutTools` before any tool step. See [The Agent Loop](./agent-loop.md).
 
 Input guardrails gate user text before the loop begins; output guardrails gate the final model text before it is returned. See [The Agent Loop](./agent-loop.md) for where each seam sits in the run, and [Multi-Agent Patterns](./multi-agent-patterns.md) for how `Bypass` mode and the shared registry propagate across handoffs.

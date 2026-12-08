@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- A new variant, `AgentError::UnknownToolCallsRepeated { turns, tool_names }`, fails the run when the model calls only unknown tools on 3 turns in sequence. The tool calls of the last turn do not run. The text is: `the model called only unknown tools on {turns} turns in sequence, so the run stopped and the last tool calls were not run: <names>`. Before, the run sent `unknown tool: <name>` to the model on each turn and continued until `max_turns`. The new variant is additive. The limit of 3 is fixed. You cannot configure it.
+- A turn counts when the model makes at least one tool call and every tool call is unknown. An earlier turn counts only when its recorded tool result is `unknown tool: <name>`. The loop judges the current turn against the registered tools and handoffs.
+- These events reset the count: new input (a `UserMessage` or a `System` item), a handoff, a turn-checkpoint `Inject`, and a turn with at least one known tool call. A continuation with no new input continues the count of the earlier run.
+- These agents now fail earlier: any agent with tools or handoffs, an agent with handoffs only, an `AgentAsTool` sub-agent (the parent sees a tool error), a workflow child and a `SwarmAgent` member.
+- A streaming client can already have received `ToolCallDelta` events for the third turn before `RunFailed`. On AG-UI, the client sees `TOOL_CALL_START`, `TOOL_CALL_ARGS` and `TOOL_CALL_END`, then `RUN_ERROR`.
+- A custom driver must append the items of the current turn to the conversation before it calls `transition()`. This is already the contract. The driver must also keep the `ToolResult` items with the text that the executor made. If it does not, the count is wrong and the rule does not fire.
+- The change is replay-breaking for a Temporal run in progress. It affects a run whose model already made only unknown calls on 3 turns in sequence, and that already scheduled the tool activities of the third turn. On replay, `transition()` now fails the run at that turn. Temporal then reports a non-determinism error. Other runs replay without a change. Before the upgrade, drain the in-flight runs, or use a blue-green task queue. See "Upgrade Discipline and Determinism" in the `paigasus-helikon-runtime-temporal` crate docs.
+- The set of registered tool names, MCP tool names included, is part of the replay surface. Drain the in-flight runs, or use a blue-green task queue, before you rename or remove a tool.
+- On Temporal, `AgentError::UnknownToolCallsRepeated` arrives as `AgentError::Other` with the same text.
+
 ## [0.9.4](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.3...paigasus-helikon-core-v0.9.4) - 2026-12-08
 
 ### Fixed
