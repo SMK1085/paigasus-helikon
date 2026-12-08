@@ -635,23 +635,18 @@ async fn unknown_item_in_incomplete_is_ignored() {
     );
 }
 
-/// SMA-901: an unknown output item in `response.failed` does not hide the
-/// server message.
+/// SMA-901: an unknown output item in `response.failed` still parses.
+/// SMA-902: the error then maps to its type (`server_error` gives
+/// `Unavailable`), so the message text is not kept.
 #[tokio::test]
-async fn unknown_item_in_failed_gives_server_message() {
+async fn unknown_item_in_failed_still_parses_and_maps_by_type() {
     let events = run(UNKNOWN_ITEM_IN_FAILED).await;
-    // SMA-902: code server_error now maps to Unavailable, so the message text is not kept.
     assert!(
         matches!(
             events.last(),
             Some(Err(paigasus_helikon_core::ModelError::Unavailable))
         ),
         "{events:#?}"
-    );
-    let text = last_err_text(&events);
-    assert!(
-        !text.starts_with("malformed openai stream event:"),
-        "{text}"
     );
 }
 

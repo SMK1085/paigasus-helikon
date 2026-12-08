@@ -3478,7 +3478,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_with_unknown_item_gives_server_message() {
+    async fn failed_with_unknown_item_still_parses_and_maps_by_type() {
         test_tracing::start();
         let failed = "data: {\"type\":\"response.failed\",\"sequence_number\":2,\"response\":{\"id\":\"resp_05\",\"object\":\"response\",\"created_at\":1,\"model\":\"gpt-5\",\"output\":[{\"type\":\"sma901_new\"}],\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"upstream model unavailable\"}}}\n\n";
         let body = format!("{GOOD_DELTA}{failed}");
@@ -3562,6 +3562,26 @@ mod tests {
         let _items = run_responses(&body).await;
         crate::backend::test_support::assert_no_sentinel_in_logs("SMA902_SENTINEL_RESP");
         crate::backend::test_support::assert_not_in_paigasus_logs("sma902_resp_code");
+    }
+
+    // HAND-AUTHORED after the async-openai 0.43 `ResponseError` type.
+    #[tokio::test]
+    async fn failed_event_message_and_code_not_logged() {
+        test_tracing::start();
+        assert_canary().await;
+        let body = sse_failed(
+            ",\"error\":{\"code\":\"sma902_failed_code\",\"message\":\"SMA902_SENTINEL_FAILED\"}",
+        );
+        let _items = run_responses(&body).await;
+        crate::backend::test_support::assert_no_sentinel_in_logs("SMA902_SENTINEL_FAILED");
+        crate::backend::test_support::assert_not_in_paigasus_logs("sma902_failed_code");
+        assert!(
+            test_tracing::captured_with_debug()
+                .iter()
+                .any(|(t, f)| t == "paigasus::openai::responses" && f.contains("api_error")),
+            "no api_error log line: {:?}",
+            test_tracing::captured_with_debug()
+        );
     }
 
     #[test]

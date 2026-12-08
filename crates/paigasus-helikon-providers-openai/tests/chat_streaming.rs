@@ -366,7 +366,8 @@ async fn inband_server_error_is_unavailable() {
 
 #[tokio::test]
 async fn inband_integer_code_400_is_other_with_status() {
-    // HAND-AUTHORED: an integer `code`, as some proxies send.
+    // HAND-AUTHORED after the vLLM shape (integer `code`), for example
+    // {"object":"error","message":...,"type":"BadRequestError","code":400}.
     let items = run_results(&error_frame(
         r#"{"error":{"message":"m","type":"BadRequestError","code":400}}"#,
     ))
@@ -381,7 +382,7 @@ async fn inband_integer_code_400_is_other_with_status() {
 
 #[tokio::test]
 async fn inband_integer_code_429_is_rate_limited() {
-    // HAND-AUTHORED.
+    // HAND-AUTHORED after the vLLM shape (integer `code`).
     let items = run_results(&error_frame(
         r#"{"error":{"message":"m","type":"x","code":429}}"#,
     ))
@@ -394,7 +395,8 @@ async fn inband_integer_code_429_is_rate_limited() {
 
 #[tokio::test]
 async fn inband_401_is_refused() {
-    // HAND-AUTHORED.
+    // HAND-AUTHORED after the key set of `chat_litellm_inband_error_rate_limit.txt`
+    // (`code` is a string of digits).
     let items = run_results(&error_frame(
         r#"{"error":{"message":"m","type":"x","code":"401"}}"#,
     ))
@@ -426,7 +428,8 @@ fn content_with_error_key(value: &str) -> String {
 
 #[tokio::test]
 async fn null_error_key_on_healthy_chunk_finishes() {
-    // HAND-AUTHORED: `"error":null` is not an error.
+    // HAND-AUTHORED after the `ApiError` type of async-openai 0.43: `"error":null`
+    // is not an error.
     let items = run_results(&content_with_error_key("null")).await;
     assert!(items.iter().all(|i| i.is_ok()), "{items:?}");
     assert!(
@@ -437,8 +440,9 @@ async fn null_error_key_on_healthy_chunk_finishes() {
 
 #[tokio::test]
 async fn non_object_error_key_on_healthy_chunk_finishes() {
-    // HAND-AUTHORED: only an error object counts as an error.
-    for value in ["\"x\"", "false"] {
+    // HAND-AUTHORED after the `ApiError` type of async-openai 0.43: only an error
+    // object counts as an error.
+    for value in ["\"x\"", "false", "1", "[]"] {
         let items = run_results(&content_with_error_key(value)).await;
         assert!(items.iter().all(|i| i.is_ok()), "{value}: {items:?}");
         assert!(
@@ -450,7 +454,8 @@ async fn non_object_error_key_on_healthy_chunk_finishes() {
 
 #[tokio::test]
 async fn error_object_wins_over_choices() {
-    // HAND-AUTHORED: a chunk with content AND an error object.
+    // HAND-AUTHORED after the key set of `chat_litellm_inband_error_rate_limit.txt`:
+    // a chunk with content AND an error object.
     let body = "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}],\"error\":{\"message\":\"m\",\"code\":\"500\"}}\n\ndata: [DONE]\n\n";
     let items = run_results(body).await;
     assert_eq!(items.len(), 1, "{items:?}");
@@ -462,12 +467,16 @@ async fn error_object_wins_over_choices() {
 
 #[tokio::test]
 async fn inband_error_after_finish_chunk_has_no_finish() {
-    // HAND-AUTHORED: an error frame after the finish chunk.
+    // HAND-AUTHORED after the key set of `chat_litellm_inband_error_rate_limit.txt`:
+    // an error frame after the finish chunk.
     let body = format!(
         "{CONTENT_CHUNK}{FINISH_CHUNK}data: {{\"error\":{{\"message\":\"m\",\"code\":\"500\"}}}}\n\ndata: [DONE]\n\n"
     );
     let items = run_results(&body).await;
-    assert!(matches!(items.last(), Some(Err(_))), "{items:?}");
+    assert!(
+        matches!(items.last(), Some(Err(ModelError::Unavailable))),
+        "{items:?}"
+    );
     assert!(
         !items
             .iter()
