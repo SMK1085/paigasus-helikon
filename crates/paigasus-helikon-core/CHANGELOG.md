@@ -21,13 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An agent with an output type, handoffs and no tools now gets a normal first turn with its transfer tools. Before, it went directly to the finalizing turn and could never hand off.
 - This corrects the 0.9.4 note "An agent with an output type and no tools does not change. It starts with the finalizing turn." That note is true only for an agent with no handoffs.
 - Such an agent now makes two model calls when it does not hand off. The finalizing turn moves from turn 0 to turn 1.
-- The run has one more `MessageOutput`, one more `ModelUsage`, one more `agent.turn` span and one more `gen_ai.chat` span. `OnTurnStart` fires two times. A hook that acts on a turn number can now trigger.
-- With `max_turns = 1`, the run still succeeds with two calls. A call to an unknown tool on turn 0 now fails with `MaxTurnsExceeded`. Before, it went to the repair turn.
+- The run has one more `MessageOutput`, one more `ModelUsage`, one more `agent.turn` span and one more `gen_ai.chat` span. `OnTurnStart` fires two times. A hook that acts on turn 1 now runs on the finalizing turn.
+- With `max_turns = 1`, the run still succeeds with two calls. With `max_turns = 1`, a call to an unknown tool on turn 0 now fails with `MaxTurnsExceeded`. Before, it went to the repair turn.
 - A caller `ToolChoice` now reaches the first turn. With `ToolChoice::Required` or `ToolChoice::Tool(..)`, every run hands off. With `ToolChoice::None`, the first turn is an extra call with no handoff.
-- After a handoff, the answer of the target is the final output. The output type of the parent does not apply. `collect_typed::<T>()` fails if the target has no output type or a different one.
-- These agents change too, when they have an output type and no tools: `SwarmAgent` members, `AgentAsTool` sub-agents, workflow children and graph nodes. A `SwarmAgent` member can now hand off, so another member can give the answer.
+- After a handoff, the answer of the target is the final output. The output type of the parent does not apply. `collect_typed::<T>()` fails if the answer of the target does not deserialize into `T`. This happens, for example, when the target has no output type or an incompatible one.
+- These agents change too, when they have an output type, handoffs and no tools: `SwarmAgent` members, `AgentAsTool` sub-agents, workflow children and graph nodes. A `SwarmAgent` with two or more members gives each member handoffs to the other members. So its members with an output type and no tools change. These members can now hand off, so another member can give the answer.
 - The change is not replay-breaking on `paigasus-helikon-runtime-temporal`, because that runtime refuses handoffs.
-- A custom durable driver that passes handoffs to `TransitionCtx` gets a different `Start` result for a run in progress. Drain such runs before the upgrade.
+- A custom durable driver that passes handoffs to `TransitionCtx` gets a different `Start` result for a run in progress. Let such runs finish on the old version before the upgrade.
 
 ## [0.9.4](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.3...paigasus-helikon-core-v0.9.4) - 2026-12-08
 
