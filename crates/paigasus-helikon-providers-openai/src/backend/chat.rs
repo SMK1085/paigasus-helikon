@@ -21,8 +21,12 @@ use paigasus_helikon_core::{
     CancellationToken, FinishReason, ModelError, ModelEvent, ModelRequest, ToolChoice,
 };
 
-use crate::backend::event::{parse_event, ParseFailure};
+use serde_json::Value;
+
+use crate::backend::event::{parse_json, parse_value, ParseFailure};
+use crate::backend::inband::map_inband_error;
 use crate::backend::transport::post_sse;
+use crate::error::model_error_kind;
 use crate::model::OpenAiModel;
 use crate::translate::{
     request::to_chat_messages, response_format::to_openai_response_format, tools::to_strict_schema,
@@ -33,8 +37,12 @@ use crate::translate::{
 /// Builds a streaming Chat Completions request via async-openai's request
 /// types (with `stream_options.include_usage = true` so the final chunk
 /// carries the full token-usage snapshot). The crate's own SSE transport
-/// (`post_sse`) sends it with no retry. Each `data:` string is parsed by
-/// `parse_event`, which never puts payload text in an error or a log line.
+/// (`post_sse`) sends it with no retry. Each `data:` string is parsed with
+/// `parse_json` and `parse_value`, which never put payload text in an error
+/// or a log line. If the chunk has an `error` key whose value is an object,
+/// the loop maps it with `map_inband_error`, yields the `Err` and ends the
+/// stream (SMA-902). That check comes before the typed parse. An `error`
+/// value that is not an object (`null`, a string, `false`) is ignored.
 /// [`ChatTranslator`] then turns the chunks into a
 /// `BoxStream<Result<ModelEvent, ModelError>>`.
 ///
@@ -93,10 +101,26 @@ pub(crate) async fn invoke(
                     return;
                 }
                 Some(Ok(data)) => {
-                    match parse_event::<CreateChatCompletionStreamResponse>(&data)
-                        .map_err(ParseFailure::without_event_type)
-                    {
-                        Ok(chunk) => {
+                    let parsed = parse_json(&data).and_then(|value| {
+                        if let Some(Value::Object(map)) = value.get("error") {
+                            return Ok(Err(map_inband_error(map)));
+                        }
+                        parse_value::<CreateChatCompletionStreamResponse>(value, data.len())
+                            .map(Ok)
+                    })
+                    .map_err(ParseFailure::without_event_type);
+                    match parsed {
+                        Ok(Err(e)) => {
+                            tracing::debug!(
+                                target: "paigasus::openai::chat",
+                                kind = "api_error",
+                                variant = model_error_kind(&e),
+                                "in-band stream error"
+                            );
+                            yield Err(e);
+                            return;
+                        }
+                        Ok(Ok(chunk)) => {
                             for ev in translator.consume(chunk) {
                                 // No item after cancellation (SMA-894).
                                 if cancel.is_cancelled() { return; }
@@ -2077,7 +2101,10 @@ mod tests {
 
     // ---- SMA-893: no payload text in logs or error texts ----------------
 
-    use crate::backend::test_support::{assert_canary, assert_no_sentinel, run_sse};
+    use crate::backend::test_support::{
+        assert_canary, assert_no_sentinel, assert_no_sentinel_in_logs, assert_not_in_paigasus_logs,
+        run_sse,
+    };
     use crate::test_tracing;
     use wiremock::MockServer;
 
@@ -2124,15 +2151,60 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn error_object_chunk_gives_err_without_payload() {
+    async fn error_object_without_status_is_other_and_message_not_logged() {
         test_tracing::start();
         assert_canary().await;
         let body =
             format!("{OK_CHUNK}data: {{\"error\":{{\"message\":\"SMA893_SENTINEL_c2\"}}}}\n\n");
         let items = run_chat(&body).await;
-        assert_no_sentinel(&items, "SMA893_SENTINEL_c2");
+        assert!(
+            matches!(items.last(), Some(Err(ModelError::Other(_)))),
+            "{items:?}"
+        );
+        // The message is in the error text by design (SMA-902 spec goal 2).
+        // It must not be in a log line.
         let text = last_err_text(&items);
-        assert!(text.starts_with("malformed openai stream event:"), "{text}");
+        assert!(text.starts_with("openai stream error:"), "{text}");
+        assert_no_sentinel_in_logs("SMA893_SENTINEL_c2");
+    }
+
+    #[tokio::test]
+    async fn inband_message_not_logged() {
+        for code in ["429", "sma902_unknown"] {
+            test_tracing::start();
+            assert_canary().await;
+            let body = format!(
+                "{OK_CHUNK}data: {{\"error\":{{\"message\":\"SMA902_SENTINEL_MSG\",\"type\":\"x\",\"code\":\"{code}\"}}}}\n\n"
+            );
+            let items = run_chat(&body).await;
+            assert!(matches!(items.last(), Some(Err(_))), "{items:?}");
+            assert_no_sentinel_in_logs("SMA902_SENTINEL_MSG");
+        }
+    }
+
+    #[tokio::test]
+    async fn inband_type_and_code_not_logged() {
+        test_tracing::start();
+        assert_canary().await;
+        let body = format!(
+            "{OK_CHUNK}data: {{\"error\":{{\"message\":\"m\",\"type\":\"sma902_type_sentinel\",\"code\":\"sma902_code_sentinel\"}}}}\n\n"
+        );
+        let items = run_chat(&body).await;
+        assert!(
+            matches!(items.last(), Some(Err(ModelError::Other(_)))),
+            "{items:?}"
+        );
+        assert_not_in_paigasus_logs("sma902_type_sentinel");
+        assert_not_in_paigasus_logs("sma902_code_sentinel");
+        assert!(
+            test_tracing::captured_with_debug()
+                .iter()
+                .any(|(t, f)| t == "paigasus::openai::chat"
+                    && f.contains("api_error")
+                    && f.contains("other")),
+            "no api_error log line: {:?}",
+            test_tracing::captured_with_debug()
+        );
     }
 
     #[tokio::test]

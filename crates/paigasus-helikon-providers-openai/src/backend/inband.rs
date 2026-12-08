@@ -16,8 +16,6 @@ use crate::error::{classify_api_error, inband_status, ErrorOrigin};
 /// Reads `message` (a string, else empty), `type` (a string) and `code` (a
 /// string, else an unsigned integer as a decimal string). The status comes
 /// from `inband_status`.
-// SMA-902 Task 3 removes this allow: the stream caller arrives there.
-#[allow(dead_code)]
 pub(crate) fn map_inband_error(error: &Map<String, Value>) -> ModelError {
     let message = error.get("message").and_then(Value::as_str).unwrap_or("");
     let ty = error.get("type").and_then(Value::as_str);
