@@ -132,6 +132,11 @@ call whose arguments do not parse, the turn gets no repair. The local driver
 then reports `AgentError::ToolCallsNotRun`, and on Temporal the `call_model`
 activity fails.
 
+After a handoff, the answer of the target agent is the final output of the
+run. The output type of the parent does not apply. `collect_typed::<T>()`
+fails if the target has no output type or a different one. Use `collect()`, or
+give each target the same output type.
+
 `collect_typed::<T>()` then deserializes the terminal assistant text into `T`.
 If a structured run fails validation, the error surfaces as
 `AgentError::InvalidStructuredOutput` carrying the schema errors and the
