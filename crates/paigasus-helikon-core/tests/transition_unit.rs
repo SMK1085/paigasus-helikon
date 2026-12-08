@@ -1684,8 +1684,8 @@ fn assistant(text: &str) -> Item {
 }
 
 /// Run `transition` on the model response `current`, with `earlier` items
-/// before it in the conversation. `earlier` starts with `user("go")` unless
-/// the caller passes its own layout through `conv_prefix`.
+/// before it in the conversation. The caller supplies the whole `earlier`
+/// layout, including any `user("go")` item. Only `run_unknown` adds that item.
 #[allow(clippy::too_many_arguments)]
 fn unknown_turn_outcome(
     earlier: Vec<Item>,
@@ -1925,12 +1925,15 @@ fn unknown_turns_resume_layout_fans_out() {
 
 #[test]
 fn unknown_turns_empty_input_continuation_fails() {
-    // A continuation with no new input: the history ends with two unknown rounds.
+    // Pins the documented behaviour (spec 5.2): a text answer does not end the
+    // sequence for a continuation with no new input. The earlier run ended with
+    // a text answer, and the current turn is the first turn of the next run.
     let outcome = unknown_turn_outcome(
         [
             vec![user("go")],
             unknown_round("c1", "x"),
             unknown_round("c2", "x"),
+            vec![assistant("I cannot find that tool.")],
         ]
         .concat(),
         vec![call("c3", "x")],
@@ -2108,6 +2111,21 @@ fn unknown_turns_arm_order() {
         earlier(),
         vec![call("c3", "x")],
         FinishReason::Length,
+        16,
+        2,
+        one_tool(),
+        &[],
+        &ModelSettings::new(),
+    );
+    assert_matches!(
+        outcome.next_state,
+        LoopState::Failed(AgentError::ToolCallsNotRun { .. })
+    );
+    // (d) MalformedOutput.
+    let outcome = unknown_turn_outcome(
+        earlier(),
+        vec![call("c3", "x")],
+        malformed(),
         16,
         2,
         one_tool(),

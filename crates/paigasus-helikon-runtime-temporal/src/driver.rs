@@ -832,7 +832,7 @@ mod tests {
             message.contains("only unknown tools on 3 turns"),
             "got: {message}"
         );
-        assert!(message.contains('x'), "got: {message}");
+        assert!(message.contains(": x"), "got: {message}");
     }
 
     #[test]
