@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "2335a373c4de",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-903-a-call-to-an-unregistered-tool-goes-through",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "docs/book/src/concepts/permissions-guardrails-hooks.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/23/35a373c4de/0/metadata.json",
+      "transcript": "/23/35a373c4de/0/full.jsonl",
+      "compact_transcript": "/23/35a373c4de/0/transcript.jsonl",
+      "content_hash": "/23/35a373c4de/0/content_hash.txt",
+      "prompt": "/23/35a373c4de/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 84,
+    "cache_creation_tokens": 29298,
+    "cache_read_tokens": 10320609,
+    "output_tokens": 12926,
+    "api_call_count": 35,
+    "subagent_tokens": {
+      "input_tokens": 10,
+      "cache_creation_tokens": 68440,
+      "cache_read_tokens": 232624,
+      "output_tokens": 5581,
+      "api_call_count": 4
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 94,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 94,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
