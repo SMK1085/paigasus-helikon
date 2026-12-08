@@ -626,7 +626,12 @@ mod tests {
         assert_matches!(d.next_effect(), DriverEffect::RenderInstructions);
         d.apply_instructions("sys".to_owned());
         // Finalizing turn (output type set, no tools).
-        assert_matches!(d.next_effect(), DriverEffect::CallModel(_));
+        let first = match d.next_effect() {
+            DriverEffect::CallModel(r) => r,
+            other => panic!("expected CallModel (finalizing turn), got {other:?}"),
+        };
+        assert!(first.tools.is_empty());
+        assert!(first.model_settings.response_format.is_some());
 
         // Non-conforming (non-JSON) terminal text on the finalizing turn.
         d.apply_model(model_text_turn("not json"));
