@@ -45,10 +45,8 @@ pub(crate) fn tool_output_to_content_parts(output: &crate::ToolOutput) -> Vec<cr
 /// resolve → authorize → invoke → redact → convert. Returns the outcome plus
 /// an optional `AgentEvent::PermissionDenied` to surface.
 ///
-/// Tool resolution mirrors the ephemeral loop driver: an unknown tool name
-/// still runs the authorize step first (using [`crate::ToolEffect::SideEffect`]
-/// as its effective side-effect profile), and only fails with `unknown tool:
-/// {name}` once authorization allows the call through.
+/// An unknown tool name returns `unknown tool: {name}` at once. This path has
+/// no authorize step and no event, because no tool exists to authorize.
 pub async fn execute_tool_call<Ctx>(
     tools: &[std::sync::Arc<dyn crate::Tool<Ctx>>],
     run_ctx: &crate::RunContext<Ctx>,
@@ -58,11 +56,16 @@ pub async fn execute_tool_call<Ctx>(
 where
     Ctx: Send + Sync + 'static,
 {
-    let tool = tools.iter().find(|t| t.name() == call.name).cloned();
-    let effect = tool
-        .as_ref()
-        .map(|t| t.effect())
-        .unwrap_or(crate::ToolEffect::SideEffect);
+    let Some(tool) = tools.iter().find(|t| t.name() == call.name).cloned() else {
+        return (
+            crate::ToolCallOutcome {
+                call_id: call.call_id.clone(),
+                result: Err(format!("unknown tool: {}", call.name)),
+            },
+            None,
+        );
+    };
+    let effect = tool.effect();
 
     let mut args = call.args.clone();
     let decision = match run_ctx.authorize_tool(&call.name, effect, &args).await {
@@ -91,16 +94,6 @@ where
             return (outcome, Some(event));
         }
     }
-
-    let Some(tool) = tool else {
-        return (
-            crate::ToolCallOutcome {
-                call_id: call.call_id.clone(),
-                result: Err(format!("unknown tool: {}", call.name)),
-            },
-            None,
-        );
-    };
 
     let result = match tool.invoke(tool_ctx, args).await {
         Ok(output) => {
