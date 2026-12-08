@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01MXxarLzfryi1FcDHE8KxWL",
+  "agent_id": "a940ab18d3f77686a",
+  "subagent_type": "Explore",
+  "task_description": "Check Temporal and docs for SMA-909",
+  "token_usage": {
+    "input_tokens": 10,
+    "cache_creation_tokens": 57353,
+    "cache_read_tokens": 186687,
+    "output_tokens": 3932,
+    "api_call_count": 5
+  },
+  "started_at": "2026-12-08T20:14:06.359347+01:00",
+  "completed_at": "2026-12-08T20:14:34.737647+01:00"
+}
