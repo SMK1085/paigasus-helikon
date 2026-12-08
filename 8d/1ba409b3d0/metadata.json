@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "8d1ba409b3d0",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-909-an-agent-with-an-output-type-handoffs-and-no",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-runtime-temporal/src/driver.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/8d/1ba409b3d0/0/metadata.json",
+      "transcript": "/8d/1ba409b3d0/0/full.jsonl",
+      "compact_transcript": "/8d/1ba409b3d0/0/transcript.jsonl",
+      "content_hash": "/8d/1ba409b3d0/0/content_hash.txt",
+      "prompt": "/8d/1ba409b3d0/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 20,
+    "cache_creation_tokens": 12511,
+    "cache_read_tokens": 1357177,
+    "output_tokens": 5166,
+    "api_call_count": 8,
+    "subagent_tokens": {
+      "input_tokens": 20,
+      "cache_creation_tokens": 134886,
+      "cache_read_tokens": 547189,
+      "output_tokens": 5484,
+      "api_call_count": 9
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 14,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 14,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
