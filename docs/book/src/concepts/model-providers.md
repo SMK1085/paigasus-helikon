@@ -130,7 +130,7 @@ let model = OpenAiModel::chat("gpt-5-mini").build()?;
 
 The adapter sends each request once and does not retry. HTTP 429 gives `RateLimited`, with the `Retry-After` value when the server sends whole seconds. Every HTTP 5xx status gives `Unavailable`. To retry these errors, wrap the model in `RetryingModel`. See [Retrying transient errors](#retrying-transient-errors).
 
-An error object inside a Chat stream, a Responses `error` event and a Responses `response.failed` event give the same `ModelError` variant as an HTTP error with the same code. Their `Other` text starts with `openai stream error`. `RetryingModel` retries such an error only when it is the first item of the stream. It does not retry one that comes after content. See [Retrying transient errors](#retrying-transient-errors).
+An error object inside a Chat stream, a Responses `error` event and a Responses `response.failed` event give the same `ModelError` variant as an HTTP error with the same code. Their `Other` text starts with `openai stream error`. The exception is a `response.failed` event with no error object. Its text is `response.failed with no error details`. `RetryingModel` retries such an error only when it is the first item of the stream. It does not retry one that comes after content. See [Retrying transient errors](#retrying-transient-errors).
 
 OpenAI does not use provider tool types. It sends the generic schema for every tool. See [Provider tool types](./tools.md#provider-tool-types).
 

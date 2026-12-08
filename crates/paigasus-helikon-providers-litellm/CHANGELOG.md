@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- SMA-902 take the status of a mid-stream error frame from its `code` (3 digits, 400 to 599), else 500. A 429 frame now gives `ModelError::RateLimited`.
+- SMA-902 take the status of a mid-stream error frame from its `code` (3 digits, 400 to 599), else 500. A 429 frame now gives `ModelError::RateLimited`. A frame whose `code` is a 5xx other than 500, 502, 503 or 504 (for example `"501"`) now gives `ModelError::Other`, as the LiteLLM HTTP rule does for that status. Before, it gave `ModelError::Unavailable`.
 
 ## [0.4.4](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-litellm-v0.4.3...paigasus-helikon-providers-litellm-v0.4.4) - 2026-12-08
 

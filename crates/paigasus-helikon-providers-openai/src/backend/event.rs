@@ -230,8 +230,8 @@ pub(crate) fn parse_json(data: &str) -> Result<Value, ParseFailure> {
 
 /// Parse one SSE `data:` string as `T`, without keeping any payload text.
 ///
-/// The Chat loop now uses the two steps `parse_json` and `parse_value`. Only
-/// the tests use this one-step form.
+/// Production code uses `parse_json` and `parse_value`. This one-step form is
+/// for tests.
 #[cfg(test)]
 pub(crate) fn parse_event<T: DeserializeOwned>(data: &str) -> Result<T, ParseFailure> {
     parse_value(parse_json(data)?, data.len())
