@@ -1641,6 +1641,123 @@ fn output_type_without_tools_starts_finalizing() {
         &ctx,
     );
     assert_matches!(outcome.next_state, LoopState::Finalizing { .. });
+    let NextAction::CallModel { request } = outcome.next_action else {
+        panic!("expected CallModel");
+    };
+    assert!(request.tools.is_empty());
+    assert!(matches!(
+        request.model_settings.response_format,
+        Some(ResponseFormat::JsonSchema { .. })
+    ));
+}
+
+fn budgeting_handoff() -> Vec<HandoffDef> {
+    vec![HandoffDef {
+        tool_name: "transfer_to_budgeting_specialist".to_owned(),
+        target: "budgeting specialist".to_owned(),
+        description: "Handles budgeting.".to_owned(),
+    }]
+}
+
+fn text_response() -> TransitionInput {
+    TransitionInput::ModelResponse {
+        items: vec![Item::AssistantMessage {
+            content: vec![ContentPart::Text { text: "ok".into() }],
+            agent: Some("test".into()),
+        }],
+        finish_reason: FinishReason::Stop,
+        usage: TokenUsage::default(),
+    }
+}
+
+fn run_handoff_output(
+    max_turns: u32,
+    input: TransitionInput,
+) -> paigasus_helikon_core::TransitionOutcome {
+    let output_type = OutputType::from_schema::<Answer>();
+    let mut settings = ModelSettings::new();
+    settings.tool_choice = Some(ToolChoice::Auto);
+    let conversation: Vec<Item> = vec![];
+    let handoffs = budgeting_handoff();
+    let ctx = TransitionCtx {
+        tools: &[],
+        model_settings: &settings,
+        max_turns,
+        conversation: &conversation,
+        output: Some(&output_type),
+        handoffs: &handoffs,
+    };
+    let state = LoopState::CallingModel {
+        turn: 0,
+        usage: TokenUsage::default(),
+    };
+    transition(&state, input, &ctx)
+}
+
+#[test]
+fn output_type_with_handoff_and_no_tools_starts_normal_turn() {
+    let outcome = run_handoff_output(
+        16,
+        TransitionInput::Start {
+            messages: vec![Item::UserMessage {
+                content: vec![ContentPart::Text { text: "hi".into() }],
+            }],
+        },
+    );
+    assert_matches!(outcome.next_state, LoopState::CallingModel { turn: 0, .. });
+    let NextAction::CallModel { request } = outcome.next_action else {
+        panic!("expected CallModel");
+    };
+    assert_eq!(request.tools.len(), 1);
+    assert_eq!(request.tools[0].name, "transfer_to_budgeting_specialist");
+    assert!(matches!(
+        request.model_settings.tool_choice,
+        Some(ToolChoice::Auto)
+    ));
+    assert!(request.model_settings.response_format.is_none());
+    assert!(outcome
+        .events
+        .iter()
+        .any(|e| matches!(e, AgentEvent::TurnStarted { turn: 0 })));
+}
+
+#[test]
+fn output_type_with_handoff_text_turn_then_finalizes() {
+    let outcome = run_handoff_output(16, text_response());
+    assert_matches!(outcome.next_state, LoopState::Finalizing { turn: 1, .. });
+    let NextAction::CallModel { request } = outcome.next_action else {
+        panic!("expected CallModel");
+    };
+    assert!(request.tools.is_empty());
+    assert!(matches!(
+        request.model_settings.response_format,
+        Some(ResponseFormat::JsonSchema { strict: true, .. })
+    ));
+}
+
+#[test]
+fn output_type_with_handoff_transfer_call_applies_handoff() {
+    let outcome = run_handoff_output(
+        16,
+        TransitionInput::ModelResponse {
+            items: vec![call_item("c1", "transfer_to_budgeting_specialist")],
+            finish_reason: FinishReason::ToolCalls,
+            usage: TokenUsage::default(),
+        },
+    );
+    match &outcome.next_state {
+        LoopState::ApplyingHandoff { target, .. } => {
+            assert_eq!(target, "budgeting specialist");
+        }
+        other => panic!("expected ApplyingHandoff, got {other:?}"),
+    }
+    assert_matches!(outcome.next_action, NextAction::Handoff);
+}
+
+#[test]
+fn output_type_with_handoff_max_turns_one_still_finalizes() {
+    let outcome = run_handoff_output(1, text_response());
+    assert_matches!(outcome.next_state, LoopState::Finalizing { turn: 1, .. });
 }
 
 // --- SMA-908: a run fails after three turns in sequence with only unknown tool calls. ---

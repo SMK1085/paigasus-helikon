@@ -90,6 +90,45 @@ async fn triage_routes_to_budgeting_not_investing() {
     )));
 }
 
+#[derive(serde::Deserialize, schemars::JsonSchema, Debug, PartialEq)]
+struct Answer {
+    value: u32,
+}
+
+#[tokio::test]
+async fn output_type_triage_without_tools_hands_off() {
+    let budgeting = LlmAgent::builder::<()>()
+        .name("budgeting specialist")
+        .description("Handles budgeting questions.")
+        .output_type::<Answer>()
+        .shared_model(MockModel::with_scripts(vec![text_turn("{\"value\":7}")]))
+        .build();
+    let triage = LlmAgent::builder::<()>()
+        .name("triage")
+        .output_type::<Answer>()
+        .shared_model(MockModel::with_scripts(vec![transfer_turn(
+            "transfer_to_budgeting_specialist",
+        )]))
+        .handoff(budgeting)
+        .build();
+
+    let stream = triage
+        .run(ctx(), AgentInput::from_user_text("How do I budget?"))
+        .await
+        .expect("run starts");
+    let result = RunResultStreaming::new(stream)
+        .collect_typed::<Answer>()
+        .await
+        .expect("run completes");
+
+    assert_eq!(result.final_output, Answer { value: 7 });
+    assert!(result.events.iter().any(|e| matches!(
+        e,
+        AgentEvent::HandoffItem { from, to }
+            if from == "triage" && to == "budgeting specialist"
+    )));
+}
+
 #[tokio::test]
 async fn slug_collision_between_handoffs_fails_fast() {
     let a = LlmAgent::builder::<()>()
