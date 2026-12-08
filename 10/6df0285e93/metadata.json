@@ -1,0 +1,46 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "106df0285e93",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-902-openai-chat-stream-map-an-in-band-error",
+  "checkpoints_count": 2,
+  "files_touched": null,
+  "sessions": [
+    {
+      "metadata": "/10/6df0285e93/0/metadata.json",
+      "transcript": "/10/6df0285e93/0/full.jsonl",
+      "compact_transcript": "/10/6df0285e93/0/transcript.jsonl",
+      "content_hash": "/10/6df0285e93/0/content_hash.txt",
+      "prompt": "/10/6df0285e93/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 10327,
+    "cache_read_tokens": 1617888,
+    "output_tokens": 4874,
+    "api_call_count": 6,
+    "subagent_tokens": {
+      "input_tokens": 36,
+      "cache_creation_tokens": 162177,
+      "cache_read_tokens": 1361826,
+      "output_tokens": 15365,
+      "api_call_count": 18
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 47,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 47,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
