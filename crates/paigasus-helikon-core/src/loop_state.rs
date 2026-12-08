@@ -902,7 +902,21 @@ fn unknown_only_turns(items: &[Item], ctx: &TransitionCtx<'_>) -> u32 {
     };
     let trailing = &conv[last_result + 1..];
     let is_input = |i: &Item| matches!(i, Item::UserMessage { .. } | Item::System { .. });
-    if trailing.is_empty() || trailing.iter().any(is_input) {
+    if trailing.iter().any(is_input) {
+        return 1;
+    }
+    // The trailing segment must hold the calls of the current turn. If it does
+    // not, the driver did not append the current turn. Fail open.
+    let call_ids = |items: &[Item]| -> Vec<String> {
+        items
+            .iter()
+            .filter_map(|i| match i {
+                Item::ToolCall { call_id, .. } => Some(call_id.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    if call_ids(trailing) != call_ids(items) {
         return 1;
     }
     let earlier = &conv[..=last_result];

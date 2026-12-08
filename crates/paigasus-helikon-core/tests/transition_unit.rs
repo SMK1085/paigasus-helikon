@@ -1965,6 +1965,34 @@ fn unknown_turns_empty_input_continuation_fails() {
 }
 
 #[test]
+fn unknown_turns_conversation_without_current_turn_fails_open() {
+    // The conversation ends with a text answer. It does not hold the current
+    // turn, so the walk must not count the two earlier turns.
+    let settings = ModelSettings::new();
+    let conversation: Vec<Item> = [
+        vec![user("go")],
+        unknown_round("c1", "x"),
+        unknown_round("c2", "x"),
+        vec![assistant("I cannot find that tool.")],
+    ]
+    .concat();
+    let state = LoopState::CallingModel {
+        turn: 2,
+        usage: TokenUsage::default(),
+    };
+    let outcome = transition(
+        &state,
+        TransitionInput::ModelResponse {
+            items: vec![call("c3", "x")],
+            usage: TokenUsage::default(),
+            finish_reason: FinishReason::ToolCalls,
+        },
+        &ctx_with(16, &conversation, &settings),
+    );
+    assert_fans_out(&outcome);
+}
+
+#[test]
 fn unknown_turns_empty_conversation_fans_out() {
     let settings = ModelSettings::new();
     let conversation = vec![];
