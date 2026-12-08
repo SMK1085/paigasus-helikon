@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.3](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.2...paigasus-helikon-providers-openai-v0.6.3) - 2026-12-08
+
+### Other
+
+- *(providers)* SMA-906 correct the tracing cause text and harden the openai and litellm captures ([#456](https://github.com/SMK1085/paigasus-helikon/pull/456))
+
 ## [0.6.2](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.1...paigasus-helikon-providers-openai-v0.6.2) - 2026-12-07
 
 ### Other
