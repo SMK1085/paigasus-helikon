@@ -1,0 +1,40 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "54e803a885ab",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-909-an-agent-with-an-output-type-handoffs-and-no",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "docs/book/src/concepts/agent-loop.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/54/e803a885ab/0/metadata.json",
+      "transcript": "/54/e803a885ab/0/full.jsonl",
+      "compact_transcript": "/54/e803a885ab/0/transcript.jsonl",
+      "content_hash": "/54/e803a885ab/0/content_hash.txt",
+      "prompt": "/54/e803a885ab/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 56,
+    "cache_creation_tokens": 17268,
+    "cache_read_tokens": 5852652,
+    "output_tokens": 10203,
+    "api_call_count": 24
+  },
+  "redaction": {
+    "replacements": 46,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 46,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
