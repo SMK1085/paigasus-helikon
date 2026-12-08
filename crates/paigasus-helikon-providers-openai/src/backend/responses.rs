@@ -817,17 +817,7 @@ impl ResponsesTranslator {
         source: &'static str,
     ) -> Option<ModelError> {
         if self.terminal_emitted {
-            let kind = match &e {
-                ModelError::Unavailable => "unavailable",
-                ModelError::RateLimited { .. } => "rate_limited",
-                ModelError::ContextLengthExceeded => "context_length_exceeded",
-                ModelError::Refused { .. } => "refused",
-                ModelError::Rejected { .. } => "rejected",
-                ModelError::Transport(_) => "transport",
-                ModelError::Other(_) => "other",
-                // `ModelError` is `#[non_exhaustive]`, so a wildcard is required.
-                _ => "unknown",
-            };
+            let kind = crate::error::model_error_kind(&e);
             tracing::debug!(
                 target: "paigasus::openai::responses",
                 source,
