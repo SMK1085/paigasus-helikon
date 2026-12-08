@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- *(core)* SMA-903 fail the run when an agent with no tools and no handoffs gets a model turn with a tool call.
+
+### Upgrade notes
+
+- The `transition()` change is replay-breaking for a Temporal run in progress. It affects a run whose agent has no tools and that already scheduled a tool activity for an unknown call. On replay, `transition()` now fails the run at that turn, so Temporal reports a non-determinism error.
+- Before the upgrade, drain the in-flight runs, or use a blue-green task queue. See "Upgrade Discipline and Determinism" in the crate docs.
+- The new `AgentError::ToolCallsWithoutTools` arrives on Temporal as `AgentError::Other` with the same text.
+- The change to `execute_tool_call` is not replay-breaking. Temporal records the activity result, and a replay does not run the activity again. A new activity for an unknown tool now gives the result `unknown tool: <name>`. Before, it gave `permission denied: ...`. The activity already dropped the `PermissionDenied` event, so only the result text changes.
+
 ## [0.8.3](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-temporal-v0.8.2...paigasus-helikon-runtime-temporal-v0.8.3) - 2026-12-07
 
 ### Other
