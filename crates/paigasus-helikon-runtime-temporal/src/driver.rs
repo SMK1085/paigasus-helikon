@@ -779,6 +779,92 @@ mod tests {
         assert!(message.contains("search"), "got: {message}");
     }
 
+    /// Builds a one-call model turn for `name` with the call id `call_id`.
+    fn tool_call_turn(call_id: &str, name: &str) -> ModelTurnResult {
+        ModelTurnResult(ModelTurn::new(
+            vec![Item::ToolCall {
+                call_id: call_id.into(),
+                name: name.into(),
+                args: serde_json::json!({}),
+            }],
+            usage(1, 1),
+            FinishReason::ToolCalls,
+        ))
+    }
+
+    #[test]
+    fn repeated_unknown_tool_calls_finish_failed_after_three_turns() {
+        let mut d = DurableDriver::new(input(vec![user("hi")]), plan_with_tool());
+        assert_matches!(d.next_effect(), DriverEffect::RenderInstructions);
+        d.apply_instructions(String::new());
+        assert_matches!(d.next_effect(), DriverEffect::CallModel(_));
+
+        let mut execute_tools_count = 0;
+        for i in 1..=3 {
+            let call_id = format!("c{i}");
+            d.apply_model(tool_call_turn(&call_id, "x"));
+            if i < 3 {
+                let calls = match d.next_effect() {
+                    DriverEffect::ExecuteTools(calls) => calls,
+                    other => panic!("turn {i}: expected ExecuteTools, got {other:?}"),
+                };
+                execute_tools_count += 1;
+                assert_eq!(calls.len(), 1);
+                d.apply_tools(vec![ToolCallOutcome {
+                    call_id,
+                    result: Err("unknown tool: x".into()),
+                }]);
+                assert_matches!(d.next_effect(), DriverEffect::CallModel(_));
+            }
+        }
+        assert_eq!(execute_tools_count, 2);
+
+        // The third unknown-only turn must never yield `ExecuteTools`.
+        let outcome = match d.next_effect() {
+            DriverEffect::Finished(o) => o,
+            other => panic!("expected Finished (no ExecuteTools), got {other:?}"),
+        };
+        let RunStatusPayload::AgentFailed(ErrorKindPayload::Other { message }) = outcome.status
+        else {
+            panic!("expected AgentFailed(Other), got {:?}", outcome.status);
+        };
+        assert!(
+            message.contains("only unknown tools on 3 turns"),
+            "got: {message}"
+        );
+        assert!(message.contains('x'), "got: {message}");
+    }
+
+    #[test]
+    fn corrected_tool_name_completes() {
+        let mut d = DurableDriver::new(input(vec![user("hi")]), plan_with_tool());
+        assert_matches!(d.next_effect(), DriverEffect::RenderInstructions);
+        d.apply_instructions(String::new());
+        assert_matches!(d.next_effect(), DriverEffect::CallModel(_));
+
+        for (call_id, name) in [("c1", "x"), ("c2", "x"), ("c3", "search")] {
+            d.apply_model(tool_call_turn(call_id, name));
+            assert_matches!(d.next_effect(), DriverEffect::ExecuteTools(_));
+            let result = if name == "search" {
+                Ok(vec![ContentPart::Text { text: "ok".into() }])
+            } else {
+                Err("unknown tool: x".into())
+            };
+            d.apply_tools(vec![ToolCallOutcome {
+                call_id: call_id.into(),
+                result,
+            }]);
+            assert_matches!(d.next_effect(), DriverEffect::CallModel(_));
+        }
+
+        d.apply_model(model_text_turn("done"));
+        let outcome = match d.next_effect() {
+            DriverEffect::Finished(o) => o,
+            other => panic!("expected Finished, got {other:?}"),
+        };
+        assert_matches!(&outcome.status, RunStatusPayload::Completed(_));
+    }
+
     #[test]
     fn malformed_turn_with_tool_call_finishes_failed_without_tools() {
         let mut d = DurableDriver::new(input(vec![user("hi")]), plan_no_tools());

@@ -358,6 +358,12 @@
 //! its own 1.0 histories. Prefer draining in-flight runs across this upgrade, or use a
 //! blue-green task queue, exactly as for the 0.5.0 envelope change below.
 //!
+//! **The set of registered tool names is part of the replay surface.** The deterministic core
+//! decides whether a tool call is unknown by comparing its name with the registered tool names,
+//! MCP tool names included. After three turns in sequence with only unknown tool calls, the run
+//! fails. A worker that registers a different set of names can decide differently on replay.
+//! Before you rename or remove a tool, drain the in-flight runs, or use a blue-green task queue.
+//!
 //! **SMA-484 wire change (activity inputs are envelope-only as of 0.3.0).** Each of
 //! `render_instructions` / `call_model` / `invoke_tool` takes one self-describing JSON-object
 //! payload, and that is now the **only** shape a worker decodes. The pre-envelope positional
