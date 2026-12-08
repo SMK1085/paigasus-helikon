@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_015fZwGxRu6iQMPBAttPJGs4",
+  "agent_id": "a8a4c237097ccc0b1",
+  "task_description": "Implement Task 4: Responses events",
+  "token_usage": {
+    "input_tokens": 22,
+    "cache_creation_tokens": 75648,
+    "cache_read_tokens": 805264,
+    "output_tokens": 7519,
+    "api_call_count": 11
+  },
+  "started_at": "2026-12-08T21:19:32.721393+01:00",
+  "completed_at": "2026-12-08T21:20:51.615521+01:00"
+}
