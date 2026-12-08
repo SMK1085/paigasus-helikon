@@ -370,9 +370,13 @@ LiteLLM `classify` rules do not change. Results for the captured frames:
 - `code: "400"` with another message → `Other` with `litellm http 400`
   (today `Unavailable`).
 
-So the same LiteLLM frame now gives the same variant through both crates,
-for the captured frames above. The two classifiers stay different for other
-inputs (for example a LiteLLM budget error). That is outside this change.
+So the captured rate-limit frame (`code: "429"`) and the `code: "500"` frame
+now give the same variant through both crates. The context-window frame
+(`code: "400"`) does not: the LiteLLM crate gives `ContextLengthExceeded`
+from the class name in the message, and the OpenAI crate gives `Other`,
+because it does not read the message (decision 2). The two classifiers also
+stay different for other inputs (for example a LiteLLM budget error). That
+is outside this change.
 
 The LiteLLM crate gets its own small `status_from_code` function. It does not
 depend on the OpenAI crate. The two crates do not share code today.
