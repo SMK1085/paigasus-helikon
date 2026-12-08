@@ -1887,11 +1887,16 @@ fn unknown_turns_renamed_tool_with_real_result_is_known() {
 
 #[test]
 fn unknown_turns_call_without_result_is_known() {
-    // The deferred call "c1" has no result yet, then an unknown round follows.
-    // The unknown round ends the group of results, so "c1" sits in an earlier
-    // segment with no matching result.
+    // Two unknown rounds (c0, c2) surround the deferred call "c1", which has no
+    // result. "c1" and "c2" share one segment, and "c1" is known because it has
+    // no recorded unknown result. The walk stops there: count 1. If a missing
+    // result counted as unknown, the count would reach 3 and the run would fail.
     let outcome = run_unknown(
-        vec![vec![call("c1", "x")], unknown_round("c2", "x")],
+        vec![
+            unknown_round("c0", "x"),
+            vec![call("c1", "x")],
+            unknown_round("c2", "x"),
+        ],
         vec![call("c3", "x")],
     );
     assert_fans_out(&outcome);
