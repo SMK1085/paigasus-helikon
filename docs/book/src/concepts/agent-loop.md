@@ -52,7 +52,9 @@ On a `CallingModel` turn, the items decide. If the turn holds a tool call and en
 
 An agent can have no tools and no handoffs. If a complete model turn of such an agent holds a tool call, the loop fails the run with `AgentError::ToolCallsWithoutTools { tool_names }`. The tool call does not run. A cut turn, a malformed turn and a turn under `ToolChoice::None` keep their own errors, which the next paragraphs describe. The text is "the agent has no tools and no handoffs, but the model called tools, so the tool calls were not run".
 
-An agent with tools or handoffs does not fail in this way. For an unknown name, it gives the result `unknown tool: <name>`. The run continues if another turn is available. If the next turn reaches `RunConfig::max_turns`, the run fails with `AgentError::MaxTurnsExceeded` and makes no more model calls.
+On the Temporal runtime, `AgentError::ToolCallsWithoutTools` arrives as `AgentError::Other` with the same text.
+
+An agent with tools or handoffs does not fail in this way. For an unknown name, it gives the result `unknown tool: <name>`. If the same turn holds a valid transfer call, the handoff runs first, and the unknown call gets no result. The run continues if another turn is available. If the next turn reaches `RunConfig::max_turns`, the run fails with `AgentError::MaxTurnsExceeded` and makes no more model calls.
 
 The run also fails with `AgentError::UnknownToolCallsRepeated { turns, tool_names }` after 3 model turns in sequence that hold only unknown tool calls. The last tool calls do not run. The limit is fixed. New input, a handoff, a turn-checkpoint `Inject` and a turn with a known tool call reset the count. A continuation with no new input continues the count. A text answer in the history does not reset the count for a run with no new input, for example `Runner::resume`. An agent with an output type, no tools and no handoffs does not change. On the Temporal runtime, `AgentError::UnknownToolCallsRepeated` arrives as `AgentError::Other` with the same text.
 
