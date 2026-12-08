@@ -52,7 +52,9 @@ Sven decided these on 2026-12-08 (option A, with the proposed defaults).
 
 1. **What counts.** Turns in sequence in which every tool call is unknown. A
    turn that holds at least one known call, or no tool call, ends the
-   sequence. The total number of unknown calls in the run does not matter.
+   sequence. A turn with no tool call ends the run, so inside one run it ends
+   the sequence. For a continuation with no new input, see section 5.2. The
+   total number of unknown calls in the run does not matter.
 2. **The limit.** N = 3. The third such turn in sequence fails the run. The
    loop runs none of the calls of that turn. So the model gets the result
    `unknown tool: <name>` twice and has two chances to correct the name.
@@ -170,7 +172,12 @@ Consequences:
   history. Examples: a continuation with empty input after `RunStopped` or
   `MaxTurnsExceeded`, and a resume that holds only resolutions. This is
   intended: the model has the same context and has had its chances. (My
-  call; see section 9.)
+  call; see section 9.) This is also true when the earlier run ended with a
+  text answer. The conversation does not mark where a run ends, and a final
+  text answer looks the same as text before a tool call. So the text answer
+  does not end the sequence. Example: the model calls `x` twice, answers in
+  text, and the run completes. A `Runner::resume` with no new input then
+  fails on the first call to `x`.
 - A resume after a deferral runs the approved calls first and splices their
   results into the conversation. An approval exists only for a registered
   tool (SMA-903, section 4.3). Those results are not `unknown tool: ...`, so
@@ -446,3 +453,13 @@ My calls on the challenger's questions (Sven can change them):
    no warning). Reason: it changes the SMA-903 text and tests, and it is a
    separate improvement. It can be a follow-up issue.
 4. A handoffs-only agent is in scope. The rule applies to it as written.
+
+## Final review (2026-12-08)
+
+The final review found that a text-only final answer of a completed run does
+not end the sequence for a next run with no new input, for example
+`Runner::resume` or `resume_streamed`. The controller ruled that this is the
+intended behaviour (section 9, call 2). It is documented in section 5.2 and
+in the upgrade notes, and a unit test pins it. The cost: on `main` such a
+resumed run continued, and now it can fail on the first unknown call. A real
+fix needs a run-boundary marker in the conversation.
