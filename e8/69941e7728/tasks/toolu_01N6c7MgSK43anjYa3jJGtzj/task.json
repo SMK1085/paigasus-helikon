@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01N6c7MgSK43anjYa3jJGtzj",
+  "agent_id": "a29c9f54a8a7a6438",
+  "subagent_type": "general-purpose",
+  "task_description": "Implement Task 3: Temporal tests",
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 69608,
+    "cache_read_tokens": 619076,
+    "output_tokens": 4665,
+    "api_call_count": 9
+  },
+  "started_at": "2026-12-08T21:10:50.594443+01:00",
+  "completed_at": "2026-12-08T21:13:14.921375+01:00"
+}
