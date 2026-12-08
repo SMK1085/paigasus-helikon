@@ -176,18 +176,23 @@ impl Model for LiteLlmModel {
                                 continue;
                             }
                         };
-                        // Defensive: a backend failing mid-generation can emit
-                        // an error frame. Unverified — every reproducible
-                        // failure returns non-2xx JSON before the stream
-                        // opens. A JSON-null `error` — a shape several
+                        // A backend failing mid-generation emits an error
+                        // frame after the HTTP 200 status line. SMA-902
+                        // captured this frame from LiteLLM 1.112.3; it
+                        // carries the upstream HTTP status as a string in
+                        // `error.code`. A JSON-null `error` — a shape several
                         // OpenAI-compatible backends emit on an otherwise
                         // healthy chunk — is NOT an error: serde already maps
                         // `null` to `None` for `Option<T>`, and the explicit
                         // `is_null()` guard here is defense in depth against
                         // that invariant ever drifting.
-                        if chunk.error.as_ref().is_some_and(|e| !e.is_null()) {
+                        if let Some(err) = chunk.error.as_ref().filter(|e| !e.is_null()) {
                             yield Err(error_from_body(
-                                500, event.data.as_bytes(), None, &call_id, &content_type,
+                                status_from_code(err),
+                                event.data.as_bytes(),
+                                None,
+                                &call_id,
+                                &content_type,
                             ));
                             return;
                         }
@@ -386,9 +391,38 @@ fn error_from_body(
     )
 }
 
+/// The HTTP status that a mid-stream error object carries in its `code`.
+///
+/// LiteLLM sends the status as a string of three ASCII digits, for example
+/// `"429"`. A value in 400..=599 is the status. Anything else (a missing
+/// `code`, a number, a longer string, a value out of range) gives `500`.
+fn status_from_code(error: &serde_json::Value) -> u16 {
+    error
+        .get("code")
+        .and_then(serde_json::Value::as_str)
+        .filter(|c| c.len() == 3 && c.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|c| c.parse::<u16>().ok())
+        .filter(|s| (400..=599).contains(s))
+        .unwrap_or(500)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_from_code_cases() {
+        use serde_json::json;
+        assert_eq!(status_from_code(&json!({"code": "429"})), 429);
+        assert_eq!(status_from_code(&json!({"code": "500"})), 500);
+        assert_eq!(status_from_code(&json!({"code": "400"})), 400);
+        assert_eq!(status_from_code(&json!({"code": "600"})), 500);
+        assert_eq!(status_from_code(&json!({"code": "399"})), 500);
+        assert_eq!(status_from_code(&json!({"code": "4290"})), 500);
+        assert_eq!(status_from_code(&json!({"code": "abc"})), 500);
+        assert_eq!(status_from_code(&json!({"message": "x"})), 500);
+        assert_eq!(status_from_code(&json!({"code": 429})), 500);
+    }
 
     #[test]
     fn provider_and_model_getters() {

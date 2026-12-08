@@ -257,3 +257,68 @@ async fn captured_fragmented_name_stream_assembles_the_whole_name() {
     let args: String = calls.iter().map(|c| c.2.clone()).collect();
     assert_eq!(args, "{\"city\":\"Berlin\"}");
 }
+
+// ── SMA-902: in-band error frames ──────────────────────────────────────────
+//
+// The mid-stream error frame carries its HTTP status as a string in
+// `error.code`. The stream must map that code the way the HTTP path maps a
+// status, not report every frame as `Unavailable`.
+
+/// Text of every successful `TokenDelta` in `evs`, in order.
+fn deltas(evs: &[Result<ModelEvent, ModelError>]) -> Vec<&str> {
+    evs.iter()
+        .filter_map(|e| match e {
+            Ok(ModelEvent::TokenDelta { text }) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// CAPTURED fixture (LiteLLM 1.112.3, SMA-902): two content deltas, then an
+/// error frame whose `code` is `"429"`.
+#[tokio::test]
+async fn inband_rate_limit_frame_is_rate_limited() {
+    let evs = run(include_str!("fixtures/inband_error_rate_limit.txt")).await;
+
+    assert_eq!(deltas(&evs), ["Hel", "lo"], "got {evs:?}");
+    assert_eq!(evs.len(), 3, "two deltas then one error, got {evs:?}");
+    assert!(
+        matches!(
+            evs.last(),
+            Some(Err(ModelError::RateLimited {
+                retry_after_ms: None
+            }))
+        ),
+        "expected RateLimited with no retry-after, got {evs:?}"
+    );
+}
+
+/// HAND-AUTHORED from the key set of the SMA-902 capture, with `code` set to
+/// `"500"`.
+#[tokio::test]
+async fn inband_500_frame_is_unavailable() {
+    let evs = run(
+        "data: {\"error\": {\"message\": \"boom\", \"type\": \"internal_server_error\", \"param\": null, \"code\": \"500\"}}\n\n",
+    )
+    .await;
+
+    assert_eq!(evs.len(), 1, "got {evs:?}");
+    assert!(
+        matches!(evs[0], Err(ModelError::Unavailable)),
+        "expected Unavailable, got {evs:?}"
+    );
+}
+
+/// HAND-AUTHORED: the error object has no `code` key at all.
+#[tokio::test]
+async fn inband_frame_without_code_is_unavailable() {
+    let evs =
+        run("data: {\"error\": {\"message\": \"boom\", \"type\": \"x\", \"param\": null}}\n\n")
+            .await;
+
+    assert_eq!(evs.len(), 1, "got {evs:?}");
+    assert!(
+        matches!(evs[0], Err(ModelError::Unavailable)),
+        "expected Unavailable, got {evs:?}"
+    );
+}
