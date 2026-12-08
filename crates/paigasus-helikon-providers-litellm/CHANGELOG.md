@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- SMA-902 take the status of a mid-stream error frame from its `code` (3 digits, 400 to 599), else 500. A 429 frame now gives `ModelError::RateLimited`.
+
 ## [0.4.4](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-litellm-v0.4.3...paigasus-helikon-providers-litellm-v0.4.4) - 2026-12-08
 
 ### Other
