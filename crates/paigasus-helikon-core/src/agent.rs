@@ -866,12 +866,12 @@ where
                 }
             }
 
-            // Invoke, PostToolUse, then redaction (the final transform).
             // An approval handler can cancel the run: do not invoke.
             if run_cancel.is_cancelled() {
                 tracing::Span::current().record("paigasus.tool.not_run", true);
                 return ConcurrentOutcome::NotRun { call_id };
             }
+            // Invoke, PostToolUse, then redaction (the final transform).
             let outcome =
                 invoke_and_finalize(&tool, tool_ctx, args, interceptors, redact_output, secrets)
                     .await;

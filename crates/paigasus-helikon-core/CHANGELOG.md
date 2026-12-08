@@ -7,21 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- *(core)* SMA-903 fail the run when an agent with no tools and no handoffs gets a model turn with a tool call. Skip the hook and the permission check for a call to an unknown tool.
-
 ### Upgrade notes
 
 - A new variant, `AgentError::ToolCallsWithoutTools { tool_names }`, fails the run when an agent has no tools and no handoffs, but the model called tools. The tool calls do not run. The text is: `the agent has no tools and no handoffs, but the model called tools, so the tool calls were not run: <names>`. Before, the run sent `unknown tool` to the model and continued. The new variant is additive.
-- These agents now fail in this way: an agent with no tools and no handoffs, an `AgentAsTool` sub-agent (the parent sees a tool error), a workflow child, a single-member `SwarmAgent`, and an agent whose `ToolSource`s resolve to zero tools. An agent with an output type and no tools does not change, because it starts with the finalizing turn.
+- These agents now fail in this way:
+  - an agent with no tools and no handoffs
+  - an `AgentAsTool` sub-agent (the parent sees a tool error)
+  - a workflow child
+  - a single-member `SwarmAgent`
+  - an agent whose `ToolSource`s resolve to zero tools
+
+  An agent with an output type and no tools does not change. It starts with the finalizing turn.
 - A `Length`, `ContentFilter` or `MalformedOutput` turn keeps `AgentError::ToolCallsNotRun` or `AgentError::MalformedModelTurn`. An agent with `ToolChoice::None` keeps `AgentError::ToolCallsForbidden`. An agent with tools still gets `unknown tool: <name>` for an unknown name, and the run continues.
 - For a call to an unknown tool, there is now no `PreToolUse` hook, no permission check, no approval prompt and no `PermissionDenied` event. A `PreToolUse` deny reason does not reach the model for an unknown name. The model gets `unknown tool: <name>` at once. Before, a deny rule or a permission policy could give `permission denied: ...` for an unknown name.
 - `execute_tool_call` no longer runs the authorize step for an unknown tool.
-- A custom driver and a `DurableDriver` user must pass the same tool set to `TransitionCtx` and `AgentPlan::tool_defs` that the driver executes. If the sets differ, `transition()` can fail a run that the driver could run.
+- A custom driver and a `DurableDriver` user must pass one tool set to `TransitionCtx` and to `AgentPlan::tool_defs`. This set must be the set that the driver executes. If the sets differ, `transition()` can fail a run that the driver could run.
 - A streaming client can already have received `ToolCallDelta` events before `RunFailed`. On AG-UI, the client sees `TOOL_CALL_START`, `TOOL_CALL_ARGS` and `TOOL_CALL_END`, then `RUN_ERROR`.
 - On Temporal, `AgentError::ToolCallsWithoutTools` arrives as `AgentError::Other` with the same text, as `AgentError::ToolCallsForbidden` does.
-- The `transition()` change is replay-breaking for a Temporal run in progress. It affects a run whose agent has no tools and that already scheduled a tool activity for an unknown call. On replay, `transition()` now fails the run at that turn, so Temporal reports a non-determinism error. Before the upgrade, drain the in-flight runs, or use a blue-green task queue. See "Upgrade Discipline and Determinism" in the `paigasus-helikon-runtime-temporal` crate docs.
+- The `transition()` change is replay-breaking for a Temporal run in progress. It affects a run whose agent has no tools and that already scheduled a tool activity for an unknown call. On replay, `transition()` now fails the run at that turn. Temporal then reports a non-determinism error. Before the upgrade, drain the in-flight runs, or use a blue-green task queue. See "Upgrade Discipline and Determinism" in the `paigasus-helikon-runtime-temporal` crate docs.
 - The change to `execute_tool_call` is not replay-breaking. Temporal records the activity result, and a replay does not run the activity again.
 
 ## [0.9.3](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.2...paigasus-helikon-core-v0.9.3) - 2026-12-07
