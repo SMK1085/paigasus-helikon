@@ -403,7 +403,8 @@ depend on the OpenAI crate. The two crates do not share code today.
 No public API changes. All new items are `pub(crate)` or private. The
 behaviour changes (a typed variant in place of `Other`; a new `Other` text
 prefix for Responses; a WARN line without the message) are bug fixes. Commit
-types: `fix(providers-openai)` and `fix(providers-litellm)`. PR title scope:
+types: `fix(providers-openai)` and `fix(providers)` (the scope
+`providers-litellm` is not in `.versionrc`). PR title scope:
 `providers`. release-plz gives a patch bump to both crates and the facade
 cascade.
 
