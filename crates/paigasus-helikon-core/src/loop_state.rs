@@ -192,8 +192,8 @@ pub enum NextAction {
 /// one step. Doesn't carry user `Ctx` — that's the driver's concern.
 pub struct TransitionCtx<'a> {
     /// Tool definitions available this run. Pass the same tools that the
-    /// driver executes. When `tools` and `handoffs` are both empty, a model
-    /// turn with a tool call fails the run with
+    /// driver executes. When `tools` and `handoffs` are both empty, a
+    /// tool call on a complete `CallingModel` turn fails the run with
     /// [`AgentError::ToolCallsWithoutTools`].
     pub tools: &'a [ToolDef],
     /// Provider-tuning knobs. These settings also drive the
@@ -211,8 +211,8 @@ pub struct TransitionCtx<'a> {
     pub output: Option<&'a crate::OutputType>,
     /// Synthetic transfer-tool descriptors, one per handoff candidate. Empty
     /// when the agent has no handoffs. Pass the same handoffs that the driver
-    /// executes. When `tools` and `handoffs` are both empty, a model turn
-    /// with a tool call fails the run with
+    /// executes. When `tools` and `handoffs` are both empty, a tool call on
+    /// a complete `CallingModel` turn fails the run with
     /// [`AgentError::ToolCallsWithoutTools`].
     pub handoffs: &'a [crate::HandoffDef],
 }

@@ -76,7 +76,9 @@ pub struct AgentPlan {
     /// Tool definitions available this run.
     ///
     /// This field must hold the same tools that the worker executes. When it
-    /// is empty, a model turn with a tool call fails the run.
+    /// is empty, a tool call on a normal model turn fails the run. With an
+    /// output type, the run starts with the finalizing turn, which does not
+    /// use this rule.
     pub tool_defs: Vec<ToolDef>,
     /// Provider-tuning knobs.
     pub model_settings: ModelSettings,
