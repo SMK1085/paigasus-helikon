@@ -102,9 +102,11 @@ The rule judges the current turn and the earlier turns in two different ways.
   that it executes). An empty name (`""`, from a call with no name) is
   unknown, as in the executors.
 - **A call of an earlier turn** is **unknown** only when the conversation
-  holds a `ToolResult` with the same `call_id` whose `content` is exactly one
+  holds a `ToolResult` with the same `call_id` in the result group that
+  directly follows that turn. The `content` of the `ToolResult` is exactly one
   `ContentPart::Text` equal to `unknown tool: <name>`, with the call's own
-  name. Both executors make exactly this result for an unknown tool
+  name. The search covers only that group, because call ids can repeat across
+  turns. Both executors make exactly this result for an unknown tool
   (`agent.rs`, about line 805; `tool_exec.rs`, about line 63). Any other
   earlier call is known, also when no `ToolResult` for it exists (for
   example a deferred call).
