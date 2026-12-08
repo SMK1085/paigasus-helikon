@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01Ggt2UFaat5aJYXE8iBeDao",
+  "agent_id": "a7827a0fcf8e1e991",
+  "task_description": "Capture in-band SSE error shape",
+  "token_usage": {
+    "input_tokens": 54,
+    "cache_creation_tokens": 109366,
+    "cache_read_tokens": 2309372,
+    "output_tokens": 16210,
+    "api_call_count": 27
+  },
+  "started_at": "2026-12-08T20:15:12.465746+01:00",
+  "completed_at": "2026-12-08T20:27:03.863656+01:00"
+}
