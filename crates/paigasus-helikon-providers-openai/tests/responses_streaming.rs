@@ -355,6 +355,24 @@ async fn failed_event_terminates_stream_with_error() {
     );
 }
 
+/// SMA-902: `code: server_error` in `response.failed` maps to `Unavailable`.
+#[tokio::test]
+async fn failed_server_error_is_unavailable() {
+    let events = run(FAILED).await;
+    assert_eq!(
+        events.iter().filter(|r| r.is_err()).count(),
+        1,
+        "{events:#?}"
+    );
+    assert!(
+        matches!(
+            events.last(),
+            Some(Err(paigasus_helikon_core::ModelError::Unavailable))
+        ),
+        "{events:#?}"
+    );
+}
+
 /// `responses_failed.txt` has no trailing sentinel since SMA-585. The
 /// `response.failed` event alone must end the stream. This pins one `Err`
 /// and nothing after it.
@@ -622,8 +640,15 @@ async fn unknown_item_in_incomplete_is_ignored() {
 #[tokio::test]
 async fn unknown_item_in_failed_gives_server_message() {
     let events = run(UNKNOWN_ITEM_IN_FAILED).await;
+    // SMA-902: code server_error now maps to Unavailable, so the message text is not kept.
+    assert!(
+        matches!(
+            events.last(),
+            Some(Err(paigasus_helikon_core::ModelError::Unavailable))
+        ),
+        "{events:#?}"
+    );
     let text = last_err_text(&events);
-    assert!(text.contains("upstream model unavailable"), "{text}");
     assert!(
         !text.starts_with("malformed openai stream event:"),
         "{text}"
