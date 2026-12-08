@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "76f58a410d0d",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-908-an-agent-with-tools-can-call-an-unknown-tool",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "crates/paigasus-helikon-core/tests/transition_unit.rs",
+    "crates/paigasus-helikon-runtime-temporal/src/driver.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/76/f58a410d0d/0/metadata.json",
+      "transcript": "/76/f58a410d0d/0/full.jsonl",
+      "compact_transcript": "/76/f58a410d0d/0/transcript.jsonl",
+      "content_hash": "/76/f58a410d0d/0/content_hash.txt",
+      "prompt": "/76/f58a410d0d/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 24,
+    "cache_creation_tokens": 20509,
+    "cache_read_tokens": 2276809,
+    "output_tokens": 9598,
+    "api_call_count": 9,
+    "subagent_tokens": {
+      "input_tokens": 68,
+      "cache_creation_tokens": 265967,
+      "cache_read_tokens": 3246225,
+      "output_tokens": 34537,
+      "api_call_count": 34
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 43,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 43,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
