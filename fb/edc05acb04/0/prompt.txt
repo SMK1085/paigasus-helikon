@@ -1,0 +1,51 @@
+<agent-message from="a46cc3d261a657240">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE_WITH_CONCERNS
+  Commit: 3250cfd1 refactor(providers-openai): SMA-902 share one api error classifier for http and stream errors
+  Tests: RED seen (9 compile errors, missing items). GREEN: `cargo test -p paigasus-helikon-providers-openai` all pass (223 lib tests plus all other binaries). fmt and clippy `-D warnings` (workspace, all features, all targets) are clean.
+  Concerns: `ErrorOrigin::Stream` and `inband_status` have no caller yet, so clippy raised dead_code. I put `#[allow(dead_code)]` on both, each with the comment "SMA-902: ... remove this allow then". The later tasks that add the callers must remove these two allows.
+  Changed files: crates/paigasus-helikon-providers-openai/src/error.rs and src/backend/responses.rs. `gate_stream_error` now calls `model_error_kind`.
+  Report: /Users/smaschek/dev/paigasus/paigasus-helikon/.claude/worktrees/sma-902/.superpowers/sdd/2026-12-08-sma-902-openai-chat-inband-error/task-1-report.md
+</agent-message>
+
+---
+
+<agent-message from="a851cde233c5ffc6c">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ### Spec Compliance
+  - ✅ Spec compliant. I checked each global constraint against the diff.
+    - Rule order in `classify_api_error` (src/error.rs:60-72) matches the spec: 5xx → Unavailable, 429 → RateLimited, `context_length_exceeded` → ContextLengthExceeded, `content_filter` → Refused, 401/403 → Refused, else Other. The `content_filter` and 401/403 rules share one `if`. Both return `Refused { reason: message }`, so the result is the same.
+    - The three `Other` texts match the spec exactly (error.rs:75-83).
+    - `inband_status` (error.rs:99-125) implements rules 1-4 in order, with the exact-3-digits and 400..=599 check, and returns None otherwise.
+    - `model_error_kind` has the required names and the `_ => "unknown"` wildcard. `gate_stream_error` now calls it, and the logged value still holds only the kind and length.
+    - `map_api_error_response` keeps its signature and delegates with `ErrorOrigin::Http(resp.status_code)`.
+    - The new items are `pub(crate)`, so there is no public API change.
+    - I added no logging, so no log line holds a server message, type or code.
+    - Existing `maps_*` tests are untouched. The call site `map_error_status` (transport.rs:98) is unchanged, and `resp.status_code` is a `reqwest::StatusCode`.
+  - ⚠️ Cannot verify from diff: the implementer's report that the full crate tests, clippy and fmt pass. I did not re-run them, as instructed.
+  
+  ### Strengths
+  - A single classifier serves both the HTTP and stream paths. Making `ErrorOrigin::Http` carry a non-optional status makes "HTTP with no status" unrepresentable.
+  - The tests match the brief, and they are real behavior checks.
+    - They cover precedence (a 500 status beats `content_filter`; a 500 status beats `context_length_exceeded`).
+    - They cover the digit-parse edge cases (`4290`, `099`, ` 429`, empty string).
+    - They check the exact `Other` message text.
+  - The module and function docs are updated for the new rule order.
+  - `#[allow(dead_code)]` is used narrowly and carries a "remove in a later task" note.
+  
+  ### Issues
+  #### Critical (Must Fix)
+  None.
+  
+  #### Important (Should Fix)
+  None.
+  
+  #### Minor (Nice to Have)
+  - This is a behavior change on the HTTP path, and it is spec-mandated, not a defect. A 5xx or 429 response whose body carries `context_length_exceeded` or `content_filter` used to map to `ContextLengthExceeded` or `Refused`. It now maps to `Unavailable` or `RateLimited`. No test pins this for `Http` origin. The stream tests cover the order only for `Stream(Some(..))`. One HTTP-origin precedence test would lock it in.
+  - `model_error_kind_names` covers 4 of the 7 named variants. It does not cover `Refused`, `Rejected`, `Transport`, or the `unknown` wildcard.
+  - The two `#[allow(dead_code)]` attributes (`ErrorOrigin::Stream`, `inband_status`) are intentional here, but they must be removed in the task that adds the stream callers.
+  
+  ### Assessment
+  **Task quality:** Approved
+  **Reasoning:** The implementation matches the spec's rule order, status table, error texts and visibility constraints exactly. The existing HTTP tests and the transport call site are unaffected, and the new tests assert real behavior. Only minor coverage gaps remain.
+</agent-message>

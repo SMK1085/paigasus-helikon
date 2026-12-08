@@ -1,0 +1,50 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "fbedc05acb04",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-902-openai-chat-stream-map-an-in-band-error",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-openai/src/backend/inband.rs",
+    "crates/paigasus-helikon-providers-openai/src/backend/mod.rs",
+    "crates/paigasus-helikon-providers-openai/src/error.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/fb/edc05acb04/0/metadata.json",
+      "transcript": "/fb/edc05acb04/0/full.jsonl",
+      "compact_transcript": "/fb/edc05acb04/0/transcript.jsonl",
+      "content_hash": "/fb/edc05acb04/0/content_hash.txt",
+      "prompt": "/fb/edc05acb04/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 22,
+    "cache_creation_tokens": 12560,
+    "cache_read_tokens": 2247558,
+    "output_tokens": 5579,
+    "api_call_count": 9,
+    "subagent_tokens": {
+      "input_tokens": 24,
+      "cache_creation_tokens": 140745,
+      "cache_read_tokens": 824561,
+      "output_tokens": 9885,
+      "api_call_count": 12
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 34,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 34,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
