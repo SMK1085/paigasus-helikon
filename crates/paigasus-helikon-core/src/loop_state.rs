@@ -195,6 +195,13 @@ pub struct TransitionCtx<'a> {
     /// driver executes. When `tools` and `handoffs` are both empty, a
     /// tool call on a complete `CallingModel` turn fails the run with
     /// [`AgentError::ToolCallsWithoutTools`].
+    ///
+    /// [`transition`] reads the earlier tool turns in `conversation` to count
+    /// turns with only unknown tool calls. After 3 such turns in sequence the
+    /// run fails with [`AgentError::UnknownToolCallsRepeated`]. The driver
+    /// must append the items of the current turn before it calls
+    /// [`transition`], and must keep the `ToolResult` items, with the
+    /// `unknown tool: <name>` text of the executors, in the conversation.
     pub tools: &'a [ToolDef],
     /// Provider-tuning knobs. These settings also drive the
     /// `ToolChoice::None` rule, so a driver must pass the settings it built
@@ -205,6 +212,13 @@ pub struct TransitionCtx<'a> {
     /// The driver's accumulated conversation so far. The driver
     /// appends incoming items before calling [`transition`] and passes
     /// the slice in — [`transition`] reads but never mutates.
+    ///
+    /// [`transition`] reads the earlier tool turns in `conversation` to count
+    /// turns with only unknown tool calls. After 3 such turns in sequence the
+    /// run fails with [`AgentError::UnknownToolCallsRepeated`]. The driver
+    /// must append the items of the current turn before it calls
+    /// [`transition`], and must keep the `ToolResult` items, with the
+    /// `unknown tool: <name>` text of the executors, in the conversation.
     pub conversation: &'a [Item],
     /// Structured-output type, when the agent configured one. Drives the
     /// constrained finalizing turn and output validation.
@@ -375,6 +389,20 @@ fn transition_inner(
                 && items.iter().any(|i| matches!(i, Item::ToolCall { .. })) =>
         {
             let err = AgentError::ToolCallsWithoutTools {
+                tool_names: tool_call_names(&items),
+            };
+            fail_turn(&items, err)
+        }
+        // The model called only unknown tools on 3 turns in sequence. Fail the
+        // run and run no call. Invariant: the driver appends the current turn to
+        // `ctx.conversation` before it calls `transition()`, and keeps the
+        // `ToolResult` items with the text of the executors. If it does not, the
+        // count stays at 1 and this arm never fires.
+        (LoopState::CallingModel { .. }, TransitionInput::ModelResponse { items, .. })
+            if unknown_only_turns(&items, ctx) >= UNKNOWN_TOOL_TURN_LIMIT =>
+        {
+            let err = AgentError::UnknownToolCallsRepeated {
+                turns: UNKNOWN_TOOL_TURN_LIMIT,
                 tool_names: tool_call_names(&items),
             };
             fail_turn(&items, err)
@@ -812,6 +840,106 @@ fn flatten_text(content: &[ContentPart]) -> String {
         })
         .collect::<Vec<_>>()
         .join("")
+}
+
+/// The number of turns in sequence with only unknown tool calls after which
+/// the run fails with `AgentError::UnknownToolCallsRepeated`.
+const UNKNOWN_TOOL_TURN_LIMIT: u32 = 3;
+
+/// True when the earlier call `call_id` named `name` got the executors' result
+/// for an unknown tool: exactly one text part, `unknown tool: <name>`.
+fn is_recorded_unknown(conversation: &[Item], call_id: &str, name: &str) -> bool {
+    conversation.iter().any(|i| match i {
+        Item::ToolResult {
+            call_id: id,
+            content,
+        } if id == call_id => {
+            matches!(
+                content.as_slice(),
+                [ContentPart::Text { text }] if *text == format!("unknown tool: {name}")
+            )
+        }
+        _ => false,
+    })
+}
+
+/// The number of model turns in sequence, at the end of the conversation, in
+/// which every tool call is unknown. The current turn (`items`) counts. The
+/// result is 0 when `items` holds no tool call or a known call, else 1 to
+/// `UNKNOWN_TOOL_TURN_LIMIT`.
+///
+/// A call of the current turn is known when `ctx.tools` or `ctx.handoffs` name
+/// it. A call of an earlier turn is unknown only when its recorded
+/// `ToolResult` is the executors' unknown-tool text. The walk fails open: a
+/// conversation that does not end with the current turn gives 1.
+fn unknown_only_turns(items: &[Item], ctx: &TransitionCtx<'_>) -> u32 {
+    let mut any_call = false;
+    for item in items {
+        if let Item::ToolCall { name, .. } = item {
+            any_call = true;
+            let known = ctx.tools.iter().any(|t| &t.name == name)
+                || ctx.handoffs.iter().any(|h| &h.tool_name == name);
+            if known {
+                return 0;
+            }
+        }
+    }
+    if !any_call {
+        return 0;
+    }
+    let conv = ctx.conversation;
+    // The current turn is the segment after the last `ToolResult`.
+    let Some(last_result) = conv
+        .iter()
+        .rposition(|i| matches!(i, Item::ToolResult { .. }))
+    else {
+        return 1;
+    };
+    let trailing = &conv[last_result + 1..];
+    let is_input = |i: &Item| matches!(i, Item::UserMessage { .. } | Item::System { .. });
+    if trailing.is_empty() || trailing.iter().any(is_input) {
+        return 1;
+    }
+    let earlier = &conv[..=last_result];
+    // Split `earlier` into segments. Each segment ends before a group of
+    // consecutive `ToolResult` items.
+    let mut segments: Vec<&[Item]> = Vec::new();
+    let mut start = 0;
+    let mut idx = 0;
+    while idx < earlier.len() {
+        if matches!(earlier[idx], Item::ToolResult { .. }) {
+            segments.push(&earlier[start..idx]);
+            while idx < earlier.len() && matches!(earlier[idx], Item::ToolResult { .. }) {
+                idx += 1;
+            }
+            start = idx;
+        } else {
+            idx += 1;
+        }
+    }
+    let mut count = 1;
+    for segment in segments.iter().rev() {
+        if count >= UNKNOWN_TOOL_TURN_LIMIT {
+            break;
+        }
+        let mut has_call = false;
+        for item in *segment {
+            if let Item::ToolCall { call_id, name, .. } = item {
+                has_call = true;
+                if !is_recorded_unknown(conv, call_id, name) {
+                    return count;
+                }
+            }
+        }
+        if !has_call {
+            break;
+        }
+        count += 1;
+        if segment.iter().any(is_input) {
+            break;
+        }
+    }
+    count.min(UNKNOWN_TOOL_TURN_LIMIT)
 }
 
 /// Names of the tool calls in a model turn, in order.

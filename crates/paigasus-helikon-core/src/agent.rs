@@ -2041,6 +2041,17 @@ pub enum AgentError {
         tool_names: Vec<String>,
     },
 
+    /// The model called only unknown tools on 3 turns in sequence. The loop
+    /// fails the run and does not run the tool calls of the last turn.
+    #[error("the model called only unknown tools on {turns} turns in sequence, so the run stopped and the last tool calls were not run: {}", crate::model::cap_names(.tool_names))]
+    #[non_exhaustive]
+    UnknownToolCallsRepeated {
+        /// The number of turns in sequence with only unknown tool calls.
+        turns: u32,
+        /// The names of the unknown tool calls of the last turn.
+        tool_names: Vec<String>,
+    },
+
     /// Escape hatch.
     #[error(transparent)]
     Other(#[from] anyhow::Error),
