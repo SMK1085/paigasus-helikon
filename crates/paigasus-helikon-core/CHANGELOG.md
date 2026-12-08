@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.4](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.3...paigasus-helikon-core-v0.9.4) - 2026-12-08
+
+### Fixed
+
+- *(core)* SMA-903 fail a no-tools run on a tool call and skip checks for unknown tools ([#458](https://github.com/SMK1085/paigasus-helikon/pull/458))
+
 ### Upgrade notes
 
 - A new variant, `AgentError::ToolCallsWithoutTools { tool_names }`, fails the run when an agent has no tools and no handoffs, but the model called tools. The tool calls do not run. The text is: `the agent has no tools and no handoffs, but the model called tools, so the tool calls were not run: <names>`. Before, the run sent `unknown tool` to the model and continued. The new variant is additive.
