@@ -60,10 +60,13 @@ The affected agent now follows the same rules as an agent with tools:
   transfer tools. This is one extra call with no benefit, but it is the same as
   for an agent with tools and `ToolChoice::None`. I keep one rule, not a
   special case.
-- `ToolChoice::Required` or `ToolChoice::Tool(..)`: before the fix,
-  `constrained_settings` cleared these. Now the first turn sends them, so the
-  model must call a transfer tool, and every run hands off. This is what the
-  setting asks for. The upgrade note states it.
+- `ToolChoice::Required` or `ToolChoice::Tool { name }`: before the fix,
+  `constrained_settings` cleared these. Now the first turn sends them. With
+  `Required`, or a `Tool { name }` that names a transfer tool, the model must
+  call a transfer tool, and every run hands off. This is what the setting asks
+  for. A `Tool { name }` that names a different tool fails the first request
+  on Bedrock and Gemini, because the first turn does not declare that tool.
+  The upgrade note states both cases.
 
 ### Tests
 
@@ -124,8 +127,9 @@ The upgrade note says this.
   `MaxTurnsExceeded`. Before, it went to the repair turn.
 - After a handoff, the target's answer is the final output of the run. The
   parent's output type does not apply. `collect_typed::<ParentT>()` fails with
-  `collect_typed: failed to deserialize final output` when the target has no
-  output type or a different one. Use `collect()`, or give each target the
+  `collect_typed: failed to deserialize final output` when the target's answer
+  does not deserialize into `ParentT`. The usual cause is a target with no
+  output type or an incompatible one. Use `collect()`, or give each target the
   same output type.
 - Composite agents with this configuration change too: `SwarmAgent` members
   (the swarm adds full-mesh handoffs, so a member can now hand off and another

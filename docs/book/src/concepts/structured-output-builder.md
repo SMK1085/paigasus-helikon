@@ -140,8 +140,8 @@ failure) surfaces `AgentError::Other`.
 
 After a handoff, the answer of the target agent is the final output of the
 run. The output type of the parent does not apply. `collect_typed::<T>()`
-fails if the answer of the target does not deserialize into `T`, for example
-when the target has no output type or an incompatible one. Use `collect()`, or
+fails if the answer of the target does not deserialize into `T`. This happens,
+for example, when the target has no output type or an incompatible one. Use `collect()`, or
 give each target the same output type.
 
 ### Strict-mode schema normalization
