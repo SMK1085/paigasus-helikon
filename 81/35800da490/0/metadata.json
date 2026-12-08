@@ -45,14 +45,14 @@
     "subagent_tokens_complete": true
   },
   "redaction": {
-    "replacements": 24,
+    "replacements": 28,
     "layers": {
       "betterleaks": 0,
       "connection_string": 0,
       "credential_key": 0,
       "credential_value": 0,
       "credentialed_uri": 0,
-      "entropy": 24,
+      "entropy": 28,
       "key_context": 0,
       "provider_token": 0,
       "shell_stdin": 0
@@ -110,6 +110,68 @@
       "collapse": {
         "target": "tool_pair",
         "label": "Skill: superpowers:brainstorming",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_019sxKVaYdhdBM7HtELSpmNC",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:writing-plans"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "6377c101c025",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 642,
+        "end": 643,
+        "entry_ids": [
+          "23b916d8-9a4a-47f4-be66-8d7a5b6fdddf"
+        ],
+        "tool_use_id": "toolu_019sxKVaYdhdBM7HtELSpmNC"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_019sxKVaYdhdBM7HtELSpmNC"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:writing-plans",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01NUFAqpMD8dr1VAMXjxyXao",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:subagent-driven-development"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "6377c101c025",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 752,
+        "end": 753,
+        "entry_ids": [
+          "66411312-90c6-4b3c-8b9f-f299beaf1add"
+        ],
+        "tool_use_id": "toolu_01NUFAqpMD8dr1VAMXjxyXao"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01NUFAqpMD8dr1VAMXjxyXao"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:subagent-driven-development",
         "default_collapsed": true
       }
     }
