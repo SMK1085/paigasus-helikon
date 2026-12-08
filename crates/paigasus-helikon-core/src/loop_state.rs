@@ -191,7 +191,10 @@ pub enum NextAction {
 /// What [`transition`] needs to know about the agent and config for
 /// one step. Doesn't carry user `Ctx` — that's the driver's concern.
 pub struct TransitionCtx<'a> {
-    /// Tool definitions available this run.
+    /// Tool definitions available this run. Pass the same tools that the
+    /// driver executes. When `tools` and `handoffs` are both empty, a model
+    /// turn with a tool call fails the run with
+    /// [`AgentError::ToolCallsWithoutTools`].
     pub tools: &'a [ToolDef],
     /// Provider-tuning knobs. These settings also drive the
     /// `ToolChoice::None` rule, so a driver must pass the settings it built
@@ -207,7 +210,10 @@ pub struct TransitionCtx<'a> {
     /// constrained finalizing turn and output validation.
     pub output: Option<&'a crate::OutputType>,
     /// Synthetic transfer-tool descriptors, one per handoff candidate. Empty
-    /// when the agent has no handoffs.
+    /// when the agent has no handoffs. Pass the same handoffs that the driver
+    /// executes. When `tools` and `handoffs` are both empty, a model turn
+    /// with a tool call fails the run with
+    /// [`AgentError::ToolCallsWithoutTools`].
     pub handoffs: &'a [crate::HandoffDef],
 }
 
@@ -354,6 +360,21 @@ fn transition_inner(
                 && items.iter().any(|i| matches!(i, Item::ToolCall { .. })) =>
         {
             let err = AgentError::ToolCallsForbidden {
+                tool_names: tool_call_names(&items),
+            };
+            fail_turn(&items, err)
+        }
+        // An agent with no tools and no handoffs cannot run a tool call. Fail
+        // the run and run no call. Invariant: the driver passes the same tools
+        // and handoffs to `TransitionCtx` that it executes. An agent with an
+        // output type and no tools never reaches this arm: its `Start` goes to
+        // `Finalizing`.
+        (LoopState::CallingModel { .. }, TransitionInput::ModelResponse { items, .. })
+            if ctx.tools.is_empty()
+                && ctx.handoffs.is_empty()
+                && items.iter().any(|i| matches!(i, Item::ToolCall { .. })) =>
+        {
+            let err = AgentError::ToolCallsWithoutTools {
                 tool_names: tool_call_names(&items),
             };
             fail_turn(&items, err)

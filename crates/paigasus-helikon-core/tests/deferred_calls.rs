@@ -361,6 +361,7 @@ async fn unknown_tool_is_not_deferred() {
             tool_turn(&[("call_g", "ghost")], None),
             text_turn("done"),
         ]))
+        .shared_tool(MockTool::new("b", serde_json::json!({"ok": "b"})) as Arc<dyn Tool<()>>)
         .build();
     let ctx = RunContext::ephemeral(())
         .with_deferred_tool_calls(true)

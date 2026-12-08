@@ -2041,6 +2041,15 @@ pub enum AgentError {
         tool_names: Vec<String>,
     },
 
+    /// The agent has no tools and no handoffs, but the model turn held a tool
+    /// call. The loop fails the run and does not run the tool calls.
+    #[error("the agent has no tools and no handoffs, but the model called tools, so the tool calls were not run: {}", crate::model::cap_names(.tool_names))]
+    #[non_exhaustive]
+    ToolCallsWithoutTools {
+        /// Names of the tool calls the loop did not run.
+        tool_names: Vec<String>,
+    },
+
     /// Escape hatch.
     #[error(transparent)]
     Other(#[from] anyhow::Error),
