@@ -1,0 +1,35 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "83eb27555b51",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-908-an-agent-with-tools-can-call-an-unknown-tool",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "crates/paigasus-helikon-core/CHANGELOG.md",
+    "docs/book/src/concepts/agent-loop.md",
+    "docs/superpowers/specs/2026-12-08-sma-908-repeated-unknown-tool-calls-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/83/eb27555b51/0/metadata.json",
+      "transcript": "/83/eb27555b51/0/full.jsonl",
+      "compact_transcript": "/83/eb27555b51/0/transcript.jsonl",
+      "content_hash": "/83/eb27555b51/0/content_hash.txt",
+      "prompt": "/83/eb27555b51/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 43,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 43,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
