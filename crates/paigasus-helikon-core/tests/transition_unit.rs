@@ -1642,3 +1642,564 @@ fn output_type_without_tools_starts_finalizing() {
     );
     assert_matches!(outcome.next_state, LoopState::Finalizing { .. });
 }
+
+// --- SMA-908: a run fails after three turns in sequence with only unknown tool calls. ---
+
+fn call(id: &str, name: &str) -> Item {
+    Item::ToolCall {
+        call_id: id.into(),
+        name: name.into(),
+        args: serde_json::json!({}),
+    }
+}
+
+fn result(id: &str, text: &str) -> Item {
+    Item::ToolResult {
+        call_id: id.into(),
+        content: vec![ContentPart::Text { text: text.into() }],
+    }
+}
+
+/// One earlier turn with only the unknown call `name`.
+fn unknown_round(id: &str, name: &str) -> Vec<Item> {
+    vec![call(id, name), result(id, &format!("unknown tool: {name}"))]
+}
+
+/// One earlier turn with a call to the registered tool `search`.
+fn known_round(id: &str) -> Vec<Item> {
+    vec![call(id, "search"), result(id, "found")]
+}
+
+fn user(text: &str) -> Item {
+    Item::UserMessage {
+        content: vec![ContentPart::Text { text: text.into() }],
+    }
+}
+
+fn assistant(text: &str) -> Item {
+    Item::AssistantMessage {
+        content: vec![ContentPart::Text { text: text.into() }],
+        agent: Some("test".into()),
+    }
+}
+
+/// Run `transition` on the model response `current`, with `earlier` items
+/// before it in the conversation. The caller supplies the whole `earlier`
+/// layout, including any `user("go")` item. Only `run_unknown` adds that item.
+#[allow(clippy::too_many_arguments)]
+fn unknown_turn_outcome(
+    earlier: Vec<Item>,
+    current: Vec<Item>,
+    finish: FinishReason,
+    max_turns: u32,
+    turn: u32,
+    tools: &[ToolDef],
+    handoffs: &[HandoffDef],
+    settings: &ModelSettings,
+) -> paigasus_helikon_core::TransitionOutcome {
+    let mut conversation = earlier;
+    conversation.extend(current.iter().cloned());
+    let ctx = TransitionCtx {
+        tools,
+        model_settings: settings,
+        max_turns,
+        conversation: &conversation,
+        output: None,
+        handoffs,
+    };
+    let state = LoopState::CallingModel {
+        turn,
+        usage: TokenUsage::default(),
+    };
+    transition(
+        &state,
+        TransitionInput::ModelResponse {
+            items: current,
+            usage: TokenUsage::default(),
+            finish_reason: finish,
+        },
+        &ctx,
+    )
+}
+
+fn run_unknown(
+    earlier: Vec<Vec<Item>>,
+    current: Vec<Item>,
+) -> paigasus_helikon_core::TransitionOutcome {
+    let mut conv = vec![user("go")];
+    for round in earlier {
+        conv.extend(round);
+    }
+    unknown_turn_outcome(
+        conv,
+        current,
+        FinishReason::ToolCalls,
+        16,
+        2,
+        one_tool(),
+        &[],
+        &ModelSettings::new(),
+    )
+}
+
+fn assert_repeated(outcome: &paigasus_helikon_core::TransitionOutcome, names: &[&str]) {
+    match &outcome.next_state {
+        LoopState::Failed(AgentError::UnknownToolCallsRepeated {
+            turns, tool_names, ..
+        }) => {
+            assert_eq!(*turns, 3);
+            assert_eq!(tool_names, names);
+        }
+        other => panic!("expected UnknownToolCallsRepeated, got {other:?}"),
+    }
+    assert_matches!(&outcome.next_action, NextAction::Terminate);
+}
+
+fn assert_fans_out(outcome: &paigasus_helikon_core::TransitionOutcome) {
+    assert_matches!(&outcome.next_state, LoopState::ExecutingTools { .. });
+}
+
+#[test]
+fn unknown_turns_third_turn_fails() {
+    let outcome = run_unknown(
+        vec![unknown_round("c1", "x"), unknown_round("c2", "x")],
+        vec![assistant("hm"), call("c3", "x")],
+    );
+    assert_repeated(&outcome, &["x"]);
+    let kinds: Vec<&AgentEvent> = outcome.events.iter().collect();
+    assert_eq!(kinds.len(), 3);
+    assert_matches!(kinds[0], AgentEvent::ModelUsage { .. });
+    assert_matches!(kinds[1], AgentEvent::MessageOutput { .. });
+    assert_matches!(kinds[2], AgentEvent::RunFailed { .. });
+    assert!(!outcome
+        .events
+        .iter()
+        .any(|e| matches!(e, AgentEvent::ToolCallItem { .. })));
+}
+
+#[test]
+fn unknown_turns_second_turn_fans_out() {
+    let outcome = run_unknown(vec![unknown_round("c1", "x")], vec![call("c2", "x")]);
+    assert_fans_out(&outcome);
+}
+
+#[test]
+fn unknown_turns_known_call_resets() {
+    let outcome = run_unknown(
+        vec![unknown_round("c1", "x"), unknown_round("c2", "x")],
+        vec![call("c3", "search")],
+    );
+    assert_fans_out(&outcome);
+}
+
+#[test]
+fn unknown_turns_mixed_turn_fans_out() {
+    let outcome = run_unknown(
+        vec![unknown_round("c1", "x"), unknown_round("c2", "x")],
+        vec![call("c3", "search"), call("c4", "x")],
+    );
+    assert_fans_out(&outcome);
+}
+
+#[test]
+fn unknown_turns_known_round_in_between_resets() {
+    let outcome = run_unknown(
+        vec![
+            unknown_round("c1", "x"),
+            unknown_round("c2", "x"),
+            known_round("c3"),
+            unknown_round("c4", "x"),
+        ],
+        vec![call("c5", "x")],
+    );
+    assert_fans_out(&outcome);
+}
+
+#[test]
+fn unknown_turns_user_message_resets() {
+    let outcome = run_unknown(
+        vec![
+            unknown_round("c1", "x"),
+            unknown_round("c2", "x"),
+            vec![user("again")],
+        ],
+        vec![call("c3", "x")],
+    );
+    assert_fans_out(&outcome);
+}
+
+#[test]
+fn unknown_turns_injected_user_after_results_resets() {
+    let outcome = run_unknown(
+        vec![
+            unknown_round("c1", "x"),
+            unknown_round("c2", "x"),
+            vec![user("inject")],
+            unknown_round("c3", "x"),
+        ],
+        vec![call("c4", "x")],
+    );
+    assert_fans_out(&outcome);
+}
+
+#[test]
+fn unknown_turns_system_item_in_counted_segment_stops_walk() {
+    let outcome = run_unknown(
+        vec![
+            unknown_round("c1", "x"),
+            vec![
+                Item::System {
+                    content: vec![ContentPart::Text { text: "sys".into() }],
+                },
+                call("c2", "x"),
+                result("c2", "unknown tool: x"),
+            ],
+        ],
+        vec![call("c3", "x")],
+    );
+    assert_fans_out(&outcome);
+}
+
+#[test]
+fn unknown_turns_assistant_text_after_call_still_counts() {
+    let round = |id: &str| {
+        vec![
+            call(id, "x"),
+            assistant("after"),
+            result(id, "unknown tool: x"),
+        ]
+    };
+    let outcome = run_unknown(vec![round("c1"), round("c2")], vec![call("c3", "x")]);
+    assert_repeated(&outcome, &["x"]);
+}
+
+#[test]
+fn unknown_turns_renamed_tool_with_real_result_is_known() {
+    let outcome = run_unknown(
+        vec![
+            vec![call("c1", "old"), result("c1", "42")],
+            unknown_round("c2", "x"),
+        ],
+        vec![call("c3", "x")],
+    );
+    assert_fans_out(&outcome);
+}
+
+#[test]
+fn unknown_turns_result_from_another_turn_is_not_used() {
+    // Call ids can repeat across turns. The older turn calls "x" as "c1" and
+    // gets a real result. The newer turn reuses the id "c1" and gets the
+    // unknown-tool result. The older call must be judged only against its own
+    // result group, so it is known and the count stops at 2. A search of the
+    // whole conversation would find the newer "c1" result, count 3 and fail.
+    let outcome = run_unknown(
+        vec![
+            vec![call("c1", "x"), result("c1", "42")],
+            unknown_round("c1", "x"),
+        ],
+        vec![call("c3", "x")],
+    );
+    assert_fans_out(&outcome);
+}
+
+#[test]
+fn unknown_turns_call_without_result_is_known() {
+    // Two unknown rounds (c0, c2) surround the deferred call "c1", which has no
+    // result. "c1" and "c2" share one segment, and "c1" is known because it has
+    // no recorded unknown result. The walk stops there: count 1. If a missing
+    // result counted as unknown, the count would reach 3 and the run would fail.
+    let outcome = run_unknown(
+        vec![
+            unknown_round("c0", "x"),
+            vec![call("c1", "x")],
+            unknown_round("c2", "x"),
+        ],
+        vec![call("c3", "x")],
+    );
+    assert_fans_out(&outcome);
+}
+
+#[test]
+fn unknown_turns_result_text_must_name_the_call() {
+    let outcome = run_unknown(
+        vec![
+            vec![call("c1", "x"), result("c1", "unknown tool: y")],
+            unknown_round("c2", "x"),
+        ],
+        vec![call("c3", "x")],
+    );
+    assert_fans_out(&outcome);
+}
+
+#[test]
+fn unknown_turns_resume_layout_fans_out() {
+    let outcome = run_unknown(
+        vec![known_round("c1"), unknown_round("c2", "x")],
+        vec![call("c3", "x")],
+    );
+    assert_fans_out(&outcome);
+}
+
+#[test]
+fn unknown_turns_empty_input_continuation_fails() {
+    // Pins the documented behaviour (spec 5.2): a text answer does not end the
+    // sequence for a continuation with no new input. The earlier run ended with
+    // a text answer, and the current turn is the first turn of the next run.
+    let outcome = unknown_turn_outcome(
+        [
+            vec![user("go")],
+            unknown_round("c1", "x"),
+            unknown_round("c2", "x"),
+            vec![assistant("I cannot find that tool.")],
+        ]
+        .concat(),
+        vec![call("c3", "x")],
+        FinishReason::ToolCalls,
+        16,
+        2,
+        one_tool(),
+        &[],
+        &ModelSettings::new(),
+    );
+    assert_repeated(&outcome, &["x"]);
+}
+
+#[test]
+fn unknown_turns_conversation_without_current_turn_fails_open() {
+    // The conversation ends with a text answer. It does not hold the current
+    // turn, so the walk must not count the two earlier turns.
+    let settings = ModelSettings::new();
+    let conversation: Vec<Item> = [
+        vec![user("go")],
+        unknown_round("c1", "x"),
+        unknown_round("c2", "x"),
+        vec![assistant("I cannot find that tool.")],
+    ]
+    .concat();
+    let state = LoopState::CallingModel {
+        turn: 2,
+        usage: TokenUsage::default(),
+    };
+    let outcome = transition(
+        &state,
+        TransitionInput::ModelResponse {
+            items: vec![call("c3", "x")],
+            usage: TokenUsage::default(),
+            finish_reason: FinishReason::ToolCalls,
+        },
+        &ctx_with(16, &conversation, &settings),
+    );
+    assert_fans_out(&outcome);
+}
+
+#[test]
+fn unknown_turns_empty_conversation_fans_out() {
+    let settings = ModelSettings::new();
+    let conversation = vec![];
+    let state = LoopState::CallingModel {
+        turn: 2,
+        usage: TokenUsage::default(),
+    };
+    let outcome = transition(
+        &state,
+        TransitionInput::ModelResponse {
+            items: vec![call("c3", "x")],
+            usage: TokenUsage::default(),
+            finish_reason: FinishReason::ToolCalls,
+        },
+        &ctx_with(16, &conversation, &settings),
+    );
+    assert_fans_out(&outcome);
+
+    // The conversation does not hold the current turn: it ends with a result.
+    let conversation: Vec<Item> = [
+        vec![user("go")],
+        unknown_round("c1", "x"),
+        unknown_round("c2", "x"),
+    ]
+    .concat();
+    let outcome = transition(
+        &state,
+        TransitionInput::ModelResponse {
+            items: vec![call("c3", "x")],
+            usage: TokenUsage::default(),
+            finish_reason: FinishReason::ToolCalls,
+        },
+        &ctx_with(16, &conversation, &settings),
+    );
+    assert_fans_out(&outcome);
+}
+
+#[test]
+fn unknown_turns_all_finish_reasons_fail() {
+    for finish in [
+        FinishReason::Stop,
+        FinishReason::ToolCalls,
+        FinishReason::Other("function_call".into()),
+    ] {
+        let earlier = [
+            vec![user("go")],
+            unknown_round("c1", "x"),
+            unknown_round("c2", "x"),
+        ]
+        .concat();
+        let outcome = unknown_turn_outcome(
+            earlier,
+            vec![call("c3", "x")],
+            finish,
+            16,
+            2,
+            one_tool(),
+            &[],
+            &ModelSettings::new(),
+        );
+        assert_repeated(&outcome, &["x"]);
+    }
+}
+
+fn transfer_defs() -> Vec<HandoffDef> {
+    vec![HandoffDef {
+        tool_name: "transfer_to_b".to_owned(),
+        target: "b".to_owned(),
+        description: "Hand off to b.".to_owned(),
+    }]
+}
+
+#[test]
+fn unknown_turns_handoffs_only_agent_fails() {
+    let defs = transfer_defs();
+    let earlier = [
+        vec![user("go")],
+        unknown_round("c1", "x"),
+        unknown_round("c2", "x"),
+    ]
+    .concat();
+    let outcome = unknown_turn_outcome(
+        earlier,
+        vec![call("c3", "x")],
+        FinishReason::ToolCalls,
+        16,
+        2,
+        &[],
+        &defs,
+        &ModelSettings::new(),
+    );
+    assert_repeated(&outcome, &["x"]);
+}
+
+#[test]
+fn unknown_turns_handoff_call_wins() {
+    let defs = transfer_defs();
+    let earlier = [
+        vec![user("go")],
+        unknown_round("c1", "x"),
+        unknown_round("c2", "x"),
+    ]
+    .concat();
+    let outcome = unknown_turn_outcome(
+        earlier,
+        vec![call("c3", "transfer_to_b"), call("c4", "x")],
+        FinishReason::ToolCalls,
+        16,
+        2,
+        one_tool(),
+        &defs,
+        &ModelSettings::new(),
+    );
+    assert_matches!(outcome.next_state, LoopState::ApplyingHandoff { .. });
+}
+
+#[test]
+fn unknown_turns_arm_order() {
+    let earlier = || {
+        [
+            vec![user("go")],
+            unknown_round("c1", "x"),
+            unknown_round("c2", "x"),
+        ]
+        .concat()
+    };
+    // (a) no tools and no handoffs.
+    let outcome = unknown_turn_outcome(
+        earlier(),
+        vec![call("c3", "x")],
+        FinishReason::ToolCalls,
+        16,
+        2,
+        &[],
+        &[],
+        &ModelSettings::new(),
+    );
+    assert_matches!(
+        outcome.next_state,
+        LoopState::Failed(AgentError::ToolCallsWithoutTools { .. })
+    );
+    // (b) ToolChoice::None.
+    let mut settings = ModelSettings::new();
+    settings.tool_choice = Some(ToolChoice::None);
+    let outcome = unknown_turn_outcome(
+        earlier(),
+        vec![call("c3", "x")],
+        FinishReason::ToolCalls,
+        16,
+        2,
+        one_tool(),
+        &[],
+        &settings,
+    );
+    assert_matches!(
+        outcome.next_state,
+        LoopState::Failed(AgentError::ToolCallsForbidden { .. })
+    );
+    // (c) Length.
+    let outcome = unknown_turn_outcome(
+        earlier(),
+        vec![call("c3", "x")],
+        FinishReason::Length,
+        16,
+        2,
+        one_tool(),
+        &[],
+        &ModelSettings::new(),
+    );
+    assert_matches!(
+        outcome.next_state,
+        LoopState::Failed(AgentError::ToolCallsNotRun { .. })
+    );
+    // (d) MalformedOutput.
+    let outcome = unknown_turn_outcome(
+        earlier(),
+        vec![call("c3", "x")],
+        malformed(),
+        16,
+        2,
+        one_tool(),
+        &[],
+        &ModelSettings::new(),
+    );
+    assert_matches!(
+        outcome.next_state,
+        LoopState::Failed(AgentError::ToolCallsNotRun { .. })
+    );
+}
+
+#[test]
+fn unknown_turns_beats_max_turns_three() {
+    let earlier = [
+        vec![user("go")],
+        unknown_round("c1", "x"),
+        unknown_round("c2", "x"),
+    ]
+    .concat();
+    let outcome = unknown_turn_outcome(
+        earlier,
+        vec![call("c3", "x")],
+        FinishReason::ToolCalls,
+        3,
+        2,
+        one_tool(),
+        &[],
+        &ModelSettings::new(),
+    );
+    assert_repeated(&outcome, &["x"]);
+}

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- The new `AgentError::UnknownToolCallsRepeated` fails a run when the model calls only unknown tools on 3 turns in sequence. The limit of 3 is fixed. The `transition()` change is replay-breaking for a Temporal run in progress. It affects a run whose model already made only unknown calls on 3 turns in sequence, and that already scheduled the tool activities of the third turn. On replay, `transition()` now fails the run at that turn, so Temporal reports a non-determinism error. Other runs replay without a change.
+- Before the upgrade, drain the in-flight runs, or use a blue-green task queue. See "Upgrade Discipline and Determinism" in the crate docs.
+- The set of registered tool names, MCP tool names included, is part of the replay surface. Drain the in-flight runs, or use a blue-green task queue, before you rename or remove a tool.
+- `AgentError::UnknownToolCallsRepeated` arrives on Temporal as `AgentError::Other` with the same text.
+- A `DurableDriver` user must append the items of the current turn to the conversation before `transition()`, and must keep the `ToolResult` text of the activities. If not, the count is wrong and the rule does not fire.
+
 ## [0.8.4](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-temporal-v0.8.3...paigasus-helikon-runtime-temporal-v0.8.4) - 2026-12-08
 
 ### Fixed
