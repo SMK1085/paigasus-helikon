@@ -1,0 +1,36 @@
+: Provenance: CAPTURED. The bytes after this header are the raw bytes that
+: a LiteLLM proxy sent. The proxy ran LiteLLM 1.112.3, image
+: ghcr.io/berriai/litellm:main-stable, digest
+: sha256:316c6ca078b508527a05db43293262aef49b13b1e018259c7628bfc9f5c25799.
+: Endpoint: POST /v1/chat/completions (stream). Date: 2026-12-10.
+: Model: the request sent "model":"up-mid_quota", a LiteLLM model group.
+: That deployment is openai/mock, which points at the synthetic upstream. The
+: upstream echoed up-mid_quota as the chunk model.
+:
+: The upstream frames were synthetic: a fake upstream server sent two
+: content deltas and then an insufficient_quota error frame. The bytes that
+: LiteLLM sent to the client are real. HTTP status 200 OK, Content-Type
+: text/event-stream; charset=utf-8. This file shows an in-band error: the
+: proxy sends an error object in a stream chunk after the HTTP 200 status
+: line. The proxy mapped the error as type internal_server_error, code "500",
+: and put the upstream code in provider_specific_fields. The stream ends with
+: a [DONE] frame.
+:
+: Raw SHA-256 of the capture (the bytes after this header):
+: e738450e79b8123fcef91c77873fe298fb1f63f84adf5b4c495023567e44dd13
+:
+: Edits from the raw capture:
+:
+: Removed: the HTTP status line and the response headers.
+:
+: Added: this `:` comment header.
+:
+: Changed: nothing.
+data: {"id":"chatcmpl-up1","created":1796920551,"model":"up-mid_quota","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"Hel","role":"assistant"}}]}
+
+data: {"id":"chatcmpl-up1","created":1796920551,"model":"up-mid_quota","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"lo"}}]}
+
+data: {"error": {"message": "litellm.APIConnectionError: APIConnectionError: OpenAIException - You exceeded your current quota, please check your plan and billing details.", "type": "internal_server_error", "param": null, "code": "500", "provider_specific_fields": {"code": "insufficient_quota"}}}
+
+data: [DONE]
+

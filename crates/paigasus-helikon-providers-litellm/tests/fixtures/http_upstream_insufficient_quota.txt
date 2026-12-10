@@ -1,0 +1,26 @@
+: Provenance: CAPTURED. The bytes after this header are the raw bytes that
+: a LiteLLM proxy sent. The proxy ran LiteLLM 1.112.3, image
+: ghcr.io/berriai/litellm:main-stable, digest
+: sha256:316c6ca078b508527a05db43293262aef49b13b1e018259c7628bfc9f5c25799.
+: Endpoint: POST /v1/chat/completions (no stream). HTTP status: 429 Too Many Requests. Date: 2026-12-10.
+: Model: the request sent "model":"up-http429quota", a LiteLLM model group.
+: That deployment is openai/mock, which points at the synthetic upstream.
+:
+: The upstream response was synthetic: a fake upstream server sent HTTP 429
+: with an OpenAI-style insufficient_quota error body. The bytes that LiteLLM
+: sent to the client are real. Content-Type: application/json. The file shows
+: only the response body. The HTTP status line is in this header. The proxy
+: wrapped the error as type throttling_error, code "429", and put the
+: upstream code in provider_specific_fields. The body has no trailing newline.
+:
+: Raw SHA-256 of the capture (the bytes after this header):
+: ab659ebb40114055363e2c9b24b329de672c33dedcfe5987fd6b397d42855473
+:
+: Edits from the raw capture:
+:
+: Removed: the HTTP status line and the response headers.
+:
+: Added: this `:` comment header.
+:
+: Changed: nothing.
+{"error":{"message":"litellm.RateLimitError: RateLimitError: OpenAIException - You exceeded your current quota, please check your plan and billing details.\n\nLiteLLM: model group 'up-http429quota' failed with the error above. No fallback was attempted.","type":"throttling_error","param":null,"code":"429","provider_specific_fields":{"code":"insufficient_quota"}}}

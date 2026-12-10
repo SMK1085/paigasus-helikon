@@ -1,0 +1,26 @@
+: Provenance: CAPTURED. The bytes after this header are the raw bytes that
+: a LiteLLM proxy sent. The proxy ran LiteLLM 1.112.3, image
+: ghcr.io/berriai/litellm:main-stable, digest
+: sha256:316c6ca078b508527a05db43293262aef49b13b1e018259c7628bfc9f5c25799.
+: Endpoint: POST /v1/chat/completions (no stream). HTTP status: 422 Unprocessable Content. Date: 2026-12-10.
+: Model: the request sent "model":"up-ok", a LiteLLM model group. The
+: request never reached the upstream.
+:
+: The proxy ran with a Postgres database. A virtual key came from
+: POST /key/generate with {"max_budget":0}. The first request with that key
+: got this error from the proxy itself. No upstream was involved. Content-Type:
+: application/json. The file shows only the response body. The HTTP status
+: line is in this header. The key text in the message is the truncated name
+: of a throwaway key. The body has no trailing newline.
+:
+: Raw SHA-256 of the capture (the bytes after this header):
+: 978688869010eb193417170e3f7ea2b4e01bf99f946c8552523197aca16e11ae
+:
+: Edits from the raw capture:
+:
+: Removed: the HTTP status line and the response headers.
+:
+: Added: this `:` comment header.
+:
+: Changed: nothing.
+{"error":{"message":"Budget has been exceeded! Key=key (sk-...e1HA) Current cost: 0.0, Max budget: 0.0","type":"budget_exceeded","param":null,"code":"422"}}
