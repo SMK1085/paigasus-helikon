@@ -82,9 +82,10 @@ These live in `paigasus_helikon::core` (re-exported from
   stop value (for example `Stop` or `Other(raw)`). The loop does not depend on
   it. A cut turn must be `FinishReason::Length` or `FinishReason::ContentFilter`.
 - `ModelCapabilities` — the per-instance capability flags below.
-- `ModelError` — `Unavailable`, `RateLimited`, `ContextLengthExceeded`,
-  `Refused`, `Rejected` (a non-retryable HTTP 4xx, with the status), `Transport`,
-  `Other`. The loop does **not** auto-retry on these.
+- `ModelError` — `Unavailable`, `RateLimited`, `QuotaExceeded` (an account
+  limit: no credit, a billing problem, or a spend or budget cap; not retried),
+  `ContextLengthExceeded`, `Refused`, `Rejected` (a non-retryable HTTP 4xx, with
+  the status), `Transport`, `Other`. The loop does **not** auto-retry on these.
 
 `ModelRequest`, `ModelSettings`, `ModelEvent`, `ModelCapabilities`,
 `ResponseFormat`, `ToolChoice`, `FinishReason`, and `ModelError` are all
@@ -128,7 +129,7 @@ let model = OpenAiModel::chat("gpt-5-mini").build()?;
 `OpenAiModel::chat(id)` returns an `OpenAiModelBuilder`; `build()` yields a
 `Result<OpenAiModel, BuildError>`.
 
-The adapter sends each request once and does not retry. HTTP 429 gives `RateLimited`, with the `Retry-After` value when the server sends whole seconds. Every HTTP 5xx status gives `Unavailable`. To retry these errors, wrap the model in `RetryingModel`. See [Retrying transient errors](#retrying-transient-errors).
+The adapter sends each request once and does not retry. HTTP 429 gives `RateLimited`, with the `Retry-After` value when the server sends whole seconds. The codes `insufficient_quota`, `billing_not_active` and `billing_hard_limit_reached` (in `code` or in `type`) and HTTP 402 give `QuotaExceeded`. This applies on the HTTP path and on both streams. For a 429, the adapter reads up to 16 KiB of the body for up to 2 seconds to find the code. If the body is late or too large, the result is `RateLimited`. Every HTTP 5xx status gives `Unavailable`. To retry these errors, wrap the model in `RetryingModel`. See [Retrying transient errors](#retrying-transient-errors).
 
 An error object inside a Chat stream, a Responses `error` event and a Responses `response.failed` event give the same `ModelError` variant as an HTTP error with the same code. This applies to an error object that the HTTP path can parse. For example, an integer `code` gives `Other` on the HTTP path, but the stream path reads it. Their `Other` text starts with `openai stream error`. The exception is a `response.failed` event with no error object. Its text is `response.failed with no error details`. `RetryingModel` retries such an error only when it is the first item of the stream. It does not retry one that comes after content. See [Retrying transient errors](#retrying-transient-errors).
 
@@ -169,7 +170,7 @@ Claude 3.x models are not supported. A model id that the crate does not know rep
 
 The default feature `rustls-aws-lc` uses the aws-lc rustls provider, and the facade feature `anthropic` uses it. A host that needs `rustls-no-provider` must not enable the facade feature `anthropic`, because it turns on `rustls-aws-lc`, and a direct dependency with `default-features = false` cannot turn it off again (Cargo features only add). A host that needs `rustls-no-provider` depends on `paigasus-helikon-providers-anthropic` directly, with `default-features = false, features = ["rustls-no-provider"]`. The host must then install a rustls `CryptoProvider` as the process default before `build()` (for example `rustls::crypto::ring::default_provider().install_default()`), or pass its own client with `http_client`. The ring example needs a direct host dependency, `rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }`, and `default-features = false` keeps aws-lc out. Otherwise `build()` returns `BuildError::NoCryptoProvider`. With both TLS features off, `build()` always needs `http_client`. `build()` does not trim the key. A key with a byte that a header cannot hold, for example a trailing newline, gives `BuildError::InvalidAuthCredential`.
 
-An `invalid_request_error` whose message contains `prompt is too long` gives `ContextLengthExceeded`. The adapter checks this first. Otherwise it maps HTTP 400, 401, 403, 404 and 413 to `ModelError::Rejected { status, error_type, message }`. It maps HTTP 429 (`rate_limit_error` or `billing_error`) to `RateLimited` with the `retry-after` value, and HTTP 500 to 504 and 529 to `Unavailable`. The stop reason `refusal` gives `Refused`. `RetryingModel` does not retry `Rejected`.
+An `invalid_request_error` whose message contains `prompt is too long` gives `ContextLengthExceeded`. The adapter checks this first. The error type `billing_error`, at any status and also in the stream, gives `QuotaExceeded`. An `invalid_request_error` whose message contains `credit balance is too low` or `reached your specified API usage limits` also gives `QuotaExceeded`. Otherwise the adapter maps HTTP 400, 401, 403, 404 and 413 to `ModelError::Rejected { status, error_type, message }`. It maps HTTP 429 (`rate_limit_error`) to `RateLimited` with the `retry-after` value, and HTTP 500 to 504 and 529 to `Unavailable`. The stop reason `refusal` gives `Refused`. `RetryingModel` does not retry `Rejected` or `QuotaExceeded`.
 
 Anthropic uses provider tool types. If a tool declares an `anthropic` type, the adapter sends the typed entry, for example `{"type": "memory_20250818", "name": "memory"}`, with no description and no input schema. To turn this off, call `native_tool_types(false)` on the builder. The adapter then sends the generic schema. See [Provider tool types](./tools.md#provider-tool-types).
 
@@ -366,6 +367,10 @@ which runs automatically on every tool spec before the request is sent:
 This means schemars-derived schemas for tagged enums and generic structs pass
 Bedrock's validator without any manual schema adjustment.
 
+#### Throttling and quotas
+
+`ThrottlingException` and `ServiceQuotaExceededException` are time-based quotas. They do not give `QuotaExceeded`.
+
 #### Credentials and TLS
 
 The provider uses the standard AWS credential chain via `aws-config`
@@ -483,7 +488,7 @@ size.
 
 > Model ids are examples. Use any model that your account can reach. Vertex model availability differs by region.
 
-Gemini does not use provider tool types. It sends the generic schema for every tool. See [Provider tool types](./tools.md#provider-tool-types).
+HTTP 429 `RESOURCE_EXHAUSTED` stays `RateLimited`, also when the cause is a quota. Gemini does not use provider tool types. It sends the generic schema for every tool. See [Provider tool types](./tools.md#provider-tool-types).
 
 ### LiteLLM — `paigasus-helikon-providers-litellm`
 
@@ -538,7 +543,7 @@ let model = LiteLlmModel::chat("prod-fast")
 > Model ids are illustrative — swap them for whatever alias your proxy operator
 > configured.
 
-LiteLLM does not use provider tool types. It sends the generic schema for every tool. See [Provider tool types](./tools.md#provider-tool-types).
+A budget error gives `QuotaExceeded`. This is an error whose type contains `budget`, with any 4xx status. An upstream account-limit code in `error.provider_specific_fields.code` also gives `QuotaExceeded`, also when the error comes in the stream with the code "500". LiteLLM does not use provider tool types. It sends the generic schema for every tool. See [Provider tool types](./tools.md#provider-tool-types).
 
 ## Switching providers is one line
 
@@ -627,3 +632,5 @@ any content has streamed is retried; once tokens or tool-call deltas have been
 emitted, a later error is surfaced rather than retried (output can't be
 un-emitted). `RateLimited { retry_after_ms }` waits at least the provider's
 hint, and backoff sleeps abort promptly on run cancellation.
+
+`RetryingModel` does not retry `QuotaExceeded`. A retry cannot fix an account limit. A Temporal caller gets this error as `AgentError::Other` text.
