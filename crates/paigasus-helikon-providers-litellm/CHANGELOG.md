@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
-- A budget error gave `ModelError::Refused` (at 429) or `ModelError::Other` (at another 4xx, for example the 422 that LiteLLM 1.112.3 sends). An upstream account-limit code gave `ModelError::RateLimited` (HTTP 429) or `ModelError::Unavailable` (in-band frame, code 500). The retry policy retried the last two. Now all of these give `ModelError::QuotaExceeded`, and the retry policy does not retry them. If your code matches on these variants for such errors, add a `QuotaExceeded` arm.
+- A budget error gave `ModelError::Refused` (at 401, 403 or 429) or `ModelError::Other` (at another 4xx, for example the 422 that LiteLLM 1.112.3 sends). An upstream account-limit code gave `ModelError::RateLimited` (HTTP 429) or `ModelError::Unavailable` (in-band frame, code 500). The retry policy retried the last two. Now all of these give `ModelError::QuotaExceeded`, and the retry policy does not retry them. If your code matches on these variants for such errors, add a `QuotaExceeded` arm.
+- A 429 with a budget phrase only in a non-JSON body gave `ModelError::Refused`, and the retry policy did not retry it. The budget phrase now counts only in a parsed `error.message`. This error now gives `ModelError::RateLimited`, and the retry policy retries it.
 
 ## [0.4.4](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-litellm-v0.4.3...paigasus-helikon-providers-litellm-v0.4.4) - 2026-12-08
 

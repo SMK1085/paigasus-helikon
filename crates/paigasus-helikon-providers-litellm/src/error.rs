@@ -257,7 +257,7 @@ mod tests {
     fn budget_type_gives_quota_exceeded_at_any_4xx() {
         // Captured from LiteLLM 1.112.3: a spent virtual key gives 422.
         let m = "Budget has been exceeded! Key=key (sk-...e1HA)";
-        for status in [400, 422, 429] {
+        for status in [400, 401, 403, 422, 429] {
             assert!(
                 matches!(
                     classify(
