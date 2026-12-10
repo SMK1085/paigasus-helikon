@@ -602,8 +602,9 @@ impl MessageTranslator {
             // - In synthesis with a caller-set `response_format` and real
             //   tools, the real call goes to the core with `Stop` and runs.
             //   Under `tool_use` it gives the error below.
-            // Probe again for a new model family or for proxy support. If a capture shows the shape, copy the SMA-878
-            // rule. `stop_sequence` stays `Stop`: it can cut a tool input.
+            // Probe again for a new model family or for proxy support. If a
+            // capture shows the shape, copy the SMA-878 rule. `stop_sequence`
+            // stays `Stop`: it can cut a tool input.
             "end_turn" | "stop_sequence" => Ok(ModelEvent::Finish {
                 reason: FinishReason::Stop,
             }),

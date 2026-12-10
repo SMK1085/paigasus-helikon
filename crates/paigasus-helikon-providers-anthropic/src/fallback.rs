@@ -227,6 +227,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rejection_of_a_body_that_was_not_forced_does_not_fall_back() {
+        let policy = ForcedChoicePolicy::without_static_rule(false);
+        let mut first = forced(vec![]);
+        first.body = json!({"marker": "first"});
+        let (r, seen) = run(
+            &policy,
+            first,
+            Some(Ok(native(vec![]))),
+            vec![Err(rejected()), Ok("b")],
+        )
+        .await;
+        assert!(matches!(r, Err(ModelError::Rejected { .. })));
+        assert_eq!(seen.len(), 1);
+        assert_eq!(policy.path(), OutputPath::ForcedTool);
+    }
+
+    #[tokio::test]
     async fn native_build_error_is_returned_only_on_fallback() {
         let policy = ForcedChoicePolicy::without_static_rule(false);
         let build_err = || Some(Err(ModelError::Transport("build".into())));

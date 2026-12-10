@@ -2395,9 +2395,19 @@ mod native {
         assert!(!p.body.to_string().contains("\"name\":\"__paigasus"));
     }
 
+    /// A hint has at most three breakpoints (`system`, `after_message` and
+    /// `last_message`), so the limit of four markers (`MAX_MARKERS` in
+    /// `cache.rs`) cannot be reached by any input. This test checks that a
+    /// full hint on the native path sets exactly those three markers, and no
+    /// marker on the other tools or messages.
     #[test]
-    fn native_cache_respects_four_marker_limit() {
-        let mut r = req(Some(json_schema()), None, vec![tool("a")]);
+    fn native_cache_full_hint_sets_exactly_three_markers() {
+        use paigasus_helikon_core::{CacheBreakpoints, CacheHint, CacheTtl};
+        let mut r = req(
+            Some(json_schema()),
+            None,
+            vec![tool("a"), tool("b"), tool("c")],
+        );
         r.messages = vec![
             Item::System {
                 content: vec![ContentPart::Text {
@@ -2406,16 +2416,38 @@ mod native {
             },
             user("one"),
             user("two"),
+            user("three"),
+            user("four"),
         ];
-        let p = build_body(
-            &cache_cfg(CacheStrategy::SystemAndTools),
-            &r,
-            OutputPath::Native,
-        )
-        .unwrap();
-        let count = p.body.to_string().matches("cache_control").count();
-        assert!(count <= 4, "{count} markers");
-        assert!(count >= 1);
+        let bp = CacheBreakpoints::none()
+            .with_system()
+            .with_after_message(2)
+            .with_last_message();
+        r.model_settings.cache = Some(CacheHint::new(bp, CacheTtl::FiveMinutes));
+        let p = build_body(&cache_cfg(CacheStrategy::None), &r, OutputPath::Native).unwrap();
+        let s = p.body["system"].as_array().unwrap();
+        assert!(marked(&s[s.len() - 1]), "system marker");
+        let tools = p.body["tools"].as_array().unwrap();
+        assert!(tools.iter().all(|t| !marked(t)), "no tool marker");
+        let marked_messages: Vec<usize> = p.body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| {
+                m["content"]
+                    .as_array()
+                    .is_some_and(|c| c.iter().any(marked))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(
+            marked_messages,
+            vec![1, 3],
+            "after_message and last_message"
+        );
+        let count = p.body.to_string().matches("\"cache_control\":{").count();
+        assert_eq!(count, 3);
     }
 
     #[test]

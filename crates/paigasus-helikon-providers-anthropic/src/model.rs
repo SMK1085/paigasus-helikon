@@ -288,4 +288,34 @@ mod tests {
             OutputPath::ForcedTool
         );
     }
+
+    #[test]
+    fn manual_thinking_selects_the_native_path_and_adaptive_does_not() {
+        crate::test_support::install_crypto_provider();
+        let path = |id: &str, t: ExtendedThinking| {
+            let cfg = AnthropicModel::messages(id)
+                .api_key("sk-test")
+                .extended_thinking(t)
+                .build_config()
+                .unwrap();
+            AnthropicModel::from_config(cfg).policy.path()
+        };
+        assert_eq!(
+            path(
+                "claude-haiku-4-5",
+                ExtendedThinking::Enabled {
+                    budget_tokens: 1024
+                }
+            ),
+            OutputPath::Native
+        );
+        assert_eq!(
+            path("claude-haiku-5-5", ExtendedThinking::Adaptive),
+            OutputPath::ForcedTool
+        );
+        assert_eq!(
+            path("claude-sonnet-5", ExtendedThinking::Disabled),
+            OutputPath::ForcedTool
+        );
+    }
 }

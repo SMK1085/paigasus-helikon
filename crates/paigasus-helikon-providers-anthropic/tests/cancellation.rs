@@ -206,6 +206,10 @@ async fn cancel_between_buffered_events_yields_no_finish() {
 }
 
 /// SMA-848: the first send is rejected at once and the native send is slow.
+/// The rejection body below has a CAPTURED `message`, recorded by the SMA-848
+/// probe (`docs/superpowers/probes/2026-12-10-sma-848-anthropic-native-output-probe.py`,
+/// request id `req_011ChtJCwBsZF8pVoyUaMeNc`, spec section 2.2). The JSON
+/// envelope is the documented Anthropic error shape and is HAND-AUTHORED.
 /// Cancellation during the native send must end the stream with no item.
 #[tokio::test]
 async fn cancel_after_rejection_before_native_send_emits_nothing() {

@@ -12,9 +12,11 @@ use serde_json::Value;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-/// HAND-AUTHORED, not captured. The error body of the API rejection of a
-/// forced `tool_choice`. The message text is the one that the rejection test
-/// in `src/error.rs` matches. It has no recorded capture source.
+/// CAPTURED message, HAND-AUTHORED envelope. The `message` text was recorded
+/// by the SMA-848 probe (`docs/superpowers/probes/2026-12-10-sma-848-anthropic-native-output-probe.py`,
+/// request id `req_011ChtJCwBsZF8pVoyUaMeNc`, spec section 2.2). The JSON
+/// envelope `{"type":"error","error":{...}}` is the documented Anthropic error
+/// shape. It is written by hand and is not a raw capture.
 const REJECTION_BODY: &str = r#"{"type":"error","error":{"type":"invalid_request_error","message":"tool_choice: type \"tool\" and \"any\" are not supported for this model."}}"#;
 
 /// HAND-AUTHORED, not captured. Derived from `fixtures/text_only.txt`
@@ -242,6 +244,27 @@ async fn other_400_does_not_fall_back() {
         Err(ModelError::Rejected { status: 400, .. })
     ));
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn manual_thinking_on_haiku_4_5_goes_native_at_once() {
+    use paigasus_helikon_providers_anthropic::ExtendedThinking;
+    let server = MockServer::start().await;
+    mount_sse(&server, NATIVE_TEXT_SSE).await;
+    common::install_crypto_provider();
+    let m = AnthropicModel::messages("claude-haiku-4-5")
+        .api_key("sk-test")
+        .base_url(server.uri())
+        .extended_thinking(ExtendedThinking::Enabled {
+            budget_tokens: 1024,
+        })
+        .build()
+        .unwrap();
+    let _ = collect(&m, request(vec![])).await;
+    let sent = bodies(&server).await;
+    assert_eq!(sent.len(), 1, "exactly one request");
+    assert!(sent[0]["output_config"]["format"].is_object());
+    assert!(!is_forced(&sent[0]));
 }
 
 #[tokio::test]

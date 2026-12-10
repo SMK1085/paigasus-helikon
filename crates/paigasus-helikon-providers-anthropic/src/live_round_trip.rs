@@ -747,7 +747,7 @@ fn city_weather_format() -> paigasus_helikon_core::ResponseFormat {
     }
 }
 
-/// A request with a response format. `Adaptive` + `Effort::Max` gets 8192
+/// A request with a response format. `Adaptive` thinking gets 8192
 /// output tokens, so that a long thinking run does not truncate the JSON.
 fn structured_request(
     prompt: &str,
