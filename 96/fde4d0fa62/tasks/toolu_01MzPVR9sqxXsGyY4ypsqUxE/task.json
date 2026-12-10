@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01MzPVR9sqxXsGyY4ypsqUxE",
+  "agent_id": "ab1b00c0c0adc2ad6",
+  "subagent_type": "general-purpose",
+  "task_description": "Fix two local review findings",
+  "token_usage": {
+    "input_tokens": 10,
+    "cache_creation_tokens": 61819,
+    "cache_read_tokens": 293736,
+    "output_tokens": 2285,
+    "api_call_count": 5
+  },
+  "started_at": "2026-12-10T18:02:37.11561+01:00",
+  "completed_at": "2026-12-10T18:02:58.981621+01:00"
+}
