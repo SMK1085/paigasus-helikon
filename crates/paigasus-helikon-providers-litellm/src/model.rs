@@ -353,12 +353,19 @@ fn error_from_body(
     // substring matching — is never run against an arbitrary response body
     // (see the C1 doc comment on `classify`).
     let is_parsed_error_message = error_obj.is_some();
-    let (code, err_type, message) = error_obj
+    let (code, err_type, upstream_code, message) = error_obj
         .map(|e| {
             let as_str = |k: &str| e.get(k).and_then(|x| x.as_str()).map(str::to_owned);
+            // The upstream provider's own code. Only a string counts.
+            let upstream_code = e
+                .get("provider_specific_fields")
+                .and_then(|f| f.get("code"))
+                .and_then(|x| x.as_str())
+                .map(str::to_owned);
             (
                 as_str("code"),
                 as_str("type"),
+                upstream_code,
                 as_str("message").unwrap_or_default(),
             )
         })
@@ -369,6 +376,7 @@ fn error_from_body(
                 content_type
             };
             (
+                None,
                 None,
                 None,
                 format!("{} (content-type: {ct})", truncated_body(bytes)),
@@ -385,6 +393,7 @@ fn error_from_body(
         status,
         code.as_deref(),
         err_type.as_deref(),
+        upstream_code.as_deref(),
         &message,
         is_parsed_error_message,
         retry_after_ms,
