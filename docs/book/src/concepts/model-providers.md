@@ -277,7 +277,9 @@ changes `oneOf` to `anyOf`, and removes keywords that Bedrock does not accept,
 such as numeric limits. It does not add `additionalProperties` to a node in an
 `allOf` composition or to any node below an `allOf` member. It also does not add
 it to an object node next to `oneOf` or `anyOf`. The
-branches of such a node stay open too. Bedrock rejects maps, `patternProperties`,
+branches of such a node stay open too. A local `$ref` inside an open part keeps
+its `$defs` target open too. A property that a flattened parent and one of its
+branches both declare also stays open. Bedrock rejects maps, `patternProperties`,
 `propertyNames`, tuples, the schemas `true` and `{}`, and recursive types.
 Bedrock can also reject an open object in an `allOf` composition. Closing each
 member does not help, because each closed member rejects the properties of the

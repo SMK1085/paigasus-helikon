@@ -27,8 +27,17 @@
 //! A `const` or `enum` node lists whole values, so the node and every node
 //! below it stay open.
 //!
-//! A `$defs` entry outside the `allOf` member that a `$ref` inside the member
-//! points to is still closed.
+//! A local `$ref` inside a node that the rewrite keeps open marks its target as open. The
+//! target is a root `$defs` or `definitions` entry. The target and every node below it stay open.
+//! A `$ref` inside an open target opens its own target too. An entry that no open node
+//! references stays closed, also when a closed node references it.
+//!
+//! A property that the flattened parent and a branch of its `anyOf` both declare stays open. The
+//! parent and each such branch keep that property schema and every node below it open. A property
+//! that only one side declares stays closed. The rewrite checks only direct branches.
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 
 use serde_json::{Map, Value};
 
@@ -51,14 +60,63 @@ const REMOVED_KEYWORDS: [&str; 11] = [
 ///
 /// The function never fails and does not read the `Ruleset`.
 pub(crate) fn native_output_schema(schema: &Value) -> Value {
-    rewrite(schema, false, false)
+    let mut ctx = Ctx::default();
+    let no_shared = BTreeSet::new();
+    loop {
+        let out = rewrite(&ctx, schema, false, false, true, &no_shared);
+        let seen = ctx.seen.take();
+        let new: Vec<String> = seen.difference(&ctx.forced_open).cloned().collect();
+        if new.is_empty() {
+            return out;
+        }
+        // The set grows on each run and the names are finite, so the loop ends.
+        ctx.forced_open.extend(new);
+    }
+}
+
+/// State that the rewrite shares between runs.
+#[derive(Default)]
+struct Ctx {
+    /// Root definitions (`$defs/<name>` or `definitions/<name>`) that an open node references.
+    forced_open: BTreeSet<String>,
+    /// Definitions that the current run found referenced inside an open subtree.
+    seen: RefCell<BTreeSet<String>>,
+}
+
+/// Return the root definition key (`$defs/<name>` or `definitions/<name>`) that a local `$ref`
+/// points to. Return `None` for a ref that is not local.
+fn ref_target(r: &str) -> Option<String> {
+    let (kw, rest) = if let Some(rest) = r.strip_prefix("#/$defs/") {
+        ("$defs", rest)
+    } else {
+        ("definitions", r.strip_prefix("#/definitions/")?)
+    };
+    let name = rest.split('/').next().unwrap_or(rest);
+    if name.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{kw}/{}",
+        name.replace("~1", "/").replace("~0", "~")
+    ))
 }
 
 /// `open`: this node gets no added `additionalProperties`.
 /// `subtree_open`: this node is inside an `allOf` member or below a `const` or
 /// `enum` node. Every node below it stays open too, also through `properties`,
 /// `items` and `$defs`.
-fn rewrite(v: &Value, open: bool, subtree_open: bool) -> Value {
+/// `root`: this node is the root schema. Only its `$defs` and `definitions` are
+/// targets of the local `$ref` tracking.
+/// `shared`: names of properties of this node that a flattened parent and a
+/// branch both declare. The rewrite keeps their schemas open.
+fn rewrite(
+    ctx: &Ctx,
+    v: &Value,
+    open: bool,
+    subtree_open: bool,
+    root: bool,
+    shared: &BTreeSet<String>,
+) -> Value {
     let Some(obj) = v.as_object() else {
         return v.clone();
     };
@@ -118,6 +176,11 @@ fn rewrite(v: &Value, open: bool, subtree_open: bool) -> Value {
     // A `const` or `enum` node lists whole values. A closed object below it would
     // reject the listed values.
     let subtree_open = subtree_open || m.contains_key("const") || m.contains_key("enum");
+    if subtree_open {
+        if let Some(target) = m.get("$ref").and_then(Value::as_str).and_then(ref_target) {
+            ctx.seen.borrow_mut().insert(target);
+        }
+    }
     // `required` does not declare a property. A required name that `properties`
     // does not declare would be forbidden by `additionalProperties: false`.
     let requires_undeclared = m
@@ -135,25 +198,51 @@ fn rewrite(v: &Value, open: bool, subtree_open: bool) -> Value {
     }
 
     // 4. Recurse only into the subschema positions.
-    for key in ["properties", "$defs", "definitions"] {
+    // A property that the parent and a branch both declare stays open. Only the
+    // direct branches of a flattened node count.
+    let mut branch_shared = BTreeSet::new();
+    if is_flattened {
+        if let (Some(Value::Object(own)), Some(Value::Array(branches))) =
+            (m.get("properties"), m.get("anyOf"))
+        {
+            for branch in branches {
+                if let Some(Value::Object(bp)) = branch.get("properties") {
+                    branch_shared.extend(own.keys().filter(|k| bp.contains_key(*k)).cloned());
+                }
+            }
+        }
+    }
+    let no_shared = BTreeSet::new();
+    if let Some(Value::Object(map)) = m.get_mut("properties") {
+        for (name, child) in map.iter_mut() {
+            let sub = subtree_open || branch_shared.contains(name) || shared.contains(name);
+            *child = rewrite(ctx, child, false, sub, false, &no_shared);
+        }
+    }
+    for key in ["$defs", "definitions"] {
         if let Some(Value::Object(map)) = m.get_mut(key) {
-            for child in map.values_mut() {
-                *child = rewrite(child, false, subtree_open);
+            for (name, child) in map.iter_mut() {
+                let forced = root && ctx.forced_open.contains(&format!("{key}/{name}"));
+                *child = if forced {
+                    rewrite(ctx, child, true, true, false, &no_shared)
+                } else {
+                    rewrite(ctx, child, false, subtree_open, false, &no_shared)
+                };
             }
         }
     }
     if let Some(Value::Array(arr)) = m.get_mut("anyOf") {
         for child in arr.iter_mut() {
-            *child = rewrite(child, child_open, subtree_open);
+            *child = rewrite(ctx, child, child_open, subtree_open, false, &branch_shared);
         }
     }
     if let Some(Value::Array(arr)) = m.get_mut("allOf") {
         for child in arr.iter_mut() {
-            *child = rewrite(child, true, true);
+            *child = rewrite(ctx, child, true, true, false, &no_shared);
         }
     }
     if let Some(items @ Value::Object(_)) = m.get_mut("items") {
-        *items = rewrite(items, false, subtree_open);
+        *items = rewrite(ctx, items, false, subtree_open, false, &no_shared);
     }
     Value::Object(m)
 }
@@ -486,5 +575,104 @@ mod tests {
     fn native_schema_properties_with_pattern_properties_not_closed() {
         let s = json!({"type":"object","properties":{"a":{"type":"string"}},"patternProperties":{"^b":{"type":"string"}}});
         assert_eq!(native_output_schema(&s), s);
+    }
+
+    #[test]
+    fn all_of_ref_targets_stay_open() {
+        let out = native_output_schema(
+            &json!({"type":"object","allOf":[{"$ref":"#/$defs/A"},{"$ref":"#/$defs/B"}],"$defs":{"A":{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]},"B":{"type":"object","properties":{"b":{"type":"string"}},"required":["b"]}}}),
+        );
+        for n in ["A", "B"] {
+            assert!(out["$defs"][n].get("additionalProperties").is_none());
+        }
+        assert_eq!(
+            out["$defs"]["A"]["properties"],
+            json!({"a":{"type":"string"}})
+        );
+    }
+
+    #[test]
+    fn ref_target_used_only_outside_all_of_stays_closed() {
+        let out = native_output_schema(
+            &json!({"type":"object","properties":{"m":{"$ref":"#/$defs/M"}},"allOf":[{"type":"object","properties":{"z":{"type":"string"}}}],"$defs":{"M":{"type":"object","properties":{"a":{"type":"string"}}}}}),
+        );
+        assert_eq!(out["$defs"]["M"]["additionalProperties"], json!(false));
+    }
+
+    #[test]
+    fn ref_target_opened_transitively() {
+        let out = native_output_schema(
+            &json!({"type":"object","properties":{"c":{"$ref":"#/$defs/C"}},"allOf":[{"$ref":"#/$defs/A"}],"$defs":{
+            "A":{"type":"object","properties":{"b":{"$ref":"#/$defs/B"}}},
+            "B":{"type":"object","properties":{"x":{"type":"object","properties":{"y":{"type":"string"}}}}},
+            "C":{"type":"object","properties":{"c":{"type":"string"}}}}}),
+        );
+        assert!(out["$defs"]["A"].get("additionalProperties").is_none());
+        assert!(out["$defs"]["B"].get("additionalProperties").is_none());
+        assert!(out["$defs"]["B"]["properties"]["x"]
+            .get("additionalProperties")
+            .is_none());
+        assert_eq!(out["$defs"]["C"]["additionalProperties"], json!(false));
+    }
+
+    #[test]
+    fn cyclic_refs_terminate() {
+        let out = native_output_schema(
+            &json!({"type":"object","allOf":[{"$ref":"#/$defs/A"},{"$ref":"#/$defs/B"}],"$defs":{
+            "A":{"type":"object","properties":{"b":{"$ref":"#/$defs/B"}}},
+            "B":{"type":"object","properties":{"a":{"$ref":"#/$defs/A"}}}}}),
+        );
+        assert!(out["$defs"]["A"].get("additionalProperties").is_none());
+        assert!(out["$defs"]["B"].get("additionalProperties").is_none());
+    }
+
+    #[test]
+    fn definitions_keyword_also_handled() {
+        let out = native_output_schema(
+            &json!({"type":"object","allOf":[{"$ref":"#/definitions/A"},{"$ref":"#/definitions/B"}],"definitions":{"A":{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]},"B":{"type":"object","properties":{"b":{"type":"string"}},"required":["b"]}}}),
+        );
+        for n in ["A", "B"] {
+            assert!(out["definitions"][n].get("additionalProperties").is_none());
+        }
+    }
+
+    fn shared_flattened(keyword: &str) -> Value {
+        json!({"type":"object","properties":{
+            "p":{"type":"object","properties":{"x":{"type":"string"}},"required":["x"]},
+            "q":{"type":"object","properties":{"z":{"type":"string"}}}},
+            keyword:[{"type":"object","properties":{"p":{"type":"object","properties":{"y":{"type":"string"}},"required":["y"]}}}]})
+    }
+
+    fn assert_shared_flattened_open(out: &Value, keyword: &str) {
+        assert!(out.get("additionalProperties").is_none());
+        let branch = &out[keyword][0];
+        assert!(branch.get("additionalProperties").is_none());
+        assert!(out["properties"]["p"].get("additionalProperties").is_none());
+        assert!(branch["properties"]["p"]
+            .get("additionalProperties")
+            .is_none());
+        assert_eq!(out["properties"]["q"]["additionalProperties"], json!(false));
+    }
+
+    #[test]
+    fn shared_flattened_property_stays_open() {
+        let out = native_output_schema(&shared_flattened("anyOf"));
+        assert_shared_flattened_open(&out, "anyOf");
+    }
+
+    #[test]
+    fn shared_flattened_property_from_one_of() {
+        let out = native_output_schema(&shared_flattened("oneOf"));
+        assert!(out.get("oneOf").is_none());
+        assert_shared_flattened_open(&out, "anyOf");
+    }
+
+    #[test]
+    fn shared_flattened_property_ref_opens_target() {
+        let out = native_output_schema(
+            &json!({"type":"object","properties":{"p":{"$ref":"#/$defs/P"}},"anyOf":[{"type":"object","properties":{"p":{"type":"object","properties":{"y":{"type":"string"}}}}}],"$defs":{"P":{"type":"object","properties":{"x":{"type":"string"}}},"Q":{"type":"object","properties":{"x":{"type":"string"}}}}}),
+        );
+        assert!(out["$defs"]["P"].get("additionalProperties").is_none());
+        assert_eq!(out["$defs"]["Q"]["additionalProperties"], json!(false));
     }
 }

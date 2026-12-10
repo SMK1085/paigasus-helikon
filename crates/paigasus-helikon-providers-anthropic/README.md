@@ -80,7 +80,7 @@ The adapter rewrites the schema for the native path. It makes these changes:
 - It changes `oneOf` to `anyOf`.
 - It removes the keywords that the API does not accept. These are `minimum`, `maximum`, `multipleOf`, `maxItems`, `uniqueItems`, `minItems` above 1, `not`, `if`, `then` and `else`.
 
-The adapter does not add `additionalProperties` inside an `allOf` composition or next to `oneOf` or `anyOf`.
+The adapter does not add `additionalProperties` inside an `allOf` composition or next to `oneOf` or `anyOf`. A local `$ref` inside such an open part keeps its `$defs` target open too. A property that a flattened parent and one of its branches both declare also stays open.
 
 The API rejects some schemas, and the adapter cannot rewrite them. These are the shapes:
 
