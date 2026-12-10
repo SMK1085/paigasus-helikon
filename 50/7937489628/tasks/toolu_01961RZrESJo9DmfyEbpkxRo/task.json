@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01961RZrESJo9DmfyEbpkxRo",
+  "agent_id": "ab69f37dd7a30fc99",
+  "subagent_type": "general-purpose",
+  "task_description": "Builder check on SMA-914 design",
+  "token_usage": {
+    "input_tokens": 10,
+    "cache_creation_tokens": 80853,
+    "cache_read_tokens": 297564,
+    "output_tokens": 2121,
+    "api_call_count": 5
+  },
+  "started_at": "2026-12-10T16:32:41.58953+01:00",
+  "completed_at": "2026-12-10T16:33:02.867836+01:00"
+}
