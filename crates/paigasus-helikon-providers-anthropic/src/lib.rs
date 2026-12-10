@@ -49,8 +49,9 @@
 //! One HTTP 400 is an exception. If the API rejects a forced `tool_choice`
 //! (the message contains `type "tool" and "any" are not supported`), the
 //! adapter sends one second request, without the forced `tool_choice`, not
-//! `Rejected`. The request has native structured output if it has a response
-//! format. The handle then uses this path for later requests. If the adapter
+//! `Rejected`. A `JsonSchema` response format becomes native structured
+//! output. A `JsonObject` format becomes plain text, so the answer is not
+//! guaranteed JSON. The handle then uses this path for later requests. If the adapter
 //! cannot build the second body, the caller gets `ModelError::Other`. See the
 //! crate README.
 //!
