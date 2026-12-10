@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01SURU44jWgMzrE2BmefiwTz",
+  "agent_id": "a54a46223f81f0ada",
+  "subagent_type": "general-purpose",
+  "task_description": "Summarize 20 Linear backlog issues",
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 98189,
+    "cache_read_tokens": 237002,
+    "output_tokens": 7768,
+    "api_call_count": 4
+  },
+  "started_at": "2026-12-10T15:41:31.797255+01:00",
+  "completed_at": "2026-12-10T15:42:51.491862+01:00"
+}
