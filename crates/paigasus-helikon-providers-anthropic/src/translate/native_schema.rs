@@ -29,14 +29,25 @@
 //! A `const` or `enum` node lists whole values, so the node and every node
 //! below it stay open.
 //!
-//! A local `$ref` inside a node that the rewrite keeps open marks its target as open. The
-//! target is a root `$defs` or `definitions` entry. The target and every node below it stay open.
-//! A `$ref` inside an open target opens its own target too. An entry that no open node
-//! references stays closed, also when a closed node references it.
+//! A local `$ref` inside a node that the rewrite keeps open marks its target
+//! as open. This holds for an `allOf` member, a branch of a flattened node and
+//! a node below `const` or `enum`. The target is a root `$defs` or
+//! `definitions` entry. The target and every node below it stay open. A `$ref`
+//! inside an open target opens its own target too. An entry that no open node
+//! references stays closed, also when a closed node references it. The rewrite
+//! tracks only refs into the root `$defs` and `definitions`. It does not track
+//! `#`, `#/properties/...`, `$anchor` or `$id` refs.
 //!
-//! A property that the flattened parent and a branch of its `anyOf` both declare stays open. The
-//! parent and each such branch keep that property schema and every node below it open. A property
-//! that only one side declares stays closed. The rewrite checks only direct branches.
+//! A node with a `$ref` and an object keyword (`properties`, `required` or
+//! `type: object`) is a composition, like a node with `allOf`. The schemars
+//! output for an internally tagged enum has this shape. The node gets no added
+//! `additionalProperties: false`, and its `$ref` target stays open. A plain
+//! `$ref` node without these keywords does not change anything.
+//!
+//! A property that the flattened parent and a branch of its `anyOf` both
+//! declare stays open. The parent and each such branch keep that property
+//! schema and every node below it open. A property that only one side declares
+//! stays closed. The rewrite checks only direct branches.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -88,10 +99,11 @@ struct Ctx {
 /// Return the root definition key (`$defs/<name>` or `definitions/<name>`) that a local `$ref`
 /// points to. Return `None` for a ref that is not local.
 fn ref_target(r: &str) -> Option<String> {
-    let (kw, rest) = if let Some(rest) = r.strip_prefix("#/$defs/") {
+    let decoded = percent_decode(r.strip_prefix('#')?)?;
+    let (kw, rest) = if let Some(rest) = decoded.strip_prefix("/$defs/") {
         ("$defs", rest)
     } else {
-        ("definitions", r.strip_prefix("#/definitions/")?)
+        ("definitions", decoded.strip_prefix("/definitions/")?)
     };
     let name = rest.split('/').next().unwrap_or(rest);
     if name.is_empty() {
@@ -103,9 +115,28 @@ fn ref_target(r: &str) -> Option<String> {
     ))
 }
 
+/// Decode `%XX` escapes in a URI fragment. Return `None` for an invalid escape.
+fn percent_decode(f: &str) -> Option<String> {
+    let b = f.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = f.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// `open`: this node gets no added `additionalProperties`.
-/// `subtree_open`: this node is inside an `allOf` member or below a `const` or
-/// `enum` node. Every node below it stays open too, also through `properties`,
+/// `subtree_open`: this node is inside an `allOf` member, below a `const` or
+/// `enum` node, a shared flattened property, or a definition that an open node
+/// references. Every node below it stays open too, also through `properties`,
 /// `items` and `$defs`.
 /// `root`: this node is the root schema. Only its `$defs` and `definitions` are
 /// targets of the local `$ref` tracking.
@@ -178,7 +209,12 @@ fn rewrite(
     // A `const` or `enum` node lists whole values. A closed object below it would
     // reject the listed values.
     let subtree_open = subtree_open || m.contains_key("const") || m.contains_key("enum");
-    if subtree_open {
+    // A node with `$ref` and an object keyword is a composition. The target
+    // declares other properties than the node. Closing either would reject
+    // the properties of the other.
+    let is_ref_composition = m.contains_key("$ref")
+        && (m.contains_key("properties") || m.contains_key("required") || is_object);
+    if open || subtree_open || is_ref_composition {
         if let Some(target) = m.get("$ref").and_then(Value::as_str).and_then(ref_target) {
             ctx.seen.borrow_mut().insert(target);
         }
@@ -195,7 +231,7 @@ fn rewrite(
                     .is_none_or(|n| !props.is_some_and(|p| p.contains_key(n)))
             })
         });
-    if is_object && !is_map && !child_open && !requires_undeclared {
+    if is_object && !is_map && !child_open && !requires_undeclared && !is_ref_composition {
         m.insert("additionalProperties".to_owned(), Value::Bool(false));
     }
 
@@ -676,5 +712,96 @@ mod tests {
         );
         assert!(out["$defs"]["P"].get("additionalProperties").is_none());
         assert_eq!(out["$defs"]["Q"]["additionalProperties"], json!(false));
+    }
+
+    #[test]
+    fn flattened_untagged_ref_branches_open_their_targets() {
+        let out = native_output_schema(
+            &json!({"type":"object","properties":{"x":{"type":"string"}},"required":["x"],"anyOf":[{"$ref":"#/$defs/A"},{"$ref":"#/$defs/B"}],"$defs":{
+            "A":{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]},
+            "B":{"type":"object","properties":{"b":{"type":"string"}},"required":["b"]}}}),
+        );
+        assert!(out["$defs"]["A"].get("additionalProperties").is_none());
+        assert!(out["$defs"]["B"].get("additionalProperties").is_none());
+    }
+
+    #[test]
+    fn option_struct_root_keeps_target_closed() {
+        let out = native_output_schema(
+            &json!({"anyOf":[{"$ref":"#/$defs/S"},{"type":"null"}],"$defs":{"S":{"type":"object","properties":{"a":{"type":"string"}}}}}),
+        );
+        assert_eq!(out["$defs"]["S"]["additionalProperties"], json!(false));
+    }
+
+    #[test]
+    fn internally_tagged_ref_branches_stay_open() {
+        let out = native_output_schema(&json!({"oneOf":[
+            {"$ref":"#/$defs/A","type":"object","properties":{"t":{"const":"A"}},"required":["t"]},
+            {"$ref":"#/$defs/B","type":"object","properties":{"t":{"const":"B"}},"required":["t"]}],
+            "$defs":{
+            "A":{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]},
+            "B":{"type":"object","properties":{"b":{"type":"string"}},"required":["b"]}}}));
+        for i in 0..2 {
+            assert!(out["anyOf"][i].get("additionalProperties").is_none());
+        }
+        assert!(out["$defs"]["A"].get("additionalProperties").is_none());
+        assert!(out["$defs"]["B"].get("additionalProperties").is_none());
+    }
+
+    #[test]
+    fn plain_ref_from_closed_property_keeps_target_closed() {
+        let out = native_output_schema(
+            &json!({"type":"object","properties":{"m":{"$ref":"#/$defs/M"}},"$defs":{"M":{"type":"object","properties":{"a":{"type":"string"}}}}}),
+        );
+        assert_eq!(out["properties"]["m"], json!({"$ref":"#/$defs/M"}));
+        assert_eq!(out["$defs"]["M"]["additionalProperties"], json!(false));
+    }
+
+    fn open_def_via_all_of(r: &str, name: &str) -> Value {
+        native_output_schema(
+            &json!({"allOf":[{"$ref":r}],"$defs":{name:{"type":"object","properties":{"a":{"type":"string"}}},"Other":{"type":"object"}}}),
+        )
+    }
+
+    #[test]
+    fn ref_pointer_escapes_are_decoded() {
+        let out = open_def_via_all_of("#/$defs/a~1b", "a/b");
+        assert!(out["$defs"]["a/b"].get("additionalProperties").is_none());
+        let out = open_def_via_all_of("#/$defs/a~0b", "a~b");
+        assert!(out["$defs"]["a~b"].get("additionalProperties").is_none());
+        let out = open_def_via_all_of("#/$defs/a%20b", "a b");
+        assert!(out["$defs"]["a b"].get("additionalProperties").is_none());
+        assert_eq!(out["$defs"]["Other"]["additionalProperties"], json!(false));
+        // An invalid escape is not tracked.
+        let out = open_def_via_all_of("#/$defs/a%2", "a%2");
+        assert_eq!(out["$defs"]["a%2"]["additionalProperties"], json!(false));
+    }
+
+    #[test]
+    fn deep_ref_opens_the_whole_entry() {
+        let out = native_output_schema(
+            &json!({"allOf":[{"$ref":"#/$defs/O/$defs/X"}],"$defs":{"O":{"type":"object","properties":{"a":{"type":"string"}}}}}),
+        );
+        assert!(out["$defs"]["O"].get("additionalProperties").is_none());
+    }
+
+    #[test]
+    fn dangling_and_non_local_refs_change_nothing() {
+        let input = json!({"allOf":[{"$ref":"#/$defs/Missing"},{"$ref":"https://x/y#/$defs/N"},{"$ref":"#"}],"$defs":{"N":{"type":"object","properties":{"a":{"type":"string"}}}}});
+        let out = native_output_schema(&input);
+        assert_eq!(out["$defs"]["N"]["additionalProperties"], json!(false));
+        assert_eq!(out["allOf"], input["allOf"]);
+    }
+
+    #[test]
+    fn non_root_defs_with_forced_name_stay_closed() {
+        let out = native_output_schema(
+            &json!({"type":"object","properties":{"p":{"type":"object","properties":{"z":{"type":"string"}},"$defs":{"A":{"type":"object","properties":{"n":{"type":"string"}}}}}},"allOf":[{"$ref":"#/$defs/A"}],"$defs":{"A":{"type":"object","properties":{"a":{"type":"string"}}}}}),
+        );
+        assert!(out["$defs"]["A"].get("additionalProperties").is_none());
+        assert_eq!(
+            out["properties"]["p"]["$defs"]["A"]["additionalProperties"],
+            json!(false)
+        );
     }
 }

@@ -119,7 +119,11 @@ An Anthropic model ID that is not on the list can also reject the forced choice.
 
 The crate rewrites the schema before it sends the schema:
 
-- It adds `additionalProperties: false` to object nodes. It does not add the keyword to a node that has `patternProperties` or `propertyNames`, to a node in an `allOf` composition or to any node below an `allOf` member, to a `const` or `enum` node or any node below it, or to a node whose `required` names a property that `properties` does not declare. It also does not add the keyword to an object node next to `oneOf` or `anyOf`. The branches of such a node stay open too. A local `$ref` inside an open part keeps its `$defs` or `definitions` target open too, and so does a `$ref` inside that target. An entry that no open part references stays closed. A property that a flattened parent and one of its branches both declare also stays open.
+- It adds `additionalProperties: false` to object nodes. It does not add the keyword to a node that has `patternProperties` or `propertyNames`, to a node in an `allOf` composition or to any node below an `allOf` member, to a `const` or `enum` node or any node below it, or to a node whose `required` names a property that `properties` does not declare. It also does not add the keyword to an object node next to `oneOf` or `anyOf`. The branches of such a node stay open too.
+  - A local `$ref` inside any open part keeps its `$defs` or `definitions` target open too. This includes a branch of a flattened node. A `$ref` inside that target opens its own target.
+  - A node with a `$ref` and object keywords (`properties`, `required` or `type: object`) stays open and keeps its target open. The branch of an internally tagged enum has this shape.
+  - An entry that no open part references stays closed. The crate tracks only refs into the root `$defs` and `definitions`.
+  - A property that a flattened parent and one of its branches both declare also stays open.
 - It changes `oneOf` to `anyOf`.
 - It removes `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `maxItems`, `uniqueItems`, `minItems` above 1, and `not`, `if`, `then` and `else`.
 
