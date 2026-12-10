@@ -42,7 +42,7 @@ The adapter maps HTTP errors and stop reasons as follows:
 
 | Source | `ModelError` |
 | --- | --- |
-| `billing_error` at any status; HTTP 400 `invalid_request_error` with "credit balance is too low" or "reached your specified API usage limits" | `QuotaExceeded` |
+| `billing_error` at any status; `invalid_request_error` at any status, also in the stream, with "credit balance is too low" or "reached your specified API usage limits" | `QuotaExceeded` |
 | `invalid_request_error` with `prompt is too long` | `ContextLengthExceeded` |
 | HTTP 400, 401, 403, 404, 413 | `Rejected { status, error_type, message }` |
 | `rate_limit_error` | `RateLimited`, with the `retry-after` value |

@@ -43,7 +43,8 @@
 //! HTTP 400, 401, 403, 404 and 413 map to `ModelError::Rejected` with the
 //! status, the error type and the message. The error type `rate_limit_error`
 //! maps to `ModelError::RateLimited` with the `retry-after` value. The error
-//! type `billing_error` at any status, and a 400 `invalid_request_error` with
+//! type `billing_error` at any status, and an `invalid_request_error` (at any status, also in
+//! the stream) with
 //! "credit balance is too low" or "reached your specified API usage limits",
 //! map to `ModelError::QuotaExceeded`. HTTP 500 to 504
 //! and 529 map to `ModelError::Unavailable`. The stop reason `refusal` maps to
