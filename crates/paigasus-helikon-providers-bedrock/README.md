@@ -123,7 +123,7 @@ The crate rewrites the schema before it sends the schema:
   - A local `$ref` inside any open part keeps its `$defs` or `definitions` target open too. This includes a branch of a flattened node. A `$ref` inside that target opens its own target.
   - A node with a `$ref` stays open and keeps its target open when the node has an object keyword (`properties`, `required` or `type: object`), `allOf` or `anyOf`. The branch of an internally tagged enum has this shape.
   - An entry that no open part references stays closed. The crate tracks only refs into the root `$defs` and `definitions`.
-  - In a composition, an own property stays open when an `allOf` member, an `anyOf` branch or a `$ref` target declares the same name. The crate reads only one level of a `$ref`. When it cannot find the names of a part, every part below the node stays open. An array with `allOf` or a `$ref` also keeps its item schema open.
+  - In a composition, an own property stays open when an `allOf` member, an `anyOf` branch or a `$ref` target declares the same name. The crate reads only one level of a `$ref`. When it cannot find the names of a part, every part below the node stays open. An array with `allOf`, `anyOf` or a `$ref` also keeps its item schema open.
 - It changes `oneOf` to `anyOf`.
 - It removes `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `maxItems`, `uniqueItems`, `minItems` above 1, and `not`, `if`, `then` and `else`.
 

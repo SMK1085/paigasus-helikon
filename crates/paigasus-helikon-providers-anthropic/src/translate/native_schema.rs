@@ -63,10 +63,10 @@
 //! stays open: its own properties, its `anyOf` branches, its `items` and every
 //! node below them. The `$defs` of the node do not change.
 //!
-//! A node with `allOf` or a ref composition keeps its `items` schema and every
-//! node below it open. The `allOf` members or the `$ref` target can also
-//! constrain the items. An array without these keywords keeps a closed item
-//! schema.
+//! A node with `allOf`, `anyOf` or a ref composition keeps its `items` schema
+//! and every node below it open. The `allOf` members, the `anyOf` branches or
+//! the `$ref` target can also constrain the items. An array without these
+//! keywords keeps a closed item schema.
 //!
 //! An `anyOf` branch keeps a property open when the parent, an `allOf` member
 //! or the own `$ref` target declares the same name. A property that only one
@@ -392,10 +392,12 @@ fn rewrite(
             *child = rewrite(ctx, child, true, true, false, &no_shared);
         }
     }
-    // The `allOf` members or the `$ref` target of a node can constrain its
-    // items too. A closed item schema would reject their items.
+    // The `allOf` members, the `anyOf` branches or the `$ref` target of a node
+    // can constrain its items too. A closed item schema would reject their
+    // items.
+    let has_any_of = m.contains_key("anyOf");
     if let Some(items @ Value::Object(_)) = m.get_mut("items") {
-        let sub = part_open || has_all_of || is_ref_composition;
+        let sub = part_open || has_all_of || has_any_of || is_ref_composition;
         *items = rewrite(ctx, items, false, sub, false, &no_shared);
     }
     Value::Object(m)
@@ -1221,5 +1223,26 @@ mod tests {
         assert!(closed(&out["properties"]["q"]["items"]));
         assert!(closed(&out["anyOf"][0]["properties"]["r"]));
         assert!(closed(&out["$defs"]["B"]));
+    }
+
+    #[test]
+    fn array_with_any_of_keeps_items_open() {
+        let out = native_output_schema(&json!({"type":"array",
+            "items":{"type":"object","properties":{"x":{"type":"string"}}},
+            "oneOf":[{"items":{"type":"object","properties":{"y":{"type":"string"}},"required":["y"]}}]}));
+        assert!(out["items"].get("additionalProperties").is_none());
+    }
+
+    #[test]
+    fn option_vec_of_struct_keeps_items_target_closed() {
+        let out = native_output_schema(
+            &json!({"anyOf":[{"type":"array","items":{"$ref":"#/$defs/A"}},{"type":"null"}],
+            "$defs":{"A":{"type":"object","properties":{"a":{"type":"string"}}}}}),
+        );
+        assert!(closed(&out["$defs"]["A"]));
+        let out = native_output_schema(
+            &json!({"anyOf":[{"type":"array","items":{"type":"object","properties":{"a":{"type":"string"}}}},{"type":"null"}]}),
+        );
+        assert!(closed(&out["anyOf"][0]["items"]));
     }
 }
