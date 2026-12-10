@@ -46,7 +46,13 @@ The error text and the DEBUG log line of a parse failure can hold two short item
 
 For each stream, one WARN line lists the removed item types that async-openai does not know. It keeps at most eight distinct names. The DEBUG line of a removed item can hold the item `type`, with the same pattern and the same `invalid` rule as the event type.
 
-The server's own error message can reach you in two cases. For an HTTP error, the error text can hold the message from the JSON error object. For a Responses `error` or `response.failed` stream event, the error text holds the message of that event, and a WARN log line holds the message of an `error` event.
+A Chat stream chunk can carry an in-band `{"error": {...}}` object. A Responses stream can carry an `error` event or a `response.failed` event. Each of these gives the same `ModelError` variant as an HTTP error with the same code. This applies to an error object that the HTTP path can parse. The stream path also reads an integer `code` and a missing `message`, but the HTTP path gives `Other` for such an object. A 5xx code gives `Unavailable`. A 429 code gives `RateLimited` with no `retry_after_ms`. A 401 or 403 code gives `Refused`. The code `context_length_exceeded` gives `ContextLengthExceeded`, and the type `content_filter` gives `Refused`. A 3-digit code from 400 to 599 is the status. These known codes give the variant of their status: `rate_limit_exceeded`, `insufficient_quota`, `invalid_api_key` and `server_error`. These known types do the same: `throttling_error`, `authentication_error`, `server_error` and `internal_server_error`. Anything else gives `Other`.
+
+The `Other` text of these errors starts with `openai stream error`. The exception is a `response.failed` event with no error object. Its text is `response.failed with no error details`. It holds the server message, as the HTTP `Other` text does. It never holds the type or the code string. An `"error"` key on a Chat chunk that is not a JSON object, for example `null` or a string, does not fail the turn.
+
+`RetryingModel` retries only an error that is the first item of the stream. It does not retry an in-band error that comes after content. It forwards that error to the caller.
+
+The server's own error message can reach you in two cases. For an HTTP error, the error text can hold the message from the JSON error object. For an in-band stream error, the error text holds the message of that error. The WARN log line of a Responses `error` or `response.failed` event holds only the kind and the variant. It never holds the message or the code.
 
 ## Links
 

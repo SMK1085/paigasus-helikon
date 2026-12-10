@@ -1,0 +1,32 @@
+: Provenance: CAPTURED. The bytes after this header are the raw bytes that
+: a LiteLLM proxy sent. The proxy ran LiteLLM 1.112.3, image
+: ghcr.io/berriai/litellm:main-stable, digest
+: sha256:316c6ca078b508527a05db43293262aef49b13b1e018259c7628bfc9f5c25799.
+: Endpoint: POST /v1/chat/completions (stream). Date: 2026-12-08.
+: Model: the request sent "model":"up-mid_ratelimit", a LiteLLM model group.
+: That deployment is openai/mock, which points at the synthetic upstream. The
+: upstream echoed up-mid_ratelimit as the chunk model.
+:
+: The upstream frames were synthetic: a fake upstream server sent two
+: content deltas and then an upstream error. The bytes that LiteLLM sent to
+: the client are real. This file shows an in-band error: the proxy sends an
+: error object in a stream chunk after the HTTP 200 status line.
+:
+: Raw SHA-256 of the capture (the bytes after this header):
+: e6beff9893b395279021055d31e9b8f76b5daa71f5befc32f94b248d64b7686f
+:
+: Edits from the raw capture:
+:
+: Removed: nothing.
+:
+: Added: this `:` comment header.
+:
+: Changed: nothing.
+data: {"id":"chatcmpl-up1","created":1796757582,"model":"up-mid_ratelimit","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"Hel","role":"assistant"}}]}
+
+data: {"id":"chatcmpl-up1","created":1796757582,"model":"up-mid_ratelimit","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"lo"}}]}
+
+data: {"error": {"message": "litellm.RateLimitError: RateLimitError: OpenAIException - Rate limit reached for gpt-x", "type": "throttling_error", "param": null, "code": "429", "provider_specific_fields": {"code": "rate_limit_exceeded"}}}
+
+data: [DONE]
+

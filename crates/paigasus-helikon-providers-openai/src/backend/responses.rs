@@ -24,6 +24,7 @@ use paigasus_helikon_core::{
 
 use crate::backend::event::{parse_json, parse_value, ParseFailure, SafeType};
 use crate::backend::transport::post_sse;
+use crate::error::{classify_api_error, inband_status, model_error_kind, ErrorOrigin};
 use crate::model::OpenAiModel;
 use crate::translate::{request::to_responses_input, tools::to_strict_schema};
 use serde_json::Value;
@@ -817,17 +818,7 @@ impl ResponsesTranslator {
         source: &'static str,
     ) -> Option<ModelError> {
         if self.terminal_emitted {
-            let kind = match &e {
-                ModelError::Unavailable => "unavailable",
-                ModelError::RateLimited { .. } => "rate_limited",
-                ModelError::ContextLengthExceeded => "context_length_exceeded",
-                ModelError::Refused { .. } => "refused",
-                ModelError::Rejected { .. } => "rejected",
-                ModelError::Transport(_) => "transport",
-                ModelError::Other(_) => "other",
-                // `ModelError` is `#[non_exhaustive]`, so a wildcard is required.
-                _ => "unknown",
-            };
+            let kind = crate::error::model_error_kind(&e);
             tracing::debug!(
                 target: "paigasus::openai::responses",
                 source,
@@ -1194,23 +1185,49 @@ impl ResponsesTranslator {
 
             // Terminal: response failed — emit error on the outer stream.
             ResponseStreamEvent::ResponseFailed(e) => {
-                let msg = e
-                    .response
-                    .error
-                    .map(|err| err.message)
-                    .unwrap_or_else(|| "response.failed with no error details".to_owned());
-                Err(ModelError::Other(anyhow::anyhow!("{}", msg)))
+                let err = match e.response.error {
+                    Some(err) => {
+                        let code_value = serde_json::to_value(&err.code).ok();
+                        let code = code_value.as_ref().and_then(Value::as_str);
+                        let ty = err.r#type.as_deref();
+                        classify_api_error(
+                            ErrorOrigin::Stream(inband_status(code, ty)),
+                            code,
+                            ty,
+                            &err.message,
+                            None,
+                        )
+                    }
+                    None => {
+                        ModelError::Other(anyhow::anyhow!("response.failed with no error details"))
+                    }
+                };
+                tracing::warn!(
+                    target: "paigasus::openai::responses",
+                    kind = "api_error",
+                    variant = model_error_kind(&err),
+                    "Responses API error event"
+                );
+                Err(err)
             }
 
             // Error event from the server.
             ResponseStreamEvent::ResponseError(e) => {
+                let code = e.code.as_deref();
+                let err = classify_api_error(
+                    ErrorOrigin::Stream(inband_status(code, None)),
+                    code,
+                    None,
+                    &e.message,
+                    None,
+                );
                 tracing::warn!(
                     target: "paigasus::openai::responses",
-                    code = e.code.as_deref().unwrap_or("unknown"),
-                    message = %e.message,
-                    "Responses API server error event"
+                    kind = "api_error",
+                    variant = model_error_kind(&err),
+                    "Responses API error event"
                 );
-                Err(ModelError::Other(anyhow::anyhow!("{}", e.message)))
+                Err(err)
             }
 
             // All other events → drop with debug log.
@@ -3461,12 +3478,110 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_with_unknown_item_gives_server_message() {
+    async fn failed_with_unknown_item_still_parses_and_maps_by_type() {
         test_tracing::start();
         let failed = "data: {\"type\":\"response.failed\",\"sequence_number\":2,\"response\":{\"id\":\"resp_05\",\"object\":\"response\",\"created_at\":1,\"model\":\"gpt-5\",\"output\":[{\"type\":\"sma901_new\"}],\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"upstream model unavailable\"}}}\n\n";
         let body = format!("{GOOD_DELTA}{failed}");
         let items = run_responses(&body).await;
-        assert_eq!(last_err_text(&items), "upstream model unavailable");
+        // SMA-902: code server_error now maps to Unavailable.
+        assert!(
+            matches!(items.last(), Some(Err(ModelError::Unavailable))),
+            "{items:?}"
+        );
+    }
+
+    // SMA-902: the bodies below are HAND-AUTHORED after the async-openai 0.43
+    // `ResponseErrorEvent` and `ResponseError` types, not captured from the wire.
+    fn sse_error(code: &str, message: &str) -> String {
+        format!(
+            "data: {{\"type\":\"error\",\"sequence_number\":1,\"code\":{code},\"message\":\"{message}\",\"param\":null}}\n\n"
+        )
+    }
+
+    fn sse_failed(error: &str) -> String {
+        format!(
+            "data: {{\"type\":\"response.failed\",\"sequence_number\":2,\"response\":{{\"id\":\"resp_06\",\"object\":\"response\",\"created_at\":1,\"model\":\"gpt-5\",\"output\":[],\"status\":\"failed\"{error}}}}}\n\n"
+        )
+    }
+
+    #[tokio::test]
+    async fn error_event_rate_limit() {
+        let items = run_responses(&sse_error("\"rate_limit_exceeded\"", "m")).await;
+        assert!(
+            matches!(
+                items.last(),
+                Some(Err(ModelError::RateLimited {
+                    retry_after_ms: None
+                }))
+            ),
+            "{items:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn error_event_without_code_is_other() {
+        let items = run_responses(&sse_error("null", "m")).await;
+        assert!(
+            matches!(items.last(), Some(Err(ModelError::Other(_)))),
+            "{items:?}"
+        );
+        assert_eq!(last_err_text(&items), "openai stream error: m");
+    }
+
+    #[tokio::test]
+    async fn failed_unknown_code_is_other_without_code() {
+        let body = sse_failed(r#","error":{"code":"invalid_prompt","message":"m"}"#);
+        let items = run_responses(&body).await;
+        assert!(
+            matches!(items.last(), Some(Err(ModelError::Other(_)))),
+            "{items:?}"
+        );
+        let text = last_err_text(&items);
+        assert!(text.starts_with("openai stream error:"), "{text}");
+        assert!(!text.contains("invalid_prompt"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn failed_without_error_object() {
+        let items = run_responses(&sse_failed("")).await;
+        assert!(
+            matches!(items.last(), Some(Err(ModelError::Other(_)))),
+            "{items:?}"
+        );
+        assert_eq!(
+            last_err_text(&items),
+            "response.failed with no error details"
+        );
+    }
+
+    #[tokio::test]
+    async fn error_event_message_and_code_not_logged() {
+        test_tracing::start();
+        assert_canary().await;
+        let body = sse_error("\"sma902_resp_code\"", "SMA902_SENTINEL_RESP");
+        let _items = run_responses(&body).await;
+        crate::backend::test_support::assert_no_sentinel_in_logs("SMA902_SENTINEL_RESP");
+        crate::backend::test_support::assert_not_in_paigasus_logs("sma902_resp_code");
+    }
+
+    // HAND-AUTHORED after the async-openai 0.43 `ResponseError` type.
+    #[tokio::test]
+    async fn failed_event_message_and_code_not_logged() {
+        test_tracing::start();
+        assert_canary().await;
+        let body = sse_failed(
+            ",\"error\":{\"code\":\"sma902_failed_code\",\"message\":\"SMA902_SENTINEL_FAILED\"}",
+        );
+        let _items = run_responses(&body).await;
+        crate::backend::test_support::assert_no_sentinel_in_logs("SMA902_SENTINEL_FAILED");
+        crate::backend::test_support::assert_not_in_paigasus_logs("sma902_failed_code");
+        assert!(
+            test_tracing::captured_with_debug()
+                .iter()
+                .any(|(t, f)| t == "paigasus::openai::responses" && f.contains("api_error")),
+            "no api_error log line: {:?}",
+            test_tracing::captured_with_debug()
+        );
     }
 
     #[test]

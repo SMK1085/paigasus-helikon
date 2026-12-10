@@ -5,7 +5,7 @@
 
 use futures_util::StreamExt;
 use paigasus_helikon_core::{
-    CancellationToken, ContentPart, FinishReason, Item, Model, ModelEvent, ModelRequest,
+    CancellationToken, ContentPart, FinishReason, Item, Model, ModelError, ModelEvent, ModelRequest,
 };
 use paigasus_helikon_providers_openai::OpenAiModel;
 use wiremock::matchers::{method, path};
@@ -269,5 +269,218 @@ async fn parse_error_after_finish_chunk_yields_err_and_no_finish() {
             .filter_map(|r| r.as_ref().ok())
             .any(|e| matches!(e, ModelEvent::Finish { .. })),
         "buffered Finish must be discarded when the stream errors, got {items:#?}"
+    );
+}
+
+// ---- SMA-902: in-band error objects ---------------------------------------
+
+const INBAND_RATE_LIMIT_FIXTURE: &str =
+    include_str!("fixtures/chat_litellm_inband_error_rate_limit.txt");
+
+/// Like `run`, but keep the `Err` items.
+async fn run_results(body: &str) -> Vec<Result<ModelEvent, ModelError>> {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(body.as_bytes(), "text/event-stream"))
+        .mount(&server)
+        .await;
+    let model = OpenAiModel::chat("gpt-4o")
+        .api_key("sk-test")
+        .base_url(server.uri())
+        .build()
+        .unwrap();
+    let mut req = ModelRequest::new();
+    req.messages = vec![user("hi")];
+    model
+        .invoke(req, CancellationToken::new())
+        .await
+        .unwrap()
+        .collect()
+        .await
+}
+
+// HAND-AUTHORED chunks, shaped like the CAPTURED fixture lines.
+const CONTENT_CHUNK: &str = "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n";
+const FINISH_CHUNK: &str = "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
+
+fn error_frame(json: &str) -> String {
+    format!("{CONTENT_CHUNK}data: {json}\n\ndata: [DONE]\n\n")
+}
+
+fn last_text(items: &[Result<ModelEvent, ModelError>]) -> String {
+    match items.last() {
+        Some(Err(e)) => e.to_string(),
+        other => panic!("expected a final Err, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn inband_rate_limit_from_litellm_capture() {
+    let items = run_results(INBAND_RATE_LIMIT_FIXTURE).await;
+    assert_eq!(items.len(), 3, "{items:?}");
+    assert!(matches!(&items[0], Ok(ModelEvent::TokenDelta { text }) if text == "Hel"));
+    assert!(matches!(&items[1], Ok(ModelEvent::TokenDelta { text }) if text == "lo"));
+    assert!(matches!(
+        &items[2],
+        Err(ModelError::RateLimited {
+            retry_after_ms: None
+        })
+    ));
+}
+
+#[tokio::test]
+async fn inband_unknown_error_is_other_without_type_or_code() {
+    // HAND-AUTHORED: an error object with an unknown type and code.
+    let items = run_results(&error_frame(
+        r#"{"error":{"message":"m","type":"sma902_unknown_type","code":"sma902_unknown_code"}}"#,
+    ))
+    .await;
+    assert!(
+        matches!(items.last(), Some(Err(ModelError::Other(_)))),
+        "{items:?}"
+    );
+    let text = last_text(&items);
+    assert!(text.starts_with("openai stream error:"), "{text}");
+    for bad in [
+        "malformed openai stream event",
+        "sma902_unknown_type",
+        "sma902_unknown_code",
+    ] {
+        assert!(!text.contains(bad), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn inband_server_error_is_unavailable() {
+    // HAND-AUTHORED: the OpenAI `server_error` type.
+    let items = run_results(&error_frame(
+        r#"{"error":{"message":"m","type":"server_error","param":null,"code":null}}"#,
+    ))
+    .await;
+    assert!(
+        matches!(items.last(), Some(Err(ModelError::Unavailable))),
+        "{items:?}"
+    );
+}
+
+#[tokio::test]
+async fn inband_integer_code_400_is_other_with_status() {
+    // HAND-AUTHORED after the vLLM shape (integer `code`), for example
+    // {"object":"error","message":...,"type":"BadRequestError","code":400}.
+    let items = run_results(&error_frame(
+        r#"{"error":{"message":"m","type":"BadRequestError","code":400}}"#,
+    ))
+    .await;
+    assert!(
+        matches!(items.last(), Some(Err(ModelError::Other(_)))),
+        "{items:?}"
+    );
+    let text = last_text(&items);
+    assert!(text.contains("[400 Bad Request]"), "{text}");
+}
+
+#[tokio::test]
+async fn inband_integer_code_429_is_rate_limited() {
+    // HAND-AUTHORED after the vLLM shape (integer `code`).
+    let items = run_results(&error_frame(
+        r#"{"error":{"message":"m","type":"x","code":429}}"#,
+    ))
+    .await;
+    assert!(
+        matches!(items.last(), Some(Err(ModelError::RateLimited { .. }))),
+        "{items:?}"
+    );
+}
+
+#[tokio::test]
+async fn inband_401_is_refused() {
+    // HAND-AUTHORED after the key set of `chat_litellm_inband_error_rate_limit.txt`
+    // (`code` is a string of digits).
+    let items = run_results(&error_frame(
+        r#"{"error":{"message":"m","type":"x","code":"401"}}"#,
+    ))
+    .await;
+    match items.last() {
+        Some(Err(ModelError::Refused { reason })) => assert_eq!(reason, "m"),
+        other => panic!("expected Refused, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn inband_context_length_exceeded() {
+    // HAND-AUTHORED: the OpenAI error code for a too long prompt.
+    let items = run_results(&error_frame(
+        r#"{"error":{"message":"too long","type":"invalid_request_error","code":"context_length_exceeded"}}"#,
+    ))
+    .await;
+    assert!(
+        matches!(items.last(), Some(Err(ModelError::ContextLengthExceeded))),
+        "{items:?}"
+    );
+}
+
+fn content_with_error_key(value: &str) -> String {
+    format!(
+        "data: {{\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"hi\"}}}}],\"error\":{value}}}\n\n{FINISH_CHUNK}data: [DONE]\n\n"
+    )
+}
+
+#[tokio::test]
+async fn null_error_key_on_healthy_chunk_finishes() {
+    // HAND-AUTHORED after the `ApiError` type of async-openai 0.43: `"error":null`
+    // is not an error.
+    let items = run_results(&content_with_error_key("null")).await;
+    assert!(items.iter().all(|i| i.is_ok()), "{items:?}");
+    assert!(
+        matches!(items.last(), Some(Ok(ModelEvent::Finish { .. }))),
+        "{items:?}"
+    );
+}
+
+#[tokio::test]
+async fn non_object_error_key_on_healthy_chunk_finishes() {
+    // HAND-AUTHORED after the `ApiError` type of async-openai 0.43: only an error
+    // object counts as an error.
+    for value in ["\"x\"", "false", "1", "[]"] {
+        let items = run_results(&content_with_error_key(value)).await;
+        assert!(items.iter().all(|i| i.is_ok()), "{value}: {items:?}");
+        assert!(
+            matches!(items.last(), Some(Ok(ModelEvent::Finish { .. }))),
+            "{value}: {items:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn error_object_wins_over_choices() {
+    // HAND-AUTHORED after the key set of `chat_litellm_inband_error_rate_limit.txt`:
+    // a chunk with content AND an error object.
+    let body = "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}],\"error\":{\"message\":\"m\",\"code\":\"500\"}}\n\ndata: [DONE]\n\n";
+    let items = run_results(body).await;
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert!(
+        matches!(&items[0], Err(ModelError::Unavailable)),
+        "{items:?}"
+    );
+}
+
+#[tokio::test]
+async fn inband_error_after_finish_chunk_has_no_finish() {
+    // HAND-AUTHORED after the key set of `chat_litellm_inband_error_rate_limit.txt`:
+    // an error frame after the finish chunk.
+    let body = format!(
+        "{CONTENT_CHUNK}{FINISH_CHUNK}data: {{\"error\":{{\"message\":\"m\",\"code\":\"500\"}}}}\n\ndata: [DONE]\n\n"
+    );
+    let items = run_results(&body).await;
+    assert!(
+        matches!(items.last(), Some(Err(ModelError::Unavailable))),
+        "{items:?}"
+    );
+    assert!(
+        !items
+            .iter()
+            .any(|i| matches!(i, Ok(ModelEvent::Finish { .. }))),
+        "{items:?}"
     );
 }

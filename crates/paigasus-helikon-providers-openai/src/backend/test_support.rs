@@ -69,6 +69,31 @@ pub(crate) async fn assert_canary() {
     }
 }
 
+/// Assert that `sentinel` is in no captured log line (DEBUG and above).
+///
+/// This checks the logs only. It does not check the error text.
+pub(crate) fn assert_no_sentinel_in_logs(sentinel: &str) {
+    for (target, fields) in test_tracing::captured_with_debug() {
+        assert!(
+            !target.contains(sentinel) && !fields.contains(sentinel),
+            "sentinel in log line: target={target} fields={fields}"
+        );
+    }
+}
+
+/// Assert that `needle` is in no captured log line whose target starts with
+/// `paigasus::`.
+pub(crate) fn assert_not_in_paigasus_logs(needle: &str) {
+    for (target, fields) in test_tracing::captured_with_debug() {
+        if target.starts_with("paigasus::") {
+            assert!(
+                !fields.contains(needle),
+                "`{needle}` in log line: target={target} fields={fields}"
+            );
+        }
+    }
+}
+
 /// Assert that `sentinel` is in no captured log line (DEBUG and above) and
 /// in no `Err` text.
 pub(crate) fn assert_no_sentinel(items: &[Result<ModelEvent, ModelError>], sentinel: &str) {
