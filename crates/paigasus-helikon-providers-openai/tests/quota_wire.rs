@@ -259,6 +259,38 @@ async fn stalled_quota_body_falls_back_fast() {
     assert!(elapsed < Duration::from_secs(10), "took {elapsed:?}");
 }
 
+/// A stalled 402 body gives `QuotaExceeded` after the time limit, not a
+/// `Transport` error and not a hang.
+#[tokio::test]
+async fn stalled_payment_required_body_gives_quota_exceeded() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut sock = accept_request(listener).await;
+        sock.write_all(
+            b"HTTP/1.1 402 Payment Required\r\ncontent-type: application/json\r\ncontent-length: 4096\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        sock.write_all(&QUOTA_BODY.as_bytes()[..40]).await.unwrap();
+        sock.flush().await.unwrap();
+        // Hold the socket open. The body never ends.
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        drop(sock);
+    });
+    let started = Instant::now();
+    let e = tokio::time::timeout(
+        Duration::from_secs(20),
+        first_item(&model(format!("http://{addr}"))),
+    )
+    .await
+    .expect("no result within 20 seconds")
+    .expect_err("a 402 gives an Err");
+    let elapsed = started.elapsed();
+    assert_quota(&e, "openai http 402 payment required");
+    assert!(elapsed < Duration::from_secs(10), "took {elapsed:?}");
+}
+
 /// HTTP 402 gives `QuotaExceeded` for a JSON body and for a non-JSON body.
 #[tokio::test]
 async fn payment_required_402_gives_quota_exceeded() {

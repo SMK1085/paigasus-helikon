@@ -38,7 +38,7 @@ HTTP 429 gives `ModelError::RateLimited`, unless the body names an account limit
 
 The codes `insufficient_quota`, `billing_not_active` and `billing_hard_limit_reached`, and HTTP 402, give `ModelError::QuotaExceeded`. `RetryingModel` does not retry it.
 
-The adapter reads up to 16 KiB of a 429 body for up to 2 s. If the body is late, too large or fails to read, the result is `RateLimited`. Through a LiteLLM `base_url`, an upstream quota error stays `RateLimited`. For a LiteLLM proxy, use `paigasus-helikon-providers-litellm`.
+The adapter reads up to 16 KiB of a 429 or 402 body for up to 2 s. If the body is late, too large or fails to read, a 429 gives `RateLimited` and a 402 gives `QuotaExceeded`. Through a LiteLLM `base_url`, an upstream quota error gives `RateLimited` for an HTTP 429 and `Unavailable` for an in-stream error. `RetryingModel` retries both. For a LiteLLM proxy, use `paigasus-helikon-providers-litellm`.
 
 No log line of this crate holds a response body. An unparseable SSE stream event gives `ModelError::Other`, and its payload never reaches a log line or an error text. The text of this error starts with `malformed openai stream event:`. Three exceptions apply to the Responses API. After the terminal event of the turn, the stream drops an unparseable event and gives no error. Before the terminal event, the stream also drops an unparseable event of a type that this crate does not read.
 

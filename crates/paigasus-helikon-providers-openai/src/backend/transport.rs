@@ -45,11 +45,13 @@ pub(crate) async fn post_sse<B: serde::Serialize>(
         if status.is_server_error() {
             return Err(map_error_status(status, &headers, &[]));
         }
-        // A 429 body can name an account limit. Read it with a time limit
-        // and a size limit, so that a stalled or large body cannot hold the
-        // call. If the read stops, the body is empty and the 429 gives
-        // `RateLimited`.
-        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        // A 429 or 402 body can name an account limit. Read it with a time
+        // limit and a size limit, so that a stalled or large body cannot
+        // hold the call. If the read stops, the body is empty. The 429 then
+        // gives `RateLimited` and the 402 gives `QuotaExceeded`.
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+            || status == reqwest::StatusCode::PAYMENT_REQUIRED
+        {
             let bytes = read_limited_body(response).await;
             return Err(map_error_status(status, &headers, &bytes));
         }
@@ -130,7 +132,7 @@ async fn read_limited_body(mut response: reqwest::Response) -> Vec<u8> {
         target: "paigasus::openai::transport",
         reason,
         bytes,
-        "429 body not read"
+        "error body not read"
     );
     Vec::new()
 }
