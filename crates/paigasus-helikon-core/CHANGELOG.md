@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.5](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.4...paigasus-helikon-core-v0.9.5) - 2026-12-10
+
+### Fixed
+
+- *(providers)* SMA-914 map account-limit errors to quota exceeded and stop retrying them ([#465](https://github.com/SMK1085/paigasus-helikon/pull/465))
+- *(core)* SMA-909 offer handoffs on the first turn of an agent with an output type and no tools ([#459](https://github.com/SMK1085/paigasus-helikon/pull/459))
+- *(core)* SMA-908 fail a run after three turns with only unknown tool calls ([#460](https://github.com/SMK1085/paigasus-helikon/pull/460))
+
 ### Upgrade notes
 
 - A new variant, `AgentError::UnknownToolCallsRepeated { turns, tool_names }`, fails the run when the model calls only unknown tools on 3 turns in sequence. The tool calls of the last turn do not run. The text is: `the model called only unknown tools on {turns} turns in sequence, so the run stopped and the last tool calls were not run: <names>`. Before, the run sent `unknown tool: <name>` to the model on each turn and continued until `max_turns`. The new variant is additive. The limit of 3 is fixed. You cannot configure it.

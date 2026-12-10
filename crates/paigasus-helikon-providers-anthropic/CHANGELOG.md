@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.7](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-anthropic-v0.5.6...paigasus-helikon-providers-anthropic-v0.5.7) - 2026-12-10
+
+### Fixed
+
+- *(providers)* SMA-914 map account-limit errors to quota exceeded and stop retrying them ([#465](https://github.com/SMK1085/paigasus-helikon/pull/465))
+
 ### Fixed
 
 - SMA-914 the error type `billing_error` now gives `ModelError::QuotaExceeded` at any HTTP status and in a stream. A 400 `invalid_request_error` with "credit balance is too low" or "reached your specified API usage limits" also gives `QuotaExceeded`. `RetryingModel` does not retry it, and the `retry-after` value is dropped.
