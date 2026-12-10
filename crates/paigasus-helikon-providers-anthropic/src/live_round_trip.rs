@@ -30,6 +30,7 @@ use paigasus_helikon_core::{
     RunContext, RunResultStreaming, StopReason, Tool, ToolContext, ToolDef, ToolError, ToolOutput,
 };
 
+use crate::policy::OutputPath;
 use crate::provider_data::{from_part, AnthropicData, ThinkingBlock};
 use crate::translate::build_body;
 use crate::{AnthropicModel, Effort, ExtendedThinking};
@@ -236,7 +237,7 @@ async fn thinking_round_trip(model: &AnthropicModel) -> Vec<Item> {
     );
 
     let second = second_request(&first, &turn1.items);
-    let body = build_body(&model.cfg, &second)
+    let body = build_body(&model.cfg, &second, OutputPath::ForcedTool)
         .expect("the turn 2 request translates")
         .body
         .to_string();
@@ -304,7 +305,7 @@ async fn live_changed_system_drops_block_and_succeeds() {
 
     let mut second = second_request(&first, &turn1.items);
     second.messages[0] = system("You are the second agent. Answer in one sentence.");
-    let body = build_body(&model.cfg, &second)
+    let body = build_body(&model.cfg, &second, OutputPath::ForcedTool)
         .expect("the turn 2 request translates")
         .body
         .to_string();
@@ -452,7 +453,7 @@ async fn live_agent_loop_sends_signature() {
         !sigs.is_empty(),
         "the second request has no thinking Block part with a signature"
     );
-    let body = build_body(&inner.cfg, second)
+    let body = build_body(&inner.cfg, second, OutputPath::ForcedTool)
         .expect("the second request translates")
         .body
         .to_string();
@@ -487,7 +488,7 @@ async fn live_redacted_round_trip() {
     );
 
     let second = second_request(&first, &turn1.items);
-    let body = build_body(&model.cfg, &second)
+    let body = build_body(&model.cfg, &second, OutputPath::ForcedTool)
         .expect("the turn 2 request translates")
         .body
         .to_string();
@@ -585,9 +586,13 @@ async fn live_text_block_api_facts() {
         "turn 1 has no non-empty text in an assistant message"
     );
 
-    let mut body = build_body(&model.cfg, &second_request(&first, &turn1.items))
-        .expect("the turn 2 request translates")
-        .body;
+    let mut body = build_body(
+        &model.cfg,
+        &second_request(&first, &turn1.items),
+        OutputPath::ForcedTool,
+    )
+    .expect("the turn 2 request translates")
+    .body;
     body["stream"] = json!(false);
 
     let msg_idx = body["messages"]

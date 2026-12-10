@@ -42,7 +42,7 @@ impl Model for AnthropicModel {
         request: ModelRequest,
         cancel: CancellationToken,
     ) -> Result<BoxStream<'static, Result<ModelEvent, ModelError>>, ModelError> {
-        let prepared = build_body(&self.cfg, &request)?;
+        let prepared = build_body(&self.cfg, &request, crate::policy::OutputPath::ForcedTool)?;
         let synthesizing = prepared.synthesizing_output;
         let headers = build_headers(&self.cfg);
         let url = messages_url(&self.cfg);

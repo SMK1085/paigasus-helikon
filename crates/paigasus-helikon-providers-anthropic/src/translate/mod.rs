@@ -1,7 +1,6 @@
 //! Translation between Paigasus carrier types and Anthropic wire format.
 
 pub(crate) mod cache;
-#[allow(dead_code)] // SMA-848: used from Task 3
 pub(crate) mod native_schema;
 pub(crate) mod request;
 pub(crate) mod response_format;
@@ -11,9 +10,11 @@ use paigasus_helikon_core::{ContentPart, Item, ModelError, ModelRequest, ToolCho
 use serde_json::{json, Value};
 
 use crate::builder::Config;
+use crate::policy::{NativeNotice, OutputPath};
 use crate::settings::ExtendedThinking;
 use response_format::{
-    synthesize_for_response_format, validate_conflict, validate_tool_names, Synthesized,
+    plan_native, synthesize_for_response_format, validate_conflict, validate_tool_names,
+    Synthesized,
 };
 
 /// Copy of `items` without the `ProviderData` parts of this crate.
@@ -42,17 +43,49 @@ fn strip_own_provider_data(items: &[Item]) -> Vec<Item> {
 pub(crate) struct PreparedRequest {
     pub(crate) body: Value,
     pub(crate) synthesizing_output: bool,
+    /// Changes that the native path made to the request. Empty on `ForcedTool`.
+    #[allow(dead_code)] // SMA-848: used from Task 4
+    pub(crate) notices: Vec<NativeNotice>,
+}
+
+impl PreparedRequest {
+    /// Returns `true` when the body forces a tool call (`tool_choice` `any` or `tool`).
+    #[allow(dead_code)] // SMA-848: used from Task 4
+    pub(crate) fn has_forced_tool_choice(&self) -> bool {
+        matches!(
+            self.body["tool_choice"]["type"].as_str(),
+            Some("any") | Some("tool")
+        )
+    }
 }
 
 /// Build the JSON request body from the caller's `ModelRequest` plus the
 /// builder-baked `Config`. Runs all synchronous validation guards.
-pub(crate) fn build_body(cfg: &Config, req: &ModelRequest) -> Result<PreparedRequest, ModelError> {
+///
+/// `path` selects the structured-output wire path. `ForcedTool` synthesizes a
+/// forced tool. `Native` sends `output_config.format` and no forced `tool_choice`.
+pub(crate) fn build_body(
+    cfg: &Config,
+    req: &ModelRequest,
+    path: OutputPath,
+) -> Result<PreparedRequest, ModelError> {
     validate_tool_names(&req.tools).map_err(|m| ModelError::Other(anyhow::anyhow!(m)))?;
     validate_conflict(
         req.model_settings.response_format.as_ref(),
         req.model_settings.tool_choice.as_ref(),
     )
     .map_err(|m| ModelError::Other(anyhow::anyhow!(m)))?;
+    let native = match path {
+        OutputPath::ForcedTool => None,
+        OutputPath::Native => Some(
+            plan_native(
+                req.model_settings.response_format.as_ref(),
+                req.model_settings.tool_choice.as_ref(),
+                &req.tools,
+            )
+            .map_err(|m| ModelError::Other(anyhow::anyhow!(m)))?,
+        ),
+    };
 
     // With `Disabled`, the provider sends no thinking block back. The
     // history then builds as if it had no provider data of this crate.
@@ -81,7 +114,14 @@ pub(crate) fn build_body(cfg: &Config, req: &ModelRequest) -> Result<PreparedReq
         tool,
         tool_choice,
         synthesizing,
-    } = synthesize_for_response_format(req.model_settings.response_format.as_ref());
+    } = match native {
+        Some(_) => Synthesized {
+            tool: None,
+            tool_choice: None,
+            synthesizing: false,
+        },
+        None => synthesize_for_response_format(req.model_settings.response_format.as_ref()),
+    };
     if let Some(extra) = tool {
         if let Some(arr) = tools_array.as_array_mut() {
             arr.push(extra);
@@ -131,13 +171,16 @@ pub(crate) fn build_body(cfg: &Config, req: &ModelRequest) -> Result<PreparedReq
     }
 
     // tool_choice: synthesis overrides caller; otherwise translate caller's preference.
-    let tc_value = match tool_choice {
-        Some(v) => Some(v),
-        None => req
-            .model_settings
-            .tool_choice
-            .as_ref()
-            .map(translate_tool_choice),
+    let tc_value = match &native {
+        Some(plan) => plan.tool_choice.clone(),
+        None => match tool_choice {
+            Some(v) => Some(v),
+            None => req
+                .model_settings
+                .tool_choice
+                .as_ref()
+                .map(translate_tool_choice),
+        },
     };
     if let Some(v) = tc_value {
         body.insert("tool_choice".into(), v);
@@ -171,8 +214,16 @@ pub(crate) fn build_body(cfg: &Config, req: &ModelRequest) -> Result<PreparedReq
         }
     }
 
+    let mut notices = Vec::new();
+    if let Some(plan) = native {
+        if let Some(format) = plan.format {
+            body.insert("output_config".into(), json!({ "format": format }));
+        }
+        notices = plan.notices;
+    }
+
     if let Some(effort) = cfg.effort {
-        // No other code emits `output_config`; set the `effort` key in place.
+        // Only the native format sets `output_config` before this point; add `effort` to it.
         body.entry("output_config")
             .or_insert_with(|| json!({}))
             .as_object_mut()
@@ -190,6 +241,7 @@ pub(crate) fn build_body(cfg: &Config, req: &ModelRequest) -> Result<PreparedReq
     Ok(PreparedRequest {
         body: Value::Object(body),
         synthesizing_output: synthesizing,
+        notices,
     })
 }
 
@@ -256,7 +308,7 @@ mod tests {
     fn build_err(items: Vec<Item>) -> ModelError {
         let mut req = ModelRequest::new();
         req.messages = items;
-        build_body(&cfg(), &req).unwrap_err()
+        build_body(&cfg(), &req, OutputPath::ForcedTool).unwrap_err()
     }
 
     #[test]
@@ -296,7 +348,7 @@ mod tests {
             user_text(""),
             asst_text("b"),
         ];
-        let p = build_body(&cfg(), &req).unwrap();
+        let p = build_body(&cfg(), &req, OutputPath::ForcedTool).unwrap();
         assert_eq!(
             p.body["messages"],
             json!([
@@ -329,7 +381,7 @@ mod tests {
             tool_result("tu_1"),
             user_text(""),
         ];
-        let p = build_body(&cfg(), &req).unwrap();
+        let p = build_body(&cfg(), &req, OutputPath::ForcedTool).unwrap();
         assert_eq!(
             p.body["messages"],
             json!([
@@ -361,7 +413,7 @@ mod tests {
             tool_result("tu_1"),
             user_text(""),
         ];
-        let p = build_body(&cfg, &req).unwrap();
+        let p = build_body(&cfg, &req, OutputPath::ForcedTool).unwrap();
         let msgs = p.body["messages"].as_array().unwrap();
         let last_block = msgs.last().unwrap()["content"]
             .as_array()
@@ -384,7 +436,7 @@ mod tests {
     fn basic_request_has_model_messages_max_tokens_stream() {
         let mut req = ModelRequest::new();
         req.messages = vec![user_text("hi")];
-        let p = build_body(&cfg(), &req).unwrap();
+        let p = build_body(&cfg(), &req, OutputPath::ForcedTool).unwrap();
         assert_eq!(p.body["model"], "claude-sonnet-4-6");
         assert_eq!(p.body["stream"], true);
         assert!(p.body["messages"].is_array());
@@ -397,7 +449,7 @@ mod tests {
         let mut req = ModelRequest::new();
         req.messages = vec![user_text("hi")];
         req.model_settings.max_output_tokens = Some(1024);
-        let p = build_body(&cfg(), &req).unwrap();
+        let p = build_body(&cfg(), &req, OutputPath::ForcedTool).unwrap();
         assert_eq!(p.body["max_tokens"], 1024);
     }
 
@@ -407,7 +459,7 @@ mod tests {
         req.messages = vec![user_text("hi")];
         req.tools = vec![ToolDef::new("search", "", serde_json::json!({}))];
         req.model_settings.tool_choice = Some(ToolChoice::None);
-        let p = build_body(&cfg(), &req).unwrap();
+        let p = build_body(&cfg(), &req, OutputPath::ForcedTool).unwrap();
         assert_eq!(p.body["tool_choice"], serde_json::json!({"type": "none"}));
         assert!(
             p.body["tools"].is_array(),
@@ -424,7 +476,7 @@ mod tests {
             schema: serde_json::json!({"type": "object"}),
             strict: false,
         });
-        let p = build_body(&cfg(), &req).unwrap();
+        let p = build_body(&cfg(), &req, OutputPath::ForcedTool).unwrap();
         assert!(p.synthesizing_output);
         assert_eq!(
             p.body["tool_choice"],
@@ -444,7 +496,7 @@ mod tests {
             "",
             serde_json::json!({}),
         )];
-        let err = build_body(&cfg(), &req).unwrap_err();
+        let err = build_body(&cfg(), &req, OutputPath::ForcedTool).unwrap_err();
         assert!(matches!(err, ModelError::Other(_)));
     }
 
@@ -480,7 +532,10 @@ mod tests {
         ] {
             let mut req = ModelRequest::new();
             req.messages = history;
-            assert_eq!(build_body(&cfg, &req).unwrap().body["thinking"], expected);
+            assert_eq!(
+                build_body(&cfg, &req, OutputPath::ForcedTool).unwrap().body["thinking"],
+                expected
+            );
         }
     }
 
@@ -537,7 +592,7 @@ mod tests {
         cfg.extended_thinking = t;
         let mut req = ModelRequest::new();
         req.messages = history;
-        build_body(&cfg, &req).unwrap().body["messages"].clone()
+        build_body(&cfg, &req, OutputPath::ForcedTool).unwrap().body["messages"].clone()
     }
 
     fn has_thinking(messages: &Value) -> bool {
@@ -601,7 +656,7 @@ mod tests {
         cfg.extended_thinking = ExtendedThinking::Adaptive;
         let mut req = ModelRequest::new();
         req.messages = vec![user_text("hi")];
-        let p = build_body(&cfg, &req).unwrap();
+        let p = build_body(&cfg, &req, OutputPath::ForcedTool).unwrap();
         assert_eq!(
             p.body["thinking"],
             serde_json::json!({
@@ -617,7 +672,7 @@ mod tests {
         cfg.extended_thinking = t;
         let mut req = ModelRequest::new();
         req.messages = vec![user_text("hi")];
-        build_body(&cfg, &req).unwrap().body
+        build_body(&cfg, &req, OutputPath::ForcedTool).unwrap().body
     }
 
     #[test]
@@ -685,7 +740,7 @@ mod tests {
         };
         let mut req = ModelRequest::new();
         req.messages = vec![user_text("hi")];
-        let p = build_body(&cfg, &req).unwrap();
+        let p = build_body(&cfg, &req, OutputPath::ForcedTool).unwrap();
         assert!(p.body["thinking"].get("block_binding").is_none());
     }
 
@@ -708,7 +763,7 @@ mod tests {
         let mut req = ModelRequest::new();
         req.messages = vec![user_text("hi")];
         req.tools = vec![memory_def()];
-        let p = build_body(&cfg, &req).unwrap();
+        let p = build_body(&cfg, &req, OutputPath::ForcedTool).unwrap();
         assert_eq!(
             p.body["tools"][0],
             serde_json::json!({"type":"memory_20250818","name":"memory","cache_control":{"type":"ephemeral"}})
@@ -727,7 +782,7 @@ mod tests {
             schema: serde_json::json!({"type": "object"}),
             strict: false,
         });
-        let p = build_body(&cfg, &req).unwrap();
+        let p = build_body(&cfg, &req, OutputPath::ForcedTool).unwrap();
         let tools = p.body["tools"].as_array().unwrap();
         let last = tools.last().unwrap();
         assert_eq!(last["name"], "__paigasus_structured_output__");
@@ -748,7 +803,7 @@ mod tests {
         let mut req = ModelRequest::new();
         req.messages = vec![user_text("hi")];
         req.tools = vec![memory_def()];
-        let p = build_body(&cfg, &req).unwrap();
+        let p = build_body(&cfg, &req, OutputPath::ForcedTool).unwrap();
         assert!(p.body["tools"][0].get("input_schema").is_some());
         assert!(p.body["tools"][0].get("type").is_none());
     }
@@ -765,7 +820,7 @@ mod tests {
         let mut req = ModelRequest::new();
         req.messages = vec![user_text("hi")];
         req.tools = vec![memory_def()];
-        let p = build_body(&cfg, &req).unwrap();
+        let p = build_body(&cfg, &req, OutputPath::ForcedTool).unwrap();
         assert!(p.body["tools"][0].get("input_schema").is_some());
         assert!(p.body["tools"][0].get("type").is_none());
     }
@@ -809,7 +864,7 @@ mod cache_hint {
             .map(|n| ToolDef::new(format!("tool_{n}"), "", json!({"type": "object"})))
             .collect();
         req.model_settings.cache = hint;
-        build_body(cfg, &req).unwrap().body
+        build_body(cfg, &req, OutputPath::ForcedTool).unwrap().body
     }
 
     fn hint(breakpoints: CacheBreakpoints) -> Option<CacheHint> {
@@ -1352,7 +1407,7 @@ mod baseline {
     fn baseline_body(cfg: &Config, items: Vec<Item>) -> serde_json::Value {
         let mut req = ModelRequest::new();
         req.messages = items;
-        build_body(cfg, &req).unwrap().body
+        build_body(cfg, &req, OutputPath::ForcedTool).unwrap().body
     }
 
     fn text(t: &str) -> ContentPart {
@@ -1618,7 +1673,9 @@ mod round_trip {
     fn body_of(messages: Vec<Item>) -> Value {
         let mut req = ModelRequest::new();
         req.messages = messages;
-        build_body(&cfg(), &req).unwrap().body
+        build_body(&cfg(), &req, OutputPath::ForcedTool)
+            .unwrap()
+            .body
     }
 
     fn turn2_body(items: &[Item]) -> Value {
@@ -2040,5 +2097,346 @@ mod round_trip {
                 assert_eq!(texts, 2, "the projected body splits: {projected}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod native {
+    use super::*;
+    use crate::builder::AnthropicModelBuilder;
+    use crate::policy::NativeNotice;
+    use crate::settings::{CacheStrategy, Effort};
+    use native_schema::native_output_schema;
+    use paigasus_helikon_core::{ResponseFormat, ToolDef};
+
+    const SYNTH: &str = "__paigasus_structured_output__";
+
+    fn cfg_for(model: &str, thinking: ExtendedThinking) -> Config {
+        crate::test_support::install_crypto_provider();
+        AnthropicModelBuilder::new(model)
+            .api_key("sk-test")
+            .extended_thinking(thinking)
+            .build_config()
+            .unwrap()
+    }
+
+    fn cfg() -> Config {
+        cfg_for("claude-sonnet-4-6", ExtendedThinking::Disabled)
+    }
+
+    fn user(s: &str) -> Item {
+        Item::UserMessage {
+            content: vec![ContentPart::Text { text: s.to_owned() }],
+        }
+    }
+
+    fn schema() -> Value {
+        json!({"type": "object", "properties": {"a": {"type": "string"}}, "required": ["a"]})
+    }
+
+    fn json_schema() -> ResponseFormat {
+        ResponseFormat::JsonSchema {
+            name: "Person".to_owned(),
+            schema: schema(),
+            strict: true,
+        }
+    }
+
+    fn tool(name: &str) -> ToolDef {
+        ToolDef::new(name, "d", json!({"type": "object"}))
+    }
+
+    fn req(
+        rf: Option<ResponseFormat>,
+        tc: Option<ToolChoice>,
+        tools: Vec<ToolDef>,
+    ) -> ModelRequest {
+        let mut r = ModelRequest::new();
+        r.messages = vec![user("hi")];
+        r.tools = tools;
+        r.model_settings.response_format = rf;
+        r.model_settings.tool_choice = tc;
+        r
+    }
+
+    fn native(r: &ModelRequest) -> Result<PreparedRequest, ModelError> {
+        build_body(&cfg(), r, OutputPath::Native)
+    }
+
+    fn assert_no_forced(body: &Value) {
+        let t = body["tool_choice"]["type"].as_str();
+        assert!(!matches!(t, Some("any") | Some("tool")), "forced: {body}");
+        if let Some(tools) = body["tools"].as_array() {
+            assert!(tools.iter().all(|t| t["name"] != SYNTH), "synth: {body}");
+        }
+    }
+
+    fn err_text(e: ModelError) -> String {
+        match e {
+            ModelError::Other(e) => e.to_string(),
+            other => panic!("unexpected error {other:?}"),
+        }
+    }
+
+    #[test]
+    fn native_json_schema_sends_output_config_format() {
+        let p = native(&req(Some(json_schema()), None, vec![])).unwrap();
+        assert_eq!(
+            p.body["output_config"],
+            json!({"format": {"type": "json_schema", "schema": native_output_schema(&schema())}})
+        );
+        assert!(!p.synthesizing_output);
+        assert!(p.body.get("tools").is_none());
+        assert_no_forced(&p.body);
+    }
+
+    #[test]
+    fn native_json_schema_with_tool_history_has_no_anchor() {
+        let mut r = req(Some(json_schema()), None, vec![]);
+        r.messages = vec![
+            user("hi"),
+            Item::ToolCall {
+                call_id: "c1".to_owned(),
+                name: "ping".to_owned(),
+                args: json!({}),
+            },
+            Item::ToolResult {
+                call_id: "c1".to_owned(),
+                content: vec![ContentPart::Text {
+                    text: "pong".to_owned(),
+                }],
+            },
+        ];
+        let p = native(&r).unwrap();
+        assert!(p.body.get("tools").is_none());
+    }
+
+    #[test]
+    fn native_json_object_degrades_to_text() {
+        let p = native(&req(Some(ResponseFormat::JsonObject), None, vec![])).unwrap();
+        assert!(p.body.get("output_config").is_none());
+        assert!(!p.synthesizing_output);
+        assert_no_forced(&p.body);
+        assert_eq!(p.notices, vec![NativeNotice::JsonObjectAsText]);
+    }
+
+    #[test]
+    fn native_required_with_tools_is_omitted() {
+        let p = native(&req(None, Some(ToolChoice::Required), vec![tool("t")])).unwrap();
+        assert!(p.body.get("tool_choice").is_none());
+        assert_eq!(p.notices, vec![NativeNotice::RequiredOmitted]);
+    }
+
+    #[test]
+    fn native_required_with_json_schema_and_no_tools_is_omitted() {
+        let p = native(&req(
+            Some(json_schema()),
+            Some(ToolChoice::Required),
+            vec![],
+        ))
+        .unwrap();
+        assert!(p.body.get("tool_choice").is_none());
+        assert_eq!(p.notices, vec![NativeNotice::RequiredOmitted]);
+    }
+
+    #[test]
+    fn native_required_without_tools_errors() {
+        let e = native(&req(None, Some(ToolChoice::Required), vec![])).unwrap_err();
+        assert_eq!(
+            err_text(e),
+            "ToolChoice::Required requires at least one tool to be defined"
+        );
+    }
+
+    #[test]
+    fn native_tool_choice_tool_known_is_omitted() {
+        let tc = ToolChoice::Tool {
+            name: "t".to_owned(),
+        };
+        let p = native(&req(None, Some(tc), vec![tool("t")])).unwrap();
+        assert!(p.body.get("tool_choice").is_none());
+        assert_eq!(p.notices, vec![NativeNotice::ToolOmitted]);
+    }
+
+    #[test]
+    fn native_tool_choice_tool_unknown_errors() {
+        let tc = ToolChoice::Tool {
+            name: "nope".to_owned(),
+        };
+        let e = native(&req(None, Some(tc), vec![tool("t")])).unwrap_err();
+        assert!(err_text(e).contains("which is not defined in the tool list"));
+    }
+
+    #[test]
+    fn native_auto_and_none_pass_through() {
+        let p = native(&req(None, Some(ToolChoice::Auto), vec![])).unwrap();
+        assert_eq!(p.body["tool_choice"], json!({"type": "auto"}));
+        let p = native(&req(None, Some(ToolChoice::None), vec![tool("t")])).unwrap();
+        assert_eq!(p.body["tool_choice"], json!({"type": "none"}));
+        assert!(p.notices.is_empty());
+    }
+
+    #[test]
+    fn native_conflict_still_errors() {
+        let tc = ToolChoice::Tool {
+            name: "t".to_owned(),
+        };
+        let r = req(Some(json_schema()), Some(tc), vec![tool("t")]);
+        let forced = err_text(build_body(&cfg(), &r, OutputPath::ForcedTool).unwrap_err());
+        assert_eq!(err_text(native(&r).unwrap_err()), forced);
+    }
+
+    #[test]
+    fn native_user_tools_plus_json_schema() {
+        let p = native(&req(Some(json_schema()), None, vec![tool("t")])).unwrap();
+        let tools = p.body["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["name"], "t");
+        assert!(p.body["output_config"]["format"].is_object());
+        assert_no_forced(&p.body);
+    }
+
+    #[test]
+    fn native_effort_merges_with_format() {
+        crate::test_support::install_crypto_provider();
+        let cfg = AnthropicModelBuilder::new("claude-sonnet-4-6")
+            .api_key("sk-test")
+            .effort(Effort::High)
+            .build_config()
+            .unwrap();
+        let r = req(Some(json_schema()), None, vec![]);
+        let p = build_body(&cfg, &r, OutputPath::Native).unwrap();
+        assert_eq!(
+            p.body["output_config"],
+            json!({
+                "format": {"type": "json_schema", "schema": native_output_schema(&schema())},
+                "effort": "high"
+            })
+        );
+    }
+
+    #[test]
+    fn native_and_forced_bodies_are_byte_equal_without_forcing_inputs() {
+        let mut cache_cfg = cfg();
+        cache_cfg.cache_strategy = CacheStrategy::SystemAndTools;
+        let adaptive = cfg_for("claude-sonnet-4-6", ExtendedThinking::Adaptive);
+        let mut history = req(None, None, vec![]);
+        history.messages = vec![
+            user("hi"),
+            Item::AssistantMessage {
+                content: vec![ContentPart::Text {
+                    text: "yo".to_owned(),
+                }],
+                agent: None,
+            },
+            user("again"),
+        ];
+        let cases: Vec<(Config, ModelRequest)> = vec![
+            (cfg(), req(None, None, vec![])),
+            (cfg(), req(None, Some(ToolChoice::Auto), vec![tool("t")])),
+            (cfg(), req(None, Some(ToolChoice::None), vec![tool("t")])),
+            (cache_cfg, req(None, None, vec![tool("t")])),
+            (adaptive, history),
+        ];
+        for (c, r) in &cases {
+            let f = build_body(c, r, OutputPath::ForcedTool).unwrap();
+            let n = build_body(c, r, OutputPath::Native).unwrap();
+            assert_eq!(
+                serde_json::to_string(&f.body).unwrap(),
+                serde_json::to_string(&n.body).unwrap()
+            );
+            assert!(f.notices.is_empty() && n.notices.is_empty());
+        }
+    }
+
+    #[test]
+    fn forced_path_is_unchanged_for_sonnet_5_and_haiku_5_5() {
+        for model in ["claude-sonnet-5", "claude-haiku-5-5"] {
+            let c = cfg_for(model, ExtendedThinking::Disabled);
+            let r = req(Some(json_schema()), None, vec![]);
+            let p = build_body(&c, &r, OutputPath::ForcedTool).unwrap();
+            assert!(p.synthesizing_output);
+            assert_eq!(
+                p.body["tool_choice"],
+                json!({"type": "tool", "name": SYNTH})
+            );
+            assert!(p.body["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == SYNTH));
+        }
+    }
+
+    fn cache_cfg(strategy: CacheStrategy) -> Config {
+        let mut c = cfg();
+        c.cache_strategy = strategy;
+        c
+    }
+
+    fn marked(v: &Value) -> bool {
+        v.get("cache_control").is_some()
+    }
+
+    #[test]
+    fn native_cache_marker_goes_to_last_user_tool() {
+        let r = req(Some(json_schema()), None, vec![tool("a"), tool("b")]);
+        let p = build_body(&cache_cfg(CacheStrategy::Tools), &r, OutputPath::Native).unwrap();
+        let tools = p.body["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 2);
+        assert!(!marked(&tools[0]));
+        assert_eq!(tools[1]["name"], "b");
+        assert_eq!(tools[1]["cache_control"], json!({"type": "ephemeral"}));
+    }
+
+    #[test]
+    fn native_cache_no_tools_has_no_tools_marker() {
+        let r = req(Some(json_schema()), None, vec![]);
+        let p = build_body(&cache_cfg(CacheStrategy::Tools), &r, OutputPath::Native).unwrap();
+        assert!(p.body.get("tools").is_none());
+        assert!(!p.body.to_string().contains("\"name\":\"__paigasus"));
+    }
+
+    #[test]
+    fn native_cache_respects_four_marker_limit() {
+        let mut r = req(Some(json_schema()), None, vec![tool("a")]);
+        r.messages = vec![
+            Item::System {
+                content: vec![ContentPart::Text {
+                    text: "sys".to_owned(),
+                }],
+            },
+            user("one"),
+            user("two"),
+        ];
+        let p = build_body(
+            &cache_cfg(CacheStrategy::SystemAndTools),
+            &r,
+            OutputPath::Native,
+        )
+        .unwrap();
+        let count = p.body.to_string().matches("cache_control").count();
+        assert!(count <= 4, "{count} markers");
+        assert!(count >= 1);
+    }
+
+    #[test]
+    fn has_forced_tool_choice_detects_any_and_tool() {
+        let mk = |tc: Option<Value>| {
+            let mut body = json!({});
+            if let Some(v) = tc {
+                body["tool_choice"] = v;
+            }
+            PreparedRequest {
+                body,
+                synthesizing_output: false,
+                notices: vec![],
+            }
+        };
+        assert!(mk(Some(json!({"type": "any"}))).has_forced_tool_choice());
+        assert!(mk(Some(json!({"type": "tool", "name": "x"}))).has_forced_tool_choice());
+        assert!(!mk(Some(json!({"type": "auto"}))).has_forced_tool_choice());
+        assert!(!mk(Some(json!({"type": "none"}))).has_forced_tool_choice());
+        assert!(!mk(None).has_forced_tool_choice());
     }
 }

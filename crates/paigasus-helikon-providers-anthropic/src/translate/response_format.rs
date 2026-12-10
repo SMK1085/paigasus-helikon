@@ -1,7 +1,13 @@
 //! `ResponseFormat` → synthesized forced tool + guards.
+//!
+//! The synthesized tool belongs to the `ForcedTool` path only. The `Native`
+//! path uses [`plan_native`] and sends `output_config.format` instead.
 
 use paigasus_helikon_core::{ResponseFormat, ToolChoice, ToolDef};
 use serde_json::{json, Value};
+
+use crate::policy::NativeNotice;
+use crate::translate::native_schema::native_output_schema;
 
 /// Reserved name for the synthesized output tool. Caller-provided tools
 /// with this name are rejected by [`validate_tool_names`].
@@ -52,6 +58,67 @@ pub(crate) fn validate_conflict(
         );
     }
     Ok(())
+}
+
+/// What the `Native` path sends for the response format and the tool choice.
+pub(crate) struct NativePlan {
+    /// Value of `output_config.format`. `None` when no format is sent.
+    pub(crate) format: Option<Value>,
+    /// `tool_choice` value to write into the request body.
+    pub(crate) tool_choice: Option<Value>,
+    /// Changes that the native path made to the request.
+    pub(crate) notices: Vec<NativeNotice>,
+}
+
+/// Plan the `Native` request: no synthesized tool and no forced `tool_choice`.
+///
+/// `Required` and `Tool` are omitted with a notice. `JsonObject` degrades to text.
+/// Two cases are local errors, because the API would reject them.
+pub(crate) fn plan_native(
+    rf: Option<&ResponseFormat>,
+    tc: Option<&ToolChoice>,
+    tools: &[ToolDef],
+) -> Result<NativePlan, String> {
+    let mut notices = Vec::new();
+    let mut format = None;
+    match rf {
+        Some(ResponseFormat::JsonSchema { schema, .. }) => {
+            format = Some(json!({
+                "type": "json_schema",
+                "schema": native_output_schema(schema),
+            }));
+        }
+        Some(ResponseFormat::JsonObject) => notices.push(NativeNotice::JsonObjectAsText),
+        _ => {}
+    }
+    let has_format = matches!(
+        rf,
+        Some(ResponseFormat::JsonSchema { .. }) | Some(ResponseFormat::JsonObject)
+    );
+    let mut tool_choice = None;
+    match tc {
+        Some(ToolChoice::Required) => {
+            if tools.is_empty() && !has_format {
+                return Err("ToolChoice::Required requires at least one tool to be defined".into());
+            }
+            notices.push(NativeNotice::RequiredOmitted);
+        }
+        Some(ToolChoice::Tool { name }) => {
+            if !tools.iter().any(|t| &t.name == name) {
+                return Err(format!(
+                    "ToolChoice::Tool references tool {name:?} which is not defined in the tool list"
+                ));
+            }
+            notices.push(NativeNotice::ToolOmitted);
+        }
+        Some(other) => tool_choice = Some(super::translate_tool_choice(other)),
+        None => {}
+    }
+    Ok(NativePlan {
+        format,
+        tool_choice,
+        notices,
+    })
 }
 
 /// Build the synthesized tool + tool_choice value for the given response format.
