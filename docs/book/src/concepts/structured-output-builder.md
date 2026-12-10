@@ -152,7 +152,7 @@ listed in `required` (optional fields use a nullable type rather than absence).
 schemars output does not satisfy this by default, so the OpenAI provider runs
 the schema through `paigasus_helikon::schema::strict` — the canonical
 strict-mode normalizer, re-exported from
-`paigasus_helikon_core::schema::strict`. Anthropic uses schemas as-is on the forced-tool path. On the native path (some models, and `ExtendedThinking::Enabled`), it rewrites the schema: it adds `additionalProperties: false` and removes numeric limits. See [model providers](./model-providers.md). You can
+`paigasus_helikon_core::schema::strict`. Anthropic uses schemas as-is on the forced-tool path. The native path is for some models and for `ExtendedThinking::Enabled`. On the native path, Anthropic rewrites the schema into the form that the API accepts. See [model providers](./model-providers.md). You can
 call the normalizer directly if you assemble a `ResponseFormat::JsonSchema` by
 hand:
 

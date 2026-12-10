@@ -60,7 +60,9 @@ The native path starts in three cases:
 - The handle uses `ExtendedThinking::Enabled { .. }`. The API rejects a forced choice when manual thinking is on. `ExtendedThinking::Adaptive` does not select the native path.
 - The API rejected a forced choice on this handle before. This is the runtime fallback.
 
-The fallback starts only on an HTTP 400 `invalid_request_error` whose message contains `type "tool" and "any" are not supported`. The adapter then sends one native request. This request is a different request, and the fallback occurs at most one time for each request. The handle records the rejection. Later requests on the handle use native output at once. `AnthropicModel` is not `Clone`. A handle that you share through an `Arc` keeps the rejection for all users of the `Arc`. Other errors do not start the fallback.
+The fallback starts only on an HTTP 400 `invalid_request_error` whose message contains `type "tool" and "any" are not supported`. The adapter then sends one second request. The second request has native output. The fallback occurs at most one time for each request. Other errors do not start the fallback.
+
+The handle records the rejection. Later requests on the handle use native output at once. `AnthropicModel` is not `Clone`. A handle that you share through an `Arc` keeps the rejection for all users of the `Arc`.
 
 The fallback has a cost. If N first requests run at the same time on a new handle, each one can get a rejection once. A host that builds a new handle for each request pays one extra round trip on every request. Build one handle and reuse it.
 
@@ -68,13 +70,27 @@ On the native path, the adapter changes these inputs:
 
 - `ResponseFormat::JsonSchema` goes to `output_config.format`. User tools stay callable. The `name` and `strict` values have no effect. If you set an effort, `output_config` holds both `format` and `effort`.
 - `ResponseFormat::JsonObject` degrades to text. The core flag `structured_output` has no separate value for it.
-- `ToolChoice::Required` and `ToolChoice::Tool` are omitted, and the adapter logs a warning once for each handle. This also applies to a `ToolChoice::Tool` that names a handoff transfer tool. The model can then answer without the handoff.
+- `ToolChoice::Required` and `ToolChoice::Tool` are omitted, and the adapter logs a warning. It logs one warning for each handle and each kind of change. This also applies to a `ToolChoice::Tool` that names a handoff transfer tool. The model can then answer without the handoff.
 - `ToolChoice::Required` with no tools and no structured format gives a local error. `ToolChoice::Tool { name }` that names no tool of the request gives a local error.
 - `ResponseFormat::JsonSchema` or `JsonObject` together with `ToolChoice::Tool` gives a local error on every path.
 
-The adapter rewrites the schema for the native path. It adds `additionalProperties: false` to each object that has none. It changes `oneOf` to `anyOf`. It removes the keywords that the API does not accept, for example `minimum`, `maximum`, `multipleOf`, `maxItems`, `uniqueItems`, `minItems` above 1, `not`, `if`, `then` and `else`. The adapter does not add `additionalProperties` inside an `allOf` composition or next to `oneOf` or `anyOf`.
+The adapter rewrites the schema for the native path. It makes these changes:
 
-The API rejects some schemas, and the adapter cannot rewrite them. These are maps (`additionalProperties` as a schema), `patternProperties`, `propertyNames`, tuples, the schemas `true` and `{}`, and recursive types. An output type with a map field or a recursive type gives an HTTP 400 on the native path. The same type works on the forced path. Use a different output type on a native-path handle.
+- It adds `additionalProperties: false` to each object that has none.
+- It changes `oneOf` to `anyOf`.
+- It removes the keywords that the API does not accept. These are `minimum`, `maximum`, `multipleOf`, `maxItems`, `uniqueItems`, `minItems` above 1, `not`, `if`, `then` and `else`.
+
+The adapter does not add `additionalProperties` inside an `allOf` composition or next to `oneOf` or `anyOf`.
+
+The API rejects some schemas, and the adapter cannot rewrite them. These are the shapes:
+
+- maps (`additionalProperties` as a schema)
+- `patternProperties` and `propertyNames`
+- tuples
+- the schemas `true` and `{}`
+- recursive types
+
+An output type with one of these shapes gives an HTTP 400 on the native path. The same type works on the forced path. Use a different output type on a native-path handle.
 
 The API does not enforce the removed limits. The agent loop does not evaluate the JSON schema. It checks only that the result deserializes into the output type. Add your own validation for a limit that only the schema states. The change from `oneOf` to `anyOf` also accepts a value that matches more than one branch.
 
