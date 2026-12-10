@@ -131,11 +131,13 @@ let model = OpenAiModel::chat("gpt-5-mini").build()?;
 
 The adapter sends each request once and does not retry. HTTP 429 gives `RateLimited`, with the `Retry-After` value when the server sends whole seconds. The codes `insufficient_quota`, `billing_not_active` and `billing_hard_limit_reached` (in `code` or in `type`) and HTTP 402 give `QuotaExceeded`. This applies on the HTTP path and on both streams.
 
-For a 429, the adapter reads up to 16 KiB of the body for up to 2 seconds to find the code. If the body is late or too large, the result is `RateLimited`.
+For a 429, the adapter reads up to 16 KiB of the body for up to 2 seconds to find the code. If the body is late, too large or fails to read, the result is `RateLimited`.
 
 Every HTTP 5xx status gives `Unavailable`. To retry these errors, wrap the model in `RetryingModel`. See [Retrying transient errors](#retrying-transient-errors).
 
-An error object inside a Chat stream, a Responses `error` event and a Responses `response.failed` event give the same `ModelError` variant as an HTTP error with the same code. This applies to an error object that the HTTP path can parse. For example, an integer `code` gives `Other` on the HTTP path, but the stream path reads it. Their `Other` text starts with `openai stream error`. The exception is a `response.failed` event with no error object. Its text is `response.failed with no error details`. `RetryingModel` retries such an error only when it is the first item of the stream. It does not retry one that comes after content. See [Retrying transient errors](#retrying-transient-errors).
+An error object inside a Chat stream, a Responses `error` event and a Responses `response.failed` event give the same `ModelError` variant as an HTTP error with the same code. This applies to an error object that the HTTP path can parse. The stream path also reads an integer `code` and a missing `message`. The HTTP path does the same for status 429 and 402. For another status, the HTTP path gives `Other` for such an object.
+
+Their `Other` text starts with `openai stream error`. The exception is a `response.failed` event with no error object. Its text is `response.failed with no error details`. `RetryingModel` retries such an error only when it is the first item of the stream. It does not retry one that comes after content. See [Retrying transient errors](#retrying-transient-errors).
 
 OpenAI does not use provider tool types. It sends the generic schema for every tool. See [Provider tool types](./tools.md#provider-tool-types).
 
@@ -174,9 +176,9 @@ Claude 3.x models are not supported. A model id that the crate does not know rep
 
 The default feature `rustls-aws-lc` uses the aws-lc rustls provider, and the facade feature `anthropic` uses it. A host that needs `rustls-no-provider` must not enable the facade feature `anthropic`, because it turns on `rustls-aws-lc`, and a direct dependency with `default-features = false` cannot turn it off again (Cargo features only add). A host that needs `rustls-no-provider` depends on `paigasus-helikon-providers-anthropic` directly, with `default-features = false, features = ["rustls-no-provider"]`. The host must then install a rustls `CryptoProvider` as the process default before `build()` (for example `rustls::crypto::ring::default_provider().install_default()`), or pass its own client with `http_client`. The ring example needs a direct host dependency, `rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }`, and `default-features = false` keeps aws-lc out. Otherwise `build()` returns `BuildError::NoCryptoProvider`. With both TLS features off, `build()` always needs `http_client`. `build()` does not trim the key. A key with a byte that a header cannot hold, for example a trailing newline, gives `BuildError::InvalidAuthCredential`.
 
-An `invalid_request_error` whose message contains `prompt is too long` gives `ContextLengthExceeded`. The adapter checks this first.
+An `invalid_request_error` whose message contains `prompt is too long` gives `ContextLengthExceeded`. The quota rules in the next paragraph are checked before it.
 
-The error type `billing_error`, at any status and also in the stream, gives `QuotaExceeded`. An `invalid_request_error` whose message contains `credit balance is too low` or `reached your specified API usage limits` also gives `QuotaExceeded`.
+The error type `billing_error`, at any status and also in the stream, gives `QuotaExceeded`. An `invalid_request_error`, at any status and also in the stream, whose message contains `credit balance is too low` or `reached your specified API usage limits` also gives `QuotaExceeded`.
 
 Otherwise the adapter maps HTTP 400, 401, 403, 404 and 413 to `ModelError::Rejected { status, error_type, message }`. It maps HTTP 429 (`rate_limit_error`) to `RateLimited` with the `retry-after` value, and HTTP 500 to 504 and 529 to `Unavailable`. The stop reason `refusal` gives `Refused`. `RetryingModel` does not retry `Rejected` or `QuotaExceeded`.
 
