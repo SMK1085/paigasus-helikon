@@ -19,7 +19,7 @@ if not KEY:
     sys.exit("ANTHROPIC_API_KEY is not set")
 
 URL = "https://api.anthropic.com/v1/messages"
-OUT = os.path.join(os.environ.get("PROBE_OUT") or tempfile.mkdtemp(prefix="sma848-"), "results.jsonl")
+OUT = os.path.join(os.environ.get("PROBE_OUT") or tempfile.mkdtemp(prefix="sma848-"), "native-output-results.jsonl")
 TARGETS = ["claude-sonnet-5-5", "claude-opus-5-5"]
 CONTROLS = ["claude-haiku-5-5", "claude-sonnet-5"]
 PROMPT = "Give a transaction: deposit of 100 USD."

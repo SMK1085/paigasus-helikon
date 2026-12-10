@@ -210,10 +210,11 @@ async fn cancel_between_buffered_events_yields_no_finish() {
 /// probe (`docs/superpowers/probes/2026-12-10-sma-848-anthropic-native-output-probe.py`,
 /// request id `req_011ChtJCwBsZF8pVoyUaMeNc`, spec section 2.2). The JSON
 /// envelope is the documented Anthropic error shape and is HAND-AUTHORED.
-/// Cancellation during the native send must end the stream with no item.
+/// Cancellation during the native send must end the stream with no item. The
+/// test cancels only after the native send has reached the server.
 #[tokio::test]
 async fn cancel_after_rejection_before_native_send_emits_nothing() {
-    let server = MockServer::start().await;
+    let server = std::sync::Arc::new(MockServer::start().await);
     Mock::given(method("POST"))
         .and(path("/v1/messages"))
         .respond_with(ResponseTemplate::new(400).set_body_raw(
@@ -243,8 +244,24 @@ async fn cancel_after_rejection_before_native_send_emits_nothing() {
 
     let cancel = CancellationToken::new();
     let cancel_clone = cancel.clone();
+    let server_clone = std::sync::Arc::clone(&server);
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        // Cancel only after both POSTs arrived (the rejection, then the native
+        // send). The wait is bounded: on timeout, cancel anyway so the control
+        // assertion reports the failure and the test never hangs.
+        let _ = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let seen = server_clone
+                    .received_requests()
+                    .await
+                    .map_or(0, |r| r.len());
+                if seen >= 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
         cancel_clone.cancel();
     });
 

@@ -20,7 +20,7 @@ if not KEY:
     sys.exit("ANTHROPIC_API_KEY is not set")
 
 URL = "https://api.anthropic.com/v1/messages"
-OUT = os.path.join(os.environ.get("PROBE_OUT") or tempfile.mkdtemp(prefix="sma848-2-"), "results.jsonl")
+OUT = os.path.join(os.environ.get("PROBE_OUT") or tempfile.mkdtemp(prefix="sma848-2-"), "thinking-results.jsonl")
 BINDING_BETA = "thinking-binding-controls-2026-08-01"
 PROMPT = "Give a transaction: deposit of 100 USD."
 
