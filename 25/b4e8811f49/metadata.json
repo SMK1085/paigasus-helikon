@@ -1,0 +1,52 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "25b4e8811f49",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-848-anthropic-provider-sends-a-forced",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-anthropic/README.md",
+    "crates/paigasus-helikon-providers-anthropic/src/translate/native_schema.rs",
+    "crates/paigasus-helikon-providers-bedrock/README.md",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/native_schema.rs",
+    "docs/book/src/concepts/model-providers.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/25/b4e8811f49/0/metadata.json",
+      "transcript": "/25/b4e8811f49/0/full.jsonl",
+      "compact_transcript": "/25/b4e8811f49/0/transcript.jsonl",
+      "content_hash": "/25/b4e8811f49/0/content_hash.txt",
+      "prompt": "/25/b4e8811f49/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 28,
+    "cache_creation_tokens": 15949,
+    "cache_read_tokens": 2243192,
+    "output_tokens": 10647,
+    "api_call_count": 11,
+    "subagent_tokens": {
+      "input_tokens": 20,
+      "cache_creation_tokens": 100978,
+      "cache_read_tokens": 780901,
+      "output_tokens": 11519,
+      "api_call_count": 10
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 251,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 7,
+      "credentialed_uri": 0,
+      "entropy": 242,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
