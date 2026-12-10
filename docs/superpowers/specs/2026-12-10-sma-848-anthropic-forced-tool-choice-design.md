@@ -8,7 +8,7 @@
   `translate/native_schema.rs`), which also has the SMA-846 thinking rule.
 - **Probes:** `docs/superpowers/probes/2026-12-10-sma-848-anthropic-native-output-probe.py` and
   `docs/superpowers/probes/2026-12-10-sma-848-anthropic-thinking-probe.py`
-- **Status:** draft, after the spec challenge
+- **Status:** approved by Sven on 2026-12-10 (section 11 calls 1 to 4 stand as written)
 
 ## 1. Intent
 
