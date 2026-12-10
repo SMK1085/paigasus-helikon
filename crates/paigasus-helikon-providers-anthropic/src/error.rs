@@ -53,7 +53,6 @@ pub(crate) fn map_error_type(
     }
 }
 
-#[allow(dead_code)] // SMA-848: used from Task 5
 /// A failed send, with a flag for a rejected forced tool choice.
 #[derive(Debug)]
 pub(crate) struct SendFailure {
@@ -69,7 +68,6 @@ pub(crate) struct SendFailure {
 /// contains `type "tool" and "any" are not supported`. The match on the text
 /// is a weak contract. If the text changes, the error goes to the caller
 /// unchanged, as it did before the fallback existed.
-#[allow(dead_code)] // SMA-848: used from Task 5
 pub(crate) fn is_forced_choice_rejection(status: u16, error_type: &str, message: &str) -> bool {
     status == 400
         && error_type == "invalid_request_error"

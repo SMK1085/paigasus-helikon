@@ -204,3 +204,68 @@ async fn cancel_between_buffered_events_yields_no_finish() {
         "Finish after cancellation: {emitted:#?}"
     );
 }
+
+/// SMA-848: the first send is rejected at once and the native send is slow.
+/// Cancellation during the native send must end the stream with no item.
+#[tokio::test]
+async fn cancel_after_rejection_before_native_send_emits_nothing() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(400).set_body_raw(
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"tool_choice: type \"tool\" and \"any\" are not supported for this model."}}"#,
+            "application/json",
+        ))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_secs(5))
+                .insert_header("content-type", "text/event-stream")
+                .set_body_raw(include_str!("fixtures/text_only.txt"), "text/event-stream"),
+        )
+        .mount(&server)
+        .await;
+
+    common::install_crypto_provider();
+    let model = AnthropicModel::messages("claude-sonnet-4-6")
+        .api_key("sk-test")
+        .base_url(server.uri())
+        .build()
+        .unwrap();
+
+    let cancel = CancellationToken::new();
+    let cancel_clone = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        cancel_clone.cancel();
+    });
+
+    let mut req = ModelRequest::new();
+    req.messages = vec![user("hi")];
+    req.model_settings.response_format = Some(paigasus_helikon_core::ResponseFormat::JsonSchema {
+        name: "Person".to_owned(),
+        schema: serde_json::json!({"type": "object", "properties": {}}),
+        strict: true,
+    });
+
+    let start = std::time::Instant::now();
+    let mut s = model.invoke(req, cancel).await.expect("invoke");
+    let mut emitted = Vec::new();
+    while let Some(item) = s.next().await {
+        emitted.push(item);
+    }
+    assert!(emitted.is_empty(), "expected no item, got {emitted:#?}");
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "cancellation took too long"
+    );
+    assert_eq!(
+        server.received_requests().await.unwrap().len(),
+        2,
+        "control: the rejection must have happened and the native send must have started"
+    );
+}
