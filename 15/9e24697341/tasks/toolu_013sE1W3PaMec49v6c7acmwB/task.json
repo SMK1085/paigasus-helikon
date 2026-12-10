@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_013sE1W3PaMec49v6c7acmwB",
+  "agent_id": "ad8fe45f61a64329e",
+  "subagent_type": "general-purpose",
+  "task_description": "Implement Task 6: LiteLLM captures",
+  "token_usage": {
+    "input_tokens": 24,
+    "cache_creation_tokens": 80288,
+    "cache_read_tokens": 940548,
+    "output_tokens": 7592,
+    "api_call_count": 12
+  },
+  "started_at": "2026-12-10T17:34:24.594847+01:00",
+  "completed_at": "2026-12-10T17:36:33.410578+01:00"
+}
