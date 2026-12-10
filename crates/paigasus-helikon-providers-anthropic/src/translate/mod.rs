@@ -44,13 +44,11 @@ pub(crate) struct PreparedRequest {
     pub(crate) body: Value,
     pub(crate) synthesizing_output: bool,
     /// Changes that the native path made to the request. Empty on `ForcedTool`.
-    #[allow(dead_code)] // SMA-848: used from Task 4
     pub(crate) notices: Vec<NativeNotice>,
 }
 
 impl PreparedRequest {
     /// Returns `true` when the body forces a tool call (`tool_choice` `any` or `tool`).
-    #[allow(dead_code)] // SMA-848: used from Task 4
     pub(crate) fn has_forced_tool_choice(&self) -> bool {
         matches!(
             self.body["tool_choice"]["type"].as_str(),

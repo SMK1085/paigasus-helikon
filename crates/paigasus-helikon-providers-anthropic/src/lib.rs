@@ -89,6 +89,8 @@
 mod builder;
 mod capabilities;
 mod error;
+#[allow(dead_code)] // SMA-848: used from Task 5
+mod fallback;
 mod http;
 #[cfg(test)]
 mod live_round_trip;

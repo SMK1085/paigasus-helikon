@@ -53,6 +53,29 @@ pub(crate) fn map_error_type(
     }
 }
 
+#[allow(dead_code)] // SMA-848: used from Task 5
+/// A failed send, with a flag for a rejected forced tool choice.
+#[derive(Debug)]
+pub(crate) struct SendFailure {
+    /// The error to return to the caller.
+    pub(crate) error: ModelError,
+    /// `true` when the API rejected a forced `tool_choice` for this model.
+    pub(crate) forced_choice_rejected: bool,
+}
+
+/// Returns `true` when the error is the API rejection of a forced `tool_choice`.
+///
+/// The rejection is HTTP 400 with type `invalid_request_error`. The message
+/// contains `type "tool" and "any" are not supported`. The match on the text
+/// is a weak contract. If the text changes, the error goes to the caller
+/// unchanged, as it did before the fallback existed.
+#[allow(dead_code)] // SMA-848: used from Task 5
+pub(crate) fn is_forced_choice_rejection(status: u16, error_type: &str, message: &str) -> bool {
+    status == 400
+        && error_type == "invalid_request_error"
+        && message.contains("type \"tool\" and \"any\" are not supported")
+}
+
 /// Parse the `retry-after` header (seconds, integer) into milliseconds.
 pub(crate) fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64> {
     headers
@@ -258,5 +281,37 @@ mod tests {
     fn parse_retry_after_missing_returns_none() {
         let h = reqwest::header::HeaderMap::new();
         assert_eq!(parse_retry_after_ms(&h), None);
+    }
+
+    const FORCED_TEXT: &str =
+        "tool_choice: type \"tool\" and \"any\" are not supported for this model.";
+
+    #[test]
+    fn forced_choice_rejection_matches_exact_text() {
+        assert!(is_forced_choice_rejection(
+            400,
+            "invalid_request_error",
+            FORCED_TEXT
+        ));
+    }
+
+    #[test]
+    fn forced_choice_rejection_skips_near_misses() {
+        assert!(!is_forced_choice_rejection(
+            400,
+            "invalid_request_error",
+            "Thinking may not be enabled when tool_choice forces tool use."
+        ));
+        assert!(!is_forced_choice_rejection(
+            400,
+            "invalid_request_error",
+            "output_config.format.schema: Schema type 'oneOf' is not supported"
+        ));
+        assert!(!is_forced_choice_rejection(
+            401,
+            "invalid_request_error",
+            FORCED_TEXT
+        ));
+        assert!(!is_forced_choice_rejection(400, "api_error", FORCED_TEXT));
     }
 }
