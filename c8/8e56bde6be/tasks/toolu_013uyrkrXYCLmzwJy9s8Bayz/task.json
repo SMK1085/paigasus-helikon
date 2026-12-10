@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_013uyrkrXYCLmzwJy9s8Bayz",
+  "agent_id": "a73cb7e5bf0155923",
+  "subagent_type": "general-purpose",
+  "task_description": "Builder check of SMA-848 spec",
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 85734,
+    "cache_read_tokens": 220681,
+    "output_tokens": 1852,
+    "api_call_count": 4
+  },
+  "started_at": "2026-12-10T16:51:55.620885+01:00",
+  "completed_at": "2026-12-10T16:52:13.457065+01:00"
+}
