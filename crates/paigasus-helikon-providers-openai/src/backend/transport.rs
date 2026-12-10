@@ -11,7 +11,7 @@ use futures_core::stream::BoxStream;
 use futures_util::StreamExt;
 use paigasus_helikon_core::ModelError;
 
-use crate::error::map_api_error_response;
+use crate::error::{classify_api_error, map_api_error_response, read_error_fields, ErrorOrigin};
 
 /// A stream of raw SSE `data:` strings.
 pub(crate) type SseStream = BoxStream<'static, Result<String, ModelError>>;
@@ -75,13 +75,15 @@ pub(crate) async fn post_sse<B: serde::Serialize>(
 
 /// Map a non-2xx status and its body to a [`ModelError`].
 ///
-/// Every 5xx status gives `Unavailable`. Every 429 status gives
+/// Every 5xx status gives `Unavailable`. A 429 or 402 status reads the
+/// `error` object of the body, if there is one, and classifies it. An
+/// account-limit code gives `QuotaExceeded`. Any other 429 gives
 /// `RateLimited`, with the `Retry-After` value (whole seconds) from
-/// `headers`, whatever the body is. `post_sse` does not read the body for
-/// these statuses. For another 4xx status the error text can hold the
-/// server's error message from the JSON error object. A body that is not
-/// that object never reaches the error text. No response body reaches a log
-/// line.
+/// `headers`. A 429 or 402 body with no `error` object gives `RateLimited`
+/// and `QuotaExceeded` respectively. For another 4xx status the error text
+/// can hold the server's error message from the JSON error object. A body
+/// that is not that object never reaches the error text. No response body
+/// reaches a log line.
 pub(crate) fn map_error_status(
     status: reqwest::StatusCode,
     headers: &reqwest::header::HeaderMap,
@@ -91,8 +93,31 @@ pub(crate) fn map_error_status(
         return ModelError::Unavailable;
     }
     let retry_after_ms = parse_retry_after_ms(headers);
-    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        return ModelError::RateLimited { retry_after_ms };
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || status == reqwest::StatusCode::PAYMENT_REQUIRED
+    {
+        let parsed = serde_json::from_slice::<serde_json::Value>(body).ok();
+        if let Some(error) = parsed
+            .as_ref()
+            .and_then(|v| v.get("error"))
+            .and_then(serde_json::Value::as_object)
+        {
+            let f = read_error_fields(error);
+            return classify_api_error(
+                ErrorOrigin::Http(status),
+                f.code.as_deref(),
+                f.ty.as_deref(),
+                &f.message,
+                retry_after_ms,
+            );
+        }
+        return if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            ModelError::RateLimited { retry_after_ms }
+        } else {
+            ModelError::QuotaExceeded {
+                message: "openai http 402 payment required".into(),
+            }
+        };
     }
     match serde_json::from_slice::<WrappedError>(body) {
         Ok(wrapped) => map_api_error_response(
@@ -307,8 +332,8 @@ mod tests {
         }
     }
 
-    /// A 429 maps from its status, whatever the body is: an empty body and
-    /// a non-JSON proxy page both give `RateLimited`.
+    /// A 429 whose body has no quota code gives `RateLimited`: an empty body
+    /// and a non-JSON proxy page both do.
     #[test]
     fn a_429_is_rate_limited_for_any_body() {
         use reqwest::header::HeaderMap;
