@@ -288,7 +288,7 @@ fn transition_inner(
             if *turn < ctx.max_turns =>
         {
             match ctx.output {
-                Some(out) if ctx.tools.is_empty() => {
+                Some(out) if ctx.tools.is_empty() && ctx.handoffs.is_empty() => {
                     let request = ModelRequest {
                         messages: ctx.conversation.to_vec(),
                         tools: Vec::new(),
@@ -381,8 +381,8 @@ fn transition_inner(
         // An agent with no tools and no handoffs cannot run a tool call. Fail
         // the run and run no call. Invariant: the driver passes the same tools
         // and handoffs to `TransitionCtx` that it executes. An agent with an
-        // output type and no tools never reaches this arm: its `Start` goes to
-        // `Finalizing`.
+        // output type, no tools and no handoffs never reaches this arm: its
+        // `Start` goes to `Finalizing`.
         (LoopState::CallingModel { .. }, TransitionInput::ModelResponse { items, .. })
             if ctx.tools.is_empty()
                 && ctx.handoffs.is_empty()

@@ -138,6 +138,12 @@ If a structured run fails validation, the error surfaces as
 offending text; calling `collect_typed` on a plain-text run (or any other parse
 failure) surfaces `AgentError::Other`.
 
+After a handoff, the answer of the target agent is the final output of the
+run. The output type of the parent does not apply. `collect_typed::<T>()`
+fails if the answer of the target does not deserialize into `T`. This happens,
+for example, when the target has no output type or an incompatible one. Use `collect()`, or
+give each target the same output type.
+
 ### Strict-mode schema normalization
 
 OpenAI's strict structured-output mode imposes extra constraints on the schema:
