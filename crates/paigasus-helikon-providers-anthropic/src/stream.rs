@@ -485,16 +485,7 @@ impl MessageTranslator {
     /// reason: only [`Self::finish`] does that, on the clean-EOF path.
     pub(crate) fn gate_stream_error(&mut self, e: ModelError) -> Option<ModelError> {
         if self.terminal_emitted {
-            let kind = match &e {
-                ModelError::Unavailable => "unavailable",
-                ModelError::RateLimited { .. } => "rate_limited",
-                ModelError::ContextLengthExceeded => "context_length_exceeded",
-                ModelError::Refused { .. } => "refused",
-                ModelError::Rejected { .. } => "rejected",
-                ModelError::Transport(_) => "transport",
-                ModelError::Other(_) => "other",
-                _ => "unknown",
-            };
+            let kind = error_kind(&e);
             tracing::debug!(
                 target: "paigasus::anthropic::stream",
                 kind,
@@ -634,6 +625,21 @@ impl MessageTranslator {
                 reason: FinishReason::Other(other.to_owned()),
             }),
         }
+    }
+}
+
+/// A fixed kind name for a `ModelError`, for logs. It never holds the message.
+fn error_kind(e: &ModelError) -> &'static str {
+    match e {
+        ModelError::Unavailable => "unavailable",
+        ModelError::RateLimited { .. } => "rate_limited",
+        ModelError::QuotaExceeded { .. } => "quota_exceeded",
+        ModelError::ContextLengthExceeded => "context_length_exceeded",
+        ModelError::Refused { .. } => "refused",
+        ModelError::Rejected { .. } => "rejected",
+        ModelError::Transport(_) => "transport",
+        ModelError::Other(_) => "other",
+        _ => "unknown",
     }
 }
 
@@ -985,6 +991,34 @@ mod tests {
         match out.into_iter().next().unwrap() {
             Err(ModelError::Other(_)) => {}
             other => panic!("expected Err(Other), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn error_kind_names_quota_exceeded() {
+        assert_eq!(
+            error_kind(&ModelError::QuotaExceeded {
+                message: "m".to_owned()
+            }),
+            "quota_exceeded"
+        );
+        assert_eq!(error_kind(&ModelError::Unavailable), "unavailable");
+    }
+
+    #[test]
+    fn in_stream_billing_error_terminates_with_quota_exceeded() {
+        let mut t = MessageTranslator::new(false);
+        let err = t
+            .consume(AnthropicEvent::Error {
+                error: AnthropicErrorPayload {
+                    ty: "billing_error".to_owned(),
+                    message: "no credit".to_owned(),
+                },
+            })
+            .unwrap_err();
+        match err {
+            ModelError::QuotaExceeded { message } => assert_eq!(message, "no credit"),
+            other => panic!("expected QuotaExceeded, got {other:?}"),
         }
     }
 

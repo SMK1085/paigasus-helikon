@@ -269,7 +269,7 @@ async fn http_403_empty_body_maps_to_rejected_with_empty_error_type() {
 }
 
 #[tokio::test]
-async fn http_429_billing_error_keeps_retry_after() {
+async fn http_429_billing_error_is_quota_exceeded() {
     let item = first_item(
         ResponseTemplate::new(429)
             .insert_header("retry-after", "4")
@@ -277,10 +277,8 @@ async fn http_429_billing_error_keeps_retry_after() {
     )
     .await;
     match item {
-        Err(ModelError::RateLimited { retry_after_ms }) => {
-            assert_eq!(retry_after_ms, Some(4_000));
-        }
-        other => panic!("expected RateLimited, got {other:?}"),
+        Err(ModelError::QuotaExceeded { message }) => assert_eq!(message, "budget"),
+        other => panic!("expected QuotaExceeded, got {other:?}"),
     }
 }
 
@@ -312,6 +310,31 @@ async fn rejected_is_not_retried_by_retrying_model() {
     let first = s.next().await.expect("stream not empty");
     assert!(
         matches!(first, Err(ModelError::Rejected { status: 401, .. })),
+        "got {first:?}",
+    );
+    // The `MockServer` drop checks the call count.
+}
+
+#[tokio::test]
+async fn billing_error_is_not_retried_by_retrying_model() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(429).set_body_json(error_body("billing_error", "no credit")),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let model = RetryingModel::new(model_for(&server), retry_policy());
+    let mut s = model
+        .invoke(req_with(vec![user("hi")]), CancellationToken::new())
+        .await
+        .unwrap();
+    let first = s.next().await.expect("stream not empty");
+    assert!(
+        matches!(first, Err(ModelError::QuotaExceeded { .. })),
         "got {first:?}",
     );
     // The `MockServer` drop checks the call count.

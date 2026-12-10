@@ -42,13 +42,14 @@ The adapter maps HTTP errors and stop reasons as follows:
 
 | Source | `ModelError` |
 | --- | --- |
-| `invalid_request_error` with `prompt is too long` (checked first) | `ContextLengthExceeded` |
+| `billing_error` at any status; HTTP 400 `invalid_request_error` with "credit balance is too low" or "reached your specified API usage limits" | `QuotaExceeded` |
+| `invalid_request_error` with `prompt is too long` | `ContextLengthExceeded` |
 | HTTP 400, 401, 403, 404, 413 | `Rejected { status, error_type, message }` |
-| HTTP 429 with `rate_limit_error` or `billing_error` | `RateLimited`, with the `retry-after` value |
+| `rate_limit_error` | `RateLimited`, with the `retry-after` value |
 | HTTP 500 to 504 and 529 | `Unavailable` |
 | Stop reason `refusal` | `Refused` |
 
-`RetryingModel` does not retry `Rejected`.
+`RetryingModel` does not retry `Rejected` or `QuotaExceeded`.
 
 ## Native tool types
 
