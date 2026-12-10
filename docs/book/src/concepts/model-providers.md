@@ -379,7 +379,7 @@ Bedrock's validator without any manual schema adjustment.
 
 #### Throttling and quotas
 
-`ThrottlingException` and `ServiceQuotaExceededException` are time-based quotas. They do not give `QuotaExceeded`.
+`ThrottlingException` gives `RateLimited`. `RetryingModel` retries it. `ServiceQuotaExceededException` is not mapped, so it gives `Other`. `RetryingModel` does not retry it. Neither error gives `QuotaExceeded`.
 
 #### Credentials and TLS
 
