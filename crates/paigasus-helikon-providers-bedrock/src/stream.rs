@@ -579,16 +579,7 @@ impl StreamTranslator {
     pub(crate) fn gate_stream_error(&mut self, e: ModelError) -> Option<ModelError> {
         debug_assert!(!self.finish_emitted || self.terminal_emitted);
         if self.terminal_emitted {
-            let kind = match &e {
-                ModelError::Unavailable => "unavailable",
-                ModelError::RateLimited { .. } => "rate_limited",
-                ModelError::ContextLengthExceeded => "context_length_exceeded",
-                ModelError::Refused { .. } => "refused",
-                ModelError::Rejected { .. } => "rejected",
-                ModelError::Transport(_) => "transport",
-                ModelError::Other(_) => "other",
-                _ => "unknown",
-            };
+            let kind = error_kind(&e);
             tracing::debug!(
                 target: "paigasus::bedrock::stream",
                 kind,
@@ -1030,6 +1021,21 @@ impl StreamTranslator {
 
 // ── unit tests ────────────────────────────────────────────────────────────────
 
+/// Name the kind of a model error for a log line.
+fn error_kind(e: &ModelError) -> &'static str {
+    match e {
+        ModelError::Unavailable => "unavailable",
+        ModelError::RateLimited { .. } => "rate_limited",
+        ModelError::QuotaExceeded { .. } => "quota_exceeded",
+        ModelError::ContextLengthExceeded => "context_length_exceeded",
+        ModelError::Refused { .. } => "refused",
+        ModelError::Rejected { .. } => "rejected",
+        ModelError::Transport(_) => "transport",
+        ModelError::Other(_) => "other",
+        _ => "unknown",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use aws_sdk_bedrockruntime::types::{
@@ -1040,11 +1046,22 @@ mod tests {
     };
     use paigasus_helikon_core::{FinishReason, ModelError, ModelEvent};
 
-    use super::StreamTranslator;
+    use super::{error_kind, StreamTranslator};
     use crate::provider_data::{BedrockData, ReasoningBlock};
     use crate::test_tracing;
     use crate::translate::tool_names::{ArgNameRestore, NameRestore};
     use crate::translate::tools::{LEGACY_SYNTHESIZED_TOOL_NAME, SYNTHESIZED_TOOL_NAME};
+
+    #[test]
+    fn error_kind_names_quota_exceeded() {
+        assert_eq!(
+            error_kind(&ModelError::QuotaExceeded {
+                message: "m".to_owned()
+            }),
+            "quota_exceeded"
+        );
+        assert_eq!(error_kind(&ModelError::Unavailable), "unavailable");
+    }
 
     // ── helpers ───────────────────────────────────────────────────────────────
 
