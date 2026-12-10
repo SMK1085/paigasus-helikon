@@ -747,7 +747,13 @@ fn city_weather_format() -> paigasus_helikon_core::ResponseFormat {
     }
 }
 
-fn structured_request(prompt: &str, format: paigasus_helikon_core::ResponseFormat) -> ModelRequest {
+/// A request with a response format. `Adaptive` + `Effort::Max` gets 8192
+/// output tokens, so that a long thinking run does not truncate the JSON.
+fn structured_request(
+    prompt: &str,
+    format: paigasus_helikon_core::ResponseFormat,
+    thinking: ExtendedThinking,
+) -> ModelRequest {
     let mut request = ModelRequest::new();
     request.messages = vec![Item::UserMessage {
         content: vec![ContentPart::Text {
@@ -755,7 +761,12 @@ fn structured_request(prompt: &str, format: paigasus_helikon_core::ResponseForma
         }],
     }];
     request.model_settings.response_format = Some(format);
-    request.model_settings.max_output_tokens = Some(4096);
+    request.model_settings.max_output_tokens =
+        Some(if matches!(thinking, ExtendedThinking::Adaptive) {
+            8192
+        } else {
+            4096
+        });
     request
 }
 
@@ -787,18 +798,29 @@ fn parse_output<T: serde::de::DeserializeOwned>(text: &str, label: &str) -> T {
 }
 
 /// Run the simple structured-output request on one model, in both configurations.
-async fn assert_city_weather(model_id: &str) {
+async fn assert_city_weather(model_id: &str, expected_path: OutputPath) {
     for (config, thinking) in thinking_configs() {
         let label = format!("{model_id} [{config}]");
         let model = structured_model(model_id, thinking);
+        assert_eq!(
+            model.policy.path(),
+            expected_path,
+            "{label}: the output path before the request"
+        );
         let request = structured_request(
             "Give the city Paris and a plausible temperature in degrees Celsius.",
             city_weather_format(),
+            thinking,
         );
         let text = collect_text(&model, request, &label).await;
         let parsed: CityWeather = parse_output(&text, &label);
         assert!(!parsed.city.is_empty(), "{label}: the city is empty");
         let _ = parsed.temperature_c;
+        assert_eq!(
+            model.policy.path(),
+            expected_path,
+            "{label}: the output path after the request"
+        );
     }
 }
 
@@ -884,7 +906,7 @@ async fn live_structured_output_native_models() {
         return;
     }
     for model_id in ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"] {
-        assert_city_weather(model_id).await;
+        assert_city_weather(model_id, OutputPath::Native).await;
     }
 }
 
@@ -897,15 +919,19 @@ async fn live_structured_output_manual_thinking() {
         return;
     }
     let label = "claude-haiku-4-5 [enabled 1024]";
-    let model = structured_model(
-        "claude-haiku-4-5",
-        ExtendedThinking::Enabled {
-            budget_tokens: 1024,
-        },
+    let thinking = ExtendedThinking::Enabled {
+        budget_tokens: 1024,
+    };
+    let model = structured_model("claude-haiku-4-5", thinking);
+    assert_eq!(
+        model.policy.path(),
+        OutputPath::Native,
+        "{label}: the output path before the request"
     );
     let request = structured_request(
         "Give the city Paris and a plausible temperature in degrees Celsius.",
         city_weather_format(),
+        thinking,
     );
     let text = collect_text(&model, request, label).await;
     let parsed: CityWeather = parse_output(&text, label);
@@ -918,7 +944,7 @@ async fn live_structured_output_forced_path() {
     if !has_key() {
         return;
     }
-    assert_city_weather("claude-sonnet-5").await;
+    assert_city_weather("claude-sonnet-5", OutputPath::ForcedTool).await;
 }
 
 /// The finalizing turn has a tool call and a tool result in the history, and
@@ -935,6 +961,7 @@ async fn live_finalizing_turn_native() {
         let mut request = structured_request(
             "What is the weather in Paris? Use the tool, then give the answer.",
             city_weather_format(),
+            thinking,
         );
         request.messages.push(Item::ToolCall {
             call_id: "toolu_live_1".into(),
@@ -1042,6 +1069,7 @@ async fn live_schemars_type_native() {
                 schema: forecast_schema(),
                 strict: true,
             },
+            thinking,
         );
         let text = collect_text(&model, request, &label).await;
         let parsed: Forecast = parse_output(&text, &label);
@@ -1081,6 +1109,7 @@ async fn live_rule_b_learns() {
         let request = structured_request(
             "Give the city Paris and a plausible temperature in degrees Celsius.",
             city_weather_format(),
+            thinking,
         );
         let text = collect_text(&model, request, &label).await;
         let parsed: CityWeather = parse_output(&text, &label);
