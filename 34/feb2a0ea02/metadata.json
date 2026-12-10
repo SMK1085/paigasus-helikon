@@ -1,0 +1,40 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "34feb2a0ea02",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-913-update-serde-from-the-yanked-10229-to-10230",
+  "checkpoints_count": 7,
+  "files_touched": [
+    "Cargo.lock"
+  ],
+  "sessions": [
+    {
+      "metadata": "/34/feb2a0ea02/0/metadata.json",
+      "transcript": "/34/feb2a0ea02/0/full.jsonl",
+      "compact_transcript": "/34/feb2a0ea02/0/transcript.jsonl",
+      "content_hash": "/34/feb2a0ea02/0/content_hash.txt",
+      "prompt": "/34/feb2a0ea02/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 116,
+    "cache_creation_tokens": 342668,
+    "cache_read_tokens": 7284213,
+    "output_tokens": 18343,
+    "api_call_count": 53
+  },
+  "redaction": {
+    "replacements": 54,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 54,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
