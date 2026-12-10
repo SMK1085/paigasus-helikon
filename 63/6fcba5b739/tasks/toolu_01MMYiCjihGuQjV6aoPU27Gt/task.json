@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01MMYiCjihGuQjV6aoPU27Gt",
+  "agent_id": "a98e97ea2258b74d9",
+  "subagent_type": "general-purpose",
+  "task_description": "Final-review fix wave SMA-914",
+  "token_usage": {
+    "input_tokens": 20,
+    "cache_creation_tokens": 86801,
+    "cache_read_tokens": 797419,
+    "output_tokens": 7695,
+    "api_call_count": 10
+  },
+  "started_at": "2026-12-10T18:05:39.401474+01:00",
+  "completed_at": "2026-12-10T18:06:41.757591+01:00"
+}
