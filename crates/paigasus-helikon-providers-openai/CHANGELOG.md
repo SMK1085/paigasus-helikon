@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.4](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.3...paigasus-helikon-providers-openai-v0.6.4) - 2026-12-10
+
+### Fixed
+
+- *(providers)* SMA-914 map account-limit errors to quota exceeded and stop retrying them ([#465](https://github.com/SMK1085/paigasus-helikon/pull/465))
+- *(providers)* SMA-902 map in-band stream errors to their api error type ([#461](https://github.com/SMK1085/paigasus-helikon/pull/461))
+
 ### Fixed
 
 - SMA-902 map an in-band Chat stream error, a Responses `error` event and a Responses `response.failed` event to the `ModelError` variant of the same HTTP error code. Their `Other` text starts with `openai stream error` and holds the server message. The WARN line of a Responses `error` event no longer holds the message or the code. A non-object `"error"` key on a Chat chunk no longer fails the turn.

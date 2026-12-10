@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.5](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-temporal-v0.8.4...paigasus-helikon-runtime-temporal-v0.8.5) - 2026-12-10
+
+### Fixed
+
+- *(core)* SMA-909 offer handoffs on the first turn of an agent with an output type and no tools ([#459](https://github.com/SMK1085/paigasus-helikon/pull/459))
+- *(core)* SMA-908 fail a run after three turns with only unknown tool calls ([#460](https://github.com/SMK1085/paigasus-helikon/pull/460))
+
 ### Upgrade notes
 
 - The new `AgentError::UnknownToolCallsRepeated` fails a run when the model calls only unknown tools on 3 turns in sequence. The limit of 3 is fixed. The `transition()` change is replay-breaking for a Temporal run in progress. It affects a run whose model already made only unknown calls on 3 turns in sequence, and that already scheduled the tool activities of the third turn. On replay, `transition()` now fails the run at that turn, so Temporal reports a non-determinism error. Other runs replay without a change.
