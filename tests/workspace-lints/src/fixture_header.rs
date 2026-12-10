@@ -3,8 +3,10 @@
 //! The rule is in `CONTRIBUTING.md`, section "Wire-format fixtures". The
 //! first line of a fixture is `: Provenance: CAPTURED ...` or
 //! `: Provenance: HAND-AUTHORED ...`. Each other header line is a comment
-//! or is empty. The header ends at the first `event:` or `data:` line, or at
-//! the first line that starts with `{` (a JSON body of an HTTP error capture).
+//! or is empty. The header ends at the first `event:` or `data:` line. In a
+//! fixture with a JSON body, it also ends at the first line that starts with
+//! `{`. A fixture has a JSON body when it has no `event:` or `data:` line. In
+//! an SSE fixture, a line that starts with `{` is a bad header line.
 //! See SMA-845.
 
 /// The reason a fixture header fails the check.
@@ -31,7 +33,9 @@ fn has_label(text: &str, word: &str) -> bool {
 
 /// Check the header of the fixture `text`.
 ///
-/// Only the lines before the first `event:` or `data:` line are checked.
+/// Only the lines before the first `event:` or `data:` line are checked. A
+/// fixture with no such line has a JSON body. There, the first line that
+/// starts with `{` also ends the header.
 pub fn check(text: &str) -> Result<(), HeaderError> {
     let mut lines = text.lines();
     let first = lines.next().unwrap_or("");
@@ -41,8 +45,10 @@ pub fn check(text: &str) -> Result<(), HeaderError> {
     if !(has_label(label, "CAPTURED") || has_label(label, "HAND-AUTHORED")) {
         return Err(HeaderError::UnknownLabel);
     }
+    let is_frame = |line: &str| line.starts_with("event:") || line.starts_with("data:");
+    let json_body = !text.lines().any(is_frame);
     for (index, line) in lines.enumerate() {
-        if line.starts_with("event:") || line.starts_with("data:") || line.starts_with('{') {
+        if is_frame(line) || (json_body && line.starts_with('{')) {
             break;
         }
         if !(line.is_empty() || line.starts_with(':')) {
@@ -104,6 +110,14 @@ mod tests {
     #[test]
     fn a_json_body_ends_the_header() {
         assert_eq!(check(": Provenance: CAPTURED x\n:\n{\"error\":{}}"), Ok(()));
+    }
+
+    #[test]
+    fn a_json_line_in_an_sse_fixture_is_a_bad_header_line() {
+        assert_eq!(
+            check(": Provenance: CAPTURED x\n:\n{\"model\":\"demo\"}\ndata: {}\n"),
+            Err(HeaderError::NonCommentHeaderLine { line: 3 })
+        );
     }
 
     #[test]
