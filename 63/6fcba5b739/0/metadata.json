@@ -50,14 +50,14 @@
     "subagent_tokens_complete": true
   },
   "redaction": {
-    "replacements": 144,
+    "replacements": 149,
     "layers": {
       "betterleaks": 0,
       "connection_string": 0,
       "credential_key": 0,
       "credential_value": 0,
       "credentialed_uri": 0,
-      "entropy": 144,
+      "entropy": 149,
       "key_context": 0,
       "provider_token": 0,
       "shell_stdin": 0
@@ -239,6 +239,68 @@
       "collapse": {
         "target": "tool_pair",
         "label": "Skill: feature-factory:open-pr",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01D25tgWM6tFeE1o6AqJtPKM",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "feature-factory:address-review"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "59fb3aa7dc7d",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 2322,
+        "end": 2323,
+        "entry_ids": [
+          "a76e0ad2-4fcc-497e-848c-5ee5dba1656a"
+        ],
+        "tool_use_id": "toolu_01D25tgWM6tFeE1o6AqJtPKM"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01D25tgWM6tFeE1o6AqJtPKM"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: feature-factory:address-review",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_014UJyCpR7qh5wLbu247x9or",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "feature-factory:coderabbit-loop"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "59fb3aa7dc7d",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 2336,
+        "end": 2337,
+        "entry_ids": [
+          "27826c74-ef6d-4b15-84cc-73f896c86499"
+        ],
+        "tool_use_id": "toolu_014UJyCpR7qh5wLbu247x9or"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_014UJyCpR7qh5wLbu247x9or"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: feature-factory:coderabbit-loop",
         "default_collapsed": true
       }
     }
