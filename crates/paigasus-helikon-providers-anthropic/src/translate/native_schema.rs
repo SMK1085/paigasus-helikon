@@ -39,18 +39,33 @@
 //! `#`, `#/properties/...`, `$anchor` or `$id` refs.
 //!
 //! A node with a `$ref` and an object keyword (`properties`, `required` or
-//! `type: object`) is a composition, like a node with `allOf`. The schemars
-//! output for an internally tagged enum has this shape. The node gets no added
-//! `additionalProperties: false`, and its `$ref` target stays open. A plain
-//! `$ref` node without these keywords does not change anything.
+//! `type: object`), `allOf` or `anyOf` is a composition, like a node with
+//! `allOf`. The schemars output for an internally tagged enum has this shape.
+//! The node gets no added `additionalProperties: false`. Its `$ref` target and
+//! its `anyOf` branches stay open. A plain `$ref` node without these keywords
+//! does not change anything. A `$ref` inside an `anyOf` branch (the schemars
+//! `Option<T>`) is not a composition.
 //!
-//! A property that the flattened parent and a branch of its `anyOf` both
-//! declare stays open. The parent and each such branch keep that property
-//! schema and every node below it open. A property that only one side declares
-//! stays closed. The rewrite checks only direct branches.
+//! A composition node is an `allOf` node, a flattened node or a node with a
+//! `$ref` and other keywords. Its components are its `allOf` members, its
+//! `anyOf` branches and its own `$ref`. An own property of the node stays open
+//! when a component declares the same name. The property schema and every node
+//! below it stay open. A component declares the names in its `properties`.
+//! It also declares the names in the `properties` of its `allOf`, `anyOf`,
+//! `oneOf` and `$ref` target. The rewrite reads only one level of a `$ref`,
+//! and only a ref to a whole root `$defs` or `definitions` entry.
+//!
+//! Sometimes the rewrite does not know the names of a component. The `$ref`
+//! does not point to a whole root entry, the entry does not exist, or the
+//! entry has its own `$ref`, `allOf`, `anyOf` or `oneOf`. Then all own
+//! properties of the node stay open.
+//!
+//! An `anyOf` branch keeps a property open when the parent, an `allOf` member
+//! or the own `$ref` target declares the same name. A property that only one
+//! side declares stays closed.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
@@ -73,7 +88,10 @@ const REMOVED_KEYWORDS: [&str; 11] = [
 ///
 /// The function never fails and does not read the `Ruleset`.
 pub(crate) fn native_output_schema(schema: &Value) -> Value {
-    let mut ctx = Ctx::default();
+    let mut ctx = Ctx {
+        defs: def_names(schema),
+        ..Ctx::default()
+    };
     let no_shared = BTreeSet::new();
     loop {
         let out = rewrite(&ctx, schema, false, false, true, &no_shared);
@@ -94,6 +112,58 @@ struct Ctx {
     forced_open: BTreeSet<String>,
     /// Definitions that the current run found referenced inside an open subtree.
     seen: RefCell<BTreeSet<String>>,
+    /// The property names of each root definition. `None` marks an entry that
+    /// composes further (`$ref`, `allOf`, `anyOf` or `oneOf`).
+    defs: BTreeMap<String, Option<BTreeSet<String>>>,
+}
+
+/// Collect the inline property names of each root `$defs` and `definitions`
+/// entry.
+fn def_names(schema: &Value) -> BTreeMap<String, Option<BTreeSet<String>>> {
+    let mut out = BTreeMap::new();
+    for key in ["$defs", "definitions"] {
+        if let Some(Value::Object(map)) = schema.get(key) {
+            for (name, def) in map {
+                let composes = def.as_object().is_some_and(|o| {
+                    ["$ref", "allOf", "anyOf", "oneOf"]
+                        .iter()
+                        .any(|k| o.contains_key(*k))
+                });
+                let names = (!composes).then(|| {
+                    def.get("properties")
+                        .and_then(Value::as_object)
+                        .map(|p| p.keys().cloned().collect())
+                        .unwrap_or_default()
+                });
+                out.insert(format!("{key}/{name}"), names);
+            }
+        }
+    }
+    out
+}
+
+/// Add the property names of the root definition that `r` points to. Return
+/// `false` when the names are not known: the ref does not point to a whole
+/// root entry, the entry does not exist, or the entry composes further.
+fn ref_names(ctx: &Ctx, r: &Value, names: &mut BTreeSet<String>) -> bool {
+    let Some(r) = r.as_str() else {
+        return false;
+    };
+    // `#/$defs/<name>` has two slashes. A deeper pointer is not the entry.
+    let whole = r
+        .strip_prefix('#')
+        .and_then(percent_decode)
+        .is_some_and(|f| f.matches('/').count() == 2);
+    match ref_target(r)
+        .filter(|_| whole)
+        .and_then(|k| ctx.defs.get(&k))
+    {
+        Some(Some(n)) => {
+            names.extend(n.iter().cloned());
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Return the root definition key (`$defs/<name>` or `definitions/<name>`) that a local `$ref`
@@ -204,16 +274,20 @@ fn rewrite(
     // `properties` of its own. A root `anyOf` without an object type (the
     // schemars `Option<Struct>`) is not flattened.
     let is_flattened = is_object && m.contains_key("anyOf");
+    // A node with `$ref` and an object keyword, `allOf` or `anyOf` is a
+    // composition. The target declares other properties than the node. Closing
+    // either would reject the properties of the other.
+    let is_ref_composition = m.contains_key("$ref")
+        && (m.contains_key("properties")
+            || m.contains_key("required")
+            || m.contains_key("allOf")
+            || m.contains_key("anyOf")
+            || is_object);
     let open = open || subtree_open;
-    let child_open = open || has_all_of || is_flattened;
+    let child_open = open || has_all_of || is_flattened || is_ref_composition;
     // A `const` or `enum` node lists whole values. A closed object below it would
     // reject the listed values.
     let subtree_open = subtree_open || m.contains_key("const") || m.contains_key("enum");
-    // A node with `$ref` and an object keyword is a composition. The target
-    // declares other properties than the node. Closing either would reject
-    // the properties of the other.
-    let is_ref_composition = m.contains_key("$ref")
-        && (m.contains_key("properties") || m.contains_key("required") || is_object);
     if open || subtree_open || is_ref_composition {
         if let Some(target) = m.get("$ref").and_then(Value::as_str).and_then(ref_target) {
             ctx.seen.borrow_mut().insert(target);
@@ -236,16 +310,46 @@ fn rewrite(
     }
 
     // 4. Recurse only into the subschema positions.
-    // A property that the parent and a branch both declare stays open. Only the
-    // direct branches of a flattened node count.
+    // In a composition node, an own property stays open when a component can
+    // declare the same name. A `$ref` declares the names of its root target.
+    // When the names are not known, all own properties stay open.
+    let mut own_shared = BTreeSet::new();
     let mut branch_shared = BTreeSet::new();
-    if is_flattened {
-        if let (Some(Value::Object(own)), Some(Value::Array(branches))) =
-            (m.get("properties"), m.get("anyOf"))
-        {
-            for branch in branches {
+    if has_all_of || is_flattened || is_ref_composition {
+        let own: BTreeSet<String> = m
+            .get("properties")
+            .and_then(Value::as_object)
+            .map(|p| p.keys().cloned().collect())
+            .unwrap_or_default();
+        let mut member_names = BTreeSet::new();
+        let members_known = m
+            .get("$ref")
+            .is_none_or(|r| ref_names(ctx, r, &mut member_names))
+            && parts(&m, "allOf")
+                .iter()
+                .all(|p| declared_names(ctx, p, &mut member_names));
+        let mut branch_names = BTreeSet::new();
+        let branches_known = parts(&m, "anyOf")
+            .iter()
+            .all(|p| declared_names(ctx, p, &mut branch_names));
+        own_shared.extend(
+            own.iter()
+                .filter(|k| {
+                    !members_known
+                        || !branches_known
+                        || member_names.contains(*k)
+                        || branch_names.contains(*k)
+                })
+                .cloned(),
+        );
+        // A branch property stays open when the parent, an `allOf` member or
+        // the `$ref` target can declare the same name.
+        branch_shared.extend(own);
+        branch_shared.extend(member_names);
+        if !members_known {
+            for branch in parts(&m, "anyOf") {
                 if let Some(Value::Object(bp)) = branch.get("properties") {
-                    branch_shared.extend(own.keys().filter(|k| bp.contains_key(*k)).cloned());
+                    branch_shared.extend(bp.keys().cloned());
                 }
             }
         }
@@ -253,7 +357,7 @@ fn rewrite(
     let no_shared = BTreeSet::new();
     if let Some(Value::Object(map)) = m.get_mut("properties") {
         for (name, child) in map.iter_mut() {
-            let sub = subtree_open || branch_shared.contains(name) || shared.contains(name);
+            let sub = subtree_open || own_shared.contains(name) || shared.contains(name);
             *child = rewrite(ctx, child, false, sub, false, &no_shared);
         }
     }
@@ -283,6 +387,31 @@ fn rewrite(
         *items = rewrite(ctx, items, false, subtree_open, false, &no_shared);
     }
     Value::Object(m)
+}
+
+/// Return the array under `key`, or an empty slice.
+fn parts<'a>(m: &'a Map<String, Value>, key: &str) -> &'a [Value] {
+    match m.get(key) {
+        Some(Value::Array(a)) => a,
+        _ => &[],
+    }
+}
+
+/// Add the property names that the component `c` declares to `names`. Look
+/// into its `properties`, the root target of its `$ref` (one level), and its
+/// `allOf`, `anyOf` and `oneOf`. Return `false` when the names are not known.
+fn declared_names(ctx: &Ctx, c: &Value, names: &mut BTreeSet<String>) -> bool {
+    let Some(obj) = c.as_object() else {
+        return true;
+    };
+    let ref_known = obj.get("$ref").is_none_or(|r| ref_names(ctx, r, names));
+    if let Some(Value::Object(p)) = obj.get("properties") {
+        names.extend(p.keys().cloned());
+    }
+    ref_known
+        && ["allOf", "anyOf", "oneOf"]
+            .iter()
+            .all(|k| parts(obj, k).iter().all(|p| declared_names(ctx, p, names)))
 }
 
 #[cfg(test)]
@@ -803,5 +932,123 @@ mod tests {
             out["properties"]["p"]["$defs"]["A"]["additionalProperties"],
             json!(false)
         );
+    }
+
+    fn closed(v: &Value) -> bool {
+        v.get("additionalProperties") == Some(&json!(false))
+    }
+
+    #[test]
+    fn ref_beside_all_of_opens_target() {
+        let out = native_output_schema(
+            &json!({"$ref":"#/$defs/A","allOf":[{"type":"object","properties":{"b":{"type":"string"}},"required":["b"]}],
+            "$defs":{"A":{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]}}}),
+        );
+        assert!(out["$defs"]["A"].get("additionalProperties").is_none());
+        assert!(out["allOf"][0].get("additionalProperties").is_none());
+    }
+
+    #[test]
+    fn ref_beside_any_of_opens_target() {
+        let out = native_output_schema(
+            &json!({"$ref":"#/$defs/A","oneOf":[{"type":"object","properties":{"b":{"type":"string"}},"required":["b"]}],
+            "$defs":{"A":{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]}}}),
+        );
+        assert!(out.get("oneOf").is_none());
+        assert!(out["$defs"]["A"].get("additionalProperties").is_none());
+        assert!(out["anyOf"][0].get("additionalProperties").is_none());
+    }
+
+    #[test]
+    fn flattened_ref_branch_shares_property_name() {
+        let out = native_output_schema(
+            &json!({"type":"object","properties":{"p":{"type":"object","properties":{"x":{"type":"string"}},"required":["x"]},
+            "q":{"type":"object","properties":{"z":{"type":"string"}}}},
+            "anyOf":[{"$ref":"#/$defs/B"}],
+            "$defs":{"B":{"type":"object","properties":{"p":{"type":"object","properties":{"y":{"type":"string"}},"required":["y"]}}}}}),
+        );
+        assert!(out["properties"]["p"].get("additionalProperties").is_none());
+        assert!(closed(&out["properties"]["q"]));
+        assert!(out["$defs"]["B"]["properties"]["p"]
+            .get("additionalProperties")
+            .is_none());
+    }
+
+    #[test]
+    fn ref_composition_own_property_shared_with_target_stays_open() {
+        let out = native_output_schema(&json!({"$ref":"#/$defs/A","type":"object","properties":{
+            "p":{"type":"object","properties":{"x":{"type":"string"}}},
+            "q":{"type":"object","properties":{"z":{"type":"string"}}}},
+            "$defs":{"A":{"type":"object","properties":{"p":{"type":"object","properties":{"y":{"type":"string"}}}}}}}));
+        assert!(out.get("additionalProperties").is_none());
+        assert!(out["properties"]["p"].get("additionalProperties").is_none());
+        assert!(closed(&out["properties"]["q"]));
+        assert!(out["$defs"]["A"].get("additionalProperties").is_none());
+    }
+
+    #[test]
+    fn plain_ref_property_keeps_target_closed() {
+        let out = native_output_schema(
+            &json!({"type":"object","properties":{"a":{"$ref":"#/$defs/A"}},"$defs":{"A":{"type":"object","properties":{"x":{"type":"string"}}}}}),
+        );
+        assert!(closed(&out));
+        assert!(closed(&out["$defs"]["A"]));
+    }
+
+    #[test]
+    fn flattened_inline_branches_without_shared_names_stay_closed() {
+        let out = native_output_schema(
+            &json!({"type":"object","properties":{"p":{"type":"object","properties":{"x":{"type":"string"}}}},
+            "anyOf":[{"type":"object","properties":{"q":{"type":"object","properties":{"y":{"type":"string"}}}}},
+            {"type":"object","properties":{"r":{"type":"object"}}}]}),
+        );
+        assert!(out.get("additionalProperties").is_none());
+        assert!(closed(&out["properties"]["p"]));
+        assert!(closed(&out["anyOf"][0]["properties"]["q"]));
+        assert!(closed(&out["anyOf"][1]["properties"]["r"]));
+    }
+
+    #[test]
+    fn all_of_member_shares_own_property_name() {
+        let out = native_output_schema(&json!({"type":"object","properties":{
+            "p":{"type":"object","properties":{"x":{"type":"string"}},"required":["x"]},
+            "q":{"type":"object","properties":{"z":{"type":"string"}}}},
+            "allOf":[{"type":"object","properties":{"p":{"type":"object","properties":{"y":{"type":"string"}},"required":["y"]}}}]}));
+        assert!(out["properties"]["p"].get("additionalProperties").is_none());
+        assert!(closed(&out["properties"]["q"]));
+    }
+
+    #[test]
+    fn all_of_ref_target_shares_own_property_name() {
+        let out = native_output_schema(&json!({"type":"object","properties":{
+            "p":{"type":"object","properties":{"x":{"type":"string"}}},
+            "q":{"type":"object","properties":{"z":{"type":"string"}}}},
+            "allOf":[{"$ref":"#/$defs/A"}],
+            "$defs":{"A":{"type":"object","properties":{"p":{"type":"object","properties":{"y":{"type":"string"}}}}}}}));
+        assert!(out["properties"]["p"].get("additionalProperties").is_none());
+        assert!(closed(&out["properties"]["q"]));
+        assert!(out["$defs"]["A"].get("additionalProperties").is_none());
+    }
+
+    #[test]
+    fn unknown_component_names_open_all_own_properties() {
+        let own = json!({
+            "p":{"type":"object","properties":{"x":{"type":"string"}}},
+            "q":{"type":"object","properties":{"z":{"type":"string"}}}});
+        // The target composes further, the ref is dangling, or the ref points
+        // below the entry. The rewrite does not know the names.
+        for r in ["#/$defs/A", "#/$defs/Missing", "#/$defs/C/properties/c"] {
+            let out = native_output_schema(&json!({"type":"object","properties":own,
+                "allOf":[{"$ref":r}],
+                "$defs":{"A":{"allOf":[{"$ref":"#/$defs/B"}]},
+                "B":{"type":"object","properties":{"p":{"type":"object"}}},
+                "C":{"type":"object","properties":{"c":{"type":"object"}}}}}));
+            for n in ["p", "q"] {
+                assert!(
+                    out["properties"][n].get("additionalProperties").is_none(),
+                    "{r} {n}"
+                );
+            }
+        }
     }
 }
