@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01CjQCNXcsALVcbwABQap7nr",
+  "agent_id": "aa04a171e671bd824",
+  "subagent_type": "general-purpose",
+  "task_description": "Review the schema rewrite fix",
+  "token_usage": {
+    "input_tokens": 28,
+    "cache_creation_tokens": 103457,
+    "cache_read_tokens": 1125935,
+    "output_tokens": 19633,
+    "api_call_count": 13
+  },
+  "started_at": "2026-12-10T19:17:35.374526+01:00",
+  "completed_at": "2026-12-10T19:19:58.095029+01:00"
+}

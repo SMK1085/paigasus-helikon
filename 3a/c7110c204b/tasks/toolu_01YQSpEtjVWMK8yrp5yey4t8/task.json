@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01YQSpEtjVWMK8yrp5yey4t8",
+  "agent_id": "a4f420bc84d16b208",
+  "subagent_type": "general-purpose",
+  "task_description": "Fix two schema rewrite gaps",
+  "token_usage": {
+    "input_tokens": 34,
+    "cache_creation_tokens": 115091,
+    "cache_read_tokens": 1458226,
+    "output_tokens": 20471,
+    "api_call_count": 16
+  },
+  "started_at": "2026-12-10T19:15:07.633658+01:00",
+  "completed_at": "2026-12-10T19:17:17.430872+01:00"
+}

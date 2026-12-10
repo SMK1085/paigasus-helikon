@@ -1,0 +1,18 @@
+{
+  "tool_use_id": "toolu_01RyEQamGntkoYPNDV2BREbY",
+  "agent_id": "a6be6a6e364f18963",
+  "subagent_type": "general-purpose",
+  "task_description": "Fix round 2 schema gaps",
+  "files": [
+    "crates/paigasus-helikon-providers-anthropic/src/translate/native_schema.rs"
+  ],
+  "token_usage": {
+    "input_tokens": 54,
+    "cache_creation_tokens": 118954,
+    "cache_read_tokens": 2802416,
+    "output_tokens": 30189,
+    "api_call_count": 26
+  },
+  "started_at": "2026-12-10T20:38:25.391754+01:00",
+  "completed_at": "2026-12-10T20:41:01.232325+01:00"
+}
