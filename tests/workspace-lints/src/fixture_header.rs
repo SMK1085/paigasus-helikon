@@ -3,7 +3,8 @@
 //! The rule is in `CONTRIBUTING.md`, section "Wire-format fixtures". The
 //! first line of a fixture is `: Provenance: CAPTURED ...` or
 //! `: Provenance: HAND-AUTHORED ...`. Each other header line is a comment
-//! or is empty. The header ends at the first `event:` or `data:` line.
+//! or is empty. The header ends at the first `event:` or `data:` line, or at
+//! the first line that starts with `{` (a JSON body of an HTTP error capture).
 //! See SMA-845.
 
 /// The reason a fixture header fails the check.
@@ -41,7 +42,7 @@ pub fn check(text: &str) -> Result<(), HeaderError> {
         return Err(HeaderError::UnknownLabel);
     }
     for (index, line) in lines.enumerate() {
-        if line.starts_with("event:") || line.starts_with("data:") {
+        if line.starts_with("event:") || line.starts_with("data:") || line.starts_with('{') {
             break;
         }
         if !(line.is_empty() || line.starts_with(':')) {
@@ -98,6 +99,11 @@ mod tests {
             check(": Provenance: CAPTURED x\nProvenance continues\ndata: {}\n"),
             Err(HeaderError::NonCommentHeaderLine { line: 2 })
         );
+    }
+
+    #[test]
+    fn a_json_body_ends_the_header() {
+        assert_eq!(check(": Provenance: CAPTURED x\n:\n{\"error\":{}}"), Ok(()));
     }
 
     #[test]
