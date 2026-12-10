@@ -6,7 +6,8 @@
 //! configures retries by wrapping the model in `RetryingModel` (with a
 //! `RetryPolicy`) from `paigasus-helikon-runtime-tokio`.
 //!
-//! The rules run in this order: a 5xx status maps to `Unavailable`, a 429
+//! The rules run in this order: a 5xx status maps to `Unavailable`, an
+//! account-limit code or a 402 status maps to `QuotaExceeded`, a 429
 //! status maps to `RateLimited`, the code `context_length_exceeded` maps to
 //! `ContextLengthExceeded`, the type `content_filter` maps to `Refused`, a
 //! 401 or 403 status maps to `Refused` (bad credentials), and anything else
@@ -19,6 +20,48 @@
 use async_openai::error::ApiErrorResponse;
 use paigasus_helikon_core::ModelError;
 use reqwest::StatusCode;
+
+/// Error codes that mean the account has no more quota or billing.
+///
+/// OpenAI sends the same string in `code` and in `type`.
+pub(crate) const ACCOUNT_LIMIT_CODES: &[&str] = &[
+    "insufficient_quota",
+    "billing_not_active",
+    "billing_hard_limit_reached",
+];
+
+/// The fields of an error object that the classifier uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ErrorFields {
+    /// The `code` field, as a string.
+    pub code: Option<String>,
+    /// The `type` field.
+    pub ty: Option<String>,
+    /// The `message` field, or an empty string.
+    pub message: String,
+}
+
+/// Read the error fields from a JSON error object, without failing.
+///
+/// `code` is a string, or an unsigned integer as a decimal string. `type`
+/// is a string. A `message` that is not a string gives an empty string.
+pub(crate) fn read_error_fields(error: &serde_json::Map<String, serde_json::Value>) -> ErrorFields {
+    use serde_json::Value;
+    let code = match error.get("code") {
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(Value::Number(n)) => n.as_u64().map(|u| u.to_string()),
+        _ => None,
+    };
+    ErrorFields {
+        code,
+        ty: error.get("type").and_then(Value::as_str).map(str::to_owned),
+        message: error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+    }
+}
 
 /// Where an API error came from.
 ///
@@ -35,6 +78,8 @@ pub(crate) enum ErrorOrigin {
 ///
 /// Rules, in this order:
 /// - Status 5xx → `Unavailable`.
+/// - `code` or `ty` in `ACCOUNT_LIMIT_CODES`, or status 402 →
+///   `QuotaExceeded { message }`.
 /// - Status 429 → `RateLimited { retry_after_ms }`.
 /// - Code `context_length_exceeded` → `ContextLengthExceeded`.
 /// - Type `content_filter` → `Refused { reason: message }`.
@@ -57,6 +102,14 @@ pub(crate) fn classify_api_error(
 
     if matches!(status_u16, Some(500..=599)) {
         return ModelError::Unavailable;
+    }
+    if status_u16 == Some(402)
+        || code.is_some_and(|c| ACCOUNT_LIMIT_CODES.contains(&c))
+        || ty.is_some_and(|t| ACCOUNT_LIMIT_CODES.contains(&t))
+    {
+        return ModelError::QuotaExceeded {
+            message: message.to_owned(),
+        };
     }
     if status_u16 == Some(429) {
         return ModelError::RateLimited { retry_after_ms };
@@ -86,8 +139,9 @@ pub(crate) fn classify_api_error(
 ///
 /// The first rule that matches wins:
 /// 1. `code` is exactly 3 ASCII digits in 400..=599 → that status.
-/// 2. `code` is `rate_limit_exceeded` or `insufficient_quota`, or `ty` is
-///    `throttling_error` → 429.
+/// 2. `code` is `rate_limit_exceeded`, `insufficient_quota` or
+///    `billing_not_active`, or `ty` is `throttling_error` → 429.
+///    `code` is `billing_hard_limit_reached` → 400.
 /// 3. `code` is `invalid_api_key`, or `ty` is `authentication_error` → 401.
 /// 4. `code` or `ty` is `server_error`, or `ty` is `internal_server_error`
 ///    → 500.
@@ -102,10 +156,15 @@ pub(crate) fn inband_status(code: Option<&str>, ty: Option<&str>) -> Option<Stat
             }
         }
     }
-    if matches!(code, Some("rate_limit_exceeded" | "insufficient_quota"))
-        || ty == Some("throttling_error")
+    if matches!(
+        code,
+        Some("rate_limit_exceeded" | "insufficient_quota" | "billing_not_active")
+    ) || ty == Some("throttling_error")
     {
         return Some(StatusCode::TOO_MANY_REQUESTS);
+    }
+    if code == Some("billing_hard_limit_reached") {
+        return Some(StatusCode::BAD_REQUEST);
     }
     if code == Some("invalid_api_key") || ty == Some("authentication_error") {
         return Some(StatusCode::UNAUTHORIZED);
@@ -126,6 +185,7 @@ pub(crate) fn model_error_kind(e: &ModelError) -> &'static str {
     match e {
         ModelError::Unavailable => "unavailable",
         ModelError::RateLimited { .. } => "rate_limited",
+        ModelError::QuotaExceeded { .. } => "quota_exceeded",
         ModelError::ContextLengthExceeded => "context_length_exceeded",
         ModelError::Refused { .. } => "refused",
         ModelError::Rejected { .. } => "rejected",
@@ -282,6 +342,14 @@ mod tests {
             s(None, Some("internal_server_error")),
             Some(S::INTERNAL_SERVER_ERROR)
         );
+        assert_eq!(
+            s(Some("billing_not_active"), None),
+            Some(S::TOO_MANY_REQUESTS)
+        );
+        assert_eq!(
+            s(Some("billing_hard_limit_reached"), None),
+            Some(S::BAD_REQUEST)
+        );
         assert_eq!(s(None, Some("rate_limit_error")), None); // not in the table (spec non-goal)
         assert_eq!(s(Some("teapot"), Some("weird")), None);
         assert_eq!(s(None, None), None);
@@ -354,5 +422,70 @@ mod tests {
             model_error_kind(&ModelError::Other(anyhow::anyhow!("x"))),
             "other"
         );
+        assert_eq!(
+            model_error_kind(&ModelError::QuotaExceeded {
+                message: "m".into()
+            }),
+            "quota_exceeded"
+        );
+    }
+
+    fn http(st: u16, code: Option<&str>, ty: Option<&str>, m: &str) -> ModelError {
+        classify_api_error(
+            ErrorOrigin::Http(reqwest::StatusCode::from_u16(st).unwrap()),
+            code,
+            ty,
+            m,
+            None,
+        )
+    }
+
+    #[test]
+    fn account_limit_codes_give_quota_exceeded() {
+        for code in ACCOUNT_LIMIT_CODES {
+            for st in [429u16, 400] {
+                for (c, t) in [(Some(*code), None), (None, Some(*code))] {
+                    match http(st, c, t, "kept") {
+                        ModelError::QuotaExceeded { message } => assert_eq!(message, "kept"),
+                        other => panic!("{code} {st} {c:?} {t:?}: {other:?}"),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn status_402_gives_quota_exceeded() {
+        assert!(matches!(
+            http(402, None, None, "m"),
+            ModelError::QuotaExceeded { .. }
+        ));
+        let e = classify_api_error(
+            ErrorOrigin::Stream(Some(reqwest::StatusCode::PAYMENT_REQUIRED)),
+            None,
+            None,
+            "m",
+            None,
+        );
+        assert!(matches!(e, ModelError::QuotaExceeded { .. }));
+    }
+
+    #[test]
+    fn server_error_wins_over_quota_code() {
+        assert!(matches!(
+            http(503, Some("insufficient_quota"), None, "m"),
+            ModelError::Unavailable
+        ));
+    }
+
+    #[test]
+    fn rate_limit_message_with_quota_word_stays_rate_limited() {
+        let e = http(
+            429,
+            Some("rate_limit_exceeded"),
+            None,
+            "Rate limit reached for gpt-4o on tokens per min (TPM): Limit 30000. Your quota resets soon.",
+        );
+        assert!(matches!(e, ModelError::RateLimited { .. }), "{e:?}");
     }
 }

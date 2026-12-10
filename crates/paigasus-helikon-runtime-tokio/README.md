@@ -35,6 +35,7 @@ println!("{}", result.final_output);
 
 Wrap any `Model` in `RetryingModel` to retry transient provider failures
 (`Unavailable`, `RateLimited`, `Transport`) with exponential backoff + jitter.
+It does not retry `Rejected` or `QuotaExceeded`.
 Retry is **opt-in** — configured by wrapping the model, not via `RunConfig`
 (the runner can't reach the agent's model, and core can't sleep) — and is
 disabled unless you wrap. It covers *connection establishment*: once a response

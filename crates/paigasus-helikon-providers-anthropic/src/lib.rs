@@ -38,13 +38,17 @@
 //! # Errors
 //!
 //! An `invalid_request_error` whose message contains `prompt is too long` maps
-//! to `ModelError::ContextLengthExceeded`; this check comes first. Otherwise
+//! to `ModelError::ContextLengthExceeded`. The quota rules below are checked before
+//! it. Otherwise
 //! HTTP 400, 401, 403, 404 and 413 map to `ModelError::Rejected` with the
-//! status, the error type and the message. The error type `rate_limit_error`,
-//! and the error type `billing_error` with HTTP 429, map to
-//! `ModelError::RateLimited` with the `retry-after` value. HTTP 500 to 504
+//! status, the error type and the message. The error type `rate_limit_error`
+//! maps to `ModelError::RateLimited` with the `retry-after` value. The error
+//! type `billing_error` at any status, and an `invalid_request_error` (at any status, also in
+//! the stream) with
+//! "credit balance is too low" or "reached your specified API usage limits",
+//! map to `ModelError::QuotaExceeded`. HTTP 500 to 504
 //! and 529 map to `ModelError::Unavailable`. The stop reason `refusal` maps to
-//! `ModelError::Refused`. `RetryingModel` does not retry `Rejected`.
+//! `ModelError::Refused`. `RetryingModel` does not retry `Rejected` or `QuotaExceeded`.
 //!
 //! # Extended thinking in a tool loop
 //!

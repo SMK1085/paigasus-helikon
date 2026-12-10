@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - SMA-902 take the status of a mid-stream error frame from its `code` (3 digits, 400 to 599), else 500. A 429 frame now gives `ModelError::RateLimited`. A frame whose `code` is a 5xx other than 500, 502, 503 or 504 (for example `"501"`) now gives `ModelError::Other`, as the LiteLLM HTTP rule does for that status. Before, it gave `ModelError::Unavailable`.
+- SMA-914 map a LiteLLM budget error and an upstream account-limit code to `ModelError::QuotaExceeded`. A budget error has a `type` that contains `budget`, at a status from 400 to 499. An account-limit code is `insufficient_quota`, `billing_not_active` or `billing_hard_limit_reached` in `error.provider_specific_fields.code`. The check for these codes runs before the status rules, so it also applies to an in-band error frame with `code` `"500"`. The budget message text counts only when it comes from a parsed `error.message`.
+
+### Upgrade notes
+
+- A budget error gave `ModelError::Refused` (at 401, 403 or 429) or `ModelError::Other` (at another 4xx, for example the 422 that LiteLLM 1.112.3 sends). An upstream account-limit code gave `ModelError::RateLimited` (HTTP 429) or `ModelError::Unavailable` (in-band frame, code 500). The retry policy retried the last two. Now all of these give `ModelError::QuotaExceeded`, and the retry policy does not retry them. If your code matches on these variants for such errors, add a `QuotaExceeded` arm.
+- A 429 with a budget phrase only in a non-JSON body gave `ModelError::Refused`, and the retry policy did not retry it. The budget phrase now counts only in a parsed `error.message`. This error now gives `ModelError::RateLimited`, and the retry policy retries it.
 
 ## [0.4.4](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-litellm-v0.4.3...paigasus-helikon-providers-litellm-v0.4.4) - 2026-12-08
 

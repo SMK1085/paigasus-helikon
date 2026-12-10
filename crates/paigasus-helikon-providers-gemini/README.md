@@ -107,6 +107,10 @@ The following feature is not yet implemented:
 
 - **Reasoning streaming** — Gemini's `thoughtsContent` field in streaming responses is currently discarded. Reasoning delta events (`ModelEvent::ReasoningDelta`) are not emitted by this provider. This will be addressed in a future release.
 
+## Quota errors
+
+HTTP 429 `RESOURCE_EXHAUSTED` stays `RateLimited`, also when the cause is a quota.
+
 ## Links
 
 - [API reference (docs.rs)](https://docs.rs/paigasus-helikon-providers-gemini)

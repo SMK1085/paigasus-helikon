@@ -6,7 +6,12 @@
 //! `paigasus-helikon-runtime-tokio`. The mapping, first match wins:
 //!
 //! - `overloaded_error` gives `Unavailable`. `rate_limit_error` gives
-//!   `RateLimited`. So does a 429 with `billing_error`.
+//!   `RateLimited`.
+//! - `billing_error` gives `QuotaExceeded` at any status and on the
+//!   in-stream path. An `invalid_request_error` whose message contains
+//!   `credit balance is too low` or `reached your specified api usage limits`
+//!   (ASCII case-insensitive) also gives `QuotaExceeded`. `RetryingModel`
+//!   does not retry `QuotaExceeded`, and the `retry-after` value is dropped.
 //! - `invalid_request_error` with `prompt is too long` gives
 //!   `ContextLengthExceeded`.
 //! - HTTP 400, 401, 403, 404 and 413 give `Rejected` with the status, the
@@ -25,17 +30,30 @@ use paigasus_helikon_core::ModelError;
 /// `error.type` (with optional HTTP status) → `ModelError`.
 ///
 /// Stream path passes `status: None` and `retry_after_ms: None`. HTTP path
-/// supplies both.
+/// supplies both. A `billing_error` and the two account-limit phrases give
+/// `QuotaExceeded`; the rule runs before the status rules and drops
+/// `retry_after_ms`.
 pub(crate) fn map_error_type(
     status: Option<u16>,
     error_type: &str,
     message: &str,
     retry_after_ms: Option<u64>,
 ) -> ModelError {
+    let lower = message.to_ascii_lowercase();
     match (status, error_type) {
         (_, "overloaded_error") => ModelError::Unavailable,
         (_, "rate_limit_error") => ModelError::RateLimited { retry_after_ms },
-        (Some(429), "billing_error") => ModelError::RateLimited { retry_after_ms },
+        (_, "billing_error") => ModelError::QuotaExceeded {
+            message: message.to_owned(),
+        },
+        (_, "invalid_request_error")
+            if lower.contains("credit balance is too low")
+                || lower.contains("reached your specified api usage limits") =>
+        {
+            ModelError::QuotaExceeded {
+                message: message.to_owned(),
+            }
+        }
         (_, "invalid_request_error") if message.contains("prompt is too long") => {
             ModelError::ContextLengthExceeded
         }
@@ -167,14 +185,52 @@ mod tests {
         );
     }
 
-    #[test]
-    fn http_429_billing_error_maps_to_rate_limited_with_retry_after() {
-        match map_error_type(Some(429), "billing_error", "budget", Some(3000)) {
-            ModelError::RateLimited { retry_after_ms } => {
-                assert_eq!(retry_after_ms, Some(3000));
-            }
-            other => panic!("expected RateLimited, got {other:?}"),
+    fn assert_quota(err: ModelError, expected: &str) {
+        match err {
+            ModelError::QuotaExceeded { message } => assert_eq!(message, expected),
+            other => panic!("expected QuotaExceeded, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn billing_error_gives_quota_exceeded_at_any_status() {
+        for status in [Some(429), Some(402), Some(500), None] {
+            assert_quota(
+                map_error_type(status, "billing_error", "budget", Some(3000)),
+                "budget",
+            );
+        }
+    }
+
+    #[test]
+    fn credit_balance_too_low_gives_quota_exceeded() {
+        let m = "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.";
+        assert_quota(
+            map_error_type(Some(400), "invalid_request_error", m, None),
+            m,
+        );
+    }
+
+    #[test]
+    fn usage_limits_reached_gives_quota_exceeded() {
+        let m = "You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.";
+        assert_quota(
+            map_error_type(Some(400), "invalid_request_error", m, None),
+            m,
+        );
+    }
+
+    #[test]
+    fn rate_limit_error_mentioning_credit_stays_rate_limited() {
+        assert!(matches!(
+            map_error_type(
+                Some(429),
+                "rate_limit_error",
+                "credit balance is too low",
+                None
+            ),
+            ModelError::RateLimited { .. },
+        ));
     }
 
     #[test]

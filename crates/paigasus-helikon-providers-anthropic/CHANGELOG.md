@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- SMA-914 the error type `billing_error` now gives `ModelError::QuotaExceeded` at any HTTP status and in a stream. A 400 `invalid_request_error` with "credit balance is too low" or "reached your specified API usage limits" also gives `QuotaExceeded`. `RetryingModel` does not retry it, and the `retry-after` value is dropped.
+
+### Upgrade notes
+
+- A `billing_error` at HTTP 500 to 504 or 529 gave `Unavailable`, and `RetryingModel` retried it. It now gives `QuotaExceeded`, and `RetryingModel` does not retry it. The type check runs first, at any status.
+- A `billing_error` at HTTP 400, 401, 403, 404 or 413 gave `Rejected`. It now gives `QuotaExceeded`.
+- A 429 `billing_error` gave `RateLimited`. It now gives `QuotaExceeded`. Match `QuotaExceeded` in your code.
+- A 402 `billing_error` gave `Other`. It now gives `QuotaExceeded`. Match `QuotaExceeded` in your code.
+- An in-stream `billing_error` gave `Transport`. It now gives `QuotaExceeded`. Match `QuotaExceeded` in your code.
+- A 400 "credit balance is too low" gave `Rejected`. It now gives `QuotaExceeded`. Match `QuotaExceeded` in your code.
+- A 400 "reached your specified API usage limits" gave `Rejected`. It now gives `QuotaExceeded`. Match `QuotaExceeded` in your code.
+
 ## [0.5.6](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-anthropic-v0.5.5...paigasus-helikon-providers-anthropic-v0.5.6) - 2026-12-08
 
 ### Other

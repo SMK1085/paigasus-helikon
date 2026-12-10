@@ -372,3 +372,59 @@ async fn rate_limit_carries_retry_after() {
         other => panic!("expected RateLimited, got {other:?}"),
     }
 }
+
+/// Serve a captured HTTP error fixture. The `:` header lines are dropped, as
+/// the SSE parser drops them for the streaming fixtures.
+async fn captured_http_error(status: u16, fixture: &str) -> paigasus_helikon_core::ModelError {
+    let body: String = fixture
+        .lines()
+        .filter(|l| !l.starts_with(':'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(status)
+                .insert_header("content-type", "application/json")
+                .set_body_raw(body, "application/json"),
+        )
+        .mount(&server)
+        .await;
+    let model = LiteLlmModel::chat("prod-fast")
+        .base_url(server.uri())
+        .build()
+        .unwrap();
+    let mut s = model
+        .invoke(user("hi"), CancellationToken::new())
+        .await
+        .unwrap();
+    let first = s.next().await.expect("one event");
+    assert!(s.next().await.is_none(), "error must terminate the stream");
+    first.expect_err("an error event")
+}
+
+/// CAPTURED fixture (LiteLLM 1.112.3, SMA-914): HTTP 429 whose
+/// `provider_specific_fields.code` is `insufficient_quota`.
+#[tokio::test]
+async fn http_upstream_insufficient_quota_from_capture() {
+    let err = captured_http_error(
+        429,
+        include_str!("fixtures/http_upstream_insufficient_quota.txt"),
+    )
+    .await;
+    assert!(
+        matches!(err, paigasus_helikon_core::ModelError::QuotaExceeded { .. }),
+        "expected QuotaExceeded, got {err:?}"
+    );
+}
+
+/// CAPTURED fixture (LiteLLM 1.112.3, SMA-914): HTTP 422 with type
+/// `budget_exceeded`.
+#[tokio::test]
+async fn http_budget_exceeded_from_capture() {
+    let err = captured_http_error(422, include_str!("fixtures/http_budget_exceeded.txt")).await;
+    assert!(
+        matches!(err, paigasus_helikon_core::ModelError::QuotaExceeded { .. }),
+        "expected QuotaExceeded, got {err:?}"
+    );
+}

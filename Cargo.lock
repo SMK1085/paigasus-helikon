@@ -4318,6 +4318,7 @@ dependencies = [
  "futures-util",
  "insta",
  "paigasus-helikon-core",
+ "paigasus-helikon-runtime-tokio",
  "reqwest",
  "serde",
  "serde_json",

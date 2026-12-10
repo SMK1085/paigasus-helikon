@@ -9,7 +9,7 @@
 use paigasus_helikon_core::ModelError;
 use serde_json::{Map, Value};
 
-use crate::error::{classify_api_error, inband_status, ErrorOrigin};
+use crate::error::{classify_api_error, inband_status, read_error_fields, ErrorOrigin};
 
 /// Map an in-band error object to a [`ModelError`].
 ///
@@ -17,14 +17,10 @@ use crate::error::{classify_api_error, inband_status, ErrorOrigin};
 /// string, else an unsigned integer as a decimal string). The status comes
 /// from `inband_status`.
 pub(crate) fn map_inband_error(error: &Map<String, Value>) -> ModelError {
-    let message = error.get("message").and_then(Value::as_str).unwrap_or("");
-    let ty = error.get("type").and_then(Value::as_str);
-    let code: Option<String> = match error.get("code") {
-        Some(Value::String(s)) => Some(s.clone()),
-        Some(Value::Number(n)) => n.as_u64().map(|u| u.to_string()),
-        _ => None,
-    };
-    let code = code.as_deref();
+    let fields = read_error_fields(error);
+    let code = fields.code.as_deref();
+    let ty = fields.ty.as_deref();
+    let message = fields.message.as_str();
     classify_api_error(
         ErrorOrigin::Stream(inband_status(code, ty)),
         code,
@@ -113,6 +109,27 @@ mod tests {
                 r#"{"message":"m","type":"invalid_request_error","param":"messages","code":"400"}"#,
                 "other",
             ),
+            (
+                r#"{"message":"m","code":"insufficient_quota","type":"insufficient_quota"}"#,
+                "quota_exceeded",
+            ),
+            (
+                r#"{"message":"m","code":"insufficient_quota"}"#,
+                "quota_exceeded",
+            ),
+            (
+                r#"{"message":"m","code":"billing_not_active","type":"billing_not_active"}"#,
+                "quota_exceeded",
+            ),
+            (
+                r#"{"message":"m","code":"billing_not_active"}"#,
+                "quota_exceeded",
+            ),
+            (
+                r#"{"message":"m","code":"billing_hard_limit_reached"}"#,
+                "quota_exceeded",
+            ),
+            (r#"{"message":"m","code":"402"}"#, "quota_exceeded"),
         ];
         for (e, expected) in rows {
             let map = obj(e);

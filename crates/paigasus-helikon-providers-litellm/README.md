@@ -143,6 +143,15 @@ recorded test fixtures or request logs.
   blank one diagnosable. The cost is real: a blank `call_id` is not
   submittable, parallel blank-id calls merge, and if the merged arguments do
   not parse the turn fails at the accumulator.
+- **A budget error or an upstream account limit gives `QuotaExceeded`.** A
+  spent LiteLLM virtual key gives an error of type `budget_exceeded`, with an
+  HTTP status from 400 to 499 (LiteLLM 1.112.3 sends 422). An upstream
+  provider can also report an account limit in
+  `error.provider_specific_fields.code`: `insufficient_quota`,
+  `billing_not_active` or `billing_hard_limit_reached`. Both map to
+  `ModelError::QuotaExceeded`, for an HTTP error and for an in-band error
+  frame. A retry cannot clear these errors, so the retry policy does not
+  retry them. A plain 429 stays `RateLimited`.
 
 ## Links
 

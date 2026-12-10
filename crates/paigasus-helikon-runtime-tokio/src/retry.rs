@@ -76,7 +76,8 @@ impl RetryPolicy {
     }
 
     /// Whether `err` is a transient variant worth retrying: `RateLimited`,
-    /// `Unavailable`, `Transport`. Never `ContextLengthExceeded`, `Refused`, `Other`.
+    /// `Unavailable`, `Transport`. Never `ContextLengthExceeded`, `Refused`,
+    /// `Rejected`, `QuotaExceeded`, `Other`.
     pub fn is_retryable(err: &ModelError) -> bool {
         matches!(
             err,
@@ -296,6 +297,26 @@ mod policy_tests {
         assert!(p
             .next_delay(0, &ModelError::Other(anyhow::anyhow!("x")), 0.0)
             .is_none());
+        assert!(p
+            .next_delay(
+                0,
+                &ModelError::QuotaExceeded {
+                    message: "x".into()
+                },
+                0.0
+            )
+            .is_none());
+        assert!(p
+            .next_delay(
+                0,
+                &ModelError::Rejected {
+                    status: 400,
+                    error_type: "t".into(),
+                    message: "m".into()
+                },
+                0.0
+            )
+            .is_none());
     }
 
     #[test]
@@ -389,6 +410,8 @@ mod decorator_tests {
         Ok,
         /// `TokenDelta("partial")` then this error (mid-stream).
         OkThenErr(ModelError),
+        /// `invoke` itself returns this error instead of a stream.
+        InvokeErr(ModelError),
     }
 
     impl Clone for Resp {
@@ -397,6 +420,7 @@ mod decorator_tests {
                 Resp::ErrFirst(e) => Resp::ErrFirst(clone_err(e)),
                 Resp::Ok => Resp::Ok,
                 Resp::OkThenErr(e) => Resp::OkThenErr(clone_err(e)),
+                Resp::InvokeErr(e) => Resp::InvokeErr(clone_err(e)),
             }
         }
     }
@@ -413,6 +437,18 @@ mod decorator_tests {
                 reason: reason.clone(),
             },
             ModelError::Transport(s) => ModelError::Transport(s.clone()),
+            ModelError::Rejected {
+                status,
+                error_type,
+                message,
+            } => ModelError::Rejected {
+                status: *status,
+                error_type: error_type.clone(),
+                message: message.clone(),
+            },
+            ModelError::QuotaExceeded { message } => ModelError::QuotaExceeded {
+                message: message.clone(),
+            },
             ModelError::Other(e) => ModelError::Other(anyhow::anyhow!("{e}")),
             _ => ModelError::Other(anyhow::anyhow!("unknown variant")),
         }
@@ -447,6 +483,9 @@ mod decorator_tests {
         ) -> Result<BoxStream<'static, Result<ModelEvent, ModelError>>, ModelError> {
             let idx = self.calls.fetch_add(1, Ordering::SeqCst);
             let resp = self.script.get(idx).cloned().unwrap_or(Resp::Ok);
+            if let Resp::InvokeErr(e) = resp {
+                return Err(e);
+            }
             let s = stream! {
                 match resp {
                     Resp::ErrFirst(e) => yield Err(e),
@@ -458,6 +497,7 @@ mod decorator_tests {
                         yield Ok(ModelEvent::TokenDelta { text: "partial".to_owned() });
                         yield Err(e);
                     }
+                    Resp::InvokeErr(_) => unreachable!("returned before the stream"),
                 }
             };
             Ok(Box::pin(s))
@@ -523,6 +563,69 @@ mod decorator_tests {
             items.last(),
             Some(Err(ModelError::Refused { .. }))
         ));
+    }
+
+    #[tokio::test]
+    async fn quota_exceeded_first_item_is_not_retried() {
+        let model = ScriptModel::new(vec![
+            Resp::ErrFirst(ModelError::QuotaExceeded {
+                message: "q".to_owned(),
+            }),
+            Resp::Ok,
+        ]);
+        let retrying = RetryingModel::shared(Arc::clone(&model), zero_backoff());
+        let items = drain(
+            retrying
+                .invoke(ModelRequest::new(), CancellationToken::new())
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(model.calls(), 1);
+        assert_eq!(items.len(), 1);
+        assert!(matches!(
+            &items[0],
+            Err(ModelError::QuotaExceeded { message }) if message == "q"
+        ));
+    }
+
+    #[tokio::test]
+    async fn quota_exceeded_from_invoke_is_not_retried() {
+        let model = ScriptModel::new(vec![
+            Resp::InvokeErr(ModelError::QuotaExceeded {
+                message: "q".to_owned(),
+            }),
+            Resp::Ok,
+        ]);
+        let retrying = RetryingModel::shared(Arc::clone(&model), zero_backoff());
+        let items = drain(
+            retrying
+                .invoke(ModelRequest::new(), CancellationToken::new())
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(model.calls(), 1);
+        assert_eq!(items.len(), 1);
+        assert!(matches!(
+            &items[0],
+            Err(ModelError::QuotaExceeded { message }) if message == "q"
+        ));
+    }
+
+    #[tokio::test]
+    async fn unavailable_from_invoke_is_retried() {
+        let model = ScriptModel::new(vec![Resp::InvokeErr(ModelError::Unavailable), Resp::Ok]);
+        let retrying = RetryingModel::shared(Arc::clone(&model), zero_backoff());
+        let items = drain(
+            retrying
+                .invoke(ModelRequest::new(), CancellationToken::new())
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(model.calls(), 2);
+        assert!(matches!(items.last(), Some(Ok(ModelEvent::Finish { .. }))));
     }
 
     #[tokio::test]

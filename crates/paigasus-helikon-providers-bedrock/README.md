@@ -237,6 +237,10 @@ The blocks that the next request sends back count as input tokens.
 
 If Bedrock rejects one block, each later request of the session fails. To recover, remove every part with `provider == PROVIDER_DATA_KEY` from the stored history. The reasoning text is stored two times: as `Reasoning` and in the provider data. A host that removes `Reasoning` must also remove these parts. If a host removes these parts, the SDK cannot send the blocks back.
 
+## Throttling and quotas
+
+`ThrottlingException` gives `RateLimited`. `RetryingModel` retries it. `ServiceQuotaExceededException` is not mapped, so it gives `Other`. `RetryingModel` does not retry it. Neither error gives `QuotaExceeded`.
+
 ## Credentials and TLS
 
 - **Credential chain:** the standard AWS credential chain — environment variables, `~/.aws/credentials`/`~/.aws/config`, SSO, IMDS, ECS task role, etc. — via `aws-config`. The chain is **lazy**: credential failures surface at `invoke()` time, not at construction.

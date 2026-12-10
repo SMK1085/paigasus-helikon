@@ -665,8 +665,8 @@ pub enum ResponseFormat {
 /// retries on these — retries are an application-layer concern. Wrap a
 /// [`Model`] in `RetryingModel` (with a `RetryPolicy`) from
 /// `paigasus-helikon-runtime-tokio` to retry the transient variants
-/// (`Unavailable`, `RateLimited`, `Transport`) with backoff. `Rejected` is not
-/// transient: `RetryingModel` does not retry it.
+/// (`Unavailable`, `RateLimited`, `Transport`) with backoff. `Rejected` and
+/// `QuotaExceeded` are not transient: `RetryingModel` does not retry them.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ModelError {
@@ -686,7 +686,7 @@ pub enum ModelError {
     #[error("context length exceeded")]
     ContextLengthExceeded,
 
-    /// Provider refused the request (content policy, account state, …).
+    /// Provider refused the request (content policy, bad credentials, …).
     #[error("model refused: {reason}")]
     Refused {
         /// Human-readable reason supplied by the provider.
@@ -702,6 +702,16 @@ pub enum ModelError {
         /// The provider's error type, for example `authentication_error`.
         /// Empty when the response body has no error type.
         error_type: String,
+        /// The provider's error message.
+        message: String,
+    },
+
+    /// The account has reached a limit that waiting does not clear: no
+    /// credit, a billing problem, or a spend or budget cap that a person must
+    /// raise. Do not retry it. A quota that resets on a time window (per
+    /// minute, per hour, per day) is `RateLimited`, not this variant.
+    #[error("quota exceeded: {message}")]
+    QuotaExceeded {
         /// The provider's error message.
         message: String,
     },
@@ -1399,6 +1409,17 @@ mod tests {
         assert_eq!(
             e.to_string(),
             "request rejected (HTTP 401 authentication_error): invalid x-api-key"
+        );
+    }
+
+    #[test]
+    fn quota_exceeded_display() {
+        let e = ModelError::QuotaExceeded {
+            message: "You exceeded your current quota".into(),
+        };
+        assert_eq!(
+            e.to_string(),
+            "quota exceeded: You exceeded your current quota"
         );
     }
 

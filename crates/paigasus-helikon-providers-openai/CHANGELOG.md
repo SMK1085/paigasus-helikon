@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - SMA-902 map an in-band Chat stream error, a Responses `error` event and a Responses `response.failed` event to the `ModelError` variant of the same HTTP error code. Their `Other` text starts with `openai stream error` and holds the server message. The WARN line of a Responses `error` event no longer holds the message or the code. A non-object `"error"` key on a Chat chunk no longer fails the turn.
+- SMA-914 map the account-limit codes `insufficient_quota`, `billing_not_active` and `billing_hard_limit_reached` to `ModelError::QuotaExceeded`. This applies on the HTTP path and on the Chat and Responses stream paths. The crate matches the code in `code` or in `type`. HTTP 402 also gives `QuotaExceeded`. `RetryingModel` does not retry this error. Before, a quota error gave `RateLimited` and `RetryingModel` retried it.
+- SMA-914 read the body of an HTTP 429 or 402 response. The crate reads up to 16 KiB for up to 2 s. If the body is late, too large or fails to read, a 429 gives `RateLimited`, as before, and a 402 gives `QuotaExceeded`. A late body adds up to 2 s to each attempt. No body text reaches a log line.
+
+### Upgrade notes
+
+- SMA-914: if your code matches `ModelError::RateLimited` to find a quota error, match `ModelError::QuotaExceeded` now. The same applies to code that matches `Other` for `billing_hard_limit_reached` or for HTTP 402.
+- SMA-914: an in-stream `billing_not_active` gave `Other`. It now gives `QuotaExceeded`.
+- SMA-914: through a LiteLLM `base_url`, an upstream quota error gives `RateLimited` for an HTTP 429 and `Unavailable` for an in-stream error. `RetryingModel` retries both. For a LiteLLM proxy, use `paigasus-helikon-providers-litellm`.
 
 ## [0.6.3](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.2...paigasus-helikon-providers-openai-v0.6.3) - 2026-12-08
 

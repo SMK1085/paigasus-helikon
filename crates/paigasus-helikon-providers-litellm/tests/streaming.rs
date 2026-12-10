@@ -322,3 +322,18 @@ async fn inband_frame_without_code_is_unavailable() {
         "expected Unavailable, got {evs:?}"
     );
 }
+
+/// CAPTURED fixture (LiteLLM 1.112.3, SMA-914): two content deltas, then an
+/// error frame with `code` `"500"` and upstream code `insufficient_quota`.
+/// The frame must not give the retryable `Unavailable`.
+#[tokio::test]
+async fn inband_insufficient_quota_from_capture() {
+    let evs = run(include_str!("fixtures/inband_error_insufficient_quota.txt")).await;
+
+    assert_eq!(deltas(&evs), ["Hel", "lo"], "got {evs:?}");
+    assert_eq!(evs.len(), 3, "two deltas then one error, got {evs:?}");
+    assert!(
+        matches!(evs.last(), Some(Err(ModelError::QuotaExceeded { .. }))),
+        "expected QuotaExceeded, got {evs:?}"
+    );
+}
