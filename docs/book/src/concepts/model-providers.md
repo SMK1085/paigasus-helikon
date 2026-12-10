@@ -279,9 +279,12 @@ such as numeric limits. It does not add `additionalProperties` to a node in an
 it to an object node next to `oneOf` or `anyOf`. The
 branches of such a node stay open too. A local `$ref` inside any open part keeps
 its `$defs` target open too. This includes a branch of a flattened node. A node
-with a `$ref` and object keywords also stays open and keeps its target open.
-The provider tracks only refs into the root `$defs` and `definitions`. A property that a flattened parent and one of its
-branches both declare also stays open. Bedrock rejects maps, `patternProperties`,
+with a `$ref` stays open and keeps its target open when the node has an object
+keyword, `allOf` or `anyOf`. The provider tracks only refs into the root `$defs`
+and `definitions`. In a composition, an own property stays open when an `allOf`
+member, an `anyOf` branch or a `$ref` target declares the same name. The
+provider reads only one level of a `$ref`. When it cannot find the names of a
+part, all own properties of the node stay open. Bedrock rejects maps, `patternProperties`,
 `propertyNames`, tuples, the schemas `true` and `{}`, and recursive types.
 Bedrock can also reject an open object in an `allOf` composition. Closing each
 member does not help, because each closed member rejects the properties of the

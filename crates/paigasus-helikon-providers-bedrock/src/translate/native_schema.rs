@@ -37,15 +37,15 @@
 //! `#`, `#/properties/...`, `$anchor` or `$id` refs.
 //!
 //! A node with a `$ref` and an object keyword (`properties`, `required` or
-//! `type: object`), `allOf` or `anyOf` is a composition, like a node with
-//! `allOf`. The schemars output for an internally tagged enum has this shape.
+//! `type: object`), `allOf` or `anyOf` is a ref composition. The schemars
+//! output for an internally tagged enum has this shape.
 //! The node gets no added `additionalProperties: false`. Its `$ref` target and
 //! its `anyOf` branches stay open. A plain `$ref` node without these keywords
 //! does not change anything. A `$ref` inside an `anyOf` branch (the schemars
 //! `Option<T>`) is not a composition.
 //!
-//! A composition node is an `allOf` node, a flattened node or a node with a
-//! `$ref` and other keywords. Its components are its `allOf` members, its
+//! A composition node is an `allOf` node, a flattened node or a ref
+//! composition. Its components are its `allOf` members, its
 //! `anyOf` branches and its own `$ref`. An own property of the node stays open
 //! when a component declares the same name. The property schema and every node
 //! below it stay open. A component declares the names in its `properties`.
@@ -53,14 +53,19 @@
 //! `oneOf` and `$ref` target. The rewrite reads only one level of a `$ref`,
 //! and only a ref to a whole root `$defs` or `definitions` entry.
 //!
-//! Sometimes the rewrite does not know the names of a component. The `$ref`
-//! does not point to a whole root entry, the entry does not exist, or the
-//! entry has its own `$ref`, `allOf`, `anyOf` or `oneOf`. Then all own
-//! properties of the node stay open.
+//! The rewrite does not know the names of a component in these conditions:
+//! the `$ref` does not point to a whole root entry, the entry does not exist,
+//! or the entry has its own `$ref`, `allOf`, `anyOf` or `oneOf`. In these
+//! conditions, all own properties of the node stay open.
 //!
 //! An `anyOf` branch keeps a property open when the parent, an `allOf` member
-//! or the own `$ref` target declares the same name. A property that only one
-//! side declares stays closed.
+//! or the own `$ref` target declares the same name. When the rewrite does not
+//! know the names of an `allOf` member or of the own `$ref` target, each
+//! branch keeps all its properties open. A property that only one side
+//! declares stays closed.
+//!
+//! Known limit: the branch rule applies only to the direct `anyOf` branches.
+//! A branch of a nested `anyOf` inside a branch keeps a shared property closed.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -203,13 +208,15 @@ fn percent_decode(f: &str) -> Option<String> {
 
 /// `open`: this node gets no added `additionalProperties`.
 /// `subtree_open`: this node is inside an `allOf` member, below a `const` or
-/// `enum` node, a shared flattened property, or a definition that an open node
-/// references. Every node below it stays open too, also through `properties`,
+/// `enum` node, below a shared property of a composition node, or inside a
+/// definition that an open node references. Every node below it stays open too, also through `properties`,
 /// `items` and `$defs`.
 /// `root`: this node is the root schema. Only its `$defs` and `definitions` are
 /// targets of the local `$ref` tracking.
-/// `shared`: names of properties of this node that a flattened parent and a
-/// branch both declare. The rewrite keeps their schemas open.
+/// `shared`: the property names that this `anyOf` branch can share with its
+/// composition parent: the parent's own names, the names of its `allOf`
+/// members and the names of its `$ref` target. The rewrite keeps the schemas
+/// of these properties open.
 fn rewrite(
     ctx: &Ctx,
     v: &Value,
@@ -1048,5 +1055,80 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn branch_p_open(out: &Value) -> bool {
+        out["anyOf"][0]["properties"]["p"]
+            .get("additionalProperties")
+            .is_none()
+    }
+
+    #[test]
+    fn branch_property_shared_with_own_ref_target_stays_open() {
+        let out = native_output_schema(&json!({"$ref":"#/$defs/A","type":"object",
+            "anyOf":[{"type":"object","properties":{"p":{"type":"object","properties":{"x":{"type":"string"}}},"q":{"type":"object"}}}],
+            "$defs":{"A":{"type":"object","properties":{"p":{"type":"object","properties":{"y":{"type":"string"}}}}}}}));
+        assert!(branch_p_open(&out));
+        assert!(closed(&out["anyOf"][0]["properties"]["q"]));
+    }
+
+    #[test]
+    fn branch_property_shared_with_all_of_member_stays_open() {
+        let out = native_output_schema(&json!({"type":"object",
+            "anyOf":[{"type":"object","properties":{"p":{"type":"object","properties":{"x":{"type":"string"}}},"q":{"type":"object"}}}],
+            "allOf":[{"type":"object","properties":{"p":{"type":"object","properties":{"y":{"type":"string"}}}}}]}));
+        assert!(branch_p_open(&out));
+        assert!(closed(&out["anyOf"][0]["properties"]["q"]));
+    }
+
+    #[test]
+    fn unknown_all_of_member_opens_all_branch_properties() {
+        let out = native_output_schema(&json!({"type":"object",
+            "anyOf":[{"type":"object","properties":{"p":{"type":"object","properties":{"x":{"type":"string"}}}}}],
+            "allOf":[{"$ref":"#/$defs/Missing"}]}));
+        assert!(branch_p_open(&out));
+    }
+
+    #[test]
+    fn unknown_any_of_branch_opens_all_own_properties() {
+        for r in ["#/$defs/A", "#/$defs/Missing", "#/$defs/C/properties/c"] {
+            let out = native_output_schema(&json!({"type":"object","properties":{
+                "p":{"type":"object","properties":{"x":{"type":"string"}}},
+                "q":{"type":"object","properties":{"z":{"type":"string"}}}},
+                "anyOf":[{"$ref":r}],
+                "$defs":{"A":{"allOf":[{"$ref":"#/$defs/B"}]},
+                "B":{"type":"object","properties":{"p":{"type":"object"}}},
+                "C":{"type":"object","properties":{"c":{"type":"object"}}}}}));
+            for n in ["p", "q"] {
+                assert!(
+                    out["properties"][n].get("additionalProperties").is_none(),
+                    "{r} {n}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn alias_definition_is_not_known() {
+        // `X` holds only a `$ref`. The rewrite does not follow a second level.
+        let out = native_output_schema(&json!({"type":"object","properties":{
+            "p":{"type":"object","properties":{"x":{"type":"string"}}},
+            "q":{"type":"object","properties":{"z":{"type":"string"}}}},
+            "allOf":[{"$ref":"#/$defs/X"}],
+            "$defs":{"X":{"$ref":"#/$defs/A"},
+            "A":{"type":"object","properties":{"p":{"type":"object"}}}}}));
+        for n in ["p", "q"] {
+            assert!(out["properties"][n].get("additionalProperties").is_none());
+        }
+    }
+
+    #[test]
+    fn one_of_inside_a_member_declares_names() {
+        let out = native_output_schema(&json!({"type":"object","properties":{
+            "p":{"type":"object","properties":{"x":{"type":"string"}}},
+            "q":{"type":"object","properties":{"z":{"type":"string"}}}},
+            "allOf":[{"oneOf":[{"type":"object","properties":{"p":{"type":"object","properties":{"y":{"type":"string"}}}}}]}]}));
+        assert!(out["properties"]["p"].get("additionalProperties").is_none());
+        assert!(closed(&out["properties"]["q"]));
     }
 }
