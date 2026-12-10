@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "f938a11132bb",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-914-openai-do-not-retry-an-insufficient_quota",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-core/src/model.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/f9/38a11132bb/0/metadata.json",
+      "transcript": "/f9/38a11132bb/0/full.jsonl",
+      "compact_transcript": "/f9/38a11132bb/0/transcript.jsonl",
+      "content_hash": "/f9/38a11132bb/0/content_hash.txt",
+      "prompt": "/f9/38a11132bb/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 28,
+    "cache_creation_tokens": 18855,
+    "cache_read_tokens": 3048604,
+    "output_tokens": 5228,
+    "api_call_count": 12,
+    "subagent_tokens": {
+      "input_tokens": 16,
+      "cache_creation_tokens": 81258,
+      "cache_read_tokens": 520642,
+      "output_tokens": 3122,
+      "api_call_count": 8
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 51,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 51,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
