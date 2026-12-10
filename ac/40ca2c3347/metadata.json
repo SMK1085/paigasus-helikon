@@ -1,0 +1,33 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "ac40ca2c3347",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-914-openai-do-not-retry-an-insufficient_quota",
+  "checkpoints_count": 7,
+  "files_touched": [
+    "CONTRIBUTING.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/ac/40ca2c3347/0/metadata.json",
+      "transcript": "/ac/40ca2c3347/0/full.jsonl",
+      "compact_transcript": "/ac/40ca2c3347/0/transcript.jsonl",
+      "content_hash": "/ac/40ca2c3347/0/content_hash.txt",
+      "prompt": "/ac/40ca2c3347/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 133,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 133,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
