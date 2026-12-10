@@ -110,7 +110,15 @@ mod tests {
                 "other",
             ),
             (
+                r#"{"message":"m","code":"insufficient_quota","type":"insufficient_quota"}"#,
+                "quota_exceeded",
+            ),
+            (
                 r#"{"message":"m","code":"insufficient_quota"}"#,
+                "quota_exceeded",
+            ),
+            (
+                r#"{"message":"m","code":"billing_not_active","type":"billing_not_active"}"#,
                 "quota_exceeded",
             ),
             (
