@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Upgrade notes
 
 - SMA-914: if your code matches `ModelError::RateLimited` to find a quota error, match `ModelError::QuotaExceeded` now. The same applies to code that matches `Other` for `billing_hard_limit_reached` or for HTTP 402.
+- SMA-914: an in-stream `billing_not_active` gave `Other`. It now gives `QuotaExceeded`.
 - SMA-914: through a LiteLLM `base_url`, an upstream quota error still gives `RateLimited`, and `RetryingModel` retries it. For a LiteLLM proxy, use `paigasus-helikon-providers-litellm`.
 
 ## [0.6.3](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.2...paigasus-helikon-providers-openai-v0.6.3) - 2026-12-08
