@@ -171,6 +171,15 @@ The default feature `rustls-aws-lc` uses the aws-lc rustls provider, and the fac
 
 An `invalid_request_error` whose message contains `prompt is too long` gives `ContextLengthExceeded`. The adapter checks this first. Otherwise it maps HTTP 400, 401, 403, 404 and 413 to `ModelError::Rejected { status, error_type, message }`. It maps HTTP 429 (`rate_limit_error` or `billing_error`) to `RateLimited` with the `retry-after` value, and HTTP 500 to 504 and 529 to `Unavailable`. The stop reason `refusal` gives `Refused`. `RetryingModel` does not retry `Rejected`.
 
+Some Claude models reject a forced tool choice. These are the models with `claude-sonnet-5-5`, `claude-opus-5-5` or `claude-fable-5-2` in the id. The API also rejects a forced choice when `ExtendedThinking::Enabled` is on. `Adaptive` does not. On these handles, the adapter sends `ResponseFormat::JsonSchema` as native output (`output_config.format`). It sends no hidden tool and no forced `tool_choice`. Another model can also reject the forced choice. The adapter then sends one native request after an HTTP 400 `invalid_request_error` that contains `type "tool" and "any" are not supported`. The handle then uses native output. N concurrent first requests on a new handle can each get one rejection. A host that builds a new handle for each request pays one extra round trip on every request.
+
+- `JsonObject` degrades to text on the native path. The adapter omits `ToolChoice::Required` and `ToolChoice::Tool` with a warning.
+- `ToolChoice::Required` with no tools and no structured format is a local error. `ToolChoice::Tool` that names no tool of the request is a local error. `JsonSchema` or `JsonObject` with `ToolChoice::Tool` is a local error on every path.
+- The adapter rewrites the schema as the Bedrock adapter does. The API rejects maps and recursive types with an HTTP 400. They work on the forced path.
+- The API does not enforce the removed schema limits. The agent loop only deserializes the result.
+
+For the full rules, see the crate README.
+
 Anthropic uses provider tool types. If a tool declares an `anthropic` type, the adapter sends the typed entry, for example `{"type": "memory_20250818", "name": "memory"}`, with no description and no input schema. To turn this off, call `native_tool_types(false)` on the builder. The adapter then sends the generic schema. See [Provider tool types](./tools.md#provider-tool-types).
 
 Anthropic thinking blocks round trip through provider data. The stream keeps each `thinking` and `redacted_thinking` block as a `ContentPart::ProviderData` part with the key `PROVIDER_DATA_KEY` (`"anthropic"`). The next request sends the eligible blocks back unchanged, and only with `Adaptive` or `Enabled`. The shape of the `data` is private.

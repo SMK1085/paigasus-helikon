@@ -38,10 +38,12 @@
 ### Task 1: Policy and rule A
 
 **Files:**
+
 - Create: `src/policy.rs`
 - Modify: `src/lib.rs` (add `mod policy;`)
 
 **Interfaces:**
+
 - Produces:
   - `pub(crate) enum OutputPath { ForcedTool, Native }` (`Debug, Clone, Copy, PartialEq, Eq`)
   - `pub(crate) enum NativeNotice { RequiredOmitted, ToolOmitted, JsonObjectAsText }` (same derives; used as array index)
@@ -72,10 +74,12 @@
 ### Task 2: Native output schema (copy)
 
 **Files:**
+
 - Create: `src/translate/native_schema.rs` (copy of `crates/paigasus-helikon-providers-bedrock/src/translate/native_schema.rs`, with its tests)
 - Modify: `src/translate/mod.rs` (add `pub(crate) mod native_schema;`)
 
 **Interfaces:**
+
 - Produces: `pub(crate) fn native_output_schema(schema: &serde_json::Value) -> serde_json::Value`
 
 - [ ] **Step 1: Copy the file** byte for byte. Change only docs and comments: "Bedrock" → "the direct Anthropic API", and add one module-doc line: `Copied from crates/paigasus-helikon-providers-bedrock/src/translate/native_schema.rs (SMA-848). Check a fix in one copy against the other.` Keep `REMOVED_KEYWORDS` unchanged, including `if`/`then`/`else` (§7.6).
@@ -85,11 +89,13 @@
 ### Task 3: `build_body` takes the output path
 
 **Files:**
+
 - Modify: `src/translate/mod.rs` (`PreparedRequest`, `build_body`, tests)
 - Modify: `src/translate/response_format.rs` (module doc; native helpers)
 - Modify: `src/model.rs`, `src/live_round_trip.rs` (pass `OutputPath::ForcedTool` at the existing call sites; Task 5 changes `model.rs` properly)
 
 **Interfaces:**
+
 - Consumes: `OutputPath`, `NativeNotice` (Task 1); `native_output_schema` (Task 2)
 - Produces:
   - `pub(crate) fn build_body(cfg: &Config, req: &ModelRequest, path: OutputPath) -> Result<PreparedRequest, ModelError>`
@@ -120,10 +126,12 @@
 ### Task 4: Classifier and `send_with_fallback`
 
 **Files:**
+
 - Create: `src/fallback.rs`
 - Modify: `src/error.rs` (classifier), `src/lib.rs` (`mod fallback;`)
 
 **Interfaces:**
+
 - Consumes: `ForcedChoicePolicy` (Task 1), `PreparedRequest` (Task 3)
 - Produces:
   - `pub(crate) fn is_forced_choice_rejection(status: u16, error_type: &str, message: &str) -> bool` in `src/error.rs`
@@ -150,11 +158,13 @@
 ### Task 5: Wire the policy and the fallback into `invoke`
 
 **Files:**
+
 - Modify: `src/model.rs`, `src/builder.rs` (only if `from_config` needs the thinking flag from `Config`)
 - Create: `tests/forced_choice_fallback.rs`
 - Modify: `tests/cancellation.rs`
 
 **Interfaces:**
+
 - Consumes: Tasks 1, 3, 4.
 - Produces: `AnthropicModel { cfg: Config, policy: Arc<ForcedChoicePolicy> }`; `from_config` builds the policy with `ForcedChoicePolicy::new(&cfg.model_id, matches!(cfg.extended_thinking, ExtendedThinking::Enabled { .. }))`. Add `#[cfg(test)] pub(crate) fn from_config_without_static_rule(cfg: Config) -> Self` for Task 6.
 
@@ -173,9 +183,11 @@
 ### Task 6: Live tests (manual, `#[ignore]`)
 
 **Files:**
+
 - Modify: `src/live_round_trip.rs`
 
 **Interfaces:**
+
 - Consumes: `AnthropicModel::from_config_without_static_rule` (Task 5), `is_forced_choice_rejection` (Task 4).
 
 - [ ] **Step 1: Add the tests** (each `#[tokio::test] #[ignore]`, name prefix `live_`, skip with a message when `has_key()` is `false`). Structured-output tests run twice: `Adaptive` + `Effort::Max`, and `Disabled`. Assert that the joined `TokenDelta` text parses into the output struct.
@@ -192,6 +204,7 @@
 ### Task 7: Docs
 
 **Files:**
+
 - Modify: `crates/paigasus-helikon-providers-anthropic/README.md`, `src/lib.rs` (`# Errors`, effort note), `src/stream.rs` (the SMA-848 comment in `finish_or_error`), `docs/book/src/concepts/model-providers.md` (Anthropic section), `docs/book/src/concepts/structured-output-builder.md:155`
 
 - [ ] **Step 1: Write the README section** "Structured output and forced tool choice" with every fact listed in §8 first bullet. Keep install snippets as they are.

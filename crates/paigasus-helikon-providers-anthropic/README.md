@@ -50,6 +50,36 @@ The adapter maps HTTP errors and stop reasons as follows:
 
 `RetryingModel` does not retry `Rejected`.
 
+## Structured output and forced tool choice
+
+Some Claude models reject a forced `tool_choice`, and the API gives HTTP 400. By default, `ResponseFormat::JsonSchema` uses a hidden tool that the model must call. On a handle that rejects the forced choice, the adapter sends the native field `output_config.format` instead. The native request has no forced `tool_choice` and no hidden tool.
+
+The native path starts in three cases:
+
+- The model id contains `claude-sonnet-5-5`, `claude-opus-5-5` or `claude-fable-5-2`. A dated id or a gateway id also matches. The models `claude-fable-5` and `claude-fable-5-1` were not probed. The runtime fallback covers them.
+- The handle uses `ExtendedThinking::Enabled { .. }`. The API rejects a forced choice when manual thinking is on. `ExtendedThinking::Adaptive` does not select the native path.
+- The API rejected a forced choice on this handle before. This is the runtime fallback.
+
+The fallback starts only on an HTTP 400 `invalid_request_error` whose message contains `type "tool" and "any" are not supported`. The adapter then sends one native request. This request is a different request, and the fallback occurs at most one time for each request. The handle records the rejection. Later requests on the handle use native output at once. `AnthropicModel` is not `Clone`. A handle that you share through an `Arc` keeps the rejection for all users of the `Arc`. Other errors do not start the fallback.
+
+The fallback has a cost. If N first requests run at the same time on a new handle, each one can get a rejection once. A host that builds a new handle for each request pays one extra round trip on every request. Build one handle and reuse it.
+
+On the native path, the adapter changes these inputs:
+
+- `ResponseFormat::JsonSchema` goes to `output_config.format`. User tools stay callable. The `name` and `strict` values have no effect. If you set an effort, `output_config` holds both `format` and `effort`.
+- `ResponseFormat::JsonObject` degrades to text. The core flag `structured_output` has no separate value for it.
+- `ToolChoice::Required` and `ToolChoice::Tool` are omitted, and the adapter logs a warning once for each handle. This also applies to a `ToolChoice::Tool` that names a handoff transfer tool. The model can then answer without the handoff.
+- `ToolChoice::Required` with no tools and no structured format gives a local error. `ToolChoice::Tool { name }` that names no tool of the request gives a local error.
+- `ResponseFormat::JsonSchema` or `JsonObject` together with `ToolChoice::Tool` gives a local error on every path.
+
+The adapter rewrites the schema for the native path. It adds `additionalProperties: false` to each object that has none. It changes `oneOf` to `anyOf`. It removes the keywords that the API does not accept, for example `minimum`, `maximum`, `multipleOf`, `maxItems`, `uniqueItems`, `minItems` above 1, `not`, `if`, `then` and `else`. The adapter does not add `additionalProperties` inside an `allOf` composition or next to `oneOf` or `anyOf`.
+
+The API rejects some schemas, and the adapter cannot rewrite them. These are maps (`additionalProperties` as a schema), `patternProperties`, `propertyNames`, tuples, the schemas `true` and `{}`, and recursive types. An output type with a map field or a recursive type gives an HTTP 400 on the native path. The same type works on the forced path. Use a different output type on a native-path handle.
+
+The API does not enforce the removed limits. The agent loop does not evaluate the JSON schema. It checks only that the result deserializes into the output type. Add your own validation for a limit that only the schema states. The change from `oneOf` to `anyOf` also accepts a value that matches more than one branch.
+
+The request is the same as before on every other handle. This applies to a model outside the list above, with thinking `Disabled` or `Adaptive`, on a handle with no recorded rejection.
+
 ## Native tool types
 
 Some Anthropic tools, such as the memory tool, use a typed entry in the request: `{"type": "memory_20250818", "name": "memory"}`. A tool can declare such a type with `Tool::provider_types`. The adapter then sends the typed entry for that tool. It sends no description and no input schema.
@@ -77,7 +107,7 @@ A thinking block is sent back only in the same assistant message as a text block
 - `claude-sonnet-5-5` needs `ExtendedThinking::Adaptive`.
 - With `ExtendedThinking::Adaptive`, the provider sends `block_binding.prefix_mismatch_behavior = "drop_block"` and the beta header `thinking-binding-controls-2026-08-01`. If the history before a thinking block changed, the API drops that block and every later thinking block. The model loses that reasoning. The request does not fail. Examples are a hand-off with other `system` text or tools, and an edit of an earlier message.
 - With `ExtendedThinking::Enabled`, the provider sends no binding. Use `Enabled` only on models that do not run the prefix check, for example `claude-haiku-4-5`. Claude Opus 4.7 and later, Sonnet 5 and later, Haiku 5.5 and Fable reject `Enabled`.
-- The default sends no effort, and the model uses its own default. On some models, for example `claude-sonnet-5-5` with the default `medium`, adaptive thinking can skip thinking on a short task. A higher effort makes thinking more likely. In a test, `claude-sonnet-5-5` skipped thinking on a short tool task at `medium` and at `high`, and it thought at `max`. To set the effort, call `.effort(Effort::Max)` on the builder. The provider then sends `output_config: { effort: "max" }`. Some models reject this field, so set it only for a model that supports effort.
+- The default sends no effort, and the model uses its own default. On some models, for example `claude-sonnet-5-5` with the default `medium`, adaptive thinking can skip thinking on a short task. A higher effort makes thinking more likely. In a test, `claude-sonnet-5-5` skipped thinking on a short tool task at `medium` and at `high`, and it thought at `max`. To set the effort, call `.effort(Effort::Max)` on the builder. The provider then sends `output_config: { effort: "max" }`. Some models reject this field, so set it only for a model that supports effort. With native structured output, `output_config` can also hold `format`.
 
 **Cost.** Each request sends the eligible thinking blocks of the history again. We measured this on Claude Sonnet 4.5 and Opus 4.5 with `Enabled { budget_tokens: 2048 }`. It added about 100 input tokens to each round without the beta header. It added about 250 to 300 input tokens with the header.
 
