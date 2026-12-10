@@ -702,3 +702,393 @@ async fn live_text_block_api_facts() {
         assert_eq!(n, 0, "split_text: {n} thinking_dropped entries");
     }
 }
+
+// ---------------------------------------------------------------------------
+// SMA-848: native structured output and the forced-choice policy.
+// ---------------------------------------------------------------------------
+
+/// A model with the given thinking mode. `Adaptive` also sets the effort `max`.
+fn structured_model(model_id: &str, thinking: ExtendedThinking) -> AnthropicModel {
+    let mut builder = AnthropicModel::messages(model_id).extended_thinking(thinking);
+    if matches!(thinking, ExtendedThinking::Adaptive) {
+        builder = builder.effort(Effort::Max);
+    }
+    builder.build().expect("the model builds from the env key")
+}
+
+/// The two configurations of a structured-output test, with a label each.
+fn thinking_configs() -> [(&'static str, ExtendedThinking); 2] {
+    [
+        ("adaptive+max", ExtendedThinking::Adaptive),
+        ("disabled", ExtendedThinking::Disabled),
+    ]
+}
+
+/// The result type of the simple structured-output tests.
+#[derive(Debug, serde::Deserialize)]
+struct CityWeather {
+    city: String,
+    temperature_c: i64,
+}
+
+fn city_weather_format() -> paigasus_helikon_core::ResponseFormat {
+    paigasus_helikon_core::ResponseFormat::JsonSchema {
+        name: "city_weather".into(),
+        schema: serde_json::json!({
+            "type": "object",
+            "properties": {
+                "city": { "type": "string" },
+                "temperature_c": { "type": "integer" }
+            },
+            "required": ["city", "temperature_c"],
+            "additionalProperties": false
+        }),
+        strict: true,
+    }
+}
+
+fn structured_request(prompt: &str, format: paigasus_helikon_core::ResponseFormat) -> ModelRequest {
+    let mut request = ModelRequest::new();
+    request.messages = vec![Item::UserMessage {
+        content: vec![ContentPart::Text {
+            text: prompt.into(),
+        }],
+    }];
+    request.model_settings.response_format = Some(format);
+    request.model_settings.max_output_tokens = Some(4096);
+    request
+}
+
+/// Invoke the model and join the `TokenDelta` texts. A stream error fails the test.
+async fn collect_text(model: &dyn Model, request: ModelRequest, label: &str) -> String {
+    let mut stream = model
+        .invoke(request, CancellationToken::new())
+        .await
+        .unwrap_or_else(|e| panic!("{label}: invoke failed: {e}"));
+    let mut text = String::new();
+    while let Some(event) = stream.next().await {
+        if let ModelEvent::TokenDelta { text: delta } =
+            event.unwrap_or_else(|e| panic!("{label}: stream error: {e}"))
+        {
+            text.push_str(&delta);
+        }
+    }
+    text
+}
+
+/// Parse the joined text into `T`. The message holds the length, not the text.
+fn parse_output<T: serde::de::DeserializeOwned>(text: &str, label: &str) -> T {
+    serde_json::from_str(text).unwrap_or_else(|e| {
+        panic!(
+            "{label}: the joined TokenDelta text ({} bytes) does not parse: {e}",
+            text.len()
+        )
+    })
+}
+
+/// Run the simple structured-output request on one model, in both configurations.
+async fn assert_city_weather(model_id: &str) {
+    for (config, thinking) in thinking_configs() {
+        let label = format!("{model_id} [{config}]");
+        let model = structured_model(model_id, thinking);
+        let request = structured_request(
+            "Give the city Paris and a plausible temperature in degrees Celsius.",
+            city_weather_format(),
+        );
+        let text = collect_text(&model, request, &label).await;
+        let parsed: CityWeather = parse_output(&text, &label);
+        assert!(!parsed.city.is_empty(), "{label}: the city is empty");
+        let _ = parsed.temperature_c;
+    }
+}
+
+/// Send one raw forced-choice request. Returns the status, the error type and
+/// the error message.
+async fn forced_choice_status(
+    model: &AnthropicModel,
+    model_id: &str,
+    thinking: Option<serde_json::Value>,
+) -> (u16, String, String) {
+    let mut body = serde_json::json!({
+        "model": model_id,
+        "max_tokens": 4096,
+        "messages": [{ "role": "user", "content": "Give the weather in Paris." }],
+        "tools": [{
+            "name": "answer",
+            "description": "Give the answer.",
+            "input_schema": {
+                "type": "object",
+                "properties": { "city": { "type": "string" } },
+                "required": ["city"]
+            }
+        }],
+        "tool_choice": { "type": "any" }
+    });
+    if let Some(thinking) = thinking {
+        body["thinking"] = thinking;
+    }
+    let response = model
+        .cfg
+        .http
+        .post(crate::http::messages_url(&model.cfg))
+        .headers(crate::http::build_headers(&model.cfg))
+        .json(&body)
+        .send()
+        .await
+        .unwrap_or_else(|e| panic!("{model_id}: the request failed to send: {e}"));
+    let status = response.status().as_u16();
+    let value: serde_json::Value = response
+        .json()
+        .await
+        .unwrap_or_else(|e| panic!("{model_id}: the response is not JSON: {e}"));
+    let field = |name: &str| value["error"][name].as_str().unwrap_or_default().to_owned();
+    (status, field("type"), field("message"))
+}
+
+/// The canary of the static rule. A forced `any` gets the rejection on
+/// `claude-sonnet-5-5`, and `claude-haiku-4-5` rejects it with manual thinking.
+/// If this test fails, the API changed and the policy needs a new look.
+#[tokio::test]
+#[ignore]
+async fn live_forced_choice_canary() {
+    if !has_key() {
+        return;
+    }
+    let model = make_model(None);
+
+    let (status, error_type, message) =
+        forced_choice_status(&model, "claude-sonnet-5-5", None).await;
+    assert!(
+        crate::error::is_forced_choice_rejection(status, &error_type, &message),
+        "claude-sonnet-5-5: forced `any` is not rejected as expected: status {status}, \
+         type {error_type}, message {message}"
+    );
+
+    let (status, _error_type, message) = forced_choice_status(
+        &model,
+        "claude-haiku-4-5",
+        Some(serde_json::json!({ "type": "enabled", "budget_tokens": 1024 })),
+    )
+    .await;
+    assert_eq!(status, 400, "claude-haiku-4-5: the HTTP status is {status}");
+    assert!(
+        message.contains("Thinking may not be enabled when tool_choice forces tool use."),
+        "claude-haiku-4-5: unexpected message: {message}"
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn live_structured_output_native_models() {
+    if !has_key() {
+        return;
+    }
+    for model_id in ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"] {
+        assert_city_weather(model_id).await;
+    }
+}
+
+/// `claude-haiku-4-5` with manual thinking takes the native path. One
+/// configuration only. The budget is below `max_output_tokens`.
+#[tokio::test]
+#[ignore]
+async fn live_structured_output_manual_thinking() {
+    if !has_key() {
+        return;
+    }
+    let label = "claude-haiku-4-5 [enabled 1024]";
+    let model = structured_model(
+        "claude-haiku-4-5",
+        ExtendedThinking::Enabled {
+            budget_tokens: 1024,
+        },
+    );
+    let request = structured_request(
+        "Give the city Paris and a plausible temperature in degrees Celsius.",
+        city_weather_format(),
+    );
+    let text = collect_text(&model, request, label).await;
+    let parsed: CityWeather = parse_output(&text, label);
+    assert!(!parsed.city.is_empty(), "{label}: the city is empty");
+}
+
+#[tokio::test]
+#[ignore]
+async fn live_structured_output_forced_path() {
+    if !has_key() {
+        return;
+    }
+    assert_city_weather("claude-sonnet-5").await;
+}
+
+/// The finalizing turn has a tool call and a tool result in the history, and
+/// no tools in the request.
+#[tokio::test]
+#[ignore]
+async fn live_finalizing_turn_native() {
+    if !has_key() {
+        return;
+    }
+    for (config, thinking) in thinking_configs() {
+        let label = format!("finalizing turn [{config}]");
+        let model = structured_model("claude-sonnet-5-5", thinking);
+        let mut request = structured_request(
+            "What is the weather in Paris? Use the tool, then give the answer.",
+            city_weather_format(),
+        );
+        request.messages.push(Item::ToolCall {
+            call_id: "toolu_live_1".into(),
+            name: "weather_by_city".into(),
+            args: serde_json::json!({ "city": "Paris" }),
+        });
+        request.messages.push(Item::ToolResult {
+            call_id: "toolu_live_1".into(),
+            content: vec![ContentPart::Text {
+                text: "Paris: 18 C, light rain".into(),
+            }],
+        });
+        assert!(request.tools.is_empty(), "{label}: the request has tools");
+        let text = collect_text(&model, request, &label).await;
+        let parsed: CityWeather = parse_output(&text, &label);
+        assert_eq!(parsed.city, "Paris", "{label}: unexpected city");
+        assert_eq!(parsed.temperature_c, 18, "{label}: unexpected temperature");
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+enum Mood {
+    Calm,
+    Stormy,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct Place {
+    name: String,
+    country: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct Wind {
+    speed_kmh: f64,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct Forecast {
+    days: u32,
+    rain_percent: u8,
+    place: Place,
+    mood: Option<Mood>,
+    wind: Option<Wind>,
+    average_c: f64,
+    #[serde(default)]
+    note: String,
+}
+
+/// The schema of `Forecast`. `schemars` is not a dependency of this crate, so
+/// this schema is written by hand in the shape that `schemars` 1.x emits for
+/// this struct: `format` and `minimum`/`maximum` on the integers, `anyOf` with
+/// `null` for the options, `$defs` with `$ref`, and `default`.
+fn forecast_schema() -> serde_json::Value {
+    serde_json::json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Forecast",
+        "type": "object",
+        "properties": {
+            "days": { "type": "integer", "format": "uint32", "minimum": 0 },
+            "rain_percent": {
+                "type": "integer", "format": "uint8", "minimum": 0, "maximum": 255
+            },
+            "place": { "$ref": "#/$defs/Place" },
+            "mood": { "anyOf": [{ "$ref": "#/$defs/Mood" }, { "type": "null" }] },
+            "wind": { "anyOf": [{ "$ref": "#/$defs/Wind" }, { "type": "null" }] },
+            "average_c": { "type": "number", "format": "double" },
+            "note": { "type": "string", "default": "" }
+        },
+        "required": ["days", "rain_percent", "place", "average_c"],
+        "$defs": {
+            "Place": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "country": { "type": "string" }
+                },
+                "required": ["name", "country"]
+            },
+            "Mood": { "type": "string", "enum": ["Calm", "Stormy"] },
+            "Wind": {
+                "type": "object",
+                "properties": { "speed_kmh": { "type": "number", "format": "double" } },
+                "required": ["speed_kmh"]
+            }
+        }
+    })
+}
+
+/// A schema of the shape that `schemars` emits must reach the native path and
+/// come back as valid JSON.
+#[tokio::test]
+#[ignore]
+async fn live_schemars_type_native() {
+    if !has_key() {
+        return;
+    }
+    for (config, thinking) in thinking_configs() {
+        let label = format!("schemars-shaped schema [{config}]");
+        let model = structured_model("claude-sonnet-5-5", thinking);
+        let request = structured_request(
+            "Give a 3 day forecast for Paris, France. Use a calm mood and no wind.",
+            paigasus_helikon_core::ResponseFormat::JsonSchema {
+                name: "forecast".into(),
+                schema: forecast_schema(),
+                strict: true,
+            },
+        );
+        let text = collect_text(&model, request, &label).await;
+        let parsed: Forecast = parse_output(&text, &label);
+        assert!(!parsed.place.name.is_empty(), "{label}: the place is empty");
+        assert!(
+            !parsed.place.country.is_empty(),
+            "{label}: the country is empty"
+        );
+        let _ = (
+            parsed.days,
+            parsed.rain_percent,
+            parsed.average_c,
+            parsed.mood,
+            parsed.wind.map(|w| w.speed_kmh),
+            parsed.note,
+        );
+    }
+}
+
+/// With no static rule, the handle learns the native path from the rejection.
+#[tokio::test]
+#[ignore]
+async fn live_rule_b_learns() {
+    if !has_key() {
+        return;
+    }
+    for (config, thinking) in thinking_configs() {
+        let label = format!("rule B [{config}]");
+        let mut builder = AnthropicModel::messages("claude-sonnet-5-5").extended_thinking(thinking);
+        if matches!(thinking, ExtendedThinking::Adaptive) {
+            builder = builder.effort(Effort::Max);
+        }
+        let cfg = builder
+            .build_config()
+            .expect("the config builds from the env key");
+        let model = AnthropicModel::from_config_without_static_rule(cfg);
+        let request = structured_request(
+            "Give the city Paris and a plausible temperature in degrees Celsius.",
+            city_weather_format(),
+        );
+        let text = collect_text(&model, request, &label).await;
+        let parsed: CityWeather = parse_output(&text, &label);
+        assert!(!parsed.city.is_empty(), "{label}: the city is empty");
+        assert_eq!(
+            model.policy.path(),
+            OutputPath::Native,
+            "{label}: the handle did not learn the native path"
+        );
+    }
+}
