@@ -4,6 +4,8 @@
 //! body into a stream of raw `data:` strings. It does no retry and it logs no
 //! response body.
 
+use std::time::Duration;
+
 use async_openai::config::{Config, OpenAIConfig};
 use async_openai::error::{ApiErrorResponse, WrappedError};
 use eventsource_stream::Eventsource;
@@ -38,10 +40,18 @@ pub(crate) async fn post_sse<B: serde::Serialize>(
     let status = response.status();
     if !status.is_success() {
         let headers = response.headers().clone();
-        // A 5xx or a 429 maps from the status (and headers) alone. Do not
-        // wait for a body that a stalled server may never finish.
-        if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        // A 5xx maps from the status alone. Do not wait for a body that a
+        // stalled server may never finish.
+        if status.is_server_error() {
             return Err(map_error_status(status, &headers, &[]));
+        }
+        // A 429 body can name an account limit. Read it with a time limit
+        // and a size limit, so that a stalled or large body cannot hold the
+        // call. If the read stops, the body is empty and the 429 gives
+        // `RateLimited`.
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            let bytes = read_limited_body(response).await;
+            return Err(map_error_status(status, &headers, &bytes));
         }
         let bytes = response
             .bytes()
@@ -71,6 +81,58 @@ pub(crate) async fn post_sse<B: serde::Serialize>(
         }
     };
     Ok(stream.boxed())
+}
+
+/// The time limit for the read of a 429 body.
+///
+/// A 429 body can name an account limit, so the adapter reads it. A server
+/// can send the headers and then stall the body. This limit stops the read,
+/// so that a stalled body adds at most this time to each attempt.
+const QUOTA_BODY_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The size limit for the read of a 429 body.
+///
+/// An OpenAI error object is much smaller than this. The limit stops the
+/// read of a large body (for example a proxy page), so that the cost of the
+/// read stays low.
+const QUOTA_BODY_MAX_BYTES: usize = 16 * 1024;
+
+/// Read the body of `response` with [`QUOTA_BODY_TIMEOUT`] and
+/// [`QUOTA_BODY_MAX_BYTES`].
+///
+/// One time limit applies to the whole read. The result is an empty `Vec`
+/// when the time limit expires, when a read fails, or when the body passes
+/// the size limit. Each of these cases logs one DEBUG line with the reason
+/// and the byte count. No body text reaches the log.
+async fn read_limited_body(mut response: reqwest::Response) -> Vec<u8> {
+    let mut body = Vec::new();
+    let read = tokio::time::timeout(QUOTA_BODY_TIMEOUT, async {
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    if body.len() + chunk.len() > QUOTA_BODY_MAX_BYTES {
+                        return Err(("too_large", body.len() + chunk.len()));
+                    }
+                    body.extend_from_slice(&chunk);
+                }
+                Ok(None) => return Ok(()),
+                Err(_) => return Err(("read_error", body.len())),
+            }
+        }
+    })
+    .await;
+    let (reason, bytes) = match read {
+        Ok(Ok(())) => return body,
+        Ok(Err(stop)) => stop,
+        Err(_) => ("timeout", body.len()),
+    };
+    tracing::debug!(
+        target: "paigasus::openai::transport",
+        reason,
+        bytes,
+        "429 body not read"
+    );
+    Vec::new()
 }
 
 /// Map a non-2xx status and its body to a [`ModelError`].
@@ -333,7 +395,8 @@ mod tests {
     }
 
     /// A 429 whose body has no quota code gives `RateLimited`: an empty body
-    /// and a non-JSON proxy page both do.
+    /// and a non-JSON proxy page both do. When `read_limited_body` stops a
+    /// read (time limit, size limit or read error), the body here is empty.
     #[test]
     fn a_429_is_rate_limited_for_any_body() {
         use reqwest::header::HeaderMap;

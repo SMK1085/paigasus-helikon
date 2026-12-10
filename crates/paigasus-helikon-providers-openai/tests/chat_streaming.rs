@@ -408,6 +408,22 @@ async fn inband_401_is_refused() {
 }
 
 #[tokio::test]
+async fn inband_insufficient_quota_is_quota_exceeded() {
+    // HAND-AUTHORED after the key set of `chat_litellm_inband_error_rate_limit.txt`,
+    // with the OpenAI account-limit code (SMA-914).
+    let items = run_results(&error_frame(
+        r#"{"error":{"message":"You exceeded your current quota","type":"insufficient_quota","code":"insufficient_quota"}}"#,
+    ))
+    .await;
+    match items.last() {
+        Some(Err(ModelError::QuotaExceeded { message })) => {
+            assert_eq!(message, "You exceeded your current quota");
+        }
+        other => panic!("expected QuotaExceeded, got {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn inband_context_length_exceeded() {
     // HAND-AUTHORED: the OpenAI error code for a too long prompt.
     let items = run_results(&error_frame(

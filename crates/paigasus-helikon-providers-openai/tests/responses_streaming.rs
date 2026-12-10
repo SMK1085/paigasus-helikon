@@ -650,6 +650,24 @@ async fn unknown_item_in_failed_still_parses_and_maps_by_type() {
     );
 }
 
+/// SMA-914: an `error` event with code `insufficient_quota` gives
+/// `QuotaExceeded`. HAND-AUTHORED after the `error` event of
+/// `responses_error_after_completed.txt`, with the OpenAI account-limit code.
+#[tokio::test]
+async fn error_event_insufficient_quota_is_quota_exceeded() {
+    let events = run(concat!(
+        "data: {\"type\":\"error\",\"sequence_number\":1,\"code\":\"insufficient_quota\",",
+        "\"message\":\"You exceeded your current quota\",\"param\":null}\n\n",
+    ))
+    .await;
+    match events.last() {
+        Some(Err(paigasus_helikon_core::ModelError::QuotaExceeded { message })) => {
+            assert_eq!(message, "You exceeded your current quota");
+        }
+        other => panic!("expected QuotaExceeded, got {other:?}; all: {events:#?}"),
+    }
+}
+
 /// SMA-901: a `caller` of an unknown type on a `function_call` does not fail the turn.
 #[tokio::test]
 async fn unknown_caller_is_ignored() {
