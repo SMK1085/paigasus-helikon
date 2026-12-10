@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The change is not replay-breaking on `paigasus-helikon-runtime-temporal`, because that runtime refuses handoffs.
 - A custom durable driver that passes handoffs to `TransitionCtx` gets a different `Start` result for a run in progress. Let such runs finish on the old version before the upgrade.
 
+### Added
+
+- SMA-914 add `ModelError::QuotaExceeded { message }` for an account-limit error: no credit, a billing problem, or a spend or budget cap. `RetryingModel` does not retry it. A quota that resets on a time window stays `RateLimited`. A Temporal caller gets this error as `AgentError::Other` text.
+
 ## [0.9.4](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.3...paigasus-helikon-core-v0.9.4) - 2026-12-08
 
 ### Fixed
