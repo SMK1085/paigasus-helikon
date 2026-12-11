@@ -313,6 +313,9 @@ fn seal(n: Node, start: &str) -> Result<Node, UnsupportedSchema> {
     let mut n = n;
     if n.mark == Mark::Schema && n.unevaluated_closed {
         if !n.any_of.is_empty() {
+            // A defensive check: in `transform`, step 5 normalizes each member first, so the flag
+            // is never beside an `anyOf` here. The step-3-only path (`upto(_, 2)`) still gets to
+            // this check. Keep the keyword `unevaluatedProperties`: it is a user error, not `internal`.
             return Err(UnsupportedSchema::new(
                 "unevaluatedProperties",
                 start,

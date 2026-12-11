@@ -33,7 +33,10 @@ pub(crate) const SEED: u64 = 0x5EED_0848;
 /// The most valid candidates for one schema.
 const CAP: usize = 256;
 
-/// The most valid candidates that [`samples`] mutates.
+/// The most valid candidates that [`samples`] mutates. No spec or brief gives this number: it is
+/// a cost limit of this harness (Task 10). Each candidate gives about 4 mutants per sub-value, and
+/// 48 keeps the harness tests near 0.1 s in a debug build. The candidates are interleaved, so the
+/// first ones hold one candidate of each branch; the largest corpus case has 12 branches.
 const MUTATED: usize = 48;
 
 /// The most `$ref` expansions on one generator path (a recursive type stops here).
@@ -695,17 +698,23 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "no valid sample reaches branch 1")]
-    fn harness_detects_an_unreachable_branch() {
+    fn harness_finds_a_witness_for_an_overlapping_branch() {
+        // Branch 1 accepts only "a", and branch 0 accepts "a" too: the witness rule still finds
+        // a witness for branch 1, so this must not panic.
         let s = json!({"type":"object","properties":{"a":{"type":"string"}}});
         let mut sp = t(&s).schema;
         sp["properties"]["a"] = json!({"anyOf":[{"type":"string"},{"type":"string","enum":["a"]}]});
-        // Branch 1 accepts "a", but branch 0 accepts it too: the witness rule still finds it.
         assert_equivalent(&s, &sp);
-        // A branch that no value reaches: `const` 7 is never a sample here.
-        let mut sp2 = t(&s).schema;
-        sp2["properties"]["a"] = json!({"anyOf":[{"type":"string"},{"type":"integer","const":7}]});
-        assert_every_branch_is_reached(&sp2, &[&json!({"a":"a"})]);
+    }
+
+    #[test]
+    #[should_panic(expected = "no valid sample reaches branch 1")]
+    fn harness_detects_an_unreachable_branch() {
+        // `const` 7 is not among the samples, so no sample reaches branch 1.
+        let s = json!({"type":"object","properties":{"a":{"type":"string"}}});
+        let mut sp = t(&s).schema;
+        sp["properties"]["a"] = json!({"anyOf":[{"type":"string"},{"type":"integer","const":7}]});
+        assert_every_branch_is_reached(&sp, &[&json!({"a":"a"})]);
     }
 
     /// Hand-written shapes for the rows of the merge table and the challenge items that the

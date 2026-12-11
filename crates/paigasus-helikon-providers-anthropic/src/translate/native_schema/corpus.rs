@@ -5,8 +5,6 @@
 //! that S' accepts each Rust value, and checks that each sample that S and S' both accept
 //! deserializes into the Rust type.
 
-#![allow(dead_code)]
-
 use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroI32;
 
@@ -281,6 +279,7 @@ struct DenyTwoOptions {
 // these cases thus uses a twin type without `deny_unknown_fields`. The schema stays the schemars
 // schema of the `deny_unknown_fields` type.
 
+#[allow(dead_code)] // Only the schema or the `Deserialize` check reads this type.
 #[derive(Deserialize)]
 struct OpenFlatten {
     id: String,
@@ -288,6 +287,7 @@ struct OpenFlatten {
     k: Kind,
 }
 
+#[allow(dead_code)] // Only the schema or the `Deserialize` check reads this type.
 #[derive(Deserialize)]
 struct OpenOptionFlatten {
     id: String,
@@ -295,6 +295,7 @@ struct OpenOptionFlatten {
     x: Option<Kind>,
 }
 
+#[allow(dead_code)] // Only the schema or the `Deserialize` check reads this type.
 #[derive(Deserialize)]
 struct OpenTwoOptions {
     id: String,
@@ -596,43 +597,51 @@ pub(crate) fn corpus() -> Vec<CorpusCase> {
 
 // The error cases.
 
+#[allow(dead_code)] // Only the schema or the `Deserialize` check reads this type.
 #[derive(JsonSchema)]
 struct StringMap {
     m: HashMap<String, u32>,
 }
 
+#[allow(dead_code)] // Only the schema or the `Deserialize` check reads this type.
 #[derive(JsonSchema)]
 struct IntegerMap {
     m: HashMap<u32, u32>,
 }
 
+#[allow(dead_code)] // Only the schema or the `Deserialize` check reads this type.
 #[derive(JsonSchema)]
 struct Node {
     children: Vec<Node>,
 }
 
+#[allow(dead_code)] // Only the schema or the `Deserialize` check reads this type.
 #[derive(JsonSchema)]
 struct Tuple {
     t: (u32, String),
 }
 
+#[allow(dead_code)] // Only the schema or the `Deserialize` check reads this type.
 #[derive(JsonSchema)]
 struct PlainValue {
     v: Value,
 }
 
+#[allow(dead_code)] // Only the schema or the `Deserialize` check reads this type.
 #[derive(JsonSchema)]
 struct DocumentedValue {
     /// Free-form data.
     v: Value,
 }
 
+#[allow(dead_code)] // Only the schema or the `Deserialize` check reads this type.
 #[derive(JsonSchema, Deserialize)]
 struct DefaultValue {
     #[serde(default)]
     v: Value,
 }
 
+#[allow(dead_code)] // Only the schema or the `Deserialize` check reads this type.
 #[derive(JsonSchema)]
 struct ValueVec {
     v: Vec<Value>,
