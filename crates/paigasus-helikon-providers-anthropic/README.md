@@ -74,29 +74,49 @@ On the native path, the adapter changes these inputs:
 - `ToolChoice::Required` with no tools and no structured format gives a local error. `ToolChoice::Tool { name }` that names no tool of the request gives a local error.
 - `ResponseFormat::JsonSchema` or `JsonObject` together with `ToolChoice::Tool` gives a local error on every path.
 
-The adapter rewrites the schema for the native path. It makes these changes:
+The API rejects an open object. The adapter thus rewrites the schema into a closed schema that accepts the same values. It makes these changes:
 
-- It adds `additionalProperties: false` to each object that has none.
+- It closes every object with `additionalProperties: false`, and gives each object node `type: "object"`.
+- It merges `allOf` into one node. It copies the fields of a flattened parent into each variant of a flattened enum.
+- It keeps a plain `$ref` to a root definition (`$defs` or `definitions`) when the root is an object. It inlines every other `$ref`.
 - It changes `oneOf` to `anyOf`.
-- It removes the keywords that the API does not accept. These are `minimum`, `maximum`, `multipleOf`, `maxItems`, `uniqueItems`, `minItems` above 1, `not`, `if`, `then` and `else`.
+- It removes the keywords that the API does not accept. These are `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `maxItems`, `uniqueItems`, `minItems` above 1, `not`, `if`, `then` and `else`.
 
-The adapter does not add `additionalProperties` inside an `allOf` composition or next to `oneOf` or `anyOf`. A local `$ref` inside any open part keeps its `$defs` target open too. This includes a branch of a flattened node. A node with a `$ref` also stays open and keeps its target open when the node has an object keyword, `allOf` or `anyOf`. The branch of an internally tagged enum has this shape. The adapter tracks only refs into the root `$defs` and `definitions`.
+The closed schema differs from the input schema in four ways:
 
-In a composition, an own property stays open when an `allOf` member, an `anyOf` branch or a `$ref` target declares the same name. The adapter reads only one level of a `$ref`. When it cannot find the names of a part, every part of the value below the node stays open. These rules do not open the `$defs` of the node.
+1. The removed limits are not enforced. The length of `[T; N]` is one such limit.
+2. When two `oneOf` branches overlap, a value that matches both is accepted.
+3. A value with a property that the schema does not declare is rejected. The API requires this.
+4. A node with object keywords and no `type` accepts only an object. The API requires this.
 
-An array with `items` beside `allOf`, `anyOf` or a `$ref` stays open with every part of its value. Its `$ref` target stays open too. A composition without own `items` stays open in the same way when two of its parts have `items`. Two `anyOf` branches do not count, because only one of them applies.
+The API does not enforce every constraint of the schema. The agent loop does not evaluate the JSON schema. It checks only that the result deserializes into the output type. Add your own validation for a limit that only the schema states. If your code needs exactly one `oneOf` branch to match, validate the result against the original schema.
 
-The API rejects some schemas, and the adapter cannot rewrite them. These are the shapes:
+These output types work on the native path:
 
-- maps (`additionalProperties` as a schema)
-- `patternProperties` and `propertyNames`
-- tuples
-- the schemas `true` and `{}`
-- recursive types
+| Output type | Native path |
+| --- | --- |
+| Struct, `Option<T>`, `Vec<T>`, enums (all four serde tags), `#[serde(flatten)]` | Works |
+| Map with a unit-enum key | Works |
+| `[T; N]` | Works; the length is not enforced |
+| `HashMap<String, V>`, `HashMap<u32, V>` | Early error |
+| Recursive type | Early error |
+| `serde_json::Value` | Early error |
+| Tuple | Early error |
 
-An output type with one of these shapes gives an HTTP 400 on the native path. The same type works on the forced path. Use a different output type on a native-path handle.
+A schema that has no closed form gives an early error. The error comes before any request. It is a `ModelError::Other`, and its message starts with `the output schema has no form that native structured output accepts:`. The message then names the keyword, the pointer into the schema and a remedy. The remedy tells you to use another type, for example `Vec<Entry>` with a key field in place of a map. The same types still work on the forced path. A `HashMap` with an integer key gives the keyword `patternProperties`. A tuple gives the keyword `prefixItems` or `items`. A `serde_json::Value` field gives the keyword `schema`.
 
-The API does not enforce the removed limits. The agent loop does not evaluate the JSON schema. It checks only that the result deserializes into the output type. Add your own validation for a limit that only the schema states. The change from `oneOf` to `anyOf` also accepts a value that matches more than one branch.
+The adapter logs two notices with `warn!`, each one time for each handle. The first notice says that the rewrite removed branches that accept no value. The second says that the rewrite closed an object that declares no properties, so it accepts only `{}`. Both notices list the pointers into the input schema.
+
+The API has its own grammar limits. The API counts them over the whole schema, and it returns its own clear HTTP 400 when you go over one. The adapter does not check them.
+
+- 16 properties with a union type. `Option<T>` is a union.
+- 24 optional properties.
+- The size of the compiled grammar.
+- 10 000 subschemas.
+
+A flattened enum copies the fields of the parent into each variant. These copies count toward the limits.
+
+One limit comes from serde, not from the adapter. serde does not support `deny_unknown_fields` together with `flatten`, so a schema for that combination is not reliable.
 
 The request is the same as before on every other handle. This applies to a model outside the list above, with thinking `Disabled` or `Adaptive`, on a handle with no recorded rejection.
 

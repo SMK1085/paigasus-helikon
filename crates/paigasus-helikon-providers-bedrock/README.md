@@ -117,22 +117,49 @@ On a finalizing turn, the crate can add a hidden anchor tool with no `toolChoice
 
 An Anthropic model ID that is not on the list can also reject the forced choice. This costs one rejected request for each `BedrockModel` handle. After that, the handle and its clones use native output. The crate logs one warning. Only a `ValidationException` with one of the two known rejection texts changes the handle. The request must also send a forced choice. Other errors go to the caller and do not change the handle. A request that fails locally does not reach Bedrock, so it cannot change the handle. For example, `JsonSchema` together with `ToolChoice::Tool` fails locally on a forced-choice handle.
 
-The crate rewrites the schema before it sends the schema:
+The API rejects an open object. The crate thus rewrites the schema into a closed schema that accepts the same values. It makes these changes:
 
-- It adds `additionalProperties: false` to object nodes. It does not add the keyword to a node that has `patternProperties` or `propertyNames`, to a node in an `allOf` composition or to any node below an `allOf` member, to a `const` or `enum` node or any node below it, or to a node whose `required` names a property that `properties` does not declare. It also does not add the keyword to an object node or a node with `required` next to `oneOf` or `anyOf`. The branches of such a node stay open too.
-  - A local `$ref` inside any open part keeps its `$defs` or `definitions` target open too. This includes a branch of a flattened node. A `$ref` inside that target opens its own target.
-  - A node with a `$ref` stays open and keeps its target open when the node has an object keyword (`properties`, `required` or `type: object`), `allOf` or `anyOf`. The branch of an internally tagged enum has this shape.
-  - An entry that no open part references stays closed. The crate tracks only refs into the root `$defs` and `definitions`.
-  - In a composition, an own property stays open when an `allOf` member, an `anyOf` branch or a `$ref` target declares the same name. The crate reads only one level of a `$ref`. When it cannot find the names of a part, every part of the value below the node stays open. These rules do not open the `$defs` of the node.
-  - An array with `items` beside `allOf`, `anyOf` or a `$ref` stays open with every part of its value. Its `$ref` target stays open too. A composition without own `items` stays open in the same way when two of its parts have `items`. Two `anyOf` branches do not count, because only one of them applies.
+- It closes every object with `additionalProperties: false`, and gives each object node `type: "object"`.
+- It merges `allOf` into one node. It copies the fields of a flattened parent into each variant of a flattened enum.
+- It keeps a plain `$ref` to a root definition (`$defs` or `definitions`) when the root is an object. It inlines every other `$ref`.
 - It changes `oneOf` to `anyOf`.
-- It removes `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `maxItems`, `uniqueItems`, `minItems` above 1, and `not`, `if`, `then` and `else`.
+- It removes the keywords that the API does not accept. These are `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `maxItems`, `uniqueItems`, `minItems` above 1, `not`, `if`, `then` and `else`.
 
-An open object in an `allOf` composition can cause a `ValidationException` from Bedrock. You cannot close each member, because each closed member would reject the properties of the other members. Put the properties into one closed object instead.
+The closed schema differs from the input schema in four ways:
 
-The server does not enforce the removed limits. The agent loop does not evaluate the JSON schema. It checks that the result deserializes into the output type, and asks for a repair when it does not. A removed limit that only the schema states (for example a `schemars` range attribute) is not checked. Add your own validation for such a limit. The change from `oneOf` to `anyOf` also accepts a value that matches more than one branch. If your code needs exactly one branch to match, validate the result against the original schema.
+1. The removed limits are not enforced. The length of `[T; N]` is one such limit.
+2. When two `oneOf` branches overlap, a value that matches both is accepted.
+3. A value with a property that the schema does not declare is rejected. The API requires this.
+4. A node with object keywords and no `type` accepts only an object. The API requires this.
 
-Bedrock rejects these shapes with its own error: maps (`HashMap`, or `additionalProperties` that is `true` or a schema), `patternProperties`, `propertyNames`, tuples (`prefixItems`), the schemas `true` and `{}`, and recursive types. The crate does not rewrite them.
+The API does not enforce every constraint of the schema. The agent loop does not evaluate the JSON schema. It checks only that the result deserializes into the output type. Add your own validation for a limit that only the schema states. If your code needs exactly one `oneOf` branch to match, validate the result against the original schema.
+
+These output types work on the native path:
+
+| Output type | Native path |
+| --- | --- |
+| Struct, `Option<T>`, `Vec<T>`, enums (all four serde tags), `#[serde(flatten)]` | Works |
+| Map with a unit-enum key | Works |
+| `[T; N]` | Works; the length is not enforced |
+| `HashMap<String, V>`, `HashMap<u32, V>` | Early error |
+| Recursive type | Early error |
+| `serde_json::Value` | Early error |
+| Tuple | Early error |
+
+A schema that has no closed form gives an early error. The error comes before any request. It is a `ModelError::Other`, and its message starts with `the output schema has no form that native structured output accepts:`. The message then names the keyword, the pointer into the schema and a remedy. The remedy tells you to use another type, for example `Vec<Entry>` with a key field in place of a map. The same types still work on the forced path. A `HashMap` with an integer key gives the keyword `patternProperties`. A tuple gives the keyword `prefixItems` or `items`. A `serde_json::Value` field gives the keyword `schema`.
+
+The crate logs two notices with `warn!`, each one time for each handle. The first notice says that the rewrite removed branches that accept no value. The second says that the rewrite closed an object that declares no properties, so it accepts only `{}`. Both notices list the pointers into the input schema.
+
+The API has its own grammar limits. The API counts them over the whole schema, and it returns its own clear HTTP 400 when you go over one. The crate does not check them.
+
+- 16 properties with a union type. `Option<T>` is a union.
+- 24 optional properties.
+- The size of the compiled grammar.
+- 10 000 subschemas.
+
+A flattened enum copies the fields of the parent into each variant. These copies count toward the limits.
+
+One limit comes from serde, not from the crate. serde does not support `deny_unknown_fields` together with `flatten`, so a schema for that combination is not reliable.
 
 On this path, `JsonObject` degrades to text. User tools stay callable when `JsonSchema` is set. The crate omits `ToolChoice::Required` and `ToolChoice::Tool` with a warning. `ToolChoice::Tool` with a name that is not a defined tool is still an error. `ToolChoice::Required` with no tools and no response format is still an error. With a structured response format, the crate omits it with a warning.
 

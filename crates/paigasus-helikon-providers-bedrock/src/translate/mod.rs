@@ -185,9 +185,16 @@ fn build_inference_config(req: &ModelRequest, cfg: &Config) -> Option<InferenceC
 /// `path` selects the wire path. On [`OutputPath::Native`] the request goes to
 /// the native builder, which sends structured output in `outputConfig` and
 /// never forces a tool choice. The errors below are for
-/// [`OutputPath::ForcedTool`].
+/// [`OutputPath::ForcedTool`], except the first one.
 ///
 /// # Errors
+/// - On [`OutputPath::Native`]: a `JsonSchema` schema that has no closed form
+///   (for example a map, a recursive type or `serde_json::Value`). The error is
+///   `ModelError::Other` before any request. Its message starts with
+///   `the output schema has no form that native structured output accepts:`,
+///   followed by the keyword, the pointer into the schema and a remedy. The
+///   remedy is to change the output type, for example to use `Vec<Entry>` with
+///   a key field in place of a map.
 /// - Reserved tool name (`paigasus_structured_output` or the legacy `__paigasus_structured_output__` used by the caller).
 /// - `ResponseFormat::JsonSchema`/`JsonObject` combined with `ToolChoice::Tool` (conflict).
 /// - `ResponseFormat::JsonSchema`/`JsonObject` combined with `ToolChoice::None` (conflict).
