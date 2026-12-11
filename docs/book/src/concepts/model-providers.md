@@ -284,8 +284,9 @@ keyword, `allOf` or `anyOf`. The provider tracks only refs into the root `$defs`
 and `definitions`. In a composition, an own property stays open when an `allOf`
 member, an `anyOf` branch or a `$ref` target declares the same name. The
 provider reads only one level of a `$ref`. When it cannot find the names of a
-part, every part below the node stays open. An array with `allOf`, `anyOf` or a
-`$ref` also keeps its item schema open. Bedrock rejects maps, `patternProperties`,
+part, every part below the node stays open. An array with `items` beside
+`allOf`, `anyOf` or a `$ref` stays open with every part below it, and its `$ref`
+target stays open too. Bedrock rejects maps, `patternProperties`,
 `propertyNames`, tuples, the schemas `true` and `{}`, and recursive types.
 Bedrock can also reject an open object in an `allOf` composition. Closing each
 member does not help, because each closed member rejects the properties of the

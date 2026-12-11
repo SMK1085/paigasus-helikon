@@ -63,10 +63,13 @@
 //! stays open: its own properties, its `anyOf` branches, its `items` and every
 //! node below them. The `$defs` of the node do not change.
 //!
-//! A node with `allOf`, `anyOf` or a ref composition keeps its `items` schema
-//! and every node below it open. The `allOf` members, the `anyOf` branches or
-//! the `$ref` target can also constrain the items. An array without these
-//! keywords keeps a closed item schema.
+//! A node with `items` and a `$ref`, `allOf` or `anyOf` is an array
+//! composition. Each part can constrain the items, so the node and its whole
+//! value subtree stay open: its `items`, its `allOf` members, its `anyOf`
+//! branches and every node below them. Its `$ref` target stays open too. An
+//! array without these keywords keeps a closed item schema. A `$ref` or an
+//! `anyOf` inside `items` (the schemars `Vec<Option<T>>`) does not make an
+//! array composition.
 //!
 //! An `anyOf` branch keeps a property open when the parent, an `allOf` member
 //! or the own `$ref` target declares the same name. A property that only one
@@ -295,7 +298,12 @@ fn rewrite(
             || m.contains_key("allOf")
             || m.contains_key("anyOf")
             || is_object);
-    let open = open || subtree_open;
+    // A node with `items` and a `$ref`, `allOf` or `anyOf` is an array
+    // composition. Its parts can each constrain the items, so the node and its
+    // whole value subtree stay open.
+    let is_array_composition = m.contains_key("items")
+        && (m.contains_key("$ref") || has_all_of || m.contains_key("anyOf"));
+    let open = open || subtree_open || is_array_composition;
     let child_open = open || has_all_of || is_flattened || is_ref_composition;
     // A `const` or `enum` node lists whole values. A closed object below it would
     // reject the listed values.
@@ -363,7 +371,7 @@ fn rewrite(
     let no_shared = BTreeSet::new();
     // The `$defs` below keep the old `subtree_open`. They are not parts of the
     // value that this node describes.
-    let part_open = subtree_open || names_unknown;
+    let part_open = subtree_open || names_unknown || is_array_composition;
     if let Some(Value::Object(map)) = m.get_mut("properties") {
         for (name, child) in map.iter_mut() {
             let sub = part_open || own_shared.contains(name) || shared.contains(name);
@@ -392,13 +400,8 @@ fn rewrite(
             *child = rewrite(ctx, child, true, true, false, &no_shared);
         }
     }
-    // The `allOf` members, the `anyOf` branches or the `$ref` target of a node
-    // can constrain its items too. A closed item schema would reject their
-    // items.
-    let has_any_of = m.contains_key("anyOf");
     if let Some(items @ Value::Object(_)) = m.get_mut("items") {
-        let sub = part_open || has_all_of || has_any_of || is_ref_composition;
-        *items = rewrite(ctx, items, false, sub, false, &no_shared);
+        *items = rewrite(ctx, items, false, part_open, false, &no_shared);
     }
     Value::Object(m)
 }
@@ -1244,5 +1247,42 @@ mod tests {
             &json!({"anyOf":[{"type":"array","items":{"type":"object","properties":{"a":{"type":"string"}}}},{"type":"null"}]}),
         );
         assert!(closed(&out["anyOf"][0]["items"]));
+    }
+
+    #[test]
+    fn array_with_ref_beside_items_stays_open() {
+        let out = native_output_schema(&json!({"type":"array","minItems":1,
+            "items":{"type":"object","properties":{"x":{}},"required":["x"]},
+            "$ref":"#/$defs/T",
+            "$defs":{"T":{"type":"array","items":{"type":"object","properties":{"y":{}},"required":["y"]}}}}));
+        assert!(out["items"].get("additionalProperties").is_none());
+        assert!(out["$defs"]["T"]["items"]
+            .get("additionalProperties")
+            .is_none());
+    }
+
+    #[test]
+    fn array_with_any_of_branch_items_stays_open() {
+        let out = native_output_schema(&json!({"type":"array",
+            "items":{"type":"object","properties":{"x":{}},"required":["x"]},
+            "anyOf":[{"items":{"type":"object","properties":{"y":{}},"required":["y"]}}]}));
+        assert!(out["items"].get("additionalProperties").is_none());
+        assert!(out["anyOf"][0]["items"]
+            .get("additionalProperties")
+            .is_none());
+    }
+
+    #[test]
+    fn vec_of_option_and_vec_of_vec_stay_closed() {
+        let out = native_output_schema(
+            &json!({"type":"array","items":{"anyOf":[{"$ref":"#/$defs/A"},{"type":"null"}]},
+            "$defs":{"A":{"type":"object","properties":{"a":{"type":"string"}}}}}),
+        );
+        assert!(closed(&out["$defs"]["A"]));
+        let out = native_output_schema(
+            &json!({"type":"array","items":{"type":"array","items":{"$ref":"#/$defs/B"}},
+            "$defs":{"B":{"type":"object","properties":{"b":{"type":"string"}}}}}),
+        );
+        assert!(closed(&out["$defs"]["B"]));
     }
 }
