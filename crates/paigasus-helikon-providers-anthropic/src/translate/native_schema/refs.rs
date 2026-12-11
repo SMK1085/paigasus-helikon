@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use super::distribute::normalize;
+use super::distribute::normalize_form;
 use super::error::{Budget, UnsupportedSchema, REMEDY_RECURSION};
 use super::input::{escape, resolve, unescape};
 use super::node::{parse, JsonType, Mark, Node, Ref};
@@ -70,7 +70,7 @@ impl<'a> Defs<'a> {
             // Steps 1 to 5.
             let n = parse(root, v, target, self.draft07);
             let mut report = Report::default();
-            let n = normalize(n, self, budget, &mut report)?;
+            let n = normalize_form(n, self, budget, &mut report)?;
             self.report.removed_branches.extend(report.removed_branches);
             self.reading.remove(target);
             self.cache.insert(target.to_owned(), n);

@@ -21,10 +21,12 @@
 //!   `anyOf`.
 //! - A `$ref` branch is inlined before the product, so a target that accepts any value is the
 //!   identity too. A removed `$ref` branch is reported by its branch pointer.
-//! - An `anyOf` with an `Any` branch accepts every value, so the node is read as `Any` (it keeps
-//!   its annotations). The position rules for `Any` then apply (spec R2.5): the identity in an
-//!   `allOf` member and in a distributed branch. Step 8 gives the `schema` error at the root, at a
-//!   property value and at `items`.
+//! - An `Any` branch in an `anyOf` that is a source for step 5 is the identity branch: the
+//!   result of that branch is the parent alone. This holds for a flattened node, an `allOf`
+//!   member (its source joins the parent) and an `anyOf` branch (its source joins the merge with
+//!   the parent). An `anyOf` with an `Any` branch that stands alone (at the root, as a property
+//!   value or as `items`) accepts every value, so it gives the error `schema` there (spec R2.5).
+//!   A `$defs` form is not a position: its use decides.
 //! - `unevaluatedProperties: false` sees the properties of every `anyOf` branch that validates.
 //!   When the flag meets a source whose branches can overlap (an input `anyOf` with two or more
 //!   `Schema` branches), the distribution would be stricter than the input, so it gives the error
@@ -37,7 +39,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 
-use super::error::{Budget, UnsupportedSchema, REMEDY_COMPOSITION, REMEDY_SIZE, REMEDY_STRUCT};
+use super::error::{
+    Budget, UnsupportedSchema, REMEDY_ANY, REMEDY_COMPOSITION, REMEDY_SIZE, REMEDY_STRUCT,
+};
 use super::merge::merge;
 use super::node::{Mark, Node, Source, ANNOTATIONS};
 use super::pipeline::Report;
@@ -48,7 +52,8 @@ use super::refs::Defs;
 ///
 /// # Errors
 ///
-/// Gives `anyOf` when distribution removes every branch, `unevaluatedProperties` when the flag
+/// Gives `schema` for an `anyOf` with an `Any` branch that stands alone, `anyOf` when
+/// distribution removes every branch, `unevaluatedProperties` when the flag
 /// meets an `anyOf` whose branches can overlap, `size` when the runaway guard stops, and the
 /// errors of [`merge`].
 pub(super) fn normalize(
@@ -57,9 +62,45 @@ pub(super) fn normalize(
     budget: &mut Budget,
     report: &mut Report,
 ) -> Result<Node, UnsupportedSchema> {
-    let n = walk(n, false, defs, budget, report)?;
+    let n = walk(n, Pos::Root, defs, budget, report)?;
     tidy(&mut report.removed_branches);
     Ok(n)
+}
+
+/// [`normalize`] for a `$defs` form: the top of the form is not a position yet.
+pub(super) fn normalize_form(
+    n: Node,
+    defs: &mut Defs<'_>,
+    budget: &mut Budget,
+    report: &mut Report,
+) -> Result<Node, UnsupportedSchema> {
+    let n = walk(n, Pos::Form, defs, budget, report)?;
+    tidy(&mut report.removed_branches);
+    Ok(n)
+}
+
+/// The position of a node, for the rules of `Any` and of removed branches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pos {
+    /// The root of the transform.
+    Root,
+    /// A property value.
+    Property,
+    /// The `items` schema.
+    Items,
+    /// An `allOf` member: the parent merge consumes it.
+    Member,
+    /// An `anyOf` branch, or the result of a distributed combination.
+    Branch,
+    /// The top of a `$defs` form.
+    Form,
+}
+
+impl Pos {
+    /// The node stays as it is: no merge with a parent consumes it.
+    fn stands_alone(self) -> bool {
+        matches!(self, Pos::Root | Pos::Property | Pos::Items)
+    }
 }
 
 /// Remove the repeated pointers, and each pointer inside a branch that was removed as a whole.
@@ -78,17 +119,17 @@ fn tidy(list: &mut Vec<String>) {
     });
 }
 
-/// Normalize `n`. `in_branch` is `true` for an `anyOf` branch: there, a node whose branches are
-/// all removed becomes `Never` and gives no error.
+/// Normalize `n` at the position `pos`. In a branch, a node whose branches are all removed
+/// becomes `Never` and gives no error.
 fn walk(
     n: Node,
-    in_branch: bool,
+    pos: Pos,
     defs: &mut Defs<'_>,
     budget: &mut Budget,
     report: &mut Report,
 ) -> Result<Node, UnsupportedSchema> {
     let n = children(n, defs, budget, report)?;
-    settle(n, in_branch, defs, budget, report)
+    settle(n, pos, defs, budget, report)
 }
 
 /// Normalize the children of `n`: the property values, `items`, the `allOf` members and the
@@ -103,20 +144,20 @@ fn children(
     if let Some(props) = n.properties.take() {
         let mut out = BTreeMap::new();
         for (name, p) in props {
-            out.insert(name, walk(p, false, defs, budget, report)?);
+            out.insert(name, walk(p, Pos::Property, defs, budget, report)?);
         }
         n.properties = Some(out);
     }
     if let Some(items) = n.items.take() {
-        n.items = Some(Box::new(walk(*items, false, defs, budget, report)?));
+        n.items = Some(Box::new(walk(*items, Pos::Items, defs, budget, report)?));
     }
     for m in mem::take(&mut n.all_of) {
-        let m = walk(m, false, defs, budget, report)?;
+        let m = walk(m, Pos::Member, defs, budget, report)?;
         n.all_of.push(m);
     }
     for source in &mut n.any_of {
         for b in mem::take(&mut source.branches) {
-            let b = walk(b, true, defs, budget, report)?;
+            let b = walk(b, Pos::Branch, defs, budget, report)?;
             source.branches.push(b);
         }
     }
@@ -126,7 +167,7 @@ fn children(
 /// Steps 3 and 5 on `n`, whose children are normal.
 fn settle(
     n: Node,
-    in_branch: bool,
+    pos: Pos,
     defs: &mut Defs<'_>,
     budget: &mut Budget,
     report: &mut Report,
@@ -141,21 +182,14 @@ fn settle(
         return Ok(n);
     }
     if n.has_value_keywords() || n.any_of.len() > 1 {
-        return distribute(n, in_branch, defs, budget, report);
+        return distribute(n, pos, defs, budget, report);
     }
     // One source and only annotations: the node stays an `anyOf`. With an `Any` branch it
-    // accepts every value.
-    if n.any_of[0].branches.iter().any(|b| b.mark == Mark::Any) {
-        return Ok(any_with(&n.origin, n.keywords));
+    // accepts every value; that is an error only where no merge consumes it.
+    if pos.stands_alone() && n.any_of[0].branches.iter().any(|b| b.mark == Mark::Any) {
+        return Err(UnsupportedSchema::new("schema", &n.origin, REMEDY_ANY));
     }
     Ok(n)
-}
-
-/// An `Any` node with the annotations `keywords`.
-fn any_with(origin: &str, keywords: BTreeMap<String, serde_json::Value>) -> Node {
-    let mut a = Node::any(origin);
-    a.keywords = keywords;
-    a
 }
 
 /// Step 3 at one node: fold the own keywords of `n` and then each `allOf` member, in input order.
@@ -176,7 +210,7 @@ fn fold(n: Node, defs: &mut Defs<'_>, budget: &mut Budget) -> Result<Node, Unsup
 /// Step 5 at one flattened node `n`.
 fn distribute(
     n: Node,
-    in_branch: bool,
+    pos: Pos,
     defs: &mut Defs<'_>,
     budget: &mut Budget,
     report: &mut Report,
@@ -249,16 +283,19 @@ fn distribute(
         }
         if r.mark != Mark::Never {
             let mut inner = Report::default();
-            r = walk(r, true, defs, budget, &mut inner)?;
+            r = walk(r, Pos::Branch, defs, budget, &mut inner)?;
             if r.mark != Mark::Never {
                 found.extend(inner.removed_branches);
             }
         }
         match r.mark {
             Mark::Never => found.push(pointers.join(" + ")),
-            // Only when `P` is `Any`: the node accepts every value.
-            Mark::Any => return Ok(any_with(&origin, annotations)),
-            Mark::Schema => kept.push(r),
+            // Only when `P` is `Any`: the node accepts every value. Where a merge consumes the
+            // node, the branch is the identity branch.
+            Mark::Any if pos.stands_alone() => {
+                return Err(UnsupportedSchema::new("schema", &origin, REMEDY_ANY));
+            }
+            Mark::Any | Mark::Schema => kept.push(r),
         }
         // The next combination: the last source changes first.
         let mut j = index.len();
@@ -276,7 +313,7 @@ fn distribute(
     }
 
     if kept.is_empty() {
-        if in_branch {
+        if pos == Pos::Branch {
             return Ok(Node::never(&origin));
         }
         return Err(UnsupportedSchema::new("anyOf", &origin, REMEDY_COMPOSITION));
@@ -392,27 +429,149 @@ mod tests {
         );
     }
     #[test]
-    fn any_branch_without_value_keywords_reads_as_any() {
-        // Controller ruling I2 (spec R2.5): the `anyOf` accepts every value, so it is `Any`.
-        // Step 8 (Task 8) gives `schema` for `Any` as a property value; step 5 does not.
-        let (v, _) = n5(
-            json!({"type":"object","properties":{"v":{"description":"d","anyOf":[{},{"type":"string"}]}}}),
-        )
-        .unwrap();
-        assert_eq!(v["properties"]["v"], json!({"description":"d"}));
+    fn standalone_any_of_with_an_any_branch_gives_schema_error() {
+        // Corrected ruling I2, test (3): a property value accepts every value.
+        assert_eq!(
+            n5(json!({"type":"object","properties":{"v":{"anyOf":[{"type":"string"},{}]}}}))
+                .unwrap_err(),
+            ("schema", "/properties/v".into())
+        );
+        assert_eq!(
+            n5(json!({"type":"array","items":{"description":"d","anyOf":[{},{"type":"string"}]}}))
+                .unwrap_err(),
+            ("schema", "/items".into())
+        );
+        assert_eq!(
+            n5(json!({"anyOf":[{"type":"string"},true]})).unwrap_err(),
+            ("schema", "#".into())
+        );
     }
     #[test]
-    fn any_of_member_with_an_any_branch_is_the_identity() {
-        let (v, removed) = n5(
-            json!({"type":"object","properties":{"id":{"type":"string"}},
-            "allOf":[{"anyOf":[{"properties":{"x":{"type":"string"}}},{}]}]}),
-        )
+    fn any_of_member_with_an_any_branch_is_a_source() {
+        // Corrected ruling I2, test (2): the `{}` branch is the identity, the `x` branch stays.
+        let (v, removed) = n5(json!({"allOf":[
+            {"type":"object","properties":{"id":{"type":"string"}}},
+            {"anyOf":[{"properties":{"x":{"type":"string"}}},{}]}]}))
         .unwrap();
         assert_eq!(
             v,
-            json!({"type":"object","properties":{"id":{"type":"string"}}})
+            json!({"anyOf":[
+                {"type":"object","properties":{"id":{"type":"string"},"x":{"type":"string"}}},
+                {"type":"object","properties":{"id":{"type":"string"}}}]})
         );
         assert!(removed.is_empty());
+    }
+    #[test]
+    fn member_product_with_an_any_combination_keeps_the_parent_branch() {
+        let (v, _) = n5(
+            json!({"type":"object","properties":{"id":{"type":"string"}},"allOf":[
+            {"allOf":[{"anyOf":[{},{"properties":{"x":{"type":"string"}}}]},
+                      {"anyOf":[{},{"properties":{"y":{"type":"string"}}}]}]}]}),
+        )
+        .unwrap();
+        let keys: Vec<Vec<String>> = leaves(&v)
+            .iter()
+            .map(|b| {
+                b["properties"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .cloned()
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                vec!["id"],
+                vec!["id", "y"],
+                vec!["id", "x"],
+                vec!["id", "x", "y"]
+            ]
+        );
+    }
+    /// The branches of `v`, with each nested `anyOf` replaced by its branches.
+    fn leaves(v: &Value) -> Vec<Value> {
+        match v.get("anyOf") {
+            Some(Value::Array(a)) => a.iter().flat_map(leaves).collect(),
+            _ => vec![v.clone()],
+        }
+    }
+    #[test]
+    fn schemars_option_flattened_internally_tagged_enum_keeps_every_variant() {
+        // Corrected ruling I2, test (1): `#[serde(flatten)] t: Option<Tagged>`.
+        #[derive(schemars::JsonSchema)]
+        #[serde(tag = "kind")]
+        #[allow(dead_code)]
+        enum Tagged {
+            A { x: String },
+            B { y: i64 },
+        }
+        #[derive(schemars::JsonSchema)]
+        #[allow(dead_code)]
+        struct Parent {
+            id: String,
+            #[serde(flatten)]
+            t: Option<Tagged>,
+        }
+        #[derive(schemars::JsonSchema)]
+        #[serde(tag = "mode")]
+        #[allow(dead_code)]
+        enum Other {
+            M { m: String },
+        }
+        #[derive(schemars::JsonSchema)]
+        #[allow(dead_code)]
+        struct Two {
+            id: String,
+            #[serde(flatten)]
+            t: Option<Tagged>,
+            #[serde(flatten)]
+            u: Option<Other>,
+        }
+        let s = serde_json::to_value(schemars::schema_for!(Parent)).unwrap();
+        let (v, removed) = n5(s.clone()).unwrap();
+        assert!(removed.is_empty(), "{s}");
+        let names = |b: &Value| -> Vec<String> {
+            b["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect()
+        };
+        let branches = leaves(&v);
+        assert_eq!(branches.len(), 3, "{s}\n{v}");
+        assert_eq!(names(&branches[0]), ["id", "kind", "x"], "{v}");
+        assert_eq!(branches[0]["properties"]["kind"]["const"], json!("A"));
+        assert_eq!(branches[0]["required"], json!(["id", "kind", "x"]));
+        assert_eq!(names(&branches[1]), ["id", "kind", "y"], "{v}");
+        assert_eq!(branches[1]["properties"]["kind"]["const"], json!("B"));
+        assert_eq!(names(&branches[2]), ["id"], "{v}");
+        assert_eq!(branches[2]["required"], json!(["id"]));
+        // No open object is left beside the branches: the parent fields are in each branch.
+        assert!(v.get("properties").is_none() && v.get("additionalProperties").is_none());
+
+        // Two flattened options: schemars 1.2.3 writes each `anyOf: [{oneOf}, {}]` as an `allOf`
+        // member, so each is a source of the parent, not `Any`.
+        let s = serde_json::to_value(schemars::schema_for!(Two)).unwrap();
+        assert!(s["allOf"][0]["anyOf"][1] == json!({}), "{s}");
+        let (v, removed) = n5(s).unwrap();
+        assert!(removed.is_empty());
+        let keys: Vec<Vec<String>> = leaves(&v).iter().map(names).collect();
+        assert_eq!(
+            keys,
+            [
+                vec!["id", "kind", "m", "mode", "x"],
+                vec!["id", "kind", "m", "mode", "y"],
+                vec!["id", "kind", "x"],
+                vec!["id", "kind", "y"],
+                vec!["id", "m", "mode"],
+                vec!["id"],
+            ],
+            "{v}"
+        );
+        assert!(v.get("properties").is_none() && v.get("allOf").is_none());
     }
     #[test]
     fn nested_any_of_branch_with_an_any_branch_is_the_identity() {
@@ -422,7 +581,9 @@ mod tests {
         assert_eq!(
             v,
             json!({"anyOf":[
-                {"type":"object","properties":{"id":{"type":"string"}}},
+                {"anyOf":[
+                    {"type":"object","properties":{"id":{"type":"string"}}},
+                    {"type":"object","properties":{"id":{"type":"string"},"x":{"type":"string"}}}]},
                 {"type":"object","properties":{"id":{"type":"string"},"y":{"type":"string"}}}]})
         );
     }
@@ -572,21 +733,24 @@ mod tests {
         );
     }
     #[test]
-    fn two_sources_with_any_branches_and_no_value_keywords_read_as_any() {
-        let (v, _) =
+    fn two_sources_with_any_branches_at_the_root_give_schema_error() {
+        assert_eq!(
             n5(json!({"allOf":[{"anyOf":[{},{"type":"string"}]},{"anyOf":[{},{"type":"null"}]}]}))
-                .unwrap();
-        assert_eq!(v, json!({}));
+                .unwrap_err(),
+            ("schema", "#".into())
+        );
     }
     #[test]
-    fn product_with_an_any_combination_reads_as_any() {
+    fn product_with_an_any_combination_at_the_root_gives_schema_error() {
         // Two `$ref` branches to an `Any` target: inlined only in step 5.
-        let (v, _) = n5(json!({"title":"t","allOf":[
-            {"anyOf":[{"$ref":"#/$defs/V"},{"type":"string"}]},
-            {"anyOf":[{"$ref":"#/$defs/V"},{"type":"null"}]}],
-            "$defs":{"V":{"description":"value"}}}))
-        .unwrap();
-        assert_eq!(v, json!({"title":"t"}));
+        assert_eq!(
+            n5(json!({"title":"t","allOf":[
+                {"anyOf":[{"$ref":"#/$defs/V"},{"type":"string"}]},
+                {"anyOf":[{"$ref":"#/$defs/V"},{"type":"null"}]}],
+                "$defs":{"V":{"description":"value"}}}))
+            .unwrap_err(),
+            ("schema", "#".into())
+        );
     }
     #[test]
     fn unevaluated_flag_beside_an_input_any_of_gives_the_error() {
