@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01KBH6gsafU7PwZtjNrMj9cK",
+  "agent_id": "ac5c228c277eacc0f",
+  "task_description": "Review Task 14 (docs)",
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 103122,
+    "cache_read_tokens": 681760,
+    "output_tokens": 5274,
+    "api_call_count": 8
+  },
+  "started_at": "2026-12-11T23:38:51.029434+01:00",
+  "completed_at": "2026-12-11T23:39:35.188239+01:00"
+}

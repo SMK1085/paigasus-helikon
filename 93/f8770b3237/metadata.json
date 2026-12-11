@@ -1,0 +1,46 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "93f8770b3237",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-848-anthropic-provider-sends-a-forced",
+  "checkpoints_count": 6,
+  "files_touched": null,
+  "sessions": [
+    {
+      "metadata": "/93/f8770b3237/0/metadata.json",
+      "transcript": "/93/f8770b3237/0/full.jsonl",
+      "compact_transcript": "/93/f8770b3237/0/transcript.jsonl",
+      "content_hash": "/93/f8770b3237/0/content_hash.txt",
+      "prompt": "/93/f8770b3237/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 42,
+    "cache_creation_tokens": 22848,
+    "cache_read_tokens": 5484877,
+    "output_tokens": 10004,
+    "api_call_count": 16,
+    "subagent_tokens": {
+      "input_tokens": 232,
+      "cache_creation_tokens": 597495,
+      "cache_read_tokens": 14756099,
+      "output_tokens": 81726,
+      "api_call_count": 112
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 586,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 7,
+      "credentialed_uri": 0,
+      "entropy": 577,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
