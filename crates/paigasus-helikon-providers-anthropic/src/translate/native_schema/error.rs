@@ -95,6 +95,11 @@ impl Budget {
         }
         Ok(())
     }
+
+    /// The number of nodes that can still be created before the guard stops.
+    pub(super) fn remaining(&self) -> usize {
+        MAX_CREATED_NODES.saturating_sub(self.created)
+    }
 }
 
 #[cfg(test)]

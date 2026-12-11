@@ -95,6 +95,8 @@
 //! its own `anyOf` too, so a nested `anyOf` keeps the same properties open.
 
 #[cfg_attr(not(test), allow(dead_code))]
+mod distribute;
+#[cfg_attr(not(test), allow(dead_code))]
 mod error;
 #[cfg_attr(not(test), allow(dead_code))]
 mod input;

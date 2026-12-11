@@ -1,6 +1,7 @@
 //! Step 2 of the closed-schema transform (R2.4 step 2): keep or inline each `$ref`.
 //!
-//! [`Defs`] caches the pre-close form of each `$ref` target: the result of steps 1 to 5. Steps 6
+//! [`Defs`] caches the pre-close form of each `$ref` target: the result of steps 1 to 5
+//! (`parse`, then `normalize`). Steps 6
 //! to 8 never run on a cached form, because a closed target would forbid the properties of the
 //! other side of a merge. [`finish`] runs after step 5 and decides each `$ref` that is left:
 //!
@@ -19,10 +20,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
+use super::distribute::normalize;
 use super::error::{Budget, UnsupportedSchema, REMEDY_RECURSION};
 use super::input::{escape, resolve, unescape};
-use super::merge::merge_all_of;
 use super::node::{parse, JsonType, Mark, Node, Ref};
+use super::pipeline::Report;
 
 /// The cache of `$ref` targets in their pre-close form.
 pub(super) struct Defs<'a> {
@@ -36,6 +38,9 @@ pub(super) struct Defs<'a> {
     expansions: usize,
     /// The targets that are being read, for the recursion defense.
     reading: BTreeSet<String>,
+    /// The removed branches of the cached forms (step 5). Each target is read one time, so each
+    /// pointer is here one time.
+    report: Report,
 }
 
 impl<'a> Defs<'a> {
@@ -47,6 +52,7 @@ impl<'a> Defs<'a> {
             cache: BTreeMap::new(),
             expansions: 0,
             reading: BTreeSet::new(),
+            report: Report::default(),
         }
     }
 
@@ -61,10 +67,11 @@ impl<'a> Defs<'a> {
             let root = self.root;
             let v = resolve(root, target)
                 .ok_or_else(|| UnsupportedSchema::new("$ref", target, REMEDY_RECURSION))?;
-            // Steps 1 to 5. Steps 1 and 3 exist so far; Task 7 replaces the merge with
-            // `normalize`.
+            // Steps 1 to 5.
             let n = parse(root, v, target, self.draft07);
-            let n = merge_all_of(n, self, budget)?;
+            let mut report = Report::default();
+            let n = normalize(n, self, budget, &mut report)?;
+            self.report.removed_branches.extend(report.removed_branches);
             self.reading.remove(target);
             self.cache.insert(target.to_owned(), n);
             self.expansions += 1;
@@ -82,6 +89,11 @@ impl<'a> Defs<'a> {
         let n = self.form(&r.target, budget)?.clone();
         budget.add(n.count())?;
         Ok(n)
+    }
+
+    /// Take the removed branches of the cached forms.
+    pub(super) fn take_report(&mut self) -> Report {
+        std::mem::take(&mut self.report)
     }
 
     /// The number of targets that were read into the cache.

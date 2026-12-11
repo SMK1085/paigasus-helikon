@@ -1,8 +1,10 @@
 //! The closed-schema transform (R2.4). `transform` runs only step 0 so far; the test helper
-//! `upto` runs steps 0 to 3.
+//! `upto` runs steps 0 to 5.
 
 use serde_json::Value;
 
+#[cfg(test)]
+use super::distribute::normalize;
 #[cfg(test)]
 use super::error::Budget;
 use super::error::UnsupportedSchema;
@@ -40,8 +42,9 @@ pub(super) struct Report {
 ///
 /// `last_step == 1` runs step 0 (`check_input`), then step 1 (`parse`) from the root at `#`, then
 /// `to_value`. `last_step == 2` also runs step 3 (`merge_all_of`, bottom-up) and then step 2
-/// (`finish`), and writes the kept entries under the root. Task 7 replaces the merge with
-/// `normalize`; later tasks add step 8.
+/// (`finish`), and writes the kept entries under the root; its report is empty. `last_step == 5`
+/// runs steps 3 and 5 to a fixpoint (`normalize`) in place of `merge_all_of`, and its report has
+/// the removed branches of the root and of the `$ref` targets. Later tasks add step 8.
 ///
 /// # Panics
 ///
@@ -53,10 +56,15 @@ pub(super) fn upto(schema: &Value, last_step: u8) -> Result<(Value, Report), Uns
     let root = parse(schema, schema, "#", draft07);
     match last_step {
         1 => Ok((to_value(&root), Report::default())),
-        2 => {
+        2 | 5 => {
             let mut defs = Defs::new(schema, draft07);
             let mut budget = Budget::new();
-            let root = merge_all_of(root, &mut defs, &mut budget)?;
+            let mut report = Report::default();
+            let root = if last_step == 2 {
+                merge_all_of(root, &mut defs, &mut budget)?
+            } else {
+                normalize(root, &mut defs, &mut budget, &mut report)?
+            };
             let (root, kept) = finish(root, &mut defs, &mut budget)?;
             let mut v = to_value(&root);
             if !kept.entries.is_empty() {
@@ -69,7 +77,12 @@ pub(super) fn upto(schema: &Value, last_step: u8) -> Result<(Value, Report), Uns
                     m.insert(kept.keyword.into(), Value::Object(entries));
                 }
             }
-            Ok((v, Report::default()))
+            if last_step == 5 {
+                report
+                    .removed_branches
+                    .extend(defs.take_report().removed_branches);
+            }
+            Ok((v, report))
         }
         _ => panic!("upto: step {last_step} is not implemented"),
     }
