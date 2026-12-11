@@ -897,10 +897,10 @@ The list is exhaustive for the current design. A builder adds a keyword only wit
 | `required` | Step 8 makes an object node unsatisfiable outside a branch | Declare the property |
 | `allOf` / `anyOf` | A merge conflict that the table cannot express, or all branches removed | Simplify the composition |
 | `internal` | Step 9 found a node outside the subset | Report a bug |
-| `schema` | A value that is not a schema (not an object and not a boolean) at a schema position | Use a typed field |
-| `allOf` / `anyOf` | An empty `allOf`, `anyOf` or `oneOf` (the empty `anyOf` accepts no value) | Simplify the composition |
-| `allOf` / `anyOf` / `oneOf` / `properties` / `required` / `type` | Step 0 finds a malformed keyword value: the wrong JSON type (for example `properties` that is not an object) | Fix the schema |
-| `unevaluatedProperties` | The flag `unevaluatedProperties: false` beside an input `anyOf` with two or more branches that step 9 cannot close exactly | Use a struct |
+| `schema` | A value that is not a schema (not an object and not a boolean) at a schema position | Remove the field. |
+| `schema` | An empty `allOf`, `anyOf` or `oneOf`, or one whose value is not an array (step 0) | Simplify the composition. |
+| `schema` | Step 0 finds a `properties`, `required` or `type` value of the wrong JSON type | Remove the field. |
+| `unevaluatedProperties` | The flag `unevaluatedProperties: false` beside an input `anyOf` with two or more schema branches (a renamed `oneOf` is distributed with it) | Use a struct. |
 | `anyOf` | All branches were removed (each branch accepts no value) | Simplify the composition |
 
 `Any` as an `allOf` member or as a flattened `anyOf` branch is the identity, not an error.
