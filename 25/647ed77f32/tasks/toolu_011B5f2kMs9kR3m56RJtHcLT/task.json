@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_011B5f2kMs9kR3m56RJtHcLT",
+  "agent_id": "a0997147a4596dfdf",
+  "task_description": "Implement Task 12: Bedrock copy",
+  "token_usage": {
+    "input_tokens": 100,
+    "cache_creation_tokens": 175154,
+    "cache_read_tokens": 6959423,
+    "output_tokens": 32280,
+    "api_call_count": 50
+  },
+  "started_at": "2026-12-11T23:22:28.896545+01:00",
+  "completed_at": "2026-12-11T23:29:36.217139+01:00"
+}
