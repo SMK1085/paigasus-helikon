@@ -4,14 +4,19 @@
 //! `properties`, `items` in the schema form, the members of `allOf`, `anyOf` and `oneOf`,
 //! and `$ref` targets. It never walks the values of `const`, `enum`, `default` and
 //! `examples`, and it does not walk an unreferenced `$defs` entry.
+//!
+//! Besides the R2.5 errors, the walk gives the error `schema` for a value that is not a schema
+//! (not an object and not a boolean) at a subschema position, and for an empty `allOf`, `anyOf`
+//! or `oneOf`.
 
 use std::collections::BTreeSet;
 
 use serde_json::{Map, Value};
 
 use super::error::{
-    UnsupportedSchema, REMEDY_CONDITION, REMEDY_CONSTRAINT, REMEDY_MAP, REMEDY_PROPERTY_NAMES,
-    REMEDY_RECURSION, REMEDY_SCALAR_TAG, REMEDY_STRUCT, REMEDY_TUPLE,
+    UnsupportedSchema, REMEDY_COMPOSITION, REMEDY_CONDITION, REMEDY_CONSTRAINT, REMEDY_MAP,
+    REMEDY_NEVER, REMEDY_PROPERTY_NAMES, REMEDY_RECURSION, REMEDY_SCALAR_TAG, REMEDY_STRUCT,
+    REMEDY_TUPLE,
 };
 
 /// Keywords that give an error with any value, and their remedies.
@@ -167,8 +172,11 @@ struct Walker<'a> {
 
 impl<'a> Walker<'a> {
     fn walk(&mut self, node: &'a Value, ptr: &str) -> Result<(), UnsupportedSchema> {
-        let Some(m) = node.as_object() else {
-            return Ok(());
+        let m = match node {
+            Value::Object(m) => m,
+            Value::Bool(_) => return Ok(()),
+            // A value that is not a schema (for example `5`) at a schema position.
+            _ => return Err(UnsupportedSchema::new("schema", ptr, REMEDY_NEVER)),
         };
         if self.draft07 && m.contains_key("$ref") {
             return self.follow(m, ptr);
@@ -206,6 +214,10 @@ impl<'a> Walker<'a> {
                     Some(("unevaluatedProperties", REMEDY_STRUCT))
                 }
                 "items" if v.is_array() => Some(("items", REMEDY_TUPLE)),
+                // JSON Schema requires at least one member (`minItems: 1`).
+                "allOf" | "anyOf" | "oneOf" if v.as_array().is_some_and(Vec::is_empty) => {
+                    Some(("schema", REMEDY_COMPOSITION))
+                }
                 "const" if is_complex(v) => Some(("const", REMEDY_SCALAR_TAG)),
                 "enum" if parts(m, "enum").iter().any(is_complex) => {
                     Some(("enum", REMEDY_SCALAR_TAG))
@@ -344,6 +356,33 @@ mod tests {
         ] {
             let s = json!({"type":"object","properties":{"p":{kw: val}}});
             assert_eq!(err(s), (kw, "/properties/p".into()), "{kw}");
+        }
+    }
+    #[test]
+    fn step0_non_schema_value_gives_schema() {
+        assert_eq!(err(json!({"allOf":[5]})), ("schema", "/allOf/0".into()));
+        assert_eq!(
+            err(json!({"type":"object","properties":{"a":5}})),
+            ("schema", "/properties/a".into())
+        );
+        assert_eq!(err(json!({"items":"x"})), ("schema", "/items".into()));
+        assert_eq!(err(json!({"anyOf":[null]})), ("schema", "/anyOf/0".into()));
+        assert_eq!(err(json!(5)), ("schema", "#".into()));
+        let e = check_input(&json!({"allOf":[5]})).unwrap_err();
+        assert_eq!(e.remedy, REMEDY_NEVER);
+        // A boolean is a schema.
+        assert!(check_input(&json!({"properties":{"a":true,"b":false},"items":true})).is_ok());
+    }
+    #[test]
+    fn step0_empty_composition_gives_schema() {
+        for kw in ["allOf", "anyOf", "oneOf"] {
+            let s = json!({"type":"object","properties":{"p":{kw: []}}});
+            let e = check_input(&s).unwrap_err();
+            assert_eq!(
+                (e.keyword, e.pointer.as_str(), e.remedy),
+                ("schema", "/properties/p", REMEDY_COMPOSITION),
+                "{kw}"
+            );
         }
     }
     #[test]

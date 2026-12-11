@@ -1,10 +1,12 @@
 //! The node model of the closed-schema transform and step 1 (R2.4 step 1).
 //!
 //! Step 1 reads a raw schema into a [`Node`]. It removes the keywords that the API rejects and
-//! does not enforce, it makes one `anyOf` source for each of `anyOf` and `oneOf`, it reads `false`
-//! and `{"not": {}}` as [`Mark::Never`], and it reads a node with only annotations as
-//! [`Mark::Any`]. It does not read `$defs` and `definitions`: step 2 reads them from the input
-//! root.
+//! does not enforce, it makes one `anyOf` source for each of `anyOf` and `oneOf`, and it reads a
+//! node with only annotations as [`Mark::Any`]. It reads these forms as [`Mark::Never`]: `false`,
+//! a `not` whose value accepts every value (`true`, `{}` or only annotations), and an empty
+//! `enum`, `type`, `anyOf` or `oneOf`. Any other `not` is removed, so the node accepts more than
+//! the input (a documented difference). It does not read `$defs` and `definitions`: step 2 reads
+//! them from the input root.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -296,9 +298,9 @@ pub(super) fn parse(root: &Value, v: &Value, origin: &str, draft07: bool) -> Nod
         Value::Bool(true) => return Node::any(origin),
         Value::Bool(false) => return Node::never(origin),
         Value::Object(m) => m,
-        // Not a schema. Step 0 does not reject it; an `Any` node at a schema position gives the
-        // error `schema` later.
-        _ => return Node::any(origin),
+        // Not a schema. Step 0 rejects it with the error `schema`; `Never` keeps `parse` from
+        // widening it.
+        _ => return Node::never(origin),
     };
     let base = if origin == "#" { "" } else { origin };
 
@@ -308,15 +310,21 @@ pub(super) fn parse(root: &Value, v: &Value, origin: &str, draft07: bool) -> Nod
         }
     }
 
-    // Rule 1: the forms that accept no value.
-    let not_false = m
-        .get("not")
-        .is_some_and(|n| n.as_object().is_some_and(Map::is_empty));
-    let empty_enum = m
-        .get("enum")
-        .and_then(Value::as_array)
-        .is_some_and(Vec::is_empty);
-    if not_false || empty_enum {
+    // Rule 1: the forms that accept no value. `not` of a schema that accepts every value
+    // (`true`, `{}`, or only annotations) is `false`. Any other `not` is removed by rule 2.
+    let not_false = match m.get("not") {
+        Some(Value::Bool(true)) => true,
+        Some(Value::Object(n)) => n.keys().all(|k| ANNOTATIONS.contains(&k.as_str())),
+        _ => false,
+    };
+    // An empty `enum`, `type`, `anyOf` or `oneOf` accepts no value. Step 0 rejects the empty
+    // `anyOf` and `oneOf`; reading them here keeps `parse` from writing them.
+    let empty = |k: &str| {
+        m.get(k)
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+    };
+    if not_false || ["enum", "type", "anyOf", "oneOf"].into_iter().any(empty) {
         return Node::never(origin);
     }
 
@@ -444,23 +452,17 @@ fn plain_ref(m: &Map<String, Value>, origin: &str) -> Option<Node> {
 /// written as `anyOf`; each further source is written as an `allOf` member `{"anyOf": [...]}`,
 /// because a JSON object holds one `anyOf`. A forbidden name is not written.
 pub(super) fn to_value(n: &Node) -> Value {
-    match n.mark {
-        Mark::Never => return Value::Bool(false),
-        Mark::Any => {
-            return Value::Object(
-                n.keywords
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect(),
-            );
-        }
-        Mark::Schema => {}
+    if n.mark == Mark::Never {
+        return Value::Bool(false);
     }
     let mut m: Map<String, Value> = n
         .keywords
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
+    if n.mark == Mark::Any {
+        return Value::Object(m);
+    }
     if let Some(t) = &n.types {
         m.insert("type".into(), t.to_value());
     }
@@ -590,6 +592,8 @@ mod tests {
         assert_eq!(n.all_of.len(), 1);
         assert_eq!(n.all_of[0].reference.as_ref().unwrap().target, "/$defs/A");
         assert_eq!(n.keywords["description"], json!("field"));
+        assert!(n.reference.is_none());
+        assert_eq!(n.mark, Mark::Schema);
     }
 
     #[test]
@@ -706,6 +710,53 @@ mod tests {
             to_value(&p(json!({"description":"d","$comment":"c"}))),
             json!({"description":"d"})
         );
+    }
+
+    #[test]
+    fn step1_not_that_accepts_everything_is_never() {
+        for v in [
+            json!({"not":true}),
+            json!({"not":{"description":"x","$comment":"c"},"title":"t"}),
+            json!({"type":"string","not":{"title":"t"}}),
+        ] {
+            assert_eq!(p(v.clone()).mark, Mark::Never, "{v}");
+        }
+        // Any other `not` is removed.
+        assert_eq!(
+            to_value(&p(json!({"type":"string","not":{"minimum":1}}))),
+            json!({"type":"string"})
+        );
+        assert_eq!(
+            to_value(&p(json!({"type":"string","not":false}))),
+            json!({"type":"string"})
+        );
+    }
+
+    #[test]
+    fn step1_empty_type_is_never() {
+        assert_eq!(p(json!({"type":[]})).mark, Mark::Never);
+        assert_eq!(
+            to_value(&p(json!({"type":[],"description":"d"}))),
+            json!(false)
+        );
+    }
+
+    #[test]
+    fn step1_empty_composition_is_not_written() {
+        // Step 0 rejects these; `parse` alone still does not write the empty forms.
+        assert_eq!(p(json!({"type":"string","anyOf":[]})).mark, Mark::Never);
+        assert_eq!(p(json!({"type":"string","oneOf":[]})).mark, Mark::Never);
+        assert_eq!(
+            to_value(&p(json!({"type":"string","allOf":[]}))),
+            json!({"type":"string"})
+        );
+    }
+
+    #[test]
+    fn step1_non_schema_value_is_never_not_any() {
+        assert_eq!(p(json!(5)).mark, Mark::Never);
+        let n = p(json!({"properties":{"a":"x"}}));
+        assert_eq!(n.properties.as_ref().unwrap()["a"].mark, Mark::Never);
     }
 
     #[test]
