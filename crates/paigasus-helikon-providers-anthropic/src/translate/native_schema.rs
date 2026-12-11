@@ -102,6 +102,8 @@ mod input;
 mod node;
 #[cfg_attr(not(test), allow(dead_code))]
 mod pipeline;
+#[cfg_attr(not(test), allow(dead_code))]
+mod refs;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};

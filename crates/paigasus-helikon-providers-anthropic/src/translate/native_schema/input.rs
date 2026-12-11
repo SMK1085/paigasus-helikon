@@ -110,7 +110,7 @@ fn percent_decode(f: &str) -> Option<String> {
 }
 
 /// Undo [`escape`] for one reference token. Return `None` for a `~` that is not `~0` or `~1`.
-fn unescape(token: &str) -> Option<String> {
+pub(super) fn unescape(token: &str) -> Option<String> {
     let mut out = String::with_capacity(token.len());
     let mut chars = token.chars();
     while let Some(c) = chars.next() {
@@ -128,7 +128,7 @@ fn unescape(token: &str) -> Option<String> {
 }
 
 /// Find the value at a normalized pointer. Return `None` when it does not resolve.
-fn resolve<'a>(root: &'a Value, pointer: &str) -> Option<&'a Value> {
+pub(super) fn resolve<'a>(root: &'a Value, pointer: &str) -> Option<&'a Value> {
     if pointer.is_empty() {
         return Some(root);
     }

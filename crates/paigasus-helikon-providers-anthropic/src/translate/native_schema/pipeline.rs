@@ -1,14 +1,18 @@
 //! The closed-schema transform (R2.4). `transform` runs only step 0 so far; the test helper
-//! `upto` runs steps 0 and 1.
+//! `upto` runs steps 0 to 2.
 
 use serde_json::Value;
 
+#[cfg(test)]
+use super::error::Budget;
 use super::error::UnsupportedSchema;
 use super::input::check_input;
 #[cfg(test)]
 use super::input::is_draft07;
 #[cfg(test)]
 use super::node::{parse, to_value};
+#[cfg(test)]
+use super::refs::{finish, Defs};
 
 /// The transform result (R2.7).
 #[derive(Debug, Clone, PartialEq)]
@@ -32,8 +36,9 @@ pub(super) struct Report {
 
 /// Test helper: run the transform up to and including step `last_step`, then serialize.
 ///
-/// Only `last_step == 1` exists so far: step 0 (`check_input`), then step 1 (`parse`) from the
-/// root at `#`, then `to_value`. Later tasks add steps 2, 5 and 8.
+/// `last_step == 1` runs step 0 (`check_input`), then step 1 (`parse`) from the root at `#`, then
+/// `to_value`. `last_step == 2` also runs step 2 (`finish`) and writes the kept entries under the
+/// root. Later tasks add steps 5 and 8.
 ///
 /// # Panics
 ///
@@ -41,9 +46,26 @@ pub(super) struct Report {
 #[cfg(test)]
 pub(super) fn upto(schema: &Value, last_step: u8) -> Result<(Value, Report), UnsupportedSchema> {
     check_input(schema)?;
-    let root = parse(schema, schema, "#", is_draft07(schema));
+    let draft07 = is_draft07(schema);
+    let root = parse(schema, schema, "#", draft07);
     match last_step {
         1 => Ok((to_value(&root), Report::default())),
+        2 => {
+            let mut defs = Defs::new(schema, draft07);
+            let (root, kept) = finish(root, &mut defs, &mut Budget::new())?;
+            let mut v = to_value(&root);
+            if !kept.entries.is_empty() {
+                let entries = kept
+                    .entries
+                    .iter()
+                    .map(|(name, n)| (name.clone(), to_value(n)))
+                    .collect();
+                if let Value::Object(m) = &mut v {
+                    m.insert(kept.keyword.into(), Value::Object(entries));
+                }
+            }
+            Ok((v, Report::default()))
+        }
         _ => panic!("upto: step {last_step} is not implemented"),
     }
 }
