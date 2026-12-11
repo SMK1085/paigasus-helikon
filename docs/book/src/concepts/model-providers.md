@@ -276,8 +276,8 @@ The provider rewrites the schema first. It adds `additionalProperties: false`,
 changes `oneOf` to `anyOf`, and removes keywords that Bedrock does not accept,
 such as numeric limits. It does not add `additionalProperties` to a node in an
 `allOf` composition or to any node below an `allOf` member. It also does not add
-it to an object node next to `oneOf` or `anyOf`. The branches of such a node
-stay open too.
+it to an object node or a node with `required` next to `oneOf` or `anyOf`. The
+branches of such a node stay open too.
 
 A local `$ref` inside any open part keeps its `$defs` target open too. This
 includes a branch of a flattened node. A node with a `$ref` stays open and keeps

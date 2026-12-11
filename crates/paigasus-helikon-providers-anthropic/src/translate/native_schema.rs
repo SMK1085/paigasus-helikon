@@ -23,7 +23,8 @@
 //! members, also on a nested property that two members both declare.
 //!
 //! An object node next to `oneOf` or `anyOf` (the schemars output for a
-//! flattened tagged enum) stays open, also when it has no `properties`. The
+//! flattened tagged enum) stays open, also when it has no `properties`. A node
+//! with `required` next to `oneOf` or `anyOf` is a flattened node too. The
 //! branches of such a node stay open too. Their `properties` are closed again.
 //!
 //! A `const` or `enum` node lists whole values, so the node and every node
@@ -338,11 +339,12 @@ fn rewrite(
     .iter()
     .any(|k| m.contains_key(*k));
     let has_all_of = m.contains_key("allOf");
-    // An object node next to `anyOf` is a flattened composition. The parent and
-    // the branches each hold a part of the properties. The parent can have no
-    // `properties` of its own. A root `anyOf` without an object type (the
-    // schemars `Option<Struct>`) is not flattened.
-    let is_flattened = is_object && m.contains_key("anyOf");
+    // An object node or a node with `required` next to `anyOf` is a flattened
+    // composition. The parent and the branches each hold a part of the
+    // properties. The parent can have no `properties` of its own. A root
+    // `anyOf` without an object type or `required` (the schemars
+    // `Option<Struct>`) is not flattened.
+    let is_flattened = (is_object || m.contains_key("required")) && m.contains_key("anyOf");
     // A node with `$ref` and an object keyword, `allOf` or `anyOf` is a
     // composition. The target declares other properties than the node. Closing
     // either would reject the properties of the other.
@@ -1404,5 +1406,24 @@ mod tests {
             "anyOf":[{"items":ox()},{"items":oy()}]}));
         assert!(closed(&out["anyOf"][0]["items"]));
         assert!(closed(&out["anyOf"][1]["items"]));
+    }
+
+    #[test]
+    fn required_beside_any_of_keeps_branch_open() {
+        let out = native_output_schema(&json!({"type":"object","properties":{
+            "v":{"required":["q"],"anyOf":[{"type":"object","properties":{"p":{"type":"string"}},"required":["p"]}]}},
+            "required":["v"]}));
+        assert!(out["properties"]["v"]["anyOf"][0]
+            .get("additionalProperties")
+            .is_none());
+        assert!(out["properties"]["v"].get("additionalProperties").is_none());
+    }
+
+    #[test]
+    fn option_struct_root_without_required_keeps_target_closed() {
+        let out = native_output_schema(&json!({"anyOf":[{"$ref":"#/$defs/A"},{"type":"null"}],
+            "$defs":{"A":{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]}}}));
+        assert!(closed(&out["$defs"]["A"]));
+        assert!(out.get("additionalProperties").is_none());
     }
 }
