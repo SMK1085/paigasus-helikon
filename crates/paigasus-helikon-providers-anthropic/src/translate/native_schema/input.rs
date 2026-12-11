@@ -6,8 +6,11 @@
 //! `examples`, and it does not walk an unreferenced `$defs` entry.
 //!
 //! Besides the R2.5 errors, the walk gives the error `schema` for a value that is not a schema
-//! (not an object and not a boolean) at a subschema position, and for an empty `allOf`, `anyOf`
-//! or `oneOf`.
+//! (not an object and not a boolean) at a subschema position, for an `allOf`, `anyOf` or `oneOf`
+//! that is empty or not an array, and for a malformed `properties` (not an object), `required`
+//! (not an array of strings) or `type` (not a type name or an array of type names). The error is
+//! at the node that holds the keyword. Step 9 would otherwise find these forms in the output and
+//! give the error `internal`, which names a bug.
 
 use std::collections::BTreeSet;
 
@@ -18,6 +21,7 @@ use super::error::{
     REMEDY_NEVER, REMEDY_PROPERTY_NAMES, REMEDY_RECURSION, REMEDY_SCALAR_TAG, REMEDY_STRUCT,
     REMEDY_TUPLE,
 };
+use super::node::TypeSet;
 
 /// Keywords that give an error with any value, and their remedies.
 const ANY_VALUE: [(&str, &str); 13] = [
@@ -215,9 +219,15 @@ impl<'a> Walker<'a> {
                 }
                 "items" if v.is_array() => Some(("items", REMEDY_TUPLE)),
                 // JSON Schema requires at least one member (`minItems: 1`).
-                "allOf" | "anyOf" | "oneOf" if v.as_array().is_some_and(Vec::is_empty) => {
+                "allOf" | "anyOf" | "oneOf" if v.as_array().is_none_or(Vec::is_empty) => {
                     Some(("schema", REMEDY_COMPOSITION))
                 }
+                // A malformed value of a keyword that the transform reads.
+                "properties" if !v.is_object() => Some(("schema", REMEDY_NEVER)),
+                "required" if !v.as_array().is_some_and(|r| r.iter().all(Value::is_string)) => {
+                    Some(("schema", REMEDY_NEVER))
+                }
+                "type" if TypeSet::parse(v).is_none() => Some(("schema", REMEDY_NEVER)),
                 "const" if is_complex(v) => Some(("const", REMEDY_SCALAR_TAG)),
                 "enum" if parts(m, "enum").iter().any(is_complex) => {
                     Some(("enum", REMEDY_SCALAR_TAG))
@@ -384,6 +394,44 @@ mod tests {
                 "{kw}"
             );
         }
+    }
+    #[test]
+    fn step0_malformed_keyword_value_gives_schema() {
+        // A composition that is not an array.
+        for kw in ["allOf", "anyOf", "oneOf"] {
+            let s = json!({"type":"object","properties":{"p":{"type":"string", kw: 5}}});
+            let e = check_input(&s).unwrap_err();
+            assert_eq!(
+                (e.keyword, e.pointer.as_str(), e.remedy),
+                ("schema", "/properties/p", REMEDY_COMPOSITION),
+                "{kw}"
+            );
+        }
+        // `properties` that is not an object, `required` that is not an array of strings, and a
+        // `type` that is not a type name or an array of type names.
+        for p in [
+            json!({"properties":5}),
+            json!({"type":"object","required":"a"}),
+            json!({"type":"object","required":[1]}),
+            json!({"type":5}),
+            json!({"type":"text"}),
+            json!({"type":["string",null]}),
+        ] {
+            let s = json!({"type":"object","properties":{"p":p}});
+            let e = check_input(&s).unwrap_err();
+            assert_eq!(
+                (e.keyword, e.pointer.as_str(), e.remedy),
+                ("schema", "/properties/p", REMEDY_NEVER),
+                "{s}"
+            );
+        }
+        // The valid forms stay accepted: an empty `type` array is `Never` (step 1).
+        assert!(check_input(
+            &json!({"type":["object","null"],"required":[],"properties":{},
+            "allOf":[{"type":"object"}],"anyOf":[true],"oneOf":[false]})
+        )
+        .is_ok());
+        assert!(check_input(&json!({"type":[]})).is_ok());
     }
     #[test]
     fn step0_unevaluated_properties_false_is_accepted() {

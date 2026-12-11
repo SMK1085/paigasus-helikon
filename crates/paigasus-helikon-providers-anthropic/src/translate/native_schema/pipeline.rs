@@ -1,8 +1,9 @@
-//! The closed-schema transform (R2.4). `transform` runs steps 0 to 8 so far; the test helper
-//! `upto` runs steps 0 to 1, 2, 5 or 8.
+//! The closed-schema transform (R2.4). `transform` runs steps 0 to 9; the test helper `upto`
+//! runs steps 0 to 1, 2, 5 or 8, and the test helper `t` runs `transform` and step 9 again.
 
 use serde_json::Value;
 
+use super::check::check_subset;
 use super::close::{close, Position};
 use super::distribute::normalize;
 use super::error::Budget;
@@ -119,13 +120,28 @@ fn serialize(root: &Node, kept: &Kept) -> Value {
     v
 }
 
-/// Transform a raw JSON schema into a closed schema.
+/// Test helper: [`transform`] that must succeed, with step 9 checked again on its output.
+///
+/// # Panics
+///
+/// Panics when the transform gives an error or the output is outside the API subset.
+#[cfg(test)]
+pub(super) fn t(s: &Value) -> NativeSchema {
+    let out = transform(s).unwrap();
+    check_subset(&out.schema).unwrap();
+    out
+}
+
+/// Transform a raw JSON schema into a closed schema (steps 0 to 9).
 ///
 /// # Errors
 ///
-/// Returns [`UnsupportedSchema`] for a schema that native structured output cannot accept.
+/// Returns [`UnsupportedSchema`] for a schema that native structured output cannot accept. The
+/// error `internal` means that step 9 found the output outside the API subset (a bug).
 pub(crate) fn transform(schema: &Value) -> Result<NativeSchema, UnsupportedSchema> {
     let (schema, report) = steps(schema, true)?;
+    // Step 9: a safety net. A failure is a bug in steps 0 to 8, and no request is sent.
+    check_subset(&schema)?;
     Ok(NativeSchema {
         schema,
         removed_branches: report.removed_branches,
@@ -135,13 +151,14 @@ pub(crate) fn transform(schema: &Value) -> Result<NativeSchema, UnsupportedSchem
 
 #[cfg(test)]
 mod tests {
+    use super::super::error::ERROR_PREFIX;
     use super::*;
     use serde_json::json;
 
     #[test]
     fn transform_runs_steps_0_to_8() {
         let s = json!({"type":"object","properties":{"a":{"type":"string"}}});
-        let out = transform(&s).unwrap();
+        let out = t(&s);
         assert_eq!(
             out,
             NativeSchema {
@@ -169,6 +186,192 @@ mod tests {
         assert!(report.removed_branches.is_empty() && report.closed_free_objects.is_empty());
         let e = upto(&json!({"type":"object","additionalProperties":true}), 1).unwrap_err();
         assert_eq!(e.keyword, "additionalProperties");
+    }
+
+    #[test]
+    fn every_error_row_gives_keyword_pointer_and_prefix() {
+        let o = |p: Value| json!({"type":"object","properties":{"p":p}});
+        // A required `p`: step 8 removes an optional property that it makes `Never` (ruling C).
+        let r = |p: Value| json!({"type":"object","properties":{"p":p},"required":["p"]});
+        let rows: Vec<(Value, &str, &str)> = vec![
+            (
+                o(json!({"type":"object","additionalProperties":{"type":"integer"}})),
+                "additionalProperties",
+                "/properties/p",
+            ),
+            (
+                o(json!({"patternProperties":{"^a":{}}})),
+                "patternProperties",
+                "/properties/p",
+            ),
+            (
+                o(json!({"propertyNames":{}})),
+                "propertyNames",
+                "/properties/p",
+            ),
+            (
+                o(json!({"unevaluatedProperties":true})),
+                "unevaluatedProperties",
+                "/properties/p",
+            ),
+            (o(json!({"const":{"a":1}})), "const", "/properties/p"),
+            (o(json!({"enum":[[1]]})), "enum", "/properties/p"),
+            (o(json!({"$ref":"#"})), "$ref", "/properties/p"),
+            (o(json!({"prefixItems":[]})), "prefixItems", "/properties/p"),
+            (o(json!({"items":[]})), "items", "/properties/p"),
+            (
+                o(json!({"additionalItems":{}})),
+                "additionalItems",
+                "/properties/p",
+            ),
+            (
+                o(json!({"unevaluatedItems":{}})),
+                "unevaluatedItems",
+                "/properties/p",
+            ),
+            (o(json!({"contains":{}})), "contains", "/properties/p"),
+            (o(json!({"minContains":1})), "minContains", "/properties/p"),
+            (o(json!({"maxContains":1})), "maxContains", "/properties/p"),
+            (
+                o(json!({"dependentRequired":{}})),
+                "dependentRequired",
+                "/properties/p",
+            ),
+            (
+                o(json!({"dependentSchemas":{}})),
+                "dependentSchemas",
+                "/properties/p",
+            ),
+            (
+                o(json!({"dependencies":{}})),
+                "dependencies",
+                "/properties/p",
+            ),
+            (
+                o(json!({"minProperties":1})),
+                "minProperties",
+                "/properties/p",
+            ),
+            (
+                o(json!({"maxProperties":1})),
+                "maxProperties",
+                "/properties/p",
+            ),
+            (
+                o(json!({"if":{},"then":{"required":["a"]}})),
+                "then",
+                "/properties/p",
+            ),
+            (
+                o(json!({"if":{},"else":{"required":["a"]}})),
+                "else",
+                "/properties/p",
+            ),
+            (o(json!({"description":"any"})), "schema", "/properties/p"),
+            (
+                json!({"type":"object","properties":{"p":false},"required":["p"]}),
+                "schema",
+                "/properties/p",
+            ),
+            (
+                r(json!({"properties":{"a":{"type":"string"}},"required":["b"]})),
+                "required",
+                "/properties/p",
+            ),
+            (
+                r(
+                    json!({"allOf":[{"type":"object","additionalProperties":false},{"properties":{"a":{"type":"string"}},"required":["a"]}]}),
+                ),
+                "allOf",
+                "/properties/p",
+            ),
+            (
+                o(json!({"type":"object","oneOf":[{"type":"string"}]})),
+                "anyOf",
+                "/properties/p",
+            ),
+        ];
+        for (s, kw, ptr) in rows {
+            let e = transform(&s).expect_err(&s.to_string());
+            assert_eq!((e.keyword, e.pointer.as_str()), (kw, ptr), "{s}");
+            assert!(e.to_string().starts_with(ERROR_PREFIX), "{e}");
+        }
+    }
+
+    /// The error rows from the fix rounds that R2.5 does not list yet (Task 14 adds them).
+    #[test]
+    fn every_fix_round_error_row_gives_keyword_pointer_and_prefix() {
+        let o = |p: Value| json!({"type":"object","properties":{"p":p}});
+        let rows: Vec<(Value, &str, &str)> = vec![
+            // A value that is not a schema at a subschema position.
+            (o(json!(5)), "schema", "/properties/p"),
+            (
+                o(json!({"allOf":[{"type":"string"},"x"]})),
+                "schema",
+                "/properties/p/allOf/1",
+            ),
+            // An empty `allOf`, `anyOf` and `oneOf`.
+            (o(json!({"allOf":[]})), "schema", "/properties/p"),
+            (o(json!({"anyOf":[]})), "schema", "/properties/p"),
+            (o(json!({"oneOf":[]})), "schema", "/properties/p"),
+            // A malformed keyword value (step 0).
+            (
+                o(json!({"type":"string","allOf":5})),
+                "schema",
+                "/properties/p",
+            ),
+            (
+                o(json!({"anyOf":{"type":"string"}})),
+                "schema",
+                "/properties/p",
+            ),
+            (o(json!({"properties":[]})), "schema", "/properties/p"),
+            (
+                o(json!({"type":"object","required":[1]})),
+                "schema",
+                "/properties/p",
+            ),
+            (o(json!({"type":"text"})), "schema", "/properties/p"),
+            // `unevaluatedProperties: false` beside an input `anyOf` whose branches overlap.
+            (
+                o(
+                    json!({"type":"object","properties":{"id":{"type":"string"}},"unevaluatedProperties":false,
+                "anyOf":[{"properties":{"x":{"type":"string"}}},{"properties":{"y":{"type":"string"}}}]}),
+                ),
+                "unevaluatedProperties",
+                "/properties/p",
+            ),
+            // All branches removed: by step 5 (a type conflict) and by step 8 (`required`).
+            (
+                o(json!({"type":"string","anyOf":[{"type":"integer"},{"type":"boolean"}]})),
+                "anyOf",
+                "/properties/p",
+            ),
+            (
+                o(
+                    json!({"anyOf":[{"type":"object","properties":{},"required":["a"]},
+                {"type":"object","properties":{},"required":["b"]}]}),
+                ),
+                "anyOf",
+                "/properties/p",
+            ),
+        ];
+        for (s, kw, ptr) in rows {
+            let e = transform(&s).expect_err(&s.to_string());
+            assert_eq!((e.keyword, e.pointer.as_str()), (kw, ptr), "{s}");
+            assert!(e.to_string().starts_with(ERROR_PREFIX), "{e}");
+        }
+    }
+
+    #[test]
+    fn transform_output_passes_step_9() {
+        let s = json!({"type":"object","properties":{"a":{"type":"string"},"m":{"$ref":"#/$defs/M"},
+            "o":{"anyOf":[{"$ref":"#/$defs/M"},{"type":"null"}]}},"$defs":{"M":{"properties":{"x":{"type":"integer"}}}}});
+        let out = t(&s);
+        assert_eq!(
+            out.schema["$defs"]["M"]["additionalProperties"],
+            json!(false)
+        );
     }
 
     #[test]

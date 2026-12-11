@@ -342,7 +342,7 @@ fn distribute(
 mod tests {
     use super::*;
     use crate::translate::native_schema::error::MAX_CREATED_NODES;
-    use crate::translate::native_schema::pipeline::upto;
+    use crate::translate::native_schema::pipeline::{t, upto};
     use serde_json::{json, Value};
 
     fn n5(s: Value) -> Result<(Value, Vec<String>), (&'static str, String)> {
@@ -566,7 +566,7 @@ mod tests {
         let s = serde_json::to_value(schemars::schema_for!(Two)).unwrap();
         assert!(s["allOf"][0]["anyOf"][1] == json!({}), "{s}");
         // After step 8, each of the 6 branches is typed and closed.
-        let (v8, _) = upto(&s, 8).unwrap();
+        let v8 = t(&s).schema;
         let closed = leaves(&v8);
         assert_eq!(closed.len(), 6, "{v8}");
         for b in &closed {

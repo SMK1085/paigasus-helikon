@@ -319,11 +319,18 @@ fn push_once(list: &mut Vec<String>, pointer: &str) {
 mod tests {
     use super::*;
     use crate::translate::native_schema::node::parse;
-    use crate::translate::native_schema::pipeline::upto;
+    use crate::translate::native_schema::pipeline::{t, upto};
     use serde_json::{json, Value};
 
+    /// Steps 0 to 8. An `Ok` result must also pass step 9: `t` runs `transform` and
+    /// `check_subset`, and its result must be the same.
     fn t8(s: Value) -> Result<(Value, Report), (&'static str, String)> {
-        upto(&s, 8).map_err(|e| (e.keyword, e.pointer))
+        let out = upto(&s, 8).map_err(|e| (e.keyword, e.pointer))?;
+        let full = t(&s);
+        assert_eq!(full.schema, out.0, "{s}");
+        assert_eq!(full.removed_branches, out.1.removed_branches, "{s}");
+        assert_eq!(full.closed_free_objects, out.1.closed_free_objects, "{s}");
+        Ok(out)
     }
 
     // The tests of the brief.
@@ -691,12 +698,11 @@ mod tests {
     }
     #[test]
     fn transform_and_upto_8_agree_and_are_deterministic() {
-        use crate::translate::native_schema::pipeline::transform;
         let s = json!({"type":"object","properties":{"id":{"type":"string"},"meta":{"type":"object"}},
             "oneOf":[{"properties":{"x":{"type":"string"}}},{"properties":{"x":{"type":"integer"}},"required":["q"]}]});
         let (v, r) = upto(&s, 8).unwrap();
-        let a = transform(&s).unwrap();
-        let b = transform(&s).unwrap();
+        let a = t(&s);
+        let b = t(&s);
         assert_eq!(a, b);
         assert_eq!(
             serde_json::to_vec(&a.schema).unwrap(),
