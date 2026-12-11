@@ -42,7 +42,9 @@ pub(super) struct Report {
 ///
 /// `last_step == 1` runs step 0 (`check_input`), then step 1 (`parse`) from the root at `#`, then
 /// `to_value`. `last_step == 2` also runs step 3 (`merge_all_of`, bottom-up) and then step 2
-/// (`finish`), and writes the kept entries under the root; its report is empty. `last_step == 5`
+/// (`finish`), and writes the kept entries under the root; its report is empty. The `$ref`
+/// targets that it reads come from the `Defs` cache, so they are already normalized (steps 3 and
+/// 5), while the root has only step 3. `last_step == 5`
 /// runs steps 3 and 5 to a fixpoint (`normalize`) in place of `merge_all_of`, and its report has
 /// the removed branches of the root and of the `$ref` targets. Later tasks add step 8.
 ///
