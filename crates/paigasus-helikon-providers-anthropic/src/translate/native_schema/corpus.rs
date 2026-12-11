@@ -322,6 +322,27 @@ struct Containers {
     r: Result<u32, String>,
 }
 
+// 10b. One enum type used in two fields: a kept `$defs` entry with `anyOf` and two use sites.
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct TwoUses {
+    a: Internal,
+    b: Vec<Internal>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+enum UntaggedUnit {
+    A { x: String },
+    Unit,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct UntaggedUnitTwice {
+    a: UntaggedUnit,
+    b: Option<UntaggedUnit>,
+}
+
 // 11. to 13.
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -563,6 +584,33 @@ pub(crate) fn corpus() -> Vec<CorpusCase> {
                     v: vec![],
                     w: vec![None],
                     r: Ok(0),
+                },
+            ],
+        ),
+        case(
+            "internal_enum_used_twice",
+            internal_values()
+                .into_iter()
+                .map(|a| TwoUses {
+                    a,
+                    b: internal_values(),
+                })
+                .collect(),
+        ),
+        case(
+            "untagged_unit_used_twice",
+            vec![
+                UntaggedUnitTwice {
+                    a: UntaggedUnit::A { x: "x".into() },
+                    b: Some(UntaggedUnit::Unit),
+                },
+                UntaggedUnitTwice {
+                    a: UntaggedUnit::Unit,
+                    b: Some(UntaggedUnit::A { x: "y".into() }),
+                },
+                UntaggedUnitTwice {
+                    a: UntaggedUnit::Unit,
+                    b: None,
                 },
             ],
         ),

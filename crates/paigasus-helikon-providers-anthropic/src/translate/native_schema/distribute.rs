@@ -614,8 +614,8 @@ mod tests {
         );
     }
     #[test]
-    fn fixpoint_distributes_a_merge_result_again() {
-        // challenge (e)
+    fn all_of_member_source_is_distributed() {
+        // An `allOf` member with `anyOf` joins the parent at the same node.
         let (v, _) = n5(json!({"type":"object","allOf":[{"properties":{"a":{"type":"string"}}},
         {"anyOf":[{"properties":{"b":{"type":"string"}}},{"properties":{"c":{"type":"string"}}}]}]}))
         .unwrap();
@@ -855,7 +855,8 @@ mod tests {
     }
     #[test]
     fn merged_property_with_any_of_is_distributed() {
-        // The merge of two property schemas, one with `anyOf`, is distributed again.
+        // challenge (e): the merge of two property schemas, one with `anyOf`, is
+        // distributed again. This test fails under the "no fixpoint" mutation.
         let (v, _) = n5(json!({"type":"object","properties":{"p":{"type":"object","properties":{"a":{"type":"string"}}}},
             "allOf":[{"properties":{"p":{"anyOf":[{"properties":{"b":{"type":"string"}}},{"properties":{"c":{"type":"string"}}}]}}}]}))
         .unwrap();

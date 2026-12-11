@@ -585,6 +585,12 @@ pub(crate) fn assert_equivalent(s: &Value, s_prime: &Value) {
 /// with the node at `P` replaced by branch `i` accepts `v`, and S' with the node at `P` replaced by
 /// `false` rejects `v`. The second schema shows that every accepting path of `v` passes the node.
 ///
+/// A node inside a kept `$defs` entry has one use site for each `$ref` to the entry. A sample
+/// puts one value at each use site, so one value cannot select the same branch at every use site.
+/// For such a node the check replaces one use site at a time. The use site gets a copy of the
+/// entry with the node replaced by branch `i` (or by `false`). The other use sites keep the entry.
+/// Branch `i` is reached when some use site has a witness.
+///
 /// # Panics
 ///
 /// Panics with the pointer and the index of a branch without a witness.
@@ -592,23 +598,100 @@ pub(crate) fn assert_every_branch_is_reached(s_prime: &Value, valid: &[&Value]) 
     let mut pointers = Vec::new();
     any_of_pointers(s_prime, String::new(), &mut pointers);
     for at in pointers {
-        let mut blocked = s_prime.clone();
-        *blocked.pointer_mut(&at).unwrap() = Value::Bool(false);
-        let blocked = compile(&blocked, "S' without a node");
         let branches = s_prime.pointer(&at).unwrap()["anyOf"]
             .as_array()
             .unwrap()
             .clone();
+        let sites = use_sites(s_prime, &at);
+        let blocked: Vec<_> = sites
+            .iter()
+            .map(|site| {
+                compile(
+                    &replace_node(s_prime, &at, site.as_deref(), &Value::Bool(false)),
+                    "S' without a node",
+                )
+            })
+            .collect();
         for (i, b) in branches.into_iter().enumerate() {
-            let mut only = s_prime.clone();
-            *only.pointer_mut(&at).unwrap() = b;
-            let only = compile(&only, "S' with one branch");
-            assert!(
+            let reached = sites.iter().zip(&blocked).any(|(site, blocked)| {
+                let only = compile(
+                    &replace_node(s_prime, &at, site.as_deref(), &b),
+                    "S' with one branch",
+                );
                 valid
                     .iter()
-                    .any(|v| only.is_valid(v) && !blocked.is_valid(v)),
+                    .any(|v| only.is_valid(v) && !blocked.is_valid(v))
+            });
+            assert!(
+                reached,
                 "no valid sample reaches branch {i} of the anyOf at '{at}'\nS' = {s_prime}"
             );
+        }
+    }
+}
+
+/// The use sites for the node at `at`: `None` for a node outside `$defs`, else the pointer of
+/// each `$ref` to the entry that holds the node. An entry without a use site gives `None`.
+fn use_sites(s_prime: &Value, at: &str) -> Vec<Option<String>> {
+    let segments: Vec<&str> = at.split('/').collect();
+    if segments.len() >= 3 && matches!(segments[1], "$defs" | "definitions") {
+        let entry = segments[..3].join("/");
+        let mut uses = Vec::new();
+        ref_pointers(s_prime, String::new(), &entry, &mut uses);
+        if !uses.is_empty() {
+            return uses.into_iter().map(Some).collect();
+        }
+    }
+    vec![None]
+}
+
+/// S' with the node at `at` replaced by `node`. With a `site`, only that `$ref` is replaced, by
+/// a copy of the entry that holds the node, and the copy has `node` at the node position.
+fn replace_node(s_prime: &Value, at: &str, site: Option<&str>, node: &Value) -> Value {
+    let mut out = s_prime.clone();
+    let Some(site) = site else {
+        *out.pointer_mut(at).unwrap() = node.clone();
+        return out;
+    };
+    let cut = at.match_indices('/').nth(2).map_or(at.len(), |(n, _)| n);
+    let mut copy = s_prime.pointer(&at[..cut]).unwrap().clone();
+    if cut == at.len() {
+        copy = node.clone();
+    } else {
+        *copy.pointer_mut(&at[cut..]).unwrap() = node.clone();
+    }
+    *out.pointer_mut(site).unwrap() = copy;
+    out
+}
+
+/// The pointers of the objects in `s` with a `$ref` to the entry at the pointer `entry`, through
+/// the schema positions of S'.
+fn ref_pointers(s: &Value, at: String, entry: &str, out: &mut Vec<String>) {
+    let Value::Object(m) = s else {
+        return;
+    };
+    if m.get("$ref")
+        .and_then(Value::as_str)
+        .and_then(decode_fragment)
+        .as_deref()
+        == Some(entry)
+    {
+        out.push(at.clone());
+    }
+    for (k, v) in m {
+        match (k.as_str(), v) {
+            ("properties" | "$defs" | "definitions", Value::Object(p)) => {
+                for (n, x) in p {
+                    ref_pointers(x, format!("{at}/{k}/{}", escape(n)), entry, out);
+                }
+            }
+            ("items", Value::Object(_)) => ref_pointers(v, format!("{at}/items"), entry, out),
+            ("allOf" | "anyOf", Value::Array(a)) => {
+                for (i, x) in a.iter().enumerate() {
+                    ref_pointers(x, format!("{at}/{k}/{i}"), entry, out);
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -715,6 +798,31 @@ mod tests {
         let mut sp = t(&s).schema;
         sp["properties"]["a"] = json!({"anyOf":[{"type":"string"},{"type":"integer","const":7}]});
         assert_every_branch_is_reached(&sp, &[&json!({"a":"a"})]);
+    }
+
+    /// A kept `$defs` entry with `anyOf` and two use sites: one enum type in two fields.
+    fn two_use_schema(second_branch: Value) -> Value {
+        json!({"type":"object","additionalProperties":false,
+            "properties":{"a":{"$ref":"#/$defs/E"},"b":{"items":{"$ref":"#/$defs/E"},"type":"array"}},
+            "required":["a","b"],
+            "$defs":{"E":{"anyOf":[{"type":"string"},second_branch]}}})
+    }
+
+    #[test]
+    fn harness_reaches_the_branches_of_a_kept_entry_with_two_use_sites() {
+        // No single sample puts the same branch at both use sites, but each branch has a witness
+        // at one use site.
+        let sp = two_use_schema(json!({"type":"integer"}));
+        let (x, y) = (json!({"a":"s","b":[1]}), json!({"a":1,"b":["s"]}));
+        assert_every_branch_is_reached(&sp, &[&x, &y]);
+    }
+
+    #[test]
+    #[should_panic(expected = "no valid sample reaches branch 1 of the anyOf at '/$defs/E'")]
+    fn harness_detects_an_unreachable_branch_of_a_kept_entry_with_two_use_sites() {
+        let sp = two_use_schema(json!({"type":"integer","const":7}));
+        let (x, y) = (json!({"a":"s","b":[1]}), json!({"a":"s","b":["s"]}));
+        assert_every_branch_is_reached(&sp, &[&x, &y]);
     }
 
     /// Hand-written shapes for the rows of the merge table and the challenge items that the
