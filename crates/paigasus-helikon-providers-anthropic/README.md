@@ -114,7 +114,7 @@ The API has its own grammar limits. The API counts them over the whole schema, a
 - The size of the compiled grammar.
 - 10 000 subschemas.
 
-A flattened enum copies the fields of the parent into each variant. These copies count toward the limits.
+A flattened enum copies the fields of the parent into each variant. The adapter also inlines a struct at each use when its reference has an annotation beside it. A field with a doc comment is one such case. Each copy counts toward the limits.
 
 One limit comes from serde, not from the adapter. serde does not support `deny_unknown_fields` together with `flatten`, so a schema for that combination is not reliable.
 

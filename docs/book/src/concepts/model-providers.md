@@ -181,7 +181,7 @@ The fallback has a cost. N concurrent first requests on a new handle can each ge
 - `ToolChoice::Required` with no tools and no structured format is a local error. `ToolChoice::Tool` that names no tool of the request is a local error. `JsonSchema` or `JsonObject` with `ToolChoice::Tool` is a local error on every path.
 - The adapter closes every object (`additionalProperties: false`), merges `allOf`, and keeps or inlines `$ref`. A schema that has no closed form gives an early error before any request. This applies to a map, a recursive type, a tuple and a `serde_json::Value` field. The message starts with `the output schema has no form that native structured output accepts:`. These types still work on the forced path.
 - The API does not enforce the removed schema limits. The closed schema also rejects a value with an undeclared property. The agent loop only deserializes the result.
-- The API has grammar limits: 16 properties with a union type (`Option<T>` counts), 24 optional properties, the grammar size and 10 000 subschemas. It returns its own HTTP 400 when you go over one.
+- The API has grammar limits: 16 properties with a union type (`Option<T>` counts), 24 optional properties, the grammar size and 10 000 subschemas. It returns its own HTTP 400 when you go over one. A flattened enum copies the parent fields into each variant. The adapter also inlines a struct at each use when its reference has an annotation beside it, for example a field with a doc comment. Each copy counts toward the limits.
 
 For the full rules, see the crate README.
 
@@ -291,9 +291,12 @@ property that the schema does not declare. It also accepts a value that matches
 more than one `oneOf` branch. The agent loop only checks that the result
 deserializes into the output type. Bedrock has grammar limits: 16 properties
 with a union type (`Option<T>` counts), 24 optional properties, the grammar
-size and 10 000 subschemas. Bedrock returns its own error when you go over one.
-A flattened enum copies the parent fields into each variant, and the copies
-count.
+size and 10 000 subschemas. These limits were measured on the direct Anthropic
+API only, not on Bedrock. Bedrock returns a `ValidationException` when you go
+over one. A flattened enum copies the parent fields into each variant. The
+provider also inlines a struct at each use when its reference has an annotation
+beside it, for example a field with a doc comment. Each copy counts toward the
+limits.
 
 `JsonObject` degrades to text on this path. The provider omits `ToolChoice::Required` and `ToolChoice::Tool` with a
 warning. `ToolChoice::Tool` with an undefined name is still an error. For the full rules, see the crate README.

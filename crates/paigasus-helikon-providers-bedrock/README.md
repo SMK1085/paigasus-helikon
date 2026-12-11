@@ -150,14 +150,14 @@ A schema that has no closed form gives an early error. The error comes before an
 
 The crate logs two notices with `warn!`, each one time for each handle. The first notice says that the rewrite removed branches that accept no value. The second says that the rewrite closed an object that declares no properties, so it accepts only `{}`. Both notices list the pointers into the input schema.
 
-The API has its own grammar limits. The API counts them over the whole schema, and it returns its own clear HTTP 400 when you go over one. The crate does not check them.
+Bedrock has grammar limits. It counts them over the whole schema. The limits below were measured on the direct Anthropic API only. They were not measured on Bedrock. Bedrock returns a `ValidationException` when a request goes over a limit. The text of that error is from Bedrock. The crate does not check the limits.
 
 - 16 properties with a union type. `Option<T>` is a union.
 - 24 optional properties.
 - The size of the compiled grammar.
 - 10 000 subschemas.
 
-A flattened enum copies the fields of the parent into each variant. These copies count toward the limits.
+A flattened enum copies the fields of the parent into each variant. The crate also inlines a struct at each use when its reference has an annotation beside it. A field with a doc comment is one such case. Each copy counts toward the limits.
 
 One limit comes from serde, not from the crate. serde does not support `deny_unknown_fields` together with `flatten`, so a schema for that combination is not reliable.
 
