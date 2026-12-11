@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_016nr1JNkkc8EALVATvwUU7E",
+  "agent_id": "aa8f16ccd9bc6fcec",
+  "task_description": "Write the closed-schema spec section",
+  "token_usage": {
+    "input_tokens": 80,
+    "cache_creation_tokens": 530719,
+    "cache_read_tokens": 5027378,
+    "output_tokens": 82249,
+    "api_call_count": 38
+  },
+  "started_at": "2026-12-11T19:08:21.224345+01:00",
+  "completed_at": "2026-12-11T19:13:19.279922+01:00"
+}
