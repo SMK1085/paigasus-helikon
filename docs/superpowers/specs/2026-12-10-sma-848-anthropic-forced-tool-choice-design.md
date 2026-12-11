@@ -536,8 +536,9 @@ not rely on this merge (R2.3).
 `cases2.jsonl` with 15 to 36, `cases3.jsonl` with 37 to 55) and the two runners (`probe.sh`,
 `probe-bedrock.sh`) under `docs/superpowers/probes/`, with a date prefix, as a task of the plan.
 The runners send `max_tokens: 2000`. They record the response body of each case and print the
-status, the `stop_reason` and the request ID (the `request-id` header, or the Bedrock
-`x-amzn-RequestId`). They never print a key. The builder validates each returned value against S
+status, the `stop_reason` and, for the direct API, the request ID (the `request-id` header). The
+Bedrock probe records no request ID: the CLI `--debug` log holds the session token, so it is not
+used. They never print a key. The builder validates each returned value against S
 and S' (a small test or script).
 
 **Results of cases 15 to 55 (2026-12-11, Sven).** Direct API only, `claude-sonnet-5-5`,
@@ -590,7 +591,8 @@ is shortened to `schema:`. Bedrock was not run for these cases.
 | 54 | About 5 011 schema nodes | 400, the grammar text of case 25 |
 | 55 | About 10 011 schema nodes | 400 `schema: Invalid schema: Schema exceeds the maximum of 10000 subschemas.` |
 
-The request IDs are in the owner's run log and in the committed bodies. They are not copied here.
+The direct-API request IDs are in the owner's run log and in the committed bodies. They are not
+copied here. The Bedrock probe records no request ID (see above).
 
 What these results decide:
 
@@ -885,7 +887,7 @@ The list is exhaustive for the current design. A builder adds a keyword only wit
 | `const` / `enum` | An object or array value (case 11) | Use a scalar tag |
 | `$ref` | Recursive, not local, does not resolve; also `$anchor`, `$dynamicRef`, `$recursiveRef`, a non-root `$id` | Use a non-recursive type |
 | `size` | The runaway guard (100 000 created nodes) stops the transform (R2.4) | Make the output type smaller |
-| `prefixItems`, `items` as an array, `additionalItems`, `unevaluatedItems` | Any value (tuples, `[T; N]`) | Use a struct or `Vec<T>` |
+| `prefixItems`, `items` as an array, `additionalItems`, `unevaluatedItems` | Any value (tuples). `[T; N]` is not an error (see below) | Use a struct or `Vec<T>` |
 | `contains`, `minContains`, `maxContains` | Any value | Remove the constraint |
 | `dependentRequired`, `dependentSchemas`, `dependencies` | Any value (case 23 rejects `dependentRequired`) | Remove the constraint |
 | `minProperties`, `maxProperties` | Any value (case 22) | Remove the constraint |
@@ -895,6 +897,11 @@ The list is exhaustive for the current design. A builder adds a keyword only wit
 | `required` | Step 8 makes an object node unsatisfiable outside a branch | Declare the property |
 | `allOf` / `anyOf` | A merge conflict that the table cannot express, or all branches removed | Simplify the composition |
 | `internal` | Step 9 found a node outside the subset | Report a bug |
+| `schema` | A value that is not a schema (not an object and not a boolean) at a schema position | Use a typed field |
+| `allOf` / `anyOf` | An empty `allOf`, `anyOf` or `oneOf` (the empty `anyOf` accepts no value) | Simplify the composition |
+| `allOf` / `anyOf` / `oneOf` / `properties` / `required` / `type` | Step 0 finds a malformed keyword value: the wrong JSON type (for example `properties` that is not an object) | Fix the schema |
+| `unevaluatedProperties` | The flag `unevaluatedProperties: false` beside an input `anyOf` with two or more branches that step 9 cannot close exactly | Use a struct |
+| `anyOf` | All branches were removed (each branch accepts no value) | Simplify the composition |
 
 `Any` as an `allOf` member or as a flattened `anyOf` branch is the identity, not an error.
 
@@ -902,6 +909,10 @@ The error text starts with a fixed prefix, for example
 `the output schema has no form that native structured output accepts:`, followed by the keyword,
 the pointer and the remedy. A test pins the prefix. The `# Errors` docs of both crates name the
 error.
+
+Not an error: `[T; N]`. schemars 1.2.3 emits `items` plus `minItems` and `maxItems` for it, not
+`prefixItems`. The transform keeps `items` and removes `maxItems` and `minItems` above 1, so the
+length is not enforced (difference 1 of R2.3). A tuple still gives the error.
 
 Not an error: a map with a unit-enum key. schemars emits a closed object with optional
 `properties` for it, which the transform keeps.
@@ -1072,6 +1083,11 @@ The workspace has no property-test crate (`proptest` and `quickcheck` are not in
 seeded generator in the test module is enough. A new dev-dependency is the builder's call and then
 needs a `deny` check.
 
+**The sandwich rule.** For a mutated sample (R2.8, item 2), the harness does not require equality
+of S and S'. It requires `closed(relax(S)) ⊆ S' ⊆ relax(S)`, where `relax(S)` is S without the
+removed limits and the oneOf exclusivity (differences 1 and 2), and `closed(...)` adds the closing
+of differences 3 and 4. For a valid sample, S and S' must agree exactly (equality).
+
 **Mutation check.** Before the PR, the builder runs the suite against deliberate wrong transforms
 and records that each one fails: the intersection of `required` in place of the union, a dropped
 branch, the wrong product order, no fixpoint, a plain type-set intersection, and `{}` as an error
@@ -1096,7 +1112,7 @@ the invariant check and the equivalence checks:
   with the same shape (`type: ["string", "number"]` with `pattern`);
 - error cases: `HashMap<String, u32>` (`additionalProperties`), `HashMap<u32, u32>`
   (`patternProperties`), a recursive type such as `struct Node { children: Vec<Node> }` (`$ref`), a
-  tuple and `[T; N]` (`prefixItems` or `items`), and a `serde_json::Value` field in four forms
+  tuple (`prefixItems` or `items`), and a `serde_json::Value` field in four forms
   (plain, with a doc comment, with `#[serde(default)]`, and as `Vec<Value>`) (`schema`).
 
 **Integration tests (CI).**
@@ -1190,6 +1206,18 @@ runners. Copy the results into R2.1.
 11. **Annotations beside `anyOf`** (`$schema`, `title`, `description`, `default`) are kept on the
     node; other annotations there are removed (R2.4 step 6).
 
+12. **Known limit: an early error that is not needed.** A property schema that a later merge would
+    narrow can still give an early error, although the merged result has a closed form. This is
+    rare. It is accepted for this PR.
+
+**Controller rulings during the implementation** (they changed the text above):
+
+- An optional `Never` property is removed from `properties`, with no error.
+- A required `Never` property removes the distributed branch, or removes `object` from a
+  multi-type set.
+- An `Any` branch of a step-5 source is the identity branch (R2.4 step 5).
+- An array node is not a leaf. A merge of `items` is recursive (R2.4 step 3).
+
 **Alternative considered and not chosen: an unforced synthesized tool.** Probe 2.2 shows that
 Sonnet 5.5 calls the synthesized tool when no `tool_choice` forces it. A tool `input_schema`
 accepts maps and recursion, and the repair turn covers a text answer. Sven decided on the early
@@ -1218,7 +1246,7 @@ finding. All were accepted:
   corpus test, a mutation check, more schemars shapes, and CI tests for the early error and the
   Bedrock `rebuild` (R2.8).
 - **Probe evidence:** the case files and runners are committed; the runners record the body, the
-  `stop_reason` and the request ID (R2.1).
+  `stop_reason` and, on the direct API, the request ID (R2.1).
 - **MINOR findings:** annotation order, pointers, step order with `$id`, draft semantics, subschema
   positions, `oneOf` beside `anyOf`, an incremental size budget with the keyword `size`, the cost
   on forced handles, determinism, the map wording, the copy-sync script in the `fmt` job, the
