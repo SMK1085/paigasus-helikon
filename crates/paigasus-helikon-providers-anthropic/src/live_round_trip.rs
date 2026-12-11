@@ -15,6 +15,9 @@
 //! text block after it does not, also directly after the thinking block and as
 //! the last block of the message.
 //!
+//! Run only the internally tagged enum test (SMA-848):
+//! `ANTHROPIC_API_KEY=... cargo test -p paigasus-helikon-providers-anthropic --lib -- --ignored live_internally_tagged_enum_native`
+//!
 //! The tests live in `src/` so that they can call `build_body`. No assertion
 //! message holds a signature or a redacted value. A message holds lengths and
 //! counts only.
@@ -1119,5 +1122,63 @@ async fn live_rule_b_learns() {
             OutputPath::Native,
             "{label}: the handle did not learn the native path"
         );
+    }
+}
+
+/// A struct inside a newtype variant of `LedgerEntry`.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct Money {
+    amount: f64,
+    currency: String,
+}
+
+/// An internally tagged enum. `schemars` emits a `oneOf` whose branches have
+/// a `$ref` beside `properties`, the ref composition of the schema rewrite.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(tag = "type")]
+enum LedgerEntry {
+    Deposit(Money),
+    Transfer {
+        from: String,
+        to: String,
+        amount: f64,
+    },
+}
+
+/// The `schemars` schema of an internally tagged enum must reach the native
+/// path and come back as a value of the enum.
+#[tokio::test]
+#[ignore]
+async fn live_internally_tagged_enum_native() {
+    if !has_key() {
+        return;
+    }
+    let schema =
+        serde_json::to_value(schemars::schema_for!(LedgerEntry)).expect("the schema serializes");
+    for (config, thinking) in thinking_configs() {
+        let label = format!("internally tagged enum [{config}]");
+        let model = structured_model("claude-sonnet-5-5", thinking);
+        let request = structured_request(
+            "Record a deposit of 100 USD as a ledger entry.",
+            paigasus_helikon_core::ResponseFormat::JsonSchema {
+                name: "ledger_entry".into(),
+                schema: schema.clone(),
+                strict: true,
+            },
+            thinking,
+        );
+        let text = collect_text(&model, request, &label).await;
+        let parsed: LedgerEntry = parse_output(&text, &label);
+        match parsed {
+            LedgerEntry::Deposit(money) => {
+                assert!(!money.currency.is_empty(), "{label}: the currency is empty");
+                let _ = money.amount;
+            }
+            LedgerEntry::Transfer { from, to, amount } => panic!(
+                "{label}: expected a deposit, got a transfer (from {} bytes, to {} bytes, amount {amount})",
+                from.len(),
+                to.len()
+            ),
+        }
     }
 }

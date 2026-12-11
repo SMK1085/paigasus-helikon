@@ -20,6 +20,14 @@
 //! # and, in the lib target: live_rule_b_learns_native_output_after_rejection
 //! ```
 //!
+//! Run only the internally tagged enum test (SMA-848):
+//! ```sh
+//! AWS_PROFILE=maip-dev-admin AWS_DEFAULT_REGION=us-east-1 \
+//! BEDROCK_MODEL_ID=global.anthropic.claude-sonnet-5-5 \
+//! cargo test -p paigasus-helikon-providers-bedrock --test live native_output_internally_tagged_enum \
+//!   -- --ignored --nocapture
+//! ```
+//!
 //! ## Native memory tool (SMA-844)
 //!
 //! Run only these. Use Sonnet 4.6 (forced-choice path) and Sonnet 5.5 (native path):
@@ -470,6 +478,60 @@ async fn native_output_schemars_style_schema() {
         v["count"].is_u64(),
         "count must be a non-negative integer: {v}"
     );
+}
+
+/// A struct inside a newtype variant of `LedgerEntry`.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct Money {
+    amount: f64,
+    currency: String,
+}
+
+/// An internally tagged enum. `schemars` emits a `oneOf` whose branches have
+/// a `$ref` beside `properties`, the ref composition of the schema rewrite.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(tag = "type")]
+enum LedgerEntry {
+    Deposit(Money),
+    Transfer {
+        from: String,
+        to: String,
+        amount: f64,
+    },
+}
+
+/// The `schemars` schema of an internally tagged enum must work on the native
+/// output path and come back as a value of the enum.
+#[tokio::test]
+#[ignore]
+async fn native_output_internally_tagged_enum() {
+    let Some(model_id) = skip_if_missing_env() else {
+        return;
+    };
+    if !is_anthropic(&model_id) {
+        eprintln!("[live] {model_id} is not an Anthropic model — skipping");
+        return;
+    }
+    let mut req = ModelRequest::new();
+    req.messages = vec![user("Record a deposit of 100 USD as a ledger entry.")];
+    req.model_settings.response_format = Some(ResponseFormat::JsonSchema {
+        name: "LedgerEntry".to_owned(),
+        schema: serde_json::to_value(schemars::schema_for!(LedgerEntry))
+            .expect("the schema serializes"),
+        strict: false,
+    });
+    let v = collect_json(&model_id, req).await;
+    let parsed: LedgerEntry = serde_json::from_value(v.clone())
+        .unwrap_or_else(|e| panic!("the output must deserialize into LedgerEntry ({e}): {v}"));
+    match parsed {
+        LedgerEntry::Deposit(money) => {
+            assert!(!money.currency.is_empty(), "the currency is empty: {v}");
+            let _ = money.amount;
+        }
+        LedgerEntry::Transfer { from, to, amount } => {
+            panic!("expected a deposit, got a transfer from {from} to {to} of {amount}: {v}")
+        }
+    }
 }
 
 /// A finalizing turn after a tool round, with no tools in the request, must

@@ -31,6 +31,7 @@ base64                 = { workspace = true }
 
 [dev-dependencies]
 futures-util = { workspace = true }
+schemars     = { workspace = true }
 insta        = { workspace = true, features = ["json", "yaml"] }
 tokio        = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 tracing-subscriber = { workspace = true }
