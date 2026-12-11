@@ -556,3 +556,118 @@ async fn live_haiku_thinking_with_json_schema() {
         text.len()
     );
 }
+
+/// Every case of the `schemars` corpus must pass the real API as a closed
+/// schema. The value must be accepted by S' and by `relax(S)`, and must
+/// deserialize into the Rust type. The check uses `relax(S)`, not S: the model
+/// can break a limit that the transform removed (difference 1), and the API
+/// does not enforce the removed limit.
+///
+/// Run: `BEDROCK_MODEL_ID=global.anthropic.claude-sonnet-5-5 cargo test -p
+/// paigasus-helikon-providers-bedrock --lib live_native_corpus -- --ignored
+/// --nocapture`. The model starts with the forced-tool path (rule A off), as in
+/// `live_rule_b_learns_native_output_after_rejection`, and learns the native
+/// path after one rejection.
+#[tokio::test]
+#[ignore]
+async fn live_native_corpus() {
+    use crate::policy::{ForcedChoicePolicy, OutputPath};
+    use crate::translate::native_schema::corpus::corpus;
+    use crate::translate::native_schema::equiv::relax;
+    use crate::translate::native_schema::native_output_schema;
+
+    let id = match std::env::var("BEDROCK_MODEL_ID") {
+        Ok(v) if !v.is_empty() => v,
+        _ => {
+            eprintln!("skipped: set BEDROCK_MODEL_ID");
+            return;
+        }
+    };
+    let family = crate::ModelFamily::from_model_id(&id);
+    if family != crate::ModelFamily::Anthropic {
+        eprintln!("skipped: {id} is not an Anthropic model");
+        return;
+    }
+    let mut model = BedrockModel::from_env(&id).await.expect("from_env");
+    model.policy = Arc::new(ForcedChoicePolicy::without_static_rule(family));
+
+    let mut failures: Vec<String> = Vec::new();
+    for case in corpus() {
+        let label = format!("corpus case {}", case.name);
+        let native = native_output_schema(&case.schema)
+            .unwrap_or_else(|e| panic!("{label}: the transform fails: {e}"));
+        let mut request = ModelRequest::new();
+        request.messages = vec![Item::UserMessage {
+            content: vec![ContentPart::Text {
+                text: "Give one example value of the schema. Use short, plain values.".into(),
+            }],
+        }];
+        request.model_settings.response_format = Some(ResponseFormat::JsonSchema {
+            name: "corpus_case".into(),
+            schema: case.schema.clone(),
+            strict: false,
+        });
+        request.model_settings.max_output_tokens = Some(2000);
+        let mut stream = match model.invoke(request, CancellationToken::new()).await {
+            Ok(stream) => stream,
+            Err(e) => {
+                failures.push(format!("{label}: invoke failed: {e}"));
+                continue;
+            }
+        };
+        let mut text = String::new();
+        let mut finish = None;
+        let mut error = None;
+        while let Some(event) = stream.next().await {
+            match event {
+                Ok(ModelEvent::TokenDelta { text: delta }) => text.push_str(&delta),
+                Ok(ModelEvent::Finish { reason }) => finish = Some(reason),
+                Ok(_) => {}
+                Err(e) => {
+                    error = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+        if let Some(e) = error {
+            failures.push(format!("{label}: stream error: {e}\nS': {}", native.schema));
+            continue;
+        }
+        if matches!(finish, Some(FinishReason::Length)) {
+            failures.push(format!("{label}: the finish reason is Length"));
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            failures.push(format!(
+                "{label}: the text ({} bytes) is not JSON",
+                text.len()
+            ));
+            continue;
+        };
+        let accepts = |schema: &serde_json::Value| {
+            jsonschema::validator_for(schema)
+                .map(|v| v.is_valid(&value))
+                .unwrap_or(false)
+        };
+        if !accepts(&native.schema) {
+            failures.push(format!("{label}: S' rejects the value {value}"));
+        } else if !accepts(&relax(&case.schema)) {
+            failures.push(format!("{label}: relax(S) rejects the value {value}"));
+        } else if !(case.deserializes)(&value) {
+            failures.push(format!("{label}: the value {value} does not deserialize"));
+        } else {
+            eprintln!("[live] {label}: ok ({} bytes)", text.len());
+        }
+    }
+    assert_eq!(
+        model.policy.path(),
+        OutputPath::Native,
+        "one classified rejection must set the learned flag"
+    );
+    assert!(
+        failures.is_empty(),
+        "{} corpus case(s) failed:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}

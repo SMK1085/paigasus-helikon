@@ -30,10 +30,10 @@
 mod check;
 mod close;
 #[cfg(test)]
-mod corpus;
+pub(crate) mod corpus;
 mod distribute;
 #[cfg(test)]
-mod equiv;
+pub(crate) mod equiv;
 mod error;
 mod input;
 mod merge;

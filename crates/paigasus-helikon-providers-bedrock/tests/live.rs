@@ -28,6 +28,15 @@
 //!   -- --ignored --nocapture
 //! ```
 //!
+//! Run the closed-schema tests (SMA-848):
+//! ```sh
+//! AWS_PROFILE=maip-dev-admin AWS_DEFAULT_REGION=us-east-1 \
+//! BEDROCK_MODEL_ID=global.anthropic.claude-sonnet-5-5 \
+//! cargo test -p paigasus-helikon-providers-bedrock --test live native_output_ \
+//!   -- --ignored --nocapture
+//! # and, in the lib target: live_native_corpus
+//! ```
+//!
 //! ## Native memory tool (SMA-844)
 //!
 //! Run only these. Use Sonnet 4.6 (forced-choice path) and Sonnet 5.5 (native path):
@@ -399,8 +408,17 @@ async fn structured_output_synthesis() {
 }
 
 /// Send `req`, collect the text deltas, assert no stream error, parse as JSON.
-async fn collect_json(model_id: &str, mut req: ModelRequest) -> serde_json::Value {
-    req.model_settings.max_output_tokens = Some(256);
+async fn collect_json(model_id: &str, req: ModelRequest) -> serde_json::Value {
+    collect_json_max(model_id, req, 256).await
+}
+
+/// Like `collect_json`, with the output token limit `max_tokens`.
+async fn collect_json_max(
+    model_id: &str,
+    mut req: ModelRequest,
+    max_tokens: u32,
+) -> serde_json::Value {
+    req.model_settings.max_output_tokens = Some(max_tokens);
     let model = BedrockModel::from_env(model_id)
         .await
         .expect("from_env should succeed");
@@ -531,6 +549,132 @@ async fn native_output_internally_tagged_enum() {
         LedgerEntry::Transfer { from, to, amount } => {
             panic!("expected a deposit, got a transfer from {from} to {to} of {amount}: {v}")
         }
+    }
+}
+
+/// A struct with a flattened struct and a flattened internally tagged enum.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct FlatEntry {
+    id: String,
+    #[serde(flatten)]
+    detail: FlatDetail,
+    #[serde(flatten)]
+    entry: FlatKind,
+}
+
+/// The flattened struct of `FlatEntry`.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct FlatDetail {
+    note: String,
+    count: Option<u32>,
+}
+
+/// The flattened internally tagged enum of `FlatEntry`.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(tag = "kind")]
+enum FlatKind {
+    Deposit { amount: f64 },
+    Withdrawal { amount: f64, reason: String },
+}
+
+/// A flattened struct and a flattened internally tagged enum must work on the
+/// native output path as a closed schema.
+#[tokio::test]
+#[ignore]
+async fn native_output_flattened_struct_and_enum() {
+    let Some(model_id) = skip_if_missing_env() else {
+        return;
+    };
+    if !is_anthropic(&model_id) {
+        eprintln!("[live] {model_id} is not an Anthropic model — skipping");
+        return;
+    }
+    let mut req = ModelRequest::new();
+    req.messages = vec![user(
+        "Record entry e1 with the note \"rent\" as a deposit of 100.",
+    )];
+    req.model_settings.response_format = Some(ResponseFormat::JsonSchema {
+        name: "FlatEntry".to_owned(),
+        schema: serde_json::to_value(schemars::schema_for!(FlatEntry))
+            .expect("the schema serializes"),
+        strict: false,
+    });
+    let v = collect_json_max(&model_id, req, 2000).await;
+    let parsed: FlatEntry = serde_json::from_value(v.clone())
+        .unwrap_or_else(|e| panic!("the output must deserialize into FlatEntry ({e}): {v}"));
+    assert!(!parsed.id.is_empty(), "the id is empty: {v}");
+    assert!(!parsed.detail.note.is_empty(), "the note is empty: {v}");
+    let _ = parsed.detail.count;
+    match parsed.entry {
+        FlatKind::Deposit { amount } => {
+            let _ = amount;
+        }
+        FlatKind::Withdrawal { amount, reason } => {
+            panic!("expected a deposit, got a withdrawal of {amount} ({reason}): {v}")
+        }
+    }
+}
+
+/// An adjacently tagged enum. A variant that the test does not expect has
+/// fields that no code reads.
+#[allow(dead_code)]
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(tag = "t", content = "c")]
+enum Adjacent {
+    Number(u32),
+    Text { value: String },
+}
+
+/// An externally tagged enum.
+#[allow(dead_code)]
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+enum External {
+    Credit,
+    Debit { amount: f64 },
+}
+
+/// The result type of the externally and adjacently tagged test.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct TaggedPair {
+    adjacent: Adjacent,
+    external: External,
+}
+
+/// An adjacently and an externally tagged enum must work on the native output
+/// path and come back as values.
+#[tokio::test]
+#[ignore]
+async fn native_output_adjacently_and_externally_tagged() {
+    let Some(model_id) = skip_if_missing_env() else {
+        return;
+    };
+    if !is_anthropic(&model_id) {
+        eprintln!("[live] {model_id} is not an Anthropic model — skipping");
+        return;
+    }
+    let mut req = ModelRequest::new();
+    req.messages = vec![user(
+        "Give the adjacent value as the number 7 and the external value as a debit of 12.5.",
+    )];
+    req.model_settings.response_format = Some(ResponseFormat::JsonSchema {
+        name: "TaggedPair".to_owned(),
+        schema: serde_json::to_value(schemars::schema_for!(TaggedPair))
+            .expect("the schema serializes"),
+        strict: false,
+    });
+    let v = collect_json_max(&model_id, req, 2000).await;
+    let parsed: TaggedPair = serde_json::from_value(v.clone())
+        .unwrap_or_else(|e| panic!("the output must deserialize into TaggedPair ({e}): {v}"));
+    assert!(
+        matches!(parsed.adjacent, Adjacent::Number(7)),
+        "expected the adjacent number 7: {v}"
+    );
+    match parsed.external {
+        External::Debit { amount } => assert!(
+            (amount - 12.5).abs() < 1e-9,
+            "expected a debit of 12.5: {v}"
+        ),
+        External::Credit => panic!("expected a debit, got a credit: {v}"),
     }
 }
 

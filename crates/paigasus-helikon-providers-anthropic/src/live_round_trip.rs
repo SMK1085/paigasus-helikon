@@ -18,6 +18,11 @@
 //! Run only the internally tagged enum test (SMA-848):
 //! `ANTHROPIC_API_KEY=... cargo test -p paigasus-helikon-providers-anthropic --lib -- --ignored live_internally_tagged_enum_native`
 //!
+//! Run the closed-schema tests (SMA-848), each with its own filter:
+//! `ANTHROPIC_API_KEY=... cargo test -p paigasus-helikon-providers-anthropic --lib -- --ignored --nocapture live_flattened_struct_and_enum_native`
+//! `... live_adjacently_and_externally_tagged_native`
+//! `... live_native_corpus`
+//!
 //! The tests live in `src/` so that they can call `build_body`. No assertion
 //! message holds a signature or a redacted value. A message holds lengths and
 //! counts only.
@@ -1181,4 +1186,222 @@ async fn live_internally_tagged_enum_native() {
             ),
         }
     }
+}
+
+/// A struct with a flattened struct and a flattened internally tagged enum.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct FlatEntry {
+    id: String,
+    #[serde(flatten)]
+    detail: FlatDetail,
+    #[serde(flatten)]
+    entry: FlatKind,
+}
+
+/// The flattened struct of `FlatEntry`.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct FlatDetail {
+    note: String,
+    count: Option<u32>,
+}
+
+/// The flattened internally tagged enum of `FlatEntry`.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(tag = "kind")]
+enum FlatKind {
+    Deposit { amount: f64 },
+    Withdrawal { amount: f64, reason: String },
+}
+
+/// A flattened struct and a flattened internally tagged enum must reach the
+/// native path as a closed schema and come back as a value of the struct.
+#[tokio::test]
+#[ignore]
+async fn live_flattened_struct_and_enum_native() {
+    if !has_key() {
+        return;
+    }
+    let schema =
+        serde_json::to_value(schemars::schema_for!(FlatEntry)).expect("the schema serializes");
+    for (config, thinking) in thinking_configs() {
+        let label = format!("flattened struct and enum [{config}]");
+        let model = structured_model("claude-sonnet-5-5", thinking);
+        let mut request = structured_request(
+            "Record entry e1 with the note \"rent\" as a deposit of 100.",
+            paigasus_helikon_core::ResponseFormat::JsonSchema {
+                name: "flat_entry".into(),
+                schema: schema.clone(),
+                strict: true,
+            },
+            thinking,
+        );
+        request.model_settings.max_output_tokens = Some(2000);
+        let text = collect_text(&model, request, &label).await;
+        let parsed: FlatEntry = parse_output(&text, &label);
+        assert!(!parsed.id.is_empty(), "{label}: the id is empty");
+        assert!(!parsed.detail.note.is_empty(), "{label}: the note is empty");
+        let _ = parsed.detail.count;
+        match parsed.entry {
+            FlatKind::Deposit { amount } => {
+                let _ = amount;
+            }
+            FlatKind::Withdrawal { amount, reason } => panic!(
+                "{label}: expected a deposit, got a withdrawal (amount {amount}, reason {} bytes)",
+                reason.len()
+            ),
+        }
+    }
+}
+
+/// An adjacently tagged enum. A variant that the test does not expect has
+/// fields that no code reads.
+#[allow(dead_code)]
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(tag = "t", content = "c")]
+enum Adjacent {
+    Number(u32),
+    Text { value: String },
+}
+
+/// An externally tagged enum.
+#[allow(dead_code)]
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+enum External {
+    Credit,
+    Debit { amount: f64 },
+}
+
+/// The result type of the externally and adjacently tagged test.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct TaggedPair {
+    adjacent: Adjacent,
+    external: External,
+}
+
+/// An adjacently and an externally tagged enum must come back as values.
+#[tokio::test]
+#[ignore]
+async fn live_adjacently_and_externally_tagged_native() {
+    if !has_key() {
+        return;
+    }
+    let schema =
+        serde_json::to_value(schemars::schema_for!(TaggedPair)).expect("the schema serializes");
+    for (config, thinking) in thinking_configs() {
+        let label = format!("adjacently and externally tagged [{config}]");
+        let model = structured_model("claude-sonnet-5-5", thinking);
+        let mut request = structured_request(
+            "Give the adjacent value as the number 7 and the external value as a debit of 12.5.",
+            paigasus_helikon_core::ResponseFormat::JsonSchema {
+                name: "tagged_pair".into(),
+                schema: schema.clone(),
+                strict: true,
+            },
+            thinking,
+        );
+        request.model_settings.max_output_tokens = Some(2000);
+        let text = collect_text(&model, request, &label).await;
+        let parsed: TaggedPair = parse_output(&text, &label);
+        assert!(
+            matches!(parsed.adjacent, Adjacent::Number(7)),
+            "{label}: expected the adjacent number 7"
+        );
+        assert!(
+            matches!(parsed.external, External::Debit { amount } if (amount - 12.5).abs() < 1e-9),
+            "{label}: expected the external debit of 12.5"
+        );
+    }
+}
+
+/// Every case of the `schemars` corpus must pass the real API as a closed
+/// schema. The value must be accepted by S' and by `relax(S)`, and must
+/// deserialize into the Rust type. The check uses `relax(S)`, not S: the model
+/// can break a limit that the transform removed (difference 1), and the API
+/// does not enforce the removed limit.
+#[tokio::test]
+#[ignore]
+async fn live_native_corpus() {
+    use crate::translate::native_schema::corpus::corpus;
+    use crate::translate::native_schema::equiv::relax;
+    use crate::translate::native_schema::native_output_schema;
+
+    if !has_key() {
+        return;
+    }
+    let model = structured_model("claude-sonnet-5-5", ExtendedThinking::Disabled);
+    let mut failures: Vec<String> = Vec::new();
+    for case in corpus() {
+        let label = format!("corpus case {}", case.name);
+        let native = native_output_schema(&case.schema)
+            .unwrap_or_else(|e| panic!("{label}: the transform fails: {e}"));
+        let mut request = ModelRequest::new();
+        request.messages = vec![Item::UserMessage {
+            content: vec![ContentPart::Text {
+                text: "Give one example value of the schema. Use short, plain values.".into(),
+            }],
+        }];
+        request.model_settings.response_format =
+            Some(paigasus_helikon_core::ResponseFormat::JsonSchema {
+                name: "corpus_case".into(),
+                schema: case.schema.clone(),
+                strict: true,
+            });
+        request.model_settings.max_output_tokens = Some(2000);
+        let mut stream = match model.invoke(request, CancellationToken::new()).await {
+            Ok(stream) => stream,
+            Err(e) => {
+                failures.push(format!("{label}: invoke failed: {e}"));
+                continue;
+            }
+        };
+        let mut text = String::new();
+        let mut finish = None;
+        let mut error = None;
+        while let Some(event) = stream.next().await {
+            match event {
+                Ok(ModelEvent::TokenDelta { text: delta }) => text.push_str(&delta),
+                Ok(ModelEvent::Finish { reason }) => finish = Some(reason),
+                Ok(_) => {}
+                Err(e) => {
+                    error = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+        if let Some(e) = error {
+            failures.push(format!("{label}: stream error: {e}\nS': {}", native.schema));
+            continue;
+        }
+        if matches!(finish, Some(FinishReason::Length)) {
+            failures.push(format!("{label}: the finish reason is Length"));
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            failures.push(format!(
+                "{label}: the text ({} bytes) is not JSON",
+                text.len()
+            ));
+            continue;
+        };
+        let accepts = |schema: &serde_json::Value| {
+            jsonschema::validator_for(schema)
+                .map(|v| v.is_valid(&value))
+                .unwrap_or(false)
+        };
+        if !accepts(&native.schema) {
+            failures.push(format!("{label}: S' rejects the value {value}"));
+        } else if !accepts(&relax(&case.schema)) {
+            failures.push(format!("{label}: relax(S) rejects the value {value}"));
+        } else if !(case.deserializes)(&value) {
+            failures.push(format!("{label}: the value {value} does not deserialize"));
+        } else {
+            eprintln!("[live] {label}: ok ({} bytes)", text.len());
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} corpus case(s) failed:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
