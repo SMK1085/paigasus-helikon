@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01CLqmqvmBaZSJLM486qkSR9",
+  "agent_id": "a1e9c337d4b919d2d",
+  "task_description": "Review Task 8 (spec + quality)",
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 104774,
+    "cache_read_tokens": 665669,
+    "output_tokens": 10117,
+    "api_call_count": 8
+  },
+  "started_at": "2026-12-11T22:31:45.9385+01:00",
+  "completed_at": "2026-12-11T22:33:27.430705+01:00"
+}
