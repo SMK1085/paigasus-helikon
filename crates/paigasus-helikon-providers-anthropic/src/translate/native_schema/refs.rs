@@ -21,6 +21,7 @@ use serde_json::Value;
 
 use super::error::{Budget, UnsupportedSchema, REMEDY_RECURSION};
 use super::input::{escape, resolve, unescape};
+use super::merge::merge_all_of;
 use super::node::{parse, JsonType, Mark, Node, Ref};
 
 /// The cache of `$ref` targets in their pre-close form.
@@ -33,6 +34,8 @@ pub(super) struct Defs<'a> {
     cache: BTreeMap<String, Node>,
     /// The number of targets that were read into the cache.
     expansions: usize,
+    /// The targets that are being read, for the recursion defense.
+    reading: BTreeSet<String>,
 }
 
 impl<'a> Defs<'a> {
@@ -43,17 +46,26 @@ impl<'a> Defs<'a> {
             draft07,
             cache: BTreeMap::new(),
             expansions: 0,
+            reading: BTreeSet::new(),
         }
     }
 
-    /// The cached pre-close form of the target `target`. Read it on first use.
-    fn form(&mut self, target: &str) -> Result<&Node, UnsupportedSchema> {
+    /// The cached pre-close form of the target `target`. Read it on first use. The merges of
+    /// the form count against the runaway guard.
+    fn form(&mut self, target: &str, budget: &mut Budget) -> Result<&Node, UnsupportedSchema> {
         if !self.cache.contains_key(target) {
-            // Step 0 rejects a ref that does not resolve; this is a defense.
-            let v = resolve(self.root, target)
+            // Step 0 rejects a recursive ref and a ref that does not resolve; these are defenses.
+            if !self.reading.insert(target.to_owned()) {
+                return Err(UnsupportedSchema::new("$ref", target, REMEDY_RECURSION));
+            }
+            let root = self.root;
+            let v = resolve(root, target)
                 .ok_or_else(|| UnsupportedSchema::new("$ref", target, REMEDY_RECURSION))?;
-            // Steps 1 to 5. Only step 1 exists so far; the later tasks add `normalize`.
-            let n = parse(self.root, v, target, self.draft07);
+            // Steps 1 to 5. Steps 1 and 3 exist so far; Task 7 replaces the merge with
+            // `normalize`.
+            let n = parse(root, v, target, self.draft07);
+            let n = merge_all_of(n, self, budget)?;
+            self.reading.remove(target);
             self.cache.insert(target.to_owned(), n);
             self.expansions += 1;
         }
@@ -67,7 +79,7 @@ impl<'a> Defs<'a> {
         r: &Ref,
         budget: &mut Budget,
     ) -> Result<Node, UnsupportedSchema> {
-        let n = self.form(&r.target)?.clone();
+        let n = self.form(&r.target, budget)?.clone();
         budget.add(n.count())?;
         Ok(n)
     }
@@ -84,7 +96,8 @@ impl<'a> Defs<'a> {
 pub(super) struct Kept {
     /// `"$defs"` or `"definitions"`.
     pub(super) keyword: &'static str,
-    /// The entries, keyed by the decoded name, each in pre-close form.
+    /// The entries, keyed by the decoded name, each already finished (its own `$ref`s are kept
+    /// or inlined).
     pub(super) entries: BTreeMap<String, Node>,
 }
 
@@ -193,7 +206,7 @@ impl Finisher<'_, '_> {
         let mut seen = BTreeSet::new();
         let mut target = r.target.clone();
         loop {
-            let form = self.defs.form(&target)?;
+            let form = self.defs.form(&target, self.budget)?;
             match &form.reference {
                 Some(next) if seen.insert(target.clone()) => target = next.target.clone(),
                 Some(_) => return Ok(Mark::Schema),
@@ -364,11 +377,12 @@ mod tests {
         let v = out(json!({"type":"object","properties":{
             "a":{"$ref":"#/$defs/M","description":"field"},
             "b":{"allOf":[{"$ref":"#/$defs/M"}]}},"$defs":{"M":money()}}));
+        // `upto(s, 2)` merges `allOf` (Task 6), so the inlined target is merged into the node.
         assert_eq!(
             v["properties"]["a"],
-            json!({"description":"field","allOf":[money()]})
+            json!({"description":"field","type":"object","properties":{"x":{"type":"string"}}})
         );
-        assert_eq!(v["properties"]["b"], json!({"allOf":[money()]}));
+        assert_eq!(v["properties"]["b"], money());
         assert!(v.get("$defs").is_none());
     }
     #[test]

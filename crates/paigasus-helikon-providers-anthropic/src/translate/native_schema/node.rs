@@ -283,7 +283,7 @@ impl Node {
     }
 
     /// Return `true` when the node has no value keyword and no `anyOf` source.
-    fn only_annotations(&self) -> bool {
+    pub(super) fn only_annotations(&self) -> bool {
         !self.has_value_keywords() && self.any_of.is_empty()
     }
 }

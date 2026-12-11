@@ -1,5 +1,5 @@
 //! The closed-schema transform (R2.4). `transform` runs only step 0 so far; the test helper
-//! `upto` runs steps 0 to 2.
+//! `upto` runs steps 0 to 3.
 
 use serde_json::Value;
 
@@ -9,6 +9,8 @@ use super::error::UnsupportedSchema;
 use super::input::check_input;
 #[cfg(test)]
 use super::input::is_draft07;
+#[cfg(test)]
+use super::merge::merge_all_of;
 #[cfg(test)]
 use super::node::{parse, to_value};
 #[cfg(test)]
@@ -37,8 +39,9 @@ pub(super) struct Report {
 /// Test helper: run the transform up to and including step `last_step`, then serialize.
 ///
 /// `last_step == 1` runs step 0 (`check_input`), then step 1 (`parse`) from the root at `#`, then
-/// `to_value`. `last_step == 2` also runs step 2 (`finish`) and writes the kept entries under the
-/// root. Later tasks add steps 5 and 8.
+/// `to_value`. `last_step == 2` also runs step 3 (`merge_all_of`, bottom-up) and then step 2
+/// (`finish`), and writes the kept entries under the root. Task 7 replaces the merge with
+/// `normalize`; later tasks add step 8.
 ///
 /// # Panics
 ///
@@ -52,7 +55,9 @@ pub(super) fn upto(schema: &Value, last_step: u8) -> Result<(Value, Report), Uns
         1 => Ok((to_value(&root), Report::default())),
         2 => {
             let mut defs = Defs::new(schema, draft07);
-            let (root, kept) = finish(root, &mut defs, &mut Budget::new())?;
+            let mut budget = Budget::new();
+            let root = merge_all_of(root, &mut defs, &mut budget)?;
+            let (root, kept) = finish(root, &mut defs, &mut budget)?;
             let mut v = to_value(&root);
             if !kept.entries.is_empty() {
                 let entries = kept

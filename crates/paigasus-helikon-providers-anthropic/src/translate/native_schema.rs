@@ -99,6 +99,8 @@ mod error;
 #[cfg_attr(not(test), allow(dead_code))]
 mod input;
 #[cfg_attr(not(test), allow(dead_code))]
+mod merge;
+#[cfg_attr(not(test), allow(dead_code))]
 mod node;
 #[cfg_attr(not(test), allow(dead_code))]
 mod pipeline;
