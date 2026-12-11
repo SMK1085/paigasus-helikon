@@ -165,7 +165,10 @@ pub(super) struct Ref {
 /// One `anyOf` or `oneOf` of the input.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Source {
-    /// The input keyword: `"anyOf"` or `"oneOf"`.
+    /// `"anyOf"` or `"oneOf"`. After step 1 it is the input keyword. It is also the overlap
+    /// marker of step 5: `"oneOf"` means that the branches cannot overlap. The `anyOf` that a
+    /// distribution makes is `"oneOf"` only when every source of the product was exclusive, so on
+    /// a distributed source it is not the input keyword. The output always writes `anyOf`.
     pub(super) keyword: &'static str,
     /// The branches, in input order.
     pub(super) branches: Vec<Node>,

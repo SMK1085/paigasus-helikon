@@ -556,6 +556,14 @@ mod tests {
         // member, so each is a source of the parent, not `Any`.
         let s = serde_json::to_value(schemars::schema_for!(Two)).unwrap();
         assert!(s["allOf"][0]["anyOf"][1] == json!({}), "{s}");
+        // After step 8, each of the 6 branches is typed and closed.
+        let (v8, _) = upto(&s, 8).unwrap();
+        let closed = leaves(&v8);
+        assert_eq!(closed.len(), 6, "{v8}");
+        for b in &closed {
+            assert_eq!(b["type"], json!("object"), "{v8}");
+            assert_eq!(b["additionalProperties"], json!(false), "{v8}");
+        }
         let (v, removed) = n5(s).unwrap();
         assert!(removed.is_empty());
         let keys: Vec<Vec<String>> = leaves(&v).iter().map(names).collect();

@@ -1,22 +1,18 @@
-//! The closed-schema transform (R2.4). `transform` runs only step 0 so far; the test helper
-//! `upto` runs steps 0 to 5.
+//! The closed-schema transform (R2.4). `transform` runs steps 0 to 8 so far; the test helper
+//! `upto` runs steps 0 to 1, 2, 5 or 8.
 
 use serde_json::Value;
 
-#[cfg(test)]
+use super::close::{close, Position};
 use super::distribute::normalize;
-#[cfg(test)]
 use super::error::Budget;
 use super::error::UnsupportedSchema;
 use super::input::check_input;
-#[cfg(test)]
 use super::input::is_draft07;
 #[cfg(test)]
 use super::merge::merge_all_of;
-#[cfg(test)]
-use super::node::{parse, to_value};
-#[cfg(test)]
-use super::refs::{finish, Defs};
+use super::node::{parse, to_value, Node};
+use super::refs::{finish, Defs, Kept};
 
 /// The transform result (R2.7).
 #[derive(Debug, Clone, PartialEq)]
@@ -46,48 +42,81 @@ pub(super) struct Report {
 /// targets that it reads come from the `Defs` cache, so they are already normalized (steps 3 and
 /// 5), while the root has only step 3. `last_step == 5`
 /// runs steps 3 and 5 to a fixpoint (`normalize`) in place of `merge_all_of`, and its report has
-/// the removed branches of the root and of the `$ref` targets. Later tasks add step 8.
+/// the removed branches of the root and of the `$ref` targets. `last_step == 8` is the path of
+/// [`transform`]: it also runs steps 6 to 8 (`close`) on the root and on each kept entry.
 ///
 /// # Panics
 ///
 /// Panics for a step that is not implemented yet.
 #[cfg(test)]
 pub(super) fn upto(schema: &Value, last_step: u8) -> Result<(Value, Report), UnsupportedSchema> {
+    match last_step {
+        1 => {
+            check_input(schema)?;
+            let root = parse(schema, schema, "#", is_draft07(schema));
+            Ok((to_value(&root), Report::default()))
+        }
+        2 => {
+            check_input(schema)?;
+            let draft07 = is_draft07(schema);
+            let root = parse(schema, schema, "#", draft07);
+            let mut defs = Defs::new(schema, draft07);
+            let mut budget = Budget::new();
+            let root = merge_all_of(root, &mut defs, &mut budget)?;
+            let (root, kept) = finish(root, &mut defs, &mut budget)?;
+            Ok((serialize(&root, &kept), Report::default()))
+        }
+        5 | 8 => steps(schema, last_step == 8),
+        _ => panic!("upto: step {last_step} is not implemented"),
+    }
+}
+
+/// Steps 0 to 5 and step 2, then steps 6 to 8 when `close_objects` is `true`. Serialize the root
+/// with its kept entries.
+fn steps(schema: &Value, close_objects: bool) -> Result<(Value, Report), UnsupportedSchema> {
     check_input(schema)?;
     let draft07 = is_draft07(schema);
     let root = parse(schema, schema, "#", draft07);
-    match last_step {
-        1 => Ok((to_value(&root), Report::default())),
-        2 | 5 => {
-            let mut defs = Defs::new(schema, draft07);
-            let mut budget = Budget::new();
-            let mut report = Report::default();
-            let root = if last_step == 2 {
-                merge_all_of(root, &mut defs, &mut budget)?
-            } else {
-                normalize(root, &mut defs, &mut budget, &mut report)?
-            };
-            let (root, kept) = finish(root, &mut defs, &mut budget)?;
-            let mut v = to_value(&root);
-            if !kept.entries.is_empty() {
-                let entries = kept
-                    .entries
-                    .iter()
-                    .map(|(name, n)| (name.clone(), to_value(n)))
-                    .collect();
-                if let Value::Object(m) = &mut v {
-                    m.insert(kept.keyword.into(), Value::Object(entries));
-                }
-            }
-            if last_step == 5 {
-                report
-                    .removed_branches
-                    .extend(defs.take_report().removed_branches);
-            }
-            Ok((v, report))
+    let mut defs = Defs::new(schema, draft07);
+    let mut budget = Budget::new();
+    let mut report = Report::default();
+    let root = normalize(root, &mut defs, &mut budget, &mut report)?;
+    let (mut root, mut kept) = finish(root, &mut defs, &mut budget)?;
+    report
+        .removed_branches
+        .extend(defs.take_report().removed_branches);
+    if close_objects {
+        // Step 8 reports its own removed branches after those of step 5.
+        let mut closed = Report::default();
+        root = close(root, Position::Root, &mut closed)?;
+        for entry in kept.entries.values_mut() {
+            let e = std::mem::replace(entry, Node::never("#"));
+            *entry = close(e, Position::Entry, &mut closed)?;
         }
-        _ => panic!("upto: step {last_step} is not implemented"),
+        for p in closed.removed_branches {
+            if !report.removed_branches.contains(&p) {
+                report.removed_branches.push(p);
+            }
+        }
+        report.closed_free_objects = closed.closed_free_objects;
     }
+    Ok((serialize(&root, &kept), report))
+}
+
+/// Serialize `root` and write the kept entries under it.
+fn serialize(root: &Node, kept: &Kept) -> Value {
+    let mut v = to_value(root);
+    if !kept.entries.is_empty() {
+        let entries = kept
+            .entries
+            .iter()
+            .map(|(name, n)| (name.clone(), to_value(n)))
+            .collect();
+        if let Value::Object(m) = &mut v {
+            m.insert(kept.keyword.into(), Value::Object(entries));
+        }
+    }
+    v
 }
 
 /// Transform a raw JSON schema into a closed schema.
@@ -96,11 +125,11 @@ pub(super) fn upto(schema: &Value, last_step: u8) -> Result<(Value, Report), Uns
 ///
 /// Returns [`UnsupportedSchema`] for a schema that native structured output cannot accept.
 pub(crate) fn transform(schema: &Value) -> Result<NativeSchema, UnsupportedSchema> {
-    check_input(schema)?;
+    let (schema, report) = steps(schema, true)?;
     Ok(NativeSchema {
-        schema: schema.clone(),
-        removed_branches: vec![],
-        closed_free_objects: vec![],
+        schema,
+        removed_branches: report.removed_branches,
+        closed_free_objects: report.closed_free_objects,
     })
 }
 
@@ -110,13 +139,14 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn transform_returns_the_input_after_step_0() {
+    fn transform_runs_steps_0_to_8() {
         let s = json!({"type":"object","properties":{"a":{"type":"string"}}});
         let out = transform(&s).unwrap();
         assert_eq!(
             out,
             NativeSchema {
-                schema: s,
+                schema: json!({"type":"object","properties":{"a":{"type":"string"}},
+                    "additionalProperties":false}),
                 removed_branches: vec![],
                 closed_free_objects: vec![]
             }
