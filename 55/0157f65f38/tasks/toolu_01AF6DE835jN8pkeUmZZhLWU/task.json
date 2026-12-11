@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01AF6DE835jN8pkeUmZZhLWU",
+  "agent_id": "a3a1dd3bf28a55afc",
+  "task_description": "Pre-flight scan of the plan",
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 197325,
+    "cache_read_tokens": 647921,
+    "output_tokens": 46090,
+    "api_call_count": 6
+  },
+  "started_at": "2026-12-11T21:19:31.624539+01:00",
+  "completed_at": "2026-12-11T21:24:53.130988+01:00"
+}
