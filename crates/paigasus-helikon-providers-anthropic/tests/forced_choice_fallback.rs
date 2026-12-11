@@ -358,6 +358,16 @@ async fn rule_b_handle_with_map_schema_yields_the_schema_error_after_one_request
     let sent = bodies(&server).await;
     assert_eq!(sent.len(), 1);
     assert!(is_forced(&sent[0]));
+    // The handle learned rule B: the next invoke fails before any request.
+    let mut again = request(vec![]);
+    again.model_settings.response_format = Some(map_format());
+    let err = m
+        .invoke(again, CancellationToken::new())
+        .await
+        .err()
+        .expect("the second invoke must fail early");
+    assert!(err.to_string().starts_with(PREFIX), "{err}");
+    assert_eq!(bodies(&server).await.len(), 1);
 }
 
 #[tokio::test]

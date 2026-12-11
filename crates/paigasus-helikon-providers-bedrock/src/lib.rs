@@ -52,6 +52,20 @@
 //! To recover, remove every part with `provider == PROVIDER_DATA_KEY`. The
 //! reasoning text is stored two times. Data under `"anthropic"` is not sent to
 //! Bedrock.
+//!
+//! # Errors
+//!
+//! Native structured output accepts only closed object schemas. On the native
+//! path, the provider rewrites a `JsonSchema` schema into an equivalent closed
+//! schema. A schema that has no closed form, for example a map
+//! (`HashMap<String, V>`) or a recursive type, gives `ModelError::Other` before
+//! any request is sent. Its message starts with `the output schema has no form
+//! that native structured output accepts:`, followed by the keyword, the
+//! pointer into the schema and a remedy. The provider does not fall back to the
+//! forced tool for this error. On a handle that sends a forced tool choice
+//! first, the forced request goes out as before. If Bedrock rejects its forced
+//! choice, the stream yields the schema error and the provider sends no second
+//! request.
 mod builder;
 mod capabilities;
 mod document;

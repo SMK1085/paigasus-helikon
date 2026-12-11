@@ -4252,6 +4252,7 @@ dependencies = [
  "futures-core",
  "futures-util",
  "insta",
+ "jsonschema",
  "paigasus-helikon-core",
  "schemars",
  "serde",
