@@ -29,14 +29,16 @@
 //! A `const` or `enum` node lists whole values, so the node and every node
 //! below it stay open.
 //!
-//! A local `$ref` inside a node that the rewrite keeps open marks its target
-//! as open. This holds for an `allOf` member, a branch of a flattened node and
-//! a node below `const` or `enum`. The target is a root `$defs` or
-//! `definitions` entry. The target and every node below it stay open. A `$ref`
-//! inside an open target opens its own target too. An entry that no open node
-//! references stays closed, also when a closed node references it. The rewrite
-//! tracks only refs into the root `$defs` and `definitions`. It does not track
-//! `#`, `#/properties/...`, `$anchor` or `$id` refs.
+//! A local `$ref` inside a node that the rewrite keeps open marks its target as
+//! open. This holds for an `allOf` member, a branch of a flattened node and a
+//! node below `const` or `enum`. The target is a root `$defs` or `definitions`
+//! entry. The target and every node below it stay open. A `$ref` inside an open
+//! target opens its own target too.
+//!
+//! An entry that no open node references stays closed, also when a closed node
+//! references it. The rewrite tracks only refs into the root `$defs` and
+//! `definitions`. It does not track `#`, `#/properties/...`, `$anchor` or `$id`
+//! refs.
 //!
 //! A node with a `$ref` and an object keyword (`properties`, `required` or
 //! `type: object`), `allOf` or `anyOf` is a ref composition. The schemars
@@ -47,29 +49,44 @@
 //! `Option<T>`) is not a composition.
 //!
 //! A composition node is an `allOf` node, a flattened node or a ref
-//! composition. Its components are its `allOf` members, its
-//! `anyOf` branches and its own `$ref`. An own property of the node stays open
-//! when a component declares the same name. The property schema and every node
-//! below it stay open. A component declares the names in its `properties`.
-//! It also declares the names in the `properties` of its `allOf`, `anyOf`,
-//! `oneOf` and `$ref` target. The rewrite reads only one level of a `$ref`,
-//! and only a ref to a whole root `$defs` or `definitions` entry.
+//! composition. Its components are its `allOf` members, its `anyOf` branches
+//! and its own `$ref`. An own property of the node stays open when a component
+//! declares the same name. The property schema and every node below it stay
+//! open. A component declares the names in its `properties`. It also declares
+//! the names in the `properties` of its `allOf`, `anyOf`, `oneOf` and `$ref`
+//! target.
 //!
-//! The rewrite does not know the names of a component in these conditions:
-//! the `$ref` does not point to a whole root entry, the entry does not exist,
-//! or the entry has its own `$ref`, `allOf`, `anyOf` or `oneOf`. A component
-//! or an entry with `const` or `enum` lists whole values, so the rewrite does
-//! not know its names either. In these conditions, every part below the node
-//! stays open: its own properties, its `anyOf` branches, its `items` and every
-//! node below them. The `$defs` of the node do not change.
+//! The rewrite reads only one level of a `$ref`, and only a ref to a whole root
+//! `$defs` or `definitions` entry. It does not know the names of a component in
+//! three conditions. The first is a `$ref` that does not point to a whole root
+//! entry. The second is a missing entry. The third is an entry with its own
+//! `$ref`, `allOf`, `anyOf` or `oneOf`. A `const` or `enum` component or entry
+//! lists whole values, so its names are not known either.
+//!
+//! When the names of a component are not known, every part of the value below
+//! the node stays open. These parts are the own properties, the `anyOf`
+//! branches, the `items` and every node below them. The `$defs` of the node do
+//! not change.
 //!
 //! A node with `items` and a `$ref`, `allOf` or `anyOf` is an array
-//! composition. Each part can constrain the items, so the node and its whole
-//! value subtree stay open: its `items`, its `allOf` members, its `anyOf`
-//! branches and every node below them. Its `$ref` target stays open too. An
-//! array without these keywords keeps a closed item schema. A `$ref` or an
-//! `anyOf` inside `items` (the schemars `Vec<Option<T>>`) does not make an
-//! array composition.
+//! composition. Each of these parts can limit the same items. Thus the node
+//! stays open, and every part of its value below it stays open too. These parts
+//! are its `items`, its `allOf` members and its `anyOf` branches. Its `$ref`
+//! target stays open too. A `$ref` or an `anyOf` inside `items` (the schemars
+//! `Vec<Option<T>>`) does not make an array composition.
+//!
+//! A composition node without own `items` can have parts with `items`. Its
+//! `$ref` target, its `allOf` members and one chosen `anyOf` branch apply
+//! together. When two of these have `items`, every part of the value below the
+//! node stays open. Two `anyOf` branches do not count, because only one of them
+//! applies. The rewrite looks into the nested `allOf`, `anyOf` and `oneOf` of a
+//! part, and one level into its `$ref` target.
+//!
+//! An array keeps a closed item schema when no rule in this list keeps it open.
+//!
+//! Known limit: `prefixItems` and `contains` can also limit the items. They do
+//! not make an array composition, so a closed item schema next to them can
+//! reject a valid value.
 //!
 //! An `anyOf` branch keeps a property open when the parent, an `allOf` member
 //! or the own `$ref` target declares the same name. A property that only one
@@ -102,6 +119,7 @@ const REMOVED_KEYWORDS: [&str; 11] = [
 pub(crate) fn native_output_schema(schema: &Value) -> Value {
     let mut ctx = Ctx {
         defs: def_names(schema),
+        def_items: def_items(schema),
         ..Ctx::default()
     };
     let no_shared = BTreeSet::new();
@@ -128,6 +146,50 @@ struct Ctx {
     /// composes further (`$ref`, `allOf`, `anyOf` or `oneOf`) or lists whole
     /// values (`const` or `enum`).
     defs: BTreeMap<String, Option<BTreeSet<String>>>,
+    /// The root definitions that have an own `items`.
+    def_items: BTreeSet<String>,
+}
+
+/// Collect the root `$defs` and `definitions` entries that have an own `items`.
+fn def_items(schema: &Value) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for key in ["$defs", "definitions"] {
+        if let Some(Value::Object(map)) = schema.get(key) {
+            for (name, def) in map {
+                if def.get("items").is_some() {
+                    out.insert(format!("{key}/{name}"));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Return the root definition key when `r` points to a whole root entry.
+fn whole_def_key(r: &str) -> Option<String> {
+    // `#/$defs/<name>` has two slashes. A deeper pointer is not the entry.
+    let whole = r
+        .strip_prefix('#')
+        .and_then(percent_decode)
+        .is_some_and(|f| f.matches('/').count() == 2);
+    ref_target(r).filter(|_| whole)
+}
+
+/// Return `true` when the part `c` has `items`. Look into its `allOf`,
+/// `anyOf` and `oneOf`, and one level into its `$ref` target.
+fn has_items(ctx: &Ctx, c: &Value) -> bool {
+    let Some(obj) = c.as_object() else {
+        return false;
+    };
+    obj.contains_key("items")
+        || obj
+            .get("$ref")
+            .and_then(Value::as_str)
+            .and_then(whole_def_key)
+            .is_some_and(|k| ctx.def_items.contains(&k))
+        || ["allOf", "anyOf", "oneOf"]
+            .iter()
+            .any(|k| parts(obj, k).iter().any(|p| has_items(ctx, p)))
 }
 
 /// Collect the inline property names of each root `$defs` and `definitions`
@@ -162,15 +224,7 @@ fn ref_names(ctx: &Ctx, r: &Value, names: &mut BTreeSet<String>) -> bool {
     let Some(r) = r.as_str() else {
         return false;
     };
-    // `#/$defs/<name>` has two slashes. A deeper pointer is not the entry.
-    let whole = r
-        .strip_prefix('#')
-        .and_then(percent_decode)
-        .is_some_and(|f| f.matches('/').count() == 2);
-    match ref_target(r)
-        .filter(|_| whole)
-        .and_then(|k| ctx.defs.get(&k))
-    {
+    match whole_def_key(r).and_then(|k| ctx.defs.get(&k)) {
         Some(Some(n)) => {
             names.extend(n.iter().cloned());
             true
@@ -357,7 +411,19 @@ fn rewrite(
         let branches_known = parts(&m, "anyOf")
             .iter()
             .all(|p| declared_names(ctx, p, &mut branch_names));
-        names_unknown = !members_known || !branches_known;
+        // The `$ref` target, the `allOf` members and the chosen `anyOf` branch
+        // apply together. When two of them have `items`, each limits the same
+        // items, so every part stays open.
+        let conjunct_items = usize::from(
+            m.get("$ref")
+                .is_some_and(|r| has_items(ctx, &serde_json::json!({ "$ref": r }))),
+        ) + parts(&m, "allOf")
+            .iter()
+            .filter(|p| has_items(ctx, p))
+            .count();
+        let branch_items = parts(&m, "anyOf").iter().any(|p| has_items(ctx, p));
+        let items_composed = conjunct_items + usize::from(branch_items) >= 2;
+        names_unknown = !members_known || !branches_known || items_composed;
         own_shared.extend(
             own.iter()
                 .filter(|k| member_names.contains(*k) || branch_names.contains(*k))
@@ -1284,5 +1350,59 @@ mod tests {
             "$defs":{"B":{"type":"object","properties":{"b":{"type":"string"}}}}}),
         );
         assert!(closed(&out["$defs"]["B"]));
+    }
+
+    fn ox() -> Value {
+        json!({"type":"object","properties":{"x":{}},"required":["x"]})
+    }
+    fn oy() -> Value {
+        json!({"type":"object","properties":{"y":{}},"required":["y"]})
+    }
+
+    #[test]
+    fn array_with_all_of_member_items_stays_open() {
+        let out =
+            native_output_schema(&json!({"type":"array","items":ox(),"allOf":[{"items":oy()}]}));
+        assert!(out["items"].get("additionalProperties").is_none());
+        assert!(out["allOf"][0]["items"]
+            .get("additionalProperties")
+            .is_none());
+    }
+
+    #[test]
+    fn ref_target_items_and_branch_items_stay_open() {
+        // G1 and G10: no own `items`. The target and a branch have `items`.
+        for branch in [json!({"items":oy()}), json!({"type":"array","items":oy()})] {
+            let out = native_output_schema(&json!({"$ref":"#/$defs/T","anyOf":[branch],
+                "$defs":{"T":{"type":"array","items":ox()}}}));
+            assert!(out["anyOf"][0]["items"]
+                .get("additionalProperties")
+                .is_none());
+            assert!(out["$defs"]["T"]["items"]
+                .get("additionalProperties")
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn all_of_member_items_and_branch_items_stay_open() {
+        // G2: no own `items`. An `allOf` member and a branch have `items`.
+        let out = native_output_schema(&json!({"allOf":[{"items":ox()}],"anyOf":[{"items":oy()}]}));
+        assert!(out["anyOf"][0]["items"]
+            .get("additionalProperties")
+            .is_none());
+        assert!(out["allOf"][0]["items"]
+            .get("additionalProperties")
+            .is_none());
+    }
+
+    #[test]
+    fn one_part_with_items_keeps_branch_items_closed() {
+        // Only the branches have `items`. They are alternatives, so the
+        // branch item schema stays closed.
+        let out = native_output_schema(&json!({"allOf":[{"type":"array"}],
+            "anyOf":[{"items":ox()},{"items":oy()}]}));
+        assert!(closed(&out["anyOf"][0]["items"]));
+        assert!(closed(&out["anyOf"][1]["items"]));
     }
 }

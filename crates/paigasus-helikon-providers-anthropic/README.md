@@ -80,7 +80,11 @@ The adapter rewrites the schema for the native path. It makes these changes:
 - It changes `oneOf` to `anyOf`.
 - It removes the keywords that the API does not accept. These are `minimum`, `maximum`, `multipleOf`, `maxItems`, `uniqueItems`, `minItems` above 1, `not`, `if`, `then` and `else`.
 
-The adapter does not add `additionalProperties` inside an `allOf` composition or next to `oneOf` or `anyOf`. A local `$ref` inside any open part keeps its `$defs` target open too. This includes a branch of a flattened node. A node with a `$ref` also stays open and keeps its target open when the node has an object keyword, `allOf` or `anyOf`. The branch of an internally tagged enum has this shape. The adapter tracks only refs into the root `$defs` and `definitions`. In a composition, an own property stays open when an `allOf` member, an `anyOf` branch or a `$ref` target declares the same name. The adapter reads only one level of a `$ref`. When it cannot find the names of a part, every part below the node stays open. An array with `items` beside `allOf`, `anyOf` or a `$ref` stays open with every part below it, and its `$ref` target stays open too.
+The adapter does not add `additionalProperties` inside an `allOf` composition or next to `oneOf` or `anyOf`. A local `$ref` inside any open part keeps its `$defs` target open too. This includes a branch of a flattened node. A node with a `$ref` also stays open and keeps its target open when the node has an object keyword, `allOf` or `anyOf`. The branch of an internally tagged enum has this shape. The adapter tracks only refs into the root `$defs` and `definitions`.
+
+In a composition, an own property stays open when an `allOf` member, an `anyOf` branch or a `$ref` target declares the same name. The adapter reads only one level of a `$ref`. When it cannot find the names of a part, every part of the value below the node stays open. These rules do not open the `$defs` of the node.
+
+An array with `items` beside `allOf`, `anyOf` or a `$ref` stays open with every part of its value. Its `$ref` target stays open too. A composition without own `items` stays open in the same way when two of its parts have `items`. Two `anyOf` branches do not count, because only one of them applies.
 
 The API rejects some schemas, and the adapter cannot rewrite them. These are the shapes:
 
