@@ -305,6 +305,10 @@ fn inline(n: Node, defs: &mut Defs<'_>, budget: &mut Budget) -> Result<Node, Uns
 }
 
 /// Close a member whose `unevaluatedProperties: false` can see only its own properties.
+///
+/// The flag of a member sees only the member's own subtree, so the closed member is exact and the
+/// flag is cleared. A later merge with an `anyOf` of another member is then not an error. The
+/// error stays for a flag beside an `anyOf` in the same member.
 fn seal(n: Node, start: &str) -> Result<Node, UnsupportedSchema> {
     let mut n = n;
     if n.mark == Mark::Schema && n.unevaluated_closed {
@@ -316,6 +320,7 @@ fn seal(n: Node, start: &str) -> Result<Node, UnsupportedSchema> {
             ));
         }
         n.closed = true;
+        n.unevaluated_closed = false;
     }
     Ok(n)
 }
@@ -451,8 +456,13 @@ mod tests {
     }
     #[test]
     fn merge_unevaluated_flag_is_or() {
-        let v = m(json!({"allOf":[{"type":"object"},{"unevaluatedProperties":false}]})).unwrap();
+        // The flag of the node itself sees its `allOf` members: it stays on the merged node.
+        let v = m(json!({"unevaluatedProperties":false,"allOf":[{"type":"object"}]})).unwrap();
         assert_eq!(v["unevaluatedProperties"], json!(false));
+        // The flag of a member sees only that member: the member is closed, and the flag is gone.
+        let v = m(json!({"allOf":[{"type":"object"},{"unevaluatedProperties":false}]})).unwrap();
+        assert_eq!(v.get("unevaluatedProperties"), None, "{v}");
+        assert_eq!(v["additionalProperties"], json!(false), "{v}");
     }
     #[test]
     fn merge_array_items_are_merged() {

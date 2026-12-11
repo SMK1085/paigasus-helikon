@@ -755,13 +755,12 @@ mod tests {
         assert!(!de::<DenyTwoOptions>(&some) && de::<OpenTwoOptions>(&some));
     }
 
-    /// The parked `seal` suspicion (merge.rs `seal`): it closes a member with the flag, but keeps
-    /// the flag, so the next merge reads the flag beside the `anyOf` of another member. Under
-    /// JSON Schema the flag sees only its own schema object, so each input is satisfiable and the
-    /// transform could close it exactly. Today the transform gives the error. The test pins this
-    /// false error; a fix of `seal` must turn it into an equivalence check.
+    /// merge.rs `seal` closes a member with `unevaluatedProperties: false` and clears the flag:
+    /// the flag sees only the member's own subtree, so the closed member is exact. A later merge
+    /// with an `anyOf` member is then not an error. Before the fix, the kept flag gave a false
+    /// `unevaluatedProperties` error for these satisfiable inputs.
     #[test]
-    fn seal_gives_an_error_on_a_satisfiable_three_way_merge() {
+    fn sealed_member_merges_with_an_any_of_member_exactly() {
         let property = json!({"type":"object","required":["f"],"allOf":[
             {"properties":{"f":{"type":"object","unevaluatedProperties":false}}},
             {"properties":{"f":{"anyOf":[{"type":"object"},{"type":"null"}]}}},
@@ -776,8 +775,11 @@ mod tests {
             let relaxed = relax(&s);
             assert!(jsonschema::is_valid(&relaxed, &good), "{s}");
             assert!(!jsonschema::is_valid(&relaxed, &bad), "{s}");
-            let e = transform(&s).unwrap_err();
-            assert_eq!(e.keyword, "unevaluatedProperties", "{s}");
+            let out = transform(&s).unwrap_or_else(|e| panic!("{s}: {e}"));
+            check_subset(&out.schema).unwrap();
+            assert_equivalent(&s, &out.schema);
+            let sp = jsonschema::validator_for(&out.schema).unwrap();
+            assert!(sp.is_valid(&good) && !sp.is_valid(&bad), "{}", out.schema);
         }
     }
 }

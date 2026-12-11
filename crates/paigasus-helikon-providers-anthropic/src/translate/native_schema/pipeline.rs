@@ -446,24 +446,28 @@ mod tests {
                 "allOf",
                 "/properties/p",
             ),
-            // merge.rs `seal`: the first merge of `f` joins the flag of one member with the
-            // `anyOf` of the next; the third member seals that result.
+            // The flag beside an overlapping input `anyOf` in the same member property schema,
+            // and in the same `items` schema (distribute.rs, ruling I1). The member is normalized
+            // before the merge, so the error comes before merge.rs `seal`. (A flag in one member
+            // and an `anyOf` in another member is exact since the `seal` fix: see corpus.rs
+            // `sealed_member_merges_with_an_any_of_member_exactly`.)
             (
                 o(
-                    json!({"allOf":[{"properties":{"f":{"type":"object","unevaluatedProperties":false}}},
-                {"properties":{"f":{"anyOf":[{"type":"object"},{"type":"null"}]}}},
+                    json!({"allOf":[{"properties":{"f":{"type":"object","unevaluatedProperties":false,
+                "anyOf":[{"properties":{"a":{"type":"string"}}},{"properties":{"b":{"type":"string"}}}]}}},
                 {"properties":{"f":{"type":"object"}}}]}),
                 ),
                 "unevaluatedProperties",
-                "/properties/p",
+                "/properties/p/allOf/0/properties/f",
             ),
             (
                 o(
-                    json!({"type":"array","items":{"unevaluatedProperties":false},
-                "allOf":[{"items":{"oneOf":[{"type":"object"}]}},{"items":{"type":"object"}}]}),
+                    json!({"type":"array","items":{"unevaluatedProperties":false,
+                "anyOf":[{"type":"object"},{"type":"object","properties":{"a":{"type":"string"}}}]},
+                "allOf":[{"items":{"type":"object"}}]}),
                 ),
                 "unevaluatedProperties",
-                "/properties/p",
+                "/properties/p/items",
             ),
             // distribute.rs `settle`: one source with an `Any` branch and only annotations, as a
             // property, at the root and as `items`.
