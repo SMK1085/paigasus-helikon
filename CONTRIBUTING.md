@@ -249,6 +249,7 @@ bash scripts/check-release-gaps-selftest.sh            # release gap report + re
 bash scripts/check-breaking-cascade-selftest.sh      # the cascade guard keeps its rule (fmt runs it)
 bash scripts/check-breaking-cascade.sh                 # breaking bump needs breaking dependents (PR only; fmt runs it)
 bash scripts/check-native-schema-sync.sh             # the two native_schema copies match (fmt runs it)
+bash scripts/check-native-schema-sync-selftest.sh    # the sync check still fails on a difference (fmt runs it)
 ```
 
 The Markdown gate needs Node (>= 22); everything else in that list needs only the

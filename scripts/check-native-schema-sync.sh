@@ -13,10 +13,14 @@
 #   - For each pair, the lines that match `^[[:space:]]*//!` are removed, and
 #     the rest must be the same. All provider-specific text is in `//!` lines.
 #
+# Only files that git tracks count. An untracked scratch file does not.
+# Set NATIVE_SCHEMA_SYNC_ROOT to run the check on another git work tree. The
+# self-test does this.
+#
 # Exit codes: 0 in sync, 1 a difference (the diff goes to stdout).
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+root="${NATIVE_SCHEMA_SYNC_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 cd "$root"
 
 anthropic="crates/paigasus-helikon-providers-anthropic/src/translate"
@@ -30,7 +34,7 @@ for dir in "$anthropic" "$bedrock"; do
 done
 
 list_files() {
-  (cd "$1" && { echo "native_schema.rs"; find native_schema -type f | LC_ALL=C sort; })
+  git -C "$1" ls-files -- native_schema.rs native_schema | LC_ALL=C sort
 }
 
 anthropic_files="$(list_files "$anthropic")"
