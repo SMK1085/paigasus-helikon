@@ -179,8 +179,9 @@ The fallback has a cost. N concurrent first requests on a new handle can each ge
 
 - `JsonObject` degrades to text on the native path. The adapter omits `ToolChoice::Required` and `ToolChoice::Tool` with a warning.
 - `ToolChoice::Required` with no tools and no structured format is a local error. `ToolChoice::Tool` that names no tool of the request is a local error. `JsonSchema` or `JsonObject` with `ToolChoice::Tool` is a local error on every path.
-- The adapter rewrites the schema as the Bedrock adapter does. The API rejects maps and recursive types with an HTTP 400. They work on the forced path.
-- The API does not enforce the removed schema limits. The agent loop only deserializes the result.
+- The adapter closes every object (`additionalProperties: false`), merges `allOf`, and keeps or inlines `$ref`. A schema that has no closed form gives an early error before any request. This applies to a map, a recursive type, a tuple and a `serde_json::Value` field. The message starts with `the output schema has no form that native structured output accepts:`. These types still work on the forced path.
+- The API does not enforce the removed schema limits. The closed schema also rejects a value with an undeclared property. The agent loop only deserializes the result.
+- The API has grammar limits: 16 properties with a union type (`Option<T>` counts), 24 optional properties, the grammar size and 10 000 subschemas. It returns its own HTTP 400 when you go over one.
 
 For the full rules, see the crate README.
 
@@ -272,41 +273,27 @@ On a finalizing turn, the provider can add a hidden anchor tool with no
 `toolChoice`. If the model calls this anchor, the provider logs a warning.
 `outputConfig` does not constrain the text of that call.
 
-The provider rewrites the schema first. It adds `additionalProperties: false`,
-changes `oneOf` to `anyOf`, and removes keywords that Bedrock does not accept,
-such as numeric limits. It does not add `additionalProperties` to a node in an
-`allOf` composition or to any node below an `allOf` member. It also does not add
-it to an object node or a node with `required` next to `oneOf` or `anyOf`. The
-branches of such a node stay open too.
+The provider rewrites the schema first, because Bedrock rejects an open object.
+It closes every object with `additionalProperties: false` and gives it `type:
+"object"`. It merges `allOf` and copies the fields of a flattened parent into
+each variant. It changes `oneOf` to `anyOf`, and it removes keywords that Bedrock
+does not accept, such as numeric limits.
 
-A local `$ref` inside any open part keeps its `$defs` target open too. This
-includes a branch of a flattened node. A node with a `$ref` stays open and keeps
-its target open when the node has an object keyword, `allOf` or `anyOf`. The
-provider tracks only refs into the root `$defs` and `definitions`.
+A schema that has no closed form gives an early error before any request. This
+applies to a map with a string or integer key, a recursive type, a tuple and a
+`serde_json::Value` field. The message starts with `the output schema has no
+form that native structured output accepts:`. The same types still work on the
+forced path. A map with a unit-enum key and `[T; N]` work, but the length of
+`[T; N]` is not enforced.
 
-In a composition, an own property stays open when an `allOf` member, an `anyOf`
-branch or a `$ref` target declares the same name. The provider reads only one
-level of a `$ref`. When it cannot find the names of a part, every part of the
-value below the node stays open. These rules do not open the `$defs` of the
-node.
-
-An array with `items` beside `allOf`, `anyOf` or a `$ref` stays open with every
-part of its value. Its `$ref` target stays open too. A composition without own
-`items` stays open in the same way when two of its parts have `items`. Two
-`anyOf` branches do not count, because only one of them applies.
-
-Bedrock rejects maps, `patternProperties`, `propertyNames`, tuples, the schemas
-`true` and `{}`, and recursive types. Bedrock can also reject an open object in
-an `allOf` composition. Closing each member does not help, because each closed
-member rejects the properties of the other members. Put the properties into one
-closed object instead.
-
-Bedrock does not enforce the removed limits. The agent loop does not evaluate
-the JSON schema. It checks that the result deserializes into the output type. A
-limit that only the schema states is not checked, so add your own validation for
-it. The change from `oneOf` to `anyOf` also accepts a value that matches more
-than one branch. If your code needs exactly one branch to match, validate the
-result against the original schema.
+The closed schema does not enforce the removed limits. It rejects a value with a
+property that the schema does not declare. It also accepts a value that matches
+more than one `oneOf` branch. The agent loop only checks that the result
+deserializes into the output type. Bedrock has grammar limits: 16 properties
+with a union type (`Option<T>` counts), 24 optional properties, the grammar
+size and 10 000 subschemas. Bedrock returns its own error when you go over one.
+A flattened enum copies the parent fields into each variant, and the copies
+count.
 
 `JsonObject` degrades to text on this path. The provider omits `ToolChoice::Required` and `ToolChoice::Tool` with a
 warning. `ToolChoice::Tool` with an undefined name is still an error. For the full rules, see the crate README.
