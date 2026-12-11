@@ -241,7 +241,11 @@ fn distribute(
     // branch pointer.
     let origins: Vec<Vec<String>> = sources
         .iter()
-        .map(|s| s.branches.iter().map(|b| b.origin.clone()).collect())
+        .map(|s| {
+            (0..s.branches.len())
+                .map(|i| s.pointer(i).to_owned())
+                .collect()
+        })
         .collect();
     for b in sources.iter_mut().flat_map(|s| &mut s.branches) {
         while let Some(r) = b.reference.take() {
@@ -267,6 +271,7 @@ fn distribute(
     };
 
     let mut kept = Vec::new();
+    let mut kept_pointers = Vec::new();
     let mut found = Vec::new();
     let mut index = vec![0usize; sources.len()];
     'product: loop {
@@ -295,7 +300,10 @@ fn distribute(
             Mark::Any if pos.stands_alone() => {
                 return Err(UnsupportedSchema::new("schema", &origin, REMEDY_ANY));
             }
-            Mark::Any | Mark::Schema => kept.push(r),
+            Mark::Any | Mark::Schema => {
+                kept.push(r);
+                kept_pointers.push(pointers.join(" + "));
+            }
         }
         // The next combination: the last source changes first.
         let mut j = index.len();
@@ -325,6 +333,7 @@ fn distribute(
     out.any_of = vec![Source {
         keyword,
         branches: kept,
+        pointers: kept_pointers,
     }];
     Ok(out)
 }

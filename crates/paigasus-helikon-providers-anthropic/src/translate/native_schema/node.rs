@@ -172,6 +172,19 @@ pub(super) struct Source {
     pub(super) keyword: &'static str,
     /// The branches, in input order.
     pub(super) branches: Vec<Node>,
+    /// The report pointer of each branch, for a source that step 5 made: the input pointers of
+    /// the combination, joined with `" + "`. Empty for an input source: the pointer of a branch is
+    /// then its origin. See [`Source::pointer`].
+    pub(super) pointers: Vec<String>,
+}
+
+impl Source {
+    /// The report pointer of the branch `i`.
+    pub(super) fn pointer(&self, i: usize) -> &str {
+        self.pointers
+            .get(i)
+            .map_or(self.branches[i].origin.as_str(), String::as_str)
+    }
 }
 
 /// One schema node of the transform.
@@ -424,7 +437,11 @@ pub(super) fn parse(root: &Value, v: &Value, origin: &str, draft07: bool) -> Nod
                 .enumerate()
                 .map(|(i, s)| parse(root, s, &format!("{base}/{keyword}/{i}"), draft07))
                 .collect();
-            n.any_of.push(Source { keyword, branches });
+            n.any_of.push(Source {
+                keyword,
+                branches,
+                pointers: Vec::new(),
+            });
             m.remove(keyword);
         }
     }
