@@ -99,6 +99,8 @@ mod error;
 #[cfg_attr(not(test), allow(dead_code))]
 mod input;
 #[cfg_attr(not(test), allow(dead_code))]
+mod node;
+#[cfg_attr(not(test), allow(dead_code))]
 mod pipeline;
 
 use std::cell::RefCell;
@@ -106,20 +108,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
-/// Keywords that the rewrite removes from every schema node.
-const REMOVED_KEYWORDS: [&str; 11] = [
-    "minimum",
-    "maximum",
-    "exclusiveMinimum",
-    "exclusiveMaximum",
-    "multipleOf",
-    "maxItems",
-    "uniqueItems",
-    "not",
-    "if",
-    "then",
-    "else",
-];
+use node::REMOVED_KEYWORDS;
 
 /// Rewrite a raw JSON schema into the form that the direct Anthropic API native output accepts.
 ///
