@@ -32,6 +32,9 @@ use super::refs::Defs;
 
 /// Step 3: merge every `allOf` in the subtree of `n`, bottom-up.
 ///
+/// Only tests call this function: the transform runs step 3 through `normalize` (steps 3 and 5
+/// to a fixpoint). The test helper `upto(_, 2)` and the step 3 tests use it alone.
+///
 /// The own keywords of a node with `allOf` are folded first, then each member in input order.
 /// A merge error names the origin of that node.
 ///
@@ -40,6 +43,7 @@ use super::refs::Defs;
 /// Gives `allOf` for a conflict that one node cannot express, `unevaluatedProperties` for a
 /// member flag beside an `anyOf` source, `$ref` from [`Defs::expand`], and `size` when the
 /// runaway guard stops.
+#[cfg(test)]
 pub(super) fn merge_all_of(
     n: Node,
     defs: &mut Defs<'_>,

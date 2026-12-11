@@ -55,6 +55,17 @@
 //! cannot build the second body, the caller gets `ModelError::Other`. See the
 //! crate README.
 //!
+//! Native structured output accepts only closed object schemas. On the native
+//! path, the adapter rewrites a `JsonSchema` schema into an equivalent closed
+//! schema. A schema that has no closed form, for example a map
+//! (`HashMap<String, V>`) or a recursive type, gives `ModelError::Other` before
+//! any request is sent. Its message starts with `the output schema has no form
+//! that native structured output accepts:`, followed by the keyword, the
+//! pointer into the schema and a remedy. The adapter does not fall back to the
+//! forced tool for this error. On a handle that sends a forced tool choice first,
+//! the forced request goes out as before. If the API rejects its forced choice,
+//! the stream yields the schema error and the adapter sends no second request.
+//!
 //! # Extended thinking in a tool loop
 //!
 //! The stream keeps each `thinking` and `redacted_thinking` block as a

@@ -114,10 +114,13 @@ impl Model for AnthropicModel {
         cancel: CancellationToken,
     ) -> Result<BoxStream<'static, Result<ModelEvent, ModelError>>, ModelError> {
         let first = build_body(&self.cfg, &request, self.policy.path())?;
-        let native = first
-            .has_forced_tool_choice()
-            .then(|| build_body(&self.cfg, &request, OutputPath::Native));
-        drop(request);
+        // The native body is built only when the forced request is rejected (R2.6), so the
+        // forced path never runs the native schema transform. A forced request moves the
+        // request and a copy of the config into the closure; otherwise both drop here.
+        let native = first.has_forced_tool_choice().then(|| {
+            let cfg = self.cfg.clone();
+            move || build_body(&cfg, &request, OutputPath::Native)
+        });
         let headers = build_headers(&self.cfg);
         let url = messages_url(&self.cfg);
         let client = self.cfg.http.clone();

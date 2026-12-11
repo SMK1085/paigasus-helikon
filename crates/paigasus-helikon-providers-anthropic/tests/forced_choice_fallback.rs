@@ -56,6 +56,45 @@ const USER_TOOL_SSE: &str = concat!(
     "data: {\"type\":\"message_stop\"}\n\n",
 );
 
+/// HAND-AUTHORED, not captured. Derived from `USER_TOOL_SSE` above: the same
+/// events, with the synthesized output tool in place of `search`, so the
+/// forced path answers with one `input_json_delta` of `{"totals":{}}`.
+const FORCED_TOOL_SSE: &str = concat!(
+    "event: message_start\n",
+    "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_01\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-sonnet-4-6\",\"stop_reason\":null,\"usage\":{\"input_tokens\":12,\"output_tokens\":0}}}\n\n",
+    "event: content_block_start\n",
+    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_01\",\"name\":\"__paigasus_structured_output__\",\"input\":{}}}\n\n",
+    "event: content_block_delta\n",
+    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"totals\\\":{}}\"}}\n\n",
+    "event: content_block_stop\n",
+    "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+    "event: message_delta\n",
+    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":8}}\n\n",
+    "event: message_stop\n",
+    "data: {\"type\":\"message_stop\"}\n\n",
+);
+
+/// The model id that rule B tests use: a model with no static rule.
+const RULE_B_MODEL_ID: &str = "claude-sonnet-4-6";
+
+/// The fixed start of the early schema error.
+const PREFIX: &str = "the output schema has no form that native structured output accepts:";
+
+#[derive(schemars::JsonSchema)]
+#[allow(dead_code)] // Only the schema reads this type.
+struct Totals {
+    totals: std::collections::HashMap<String, u32>,
+}
+
+/// A response format whose schema has a map, which native output cannot express.
+fn map_format() -> ResponseFormat {
+    ResponseFormat::JsonSchema {
+        name: "totals".into(),
+        schema: serde_json::to_value(schemars::schema_for!(Totals)).unwrap(),
+        strict: true,
+    }
+}
+
 fn user(s: &str) -> Item {
     Item::UserMessage {
         content: vec![ContentPart::Text { text: s.to_owned() }],
@@ -279,4 +318,59 @@ async fn sonnet_5_5_never_sends_forced_choice() {
     assert_eq!(b.len(), 1);
     assert!(b[0].pointer("/output_config/format").is_some());
     assert!(!is_forced(&b[0]));
+}
+
+#[tokio::test]
+async fn native_handle_with_map_schema_fails_before_any_request() {
+    let server = MockServer::start().await;
+    let m = model(&server, "claude-sonnet-5-5");
+    let mut req = request(vec![]);
+    req.model_settings.response_format = Some(map_format());
+    let err = m
+        .invoke(req, CancellationToken::new())
+        .await
+        .err()
+        .expect("invoke must fail");
+    let text = err.to_string();
+    assert!(text.starts_with(PREFIX), "{text}");
+    assert!(
+        text.contains("`additionalProperties` at /properties/totals"),
+        "{text}"
+    );
+    assert!(matches!(err, ModelError::Other(_)), "{err:?}");
+    assert_eq!(bodies(&server).await.len(), 0);
+}
+
+#[tokio::test]
+async fn rule_b_handle_with_map_schema_yields_the_schema_error_after_one_request() {
+    let server = MockServer::start().await;
+    mount_rejection_once(&server).await;
+    let m = model(&server, RULE_B_MODEL_ID);
+    let mut req = request(vec![]);
+    req.model_settings.response_format = Some(map_format());
+    let events = collect(&m, req).await;
+    let errs: Vec<String> = events
+        .iter()
+        .filter_map(|e| e.as_ref().err().map(|e| e.to_string()))
+        .collect();
+    assert_eq!(errs.len(), 1, "{events:#?}");
+    assert!(errs[0].starts_with(PREFIX), "{}", errs[0]);
+    let sent = bodies(&server).await;
+    assert_eq!(sent.len(), 1);
+    assert!(is_forced(&sent[0]));
+}
+
+#[tokio::test]
+async fn forced_handle_with_map_schema_sends_the_forced_request() {
+    let server = MockServer::start().await;
+    mount_sse(&server, FORCED_TOOL_SSE).await;
+    let m = model(&server, RULE_B_MODEL_ID);
+    let mut req = request(vec![]);
+    req.model_settings.response_format = Some(map_format());
+    let events = collect(&m, req).await;
+    assert!(events.iter().all(|e| e.is_ok()), "{events:#?}");
+    assert_eq!(text_of(&events), "{\"totals\":{}}");
+    let sent = bodies(&server).await;
+    assert_eq!(sent.len(), 1);
+    assert!(is_forced(&sent[0]));
 }

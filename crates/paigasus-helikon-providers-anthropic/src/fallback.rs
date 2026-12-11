@@ -31,26 +31,28 @@ pub(crate) struct Sent<T> {
     pub(crate) synthesizing_output: bool,
 }
 
-/// Send `first`. If the API rejects its forced tool choice, send `native` one time.
+/// Send `first`. If the API rejects its forced tool choice, send the native body one time.
 ///
 /// The fallback occurs only when `first` carried a forced tool choice, the
-/// failure is a rejection of that choice, and `native` is `Some`. If `native`
-/// is `Some(Err(e))`, the function returns `e` after it records the rejection.
-/// An error from the second send goes to the caller with no further fallback.
-pub(crate) async fn send_with_fallback<T, S, Fut>(
+/// failure is a rejection of that choice, and `native` is `Some`. Only then
+/// does the function call `native` to build the native body, so the forced
+/// path never runs the native schema transform. If the call gives `Err(e)`,
+/// the function returns `e` after it records the rejection, and sends no
+/// second request. An error from the second send goes to the caller with no
+/// further fallback.
+pub(crate) async fn send_with_fallback<T, N, S, Fut>(
     policy: &ForcedChoicePolicy,
     model_id: &str,
     first: PreparedRequest,
-    native: Option<Result<PreparedRequest, ModelError>>,
+    native: Option<N>,
     mut send: S,
 ) -> Result<Sent<T>, ModelError>
 where
+    N: FnOnce() -> Result<PreparedRequest, ModelError>,
     S: FnMut(Value) -> Fut,
     Fut: Future<Output = Result<T, SendFailure>>,
 {
-    for n in &first.notices {
-        policy.note(*n, model_id);
-    }
+    policy.note_all(&first.notices, &first.schema_pointers, model_id);
     let synthesizing_output = first.synthesizing_output;
     let first_was_forced = first.has_forced_tool_choice();
 
@@ -77,10 +79,8 @@ where
         );
     }
 
-    let second = native?;
-    for n in &second.notices {
-        policy.note(*n, model_id);
-    }
+    let second = native()?;
+    policy.note_all(&second.notices, &second.schema_pointers, model_id);
     let synthesizing_output = second.synthesizing_output;
     match send(second.body).await {
         Ok(output) => Ok(Sent {
@@ -100,7 +100,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use crate::error::SendFailure;
-    use crate::policy::{ForcedChoicePolicy, NativeNotice, OutputPath};
+    use crate::policy::{ForcedChoicePolicy, NativeNotice, OutputPath, SchemaPointers};
     use crate::translate::PreparedRequest;
 
     const MODEL: &str = "claude-sonnet-4-6";
@@ -110,6 +110,7 @@ mod tests {
             body: json!({"tool_choice": {"type": "any"}, "marker": "first"}),
             synthesizing_output: true,
             notices,
+            schema_pointers: SchemaPointers::default(),
         }
     }
 
@@ -118,6 +119,7 @@ mod tests {
             body: json!({"output_config": {"format": {"type": "json_schema"}}, "marker": "native"}),
             synthesizing_output: false,
             notices,
+            schema_pointers: SchemaPointers::default(),
         }
     }
 
@@ -140,12 +142,15 @@ mod tests {
     }
 
     /// Run `send_with_fallback` with scripted results. Returns the result and the bodies sent.
-    async fn run(
+    async fn run<N>(
         policy: &ForcedChoicePolicy,
         first: PreparedRequest,
-        native: Option<Result<PreparedRequest, ModelError>>,
+        native: Option<N>,
         script: Vec<Result<&'static str, SendFailure>>,
-    ) -> (Result<Sent<&'static str>, ModelError>, Vec<Value>) {
+    ) -> (Result<Sent<&'static str>, ModelError>, Vec<Value>)
+    where
+        N: FnOnce() -> Result<PreparedRequest, ModelError>,
+    {
         let mut script: VecDeque<_> = script.into();
         let mut seen: Vec<Value> = Vec::new();
         let result = send_with_fallback(policy, MODEL, first, native, |body: Value| {
@@ -163,7 +168,7 @@ mod tests {
         let (r, seen) = run(
             &policy,
             forced(vec![]),
-            Some(Ok(native(vec![]))),
+            Some(|| Ok(native(vec![]))),
             vec![Ok("a")],
         )
         .await;
@@ -180,7 +185,7 @@ mod tests {
         let (r, seen) = run(
             &policy,
             forced(vec![]),
-            Some(Ok(native(vec![]))),
+            Some(|| Ok(native(vec![]))),
             vec![Err(rejected()), Ok("b")],
         )
         .await;
@@ -196,7 +201,7 @@ mod tests {
         let (r, _) = run(
             &policy,
             forced(vec![]),
-            Some(Ok(native(vec![]))),
+            Some(|| Ok(native(vec![]))),
             vec![Err(rejected()), Ok("b")],
         )
         .await;
@@ -209,7 +214,7 @@ mod tests {
         let (r, seen) = run(
             &policy,
             forced(vec![]),
-            Some(Ok(native(vec![]))),
+            Some(|| Ok(native(vec![]))),
             vec![Err(other())],
         )
         .await;
@@ -221,7 +226,13 @@ mod tests {
     #[tokio::test]
     async fn no_native_body_does_not_fall_back() {
         let policy = ForcedChoicePolicy::without_static_rule(false);
-        let (r, seen) = run(&policy, forced(vec![]), None, vec![Err(rejected())]).await;
+        let (r, seen) = run(
+            &policy,
+            forced(vec![]),
+            None::<fn() -> Result<PreparedRequest, ModelError>>,
+            vec![Err(rejected())],
+        )
+        .await;
         assert!(matches!(r, Err(ModelError::Rejected { .. })));
         assert_eq!(seen.len(), 1);
     }
@@ -234,7 +245,7 @@ mod tests {
         let (r, seen) = run(
             &policy,
             first,
-            Some(Ok(native(vec![]))),
+            Some(|| Ok(native(vec![]))),
             vec![Err(rejected()), Ok("b")],
         )
         .await;
@@ -246,7 +257,7 @@ mod tests {
     #[tokio::test]
     async fn native_build_error_is_returned_only_on_fallback() {
         let policy = ForcedChoicePolicy::without_static_rule(false);
-        let build_err = || Some(Err(ModelError::Transport("build".into())));
+        let build_err = || Some(|| Err(ModelError::Transport("build".into())));
         let (r, seen) = run(&policy, forced(vec![]), build_err(), vec![Ok("a")]).await;
         assert!(r.is_ok());
         assert_eq!(seen.len(), 1);
@@ -262,7 +273,7 @@ mod tests {
         let (r, seen) = run(
             &policy,
             forced(vec![]),
-            Some(Ok(native(vec![]))),
+            Some(|| Ok(native(vec![]))),
             vec![Err(rejected()), Err(rejected())],
         )
         .await;
@@ -277,7 +288,7 @@ mod tests {
         let (r, _) = run(
             &policy,
             forced(vec![NativeNotice::RequiredOmitted]),
-            Some(Ok(native(vec![NativeNotice::ToolOmitted]))),
+            Some(|| Ok(native(vec![NativeNotice::ToolOmitted]))),
             vec![Ok("a")],
         )
         .await;
@@ -290,12 +301,31 @@ mod tests {
         let (r, _) = run(
             &policy,
             forced(vec![NativeNotice::RequiredOmitted]),
-            Some(Ok(native(vec![NativeNotice::ToolOmitted]))),
+            Some(|| Ok(native(vec![NativeNotice::ToolOmitted]))),
             vec![Err(rejected()), Ok("b")],
         )
         .await;
         assert!(r.is_ok());
         assert!(!policy.first_notice(NativeNotice::RequiredOmitted));
         assert!(!policy.first_notice(NativeNotice::ToolOmitted));
+    }
+
+    #[tokio::test]
+    async fn native_body_is_not_built_without_a_fallback() {
+        let built = std::cell::Cell::new(false);
+        let policy = ForcedChoicePolicy::without_static_rule(false);
+        let r = send_with_fallback(
+            &policy,
+            "m",
+            forced(vec![]),
+            Some(|| {
+                built.set(true);
+                Ok(native(vec![]))
+            }),
+            |_b| async { Ok::<_, SendFailure>(()) },
+        )
+        .await;
+        assert!(r.is_ok());
+        assert!(!built.get());
     }
 }

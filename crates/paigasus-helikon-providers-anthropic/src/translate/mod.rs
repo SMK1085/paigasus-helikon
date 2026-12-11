@@ -10,7 +10,7 @@ use paigasus_helikon_core::{ContentPart, Item, ModelError, ModelRequest, ToolCho
 use serde_json::{json, Value};
 
 use crate::builder::Config;
-use crate::policy::{NativeNotice, OutputPath};
+use crate::policy::{NativeNotice, OutputPath, SchemaPointers};
 use crate::settings::ExtendedThinking;
 use response_format::{
     plan_native, synthesize_for_response_format, validate_conflict, validate_tool_names,
@@ -45,6 +45,8 @@ pub(crate) struct PreparedRequest {
     pub(crate) synthesizing_output: bool,
     /// Changes that the native path made to the request. Empty on `ForcedTool`.
     pub(crate) notices: Vec<NativeNotice>,
+    /// The input pointers for the pointer notices. Empty on `ForcedTool`.
+    pub(crate) schema_pointers: SchemaPointers,
 }
 
 impl PreparedRequest {
@@ -75,14 +77,11 @@ pub(crate) fn build_body(
     .map_err(|m| ModelError::Other(anyhow::anyhow!(m)))?;
     let native = match path {
         OutputPath::ForcedTool => None,
-        OutputPath::Native => Some(
-            plan_native(
-                req.model_settings.response_format.as_ref(),
-                req.model_settings.tool_choice.as_ref(),
-                &req.tools,
-            )
-            .map_err(|m| ModelError::Other(anyhow::anyhow!(m)))?,
-        ),
+        OutputPath::Native => Some(plan_native(
+            req.model_settings.response_format.as_ref(),
+            req.model_settings.tool_choice.as_ref(),
+            &req.tools,
+        )?),
     };
 
     // With `Disabled`, the provider sends no thinking block back. The
@@ -213,11 +212,13 @@ pub(crate) fn build_body(
     }
 
     let mut notices = Vec::new();
+    let mut schema_pointers = SchemaPointers::default();
     if let Some(plan) = native {
         if let Some(format) = plan.format {
             body.insert("output_config".into(), json!({ "format": format }));
         }
         notices = plan.notices;
+        schema_pointers = plan.schema_pointers;
     }
 
     if let Some(effort) = cfg.effort {
@@ -240,6 +241,7 @@ pub(crate) fn build_body(
         body: Value::Object(body),
         synthesizing_output: synthesizing,
         notices,
+        schema_pointers,
     })
 }
 
@@ -2181,11 +2183,55 @@ mod native {
         let p = native(&req(Some(json_schema()), None, vec![])).unwrap();
         assert_eq!(
             p.body["output_config"],
-            json!({"format": {"type": "json_schema", "schema": native_output_schema(&schema())}})
+            json!({"format": {"type": "json_schema", "schema": native_output_schema(&schema()).unwrap().schema}})
         );
         assert!(!p.synthesizing_output);
         assert!(p.body.get("tools").is_none());
         assert_no_forced(&p.body);
+    }
+
+    #[test]
+    fn native_schema_error_is_model_error_other_and_forced_path_skips_it() {
+        let map = ResponseFormat::JsonSchema {
+            name: "M".to_owned(),
+            schema: json!({"type":"object","properties":{"m":{"type":"object",
+                "additionalProperties":{"type":"integer"}}}}),
+            strict: true,
+        };
+        let r = req(Some(map), None, vec![]);
+        let text = err_text(native(&r).unwrap_err());
+        assert!(text.starts_with(native_schema::ERROR_PREFIX), "{text}");
+        assert!(
+            text.contains("`additionalProperties` at /properties/m"),
+            "{text}"
+        );
+        // The forced path sends the raw schema and does not run the transform.
+        let p = build_body(&cfg(), &r, OutputPath::ForcedTool).unwrap();
+        assert!(p.notices.is_empty());
+        assert_eq!(p.schema_pointers, SchemaPointers::default());
+    }
+
+    #[test]
+    fn native_schema_pointers_reach_the_prepared_request() {
+        let rf = ResponseFormat::JsonSchema {
+            name: "M".to_owned(),
+            schema: json!({"type":"object","properties":{"meta":{"type":"object"}}}),
+            strict: true,
+        };
+        let p = native(&req(Some(rf), Some(ToolChoice::Required), vec![tool("t")])).unwrap();
+        assert_eq!(
+            p.notices,
+            vec![
+                NativeNotice::FreeObjectClosed,
+                NativeNotice::RequiredOmitted
+            ]
+        );
+        assert_eq!(p.schema_pointers.closed_free_objects, ["/properties/meta"]);
+        assert!(p.schema_pointers.removed_branches.is_empty());
+        assert_eq!(
+            p.body["output_config"]["format"]["schema"]["properties"]["meta"],
+            json!({"type":"object","additionalProperties":false})
+        );
     }
 
     #[test]
@@ -2307,7 +2353,7 @@ mod native {
         assert_eq!(
             p.body["output_config"],
             json!({
-                "format": {"type": "json_schema", "schema": native_output_schema(&schema())},
+                "format": {"type": "json_schema", "schema": native_output_schema(&schema()).unwrap().schema},
                 "effort": "high"
             })
         );
@@ -2461,6 +2507,7 @@ mod native {
                 body,
                 synthesizing_output: false,
                 notices: vec![],
+                schema_pointers: SchemaPointers::default(),
             }
         };
         assert!(mk(Some(json!({"type": "any"}))).has_forced_tool_choice());

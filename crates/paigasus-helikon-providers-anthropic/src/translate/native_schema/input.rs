@@ -103,6 +103,10 @@ fn percent_decode(f: &str) -> Option<String> {
     while i < b.len() {
         if b[i] == b'%' {
             let hex = f.get(i + 1..i + 3)?;
+            // `from_str_radix` accepts a leading sign (`%+1`), so check the two digits first.
+            if !hex.bytes().all(|d| d.is_ascii_hexdigit()) {
+                return None;
+            }
             out.push(u8::from_str_radix(hex, 16).ok()?);
             i += 3;
         } else {
@@ -564,6 +568,9 @@ mod tests {
         );
         assert_eq!(decode_fragment("#/$defs/a~2b"), None);
         assert_eq!(decode_fragment("#/$defs/%zz"), None);
+        // `from_str_radix` accepts a sign, so a sign must not pass as a hex digit.
+        assert_eq!(decode_fragment("#/$defs/%+1"), None);
+        assert_eq!(decode_fragment("#/$defs/%-1"), None);
         assert_eq!(decode_fragment("#Anchor"), None);
         assert_eq!(decode_fragment("s.json#/a"), None);
     }

@@ -20,6 +20,19 @@ pub(crate) enum NativeNotice {
     ToolOmitted,
     /// `ResponseFormat::JsonObject` degrades to text.
     JsonObjectAsText,
+    /// The schema transform removed `anyOf` branches that accept no value.
+    BranchesRemoved,
+    /// The schema transform closed an object schema that declares no `properties`.
+    FreeObjectClosed,
+}
+
+/// The input pointers that the schema transform reports for the pointer notices.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SchemaPointers {
+    /// Input pointers of the removed branches ([`NativeNotice::BranchesRemoved`]).
+    pub(crate) removed_branches: Vec<String>,
+    /// Input pointers of the closed free-form objects ([`NativeNotice::FreeObjectClosed`]).
+    pub(crate) closed_free_objects: Vec<String>,
 }
 
 /// Returns `true` when the model is known to reject a forced `tool_choice`.
@@ -40,7 +53,7 @@ pub(crate) struct ForcedChoicePolicy {
     rejects_static: bool,
     manual_thinking: bool,
     learned: AtomicBool,
-    warned: [AtomicBool; 3],
+    warned: [AtomicBool; 5],
 }
 
 impl ForcedChoicePolicy {
@@ -61,11 +74,7 @@ impl ForcedChoicePolicy {
             rejects_static,
             manual_thinking,
             learned: AtomicBool::new(false),
-            warned: [
-                AtomicBool::new(false),
-                AtomicBool::new(false),
-                AtomicBool::new(false),
-            ],
+            warned: std::array::from_fn(|_| AtomicBool::new(false)),
         }
     }
 
@@ -106,6 +115,12 @@ impl ForcedChoicePolicy {
             (NativeNotice::JsonObjectAsText, _) => {
                 "ResponseFormat::JsonObject degrades to text: native output cannot express a free-form object"
             }
+            (NativeNotice::BranchesRemoved, _) => {
+                "native output removed schema branches that accept no value"
+            }
+            (NativeNotice::FreeObjectClosed, _) => {
+                "native output closed an object schema that declares no properties; it accepts only {}"
+            }
         }
     }
 
@@ -116,6 +131,37 @@ impl ForcedChoicePolicy {
         }
         let text = self.notice_text(n);
         tracing::warn!(target: "paigasus::anthropic::translate", model_id = %model_id, "{text}");
+    }
+
+    /// Log each notice once per handle and kind. A pointer notice also logs its input pointers
+    /// from `pointers` as the field `pointers`, joined with `, `.
+    pub(crate) fn note_all(
+        &self,
+        notices: &[NativeNotice],
+        pointers: &SchemaPointers,
+        model_id: &str,
+    ) {
+        for &n in notices {
+            let list = match n {
+                NativeNotice::BranchesRemoved => &pointers.removed_branches,
+                NativeNotice::FreeObjectClosed => &pointers.closed_free_objects,
+                _ => {
+                    self.note(n, model_id);
+                    continue;
+                }
+            };
+            if !self.first_notice(n) {
+                continue;
+            }
+            let text = self.notice_text(n);
+            let pointers = list.join(", ");
+            tracing::warn!(
+                target: "paigasus::anthropic::translate",
+                model_id = %model_id,
+                pointers = %pointers,
+                "{text}"
+            );
+        }
     }
 }
 
@@ -226,5 +272,40 @@ mod tests {
                 .notice_text(n)
                 .contains("rejects a forced tool choice"));
         }
+    }
+
+    #[test]
+    fn pointer_notices_have_text_and_are_logged_once() {
+        let p = ForcedChoicePolicy::without_static_rule(false);
+        assert_eq!(
+            p.notice_text(NativeNotice::BranchesRemoved),
+            "native output removed schema branches that accept no value"
+        );
+        assert_eq!(
+            p.notice_text(NativeNotice::FreeObjectClosed),
+            "native output closed an object schema that declares no properties; it accepts only {}"
+        );
+        assert!(p.first_notice(NativeNotice::BranchesRemoved));
+        assert!(!p.first_notice(NativeNotice::BranchesRemoved));
+        assert!(p.first_notice(NativeNotice::FreeObjectClosed));
+    }
+
+    #[test]
+    fn note_all_marks_each_kind_once() {
+        let p = ForcedChoicePolicy::without_static_rule(false);
+        let pointers = SchemaPointers {
+            removed_branches: vec!["/anyOf/1".into()],
+            closed_free_objects: vec![],
+        };
+        let all = [
+            NativeNotice::BranchesRemoved,
+            NativeNotice::RequiredOmitted,
+            NativeNotice::BranchesRemoved,
+        ];
+        p.note_all(&all, &pointers, "m");
+        assert!(!p.first_notice(NativeNotice::BranchesRemoved));
+        assert!(!p.first_notice(NativeNotice::RequiredOmitted));
+        assert!(p.first_notice(NativeNotice::FreeObjectClosed));
+        assert!(p.first_notice(NativeNotice::ToolOmitted));
     }
 }
