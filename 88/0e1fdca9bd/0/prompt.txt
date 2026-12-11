@@ -1,0 +1,515 @@
+<agent-message from="a46cc3d261a657240">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE_WITH_CONCERNS
+  Commit: 3250cfd1 refactor(providers-openai): SMA-902 share one api error classifier for http and stream errors
+  Tests: RED seen (9 compile errors, missing items). GREEN: `cargo test -p paigasus-helikon-providers-openai` all pass (223 lib tests plus all other binaries). fmt and clippy `-D warnings` (workspace, all features, all targets) are clean.
+  Concerns: `ErrorOrigin::Stream` and `inband_status` have no caller yet, so clippy raised dead_code. I put `#[allow(dead_code)]` on both, each with the comment "SMA-902: ... remove this allow then". The later tasks that add the callers must remove these two allows.
+  Changed files: crates/paigasus-helikon-providers-openai/src/error.rs and src/backend/responses.rs. `gate_stream_error` now calls `model_error_kind`.
+  Report: /Users/smaschek/dev/paigasus/paigasus-helikon/.claude/worktrees/sma-902/.superpowers/sdd/2026-12-08-sma-902-openai-chat-inband-error/task-1-report.md
+</agent-message>
+
+---
+
+<agent-message from="a851cde233c5ffc6c">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ### Spec Compliance
+  - ✅ Spec compliant. I checked each global constraint against the diff.
+    - Rule order in `classify_api_error` (src/error.rs:60-72) matches the spec: 5xx → Unavailable, 429 → RateLimited, `context_length_exceeded` → ContextLengthExceeded, `content_filter` → Refused, 401/403 → Refused, else Other. The `content_filter` and 401/403 rules share one `if`. Both return `Refused { reason: message }`, so the result is the same.
+    - The three `Other` texts match the spec exactly (error.rs:75-83).
+    - `inband_status` (error.rs:99-125) implements rules 1-4 in order, with the exact-3-digits and 400..=599 check, and returns None otherwise.
+    - `model_error_kind` has the required names and the `_ => "unknown"` wildcard. `gate_stream_error` now calls it, and the logged value still holds only the kind and length.
+    - `map_api_error_response` keeps its signature and delegates with `ErrorOrigin::Http(resp.status_code)`.
+    - The new items are `pub(crate)`, so there is no public API change.
+    - I added no logging, so no log line holds a server message, type or code.
+    - Existing `maps_*` tests are untouched. The call site `map_error_status` (transport.rs:98) is unchanged, and `resp.status_code` is a `reqwest::StatusCode`.
+  - ⚠️ Cannot verify from diff: the implementer's report that the full crate tests, clippy and fmt pass. I did not re-run them, as instructed.
+  
+  ### Strengths
+  - A single classifier serves both the HTTP and stream paths. Making `ErrorOrigin::Http` carry a non-optional status makes "HTTP with no status" unrepresentable.
+  - The tests match the brief, and they are real behavior checks.
+    - They cover precedence (a 500 status beats `content_filter`; a 500 status beats `context_length_exceeded`).
+    - They cover the digit-parse edge cases (`4290`, `099`, ` 429`, empty string).
+    - They check the exact `Other` message text.
+  - The module and function docs are updated for the new rule order.
+  - `#[allow(dead_code)]` is used narrowly and carries a "remove in a later task" note.
+  
+  ### Issues
+  #### Critical (Must Fix)
+  None.
+  
+  #### Important (Should Fix)
+  None.
+  
+  #### Minor (Nice to Have)
+  - This is a behavior change on the HTTP path, and it is spec-mandated, not a defect. A 5xx or 429 response whose body carries `context_length_exceeded` or `content_filter` used to map to `ContextLengthExceeded` or `Refused`. It now maps to `Unavailable` or `RateLimited`. No test pins this for `Http` origin. The stream tests cover the order only for `Stream(Some(..))`. One HTTP-origin precedence test would lock it in.
+  - `model_error_kind_names` covers 4 of the 7 named variants. It does not cover `Refused`, `Rejected`, `Transport`, or the `unknown` wildcard.
+  - The two `#[allow(dead_code)]` attributes (`ErrorOrigin::Stream`, `inband_status`) are intentional here, but they must be removed in the task that adds the stream callers.
+  
+  ### Assessment
+  **Task quality:** Approved
+  **Reasoning:** The implementation matches the spec's rule order, status table, error texts and visibility constraints exactly. The existing HTTP tests and the transport call site are unaffected, and the new tests assert real behavior. Only minor coverage gaps remain.
+</agent-message>
+
+---
+
+<agent-message from="a847e4b3396475b0e">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE
+  Commit: c8ecf0aa fix(providers-openai): SMA-902 read an in-band error object tolerantly and classify it
+  Tests: backend::inband 2 passed (tolerant_read, parity_with_http_path, 13 rows); crate lib 225 passed; fmt and clippy -D warnings clean.
+  Removed both Task 1 allow(dead_code) (ErrorOrigin::Stream, inband_status). Added one #[allow(dead_code)] on map_inband_error with a "Task 3 removes this" comment, since it has no non-test caller yet.
+  Concern: RED was not run separately. Tests and implementation were written together. The module did not exist before, so the earlier state was a compile error.
+  Report: /Users/smaschek/dev/paigasus/paigasus-helikon/.claude/worktrees/sma-902/.superpowers/sdd/2026-12-08-sma-902-openai-chat-inband-error/task-2-report.md
+</agent-message>
+
+---
+
+<agent-message from="acc892dd1efadb339">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ### Spec Compliance
+  The diff meets the Task 2 brief. I read only the diff and did not run anything.
+  
+  - `map_inband_error` (`inband.rs:39-55`):
+    - It reads `message` with `as_str`, else `""`.
+    - It reads `type` with `as_str`.
+    - It reads `code` as a string, else `as_u64` as a decimal string, else `None`.
+    - It ignores other keys and cannot fail.
+    - It calls `classify_api_error(ErrorOrigin::Stream(inband_status(code, ty)), code, ty, message, None)`, as the brief says.
+  - The new function and module are `pub(crate)`, so there is no public API change.
+  - Both Task 1 `#[allow(dead_code)]` lines are removed (`error.rs`, on `ErrorOrigin::Stream` and on `inband_status`). `map_inband_error` has its own `#[allow(dead_code)]`, with a comment that Task 3 removes it. This is needed, because the caller does not exist yet. It also keeps `ErrorOrigin::Stream` and `inband_status` reachable, so I expect no new warning.
+  - The module doc cites the tolerant read (spec decision 3) and says it is more tolerant than `WrappedError` on purpose.
+  - `tolerant_read` covers every case in the brief.
+    - Integer 401 gives `Refused` with reason "m".
+    - Integer 400 gives `Other` with `[400 Bad Request]`.
+    - `message: 7` with `code: "401"` gives `Refused` with reason "".
+    - `type: 5`, `code: null`, `param: {}` gives exactly `openai stream error: m`.
+    - `{}` gives exactly `openai stream error: `.
+    - The unknown keys `provider_specific_fields` and `object` are ignored.
+  - `parity_with_http_path` has all 13 brief rows.
+    - Every row has a string `message` and a string-or-null `code`, `type` and `param`.
+    - The test unwraps `inband_status` as `Some(S)`, so a row with no status fails loudly.
+    - It builds the HTTP side with `map_error_status(S, &HeaderMap::new(), {"error": E})`.
+    - It checks the expected kind name on both sides with `model_error_kind`, and then checks that the two discriminants match.
+  - The `Other` texts depend on Task 1 and are asserted exactly in `tolerant_read` (`openai stream error: m`, and the `[400 Bad Request]` form).
+  
+  Warning: I could not check from the diff that `model_error_kind` and `map_error_status` are reachable under `#[cfg(test)]` from this module. The implementer claims the tests pass. A compile failure would show in CI, so this is low risk.
+  
+  ### Strengths
+  - The tests would fail against plausible wrong implementations.
+    - A `code` read that uses `as_str` only would fail the integer-401 and integer-400 cases.
+    - A `message` read that fails on a non-string would fail the `message: 7` case.
+    - A wrong status derivation would break parity or the variant-name assertions.
+  - The double assertion in the parity test (variant name on each side, then discriminant equality) stops a row passing with both sides wrong.
+  - The implementation is short and has no panic path, and it reuses the shared classifier, so there is no duplicated logic.
+  - The new allow is narrow, commented and tied to a named task.
+  
+  ### Issues
+  #### Critical (Must Fix)
+  None.
+  
+  #### Important (Should Fix)
+  None.
+  
+  #### Minor (Nice to Have)
+  - The tests do not cover a `code` that is not a u64, such as a float, a negative integer, a boolean or an object. These all fall to `None` by design. A one-line assertion would pin this part of "never fails".
+  - No parity row uses `type: content_filter` with a 4xx status other than 429, such as 400. That case is where `Refused` comes from `type` alone. The brief did not list this row, so it is not a spec gap.
+  - The parity test reads `code` with `as_str` only. This is correct because the rows are all strings. It would silently disagree with `map_inband_error` if someone added an integer-code row.
+  
+  ### Assessment
+  **Task quality:** Approved
+  **Reasoning:** The diff matches the brief on interface, tolerant-read rules, the parity table and the allow removal, and I found no Critical or Important issue. The tests assert real behavior and would fail against a wrong implementation. The only gaps are Minor coverage ones.
+</agent-message>
+
+---
+
+<agent-message from="a1d10c15febf1a165">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE
+  Commit: f67d4f2a fix(providers-openai): SMA-902 map an in-band chat stream error to its api error type
+  Tests: the openai crate suite is green (227 lib, 16 chat_streaming, 0 failed). fmt and workspace clippy -D warnings are clean. The fixture SHA-256 matches e6beff98...
+  RED on old code: 8 of 11 new wiremock tests failed, plus 2 of the new lib log tests. Cases 8 and 9 passed as expected.
+  Pre-flight: the typed parse ignores an `error` key that is null, a string or false. The design holds.
+  Concerns:
+  1. `inband_error_after_finish_chunk_has_no_finish` and `inband_message_not_logged` already passed on the old code. They are guard tests, not mutation catches.
+  2. `parse_event` in event.rs is now used only by tests, so I marked it `#[cfg(test)]` to keep clippy clean. Task 4 may want to revisit this.
+  3. I did not run the full workspace test suite.
+  Report: /Users/smaschek/dev/paigasus/paigasus-helikon/.claude/worktrees/sma-902/.superpowers/sdd/2026-12-08-sma-902-openai-chat-inband-error/task-3-report.md
+</agent-message>
+
+---
+
+<agent-message from="a7649aa27a85d1e4c">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ### Spec Compliance
+  The task meets the spec and the brief. I found nothing missing and nothing extra.
+  
+  - **Detection** (`chat.rs` diff lines 81-105): the code runs `parse_json`. Only `Some(Value::Object(_))` under `error` goes to `map_inband_error`. Any other value goes to `parse_value::<CreateChatCompletionStreamResponse>(value, data.len())` with `without_event_type`, as before. A chunk with an `error` object and `choices` is treated as an error, and the loop gives no item from that chunk. After the error the loop yields `Err` and returns, so no `Finish` follows. The in-band path does not check the cancel token before its `Err`, the same as the parse-failure path. The spec section "Detection in the Chat loop" records this as the builder's call.
+  - **Log line**: it uses the target `paigasus::openai::chat`, `kind = "api_error"` and `variant = model_error_kind(&e)`. `model_error_kind` gives a `&'static str` from a closed set (`error.rs:125`). The line holds no message, no type and no code.
+  - **Fixture**: I checked it. `tail -n 8` and `grep -v '^:'` both give `e6beff98…7686f`, which is the raw SHA-256. The header says CAPTURED and has the endpoint, version, digest, date, the synthetic-upstream note, the SHA, and Removed/Added/Changed. Its style is the same as `chat_text_usage_trailing.txt`.
+  - **Tests**: wiremock cases 1-11 match the spec "Tests" list. The three log tests match. The SMA-893 test has its new name and keeps a check that no log line holds the sentinel. The comment at diff line 160 says that the message is in the error text by design.
+  - **Visibility and scope**: the new helpers are `pub(crate)`. The HTTP error path has no change.
+  - **`parse_event` with `#[cfg(test)]`** (`event.rs:233`): this is correct. The other users are all in test code: the `event.rs` tests and `responses.rs:2728`, which is inside `mod tests` (that module starts at line 1295). The implementer reports that clippy `--all-targets -D warnings` is clean, and that run builds the lib without `cfg(test)`.
+  - ⚠️ The diff does not show test runs. I did not run the suite again. The red/green results come from the report.
+  
+  ### Strengths
+  - The nested `Result` keeps a single `map_err(ParseFailure::without_event_type)`, and the existing `Err(f)` branch is unchanged.
+  - `error_object_wins_over_choices` asserts `items.len() == 1`. So an implementation that gives the `TokenDelta` and then the error fails the test, and the report shows that the old code failed it in this way.
+  - `inband_type_and_code_not_logged` checks that the new log line is present (`api_error` and `other`), and also checks that it holds no payload. A version with no log line fails the test.
+  - `assert_not_in_paigasus_logs` filters on the `paigasus::` target, as the spec requires. This keeps the test stable when a hyper DEBUG line holds the wiremock port.
+  - `test_tracing::start()` runs in each iteration of the loop and clears the thread buffer, so the two cases in `inband_message_not_logged` are independent.
+  
+  ### Issues
+  #### Critical (Must Fix)
+  None.
+  
+  #### Important (Should Fix)
+  None.
+  
+  #### Minor (Nice to Have)
+  1. **Source comments on the inline cases** (`tests/chat_streaming.rs`, diff lines 438-536). The spec section on fixtures and CONTRIBUTING rule 3 say that each HAND-AUTHORED shape names its source: the LiteLLM capture, the async-openai 0.43 `ApiError` type, or vLLM for the integer code.
+     - `inband_integer_code_429_is_rate_limited` and `inband_401_is_refused` say only `// HAND-AUTHORED.`.
+     - Case 4 says "as some proxies send" and does not name vLLM.
+     - Cases 8, 9, 10 and 11 name no source.
+  
+     The fix is a change to comments only.
+  2. **No model in the fixture header** (fixture line 1). CONTRIBUTING rule 1 says that a CAPTURED label names "the endpoint, the model and the date". The header gives no model. One sentence would fix it, for example: the upstream model name was `up-mid_ratelimit`, from the synthetic upstream.
+  3. **Weak error check in `inband_error_after_finish_chunk_has_no_finish`** (diff line 552). It accepts any `Err`, so it passed on the old code (the report says this too). It still fails an implementation that yields the error and does not return, because `[DONE]` then gives a `Finish`. A check for `Err(ModelError::Unavailable)` would also confirm the mapping.
+  4. **Not all non-object `error` values are tested.** The global constraint lists `null`, string, number, bool and array. The tests cover `null`, `"x"` and `false`. Adding `1` and `[]` to the loop in `non_object_error_key_on_healthy_chunk_finishes` costs little.
+  5. **Doc text that will become stale** (`event.rs:231`). "The Chat loop now uses…" will soon be out of date. A better text is "Production code uses `parse_json` and `parse_value`. This one-step form is for tests."
+  6. **Readability of the nested `Result`** (`chat.rs:81-100`). `Ok(Err(e))` versus `Ok(Ok(chunk))` is correct but takes effort to read. A small private enum (`Chunk` or `InBand`) would be clearer. This is optional.
+  
+  ### Assessment
+  **Task quality:** Approved
+  **Reasoning:** The detection, the log line with no payload, the fixture bytes and the 14 tests all match the spec. The tests that matter fail on plausible wrong implementations. The remaining items are comments, the fixture header and some extra coverage, and nothing in them makes the fix untrustworthy.
+</agent-message>
+
+---
+
+<agent-message from="a8a4c237097ccc0b1">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE
+  Commit: e2cf6d15 fix(providers-openai): SMA-902 map responses error and response.failed events to their api error type
+  Tests: 5 new lib tests and 1 new integration test pass. The full crate suite passes (232 lib, 24 responses_streaming). fmt and clippy (-D warnings) are clean.
+  RED evidence: `failed_server_error_is_unavailable` failed on the old code (it got `Other("upstream model unavailable")`). The 5 new lib tests were not run against the old code, because a helper name clash stopped the first compile. They assert `Unavailable`, `RateLimited` and the `openai stream error:` text, which the old code could not produce.
+  Existing tests changed (both name SMA-902 in a comment):
+  - `failed_with_unknown_item_gives_server_message` in responses.rs now asserts `Err(Unavailable)`.
+  - `unknown_item_in_failed_gives_server_message` in tests/responses_streaming.rs also changed. It asserted the message text for a `server_error` fixture. It now asserts `Unavailable` and "not malformed". The brief did not list this one.
+  Concerns: none. The integration test keeps its old name although it no longer checks the message.
+  Report: /Users/smaschek/dev/paigasus/paigasus-helikon/.claude/worktrees/sma-902/.superpowers/sdd/2026-12-08-sma-902-openai-chat-inband-error/task-4-report.md
+</agent-message>
+
+---
+
+<agent-message from="a5450cfe386305d5c">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ### Spec Compliance
+  The diff matches the brief and the spec. I did not run the suite.
+  
+  - **`error` arm:** it calls `classify_api_error(Stream(inband_status(code, None)), code, None, &e.message, None)`. It is in `responses.rs`, in the `ResponseError` arm.
+  - **`response.failed` arm:** it gets the code with `serde_json::to_value(&err.code).ok()` and `as_str`. It passes `err.r#type` as the type. With no error object it returns exactly `Other("response.failed with no error details")`.
+  - **Logging:** both arms write one WARN on `paigasus::openai::responses` with `kind = "api_error"` and `variant = model_error_kind(&err)`. The old `code` and `message` fields are removed.
+  - **Terminal guard:** it is not in the diff, so it is unchanged.
+  - **Visibility:** no new item is public. The new test helpers are private.
+  - **SMA-902 on changed assertions:** both changed existing assertions carry an SMA-902 comment.
+  - **New tests:** all five tests from the brief are present, and the hand-authored-body comment is there. The `failed_server_error_is_unavailable` integration test is there too.
+  - **`Other` text assertions:** `error_event_without_code_is_other` asserts `openai stream error: m`. The "no status" format is covered through that test.
+  - **Note for the controller:** the `response.failed` arm passes `inband_status(code, ty)`, with the type as the second argument. The task's global constraints say `inband_status(code, None)` only for the `error` event, so this is consistent. I did not check how `inband_status` uses its type argument.
+  
+  ### Strengths
+  - The change is small, and the error text exists in one place.
+  - The `response.failed` arm reads the code through serde, so it works for any `err.code` type. It does not depend on the async-openai type of that field.
+  - The logging test uses a canary and two separate assertions: one for the message, and one for the code on the paigasus logs.
+  - The `Other` tests check both the variant and the text. The `invalid_prompt` test checks that the raw code does not leak into the text.
+  
+  ### Issues
+  
+  #### Critical (Must Fix)
+  None.
+  
+  #### Important (Should Fix)
+  None.
+  
+  #### Minor (Nice to Have)
+  1. **Two test names now say something false.** Both are in `crates/paigasus-helikon-providers-openai/src/backend/responses.rs` and `crates/paigasus-helikon-providers-openai/tests/responses_streaming.rs`:
+     - `failed_with_unknown_item_gives_server_message`
+     - `unknown_item_in_failed_gives_server_message`
+  
+     The server message is no longer kept for `server_error`, because the result is `Unavailable`. The SMA-901 purpose is still met. An unknown item in a failed response does not give `malformed openai stream event:`, and `Unavailable` proves the parse succeeded. The name and the doc comment ("does not hide the server message") are now misleading. The brief said to change only the assertion, so this is a small follow-up. Rename the tests and update the doc comment.
+  2. **`unknown_item_in_failed...` assertions.** The surviving `!text.starts_with("malformed...")` check is weak now. `Unavailable` text would pass it trivially, and the `matches!` assertion does the real work. This is harmless. The test also still calls `last_err_text` on an `Unavailable` value, which is redundant.
+  3. **Logging test coverage.** The no-content-in-logs test covers only the `error` arm. The `response.failed` arm has the same WARN, but no sentinel test. The spec's global constraint covers both arms. Add a sentinel case with a failed body that carries a canary message and code.
+  4. **No RED run for unit tests.** The implementer showed RED only for the integration test, as the notes say. The unit tests are straightforward, so I do not consider this a defect.
+  
+  ### Assessment
+  **Task quality:** Approved
+  **Reasoning:** The implementation follows the brief and the spec. It keeps the log lines free of server strings and leaves the terminal guard unchanged. The only findings are two test names that no longer match their behavior, and a missing log-hygiene test for the `response.failed` arm.
+</agent-message>
+
+---
+
+<agent-message from="aa42b8aa2a7135144">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE
+  Commit: 7baf95d8 fix(providers): SMA-902 take the status of a mid-stream error frame from its code
+  Tests: litellm crate all pass (173 unit, 10 streaming incl. 3 new inband tests plus status_from_code_cases, 10 http). RED: inband_rate_limit_frame_is_rate_limited returned Err(Unavailable) on old code. fmt and clippy (-D warnings, workspace, all-features) clean.
+  Fixture body SHA-256 matches e6beff98...7686f.
+  Concerns: none. (The streaming.rs module doc header does not list the new fixture; doc comment only.)
+  Report: /Users/smaschek/dev/paigasus/paigasus-helikon/.claude/worktrees/sma-902/.superpowers/sdd/2026-12-08-sma-902-openai-chat-inband-error/task-5-report.md
+</agent-message>
+
+---
+
+<agent-message from="a065ab1e4a5a56858">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ### Spec Compliance
+  Compliant. I found nothing missing and nothing extra.
+  - `status_from_code` (model.rs, new fn): it reads `code` as a string. It accepts exactly 3 ASCII digits in 400..=599, and anything else returns 500. This covers absent, JSON number, out of range, wrong length and non-digit. This matches the global constraint.
+  - The mid-stream check now passes `status_from_code(err)` to `error_from_body` in place of the literal 500. The `is_null()` guard is unchanged, so `null_error_field_alongside_choices_is_not_fatal` is not affected. I did not run it.
+  - `classify` and the HTTP path are untouched. No new logging was added. The diff adds no dependency on the openai crate.
+  - The comment no longer says "Unverified". It cites the SMA-902 capture (LiteLLM 1.112.3) and says the code is a string.
+  - Fixture: it has a `:` provenance header with the image digest, the date, the SHA-256 and an edits list. I computed the SHA-256 of the bytes after the 21-line header. It is e6beff98...7686f, which matches the brief.
+  - I did not compare the body bytes with the openai crate's fixture. That file has its own header, so a plain `cmp` was not meaningful.
+  
+  ### Strengths
+  - The validation chain is short and strict, and it needs no extra branches.
+  - The unit test covers the boundaries: 400, 399, 600, 4290, non-digit, absent `code`, and a number 429.
+  - The integration tests use the captured fixture for the 429 case. They check the exact delta sequence, the event count, and `RateLimited { retry_after_ms: None }`.
+  - The hand-authored tests are labelled HAND-AUTHORED. The 500 and no-`code` cases both give `Unavailable`.
+  
+  ### Issues
+  #### Critical (Must Fix)
+  None.
+  
+  #### Important (Should Fix)
+  None.
+  
+  #### Minor (Nice to Have)
+  - The unit test does not cover a code with a non-ASCII 3-character string, for example `"４２９"`. This is safe, because the check uses `len() == 3` on bytes and `is_ascii_digit`. Also, `"+42"` is rejected by the digit filter. This gap is optional.
+  - The 500 and no-`code` tests would also pass if the code ignored `code` entirely and always returned 500. The 429 captured test covers the positive direction, so the set is adequate.
+  
+  ### Assessment
+  **Task quality:** Approved
+  **Reasoning:** The implementation matches every global constraint. The fixture SHA is verified, and the tests check real outcomes: the status mapping through the stream, and the delta sequence before the error.
+</agent-message>
+
+---
+
+<agent-message from="a5985f0c73762ac3f">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE_WITH_CONCERNS
+  Commit: 1a107a56 docs(providers-openai): SMA-902 document how in-band stream errors map
+  Gates: fmt 0, clippy 0, doc 0, mdbook 0, markdownlint 0 issues. cargo test exit 101: only trybuild_ui (core) and trybuild (macros) fail. Neither crate is touched by this branch. Local rustc is 1.99.0, so likely a local-vs-CI mismatch. A --no-fail-fast run showed no other failure.
+  Concerns: markdownlint printed "Linting: 56 files", not 2. The config globs add the two paths to the default set, and 0 issues were found. I took the WARN-line claim (kind and variant only) from the brief and did not re-check it in responses.rs. The LiteLLM book section does not name the variant, so I did not edit it.
+  Report: /Users/smaschek/dev/paigasus/paigasus-helikon/.claude/worktrees/sma-902/.superpowers/sdd/2026-12-08-sma-902-openai-chat-inband-error/task-6-report.md
+</agent-message>
+
+---
+
+<agent-message from="a41e9160e10b54fbd">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ## Final review of SMA-902 (e65e2cf7..1a107a56)
+  
+  I read the spec, the plan, the ledger and the full diff. I also read `map_error_status` (transport.rs), the LiteLLM `error_from_body` and `classify`, the Responses terminal guard, `RetryingModel` and the CHANGELOG precedent. I ran `cargo test -p paigasus-helikon-providers-openai -p paigasus-helikon-providers-litellm`. All test binaries passed: the unit tests, `chat_streaming`, `responses_streaming`, `streaming` (litellm) and the wire tests. I made no changes to the tree.
+  
+  ### Declined to judge
+  - The trybuild failures in core and macros. The branch does not touch those crates, and the controller already ruled that CI decides.
+  - The PR-time mutation record (spec "Mutation check"). It is a PR step and not branch content. By reading the code, I confirm that Chat cases 1 and 2, Responses test 1 and LiteLLM test 2 would fail on `main`.
+  - The cancel check before an in-band `Err`. The spec chose to keep it the same as the parse-failure path (SMA-894 covers only `Ok` items).
+  - The LiteLLM budget-error divergence between the two crates. The spec puts it out of scope.
+  - Responses events with a non-string `code`. This is a spec non-goal.
+  
+  ### Strengths
+  - The HTTP results do not change. `map_api_error_response` has one production caller, `map_error_status`, and that function returns early for 5xx and 429. So moving rules 1 and 2 to the front cannot change an HTTP result. The parity test compares the stream path against `map_error_status` itself, which is the correct reference.
+  - `ErrorOrigin` makes "HTTP with no status" impossible. The `Other` texts hold only a checked status `Display` and the message, never `type` or `code`.
+  - The Chat detection is correct. Only `Some(Value::Object(_))` makes an in-band error. The `null`, string and `false` cases are tested and give `Finish`. "Error wins over choices" is tested. After `Err` the loop returns, so no `Finish` follows (SMA-522).
+  - The Responses terminal guard does not change. `consume` drops late events before `consume_inner`, so the new WARN lines cannot fire after the terminal event.
+  - The log lines hold only `kind` and `variant`. Sentinel tests cover the message in Chat and in the Responses `error` arm. They also cover `type` and `code` in `paigasus::` lines and check that a positive `api_error` line exists.
+  - Both fixtures are byte-identical. The bytes after the header hash to the recorded SHA-256 `e6beff98…686f`, and `.gitattributes` keeps both directories LF.
+  - The hand-written `[Unreleased]` CHANGELOG bullets follow a precedent that works. The SMA-893 bullets survived the release into the 0.6.0 section.
+  - `model_error_kind` is shared and the old match is gone from `gate_stream_error`.
+  
+  ### Issues
+  
+  **Critical:** none.
+  
+  **Important**
+  
+  1. `crates/paigasus-helikon-providers-openai/README.md:325`. The README says "the code `content_filter` gives `Refused`". The code checks `type == "content_filter"` (`src/error.rs`, `classify_api_error`), not `code`. A Responses `error` event has no `type`, so it can never give `Refused` this way. This breaks the invariant that docs claims must match the code. Fix: write "the type `content_filter` gives `Refused`". In the same paragraph, "Any other code gives `Other`" leaves out the `type`-only rows: `throttling_error`, `authentication_error`, `server_error` and `internal_server_error` map with no code. Fix: say that a known code or type gives the variant of its status, and that anything else gives `Other`.
+  
+  2. The fixture headers do not name a model. CONTRIBUTING "Wire-format fixtures" rule 1 says that a CAPTURED label must name "the endpoint, the model and the date". The two headers name the endpoint and the date only. The files are `crates/paigasus-helikon-providers-openai/tests/fixtures/chat_litellm_inband_error_rate_limit.txt:1-5` and `crates/paigasus-helikon-providers-litellm/tests/fixtures/inband_error_rate_limit.txt:1-5` (this is parked minor T3-2). Fix: name the model alias that the request sent to the proxy, and the fake upstream model `up-mid_ratelimit`. Add one header line to each file. The SHA does not change, because the hash covers only the bytes after the header.
+  
+  3. The test names now contradict what the tests check (parked minor T4-1). These tests now assert `Unavailable` and that the message is not kept, but their names still say "gives server message":
+     - `failed_with_unknown_item_gives_server_message` in `src/backend/responses.rs`, near line 3479.
+     - `unknown_item_in_failed_gives_server_message` in `tests/responses_streaming.rs`, near line 641, with its doc comment "does not hide the server message".
+  
+     Fix: rename both tests and update the doc comment. The leftover check `!text.starts_with("malformed…")` (T4-2) is now redundant after the `Unavailable` match. Drop it in the same edit.
+  
+  **Minor**
+  
+  4. `tests/chat_streaming.rs` `inband_error_after_finish_chunk_has_no_finish` asserts only `Err(_)` (parked minor T3-3). On `main` this body already gives a malformed-event `Err` and no `Finish`, so the test does not prove the new path. Fix: assert `Err(ModelError::Unavailable)`. This is fix-before-merge because it is one line.
+  
+  5. Some inline HAND-AUTHORED cases in `tests/chat_streaming.rs` do not cite a source (parked minor T3-1). The integer-429 and `"401"` cases have only `// HAND-AUTHORED.`. The integer-400 case says "as some proxies send". The spec ("Fixtures") and CONTRIBUTING rules 3 and 5 require each case to name its source: the LiteLLM capture key set, `ApiError` of async-openai 0.43, or the vLLM shape. This is fix-before-merge because it is comment-only and is a stated project rule.
+  
+  6. Docs: the README (`:327`) and the book (`model-providers.md:133`) say that the `Other` text of these errors "starts with `openai stream error`". A `response.failed` event with no `error` object gives `response.failed with no error details`. Fix: add "except a `response.failed` event with no error object", or accept the gap. It is a small inaccuracy.
+  
+  7. LiteLLM behaviour change: `status_from_code` accepts 400..=599, but LiteLLM `classify` gives `Unavailable` only for 500, 502, 503 and 504. So a mid-stream frame with `code` `"501"`, `"505"` or `"529"` now gives `Other`, where before it gave `Unavailable` through the default 500. This matches the spec and the LiteLLM HTTP path for the same status. The capture shows that LiteLLM normalizes to 400, 429 and 500. I only note it: the CHANGELOG bullet says "A 429 frame now gives RateLimited" and does not say that some 5xx frames can now be non-retryable. Leave, or add one clause to the CHANGELOG.
+  
+  8. No log-leak test covers the `response.failed` arm (parked minor T4-3). The WARN line that this branch adds there holds only constants, so the risk is low. Adding the test is recommended because it protects goal 3 against a later edit. Leave if time is short.
+  
+  ### Triage of the remaining parked minors
+  - T1, no HTTP-origin precedence test: leave. The path cannot be reached from `map_error_status`.
+  - T1, `model_error_kind` test covers 4 of 7 names: leave.
+  - T2, no test for a float, negative or bool `code`: leave. The behaviour (`None`) is obvious from the `as_u64` read.
+  - T2, no parity row for `content_filter` with `400`: leave (optional to add).
+  - T3-4, add `1` and `[]` to the non-object `error` loop: leave (optional to add). The spec anti-goal names numbers and arrays, so adding them is cheap if you touch the file for item 5.
+  - T3-5, the doc in `src/backend/event.rs` says "The Chat loop now uses…": leave or remove the word "now". It is trivial.
+  - T3-6, an enum for the nested `Result`: leave.
+  - T3-1, T3-2, T3-3, T4-1, T4-2: fix before merge. These are items 2 to 5 above.
+  - T4-3: recommended, but not blocking (item 8).
+  
+  ### Verdict
+  **Ready with fixes.** The code is correct against the spec. The HTTP parity, the no-leak logging, the terminal guard and the "no Finish after Err" behaviour all hold, and the tests are green. Before the PR, fix the README `content_filter` claim, add the model to both fixture headers, rename the two misleading test names, tighten the after-finish assertion and add the source comments. These are all small edits to docs, comments and tests.
+</agent-message>
+
+---
+
+<agent-message from="a3ae8e0e9910dc06f">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE. All 10 items applied; no production logic changed.
+  Commits: 4cf89c38 test(providers-openai): SMA-902 tighten in-band error tests and fixture provenance (items 2,3,4,5,8,9); d7085b8f docs(providers-openai): SMA-902 correct the in-band error mapping text (items 1,6,7,10).
+  Verification: fmt 0, clippy 0, cargo test openai+litellm all pass (new log-leak test ran ok), cargo doc 0, markdownlint 0 issues (56 files), mdbook build 0. Both fixture body SHA-256 (grep -v '^:') = e6beff9893b395279021055d31e9b8f76b5daa71f5befc32f94b248d64b7686f, unchanged.
+  Concerns: none. The book text had no code list, so only item 6 applied there. Item 10 (src doc comment) is in the docs commit.
+  Report: /Users/smaschek/dev/paigasus/paigasus-helikon/.claude/worktrees/sma-902/.superpowers/sdd/2026-12-08-sma-902-openai-chat-inband-error/final-fix-report.md
+</agent-message>
+
+---
+
+<agent-message from="a8a8f682f938060a6">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ### Finding verdicts (1-10)
+  
+  1. **Fixed.**
+     - `crates/paigasus-helikon-providers-openai/README.md`, diff line 86: the text now says "the type `content_filter`". "Any other code gives `Other`" is replaced by a list of known codes and types, a 3-digit rule, and "Anything else gives `Other`".
+     - I checked the list against `inband_status` (`error.rs` 95-120). Codes `rate_limit_exceeded` and `insufficient_quota` map to 429, `invalid_api_key` to 401, and `server_error` to 500. Types `throttling_error`, `authentication_error`, `server_error` and `internal_server_error` map to 429, 401, 500 and 500. A 3-digit code from 400 to 599 is the status. All of this matches.
+     - It also matches `classify_api_error` (`error.rs` 58-71). The type `content_filter` gives `Refused`, and `context_length_exceeded` is checked as a code.
+     - The book (`docs/book/src/concepts/model-providers.md`) never had the wrong "code `content_filter`" claim or a code list. Only item 6 applied there, which is correct.
+  2. **Fixed.** Both fixtures got the same 3-line `: Model:` header after the Endpoint line. The two diffs have the same index hash (`f51488c6`), so the bytes are identical. The header lines all start with `:` and the SHA line is unchanged. I did not re-run the hash. The report says the `grep -v '^:'` hash is unchanged, and the added lines are comment-only.
+  3. **Fixed.** The tests are renamed to `failed_with_unknown_item_still_parses_and_maps_by_type` (`responses.rs`) and `unknown_item_in_failed_still_parses_and_maps_by_type` (`tests/responses_streaming.rs`). The doc comment on the second test is rewritten to say the message is not kept. The `last_err_text` check is removed. The report says clippy passes, so `last_err_text` has no dead-code problem.
+  4. **Fixed.** `inband_error_after_finish_chunk_has_no_finish` now asserts `Err(ModelError::Unavailable)`. The frame code is `"500"`, so the variant is right.
+  5. **Fixed.** Every listed case now names its source:
+     - integer 400: vLLM shape, with an example;
+     - integer 429: vLLM shape;
+     - `"401"`: key set of the LiteLLM capture;
+     - null and non-object: `ApiError` of async-openai 0.43;
+     - error wins over choices: LiteLLM key set;
+     - after finish: LiteLLM key set.
+  6. **Fixed.** The README and the book both add the `response.failed with no error details` exception.
+  7. **Fixed.** The litellm `CHANGELOG.md` `[Unreleased]` bullet adds the clause. A 5xx `code` other than 500, 502, 503 or 504 (for example `"501"`) gives `Other`. Before, it gave `Unavailable`.
+  8. **Fixed.** `failed_event_message_and_code_not_logged` is added in `responses.rs` `mod tests`. It has the HAND-AUTHORED comment and the canary. It uses the sentinel `SMA902_SENTINEL_FAILED` and the code `sma902_failed_code`. It also asserts that a `paigasus::openai::responses` line with `api_error` exists. I did not check that the helpers `sse_failed` and `captured_with_debug` exist, because the diff does not show them. The report says tests pass.
+  9. **Fixed.** The loop in `non_object_error_key_on_healthy_chunk_finishes` now includes `1` and `[]`.
+  10. **Fixed.** The `parse_event` doc in `event.rs` is reworded and no longer says "now".
+  
+  ### New issues in the fix diff
+  
+  - Critical: none.
+  - Important: none.
+  - Minor:
+    - README, diff line 89: after the exception sentence, "It holds the server message" now has an unclear referent. For the `response.failed` case with no error object, there is no server message. Suggested fix: write "The other `Other` texts hold the server message".
+    - README, diff line 86: the sentence "A 3-digit code from 400 to 599 is the status" does not say that 400-499 codes other than 401, 403 and 429 give `Other` with the status in the text. This follows from "Anything else", so it is only a clarity point.
+  - Production logic: unchanged. The only production-file change is a doc comment in `event.rs`. The `responses.rs` changes are test-only. The fixture bodies are unchanged. The new text is in plain STE style (short, active, present tense).
+  
+  ### Out-of-scope observations
+  
+  None.
+  
+  ### Verdict: Clean
+</agent-message>
+
+---
+
+<task-notification>
+<task-id>bhxgo9ci4</task-id>
+<tool-use-id>toolu_01JHFuiXEBtDL6ikjBx6VexW</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-smaschek-dev-paigasus-paigasus-helikon/773f95ae-1970-4af7-9678-7bdc160964ea/tasks/bhxgo9ci4.output</output-file>
+<status>failed</status>
+<summary>Background command "Wait in the background for the CodeRabbit review" failed with exit code 3</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>badcihjig</task-id>
+<tool-use-id>toolu_011TQHnjB8QMgaNcUcfGiDaU</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-smaschek-dev-paigasus-paigasus-helikon/773f95ae-1970-4af7-9678-7bdc160964ea/tasks/badcihjig.output</output-file>
+<status>completed</status>
+<summary>Background command "Wait 10 minutes for the CodeRabbit limit to clear" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bq62lhqcu</task-id>
+<tool-use-id>toolu_01D2sXqp4VbDt4qok9LNFkbF</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-smaschek-dev-paigasus-paigasus-helikon/773f95ae-1970-4af7-9678-7bdc160964ea/tasks/bq62lhqcu.output</output-file>
+<status>failed</status>
+<summary>Background command "Wait in the background for the CodeRabbit review" failed with exit code 2</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>begid439f</task-id>
+<tool-use-id>toolu_01Gic3tnqaChyViKGBzfKgve</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-smaschek-dev-paigasus-paigasus-helikon/773f95ae-1970-4af7-9678-7bdc160964ea/tasks/begid439f.output</output-file>
+<status>completed</status>
+<summary>Background command "Wait 15 minutes for the CodeRabbit allowance" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bn7j1fomg</task-id>
+<tool-use-id>toolu_016bGJGYm6BR88sXnU9K6Q3C</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-smaschek-dev-paigasus-paigasus-helikon/773f95ae-1970-4af7-9678-7bdc160964ea/tasks/bn7j1fomg.output</output-file>
+<status>failed</status>
+<summary>Background command "Wait in the background for the CodeRabbit review" failed with exit code 2</summary>
+</task-notification>
+
+---
+
+A
+
+---
+
+<task-notification>
+<task-id>b6sw5p0gm</task-id>
+<tool-use-id>toolu_0131P3xvZipZ5mVLJkfheESo</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-smaschek-dev-paigasus-paigasus-helikon/773f95ae-1970-4af7-9678-7bdc160964ea/tasks/b6sw5p0gm.output</output-file>
+<status>completed</status>
+<summary>Background command "Read CodeRabbit's reply to the new request after 90 s" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bdfyuj9o9</task-id>
+<tool-use-id>toolu_015MKSuoBjwgE3xccCReHarH</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-smaschek-dev-paigasus-paigasus-helikon/773f95ae-1970-4af7-9678-7bdc160964ea/tasks/bdfyuj9o9.output</output-file>
+<status>failed</status>
+<summary>Background command "Wait for CodeRabbit review on PR head" failed with exit code 2</summary>
+</task-notification>
+
+---
+
+merged
+
+---
+
+run cleanup
+
+---
+
+what's the follow-up issue about?
+
+---
+
+yes
