@@ -38,6 +38,7 @@ paigasus-helikon-runtime-tokio = { workspace = true }
 schemars = { workspace = true }
 wiremock = { workspace = true }
 insta    = { workspace = true, features = ["json", "yaml"] }
+jsonschema = { workspace = true }
 tokio    = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 reqwest  = { workspace = true }
 rustls   = { workspace = true, features = ["std", "aws-lc-rs"] }

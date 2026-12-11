@@ -4221,6 +4221,7 @@ dependencies = [
  "futures-core",
  "futures-util",
  "insta",
+ "jsonschema",
  "paigasus-helikon-core",
  "paigasus-helikon-runtime-tokio",
  "reqwest",

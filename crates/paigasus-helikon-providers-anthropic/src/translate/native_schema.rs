@@ -98,8 +98,12 @@
 mod check;
 #[cfg_attr(not(test), allow(dead_code))]
 mod close;
+#[cfg(test)]
+mod corpus;
 #[cfg_attr(not(test), allow(dead_code))]
 mod distribute;
+#[cfg(test)]
+mod equiv;
 #[cfg_attr(not(test), allow(dead_code))]
 mod error;
 #[cfg_attr(not(test), allow(dead_code))]
