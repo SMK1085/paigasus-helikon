@@ -565,13 +565,14 @@ async fn live_haiku_thinking_with_json_schema() {
 ///
 /// Run: `BEDROCK_MODEL_ID=global.anthropic.claude-sonnet-5-5 cargo test -p
 /// paigasus-helikon-providers-bedrock --lib live_native_corpus -- --ignored
-/// --nocapture`. The model starts with the forced-tool path (rule A off), as in
-/// `live_rule_b_learns_native_output_after_rejection`, and learns the native
-/// path after one rejection.
+/// --nocapture`. The model keeps its default policy and must take the native
+/// path by the static rule. The learned path is the subject of
+/// `live_rule_b_learns_native_output_after_rejection`. Keep this loop in step
+/// with `live_native_corpus` of the Anthropic crate.
 #[tokio::test]
 #[ignore]
 async fn live_native_corpus() {
-    use crate::policy::{ForcedChoicePolicy, OutputPath};
+    use crate::policy::OutputPath;
     use crate::translate::native_schema::corpus::corpus;
     use crate::translate::native_schema::equiv::relax;
     use crate::translate::native_schema::native_output_schema;
@@ -588,8 +589,12 @@ async fn live_native_corpus() {
         eprintln!("skipped: {id} is not an Anthropic model");
         return;
     }
-    let mut model = BedrockModel::from_env(&id).await.expect("from_env");
-    model.policy = Arc::new(ForcedChoicePolicy::without_static_rule(family));
+    let model = BedrockModel::from_env(&id).await.expect("from_env");
+    assert_eq!(
+        model.policy.path(),
+        OutputPath::Native,
+        "the default policy of {id} must take the native path by the static rule"
+    );
 
     let mut failures: Vec<String> = Vec::new();
     for case in corpus() {
@@ -633,9 +638,16 @@ async fn live_native_corpus() {
             failures.push(format!("{label}: stream error: {e}\nS': {}", native.schema));
             continue;
         }
-        if matches!(finish, Some(FinishReason::Length)) {
-            failures.push(format!("{label}: the finish reason is Length"));
-            continue;
+        match finish {
+            None => {
+                failures.push(format!("{label}: the stream has no Finish event"));
+                continue;
+            }
+            Some(FinishReason::Length) => {
+                failures.push(format!("{label}: the finish reason is Length"));
+                continue;
+            }
+            Some(_) => {}
         }
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
             failures.push(format!(
@@ -659,11 +671,6 @@ async fn live_native_corpus() {
             eprintln!("[live] {label}: ok ({} bytes)", text.len());
         }
     }
-    assert_eq!(
-        model.policy.path(),
-        OutputPath::Native,
-        "one classified rejection must set the learned flag"
-    );
     assert!(
         failures.is_empty(),
         "{} corpus case(s) failed:\n{}",

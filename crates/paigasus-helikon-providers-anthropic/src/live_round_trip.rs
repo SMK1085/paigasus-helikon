@@ -1372,9 +1372,16 @@ async fn live_native_corpus() {
             failures.push(format!("{label}: stream error: {e}\nS': {}", native.schema));
             continue;
         }
-        if matches!(finish, Some(FinishReason::Length)) {
-            failures.push(format!("{label}: the finish reason is Length"));
-            continue;
+        match finish {
+            None => {
+                failures.push(format!("{label}: the stream has no Finish event"));
+                continue;
+            }
+            Some(FinishReason::Length) => {
+                failures.push(format!("{label}: the finish reason is Length"));
+                continue;
+            }
+            Some(_) => {}
         }
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
             failures.push(format!(
