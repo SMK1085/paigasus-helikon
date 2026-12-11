@@ -132,6 +132,26 @@ pub(super) fn t(s: &Value) -> NativeSchema {
     out
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test hook: when `true`, [`transform`] breaks the output of step 8 before step 9, so a test
+    /// can prove that `transform` runs step 9 on its own output.
+    pub(super) static BREAK_OUTPUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Test hook: with [`BREAK_OUTPUT`] set, open the root object (`additionalProperties: true`),
+/// which is outside the API subset.
+#[cfg(test)]
+fn break_output(schema: Value) -> Value {
+    let mut schema = schema;
+    if BREAK_OUTPUT.with(std::cell::Cell::get) {
+        if let Value::Object(m) = &mut schema {
+            m.insert("additionalProperties".into(), Value::Bool(true));
+        }
+    }
+    schema
+}
+
 /// Transform a raw JSON schema into a closed schema (steps 0 to 9).
 ///
 /// # Errors
@@ -140,6 +160,8 @@ pub(super) fn t(s: &Value) -> NativeSchema {
 /// error `internal` means that step 9 found the output outside the API subset (a bug).
 pub(crate) fn transform(schema: &Value) -> Result<NativeSchema, UnsupportedSchema> {
     let (schema, report) = steps(schema, true)?;
+    #[cfg(test)]
+    let schema = break_output(schema);
     // Step 9: a safety net. A failure is a bug in steps 0 to 8, and no request is sent.
     check_subset(&schema)?;
     Ok(NativeSchema {
@@ -361,6 +383,171 @@ mod tests {
             assert_eq!((e.keyword, e.pointer.as_str()), (kw, ptr), "{s}");
             assert!(e.to_string().starts_with(ERROR_PREFIX), "{e}");
         }
+    }
+
+    /// One row for each error site of steps 0 to 8 that no other `transform` test reaches. The
+    /// comment names the site.
+    #[test]
+    fn every_error_site_gives_keyword_pointer_and_prefix() {
+        let o = |p: Value| json!({"type":"object","properties":{"p":p}});
+        let rows: Vec<(Value, &str, &str)> = vec![
+            // Step 0 (input.rs `check_keywords`): a non-root `$id` and the identity keywords.
+            (
+                o(json!({"type":"string","$id":"x"})),
+                "$ref",
+                "/properties/p",
+            ),
+            (
+                o(json!({"type":"string","$anchor":"x"})),
+                "$ref",
+                "/properties/p",
+            ),
+            (
+                o(json!({"type":"string","$dynamicRef":"#x"})),
+                "$ref",
+                "/properties/p",
+            ),
+            (
+                o(json!({"type":"string","$recursiveRef":"#"})),
+                "$ref",
+                "/properties/p",
+            ),
+            // Step 0 (input.rs `follow`): a `$ref` that does not resolve, one that is not local,
+            // and a recursive `$ref` through two entries (not `#`).
+            (
+                o(json!({"$ref":"#/$defs/Missing"})),
+                "$ref",
+                "/properties/p",
+            ),
+            (
+                o(json!({"$ref":"https://example.com/s"})),
+                "$ref",
+                "/properties/p",
+            ),
+            (
+                json!({"type":"object","properties":{"p":{"$ref":"#/$defs/A"}},"$defs":{
+                "A":{"type":"object","properties":{"b":{"$ref":"#/$defs/B"}}},
+                "B":{"type":"object","properties":{"a":{"$ref":"#/$defs/A"}}}}}),
+                "$ref",
+                "/$defs/B/properties/a",
+            ),
+            // merge.rs `both`: a `pattern` conflict on a node that is not a leaf (an object
+            // type, and an `items` member).
+            (
+                o(json!({"allOf":[{"type":"string","pattern":"a"},
+                {"type":["string","object"],"properties":{},"pattern":"b"}]})),
+                "allOf",
+                "/properties/p",
+            ),
+            (
+                o(
+                    json!({"allOf":[{"type":"string","pattern":"a"},{"pattern":"b","items":{"type":"string"}}]}),
+                ),
+                "allOf",
+                "/properties/p",
+            ),
+            // merge.rs `seal`: the first merge of `f` joins the flag of one member with the
+            // `anyOf` of the next; the third member seals that result.
+            (
+                o(
+                    json!({"allOf":[{"properties":{"f":{"type":"object","unevaluatedProperties":false}}},
+                {"properties":{"f":{"anyOf":[{"type":"object"},{"type":"null"}]}}},
+                {"properties":{"f":{"type":"object"}}}]}),
+                ),
+                "unevaluatedProperties",
+                "/properties/p",
+            ),
+            (
+                o(
+                    json!({"type":"array","items":{"unevaluatedProperties":false},
+                "allOf":[{"items":{"oneOf":[{"type":"object"}]}},{"items":{"type":"object"}}]}),
+                ),
+                "unevaluatedProperties",
+                "/properties/p",
+            ),
+            // distribute.rs `settle`: one source with an `Any` branch and only annotations, as a
+            // property, at the root and as `items`.
+            (
+                o(json!({"description":"d","anyOf":[{},{"type":"string"}]})),
+                "schema",
+                "/properties/p",
+            ),
+            (json!({"anyOf":[true,{"type":"string"}]}), "schema", "#"),
+            (
+                o(json!({"type":"array","items":{"anyOf":[{},{"type":"string"}]}})),
+                "schema",
+                "/properties/p/items",
+            ),
+            // distribute.rs `distribute`: two sources and no value keyword; a combination of
+            // `Any` branches is `Any`.
+            (
+                o(json!({"anyOf":[{}],"oneOf":[{}]})),
+                "schema",
+                "/properties/p",
+            ),
+            (
+                json!({"anyOf":[{}],"oneOf":[{"type":"string"},{}]}),
+                "schema",
+                "#",
+            ),
+            // close.rs `visit`: a source that step 5 does not distribute, with an `Any` branch,
+            // nested in a branch and in a kept entry.
+            (
+                o(json!({"anyOf":[{"anyOf":[{},{"type":"string"}]},{"type":"null"}]})),
+                "schema",
+                "/properties/p/anyOf/0",
+            ),
+            (
+                json!({"type":"object","properties":{"p":{"$ref":"#/$defs/D"}},"$defs":{"D":{"anyOf":[{"type":"string"},{}]}}}),
+                "schema",
+                "/$defs/D",
+            ),
+            // close.rs `visit`: step 8 removes every branch (an undeclared required name, a
+            // nested branch, and a required property that step 8 makes `Never`).
+            (
+                o(
+                    json!({"type":"object","properties":{"id":{"type":"string"}},
+                "anyOf":[{"properties":{"k":{"const":1}},"required":["k","m"]}]}),
+                ),
+                "anyOf",
+                "/properties/p",
+            ),
+            (
+                o(
+                    json!({"anyOf":[{"anyOf":[{"type":"object","properties":{},"required":["a"]}]},
+                {"type":"object","properties":{},"required":["b"]}]}),
+                ),
+                "anyOf",
+                "/properties/p",
+            ),
+            (
+                o(
+                    json!({"anyOf":[{"type":"object","properties":{"z":{"type":"object","properties":{},"required":["q"]}},
+                "required":["z"]}]}),
+                ),
+                "anyOf",
+                "/properties/p",
+            ),
+        ];
+        for (s, kw, ptr) in rows {
+            let e = transform(&s).expect_err(&s.to_string());
+            assert_eq!((e.keyword, e.pointer.as_str()), (kw, ptr), "{s}");
+            assert!(e.to_string().starts_with(ERROR_PREFIX), "{e}");
+        }
+    }
+
+    #[test]
+    fn transform_runs_step_9_on_its_own_output() {
+        // The test hook breaks the output of step 8. `transform` must then give `internal`.
+        let s = json!({"type":"object","properties":{"a":{"type":"string"}}});
+        BREAK_OUTPUT.with(|b| b.set(true));
+        let r = transform(&s);
+        BREAK_OUTPUT.with(|b| b.set(false));
+        let e = r.unwrap_err();
+        assert_eq!((e.keyword, e.pointer.as_str()), ("internal", "#"));
+        assert_eq!(e.remedy, super::super::error::REMEDY_INTERNAL);
+        // Without the hook, the same input passes.
+        assert!(transform(&s).is_ok());
     }
 
     #[test]
