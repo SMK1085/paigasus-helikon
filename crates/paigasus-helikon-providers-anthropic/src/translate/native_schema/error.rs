@@ -17,6 +17,9 @@ pub(super) const REMEDY_STRUCT: &str = "Use a struct.";
 pub(super) const REMEDY_SCALAR_TAG: &str = "Use a scalar tag.";
 /// Remedy for a `$ref` that is recursive, not local or does not resolve.
 pub(super) const REMEDY_RECURSION: &str = "Use a non-recursive type.";
+/// Remedy for a transform thread that cannot start (`thread`).
+pub(super) const REMEDY_THREAD: &str =
+    "The transform thread could not start. Send the request again later.";
 /// Remedy for the runaway guard (`size`).
 pub(super) const REMEDY_SIZE: &str = "Make the output type smaller or less deeply nested.";
 /// Remedy for `prefixItems`, `items` as an array, `additionalItems` and `unevaluatedItems`.
@@ -58,8 +61,8 @@ pub(super) const MAX_JSON_DEPTH: usize = 128;
 /// against the thread of the caller: `native_output_schema` runs the transform on a thread with an
 /// 8 MiB stack. The budget is also half of a 2 MiB thread stack (the default stack of a spawned
 /// thread and of a Tokio worker), and the tests run each deep input at the budget on a 2 MiB
-/// thread. When the 8 MiB thread cannot start, the transform runs on the caller's thread, and this
-/// margin then applies. Step 0 is not counted here. Its walk depth is bounded separately by
+/// thread. When the 8 MiB thread cannot start, the transform does not run: `native_output_schema`
+/// returns the error `thread`. Step 0 is not counted here. Its walk depth is bounded separately by
 /// [`MAX_DEPTH`], and at that bound it uses about as much stack again. On a 2 MiB thread, about 0.8
 /// to 0.9 MiB stays free in each step. That headroom is also for the frames that are not counted
 /// and for a compiler that makes larger frames. A frame that is not counted is small, and its depth

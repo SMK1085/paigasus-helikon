@@ -759,7 +759,8 @@ A copy of a branch into a product combination counts its nodes, the same as a `$
 error can catch it. The transform therefore runs on its own scoped thread with an 8 MiB stack, not
 on the caller's thread. The caller can be the Windows main thread (1 MiB) or a current-thread Tokio
 runtime. A panic on the transform thread is raised again on the caller's thread. When the thread
-cannot start, the transform runs on the caller's thread. The own thread covers the transform only:
+cannot start, the transform returns the error `thread` at `#` and sends no request. It does not run
+on the caller's thread, because that stack can be too small. The own thread covers the transform only:
 the caller still drops and serializes the result on its own thread, and these `serde` recursions
 use small frames for each level. Three bounds keep each step inside a
 2 MiB thread stack (the default stack of a spawned thread and of a Tokio worker), also in a debug

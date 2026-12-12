@@ -60,9 +60,9 @@ const TRANSFORM_STACK_SIZE: usize = 8 << 20;
 ///
 /// The transform runs on a scoped thread with a stack of [`TRANSFORM_STACK_SIZE`], so the stack
 /// of the caller's thread does not decide whether a deep schema overflows. A panic on that thread
-/// is raised again on the caller's thread. When the thread cannot start, the transform runs on
-/// the caller's thread, as before: the stack budget then assumes a stack of at least 2 MiB. The
-/// own thread covers the transform only: the caller still drops and serializes the result on its
+/// is raised again on the caller's thread. When the thread cannot start, the function returns the
+/// error `thread` and does not run the transform on the caller's thread, because the stack of that
+/// thread can be too small for the budget. The request is then not sent. The own thread covers the transform only: the caller still drops and serializes the result on its
 /// own thread, and these `serde` recursions use small frames for each level.
 ///
 /// # Errors
@@ -79,14 +79,27 @@ pub(crate) fn native_output_schema(schema: &Value) -> Result<NativeSchema, Unsup
             Ok(handle) => handle
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-            Err(_) => pipeline::transform(schema),
+            Err(_) => Err(thread_error()),
         }
     })
+}
+
+/// The error when the transform thread cannot start.
+fn thread_error() -> UnsupportedSchema {
+    UnsupportedSchema::new("thread", "", error::REMEDY_THREAD)
 }
 
 #[cfg(test)]
 mod tests {
     use super::native_output_schema;
+
+    #[test]
+    fn a_thread_that_cannot_start_gives_the_thread_error_at_the_root() {
+        let text = super::thread_error().to_string();
+        assert!(text.starts_with(super::ERROR_PREFIX), "{text}");
+        assert!(text.contains("`thread` at #."), "{text}");
+        assert!(text.ends_with(super::error::REMEDY_THREAD), "{text}");
+    }
     use super::pipeline::t;
     use serde_json::{json, Value};
 
