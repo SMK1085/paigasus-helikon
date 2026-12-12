@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01CjSDhFRF8MPkEKrNQypXWK",
+  "agent_id": "a86dfc1b85d470303",
+  "subagent_type": "general-purpose",
+  "task_description": "Fix stack thread and property order",
+  "token_usage": {
+    "input_tokens": 126,
+    "cache_creation_tokens": 182420,
+    "cache_read_tokens": 8358418,
+    "output_tokens": 46442,
+    "api_call_count": 61
+  },
+  "started_at": "2026-12-12T20:23:47.357505+01:00",
+  "completed_at": "2026-12-12T20:35:57.10367+01:00"
+}
