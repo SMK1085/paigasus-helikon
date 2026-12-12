@@ -22,12 +22,12 @@
 //!   `format` (an earlier leaf conflict) is removed too: it does not apply.
 //! - A merged node that is not a leaf and still has `allOf` members gives the error `allOf`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use serde_json::Value;
 
 use super::error::{frame, Budget, Frame, UnsupportedSchema, REMEDY_COMPOSITION, REMEDY_STRUCT};
-use super::node::{JsonType, Mark, Node, TypeSet, ANNOTATIONS};
+use super::node::{JsonType, Mark, Node, Properties, TypeSet, ANNOTATIONS};
 use super::refs::Defs;
 
 /// Step 3: merge every `allOf` in the subtree of `n`, bottom-up.
@@ -51,7 +51,7 @@ pub(super) fn merge_all_of(
 ) -> Result<Node, UnsupportedSchema> {
     let mut n = n;
     if let Some(props) = n.properties.take() {
-        let mut out = BTreeMap::new();
+        let mut out = Properties::new();
         for (name, p) in props {
             out.insert(name, merge_all_of(p, defs, budget)?);
         }
@@ -206,7 +206,7 @@ fn both(
         n.closed.then(|| {
             n.properties
                 .iter()
-                .flat_map(BTreeMap::keys)
+                .flat_map(Properties::keys)
                 .cloned()
                 .collect::<BTreeSet<_>>()
         })
@@ -218,8 +218,10 @@ fn both(
     } else {
         let mut pa = a.properties.unwrap_or_default();
         let mut pb = b.properties.unwrap_or_default();
-        let names: BTreeSet<String> = pa.keys().chain(pb.keys()).cloned().collect();
-        let mut out = BTreeMap::new();
+        // The order of `a`, then each new name of `b` in its order.
+        let mut names: Vec<String> = pa.keys().cloned().collect();
+        names.extend(pb.keys().filter(|k| !pa.contains_key(*k)).cloned());
+        let mut out = Properties::new();
         for name in names {
             let allows =
                 |s: &Option<BTreeSet<String>>| s.as_ref().is_none_or(|s| s.contains(&name));
@@ -227,7 +229,7 @@ fn both(
                 forbidden.insert(name);
                 continue;
             }
-            let p = match (pa.remove(&name), pb.remove(&name)) {
+            let p = match (pa.swap_remove(&name), pb.swap_remove(&name)) {
                 (Some(x), Some(y)) => combine(x, y, true, start, defs, budget)?,
                 (Some(x), None) | (None, Some(x)) => x,
                 (None, None) => unreachable!("the name comes from one of the two maps"),

@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use indexmap::IndexMap;
 use serde_json::{Map, Value};
 
 use super::error::{frame, Frame, UnsupportedSchema};
@@ -188,6 +189,14 @@ impl Source {
     }
 }
 
+/// The `properties` of a node, in input order (spec R2.4, "Property order").
+///
+/// A node read from the input keeps the order of its `properties` object. A merge keeps the order
+/// of the first side, then adds each new name in the order in which it first appears on the
+/// other side. The order does not depend on `serde_json/preserve_order`: without it, the input
+/// map and the output map are sorted anyway. Equality of two maps does not depend on the order.
+pub(super) type Properties = IndexMap<String, Node>;
+
 /// One schema node of the transform.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Node {
@@ -197,8 +206,8 @@ pub(super) struct Node {
     pub(super) origin: String,
     /// The `type` keyword. `None` is every type.
     pub(super) types: Option<TypeSet>,
-    /// The `properties` keyword.
-    pub(super) properties: Option<BTreeMap<String, Node>>,
+    /// The `properties` keyword, in input order ([`Properties`]).
+    pub(super) properties: Option<Properties>,
     /// The `required` keyword.
     pub(super) required: Option<BTreeSet<String>>,
     /// `additionalProperties: false`.
@@ -255,7 +264,7 @@ impl Node {
         1 + self
             .properties
             .iter()
-            .flat_map(BTreeMap::values)
+            .flat_map(Properties::values)
             .chain(self.items.as_deref())
             .chain(&self.all_of)
             .chain(self.any_of.iter().flat_map(|s| &s.branches))
@@ -403,7 +412,7 @@ pub(super) fn parse(
     }
     if let Some(Value::Object(props)) = m.get("properties") {
         // Loops, not iterator adapters: an adapter adds frames to each level of the recursion.
-        let mut out = BTreeMap::new();
+        let mut out = Properties::new();
         for (name, s) in props {
             let at = format!("{base}/properties/{}", escape(name));
             out.insert(name.clone(), parse(root, s, &at, draft07)?);

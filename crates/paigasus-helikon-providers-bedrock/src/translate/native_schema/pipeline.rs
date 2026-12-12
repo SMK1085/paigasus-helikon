@@ -882,6 +882,100 @@ pub(super) mod tests {
         }
     }
 
+    /// Steps 0 to 8 on `schema`, with `edit` applied to the root after step 1. `serde_json`
+    /// sorts the keys of a map here, so `edit` puts the properties in the order of an input that
+    /// `serde_json/preserve_order` keeps. Return the closed root.
+    fn closed_root(schema: &Value, edit: impl FnOnce(&mut Node)) -> Node {
+        check_input(schema).unwrap();
+        let draft07 = is_draft07(schema);
+        let mut root = parse(schema, schema, "#", draft07).unwrap();
+        edit(&mut root);
+        let mut defs = Defs::new(schema, draft07);
+        let mut budget = Budget::new();
+        let root = normalize(root, &mut defs, &mut budget, &mut Report::default()).unwrap();
+        let (root, _) = finish(root, &mut defs, &mut budget).unwrap();
+        close(root, Position::Root, &mut Report::default()).unwrap()
+    }
+
+    /// The property names of `n` in the order that `to_value` writes them.
+    fn names(n: &Node) -> Vec<&str> {
+        n.properties
+            .iter()
+            .flat_map(|p| p.keys())
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// Put the properties of `n` in the order `order`.
+    fn reorder(n: &mut Node, order: &[&str]) {
+        let mut p: Vec<(String, Node)> = n.properties.take().unwrap().into_iter().collect();
+        p.sort_by_key(|(k, _)| order.iter().position(|o| o == k));
+        n.properties = Some(p.into_iter().collect());
+    }
+
+    #[test]
+    fn a_plain_object_keeps_the_input_order_of_its_properties() {
+        let s = json!({"type":"object","properties":{"a":{"type":"string"},"m":{"type":"string"},
+            "z":{"type":"object","properties":{"b":{"type":"string"},"y":{"type":"string"}}}}});
+        let root = closed_root(&s, |root| {
+            reorder(root, &["z", "a", "m"]);
+            let z = root.properties.as_mut().unwrap().get_mut("z").unwrap();
+            reorder(z, &["y", "b"]);
+        });
+        assert_eq!(names(&root), ["z", "a", "m"]);
+        assert_eq!(names(&root.properties.as_ref().unwrap()["z"]), ["y", "b"]);
+    }
+
+    #[test]
+    fn an_all_of_merge_keeps_the_first_order_then_the_new_names() {
+        let s = json!({"type":"object","allOf":[
+            {"properties":{"m":{"type":"string"},"z":{"type":"string"}}},
+            {"properties":{"a":{"type":"string"},"c":{"type":"string"},"z":{"type":"string"}}}]});
+        assert_eq!(names(&closed_root(&s, |_| {})), ["m", "z", "a", "c"]);
+        // The own properties of the node come first.
+        let s = json!({"type":"object","properties":{"z":{"type":"string"}},
+            "allOf":[{"properties":{"a":{"type":"string"}}}]});
+        assert_eq!(names(&closed_root(&s, |_| {})), ["z", "a"]);
+    }
+
+    #[test]
+    fn a_ref_target_keeps_its_order_in_a_merge() {
+        let s = json!({"type":"object","allOf":[{"$ref":"#/$defs/T"},
+            {"properties":{"a":{"type":"string"}}}],
+            "$defs":{"T":{"type":"object","properties":{"m":{"type":"string"},"n":{"type":"string"}}}}});
+        assert_eq!(names(&closed_root(&s, |_| {})), ["m", "n", "a"]);
+        // A `$ref` beside `properties`: the own properties, then those of the target.
+        let s = json!({"type":"object","properties":{"r":{"$ref":"#/$defs/T",
+            "properties":{"z":{"type":"string"}}}},
+            "$defs":{"T":{"type":"object","properties":{"m":{"type":"string"},"n":{"type":"string"}}}}});
+        let root = closed_root(&s, |_| {});
+        assert_eq!(
+            names(&root.properties.as_ref().unwrap()["r"]),
+            ["z", "m", "n"]
+        );
+    }
+
+    #[test]
+    fn a_distributed_branch_keeps_the_own_order_then_the_branch_names() {
+        let s = json!({"type":"object","properties":{"z":{"type":"string"}},
+            "anyOf":[{"properties":{"b":{"type":"string"}}},{"properties":{"a":{"type":"string"}}}]});
+        let root = closed_root(&s, |_| {});
+        let branches = &root.any_of[0].branches;
+        assert_eq!(names(&branches[0]), ["z", "b"]);
+        assert_eq!(names(&branches[1]), ["z", "a"]);
+    }
+
+    #[test]
+    fn nodes_that_differ_only_in_property_order_are_equal() {
+        let s = json!({"type":"object","properties":{"a":{"type":"string"},"m":{"type":"integer"},
+            "z":{"type":"boolean"}}});
+        let sorted = closed_root(&s, |_| {});
+        let other = closed_root(&s, |root| reorder(root, &["z", "a", "m"]));
+        assert_eq!(names(&other), ["z", "a", "m"]);
+        assert_eq!(sorted, other);
+        assert_eq!(to_value(&sorted), to_value(&other));
+    }
+
     #[test]
     fn the_stack_budget_is_free_after_each_transform() {
         use super::super::error::Frame;

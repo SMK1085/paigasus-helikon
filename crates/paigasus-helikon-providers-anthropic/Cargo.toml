@@ -27,6 +27,7 @@ reqwest               = { workspace = true, features = ["json", "stream"] }
 rustls                = { workspace = true, optional = true, features = ["std"] }
 serde                 = { workspace = true }
 serde_json            = { workspace = true }
+indexmap              = { workspace = true }
 thiserror             = { workspace = true }
 anyhow                = { workspace = true }
 tokio                 = { workspace = true }

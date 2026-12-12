@@ -44,7 +44,7 @@ use super::error::{
     REMEDY_STRUCT,
 };
 use super::merge::merge;
-use super::node::{Mark, Node, Source, ANNOTATIONS};
+use super::node::{Mark, Node, Properties, Source, ANNOTATIONS};
 use super::pipeline::Report;
 use super::refs::Defs;
 
@@ -145,7 +145,7 @@ fn children(
     let _frame = Frame::enter(frame::CHILDREN, &n.origin)?;
     let mut n = n;
     if let Some(props) = n.properties.take() {
-        let mut out = BTreeMap::new();
+        let mut out = Properties::new();
         for (name, p) in props {
             out.insert(name, walk(p, Pos::Property, defs, budget, report)?);
         }

@@ -38,13 +38,13 @@
 //! A kept plain `$ref` node is not changed: its entry is closed on its own. An `allOf` member
 //! after step 3 is a leaf (no object keyword), so it is not changed either.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::mem;
 
 use super::error::{
     frame, Frame, UnsupportedSchema, REMEDY_ANY, REMEDY_COMPOSITION, REMEDY_NEVER, REMEDY_REQUIRED,
 };
-use super::node::{JsonType, Mark, Node, TypeSet, ANNOTATIONS};
+use super::node::{JsonType, Mark, Node, Properties, TypeSet, ANNOTATIONS};
 use super::pipeline::Report;
 
 /// The annotations that the API accepts beside `anyOf` (cases 15, 16, 17, 34). `$schema` is
@@ -176,7 +176,7 @@ fn visit(n: Node, position: Position, report: &mut Report) -> Result<Outcome, Un
     // The properties. A required property that step 8 makes `Never` removes `object` too.
     if let Some(props) = n.properties.take() {
         let required = n.required.clone().unwrap_or_default();
-        let mut out = BTreeMap::new();
+        let mut out = Properties::new();
         let mut failed = None;
         for (name, p) in props {
             let is_required = required.contains(&name);

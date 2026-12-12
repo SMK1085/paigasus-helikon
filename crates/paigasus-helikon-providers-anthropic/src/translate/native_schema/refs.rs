@@ -23,7 +23,7 @@ use serde_json::Value;
 use super::distribute::normalize_form;
 use super::error::{frame, Budget, Frame, UnsupportedSchema, REMEDY_RECURSION};
 use super::input::{escape, resolve, unescape};
-use super::node::{parse, JsonType, Mark, Node, Ref};
+use super::node::{parse, JsonType, Mark, Node, Properties, Ref};
 use super::pipeline::Report;
 
 /// The cache of `$ref` targets in their pre-close form.
@@ -253,7 +253,7 @@ impl Finisher<'_, '_> {
             self.push(&r, &n.origin)?;
             *n = self.defs.expand(&r, self.budget)?;
         }
-        for p in n.properties.iter_mut().flat_map(BTreeMap::values_mut) {
+        for p in n.properties.iter_mut().flat_map(Properties::values_mut) {
             self.node(p, true)?;
         }
         if let Some(items) = n.items.as_deref_mut() {

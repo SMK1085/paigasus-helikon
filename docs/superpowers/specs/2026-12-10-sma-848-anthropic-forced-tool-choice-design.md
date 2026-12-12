@@ -728,6 +728,18 @@ has no `preserve_order`, so `Map` is sorted. The transform uses no `HashMap` ite
 order of a product is: the branches of the first source, each combined with the branches of the
 next source, in input order. A test runs the transform two times and compares the bytes.
 
+**Property order.** The native schema lists the properties of each object in input order.
+Constrained decoding writes the fields in this order, so an app that turns on
+`serde_json/preserve_order` (schemars then keeps the declaration order) gets the fields in
+declaration order, for example `reasoning` before `answer`. The forced-tool path keeps this order
+too. A node read from the input keeps the order of its `properties` object. A merge of `allOf`
+members, a distributed product or any other combination keeps the order of the first member, then
+adds each new name in the order in which it first appears in the later members. The own keywords
+of a node are the first member. The transform keeps the order in an `IndexMap`, so it does not
+depend on `preserve_order`: without it, `serde_json` sorts the input and the output keys, and the
+output does not change. The order does not change an equality: two nodes that differ only in the
+property order are equal.
+
 **Runaway guard.** One counter of created nodes runs through steps 2, 3 and 5, also for nodes that
 a later step discards. The transform stops with the error `size` (pointer `#`) as soon as the
 counter goes above 100 000. It does not build the full output first. The guard only protects memory
