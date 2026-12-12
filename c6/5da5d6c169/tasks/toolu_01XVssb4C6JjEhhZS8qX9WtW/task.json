@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01XVssb4C6JjEhhZS8qX9WtW",
+  "agent_id": "a226ac43e5675467c",
+  "task_description": "Allow deprecated BehaviorVersion in bedrock",
+  "token_usage": {
+    "input_tokens": 36,
+    "cache_creation_tokens": 88774,
+    "cache_read_tokens": 1335236,
+    "output_tokens": 10123,
+    "api_call_count": 18
+  },
+  "started_at": "2026-12-12T22:47:16.773922+01:00",
+  "completed_at": "2026-12-12T22:51:26.69258+01:00"
+}
