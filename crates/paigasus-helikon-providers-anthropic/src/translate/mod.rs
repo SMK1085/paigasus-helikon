@@ -2,6 +2,8 @@
 
 pub(crate) mod cache;
 pub(crate) mod native_schema;
+#[cfg(test)]
+mod probe_evidence;
 pub(crate) mod request;
 pub(crate) mod response_format;
 pub(crate) mod tools;
