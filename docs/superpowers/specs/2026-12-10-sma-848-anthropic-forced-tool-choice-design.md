@@ -722,6 +722,16 @@ and time against a runaway inlining or product. The API rejects a schema above 1
 so it never rejects a schema that the API could accept, also when intermediate nodes are counted.
 The API's own limits decide the rest (R2.5.1).
 
+A copy of a branch into a product combination counts its nodes, the same as a `$ref` copy.
+
+**Depth bound.** The steps recurse on the input. Step 0 therefore stops with the error `size` at a
+node whose depth on the walk path is above 256. The depth counts the nested subschema positions and
+the `$ref` targets, with the root at depth 1. Without this bound, a long `$ref` chain overflows the
+stack before the runaway guard starts. Known limit: the bound keeps step 0 safe. It does not make
+every later step safe. In a debug build on a 2 MiB thread stack, a chain of about 54 ref
+compositions, or a nesting of about 128 to 256 inline levels, still overflows the stack in steps 2
+to 8. The owner decides the fix (R2.10, item 13).
+
 **Step 0. Check the input.** Walk the reachable input one time, from the root, through the
 positions above and through `$ref` targets. Give the R2.5 errors that the input shows directly:
 the forbidden keywords, a complex `const` / `enum` value, a non-root `$id`, `$anchor`,
@@ -886,7 +896,7 @@ The list is exhaustive for the current design. A builder adds a keyword only wit
 | `unevaluatedProperties` | A value other than `false` (case 35 rejects the keyword); `false` that step 9 still finds (R2.4) | Use a struct |
 | `const` / `enum` | An object or array value (case 11) | Use a scalar tag |
 | `$ref` | Recursive, not local, does not resolve; also `$anchor`, `$dynamicRef`, `$recursiveRef`, a non-root `$id` | Use a non-recursive type |
-| `size` | The runaway guard (100 000 created nodes) stops the transform (R2.4) | Make the output type smaller |
+| `size` | The runaway guard (100 000 created nodes) stops the transform, or the step 0 walk is deeper than 256 (R2.4) | Make the output type smaller |
 | `prefixItems`, `items` as an array, `additionalItems`, `unevaluatedItems` | Any value (tuples). `[T; N]` is not an error (see below) | Use a struct or `Vec<T>` |
 | `contains`, `minContains`, `maxContains` | Any value | Remove the constraint |
 | `dependentRequired`, `dependentSchemas`, `dependencies` | Any value (case 23 rejects `dependentRequired`) | Remove the constraint |
@@ -1208,7 +1218,24 @@ runners. Copy the results into R2.1.
 
 12. **Known limit: an early error that is not needed.** A property schema that a later merge would
     narrow can still give an early error, although the merged result has a closed form. This is
-    rare. It is accepted for this PR.
+    rare. It is accepted for this PR. The CodeRabbit review of 2026-12-12 found more shapes of
+    the same kind. Each one gives an error, never a wrong schema, and each one is accepted for this
+    PR:
+    - an `Any` property of an object that step 8 removes because a required property accepts no
+      value (the property gives `schema`, although `null` is left);
+    - a `$ref` target or an `allOf` member whose own `anyOf` loses every branch (it gives `anyOf`
+      in its own position, although the inline form in a branch is removed);
+    - a kept `$defs` entry whose only use is in a branch or an optional property that step 8
+      removes (the entry still gets the entry rules, and a valid one stays in `$defs`);
+    - two different `pattern` values merged before a later `allOf` member removes `string` (the
+      result depends on the member order).
+13. **Open: stack depth of steps 2 to 8.** Step 0 stops a walk deeper than 256 (R2.4, depth bound).
+    The later steps use more stack for each level. Measured in a debug build on a 2 MiB thread: a
+    chain of about 54 ref compositions (`$ref` beside a `description`), about 128 to 256 inline
+    levels, or a merge of two objects about 64 to 128 levels deep overflows the stack. A lower
+    step 0 bound would reject the 40-level shared-definition test schema. The owner chooses a fix:
+    a separate bound for inlined refs, a transform thread with a larger stack, or less stack per
+    level.
 
 **Controller rulings during the implementation** (they changed the text above):
 
