@@ -193,8 +193,11 @@ impl Source {
 ///
 /// A node read from the input keeps the order of its `properties` object. A merge keeps the order
 /// of the first side, then adds each new name in the order in which it first appears on the
-/// other side. The order does not depend on `serde_json/preserve_order`: without it, the input
-/// map and the output map are sorted anyway. Equality of two maps does not depend on the order.
+/// other side. Step 3 merges the plain properties before step 5 distributes an `anyOf` source,
+/// so the plain properties of all `allOf` members come first, in the order of the members and of
+/// first appearance, and the properties of a distributed branch follow them. The order does not
+/// depend on `serde_json/preserve_order`: without it, the input map and the output map are sorted
+/// anyway. Equality of two maps does not depend on the order.
 pub(super) type Properties = IndexMap<String, Node>;
 
 /// One schema node of the transform.

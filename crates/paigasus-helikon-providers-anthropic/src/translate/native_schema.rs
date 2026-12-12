@@ -61,7 +61,9 @@ const TRANSFORM_STACK_SIZE: usize = 8 << 20;
 /// The transform runs on a scoped thread with a stack of [`TRANSFORM_STACK_SIZE`], so the stack
 /// of the caller's thread does not decide whether a deep schema overflows. A panic on that thread
 /// is raised again on the caller's thread. When the thread cannot start, the transform runs on
-/// the caller's thread, as before: the stack budget then assumes a stack of at least 2 MiB.
+/// the caller's thread, as before: the stack budget then assumes a stack of at least 2 MiB. The
+/// own thread covers the transform only: the caller still drops and serializes the result on its
+/// own thread, and these `serde` recursions use small frames for each level.
 ///
 /// # Errors
 ///

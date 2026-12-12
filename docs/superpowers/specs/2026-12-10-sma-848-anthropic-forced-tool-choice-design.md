@@ -735,7 +735,11 @@ declaration order, for example `reasoning` before `answer`. The forced-tool path
 too. A node read from the input keeps the order of its `properties` object. A merge of `allOf`
 members, a distributed product or any other combination keeps the order of the first member, then
 adds each new name in the order in which it first appears in the later members. The own keywords
-of a node are the first member. The transform keeps the order in an `IndexMap`, so it does not
+of a node are the first member. Step 3 merges the plain properties before step 5 distributes the
+`anyOf` and `oneOf` sources. So the plain properties of all members come first, in the order of
+the members and of first appearance. The properties of a distributed `anyOf` or `oneOf` branch
+follow them. For example, `{"allOf":[{"anyOf":[{"properties":{"b":{}}}]},{"properties":{"a":{}}}]}`
+gives `a, b`. The transform keeps the order in an `IndexMap`, so it does not
 depend on `preserve_order`: without it, `serde_json` sorts the input and the output keys, and the
 output does not change. The order does not change an equality: two nodes that differ only in the
 property order are equal.
@@ -754,7 +758,9 @@ A copy of a branch into a product combination counts its nodes, the same as a `$
 error can catch it. The transform therefore runs on its own scoped thread with an 8 MiB stack, not
 on the caller's thread. The caller can be the Windows main thread (1 MiB) or a current-thread Tokio
 runtime. A panic on the transform thread is raised again on the caller's thread. When the thread
-cannot start, the transform runs on the caller's thread. Three bounds keep each step inside a
+cannot start, the transform runs on the caller's thread. The own thread covers the transform only:
+the caller still drops and serializes the result on its own thread, and these `serde` recursions
+use small frames for each level. Three bounds keep each step inside a
 2 MiB thread stack (the default stack of a spawned thread and of a Tokio worker), also in a debug
 build, so the transform thread has a large margin. Each bound gives the error `size` at the input
 pointer of the node where it stops, before any request. These bounds are not the runaway guard:

@@ -152,6 +152,18 @@ fn break_output(schema: Value) -> Value {
     schema
 }
 
+/// Test hook: an input with this key makes [`transform`] panic with [`TestPanic`] of its string
+/// value, so a test can prove that `native_output_schema` raises the panic again on the caller.
+/// The hook reads the input, not a thread-local value, because the transform runs on its own
+/// thread.
+#[cfg(test)]
+pub(super) const PANIC_KEY: &str = "x-helikon-test-panic";
+
+/// Test hook: the panic payload of [`PANIC_KEY`].
+#[cfg(test)]
+#[derive(Debug, PartialEq)]
+pub(super) struct TestPanic(pub(super) String);
+
 /// Transform a raw JSON schema into a closed schema (steps 0 to 9).
 ///
 /// # Errors
@@ -159,6 +171,10 @@ fn break_output(schema: Value) -> Value {
 /// Returns [`UnsupportedSchema`] for a schema that native structured output cannot accept. The
 /// error `internal` means that step 9 found the output outside the API subset (a bug).
 pub(crate) fn transform(schema: &Value) -> Result<NativeSchema, UnsupportedSchema> {
+    #[cfg(test)]
+    if let Some(text) = schema.get(PANIC_KEY).and_then(Value::as_str) {
+        std::panic::panic_any(TestPanic(text.to_owned()));
+    }
     let (schema, report) = steps(schema, true)?;
     #[cfg(test)]
     let schema = break_output(schema);
@@ -963,6 +979,32 @@ pub(super) mod tests {
         let branches = &root.any_of[0].branches;
         assert_eq!(names(&branches[0]), ["z", "b"]);
         assert_eq!(names(&branches[1]), ["z", "a"]);
+    }
+
+    #[test]
+    fn plain_properties_of_all_members_come_before_distributed_branch_properties() {
+        // Step 3 merges the plain properties of the members first. Step 5 then merges each
+        // branch of the `anyOf`, so its properties follow, also from an earlier member.
+        let s = json!({"type":"object","allOf":[{"anyOf":[{"properties":{"b":{"type":"string"}}}]},
+            {"properties":{"a":{"type":"string"}}}]});
+        let root = closed_root(&s, |_| {});
+        // The root is an `anyOf` with the one distributed branch.
+        assert_eq!(names(&root.any_of[0].branches[0]), ["a", "b"]);
+        // The review finding used `{}` properties. Step 8 rejects a `{}` property (`schema`), so
+        // the test uses typed properties. The order is decided before step 8.
+    }
+
+    #[test]
+    fn native_output_schema_raises_a_transform_panic_again_on_the_caller() {
+        use super::super::native_output_schema;
+        let s = json!({PANIC_KEY: "boom"});
+        let caller = std::thread::current().id();
+        let payload = std::panic::catch_unwind(|| native_output_schema(&s)).unwrap_err();
+        assert_eq!(std::thread::current().id(), caller);
+        assert_eq!(
+            payload.downcast_ref::<TestPanic>(),
+            Some(&TestPanic("boom".into()))
+        );
     }
 
     #[test]
