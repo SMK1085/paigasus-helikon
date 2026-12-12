@@ -27,9 +27,11 @@ while IFS= read -r line || [ -n "$line" ]; do
   rm -f "$tmp/body" "$tmp/headers" "$OUT/$label.json"
   code=$(curl -s -o "$tmp/body" -D "$tmp/headers" -w '%{http_code}' https://api.anthropic.com/v1/messages \
     -H "x-api-key: $ANTHROPIC_API_KEY" -H "anthropic-version: 2023-06-01" -H "content-type: application/json" --data-binary "@$tmp/req.json")
+  rc=$?
   rid=$(grep -i '^request-id:' "$tmp/headers" 2>/dev/null | tr -d '\r' | awk '{print $2}')
-  if [ ! -s "$tmp/body" ]; then
-    echo "$name => $code stop_reason=- request_id=${rid:--}: no response body, nothing written for $label"
+  if [ "$rc" != 0 ] || [ ! -s "$tmp/body" ]; then
+    rm -f "$tmp/body"
+    echo "$name => $code stop_reason=- request_id=${rid:--}: no complete response (curl exit $rc), nothing written for $label"
     continue
   fi
   cp "$tmp/body" "$OUT/$label.json"
