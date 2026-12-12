@@ -1,0 +1,54 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "2ce377dd1d5d",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-848-anthropic-provider-sends-a-forced",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-anthropic/src/translate/native_schema.rs",
+    "crates/paigasus-helikon-providers-anthropic/src/translate/native_schema/error.rs",
+    "crates/paigasus-helikon-providers-anthropic/src/translate/native_schema/pipeline.rs",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/native_schema.rs",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/native_schema/error.rs",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/native_schema/pipeline.rs",
+    "docs/superpowers/specs/2026-12-10-sma-848-anthropic-forced-tool-choice-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/2c/e377dd1d5d/0/metadata.json",
+      "transcript": "/2c/e377dd1d5d/0/full.jsonl",
+      "compact_transcript": "/2c/e377dd1d5d/0/transcript.jsonl",
+      "content_hash": "/2c/e377dd1d5d/0/content_hash.txt",
+      "prompt": "/2c/e377dd1d5d/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 6,
+    "cache_creation_tokens": 5974,
+    "cache_read_tokens": 507632,
+    "output_tokens": 4850,
+    "api_call_count": 3,
+    "subagent_tokens": {
+      "input_tokens": 54,
+      "cache_creation_tokens": 135877,
+      "cache_read_tokens": 2802082,
+      "output_tokens": 18837,
+      "api_call_count": 27
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 766,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 16,
+      "credentialed_uri": 0,
+      "entropy": 748,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
