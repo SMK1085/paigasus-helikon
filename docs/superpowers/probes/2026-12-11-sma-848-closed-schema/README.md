@@ -29,6 +29,31 @@ shows the ID only with `--debug`, and `--debug` writes the session token.
 The test `probe_values_match_s_and_s_prime` reads the bodies in `out-anthropic/`,
 `out-anthropic-cases4/` and `out-bedrock/`.
 
+## Rerun
+
+The scripts have no default for `CASES` and `OUT`. Both variables must be set. A script refuses to
+write into an `OUT` folder that exists and is not empty, unless `OVERWRITE=1` is set. The folders
+`out-anthropic/`, `out-anthropic-cases4/` and `out-bedrock/` hold committed evidence. The test
+reads them by case number. A rerun with the wrong `CASES` file puts the wrong case in a slot.
+
+The scripts got these guards after the recorded runs. The request bodies did not change.
+`probe-bedrock.sh` also deletes an old `NNN.json` or `NNN.err` before it writes a new result.
+
+Run these commands from this folder. They regenerate the committed evidence exactly.
+
+- `out-anthropic/` holds `cases2.jsonl` then `cases3.jsonl` in one numbering (001 is case 15, 041
+  is case 55). Make the one input file first:
+  `cat cases2.jsonl cases3.jsonl > cases23.jsonl; CASES=cases23.jsonl OUT=out-anthropic OVERWRITE=1 bash probe.sh`
+- `out-anthropic-cases4/` holds `cases4.jsonl`:
+  `CASES=cases4.jsonl OUT=out-anthropic-cases4 OVERWRITE=1 bash probe.sh`
+- `out-bedrock/` holds `cases2.jsonl`, `cases3.jsonl` and `cases4.jsonl` in one numbering (001 is
+  case 15, 044 is case 58):
+  `cat cases2.jsonl cases3.jsonl cases4.jsonl > cases234.jsonl; CASES=cases234.jsonl OUT=out-bedrock OVERWRITE=1 bash probe-bedrock.sh`
+- `cases.jsonl` (cases 01 to 14) has no recorded bodies. Use a new folder, for example
+  `CASES=cases.jsonl OUT=out-cases01-14 bash probe.sh`.
+
+Delete the temporary `cases23.jsonl` and `cases234.jsonl` files after the run.
+
 ## Cases 01 to 14
 
 Both APIs gave identical results.

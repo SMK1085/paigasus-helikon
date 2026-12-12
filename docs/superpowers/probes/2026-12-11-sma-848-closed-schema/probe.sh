@@ -1,12 +1,20 @@
 #!/bin/bash
-# Usage: ANTHROPIC_API_KEY must be set. Optional: MODEL (default claude-sonnet-5-5),
-# CASES (default cases.jsonl), OUT (default out-anthropic; one response body per case).
+# Usage: CASES=<cases file> OUT=<output folder> bash probe.sh
+# ANTHROPIC_API_KEY must be set. CASES and OUT have no default. Optional: MODEL (default
+# claude-sonnet-5-5). OUT gets one response body per case, numbered from 001.
+# The script refuses a non-empty OUT unless OVERWRITE=1. The committed folders out-anthropic and
+# out-anthropic-cases4 hold evidence. Use a new folder for a new run.
 # Sends one request per schema in CASES. Prints the HTTP status, the stop_reason, the
 # request id and the text or the API error message. It never prints the key.
 cd "$(dirname "$0")" || exit 1
 : "${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY}"
 MODEL="${MODEL:-claude-sonnet-5-5}"
-OUT="${OUT:-out-anthropic}"
+: "${CASES:?set CASES to a cases file, for example CASES=cases4.jsonl}"
+: "${OUT:?set OUT to a new output folder. The folders out-anthropic, out-anthropic-cases4 and out-bedrock hold committed evidence}"
+if [ -d "$OUT" ] && [ -n "$(ls -A "$OUT")" ] && [ "${OVERWRITE:-}" != 1 ]; then
+  echo "Refusing to run: $OUT exists and is not empty. It can hold committed evidence. Set OVERWRITE=1 to write into it." >&2
+  exit 1
+fi
 mkdir -p "$OUT" || exit 1
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
@@ -26,4 +34,4 @@ while IFS= read -r line; do
   else
     echo "$name => $code stop_reason=- request_id=${rid:--}: $(jq -r '.error.message // .' "$tmp/body" | head -c 300)"
   fi
-done < "${CASES:-cases.jsonl}"
+done < "$CASES"
