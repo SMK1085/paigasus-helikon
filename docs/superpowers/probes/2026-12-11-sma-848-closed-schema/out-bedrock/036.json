@@ -1,0 +1,31 @@
+{
+    "output": {
+        "message": {
+            "role": "assistant",
+            "content": [
+                {
+                    "reasoningContent": {
+                        "reasoningText": {
+                            "text": "",
+                            "signature": "CAQSsAoKEggUEAEYAjgBQgh0aGlua2luZxIMnmSqgAPsAxFUGDOBGgwP8tMsWuMu2LhM2gkiMFI7S6RXV7zm5MfLnDgdcdM4DXn7QenDESXJsCKXXACHBy2uHINTqcQTqCfcce2aFCrLCRcckY3xI79/6rb4VjBsYTNokyO2dcGBGr+olANOt0P6EK8S+j5upqAi9woA+0n7H3v3bX6UHPUgeuiQqAVlwGE9+qZnI4PqN8k3oK7HVzVJ6tPXGrTlhwqErD/bx9BQvUSM+an825e1jFmwE1HZ98Un0ZjopfrKwLZXee4y4sMAoC1Cwg/OSA++eF9OvA808AfueArGNfjx4goJIXnltvltkw4sd7DJmTNEFKcM99BALGuiS1lp6Agalr63RXof2vwZyL3y0CZX54spEQ7ynJq16Eg72XFiUEei9YQFmKOl+/w3Y/zXXoDHOBsjnaVPzYL+81NGgkM6pfJ+z24Tc5fk4FQ5oAUfLegNLpDMavft4tqm2dGIk9pz/TxzS9FETPLAy4RdV7AmkvInVXRQB+1rEWqFlkm/WMFvJZTp1mPRZAZKKU8a14+lEMc0Fzd+QQJ1lulXkFbl3GnJ2me2AL/H9ahtJe/Ljt9IK1CditIxYF/6w4xI29AQhu0BvY1gRX9r5A+AxSe+xAYhiXbp7vvFtn+i46Ch9W7qfY+z69dOevmvoOrSF6SeNXx0N6rRnboaG6AeUjW76+A/cyCe0qEwfiD/rr60f0MIbzfmJsd53xUcuRw8SNseVWdVCgKyosCbr+kj3fUSfAXSwVrNHppWvO0C1hhMcCCXQR1FkzdhUBA7RXmkr61Eunk9I8GKV633X0vYzpENxL59UKnwKQ9ZNCpth3saC+EY+G7YOZKojN6hIp9SvdFEmmEBlUmwWuIaSlyGpLMxOjYarW3NVT2gasVacbJ9wB1oJ/5t/hBdTF/GmYUrI+kwYLv1Bv7dDjSkNvJea6HKXldBw/8OMgPV1tRRDXxTZA7GodpN9RPrpwTE5UhvHAZ+7ofrQw4TohRsv1sfIlt9flhPh8FRyTm5w1D4IfB3Bwi7zCpwJcwqoeuIQubuxj4bXTB7/FR56SBxdarS8RM7MjZyqKZM0YmOejH5Hqs5wL9kcdFIhW3RMXVRWiYb5cHOkJdGLKOjhfybJ3Ol4zYCHze9UH6bXVfFPRMzSQQfOETvJjpcymHxdel7/fDyLLBN4n094Ja0Jfz8I5vHnk1PjgA7eEzNz5JWDZxNJnPfgb8QvxlnNRWAhWuacfdNHszAMyHwslzN3lOt0OfLgx7F3g6+jZjhiG9bnlIHzASg9YOV93D8QNF7JrfzOO9cWcL306K8t2A/SBh+mnZkVj4IxzdgMgzA7QvPNmTPpu+9ssWF9HIzGhoVz23HbBZNkWTm1jnkXlS9N9zwv+BMQ7ZVrpgqlv6NaOvVZREtUky/HSEg4k9OCArXEDD7npLaMiyw53Go++hYg2GVWM1ZkxGBuLVAEH83gdSFxeNiDX/PLXDcCfnAL8MbEui/ojdM10YR4l1zUjzEHFGpyG+6olN4VuwEBiL6ms0R5oFlgmufQZGasqDZXpG1knmmBHfNfYqcRQTqKgkRbMVEWVnyampUzbxihPaaajnm6UCZ9Ce9tPxnsxzk5BrcCkQjycp8aoAbjVpKZjmR7rNm7pr19f0BrcE4hEPjwXmmO0X5G1syn2HbH4Rzwf/ZP49DNGtmFGqTO5F7XIWZSnOPthDofMuDNWAdfXIhv+zuplyoXmjzMkZaPhgB"
+                        }
+                    }
+                },
+                {
+                    "text": "{\"id\":\"a\",\"x\":\"b\"}"
+                }
+            ]
+        }
+    },
+    "stopReason": "end_turn",
+    "usage": {
+        "inputTokens": 423,
+        "outputTokens": 281,
+        "totalTokens": 704,
+        "cacheReadInputTokens": 0,
+        "cacheWriteInputTokens": 0
+    },
+    "metrics": {
+        "latencyMs": 3780
+    }
+}

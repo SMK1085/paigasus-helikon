@@ -1,0 +1,31 @@
+{
+    "output": {
+        "message": {
+            "role": "assistant",
+            "content": [
+                {
+                    "reasoningContent": {
+                        "reasoningText": {
+                            "text": "",
+                            "signature": "CAQSkgkKEggUEAEYAjgBQgh0aGlua2luZxIMmru5zxIf8apu1DmJGgzOsml1zNF6l7sMrXUiMLRHHFnSzF/09S0E3+K7azcmCqYabbNV0CvNNdwgnocmMfre58+ml69px8Pjm75K6CqtCEkqzdz3PH1CGpRjchFvczP+w88YvTFyY9cZca8aSjMlnwglMMRSSPvHRglm9P4cXfdWRjM0c844M7+pHx1PEoOaF9o8RJHiicS6zK4rm73ICH40b9Q7sxjDC8Pf5ccXfjyS4WGXmSAGHmIYAifUHoLoh7Xr/ydJ2jqdweFVlWH3wljJW6jXRDiFD07LywVi7lIoD3r4TnnpbNMaCMMWeeyfS/KN4M+SnNQ7bvZRhFK1YUw8CdnDAn2pL3koeKcKKv9JlX9Jy7g9w63BXlFTUFCsYLB0UjDyNg2nQuc77IFUveQ5naWLYXj1UFZbqFWqnfKAz3Yb3iS5M8FpCESvjJaCfrzfQerjKRBcK9nnWaj62ZaN03wrHK95qU5kIshnLGtqmVy26jCMmJ4enP57PplDd///Vb8v+cct7dydgjcwTAoi2JCrE5KEmgk/n31zSZopsO8CxrQWEZH17Wc9QD7si9LvE3BxnkVDq0rQLYYL49U1xTNFWk+iQZM7qk/ZqIfRJS2I/BWHc4KqGlrMA6FOgA4oSWHB7Qm8y6lClCAS9DnW6Do4hBhBzk4acRnpVlQ+2l1g8/lU73+M1ilTCeA7tB6nHMoKj82XQTM/oqrxzbgHTEaO9HpBjTESe3j7MFZhm5cKX/VTbaCJIsOch3tTMrFESwAUjvA0boIXTMNe1A+Z0OPvLE3gcw7umTo34NHzjeaahu1KYeKR9DX7tpERxQzoMfYg2X2YdZfw4BGgvvHC6TwzR/FylYLZZYpsT0JhVzvvRwPUS5xRRepgqW4BQy/mWwjUjVUcFjEfGo2zo1ZIir4K1SoAizB/+jSMiYZQ2BhnIdAzsG/C538vhvvPWtF6S6ENNVr1j0qyYeQCUrMPXAmKg8NkjodZyoj8+JqcHp7C9OJe2smfEej4Pnx937e1FotkS8XLIw+K76RUuuCxORM8wh3n4pfsMdSFJbyqrLMPMUIoKD2jtoKOqUXEOH7ANjJ0w7+0aerZE0qjpXYseW9K669vwaYCnVxvDgKO2Eu112wxDBhv6fXHBln3dSqvoFkyT2wvPj79jFVCQi5HLHbLk5wNuAcMnkDSv1e0UgKASLBjI17Wm7I1NsXAO6AnESRgg4B32OF0HbceO0H2iJEgqzZiCDr99LZAdYdDDEOqMjLmmR6YjDiYelU/Gjvl5d0cqKP4QTPIseu5xvLLaOVsxsE8Gw25eohVH1fSH+thTORPyB+Ev/ec2sOIwPSxPZBOVFNrBJtCBplvis5weMFbgyKrFLybz5gybS7RdaJWli10bK4e4r6IUJcxwT9K8nkN/Q9FpdxVuOZDKiQOQq1p88rrF1e+16PcS5o5AfS9vZjiUsYokiAi56aLfpM3WClt6rpreibtLDTzQprgG5R+71B7fEITYQypMi9j32oZQdXykY+C1EAYAQ=="
+                        }
+                    }
+                },
+                {
+                    "text": "{\"id\":\"a\",\"x\":\"b\"}"
+                }
+            ]
+        }
+    },
+    "stopReason": "end_turn",
+    "usage": {
+        "inputTokens": 459,
+        "outputTokens": 230,
+        "totalTokens": 689,
+        "cacheReadInputTokens": 0,
+        "cacheWriteInputTokens": 0
+    },
+    "metrics": {
+        "latencyMs": 2597
+    }
+}

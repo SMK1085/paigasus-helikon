@@ -1,0 +1,1 @@
+{"type":"error","error":{"type":"invalid_request_error","message":"Schemas contains too many optional parameters (40), which would make grammar compilation inefficient. Reduce the number of optional parameters in your tool schemas (limit: 24)."},"request_id":"req_011ChvUjZno4M7EiCFWkYeZj"}

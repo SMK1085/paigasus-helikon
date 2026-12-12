@@ -1,0 +1,1 @@
+ aws: [ERROR]: An error occurred (ValidationException) when calling the Converse operation: The model returned the following errors: The compiled grammar is too large, which would cause performance issues. Simplify your tool schemas or reduce the number of strict tools. 

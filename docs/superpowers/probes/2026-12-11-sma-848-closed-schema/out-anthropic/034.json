@@ -1,0 +1,1 @@
+{"type":"error","error":{"type":"invalid_request_error","message":"Schemas contains too many parameters with union types (30 parameters with type arrays or anyOf). This causes exponential compilation cost. Reduce the number of nullable or union-typed parameters (limit: 16 parameters with unions)."},"request_id":"req_011ChvUjbAeHcEjMWVh1S8ut"}

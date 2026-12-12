@@ -1,0 +1,1 @@
+ aws: [ERROR]: An error occurred (ValidationException) when calling the Converse operation: The model returned the following errors: Schemas contains too many optional parameters (30), which would make grammar compilation inefficient. Reduce the number of optional parameters in your tool schemas (limit: 24). 
