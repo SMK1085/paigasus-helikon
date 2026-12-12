@@ -74,7 +74,7 @@ On the native path, the adapter changes these inputs:
 - `ToolChoice::Required` with no tools and no structured format gives a local error. `ToolChoice::Tool { name }` that names no tool of the request gives a local error.
 - `ResponseFormat::JsonSchema` or `JsonObject` together with `ToolChoice::Tool` gives a local error on every path.
 
-The API rejects an open object. The adapter thus rewrites the schema into a closed schema that accepts the same values. It makes these changes:
+The API rejects an open object. The adapter thus rewrites the schema into a closed schema. The closed schema accepts the same values as the input schema, except for the four differences below. It makes these changes:
 
 - It closes every object with `additionalProperties: false`, and gives each object node `type: "object"`.
 - It merges `allOf` into one node. It copies the fields of a flattened parent into each variant of a flattened enum.

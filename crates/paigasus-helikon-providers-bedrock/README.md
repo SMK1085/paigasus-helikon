@@ -117,7 +117,7 @@ On a finalizing turn, the crate can add a hidden anchor tool with no `toolChoice
 
 An Anthropic model ID that is not on the list can also reject the forced choice. This costs one rejected request for each `BedrockModel` handle. After that, the handle and its clones use native output. The crate logs one warning. Only a `ValidationException` with one of the two known rejection texts changes the handle. The request must also send a forced choice. Other errors go to the caller and do not change the handle. A request that fails locally does not reach Bedrock, so it cannot change the handle. For example, `JsonSchema` together with `ToolChoice::Tool` fails locally on a forced-choice handle.
 
-The API rejects an open object. The crate thus rewrites the schema into a closed schema that accepts the same values. It makes these changes:
+The API rejects an open object. The crate thus rewrites the schema into a closed schema. The closed schema accepts the same values as the input schema, except for the four differences below. It makes these changes:
 
 - It closes every object with `additionalProperties: false`, and gives each object node `type: "object"`.
 - It merges `allOf` into one node. It copies the fields of a flattened parent into each variant of a flattened enum.

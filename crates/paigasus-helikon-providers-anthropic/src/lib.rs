@@ -56,9 +56,13 @@
 //! crate README.
 //!
 //! Native structured output accepts only closed object schemas. On the native
-//! path, the adapter rewrites a `JsonSchema` schema into an equivalent closed
-//! schema. A schema that has no closed form, for example a map
-//! (`HashMap<String, V>`) or a recursive type, gives `ModelError::Other` before
+//! path, the adapter rewrites a `JsonSchema` schema into a closed schema. The
+//! closed schema has four documented differences from the input schema (see
+//! the crate README). For example, it does not enforce the length of `[T; N]`.
+//! Validate the result against the original schema or Rust type when you need
+//! a constraint that the closed schema removes. A schema that has no closed
+//! form, for example a map (`HashMap<String, V>`) or a recursive type, gives
+//! `ModelError::Other` before
 //! any request is sent. Its message starts with `the output schema has no form
 //! that native structured output accepts:`, followed by the keyword, the
 //! pointer into the schema and a remedy. The adapter does not fall back to the
