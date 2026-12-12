@@ -1,0 +1,310 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "03d1a0dd7a1c",
+  "session_id": "12301d85-aab4-4f12-a846-8ed35af2513b",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-12T11:19:57.561935Z",
+  "branch": "feature/sma-848-anthropic-provider-sends-a-forced",
+  "checkpoints_count": 5,
+  "save_step_count": 2,
+  "files_touched": [
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/cases.jsonl",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/cases2.jsonl",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/cases3.jsonl",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/cases4.jsonl",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic-cases4/001.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic-cases4/002.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic-cases4/003.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/001.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/002.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/003.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/004.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/005.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/006.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/007.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/008.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/009.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/010.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/011.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/012.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/013.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/014.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/015.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/016.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/017.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/018.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/019.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/020.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/021.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/022.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/023.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/024.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/025.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/026.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/027.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/028.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/029.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/030.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/031.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/032.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/033.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/034.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/035.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/036.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/037.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/038.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/039.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/040.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-anthropic/041.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/001.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/002.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/003.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/004.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/005.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/006.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/007.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/008.err",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/009.err",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/010.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/011.err",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/012.err",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/013.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/014.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/015.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/016.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/017.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/018.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/019.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/020.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/021.err",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/022.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/023.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/024.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/025.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/026.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/027.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/028.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/029.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/030.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/031.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/032.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/033.err",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/034.err",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/035.err",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/036.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/037.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/038.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/039.err",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/040.err",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/041.err",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/042.err",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/043.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/out-bedrock/044.json",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/probe-bedrock.sh",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/probe.sh",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/run-anthropic-cases4.log",
+    "docs/superpowers/probes/2026-12-11-sma-848-closed-schema/run-bedrock.log"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-5",
+  "turn_id": "66dfd5bdb10b",
+  "checkpoint_transcript_start": 7048,
+  "transcript_lines_at_start": 7048,
+  "compact_transcript_start": 661,
+  "token_usage": {
+    "input_tokens": 40,
+    "cache_creation_tokens": 30680,
+    "cache_read_tokens": 2493704,
+    "output_tokens": 14828,
+    "api_call_count": 16,
+    "subagent_tokens": {
+      "input_tokens": 14,
+      "cache_creation_tokens": 91316,
+      "cache_read_tokens": 470727,
+      "output_tokens": 4104,
+      "api_call_count": 7
+    },
+    "subagent_tokens_complete": true
+  },
+  "session_token_usage": {
+    "input_tokens": 1302,
+    "cache_creation_tokens": 2860927,
+    "cache_read_tokens": 108815202,
+    "output_tokens": 389636,
+    "api_call_count": 518,
+    "subagent_tokens": {
+      "input_tokens": 2866,
+      "cache_creation_tokens": 11179918,
+      "cache_read_tokens": 189454246,
+      "output_tokens": 1877637,
+      "api_call_count": 1407
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 688,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 7,
+      "credentialed_uri": 0,
+      "entropy": 679,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "prompt-skill-claude-code-feature-pipeline-2026-12-10T14:55:44.993435Z",
+      "event_type": "prompt_invocation",
+      "skill": {
+        "name": "feature-pipeline"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "prompt_slash_command",
+        "confidence": "explicit"
+      },
+      "turn_id": "aa186a52fca9",
+      "timestamp": "2026-12-10T14:55:44.993435Z",
+      "native": {
+        "command": "/feature-pipeline"
+      },
+      "collapse": {
+        "target": "user_message",
+        "label": "/feature-pipeline",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01LsPvyPx5JqKB28WFGUjNhz",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:brainstorming"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "69642e0904f0",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 140,
+        "end": 141,
+        "entry_ids": [
+          "1f3d4c98-0c27-4f5b-95cd-848b6cb070a1"
+        ],
+        "tool_use_id": "toolu_01LsPvyPx5JqKB28WFGUjNhz"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01LsPvyPx5JqKB28WFGUjNhz"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:brainstorming",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01RpLEmu9ARtpCm7aXyqiSx7",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:writing-plans"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "13a9b88b4f6c",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 605,
+        "end": 606,
+        "entry_ids": [
+          "e31a44de-367d-475e-a3fd-e8547e7b1545"
+        ],
+        "tool_use_id": "toolu_01RpLEmu9ARtpCm7aXyqiSx7"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01RpLEmu9ARtpCm7aXyqiSx7"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:writing-plans",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_014ScEhv4Y9baDzPYhqsqSPV",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:subagent-driven-development"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "13a9b88b4f6c",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 692,
+        "end": 693,
+        "entry_ids": [
+          "295a8e6c-079a-410b-a917-a01102f700b0"
+        ],
+        "tool_use_id": "toolu_014ScEhv4Y9baDzPYhqsqSPV"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_014ScEhv4Y9baDzPYhqsqSPV"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:subagent-driven-development",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01UizKWMgAhE9Hh9ESotkSy2",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "feature-factory:coderabbit-loop"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "fdd886bcfe1b",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 1873,
+        "end": 1874,
+        "entry_ids": [
+          "b187bda2-5cfc-409d-b98d-a9a21d83686c"
+        ],
+        "tool_use_id": "toolu_01UizKWMgAhE9Hh9ESotkSy2"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01UizKWMgAhE9Hh9ESotkSy2"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: feature-factory:coderabbit-loop",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 137
+  }
+}
