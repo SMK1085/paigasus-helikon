@@ -5,7 +5,8 @@
 # The script refuses a non-empty OUT unless OVERWRITE=1. The committed folders out-anthropic and
 # out-anthropic-cases4 hold evidence. Use a new folder for a new run.
 # Sends one request per schema in CASES. Prints the HTTP status, the stop_reason, the
-# request id and the text or the API error message. It never prints the key.
+# request id and the text or the API error message. It never prints the key, and the key is not
+# a curl argument.
 cd "$(dirname "$0")" || exit 1
 : "${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY}"
 MODEL="${MODEL:-claude-sonnet-5-5}"
@@ -17,7 +18,11 @@ if [ -d "$OUT" ] && [ -n "$(ls -A "$OUT")" ] && [ "${OVERWRITE:-}" != 1 ]; then
 fi
 mkdir -p "$OUT" || exit 1
 tmp=$(mktemp -d) || exit 1
+chmod 700 "$tmp"
 trap 'rm -rf "$tmp"' EXIT
+# The key goes to curl in a mode-600 header file, so it is not in the process list. printf is a
+# shell builtin, so it starts no process that shows the key.
+(umask 077 && printf 'x-api-key: %s\n' "$ANTHROPIC_API_KEY" > "$tmp/auth") || exit 1
 n=0
 while IFS= read -r line || [ -n "$line" ]; do
   n=$((n + 1))
@@ -26,7 +31,7 @@ while IFS= read -r line || [ -n "$line" ]; do
   label=$(printf '%03d' "$n")
   rm -f "$tmp/body" "$tmp/headers" "$OUT/$label.json"
   code=$(curl -s -o "$tmp/body" -D "$tmp/headers" -w '%{http_code}' https://api.anthropic.com/v1/messages \
-    -H "x-api-key: $ANTHROPIC_API_KEY" -H "anthropic-version: 2023-06-01" -H "content-type: application/json" --data-binary "@$tmp/req.json")
+    -H "@$tmp/auth" -H "anthropic-version: 2023-06-01" -H "content-type: application/json" --data-binary "@$tmp/req.json")
   rc=$?
   rid=$(grep -i '^request-id:' "$tmp/headers" 2>/dev/null | tr -d '\r' | awk '{print $2}')
   if [ "$rc" != 0 ] || [ ! -s "$tmp/body" ]; then
