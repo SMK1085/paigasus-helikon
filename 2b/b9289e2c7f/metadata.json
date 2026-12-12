@@ -1,0 +1,37 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "2bb9289e2c7f",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-848-anthropic-provider-sends-a-forced",
+  "checkpoints_count": 6,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-anthropic/README.md",
+    "crates/paigasus-helikon-providers-bedrock/README.md",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/mod.rs",
+    "docs/book/src/concepts/model-providers.md",
+    "docs/book/src/concepts/structured-output-builder.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/2b/b9289e2c7f/0/metadata.json",
+      "transcript": "/2b/b9289e2c7f/0/full.jsonl",
+      "compact_transcript": "/2b/b9289e2c7f/0/transcript.jsonl",
+      "content_hash": "/2b/b9289e2c7f/0/content_hash.txt",
+      "prompt": "/2b/b9289e2c7f/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 667,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 7,
+      "credentialed_uri": 0,
+      "entropy": 658,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
