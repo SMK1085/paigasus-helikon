@@ -10,6 +10,10 @@
 //!
 //! ## Native structured-output tests (SMA-839)
 //!
+//! The `native_output_*` tests and `live_typed_memory_native_structured_after_round`
+//! need `BEDROCK_MODEL_ID` to be Claude Sonnet 5.5 or Claude Opus 5.5. Other
+//! models use the forced-tool path, so these tests skip with a message.
+//!
 //! Run only these against Claude Sonnet 5.5 with the dev profile:
 //! ```sh
 //! AWS_PROFILE=maip-dev-admin AWS_DEFAULT_REGION=us-east-1 \
@@ -450,6 +454,50 @@ fn is_anthropic(model_id: &str) -> bool {
     )
 }
 
+/// Returns `true` when the model uses the native output path with thinking off.
+///
+/// This mirrors `rejects_forced_tool_choice` in `src/family.rs`. Keep the two in
+/// step. That function is `pub(crate)`, so this test file cannot call it. The
+/// model must be in the Anthropic family. The resource part of the ID must
+/// contain `claude-sonnet-5-5` or `claude-opus-5-5`. An ARN uses the part after
+/// the last `/`. The match ignores case.
+fn uses_native_path_without_thinking(model_id: &str) -> bool {
+    if paigasus_helikon_providers_bedrock::ModelFamily::from_model_id(model_id)
+        != paigasus_helikon_providers_bedrock::ModelFamily::Anthropic
+    {
+        return false;
+    }
+    let lowered = model_id.to_ascii_lowercase();
+    let resource = if lowered.starts_with("arn:") {
+        match lowered.rsplit_once('/') {
+            Some((_, resource)) => resource,
+            None => return false,
+        }
+    } else {
+        lowered.as_str()
+    };
+    resource.contains("claude-sonnet-5-5") || resource.contains("claude-opus-5-5")
+}
+
+/// The gate helper must give the same answers as `rejects_forced_tool_choice`.
+#[test]
+fn native_gate_matches_static_list() {
+    for id in [
+        "global.anthropic.claude-sonnet-5-5",
+        "us.anthropic.claude-opus-5-5",
+        "arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.anthropic.claude-sonnet-5-5",
+    ] {
+        assert!(uses_native_path_without_thinking(id), "id={id}");
+    }
+    for id in [
+        "anthropic.claude-haiku-4-5-20251001-v1:0",
+        "us.anthropic.claude-sonnet-4-6",
+        "mistral.devstral-2-123b",
+    ] {
+        assert!(!uses_native_path_without_thinking(id), "id={id}");
+    }
+}
+
 /// A schemars-style schema (`format`, `minimum`, `$defs`, `anyOf`, `oneOf`
 /// with `const`) must work on the native output path.
 #[tokio::test]
@@ -458,8 +506,10 @@ async fn native_output_schemars_style_schema() {
     let Some(model_id) = skip_if_missing_env() else {
         return;
     };
-    if !is_anthropic(&model_id) {
-        eprintln!("[live] {model_id} is not an Anthropic model — skipping");
+    if !uses_native_path_without_thinking(&model_id) {
+        eprintln!(
+            "[live] {model_id} uses the forced-tool path, so this test would not exercise the native path. Only Claude Sonnet 5.5 and Claude Opus 5.5 run it. Skipping."
+        );
         return;
     }
     let mut req = ModelRequest::new();
@@ -526,8 +576,10 @@ async fn native_output_internally_tagged_enum() {
     let Some(model_id) = skip_if_missing_env() else {
         return;
     };
-    if !is_anthropic(&model_id) {
-        eprintln!("[live] {model_id} is not an Anthropic model — skipping");
+    if !uses_native_path_without_thinking(&model_id) {
+        eprintln!(
+            "[live] {model_id} uses the forced-tool path, so this test would not exercise the native path. Only Claude Sonnet 5.5 and Claude Opus 5.5 run it. Skipping."
+        );
         return;
     }
     let mut req = ModelRequest::new();
@@ -585,8 +637,10 @@ async fn native_output_flattened_struct_and_enum() {
     let Some(model_id) = skip_if_missing_env() else {
         return;
     };
-    if !is_anthropic(&model_id) {
-        eprintln!("[live] {model_id} is not an Anthropic model — skipping");
+    if !uses_native_path_without_thinking(&model_id) {
+        eprintln!(
+            "[live] {model_id} uses the forced-tool path, so this test would not exercise the native path. Only Claude Sonnet 5.5 and Claude Opus 5.5 run it. Skipping."
+        );
         return;
     }
     let mut req = ModelRequest::new();
@@ -648,8 +702,10 @@ async fn native_output_adjacently_and_externally_tagged() {
     let Some(model_id) = skip_if_missing_env() else {
         return;
     };
-    if !is_anthropic(&model_id) {
-        eprintln!("[live] {model_id} is not an Anthropic model — skipping");
+    if !uses_native_path_without_thinking(&model_id) {
+        eprintln!(
+            "[live] {model_id} uses the forced-tool path, so this test would not exercise the native path. Only Claude Sonnet 5.5 and Claude Opus 5.5 run it. Skipping."
+        );
         return;
     }
     let mut req = ModelRequest::new();
@@ -1064,8 +1120,10 @@ async fn live_typed_memory_native_structured_after_round() {
     let Some(model_id) = skip_if_missing_env() else {
         return;
     };
-    if !is_anthropic(&model_id) {
-        eprintln!("[live] {model_id} is not an Anthropic model — skipping");
+    if !uses_native_path_without_thinking(&model_id) {
+        eprintln!(
+            "[live] {model_id} uses the forced-tool path, so this test would not exercise the native path. Only Claude Sonnet 5.5 and Claude Opus 5.5 run it. Skipping."
+        );
         return;
     }
     let mut req = memory_request(memory_round());
