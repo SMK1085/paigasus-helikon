@@ -500,7 +500,8 @@ lists what changed.
 
 Model `claude-sonnet-5-5`. The direct API (`output_config.format`, `json_schema`) and Bedrock
 (`ConverseStream`, `outputConfig.textFormat`, `global.anthropic.claude-sonnet-5-5`, `us-east-1`)
-gave identical results for all 14 cases. Bedrock wraps the same message in a
+gave identical results for all 14 cases. Bedrock also matched the direct API for cases 15 to 58
+(see below). Bedrock wraps the same message in a
 `ValidationException`. "Closed" means `additionalProperties: false`. The probe recorded only the
 HTTP status and the error text, not the returned value.
 
@@ -546,7 +547,7 @@ and S' (a small test or script).
 `cases3.jsonl`). The response bodies are in the probe folder (`out-anthropic/001.json` to
 `041.json`); they are committed with the case files. Each 200 has `stop_reason: end_turn`. Each
 error is HTTP 400 `invalid_request_error`. A text that starts with `output_config.format.schema:`
-is shortened to `schema:`. Bedrock was not run for these cases.
+is shortened to `schema:`. Bedrock ran these cases on 2026-12-12 (see the note after the table).
 
 | Case | Schema shape | Result |
 | --- | --- | --- |
@@ -590,6 +591,19 @@ is shortened to `schema:`. Bedrock was not run for these cases.
 | 53 | About 2 011 schema nodes | 400, the grammar text of case 25 |
 | 54 | About 5 011 schema nodes | 400, the grammar text of case 25 |
 | 55 | About 10 011 schema nodes | 400 `schema: Invalid schema: Schema exceeds the maximum of 10000 subschemas.` |
+
+| 56 | Distributed flattened parent: 3 closed branches, each with the same 10 optional properties (30 copies, 10 names) | 400 `Schemas contains too many optional parameters (30)` (limit 24) |
+| 57 | Case 26 with a kept definition: one definition with one union property, referenced by 30 properties | 200 |
+| 58 | One definition with one optional property, referenced by 30 properties | 200 |
+
+**Bedrock results of cases 15 to 58 (2026-12-12).** The owner ran `probe-bedrock.sh` (`Converse`,
+`global.anthropic.claude-sonnet-5-5`, `us-east-1`) for cases 15 to 58. Bedrock gave the same
+accept or reject verdict as the direct API for every case, with matching error messages. This
+includes the limits: 16 union-typed properties, 24 optional properties, the grammar size and 10 000
+subschemas. Bedrock returns each of them as a `ValidationException`. Cases 56 to 58 ran on both
+APIs. They show that the API counts distributed copies (case 56) and counts a kept definition one
+time (cases 57, 58). No proof case is contradicted. The README of the probe folder has the full
+tables.
 
 The direct-API request IDs are in the owner's run log and in the committed bodies. They are not
 copied here. The Bedrock probe records no request ID (see above).
@@ -890,7 +904,8 @@ Then the node keeps only `anyOf` and the annotations of step 6.
 - A branch that is itself only an `anyOf` stays as it is. The API accepts it (case 33).
 - Distribution copies the properties of `P` into each branch. The optional and union-typed
   properties of `P` are then in the schema once for each branch. It is not known whether the API
-  counts these limits for each branch or for the whole schema; probe case 56 tests it (R2.5.1). The
+  counts these limits for each branch or for the whole schema. Probe case 56 shows that it counts
+  each copy (R2.5.1). The
   transform does not distribute when the node has no value keyword other than annotations.
 
 The case-08 test uses the **open** schemars shape, not case 08 as written. schemars removes
@@ -994,12 +1009,11 @@ messages, so they arrive as `ModelError::Rejected`, as on `main`.
 **The transform must not multiply them without need.** Two steps can multiply them:
 
 - Inlining copies each property of a definition at each use. Ruling 6 keeps plain refs where the
-  API accepts them. Probe cases 57 and 58 test whether the API counts a kept definition one time or
-  at each `$ref`.
+  API accepts them. Probe cases 57 and 58 show that the API counts a kept definition one time, not at
+  each `$ref`.
 - Distribution (step 5) copies the properties of a flattened parent into each branch. Probe case 56
-  tests whether the API counts them for each branch or for the whole schema. If it counts for the
-  whole schema, a flattened struct with many optional fields and several variants can fail on the
-  native path and work on the forced path. There is no exact form with fewer copies, so the API's
+  shows that the API counts them for each branch. A flattened struct with many optional fields and
+  several variants can therefore fail on the native path and work on the forced path. There is no exact form with fewer copies, so the API's
   400 is then the result.
 
 The README states the four limits and these two multiplications.
@@ -1190,9 +1204,8 @@ the invariant check and the equivalence checks:
   `max_tokens`, and that S and S' accept the returned value. This is the only test of property 1
   against the real API.
 
-**Probes.** Cases 15 to 55 ran on the direct API (R2.1). Before the implementation, run
-`cases4.jsonl` (cases 56 to 58) on the direct API, and cases 15 to 58 on Bedrock, with the updated
-runners. Copy the results into R2.1.
+**Probes.** Cases 15 to 55 ran on the direct API (R2.1). Cases 56 to 58 ran on the direct API, and
+cases 15 to 58 ran on Bedrock on 2026-12-12. The results are in R2.1.
 
 | Case | Question |
 | --- | --- |
@@ -1341,3 +1354,9 @@ annotations beside `anyOf` are kept (step 6); non-object roots, the `Decimal` sh
 not pre-checked (R2.5.1); the size budget became a runaway guard of 100 000 nodes; Sven's ruling 6
 keeps root `$defs` and plain refs where proven; every recursive `$ref` gives the error (ruling 7);
 probe cases 56 to 58 (`cases4.jsonl`) test how the API counts distributed and kept properties.
+
+**Note (2026-12-12): Bedrock probes done.** Bedrock ran cases 15 to 58 and gave the same verdict as
+the direct API for every case, with matching error messages. The grammar limits (16 union-typed
+properties, 24 optional properties, grammar size, 10 000 subschemas) hold on Bedrock, which returns
+them as a `ValidationException`. The text "direct API only" and "Bedrock was not run" in R2.1
+is superseded. The Bedrock README and the book state the same.
