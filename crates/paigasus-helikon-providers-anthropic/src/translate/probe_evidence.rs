@@ -1,9 +1,11 @@
 //! Test: the values that the API returned in the probes fit the input and the output schema.
 //!
 //! The probe folder holds the cases and the response bodies (SMA-848, R2.1). Each body that has a
-//! value gives one check. The input schema S must accept the value. Cases 19 and 51 are the
+//! value gives one check. The input schema S must accept the value. Cases 19, 50 and 51 are the
 //! documented exceptions: there the API returns a value that S rejects. When the transform of S
-//! gives S', S' must give the same verdict as S.
+//! gives S', S' must give the same verdict as S. The cases where the transform returns an error
+//! are pinned in `TRANSFORM_REJECTS`, so a case that loses (or gains) native support fails the
+//! test.
 //!
 //! The test panics when the probe folder is missing. It never skips.
 
@@ -18,8 +20,20 @@ use super::native_schema::native_output_schema;
 /// R2.1 (`docs/superpowers/specs/2026-12-10-sma-848-anthropic-forced-tool-choice-design.md`).
 const API_DIFFERS: [u32; 3] = [19, 50, 51];
 
-/// The fewest values that the test must check.
+/// The cases with a value where `native_output_schema` returns an error. Every other case must
+/// transform, and its S' must give the same verdict as S. Cases 50 and 51: the `allOf` members
+/// have no closed form, so the transform returns an error (spec R2.1).
+const TRANSFORM_REJECTS: &[u32] = &[50, 51];
+
+/// The fewest values that the test must check against S'.
 const MIN_CHECKED: usize = 30;
+
+/// The counts of one output folder: values checked against S, and values checked against S'.
+#[derive(Default)]
+struct Counts {
+    s: usize,
+    s_prime: usize,
+}
 
 fn probe_dir() -> PathBuf {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -70,15 +84,15 @@ fn value_of(body: &Value, bedrock: bool) -> Option<Value> {
     Some(serde_json::from_str(&text).unwrap_or_else(|e| panic!("body text is not JSON: {e}")))
 }
 
-/// Check every value of one output folder against the cases. Returns the count of checked values.
+/// Check every value of one output folder against the cases. Adds the checked values to `counts`.
 fn check_folder(
     dir: &Path,
     folder: &str,
     cases: &[(u32, Value)],
     bedrock: bool,
+    counts: &mut Counts,
     failures: &mut Vec<String>,
-) -> usize {
-    let mut checked = 0;
+) {
     for (i, (number, schema)) in cases.iter().enumerate() {
         let path = dir.join(folder).join(format!("{:03}.json", i + 1));
         let Ok(text) = std::fs::read_to_string(&path) else {
@@ -99,19 +113,32 @@ fn check_folder(
                 "{label}: S verdict {s_ok}, expected {expected}, value {value}"
             ));
         }
-        if let Ok(native) = native_output_schema(schema) {
-            let p = jsonschema::validator_for(&native.schema)
-                .unwrap_or_else(|e| panic!("{label}: S' does not compile: {e}"));
-            let p_ok = p.is_valid(&value);
-            if p_ok != s_ok {
-                failures.push(format!(
-                    "{label}: S verdict {s_ok}, S' verdict {p_ok}, value {value}"
-                ));
+        counts.s += 1;
+        let rejected = TRANSFORM_REJECTS.contains(number);
+        match native_output_schema(schema) {
+            Ok(native) => {
+                if rejected {
+                    failures.push(format!(
+                        "{label}: the transform succeeds, but TRANSFORM_REJECTS lists the case"
+                    ));
+                }
+                let p = jsonschema::validator_for(&native.schema)
+                    .unwrap_or_else(|e| panic!("{label}: S' does not compile: {e}"));
+                let p_ok = p.is_valid(&value);
+                if p_ok != s_ok {
+                    failures.push(format!(
+                        "{label}: S verdict {s_ok}, S' verdict {p_ok}, value {value}"
+                    ));
+                }
+                counts.s_prime += 1;
+            }
+            Err(e) => {
+                if !rejected {
+                    failures.push(format!("{label}: the transform fails: {e}"));
+                }
             }
         }
-        checked += 1;
     }
-    checked
 }
 
 #[test]
@@ -128,18 +155,37 @@ fn probe_values_match_s_and_s_prime() {
     all.extend(cases4.iter().cloned());
 
     let mut failures = Vec::new();
-    let mut checked = check_folder(&dir, "out-anthropic", &cases, false, &mut failures);
-    checked += check_folder(&dir, "out-anthropic-cases4", &cases4, false, &mut failures);
-    checked += check_folder(&dir, "out-bedrock", &all, true, &mut failures);
+    let mut counts = Counts::default();
+    check_folder(
+        &dir,
+        "out-anthropic",
+        &cases,
+        false,
+        &mut counts,
+        &mut failures,
+    );
+    check_folder(
+        &dir,
+        "out-anthropic-cases4",
+        &cases4,
+        false,
+        &mut counts,
+        &mut failures,
+    );
+    check_folder(&dir, "out-bedrock", &all, true, &mut counts, &mut failures);
 
-    eprintln!("probe values checked: {checked}");
+    eprintln!(
+        "probe values checked: {} against S, {} against S'",
+        counts.s, counts.s_prime
+    );
     assert!(
         failures.is_empty(),
         "probe values failed:\n{}",
         failures.join("\n")
     );
     assert!(
-        checked >= MIN_CHECKED,
-        "only {checked} probe values checked, expected at least {MIN_CHECKED}"
+        counts.s_prime >= MIN_CHECKED,
+        "only {} probe values checked against S', expected at least {MIN_CHECKED}",
+        counts.s_prime
     );
 }
