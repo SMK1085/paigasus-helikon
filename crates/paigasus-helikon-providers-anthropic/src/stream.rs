@@ -578,8 +578,9 @@ impl MessageTranslator {
             // tool blocks. It covered claude-haiku-5-5, claude-sonnet-4-6 and
             // claude-haiku-4-5 with forced, `any` and `auto` tool choice, and
             // claude-sonnet-5-5 and claude-opus-5-5 with `auto` (they reject
-            // the other two, SMA-848). The probe did not cover proxies or other
-            // endpoints that use this format. Script:
+            // the other two, SMA-848). The SMA-848 probes covered native
+            // output: it gave `text` blocks only and `end_turn`. The probes
+            // did not cover proxies or other endpoints that use this format. Script:
             // docs/superpowers/probes/2026-12-05-sma-879-anthropic-end-turn-probe.sh
             //
             // If the API does send `end_turn` after a tool block:
@@ -592,9 +593,9 @@ impl MessageTranslator {
             // - In synthesis with a caller-set `response_format` and real
             //   tools, the real call goes to the core with `Stop` and runs.
             //   Under `tool_use` it gives the error below.
-            // Probe again for a new model family, for the SMA-848 fix, or for
-            // proxy support. If a capture shows the shape, copy the SMA-878
-            // rule. `stop_sequence` stays `Stop`: it can cut a tool input.
+            // Probe again for a new model family or for proxy support. If a
+            // capture shows the shape, copy the SMA-878 rule. `stop_sequence`
+            // stays `Stop`: it can cut a tool input.
             "end_turn" | "stop_sequence" => Ok(ModelEvent::Finish {
                 reason: FinishReason::Stop,
             }),

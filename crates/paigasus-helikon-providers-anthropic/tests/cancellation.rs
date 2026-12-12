@@ -204,3 +204,89 @@ async fn cancel_between_buffered_events_yields_no_finish() {
         "Finish after cancellation: {emitted:#?}"
     );
 }
+
+/// SMA-848: the first send is rejected at once and the native send is slow.
+/// The rejection body below has a CAPTURED `message`, recorded by the SMA-848
+/// probe (`docs/superpowers/probes/2026-12-10-sma-848-anthropic-native-output-probe.py`,
+/// request id `req_011ChtJCwBsZF8pVoyUaMeNc`, spec section 2.2). The JSON
+/// envelope is the documented Anthropic error shape and is HAND-AUTHORED.
+/// Cancellation during the native send must end the stream with no item. The
+/// test cancels only after the native send has reached the server.
+#[tokio::test]
+async fn cancel_after_rejection_before_native_send_emits_nothing() {
+    let server = std::sync::Arc::new(MockServer::start().await);
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(400).set_body_raw(
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"tool_choice: type \"tool\" and \"any\" are not supported for this model."}}"#,
+            "application/json",
+        ))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_secs(5))
+                .insert_header("content-type", "text/event-stream")
+                .set_body_raw(include_str!("fixtures/text_only.txt"), "text/event-stream"),
+        )
+        .mount(&server)
+        .await;
+
+    common::install_crypto_provider();
+    let model = AnthropicModel::messages("claude-sonnet-4-6")
+        .api_key("sk-test")
+        .base_url(server.uri())
+        .build()
+        .unwrap();
+
+    let cancel = CancellationToken::new();
+    let cancel_clone = cancel.clone();
+    let server_clone = std::sync::Arc::clone(&server);
+    tokio::spawn(async move {
+        // Cancel only after both POSTs arrived (the rejection, then the native
+        // send). The wait is bounded: on timeout, cancel anyway so the control
+        // assertion reports the failure and the test never hangs.
+        let _ = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let seen = server_clone
+                    .received_requests()
+                    .await
+                    .map_or(0, |r| r.len());
+                if seen >= 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        cancel_clone.cancel();
+    });
+
+    let mut req = ModelRequest::new();
+    req.messages = vec![user("hi")];
+    req.model_settings.response_format = Some(paigasus_helikon_core::ResponseFormat::JsonSchema {
+        name: "Person".to_owned(),
+        schema: serde_json::json!({"type": "object", "properties": {}}),
+        strict: true,
+    });
+
+    let start = std::time::Instant::now();
+    let mut s = model.invoke(req, cancel).await.expect("invoke");
+    let mut emitted = Vec::new();
+    while let Some(item) = s.next().await {
+        emitted.push(item);
+    }
+    assert!(emitted.is_empty(), "expected no item, got {emitted:#?}");
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "cancellation took too long"
+    );
+    assert_eq!(
+        server.received_requests().await.unwrap().len(),
+        2,
+        "control: the rejection must have happened and the native send must have started"
+    );
+}

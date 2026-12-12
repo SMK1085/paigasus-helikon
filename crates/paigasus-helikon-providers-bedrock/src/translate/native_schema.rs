@@ -1,167 +1,107 @@
-//! Schema rewrite for Bedrock native structured output (`outputConfig.textFormat`).
+//! Schema transform for Bedrock native structured output (`outputConfig.textFormat`).
 //!
-//! The policy is a denylist. The rewrite removes the keywords that Bedrock rejects
-//! and keeps all other keywords. Bedrock does not enforce the removed limits.
-//! The core function `validate_terminal` does not evaluate the JSON schema. It
-//! checks that the result deserializes into the output type. A removed limit
-//! that only the schema states (for example a `schemars` range) is not checked.
+//! Copied from crates/paigasus-helikon-providers-anthropic/src/translate/native_schema.rs (SMA-848). Check a fix in one copy against the other.
 //!
-//! An object node whose `required` names a property that `properties` does not
-//! declare stays open, because `additionalProperties: false` would forbid that
-//! required property.
+//! Native structured output rejects every open object. The transform rewrites a raw JSON schema
+//! into an equivalent closed schema, or gives an early error before any request is sent. Its
+//! steps (spec R2.4):
 //!
-//! The rewrite does not visit `contains`, `dependentSchemas`, the tuple form of
-//! `items`, or the sub-schemas under `additionalProperties`, `patternProperties`,
-//! `prefixItems`, `unevaluatedProperties` and `propertyNames`. The rewrite
-//! passes these through, and Bedrock decides on them. The rewrite removes `not`.
+//! 0. Check the input: the forbidden keywords, a complex `const` or `enum`, and each `$ref` that
+//!    is not local, does not resolve or is recursive.
+//! 1. Normalize keywords: remove the limits that the API does not accept, rename `oneOf` to
+//!    `anyOf`, and mark the nodes that accept any value (`Any`) or no value (`Never`).
+//! 2. Keep a plain `$ref` to a root entry where the API accepts it, and inline every other `$ref`.
+//! 3. Merge `allOf` into one node.
+//! 4. Merge a ref composition (steps 2 and 3 together).
+//! 5. Distribute a flattened node into its `anyOf` branches, and remove the branches that accept
+//!    no value. Steps 3 and 5 run to a fixpoint.
+//! 6. Keep only `$schema`, `title`, `description` and `default` beside `anyOf`.
+//! 7. Add `type: "object"` to each node with object keywords.
+//! 8. Close every object with `additionalProperties: false`, and check `required`.
+//! 9. Check that the result is in the subset that the API accepts.
 //!
-//! A node with `allOf` gets no added `additionalProperties: false`. An `allOf`
-//! member and every node below it stay open too, also through `properties`,
-//! `items` and `$defs`. Closed members would reject the properties of the other
-//! members, also on a nested property that two members both declare.
-//!
-//! An object node next to `oneOf` or `anyOf` (the schemars output for a
-//! flattened tagged enum) stays open, also when it has no `properties`. The
-//! branches of such a node stay open too. Their `properties` are closed again.
-//!
-//! A `const` or `enum` node lists whole values, so the node and every node
-//! below it stay open.
-//!
-//! A `$defs` entry outside the `allOf` member that a `$ref` inside the member
-//! points to is still closed.
+//! The error keywords (spec R2.5) are `additionalProperties`, `patternProperties`,
+//! `propertyNames`, `unevaluatedProperties`, `const` / `enum`, `$ref`, `size`, the tuple keywords
+//! (`prefixItems`, `items` as an array, `additionalItems`, `unevaluatedItems`), `contains`,
+//! `minContains`, `maxContains`, the dependency keywords, `minProperties`, `maxProperties`,
+//! `then` / `else`, `schema`, `required`, `allOf` / `anyOf` and `internal`. Each error message
+//! starts with [`error::ERROR_PREFIX`].
 
-use serde_json::{Map, Value};
+mod check;
+mod close;
+#[cfg(test)]
+pub(crate) mod corpus;
+mod distribute;
+#[cfg(test)]
+pub(crate) mod equiv;
+mod error;
+mod input;
+mod merge;
+mod node;
+mod pipeline;
+mod refs;
 
-/// Keywords that the rewrite removes from every schema node.
-const REMOVED_KEYWORDS: [&str; 11] = [
-    "minimum",
-    "maximum",
-    "exclusiveMinimum",
-    "exclusiveMaximum",
-    "multipleOf",
-    "maxItems",
-    "uniqueItems",
-    "not",
-    "if",
-    "then",
-    "else",
-];
+use serde_json::Value;
 
-/// Rewrite a raw JSON schema into the form that Bedrock native output accepts.
+pub(crate) use error::UnsupportedSchema;
+#[cfg(test)]
+pub(crate) use error::ERROR_PREFIX;
+pub(crate) use pipeline::NativeSchema;
+
+/// The stack size of the thread that runs the transform, in bytes: 8 MiB.
 ///
-/// The function never fails and does not read the `Ruleset`.
-pub(crate) fn native_output_schema(schema: &Value) -> Value {
-    rewrite(schema, false, false)
+/// The stack budget of the transform ([`error::STACK_BUDGET`]) is measured against this thread,
+/// not against the thread of the caller. The caller can be the Windows main thread (1 MiB) or a
+/// current-thread Tokio runtime, and a deep schema would overflow that stack. A stack overflow
+/// aborts the process, so the error `size` would never come.
+const TRANSFORM_STACK_SIZE: usize = 8 << 20;
+
+/// Rewrite a raw JSON schema into the closed form that native structured output accepts.
+///
+/// The transform runs on a scoped thread with a stack of [`TRANSFORM_STACK_SIZE`], so the stack
+/// of the caller's thread does not decide whether a deep schema overflows. A panic on that thread
+/// is raised again on the caller's thread. When the thread cannot start, the function returns the
+/// error `thread` and does not run the transform on the caller's thread, because the stack of that
+/// thread can be too small for the budget. The request is then not sent. The own thread covers the transform only: the caller still drops and serializes the result on its
+/// own thread, and these `serde` recursions use small frames for each level.
+///
+/// # Errors
+///
+/// Returns [`UnsupportedSchema`] for a schema that has no closed form. Its message starts with
+/// [`error::ERROR_PREFIX`].
+pub(crate) fn native_output_schema(schema: &Value) -> Result<NativeSchema, UnsupportedSchema> {
+    std::thread::scope(|scope| {
+        let spawned = std::thread::Builder::new()
+            .name("helikon-native-schema".into())
+            .stack_size(TRANSFORM_STACK_SIZE)
+            .spawn_scoped(scope, || pipeline::transform(schema));
+        match spawned {
+            Ok(handle) => handle
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            Err(_) => Err(thread_error()),
+        }
+    })
 }
 
-/// `open`: this node gets no added `additionalProperties`.
-/// `subtree_open`: this node is inside an `allOf` member or below a `const` or
-/// `enum` node. Every node below it stays open too, also through `properties`,
-/// `items` and `$defs`.
-fn rewrite(v: &Value, open: bool, subtree_open: bool) -> Value {
-    let Some(obj) = v.as_object() else {
-        return v.clone();
-    };
-    let mut m: Map<String, Value> = obj.clone();
-
-    // 1. Keyword removal.
-    for key in REMOVED_KEYWORDS {
-        m.remove(key);
-    }
-    if m.get("minItems")
-        .and_then(Value::as_f64)
-        .is_some_and(|n| n > 1.0)
-    {
-        m.remove("minItems");
-    }
-
-    // 2. `oneOf` becomes `anyOf`.
-    if let Some(one) = m.remove("oneOf") {
-        if m.contains_key("anyOf") {
-            let entry = serde_json::json!({ "anyOf": one });
-            match m.get_mut("allOf") {
-                Some(Value::Array(all)) => all.push(entry),
-                // A missing or malformed (non-array) `allOf` is replaced by the new one.
-                _ => {
-                    m.insert("allOf".to_owned(), Value::Array(vec![entry]));
-                }
-            }
-        } else {
-            m.insert("anyOf".to_owned(), one);
-        }
-    }
-
-    // 3. Object nodes get `additionalProperties: false` unless they are a map shape.
-    let is_object = match m.get("type") {
-        Some(Value::String(t)) => t == "object",
-        Some(Value::Array(a)) => a.iter().any(|t| t == "object"),
-        _ => false,
-    } || m.contains_key("properties");
-    // A `const` or `enum` node lists whole values. Closing it would reject them.
-    let is_map = [
-        "additionalProperties",
-        "patternProperties",
-        "propertyNames",
-        "const",
-        "enum",
-    ]
-    .iter()
-    .any(|k| m.contains_key(*k));
-    let has_all_of = m.contains_key("allOf");
-    // An object node next to `anyOf` is a flattened composition. The parent and
-    // the branches each hold a part of the properties. The parent can have no
-    // `properties` of its own. A root `anyOf` without an object type (the
-    // schemars `Option<Struct>`) is not flattened.
-    let is_flattened = is_object && m.contains_key("anyOf");
-    let open = open || subtree_open;
-    let child_open = open || has_all_of || is_flattened;
-    // A `const` or `enum` node lists whole values. A closed object below it would
-    // reject the listed values.
-    let subtree_open = subtree_open || m.contains_key("const") || m.contains_key("enum");
-    // `required` does not declare a property. A required name that `properties`
-    // does not declare would be forbidden by `additionalProperties: false`.
-    let requires_undeclared = m
-        .get("required")
-        .and_then(Value::as_array)
-        .is_some_and(|req| {
-            let props = m.get("properties").and_then(Value::as_object);
-            req.iter().any(|n| {
-                n.as_str()
-                    .is_none_or(|n| !props.is_some_and(|p| p.contains_key(n)))
-            })
-        });
-    if is_object && !is_map && !child_open && !requires_undeclared {
-        m.insert("additionalProperties".to_owned(), Value::Bool(false));
-    }
-
-    // 4. Recurse only into the subschema positions.
-    for key in ["properties", "$defs", "definitions"] {
-        if let Some(Value::Object(map)) = m.get_mut(key) {
-            for child in map.values_mut() {
-                *child = rewrite(child, false, subtree_open);
-            }
-        }
-    }
-    if let Some(Value::Array(arr)) = m.get_mut("anyOf") {
-        for child in arr.iter_mut() {
-            *child = rewrite(child, child_open, subtree_open);
-        }
-    }
-    if let Some(Value::Array(arr)) = m.get_mut("allOf") {
-        for child in arr.iter_mut() {
-            *child = rewrite(child, true, true);
-        }
-    }
-    if let Some(items @ Value::Object(_)) = m.get_mut("items") {
-        *items = rewrite(items, false, subtree_open);
-    }
-    Value::Object(m)
+/// The error when the transform thread cannot start.
+fn thread_error() -> UnsupportedSchema {
+    UnsupportedSchema::new("thread", "", error::REMEDY_THREAD)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use serde_json::json;
+    use super::native_output_schema;
+
+    #[test]
+    fn a_thread_that_cannot_start_gives_the_thread_error_at_the_root() {
+        let text = super::thread_error().to_string();
+        assert!(text.starts_with(super::ERROR_PREFIX), "{text}");
+        assert!(text.contains("`thread` at #."), "{text}");
+        assert!(text.ends_with(super::error::REMEDY_THREAD), "{text}");
+    }
+    use super::pipeline::t;
+    use serde_json::{json, Value};
 
     fn kind() -> Value {
         json!({"$schema":"https://json-schema.org/draft/2020-12/schema","title":"Kind","description":"The kind of a transaction.","oneOf":[{"description":"Money in.","type":"string","const":"deposit"},{"description":"Money out.","type":"string","const":"withdrawal"}]})
@@ -175,64 +115,32 @@ mod tests {
     fn transaction() -> Value {
         json!({"$schema":"https://json-schema.org/draft/2020-12/schema","title":"Transaction","type":"object","properties":{"count":{"type":"integer","format":"uint32","minimum":0},"kind":{"anyOf":[{"$ref":"#/$defs/Kind"},{"type":"null"}]},"money":{"anyOf":[{"$ref":"#/$defs/Money"},{"type":"null"}]},"tags":{"type":"object","additionalProperties":{"type":"string"}}},"required":["count","tags"],"$defs":{"Kind":{"description":"The kind of a transaction.","oneOf":[{"description":"Money in.","type":"string","const":"deposit"},{"description":"Money out.","type":"string","const":"withdrawal"}]},"Money":{"type":"object","properties":{"amount":{"type":"number","format":"double"},"currency":{"type":"string"}},"required":["amount","currency"]}}})
     }
-    fn node() -> Value {
-        json!({"$schema":"https://json-schema.org/draft/2020-12/schema","title":"Node","type":"object","properties":{"children":{"type":"array","items":{"$ref":"#"}},"name":{"type":"string"}},"required":["name","children"]})
-    }
-
     #[test]
     fn native_schema_adds_additional_properties_false_to_object_nodes() {
         assert_eq!(
-            native_output_schema(&json!({"type":"object"})),
+            t(&json!({"type":"object"})).schema,
             json!({"type":"object","additionalProperties":false})
         );
+        // The type set is written in a fixed order.
         assert_eq!(
-            native_output_schema(&json!({"type":["object","null"]})),
-            json!({"type":["object","null"],"additionalProperties":false})
+            t(&json!({"type":["object","null"]})).schema,
+            json!({"type":["null","object"],"additionalProperties":false})
+        );
+        // Step 7 adds `type: "object"`.
+        assert_eq!(
+            t(&json!({"properties":{"a":{"type":"string"}}})).schema,
+            json!({"type":"object","properties":{"a":{"type":"string"}},"additionalProperties":false})
         );
         assert_eq!(
-            native_output_schema(&json!({"properties":{"a":{"type":"string"}}})),
-            json!({"properties":{"a":{"type":"string"}},"additionalProperties":false})
-        );
-        assert_eq!(
-            native_output_schema(&json!({"type":"string"})),
+            t(&json!({"type":"string"})).schema,
             json!({"type":"string"})
         );
     }
 
     #[test]
-    fn native_schema_properties_next_to_one_of_stay_open() {
-        let out = native_output_schema(
-            &json!({"type":"object","properties":{"amount":{"type":"number","format":"double"}},"required":["amount"],"oneOf":[{"type":"object","properties":{"kind":{"type":"string","const":"card"},"last4":{"type":"string"}},"required":["kind","last4"]},{"type":"object","properties":{"kind":{"type":"string","const":"cash"}},"required":["kind"]}]}),
-        );
-        assert!(out.get("oneOf").is_none());
-        assert_eq!(out["required"], json!(["amount"]));
-        assert!(out.get("additionalProperties").is_none());
-        let branches = out["anyOf"].as_array().expect("anyOf array");
-        assert_eq!(branches.len(), 2);
-        for branch in branches {
-            assert!(branch.get("additionalProperties").is_none());
-            assert!(branch.get("required").is_some());
-        }
-    }
-
-    #[test]
-    fn native_schema_object_next_to_one_of_without_properties_stays_open() {
-        let out = native_output_schema(
-            &json!({"type":"object","oneOf":[{"type":"object","properties":{"kind":{"const":"a"}},"required":["kind"]},{"type":"object","properties":{"kind":{"const":"b"}},"required":["kind"]}]}),
-        );
-        assert!(out.get("oneOf").is_none());
-        assert!(out.get("additionalProperties").is_none());
-        let branches = out["anyOf"].as_array().expect("anyOf array");
-        assert_eq!(branches.len(), 2);
-        for branch in branches {
-            assert!(branch.get("additionalProperties").is_none());
-        }
-    }
-
-    #[test]
     fn native_schema_renames_one_of_to_any_of() {
         assert_eq!(
-            native_output_schema(&json!({"oneOf":[{"type":"string"},{"type":"integer"}]})),
+            t(&json!({"oneOf":[{"type":"string"},{"type":"integer"}]})).schema,
             json!({"anyOf":[{"type":"string"},{"type":"integer"}]})
         );
     }
@@ -240,9 +148,9 @@ mod tests {
     #[test]
     fn native_schema_removes_numeric_limits() {
         assert_eq!(
-            native_output_schema(
+            t(
                 &json!({"type":"number","minimum":0,"maximum":9,"exclusiveMinimum":0,"exclusiveMaximum":9,"multipleOf":2})
-            ),
+            ).schema,
             json!({"type":"number"})
         );
     }
@@ -250,7 +158,7 @@ mod tests {
     #[test]
     fn native_schema_removes_max_items_and_unique_items() {
         assert_eq!(
-            native_output_schema(&json!({"type":"array","maxItems":3,"uniqueItems":true})),
+            t(&json!({"type":"array","maxItems":3,"uniqueItems":true})).schema,
             json!({"type":"array"})
         );
     }
@@ -258,7 +166,7 @@ mod tests {
     #[test]
     fn native_schema_removes_min_items_above_one_keeps_zero_and_one() {
         for (n, kept) in [(0, true), (1, true), (2, false)] {
-            let out = native_output_schema(&json!({"type":"array","minItems":n}));
+            let out = t(&json!({"type":"array","minItems":n})).schema;
             let expected = if kept {
                 json!({"type":"array","minItems":n})
             } else {
@@ -271,9 +179,7 @@ mod tests {
     #[test]
     fn native_schema_removes_not_if_then_else() {
         assert_eq!(
-            native_output_schema(
-                &json!({"type":"string","not":{"const":"x"},"if":{},"then":{},"else":{}})
-            ),
+            t(&json!({"type":"string","not":{"const":"x"},"if":{},"then":{},"else":{}})).schema,
             json!({"type":"string"})
         );
     }
@@ -281,29 +187,28 @@ mod tests {
     #[test]
     fn native_schema_keeps_other_keywords() {
         let s = json!({"$schema":"https://json-schema.org/draft/2020-12/schema","title":"T","description":"d","type":"string","enum":["a","b"],"const":"a","format":"date","pattern":"^a","minLength":1,"maxLength":5,"default":"a","examples":["a"]});
-        assert_eq!(native_output_schema(&s), s);
-        // `required` names `a`, which `properties` does not declare. Closing the
-        // node would forbid `a`, so the node stays open.
-        assert_eq!(
-            native_output_schema(&json!({"type":"object","required":["a"]})),
-            json!({"type":"object","required":["a"]})
-        );
+        // Step 1 removes `$schema`; every other keyword stays.
+        let mut expected = s.clone();
+        expected.as_object_mut().unwrap().remove("$schema");
+        assert_eq!(t(&s).schema, expected);
+        // `required` names `a`, which `properties` does not declare. The object is
+        // unsatisfiable at the root, so step 8 gives the error `required`.
+        let e = native_output_schema(&json!({"type":"object","required":["a"]})).unwrap_err();
+        assert_eq!((e.keyword, e.pointer.as_str()), ("required", "#"));
     }
 
     #[test]
     fn native_schema_closes_object_when_required_names_are_declared() {
         assert_eq!(
-            native_output_schema(
-                &json!({"type":"object","properties":{"a":{"type":"string"}},"required":["a"]})
-            ),
+            t(&json!({"type":"object","properties":{"a":{"type":"string"}},"required":["a"]}))
+                .schema,
             json!({"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false})
         );
-        assert_eq!(
-            native_output_schema(
-                &json!({"type":"object","properties":{"a":{"type":"string"}},"required":["a","b"]})
-            ),
-            json!({"type":"object","properties":{"a":{"type":"string"}},"required":["a","b"]})
-        );
+        let e = native_output_schema(
+            &json!({"type":"object","properties":{"a":{"type":"string"}},"required":["a","b"]}),
+        )
+        .unwrap_err();
+        assert_eq!((e.keyword, e.pointer.as_str()), ("required", "#"));
     }
 
     #[test]
@@ -319,38 +224,19 @@ mod tests {
             "anyOf":[{"type":"object","properties":{"n":{"type":"number","minimum":1}}}],
             "allOf":[{"type":"object","properties":{"n":{"type":"number","minimum":1}}}]
         });
+        // Step 3 merges the `allOf` member, step 5 distributes the root into the one
+        // branch, step 2 removes the unreferenced entries, and step 8 closes every object.
         let nested = json!({"type":"object","properties":{"n":{"type":"number"}},"additionalProperties":false});
-        let open = json!({"type":"object","properties":{"n":{"type":"number"}}});
-        let expected = json!({
+        let expected = json!({"anyOf":[{
             "type":"object",
             "properties":{
-                "a":nested.clone(),
-                "b":{"type":"array","items":{"type":"object","properties":{"n":{"type":"integer"}},"additionalProperties":false}}
+                "a":nested,
+                "b":{"type":"array","items":{"type":"object","properties":{"n":{"type":"integer"}},"additionalProperties":false}},
+                "n":{"type":"number"}
             },
-            "$defs":{"D":nested.clone()},
-            "definitions":{"E":nested.clone()},
-            "anyOf":[open.clone()],
-            "allOf":[open]
-        });
-        assert_eq!(native_output_schema(&input), expected);
-    }
-
-    #[test]
-    fn native_schema_passes_through_unsafe_shapes() {
-        for s in [
-            json!({"type":"object","additionalProperties":true}),
-            json!({"type":"object","additionalProperties":{"type":"string"}}),
-            json!({"type":"object","patternProperties":{"^a":{"type":"string"}}}),
-            json!({"type":"object","propertyNames":{"pattern":"^a"}}),
-            json!({"type":"object","const":{"kind":"deposit"}}),
-            json!({"type":"object","enum":[{"kind":"deposit"},{"kind":"withdrawal"}]}),
-            json!({"type":"array","prefixItems":[{"type":"string"}]}),
-            json!(true),
-            json!({}),
-            json!({"type":"array","items":{"$ref":"#"}}),
-        ] {
-            assert_eq!(native_output_schema(&s), s);
-        }
+            "additionalProperties":false
+        }]});
+        assert_eq!(t(&input).schema, expected);
     }
 
     #[test]
@@ -358,46 +244,53 @@ mod tests {
         let input = json!({"type":"object","properties":{"minimum":{"type":"number"},"not":{"type":"string"},"if":{"type":"boolean"}},"default":{"minimum":5,"not":1},"examples":[{"maximum":2}]});
         let mut expected = input.clone();
         expected["additionalProperties"] = json!(false);
-        assert_eq!(native_output_schema(&input), expected);
-    }
-
-    #[test]
-    fn native_schema_one_of_next_to_any_of_keeps_both() {
-        assert_eq!(
-            native_output_schema(
-                &json!({"anyOf":[{"type":"string"}],"oneOf":[{"minLength":1},{"maxLength":9}]})
-            ),
-            json!({"anyOf":[{"type":"string"}],"allOf":[{"anyOf":[{"minLength":1},{"maxLength":9}]}]})
-        );
+        assert_eq!(t(&input).schema, expected);
     }
 
     #[test]
     fn native_schema_schemars_unit_enum_with_docs() {
         let mut expected = kind();
-        let one = expected.as_object_mut().unwrap().remove("oneOf").unwrap();
-        expected["anyOf"] = one;
-        assert_eq!(native_output_schema(&kind()), expected);
+        let m = expected.as_object_mut().unwrap();
+        m.remove("$schema");
+        let one = m.remove("oneOf").unwrap();
+        m.insert("anyOf".to_owned(), one);
+        assert_eq!(t(&kind()).schema, expected);
     }
 
     #[test]
     fn native_schema_schemars_option_enum() {
-        let mut expected = option_kind();
-        let d = expected["$defs"]["Kind"].as_object_mut().unwrap();
-        let one = d.remove("oneOf").unwrap();
-        d.insert("anyOf".to_owned(), one);
-        assert_eq!(native_output_schema(&option_kind()), expected);
+        // The root is not `type: "object"`, so step 2 inlines the `$ref` and removes `$defs`.
+        let mut kind = kind();
+        let m = kind.as_object_mut().unwrap();
+        m.remove("$schema");
+        m.remove("title");
+        let one = m.remove("oneOf").unwrap();
+        m.insert("anyOf".to_owned(), one);
+        let expected = json!({"title":"Nullable_Kind","anyOf":[kind,{"type":"null"}]});
+        assert_eq!(t(&option_kind()).schema, expected);
     }
 
     #[test]
     fn native_schema_schemars_option_struct() {
-        let mut expected = option_money();
-        expected["$defs"]["Money"]["additionalProperties"] = json!(false);
-        assert_eq!(native_output_schema(&option_money()), expected);
+        // The root is not `type: "object"`, so step 2 inlines the `$ref` and removes `$defs`.
+        let mut money = option_money()["$defs"]["Money"].clone();
+        money["additionalProperties"] = json!(false);
+        let expected = json!({"title":"Nullable_Money","anyOf":[money,{"type":"null"}]});
+        assert_eq!(t(&option_money()).schema, expected);
     }
 
     #[test]
     fn native_schema_schemars_u32_fields() {
-        let out = native_output_schema(&transaction());
+        // The `tags` map has no closed form.
+        let e = native_output_schema(&transaction()).unwrap_err();
+        assert_eq!(
+            (e.keyword, e.pointer.as_str()),
+            ("additionalProperties", "/properties/tags")
+        );
+        let mut input = transaction();
+        input["properties"].as_object_mut().unwrap().remove("tags");
+        input["required"] = json!(["count"]);
+        let out = t(&input).schema;
         assert_eq!(
             out["properties"]["count"],
             json!({"type":"integer","format":"uint32"})
@@ -407,84 +300,164 @@ mod tests {
     }
 
     #[test]
-    fn native_schema_schemars_hashmap_field_passes_through() {
-        let out = native_output_schema(&transaction());
-        assert_eq!(
-            out["properties"]["tags"],
-            json!({"type":"object","additionalProperties":{"type":"string"}})
-        );
-    }
-
-    #[test]
-    fn native_schema_schemars_recursive_type_passes_through() {
-        let out = native_output_schema(&node());
-        assert_eq!(out["properties"]["children"]["items"], json!({"$ref":"#"}));
-        assert_eq!(out["additionalProperties"], json!(false));
-    }
-
-    #[test]
-    fn native_schema_all_of_members_stay_open() {
-        let input = json!({"allOf":[{"type":"object","properties":{"a":{}}},{"type":"object","properties":{"b":{}}}]});
-        assert_eq!(native_output_schema(&input), input);
-    }
-
-    #[test]
-    fn native_schema_merged_one_of_branches_stay_open() {
-        let input = json!({"anyOf":[{"type":"object","properties":{"a":{}}}],"oneOf":[{"type":"object","properties":{"b":{},"n":{"type":"number"}},"minimum":3}]});
-        let out = native_output_schema(&input);
+    fn definitions_keyword_also_handled() {
+        // A `$ref` in `allOf` is merged, so the entries are inlined and removed.
+        let out = t(
+            &json!({"type":"object","allOf":[{"$ref":"#/definitions/A"},{"$ref":"#/definitions/B"}],"definitions":{"A":{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]},"B":{"type":"object","properties":{"b":{"type":"string"}},"required":["b"]}}}),
+        )
+        .schema;
         assert_eq!(
             out,
-            json!({"anyOf":[{"type":"object","properties":{"a":{}}}],"allOf":[{"anyOf":[{"type":"object","properties":{"b":{},"n":{"type":"number"}}}]}]})
+            json!({"type":"object","properties":{"a":{"type":"string"},"b":{"type":"string"}},
+                "required":["a","b"],"additionalProperties":false})
         );
+        // A plain `$ref` keeps its `definitions` entry, closed; an unreferenced entry goes.
+        let out = t(
+            &json!({"type":"object","properties":{"a":{"$ref":"#/definitions/A"}},"definitions":{"A":{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]},"B":{"type":"object"}}}),
+        )
+        .schema;
+        assert_eq!(out["properties"]["a"], json!({"$ref":"#/definitions/A"}));
+        assert!(closed(&out["definitions"]["A"]));
+        assert!(out["definitions"].get("B").is_none());
     }
 
     #[test]
-    fn native_schema_nested_property_under_all_of_stays_open() {
-        let input = json!({"allOf":[{"type":"object","properties":{"p":{"type":"object","properties":{"x":{"type":"string"}},"$defs":{"D":{"type":"object"}}},"q":{"type":"array","items":{"type":"object"}}}}]});
-        assert_eq!(native_output_schema(&input), input);
+    fn option_struct_root_keeps_target_closed() {
+        // The root is not `type: "object"`, so the target is inlined into the branch.
+        let out = t(
+            &json!({"anyOf":[{"$ref":"#/$defs/S"},{"type":"null"}],"$defs":{"S":{"type":"object","properties":{"a":{"type":"string"}}}}}),
+        )
+        .schema;
+        assert!(out.get("$defs").is_none());
+        assert_eq!(out["anyOf"][0]["additionalProperties"], json!(false));
     }
 
     #[test]
-    fn native_schema_objects_below_const_and_enum_stay_open() {
-        // `const` and `enum` list whole values. A closed nested object would
-        // reject the listed values.
-        for s in [
-            json!({"type":"object","properties":{"p":{"type":"object"}},"const":{"p":{"a":1}}}),
-            json!({"type":"object","properties":{"p":{"type":"object"}},"enum":[{"p":{"a":1}}]}),
-            json!({"type":"array","items":{"type":"object"},"const":[{"a":1}]}),
-            json!({"type":"object","anyOf":[{"type":"object","properties":{"q":{"type":"object"}}}],"const":{"q":{"a":1}}}),
+    fn plain_ref_from_closed_property_keeps_target_closed() {
+        let out = t(
+            &json!({"type":"object","properties":{"m":{"$ref":"#/$defs/M"}},"$defs":{"M":{"type":"object","properties":{"a":{"type":"string"}}}}}),
+        ).schema;
+        assert_eq!(out["properties"]["m"], json!({"$ref":"#/$defs/M"}));
+        assert_eq!(out["$defs"]["M"]["additionalProperties"], json!(false));
+    }
+
+    /// A root object with one property `p` that is a plain `$ref` to `r`, beside the entry
+    /// `name` and an unreferenced entry `Other`.
+    fn plain_ref_to(r: &str, name: &str) -> Value {
+        json!({"type":"object","properties":{"p":{"$ref":r}},
+            "$defs":{name:{"type":"object","properties":{"a":{"type":"string"}}},"Other":{"type":"object"}}})
+    }
+
+    #[test]
+    fn ref_pointer_escapes_are_decoded() {
+        for (r, name) in [
+            ("#/$defs/a~1b", "a/b"),
+            ("#/$defs/a~0b", "a~b"),
+            ("#/$defs/a%20b", "a b"),
         ] {
-            assert_eq!(native_output_schema(&s), s);
+            let out = t(&plain_ref_to(r, name)).schema;
+            assert_eq!(out["properties"]["p"], json!({"$ref":r}), "{r}");
+            assert!(closed(&out["$defs"][name]), "{r}");
+            assert!(out["$defs"].get("Other").is_none(), "{r}");
         }
-        // A struct with a `const` leaf is still closed.
+        // An invalid escape does not resolve.
+        for r in ["#/$defs/a%2", "#/$defs/a%+1"] {
+            let e = native_output_schema(&plain_ref_to(r, "a")).unwrap_err();
+            assert_eq!(
+                (e.keyword, e.pointer.as_str()),
+                ("$ref", "/properties/p"),
+                "{r}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_root_defs_with_forced_name_stay_closed() {
+        // Step 2 removes the non-root `$defs` and merges the root entry `A` into the root.
+        let out = t(
+            &json!({"type":"object","properties":{"p":{"type":"object","properties":{"z":{"type":"string"}},"$defs":{"A":{"type":"object","properties":{"n":{"type":"string"}}}}}},"allOf":[{"$ref":"#/$defs/A"}],"$defs":{"A":{"type":"object","properties":{"a":{"type":"string"}}}}}),
+        )
+        .schema;
         assert_eq!(
-            native_output_schema(
-                &json!({"type":"object","properties":{"kind":{"type":"string","const":"card"}}})
-            ),
-            json!({"type":"object","properties":{"kind":{"type":"string","const":"card"}},"additionalProperties":false})
+            out,
+            json!({"type":"object","properties":{
+                "a":{"type":"string"},
+                "p":{"type":"object","properties":{"z":{"type":"string"}},"additionalProperties":false}},
+                "additionalProperties":false})
         );
     }
 
-    #[test]
-    fn native_schema_shared_nested_property_under_all_of_stays_open() {
-        // Two members declare `p` with different fields. A closed `p` in each
-        // member would reject the field of the other member.
-        let input = json!({"allOf":[
-            {"type":"object","properties":{"p":{"type":"object","properties":{"x":{"type":"string"}},"required":["x"]}},"required":["p"]},
-            {"type":"object","properties":{"p":{"type":"object","properties":{"y":{"type":"string"}},"required":["y"]}},"required":["p"]}
-        ]});
-        assert_eq!(native_output_schema(&input), input);
+    fn closed(v: &Value) -> bool {
+        v.get("additionalProperties") == Some(&json!(false))
     }
 
     #[test]
-    fn native_schema_tuple_items_array_is_kept() {
-        let s = json!({"type":"array","items":[{"type":"object","properties":{"a":{}}},{"type":"number","minimum":1}]});
-        assert_eq!(native_output_schema(&s), s);
+    fn plain_ref_property_keeps_target_closed() {
+        let out = t(
+            &json!({"type":"object","properties":{"a":{"$ref":"#/$defs/A"}},"$defs":{"A":{"type":"object","properties":{"x":{"type":"string"}}}}}),
+        ).schema;
+        assert!(closed(&out));
+        assert!(closed(&out["$defs"]["A"]));
     }
 
     #[test]
-    fn native_schema_properties_with_pattern_properties_not_closed() {
-        let s = json!({"type":"object","properties":{"a":{"type":"string"}},"patternProperties":{"^b":{"type":"string"}}});
-        assert_eq!(native_output_schema(&s), s);
+    fn plain_array_of_struct_keeps_target_closed() {
+        // The root is not `type: "object"`, so the target is inlined into `items`.
+        let out = t(&json!({"type":"array","items":{"$ref":"#/$defs/A"},
+            "$defs":{"A":{"type":"object","properties":{"a":{"type":"string"}}}}}))
+        .schema;
+        assert!(out.get("$defs").is_none());
+        assert!(closed(&out["items"]));
+        let out = t(
+            &json!({"type":"array","items":{"type":"object","properties":{"a":{"type":"string"}}}}),
+        )
+        .schema;
+        assert!(closed(&out["items"]));
+    }
+
+    #[test]
+    fn option_vec_of_struct_keeps_items_target_closed() {
+        // The root is not `type: "object"`, so the target is inlined into `items`.
+        let out = t(
+            &json!({"anyOf":[{"type":"array","items":{"$ref":"#/$defs/A"}},{"type":"null"}],
+            "$defs":{"A":{"type":"object","properties":{"a":{"type":"string"}}}}}),
+        )
+        .schema;
+        assert!(out.get("$defs").is_none());
+        assert!(closed(&out["anyOf"][0]["items"]));
+        let out = t(
+            &json!({"anyOf":[{"type":"array","items":{"type":"object","properties":{"a":{"type":"string"}}}},{"type":"null"}]}),
+        )
+        .schema;
+        assert!(closed(&out["anyOf"][0]["items"]));
+    }
+
+    #[test]
+    fn vec_of_option_and_vec_of_vec_stay_closed() {
+        // The root is not `type: "object"`, so each target is inlined.
+        let out = t(
+            &json!({"type":"array","items":{"anyOf":[{"$ref":"#/$defs/A"},{"type":"null"}]},
+            "$defs":{"A":{"type":"object","properties":{"a":{"type":"string"}}}}}),
+        )
+        .schema;
+        assert!(out.get("$defs").is_none());
+        assert!(closed(&out["items"]["anyOf"][0]));
+        let out = t(
+            &json!({"type":"array","items":{"type":"array","items":{"$ref":"#/$defs/B"}},
+            "$defs":{"B":{"type":"object","properties":{"b":{"type":"string"}}}}}),
+        )
+        .schema;
+        assert!(out.get("$defs").is_none());
+        assert!(closed(&out["items"]["items"]));
+    }
+
+    #[test]
+    fn option_struct_root_without_required_keeps_target_closed() {
+        // The root is not `type: "object"`, so the target is inlined into the branch.
+        let out = t(&json!({"anyOf":[{"$ref":"#/$defs/A"},{"type":"null"}],
+            "$defs":{"A":{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]}}}))
+        .schema;
+        assert!(closed(&out["anyOf"][0]));
+        assert!(out.get("additionalProperties").is_none());
     }
 }

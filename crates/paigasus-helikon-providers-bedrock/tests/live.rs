@@ -10,6 +10,10 @@
 //!
 //! ## Native structured-output tests (SMA-839)
 //!
+//! The `native_output_*` tests and `live_typed_memory_native_structured_after_round`
+//! need `BEDROCK_MODEL_ID` to be Claude Sonnet 5.5 or Claude Opus 5.5. Other
+//! models use the forced-tool path, so these tests skip with a message.
+//!
 //! Run only these against Claude Sonnet 5.5 with the dev profile:
 //! ```sh
 //! AWS_PROFILE=maip-dev-admin AWS_DEFAULT_REGION=us-east-1 \
@@ -18,6 +22,23 @@
 //!   -- --ignored --nocapture
 //! # also: structured_output_finalizing_turn_after_tool_round
 //! # and, in the lib target: live_rule_b_learns_native_output_after_rejection
+//! ```
+//!
+//! Run only the internally tagged enum test (SMA-848):
+//! ```sh
+//! AWS_PROFILE=maip-dev-admin AWS_DEFAULT_REGION=us-east-1 \
+//! BEDROCK_MODEL_ID=global.anthropic.claude-sonnet-5-5 \
+//! cargo test -p paigasus-helikon-providers-bedrock --test live native_output_internally_tagged_enum \
+//!   -- --ignored --nocapture
+//! ```
+//!
+//! Run the closed-schema tests (SMA-848):
+//! ```sh
+//! AWS_PROFILE=maip-dev-admin AWS_DEFAULT_REGION=us-east-1 \
+//! BEDROCK_MODEL_ID=global.anthropic.claude-sonnet-5-5 \
+//! cargo test -p paigasus-helikon-providers-bedrock --test live native_output_ \
+//!   -- --ignored --nocapture
+//! # and, in the lib target: live_native_corpus
 //! ```
 //!
 //! ## Native memory tool (SMA-844)
@@ -391,8 +412,17 @@ async fn structured_output_synthesis() {
 }
 
 /// Send `req`, collect the text deltas, assert no stream error, parse as JSON.
-async fn collect_json(model_id: &str, mut req: ModelRequest) -> serde_json::Value {
-    req.model_settings.max_output_tokens = Some(256);
+async fn collect_json(model_id: &str, req: ModelRequest) -> serde_json::Value {
+    collect_json_max(model_id, req, 256).await
+}
+
+/// Like `collect_json`, with the output token limit `max_tokens`.
+async fn collect_json_max(
+    model_id: &str,
+    mut req: ModelRequest,
+    max_tokens: u32,
+) -> serde_json::Value {
+    req.model_settings.max_output_tokens = Some(max_tokens);
     let model = BedrockModel::from_env(model_id)
         .await
         .expect("from_env should succeed");
@@ -424,6 +454,50 @@ fn is_anthropic(model_id: &str) -> bool {
     )
 }
 
+/// Returns `true` when the model uses the native output path with thinking off.
+///
+/// This mirrors `rejects_forced_tool_choice` in `src/family.rs`. Keep the two in
+/// step. That function is `pub(crate)`, so this test file cannot call it. The
+/// model must be in the Anthropic family. The resource part of the ID must
+/// contain `claude-sonnet-5-5` or `claude-opus-5-5`. An ARN uses the part after
+/// the last `/`. The match ignores case.
+fn uses_native_path_without_thinking(model_id: &str) -> bool {
+    if paigasus_helikon_providers_bedrock::ModelFamily::from_model_id(model_id)
+        != paigasus_helikon_providers_bedrock::ModelFamily::Anthropic
+    {
+        return false;
+    }
+    let lowered = model_id.to_ascii_lowercase();
+    let resource = if lowered.starts_with("arn:") {
+        match lowered.rsplit_once('/') {
+            Some((_, resource)) => resource,
+            None => return false,
+        }
+    } else {
+        lowered.as_str()
+    };
+    resource.contains("claude-sonnet-5-5") || resource.contains("claude-opus-5-5")
+}
+
+/// The gate helper must give the same answers as `rejects_forced_tool_choice`.
+#[test]
+fn native_gate_matches_static_list() {
+    for id in [
+        "global.anthropic.claude-sonnet-5-5",
+        "us.anthropic.claude-opus-5-5",
+        "arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.anthropic.claude-sonnet-5-5",
+    ] {
+        assert!(uses_native_path_without_thinking(id), "id={id}");
+    }
+    for id in [
+        "anthropic.claude-haiku-4-5-20251001-v1:0",
+        "us.anthropic.claude-sonnet-4-6",
+        "mistral.devstral-2-123b",
+    ] {
+        assert!(!uses_native_path_without_thinking(id), "id={id}");
+    }
+}
+
 /// A schemars-style schema (`format`, `minimum`, `$defs`, `anyOf`, `oneOf`
 /// with `const`) must work on the native output path.
 #[tokio::test]
@@ -432,8 +506,10 @@ async fn native_output_schemars_style_schema() {
     let Some(model_id) = skip_if_missing_env() else {
         return;
     };
-    if !is_anthropic(&model_id) {
-        eprintln!("[live] {model_id} is not an Anthropic model — skipping");
+    if !uses_native_path_without_thinking(&model_id) {
+        eprintln!(
+            "[live] {model_id} uses the forced-tool path, so this test would not exercise the native path. Only Claude Sonnet 5.5 and Claude Opus 5.5 run it. Skipping."
+        );
         return;
     }
     let mut req = ModelRequest::new();
@@ -470,6 +546,192 @@ async fn native_output_schemars_style_schema() {
         v["count"].is_u64(),
         "count must be a non-negative integer: {v}"
     );
+}
+
+/// A struct inside a newtype variant of `LedgerEntry`.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct Money {
+    amount: f64,
+    currency: String,
+}
+
+/// An internally tagged enum. `schemars` emits a `oneOf` whose branches have
+/// a `$ref` beside `properties`, the ref composition of the schema rewrite.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(tag = "type")]
+enum LedgerEntry {
+    Deposit(Money),
+    Transfer {
+        from: String,
+        to: String,
+        amount: f64,
+    },
+}
+
+/// The `schemars` schema of an internally tagged enum must work on the native
+/// output path and come back as a value of the enum.
+#[tokio::test]
+#[ignore]
+async fn native_output_internally_tagged_enum() {
+    let Some(model_id) = skip_if_missing_env() else {
+        return;
+    };
+    if !uses_native_path_without_thinking(&model_id) {
+        eprintln!(
+            "[live] {model_id} uses the forced-tool path, so this test would not exercise the native path. Only Claude Sonnet 5.5 and Claude Opus 5.5 run it. Skipping."
+        );
+        return;
+    }
+    let mut req = ModelRequest::new();
+    req.messages = vec![user("Record a deposit of 100 USD as a ledger entry.")];
+    req.model_settings.response_format = Some(ResponseFormat::JsonSchema {
+        name: "LedgerEntry".to_owned(),
+        schema: serde_json::to_value(schemars::schema_for!(LedgerEntry))
+            .expect("the schema serializes"),
+        strict: false,
+    });
+    let v = collect_json(&model_id, req).await;
+    let parsed: LedgerEntry = serde_json::from_value(v.clone())
+        .unwrap_or_else(|e| panic!("the output must deserialize into LedgerEntry ({e}): {v}"));
+    match parsed {
+        LedgerEntry::Deposit(money) => {
+            assert!(!money.currency.is_empty(), "the currency is empty: {v}");
+            let _ = money.amount;
+        }
+        LedgerEntry::Transfer { from, to, amount } => {
+            panic!("expected a deposit, got a transfer from {from} to {to} of {amount}: {v}")
+        }
+    }
+}
+
+/// A struct with a flattened struct and a flattened internally tagged enum.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct FlatEntry {
+    id: String,
+    #[serde(flatten)]
+    detail: FlatDetail,
+    #[serde(flatten)]
+    entry: FlatKind,
+}
+
+/// The flattened struct of `FlatEntry`.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct FlatDetail {
+    note: String,
+    count: Option<u32>,
+}
+
+/// The flattened internally tagged enum of `FlatEntry`.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(tag = "kind")]
+enum FlatKind {
+    Deposit { amount: f64 },
+    Withdrawal { amount: f64, reason: String },
+}
+
+/// A flattened struct and a flattened internally tagged enum must work on the
+/// native output path as a closed schema.
+#[tokio::test]
+#[ignore]
+async fn native_output_flattened_struct_and_enum() {
+    let Some(model_id) = skip_if_missing_env() else {
+        return;
+    };
+    if !uses_native_path_without_thinking(&model_id) {
+        eprintln!(
+            "[live] {model_id} uses the forced-tool path, so this test would not exercise the native path. Only Claude Sonnet 5.5 and Claude Opus 5.5 run it. Skipping."
+        );
+        return;
+    }
+    let mut req = ModelRequest::new();
+    req.messages = vec![user(
+        "Record entry e1 with the note \"rent\" as a deposit of 100.",
+    )];
+    req.model_settings.response_format = Some(ResponseFormat::JsonSchema {
+        name: "FlatEntry".to_owned(),
+        schema: serde_json::to_value(schemars::schema_for!(FlatEntry))
+            .expect("the schema serializes"),
+        strict: false,
+    });
+    let v = collect_json_max(&model_id, req, 2000).await;
+    let parsed: FlatEntry = serde_json::from_value(v.clone())
+        .unwrap_or_else(|e| panic!("the output must deserialize into FlatEntry ({e}): {v}"));
+    assert!(!parsed.id.is_empty(), "the id is empty: {v}");
+    assert!(!parsed.detail.note.is_empty(), "the note is empty: {v}");
+    let _ = parsed.detail.count;
+    match parsed.entry {
+        FlatKind::Deposit { amount } => {
+            let _ = amount;
+        }
+        FlatKind::Withdrawal { amount, reason } => {
+            panic!("expected a deposit, got a withdrawal of {amount} ({reason}): {v}")
+        }
+    }
+}
+
+/// An adjacently tagged enum. A variant that the test does not expect has
+/// fields that no code reads.
+#[allow(dead_code)]
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(tag = "t", content = "c")]
+enum Adjacent {
+    Number(u32),
+    Text { value: String },
+}
+
+/// An externally tagged enum.
+#[allow(dead_code)]
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+enum External {
+    Credit,
+    Debit { amount: f64 },
+}
+
+/// The result type of the externally and adjacently tagged test.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct TaggedPair {
+    adjacent: Adjacent,
+    external: External,
+}
+
+/// An adjacently and an externally tagged enum must work on the native output
+/// path and come back as values.
+#[tokio::test]
+#[ignore]
+async fn native_output_adjacently_and_externally_tagged() {
+    let Some(model_id) = skip_if_missing_env() else {
+        return;
+    };
+    if !uses_native_path_without_thinking(&model_id) {
+        eprintln!(
+            "[live] {model_id} uses the forced-tool path, so this test would not exercise the native path. Only Claude Sonnet 5.5 and Claude Opus 5.5 run it. Skipping."
+        );
+        return;
+    }
+    let mut req = ModelRequest::new();
+    req.messages = vec![user(
+        "Give the adjacent value as the number 7 and the external value as a debit of 12.5.",
+    )];
+    req.model_settings.response_format = Some(ResponseFormat::JsonSchema {
+        name: "TaggedPair".to_owned(),
+        schema: serde_json::to_value(schemars::schema_for!(TaggedPair))
+            .expect("the schema serializes"),
+        strict: false,
+    });
+    let v = collect_json_max(&model_id, req, 2000).await;
+    let parsed: TaggedPair = serde_json::from_value(v.clone())
+        .unwrap_or_else(|e| panic!("the output must deserialize into TaggedPair ({e}): {v}"));
+    assert!(
+        matches!(parsed.adjacent, Adjacent::Number(7)),
+        "expected the adjacent number 7: {v}"
+    );
+    match parsed.external {
+        External::Debit { amount } => assert!(
+            (amount - 12.5).abs() < 1e-9,
+            "expected a debit of 12.5: {v}"
+        ),
+        External::Credit => panic!("expected a debit, got a credit: {v}"),
+    }
 }
 
 /// A finalizing turn after a tool round, with no tools in the request, must
@@ -858,8 +1120,10 @@ async fn live_typed_memory_native_structured_after_round() {
     let Some(model_id) = skip_if_missing_env() else {
         return;
     };
-    if !is_anthropic(&model_id) {
-        eprintln!("[live] {model_id} is not an Anthropic model — skipping");
+    if !uses_native_path_without_thinking(&model_id) {
+        eprintln!(
+            "[live] {model_id} uses the forced-tool path, so this test would not exercise the native path. Only Claude Sonnet 5.5 and Claude Opus 5.5 run it. Skipping."
+        );
         return;
     }
     let mut req = memory_request(memory_round());

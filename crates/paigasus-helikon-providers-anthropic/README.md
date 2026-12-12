@@ -51,6 +51,76 @@ The adapter maps HTTP errors and stop reasons as follows:
 
 `RetryingModel` does not retry `Rejected` or `QuotaExceeded`.
 
+## Structured output and forced tool choice
+
+Some Claude models reject a forced `tool_choice`, and the API gives HTTP 400. By default, `ResponseFormat::JsonSchema` uses a hidden tool that the model must call. On a handle that rejects the forced choice, the adapter sends the native field `output_config.format` instead. The native request has no forced `tool_choice` and no hidden tool.
+
+The native path starts in three cases:
+
+- The model id contains `claude-sonnet-5-5`, `claude-opus-5-5` or `claude-fable-5-2`. A dated id or a gateway id also matches. The models `claude-fable-5` and `claude-fable-5-1` were not probed. The runtime fallback covers them.
+- The handle uses `ExtendedThinking::Enabled { .. }`. The API rejects a forced choice when manual thinking is on. `ExtendedThinking::Adaptive` does not select the native path.
+- The API rejected a forced choice on this handle before. This is the runtime fallback.
+
+The fallback starts only on an HTTP 400 `invalid_request_error` whose message contains `type "tool" and "any" are not supported`. The adapter then sends one second request. The second request has native output. The fallback occurs at most one time for each request. Other errors do not start the fallback.
+
+The handle records the rejection. Later requests on the handle use native output at once. `AnthropicModel` is not `Clone`. A handle that you share through an `Arc` keeps the rejection for all users of the `Arc`.
+
+The fallback has a cost. If N first requests run at the same time on a new handle, each one can get a rejection once. A host that builds a new handle for each request pays one extra round trip on every request. Build one handle and reuse it.
+
+On the native path, the adapter changes these inputs:
+
+- `ResponseFormat::JsonSchema` goes to `output_config.format`. User tools stay callable. The `name` and `strict` values have no effect. If you set an effort, `output_config` holds both `format` and `effort`.
+- `ResponseFormat::JsonObject` degrades to text. The core flag `structured_output` has no separate value for it.
+- `ToolChoice::Required` and `ToolChoice::Tool` are omitted, and the adapter logs a warning. It logs one warning for each handle and each kind of change. This also applies to a `ToolChoice::Tool` that names a handoff transfer tool. The model can then answer without the handoff.
+- `ToolChoice::Required` with no tools and no structured format gives a local error. `ToolChoice::Tool { name }` that names no tool of the request gives a local error.
+- `ResponseFormat::JsonSchema` or `JsonObject` together with `ToolChoice::Tool` gives a local error on every path.
+
+The API rejects an open object. The adapter thus rewrites the schema into a closed schema. The closed schema accepts the same values as the input schema, except for the four differences below. It makes these changes:
+
+- It closes every object with `additionalProperties: false`, and gives each object node `type: "object"`.
+- It merges `allOf` into one node. It copies the fields of a flattened parent into each variant of a flattened enum.
+- It keeps a plain `$ref` to a root definition (`$defs` or `definitions`) when the root is an object. It inlines every other `$ref`.
+- It changes `oneOf` to `anyOf`.
+- It removes the keywords that the API does not accept. These are `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `maxItems`, `uniqueItems`, `minItems` above 1, `not`, `if`, `then` and `else`.
+
+The closed schema differs from the input schema in four ways:
+
+1. The removed limits are not enforced. The length of `[T; N]` is one such limit.
+2. When two `oneOf` branches overlap, a value that matches both is accepted.
+3. A value with a property that the schema does not declare is rejected. The API requires this.
+4. A node with object keywords and no `type` accepts only an object. The API requires this.
+
+The API does not enforce every constraint of the schema. The agent loop does not evaluate the JSON schema. It checks only that the result deserializes into the output type. Add your own validation for a limit that only the schema states. If your code needs exactly one `oneOf` branch to match, validate the result against the original schema.
+
+These output types work on the native path:
+
+| Output type | Native path |
+| --- | --- |
+| Struct, `Option<T>`, `Vec<T>`, enums (all four serde tags), `#[serde(flatten)]` | Works |
+| Map with a unit-enum key | Works |
+| `[T; N]` | Works; the length is not enforced |
+| `HashMap<String, V>`, `HashMap<u32, V>` | Early error |
+| Recursive type | Early error |
+| `serde_json::Value` | Early error |
+| Tuple | Early error |
+
+A schema that has no closed form gives an early error. The error comes before any request. It is a `ModelError::Other`, and its message starts with `the output schema has no form that native structured output accepts:`. The message then names the keyword, the pointer into the schema and a remedy. The remedy tells you to use another type, for example `Vec<Entry>` with a key field in place of a map. The same types still work on the forced path. A `HashMap` with an integer key gives the keyword `patternProperties`. A tuple gives the keyword `prefixItems` or `items`. A `serde_json::Value` field gives the keyword `schema`. A schema that nests too deeply also gives an early error. The keyword is `size`, and the pointer shows where the limit applies. The limit depends on the shape. A debug build accepts about 21 levels of documented struct fields, about 16 levels in a tagged-enum variant, and JSON nesting up to 128. Make the output type less deeply nested.
+
+The adapter logs two notices with `warn!`, each one time for each handle. The first notice says that the rewrite removed branches that accept no value. The second says that the rewrite closed an object that declares no properties, so it accepts only `{}`. Both notices list the pointers into the input schema.
+
+The API has its own grammar limits. The API counts them over the whole schema, and it returns its own clear HTTP 400 when you go over one. The adapter does not check them.
+
+- 16 properties with a union type. `Option<T>` is a union.
+- 24 optional properties.
+- The size of the compiled grammar.
+- 10 000 subschemas.
+
+A flattened enum copies the fields of the parent into each variant. The adapter also inlines a struct at each use when its reference has an annotation beside it. A field with a doc comment is one such case. Each copy counts toward the limits.
+
+One limit comes from serde, not from the adapter. serde does not support `deny_unknown_fields` together with `flatten`, so a schema for that combination is not reliable.
+
+The request is the same as before on every other handle. This applies to a model outside the list above, with thinking `Disabled` or `Adaptive`, on a handle with no recorded rejection.
+
 ## Native tool types
 
 Some Anthropic tools, such as the memory tool, use a typed entry in the request: `{"type": "memory_20250818", "name": "memory"}`. A tool can declare such a type with `Tool::provider_types`. The adapter then sends the typed entry for that tool. It sends no description and no input schema.
@@ -78,7 +148,7 @@ A thinking block is sent back only in the same assistant message as a text block
 - `claude-sonnet-5-5` needs `ExtendedThinking::Adaptive`.
 - With `ExtendedThinking::Adaptive`, the provider sends `block_binding.prefix_mismatch_behavior = "drop_block"` and the beta header `thinking-binding-controls-2026-08-01`. If the history before a thinking block changed, the API drops that block and every later thinking block. The model loses that reasoning. The request does not fail. Examples are a hand-off with other `system` text or tools, and an edit of an earlier message.
 - With `ExtendedThinking::Enabled`, the provider sends no binding. Use `Enabled` only on models that do not run the prefix check, for example `claude-haiku-4-5`. Claude Opus 4.7 and later, Sonnet 5 and later, Haiku 5.5 and Fable reject `Enabled`.
-- The default sends no effort, and the model uses its own default. On some models, for example `claude-sonnet-5-5` with the default `medium`, adaptive thinking can skip thinking on a short task. A higher effort makes thinking more likely. In a test, `claude-sonnet-5-5` skipped thinking on a short tool task at `medium` and at `high`, and it thought at `max`. To set the effort, call `.effort(Effort::Max)` on the builder. The provider then sends `output_config: { effort: "max" }`. Some models reject this field, so set it only for a model that supports effort.
+- The default sends no effort, and the model uses its own default. On some models, for example `claude-sonnet-5-5` with the default `medium`, adaptive thinking can skip thinking on a short task. A higher effort makes thinking more likely. In a test, `claude-sonnet-5-5` skipped thinking on a short tool task at `medium` and at `high`, and it thought at `max`. To set the effort, call `.effort(Effort::Max)` on the builder. The provider then sends `output_config: { effort: "max" }`. Some models reject this field, so set it only for a model that supports effort. With native structured output, `output_config` can also hold `format`.
 
 **Cost.** Each request sends the eligible thinking blocks of the history again. We measured this on Claude Sonnet 4.5 and Opus 4.5 with `Enabled { budget_tokens: 2048 }`. It added about 100 input tokens to each round without the beta header. It added about 250 to 300 input tokens with the header.
 

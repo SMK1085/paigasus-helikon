@@ -152,7 +152,7 @@ listed in `required` (optional fields use a nullable type rather than absence).
 schemars output does not satisfy this by default, so the OpenAI provider runs
 the schema through `paigasus_helikon::schema::strict` — the canonical
 strict-mode normalizer, re-exported from
-`paigasus_helikon_core::schema::strict`. Anthropic uses schemas as-is. You can
+`paigasus_helikon_core::schema::strict`. Anthropic uses schemas as-is on the forced-tool path. The native path is for some models and for `ExtendedThinking::Enabled`. On the native path, Anthropic and Bedrock rewrite the schema into the closed form that the API accepts, or give an early error when the schema has no such form. A type that nests too deeply also gives the early error `size` (about 16 to 21 levels for documented fields in a debug build). See [model providers](./model-providers.md). You can
 call the normalizer directly if you assemble a `ResponseFormat::JsonSchema` by
 hand:
 

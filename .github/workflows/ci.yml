@@ -76,6 +76,14 @@ jobs:
       # gets a breaking bump. This guard fails the PR before the merge.
       - name: Check that a breaking bump reaches every dependent
         run: bash scripts/check-breaking-cascade.sh
+      # SMA-848: this self-test proves that the check below fails on a changed
+      # line and on a tracked file that exists on one side only.
+      - name: Self-test the native schema sync check
+        run: bash scripts/check-native-schema-sync-selftest.sh
+      # SMA-848: the Anthropic and Bedrock crates each hold a copy of the
+      # native schema transform. Only the `//!` lines can differ.
+      - name: Check that the native schema copies are in sync
+        run: bash scripts/check-native-schema-sync.sh
 
   clippy:
     runs-on: ubuntu-latest

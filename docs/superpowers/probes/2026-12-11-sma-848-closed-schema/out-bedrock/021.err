@@ -1,0 +1,1 @@
+ aws: [ERROR]: An error occurred (ValidationException) when calling the Converse operation: The model returned the following errors: output_config.format.schema: For 'object' type, property 'unevaluatedProperties' is not supported 

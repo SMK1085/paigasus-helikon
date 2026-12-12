@@ -1,0 +1,31 @@
+{
+    "output": {
+        "message": {
+            "role": "assistant",
+            "content": [
+                {
+                    "reasoningContent": {
+                        "reasoningText": {
+                            "text": "",
+                            "signature": "CAQS+wcKEggUEAEYAjgBQgh0aGlua2luZxIMpg1sx/VgX+cVhPeDGgznvOFOGG9w7T94WbgiMFcBXLIVR32X8HBY0Oxl+2Wu43MGIImBOmMZ6BnNmr5k2PswCXLWIN0BJF7dCeCoXiqWB7bYE4oZzYZCQxodrN3TClFlHI0mUtJKWKZ/EEKE1YEqupVCf202bDtKwTmME6BzI0a0LIo66+3JKwumQCILMT0BTXrzIJ1VxMSJaJdViQWdyNbGsWTNNs7+QzUCQ7SkBtw0efr4nmvVoE41OSFGr2yxINQbPWytXrv73K14WC7uwX7Elf9BlvwK9vu2d7F6uxr02DAC8dgC1JRNzIfZGIHhiOBdnytPYQsOwjU6cWs0fdEWO6XltC4MpoDvdga95/yQGLVaEGHyHqvZgp7ln8+p1OemiPiOyDFHyLweClTwMta2li5mAdd7JLgWiKpV9mvtXjGblQz+FyHhvv9WnfGyA9+TlHiuIH9sdOBLMBX+UzCqFRmxcsSAp283ciMjCYIFrJnp7Bfiz54VChorTW0rfUyCyLEZF8VD1OP2nyoj/4CxsxNcLAxVW5ysTUCdRxyDiM1scSoiObDJN/3vL0w8IlAiC1aPcYwheQGsPFrQf8Q7vucApLZv49/1cozh/8CLJA75OCaPYbz7O8UPiNF+sUvpLb6Bb/8mYikv7JgRBqoAV7R5t8B7puZRdVgzB2eu7J748NNknF9Ssj3LKnaYGQND12ybTORV/lCqpLcZ+8Z3e2hJBTeI+d5YRTvf176n5VJLwnJo7Fu072dZm+NDjj8EXyCDXmXfg3hYhlRQBnMxMa0oXUwaHRtB/Zg09yo2M/PCriIILK4mo71i0CictH7dqNgNNzbIJNWFBtvFKDd4+Ir4TP+0GnbbXZ5zRrsr6QnE0Hz03M/RHJa7cg7OaKQ6+7gEnAjHI6KkQJg61FedjMwGAUGD++riXkjTeZSDGovZj5qYPBCJCdtbthP18xQtcdIXPECcC4wqJvo7WdrnS6Vr1FwH+ZMmeHZrIBJePjFKHIgDsJHoty3tlGteoeCq2JMbCD0TszVplrTMPeR4MTbYdAecFLAdhC/QESdT++wfgChZjEounfFDYOgLbDrt5UGIoUGjNccKBFLvEd9myvH2Fzyy3s9IqqBmuQ46bRhKtEoBdE1yncAli3ekQDjyKqWxfSDM29sOAigQGeconllYQvcKTtiU3DCDRvCdBNPasZfFNfVhUjBuSRBWWsUXZf1z91HF5uFKyjVt87pZqUyV0gNBh8jBE9cNOZyRQvYfhs4tTsHyPq4V5DKQWRrbwPWwgYYLdhCXZYlbJJb0TP76dZoqvvhNjl/NoYzZ7vRdARgB"
+                        }
+                    }
+                },
+                {
+                    "text": "{\"s\":\"3574-01-01\"}"
+                }
+            ]
+        }
+    },
+    "stopReason": "end_turn",
+    "usage": {
+        "inputTokens": 254,
+        "outputTokens": 216,
+        "totalTokens": 470,
+        "cacheReadInputTokens": 0,
+        "cacheWriteInputTokens": 0
+    },
+    "metrics": {
+        "latencyMs": 2926
+    }
+}
