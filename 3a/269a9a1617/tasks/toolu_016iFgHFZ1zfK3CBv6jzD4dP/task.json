@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_016iFgHFZ1zfK3CBv6jzD4dP",
+  "agent_id": "a2ae78671eb2cc63b",
+  "task_description": "Final review fix wave",
+  "token_usage": {
+    "input_tokens": 56,
+    "cache_creation_tokens": 119137,
+    "cache_read_tokens": 2677799,
+    "output_tokens": 21118,
+    "api_call_count": 28
+  },
+  "started_at": "2026-12-12T00:04:08.651744+01:00",
+  "completed_at": "2026-12-12T00:09:15.697783+01:00"
+}

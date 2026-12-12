@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01JpnVqcRU8vmRSdZmuP52W7",
+  "agent_id": "ab0168e9f28dbe05f",
+  "task_description": "Re-review the final fix wave",
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 82581,
+    "cache_read_tokens": 496736,
+    "output_tokens": 2908,
+    "api_call_count": 7
+  },
+  "started_at": "2026-12-12T00:09:28.125016+01:00",
+  "completed_at": "2026-12-12T00:10:02.796926+01:00"
+}
