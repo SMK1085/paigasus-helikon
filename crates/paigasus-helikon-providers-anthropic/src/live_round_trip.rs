@@ -1401,8 +1401,15 @@ async fn live_native_corpus() {
             failures.push(format!("{label}: relax(S) rejects the value {value}"));
         } else if !(case.deserializes)(&value) {
             failures.push(format!("{label}: the value {value} does not deserialize"));
-        } else {
+        } else if case.own_type {
             eprintln!("[live] {label}: ok ({} bytes)", text.len());
+        } else {
+            // The Rust check reads a twin type or a hand-written shape, not the type that gave
+            // the schema: this is a check of the wire schema only.
+            eprintln!(
+                "[live] {label}: ok, wire schema only, no own-type round trip ({} bytes)",
+                text.len()
+            );
         }
     }
     assert!(

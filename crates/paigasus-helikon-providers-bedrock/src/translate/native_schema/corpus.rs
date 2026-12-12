@@ -23,6 +23,9 @@ pub(crate) struct CorpusCase {
     pub(crate) values: Vec<Value>,
     /// `true` when the value deserializes into the Rust type.
     pub(crate) deserializes: fn(&Value) -> bool,
+    /// `true` when `deserializes` reads the Rust type that gave the schema. A twin case (serde
+    /// cannot read the output of its type) and a hand-written schema check only the wire shape.
+    pub(crate) own_type: bool,
 }
 
 fn de<T: DeserializeOwned>(v: &Value) -> bool {
@@ -42,6 +45,7 @@ pub(crate) fn case<T: JsonSchema + Serialize + DeserializeOwned>(
             .map(|v| serde_json::to_value(v).unwrap_or_else(|e| panic!("{name}: {e}")))
             .collect(),
         deserializes: de::<T>,
+        own_type: true,
     }
 }
 
@@ -307,7 +311,11 @@ struct OpenTwoOptions {
 
 /// `c` with the Rust check `deserializes`.
 fn twin(c: CorpusCase, deserializes: fn(&Value) -> bool) -> CorpusCase {
-    CorpusCase { deserializes, ..c }
+    CorpusCase {
+        deserializes,
+        own_type: false,
+        ..c
+    }
 }
 
 // 10. Options, vectors and `Result`.
@@ -639,6 +647,7 @@ pub(crate) fn corpus() -> Vec<CorpusCase> {
             "pattern":"^-?[0-9]+(\\.[0-9]+)?$"}},"required":["d"]}),
         values: vec![json!({"d":"1.5"}), json!({"d":2})],
         deserializes: |v| v["d"].is_string() || v["d"].is_number(),
+        own_type: false,
     });
     out
 }
@@ -810,6 +819,24 @@ mod tests {
         assert!(de::<DenyOptionFlatten>(&json!({"id":"i"})));
         assert!(!de::<DenyOptionFlatten>(&some) && de::<OpenOptionFlatten>(&some));
         assert!(!de::<DenyTwoOptions>(&some) && de::<OpenTwoOptions>(&some));
+    }
+
+    #[test]
+    fn only_the_twin_and_hand_written_cases_skip_the_own_type() {
+        let other: Vec<&str> = corpus()
+            .iter()
+            .filter(|c| !c.own_type)
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(
+            other,
+            [
+                "deny_unknown_fields_flattened_enum",
+                "deny_option_flatten",
+                "deny_two_flattened_options",
+                "decimal_shape"
+            ]
+        );
     }
 
     /// merge.rs `seal` closes a member with `unevaluatedProperties: false` and clears the flag:
