@@ -1,0 +1,1 @@
+ aws: [ERROR]: An error occurred (ValidationException) when calling the Converse operation: The model returned the following errors: Schemas contains too many parameters with union types (30 parameters with type arrays or anyOf). This causes exponential compilation cost. Reduce the number of nullable or union-typed parameters (limit: 16 parameters with unions). 

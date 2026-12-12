@@ -1,0 +1,44 @@
+15 root anyOf with $schema and title siblings (schemars root of an enum) => OK stopReason=end_turn request_id=-: {"type":"A","x":"hello"}
+16 root anyOf with a description sibling => OK stopReason=end_turn request_id=-: {"type":"A","x":"example"}
+17 property anyOf (Option<String>) with description and default null siblings => OK stopReason=end_turn request_id=-: {"o":null}
+18 flattened struct distributed into closed anyOf branches => OK stopReason=end_turn request_id=-: {"id":"item-1","type":"A","x":"example"}
+19 allOf of two string leaves in a property, no object inside => OK stopReason=end_turn request_id=-: {"s":"3574-01-01"}
+20 adjacently tagged: anyOf branch with a nested anyOf property => OK stopReason=end_turn request_id=-: {"t":"A","c":{"x":"hello"}}
+21 externally tagged: anyOf of a string enum branch and a closed object branch => OK stopReason=end_turn request_id=-: {"Data":{"x":"hello"}}
+22 closed object with minProperties and maxProperties => ERROR stopReason=- request_id=-:  aws: [ERROR]: An error occurred (ValidationException) when calling the Converse operation: The model returned the following errors: output_config.format.schema: For 'object' type, property 'minProperties' is not supported
+23 closed object with dependentRequired => ERROR stopReason=- request_id=-:  aws: [ERROR]: An error occurred (ValidationException) when calling the Converse operation: The model returned the following errors: output_config.format.schema: For 'object' type, property 'dependentRequired' is not supported
+24 type [object,null] with closed properties => OK stopReason=end_turn request_id=-: {"a":"hello"}
+25 large union: root anyOf with 40 closed branches => ERROR stopReason=- request_id=-:  aws: [ERROR]: An error occurred (ValidationException) when calling the Converse operation: The model returned the following errors: The compiled grammar is too large, which would cause performance issues. Simplify your tool schemas or reduce the number of strict tools.
+26 size: one closed struct inlined at 30 properties => ERROR stopReason=- request_id=-:  aws: [ERROR]: An error occurred (ValidationException) when calling the Converse operation: The model returned the following errors: Schemas contains too many parameters with union types (30 parameters with type arrays or anyOf). This causes exponential compilation cost. Reduce the number of nullabl
+27 enum with strings and null, no type => OK stopReason=end_turn request_id=-: {"e":"a"}
+28 const string without type => OK stopReason=end_turn request_id=-: {"k":"X"}
+29 empty closed object (unit or empty struct) => OK stopReason=end_turn request_id=-: {"u":{}}
+30 closed object without properties key => OK stopReason=end_turn request_id=-: {"u":{}}
+31 array of closed objects (Vec<Struct> after inlining) => OK stopReason=end_turn request_id=-: {"xs":[{"a":"hello"},{"a":"world"}]}
+32 Vec<Option<Struct>> after inlining => OK stopReason=end_turn request_id=-: {"xs":[{"a":"hello"},null,{"a":"world"}]}
+33 nested anyOf directly inside an anyOf (no siblings) => OK stopReason=end_turn request_id=-: {"type":"A","x":"hello"}
+34 property anyOf with a title sibling => OK stopReason=end_turn request_id=-: {"o":"Sample note"}
+35 unevaluatedProperties false on a closed object => ERROR stopReason=- request_id=-:  aws: [ERROR]: An error occurred (ValidationException) when calling the Converse operation: The model returned the following errors: output_config.format.schema: For 'object' type, property 'unevaluatedProperties' is not supported
+36 deep nesting: 12 levels of closed objects => OK stopReason=end_turn request_id=-: {"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"a":"x"}}}}}}}}}}}}}
+37 root string enum (unit enum) => OK stopReason=end_turn request_id=-: "A"
+38 root anyOf of const strings => OK stopReason=end_turn request_id=-: "A"
+39 root array of closed objects (Vec<T>) => OK stopReason=end_turn request_id=-: [{"a":"hello"},{"a":"world"}]
+40 root null (unit struct) => OK stopReason=end_turn request_id=-: null
+41 root Option<scalar> as a type array => OK stopReason=end_turn request_id=-: "hello"
+42 root integer => OK stopReason=end_turn request_id=-: 42
+43 Decimal: type [string, number] with pattern => OK stopReason=end_turn request_id=-: {"d":"42.5"}
+44 default with an object value => OK stopReason=end_turn request_id=-: {"o":{"a":"x"}}
+45 examples with an object value => OK stopReason=end_turn request_id=-: {"o":{"a":"x"}}
+46 default with an array value => OK stopReason=end_turn request_id=-: {"xs":["a"]}
+47 40 optional properties => ERROR stopReason=- request_id=-:  aws: [ERROR]: An error occurred (ValidationException) when calling the Converse operation: The model returned the following errors: Schemas contains too many optional parameters (40), which would make grammar compilation inefficient. Reduce the number of optional parameters in your tool schemas (li
+48 30 required properties, each anyOf [string, null] => ERROR stopReason=- request_id=-:  aws: [ERROR]: An error occurred (ValidationException) when calling the Converse operation: The model returned the following errors: Schemas contains too many parameters with union types (30 parameters with type arrays or anyOf). This causes exponential compilation cost. Reduce the number of nullabl
+49 30 required properties, each type [string, null] => ERROR stopReason=- request_id=-:  aws: [ERROR]: An error occurred (ValidationException) when calling the Converse operation: The model returned the following errors: Schemas contains too many parameters with union types (30 parameters with type arrays or anyOf). This causes exponential compilation cost. Reduce the number of nullabl
+50 anyOf of allOf, open untyped members (API allOf merge) => OK stopReason=end_turn request_id=-: {"id":"a","x":"b"}
+51 anyOf of allOf, closed typed members (API allOf merge) => OK stopReason=end_turn request_id=-: {"id":"a","x":"b"}
+52 leaf allOf beside other keywords => OK stopReason=end_turn request_id=-: {"s":"ab"}
+53 size: about 2011 schema nodes (10 x 20 x 9 strings) => ERROR stopReason=- request_id=-:  aws: [ERROR]: An error occurred (ValidationException) when calling the Converse operation: The model returned the following errors: The compiled grammar is too large, which would cause performance issues. Simplify your tool schemas or reduce the number of strict tools.
+54 size: about 5011 schema nodes (10 x 50 x 9 strings) => ERROR stopReason=- request_id=-:  aws: [ERROR]: An error occurred (ValidationException) when calling the Converse operation: The model returned the following errors: The compiled grammar is too large, which would cause performance issues. Simplify your tool schemas or reduce the number of strict tools.
+55 size: about 10011 schema nodes (10 x 100 x 9 strings) => ERROR stopReason=- request_id=-:  aws: [ERROR]: An error occurred (ValidationException) when calling the Converse operation: The model returned the following errors: output_config.format.schema: Invalid schema: Schema exceeds the maximum of 10000 subschemas.
+56 distributed flattened parent: 3 closed branches, each with the same 10 optional properties (30 copies; 10 distinct names) => ERROR stopReason=- request_id=-:  aws: [ERROR]: An error occurred (ValidationException) when calling the Converse operation: The model returned the following errors: Schemas contains too many optional parameters (30), which would make grammar compilation inefficient. Reduce the number of optional parameters in your tool schemas (li
+57 kept $defs: one def with one union property, referenced by 30 properties (case 26 without inlining) => OK stopReason=end_turn request_id=-: {"p0":{"a":"x","b":0,"c":null},"p1":{"a":"x","b":1,"c":null},"p2":{"a":"x","b":2,"c":null},"p3":{"a":"x","b":3,"c":null},"p4":{"a":"x","b":4,"c":null},"p5":{"a":"x","b":5,"c":null},"p6":{"a":"x","b":6
+58 kept $defs: one def with one optional property, referenced by 30 properties => OK stopReason=end_turn request_id=-: {"p0":{"a":"x"},"p1":{"a":"x"},"p2":{"a":"x"},"p3":{"a":"x"},"p4":{"a":"x"},"p5":{"a":"x"},"p6":{"a":"x"},"p7":{"a":"x"},"p8":{"a":"x"},"p9":{"a":"x"},"p10":{"a":"x"},"p11":{"a":"x"},"p12":{"a":"x"},"

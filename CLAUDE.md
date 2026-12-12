@@ -34,6 +34,8 @@ bash scripts/check-cargo-profile-env-sync-selftest.sh # …and its parser still 
 bash scripts/check-release-gaps-selftest.sh            # release gap report + release-plz.yml guards (fmt runs it)
 bash scripts/check-breaking-cascade-selftest.sh      # the cascade guard keeps its rule (fmt runs it)
 bash scripts/check-breaking-cascade.sh                 # breaking bump needs breaking dependents (PR only; fmt runs it)
+bash scripts/check-native-schema-sync.sh             # the two native_schema copies match (fmt runs it)
+bash scripts/check-native-schema-sync-selftest.sh    # the sync check still fails on a difference (fmt runs it)
 ```
 
 The full list lives in `CONTRIBUTING.md` (single source of truth for contributor policies).

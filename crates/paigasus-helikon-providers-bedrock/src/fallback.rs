@@ -48,8 +48,10 @@ pub(crate) struct Sent<T> {
 /// The fallback occurs only when all of these conditions are true:
 /// the model family is Anthropic, `first` carried a forced tool choice, and
 /// the failure is a rejection of that choice. `rebuild` makes the native
-/// request. An error from the second send goes to the caller with no
-/// further fallback.
+/// request. If `rebuild` fails (for example a schema with no closed form),
+/// the function returns that error after it records the rejection, and sends
+/// no second request. An error from the second send goes to the caller with
+/// no further fallback.
 pub(crate) async fn send_with_fallback<T, B, S, Fut>(
     policy: &ForcedChoicePolicy,
     model_id: &str,
@@ -62,9 +64,7 @@ where
     S: FnMut(PreparedConverse) -> Fut,
     Fut: Future<Output = Result<T, SendFailure>>,
 {
-    for n in &first.notices {
-        policy.note(*n, model_id);
-    }
+    policy.note_all(&first.notices, &first.schema_pointers, model_id);
     let synthesizing = first.synthesizing;
     let native = first.output_config.is_some();
     let first_was_forced = first.has_forced_tool_choice();
@@ -98,9 +98,7 @@ where
     }
 
     let mut second = rebuild(OutputPath::Native)?;
-    for n in &second.notices {
-        policy.note(*n, model_id);
-    }
+    policy.note_all(&second.notices, &second.schema_pointers, model_id);
     let synthesizing = second.synthesizing;
     let native = second.output_config.is_some();
     let tool_names = std::mem::take(&mut second.tool_names);
@@ -128,6 +126,7 @@ mod tests {
     use crate::error::SendFailure;
     use crate::family::ModelFamily;
     use crate::policy::{ForcedChoicePolicy, OutputPath};
+    use crate::translate::native_schema::ERROR_PREFIX;
     use crate::translate::tool_names::NameRestore;
     use crate::translate::tools::SYNTHESIZED_TOOL_NAME;
     use crate::translate::{build_request, to_wire_json};
@@ -367,6 +366,40 @@ mod tests {
         assert_eq!(wires[0]["synthesizing"], json!(true));
         let sent = res.expect("the fallback send succeeds");
         assert!(!sent.synthesizing);
+    }
+
+    /// A request whose schema has no closed form (a map).
+    fn map_request() -> ModelRequest {
+        let mut req = transaction_request();
+        req.model_settings.response_format = Some(ResponseFormat::JsonSchema {
+            name: "m".to_owned(),
+            schema: json!({"type":"object","properties":{"m":{"type":"object",
+                "additionalProperties":{"type":"integer"}}}}),
+            strict: false,
+        });
+        req
+    }
+
+    #[test]
+    fn rebuild_schema_error_is_returned_after_the_rejection() {
+        let cfg = offline_config(CLAUDE);
+        let policy = ForcedChoicePolicy::without_static_rule(ModelFamily::Anthropic);
+        assert_eq!(policy.path(), OutputPath::ForcedTool);
+        // The script covers one send only: a second send would panic.
+        let (res, wires) = drive(&policy, &cfg, &map_request(), vec![Err(rejected())]);
+        let err = res.expect_err("the schema error is returned");
+        assert!(matches!(err, ModelError::Other(_)), "{err:?}");
+        assert!(
+            err.to_string().starts_with(ERROR_PREFIX),
+            "the error must be the schema error: {err}"
+        );
+        assert_eq!(policy.path(), OutputPath::Native);
+        assert_eq!(wires.len(), 1, "no second send");
+        assert_forced(&wires[0]);
+        // The learned handle now fails before any request.
+        let again = build_request(&cfg, &map_request(), policy.path())
+            .expect_err("the native path gives the early error");
+        assert!(again.to_string().starts_with(ERROR_PREFIX), "{again}");
     }
 
     /// Run `send_with_fallback` with prepared requests that the caller built.

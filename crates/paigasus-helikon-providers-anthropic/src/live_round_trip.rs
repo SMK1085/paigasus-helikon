@@ -15,6 +15,14 @@
 //! text block after it does not, also directly after the thinking block and as
 //! the last block of the message.
 //!
+//! Run only the internally tagged enum test (SMA-848):
+//! `ANTHROPIC_API_KEY=... cargo test -p paigasus-helikon-providers-anthropic --lib -- --ignored live_internally_tagged_enum_native`
+//!
+//! Run the closed-schema tests (SMA-848), each with its own filter:
+//! `ANTHROPIC_API_KEY=... cargo test -p paigasus-helikon-providers-anthropic --lib -- --ignored --nocapture live_flattened_struct_and_enum_native`
+//! `... live_adjacently_and_externally_tagged_native`
+//! `... live_native_corpus`
+//!
 //! The tests live in `src/` so that they can call `build_body`. No assertion
 //! message holds a signature or a redacted value. A message holds lengths and
 //! counts only.
@@ -30,6 +38,7 @@ use paigasus_helikon_core::{
     RunContext, RunResultStreaming, StopReason, Tool, ToolContext, ToolDef, ToolError, ToolOutput,
 };
 
+use crate::policy::OutputPath;
 use crate::provider_data::{from_part, AnthropicData, ThinkingBlock};
 use crate::translate::build_body;
 use crate::{AnthropicModel, Effort, ExtendedThinking};
@@ -236,7 +245,7 @@ async fn thinking_round_trip(model: &AnthropicModel) -> Vec<Item> {
     );
 
     let second = second_request(&first, &turn1.items);
-    let body = build_body(&model.cfg, &second)
+    let body = build_body(&model.cfg, &second, OutputPath::ForcedTool)
         .expect("the turn 2 request translates")
         .body
         .to_string();
@@ -304,7 +313,7 @@ async fn live_changed_system_drops_block_and_succeeds() {
 
     let mut second = second_request(&first, &turn1.items);
     second.messages[0] = system("You are the second agent. Answer in one sentence.");
-    let body = build_body(&model.cfg, &second)
+    let body = build_body(&model.cfg, &second, OutputPath::ForcedTool)
         .expect("the turn 2 request translates")
         .body
         .to_string();
@@ -452,7 +461,7 @@ async fn live_agent_loop_sends_signature() {
         !sigs.is_empty(),
         "the second request has no thinking Block part with a signature"
     );
-    let body = build_body(&inner.cfg, second)
+    let body = build_body(&inner.cfg, second, OutputPath::ForcedTool)
         .expect("the second request translates")
         .body
         .to_string();
@@ -487,7 +496,7 @@ async fn live_redacted_round_trip() {
     );
 
     let second = second_request(&first, &turn1.items);
-    let body = build_body(&model.cfg, &second)
+    let body = build_body(&model.cfg, &second, OutputPath::ForcedTool)
         .expect("the turn 2 request translates")
         .body
         .to_string();
@@ -585,9 +594,13 @@ async fn live_text_block_api_facts() {
         "turn 1 has no non-empty text in an assistant message"
     );
 
-    let mut body = build_body(&model.cfg, &second_request(&first, &turn1.items))
-        .expect("the turn 2 request translates")
-        .body;
+    let mut body = build_body(
+        &model.cfg,
+        &second_request(&first, &turn1.items),
+        OutputPath::ForcedTool,
+    )
+    .expect("the turn 2 request translates")
+    .body;
     body["stream"] = json!(false);
 
     let msg_idx = body["messages"]
@@ -696,4 +709,713 @@ async fn live_text_block_api_facts() {
         let n = count_dropped(&model, &split_text, "split_text").await;
         assert_eq!(n, 0, "split_text: {n} thinking_dropped entries");
     }
+}
+
+// ---------------------------------------------------------------------------
+// SMA-848: native structured output and the forced-choice policy.
+// ---------------------------------------------------------------------------
+
+/// A model with the given thinking mode. `Adaptive` also sets the effort `max`.
+fn structured_model(model_id: &str, thinking: ExtendedThinking) -> AnthropicModel {
+    let mut builder = AnthropicModel::messages(model_id).extended_thinking(thinking);
+    if matches!(thinking, ExtendedThinking::Adaptive) {
+        builder = builder.effort(Effort::Max);
+    }
+    builder.build().expect("the model builds from the env key")
+}
+
+/// The two configurations of a structured-output test, with a label each.
+fn thinking_configs() -> [(&'static str, ExtendedThinking); 2] {
+    [
+        ("adaptive+max", ExtendedThinking::Adaptive),
+        ("disabled", ExtendedThinking::Disabled),
+    ]
+}
+
+/// The result type of the simple structured-output tests.
+#[derive(Debug, serde::Deserialize)]
+struct CityWeather {
+    city: String,
+    temperature_c: i64,
+}
+
+fn city_weather_format() -> paigasus_helikon_core::ResponseFormat {
+    paigasus_helikon_core::ResponseFormat::JsonSchema {
+        name: "city_weather".into(),
+        schema: serde_json::json!({
+            "type": "object",
+            "properties": {
+                "city": { "type": "string" },
+                "temperature_c": { "type": "integer" }
+            },
+            "required": ["city", "temperature_c"],
+            "additionalProperties": false
+        }),
+        strict: true,
+    }
+}
+
+/// A request with a response format. `Adaptive` thinking gets 8192
+/// output tokens, so that a long thinking run does not truncate the JSON.
+fn structured_request(
+    prompt: &str,
+    format: paigasus_helikon_core::ResponseFormat,
+    thinking: ExtendedThinking,
+) -> ModelRequest {
+    let mut request = ModelRequest::new();
+    request.messages = vec![Item::UserMessage {
+        content: vec![ContentPart::Text {
+            text: prompt.into(),
+        }],
+    }];
+    request.model_settings.response_format = Some(format);
+    request.model_settings.max_output_tokens =
+        Some(if matches!(thinking, ExtendedThinking::Adaptive) {
+            8192
+        } else {
+            4096
+        });
+    request
+}
+
+/// Invoke the model and join the `TokenDelta` texts. A stream error fails the test.
+async fn collect_text(model: &dyn Model, request: ModelRequest, label: &str) -> String {
+    let mut stream = model
+        .invoke(request, CancellationToken::new())
+        .await
+        .unwrap_or_else(|e| panic!("{label}: invoke failed: {e}"));
+    let mut text = String::new();
+    while let Some(event) = stream.next().await {
+        if let ModelEvent::TokenDelta { text: delta } =
+            event.unwrap_or_else(|e| panic!("{label}: stream error: {e}"))
+        {
+            text.push_str(&delta);
+        }
+    }
+    text
+}
+
+/// Parse the joined text into `T`. The message holds the length, not the text.
+fn parse_output<T: serde::de::DeserializeOwned>(text: &str, label: &str) -> T {
+    serde_json::from_str(text).unwrap_or_else(|e| {
+        panic!(
+            "{label}: the joined TokenDelta text ({} bytes) does not parse: {e}",
+            text.len()
+        )
+    })
+}
+
+/// Run the simple structured-output request on one model, in both configurations.
+async fn assert_city_weather(model_id: &str, expected_path: OutputPath) {
+    for (config, thinking) in thinking_configs() {
+        let label = format!("{model_id} [{config}]");
+        let model = structured_model(model_id, thinking);
+        assert_eq!(
+            model.policy.path(),
+            expected_path,
+            "{label}: the output path before the request"
+        );
+        let request = structured_request(
+            "Give the city Paris and a plausible temperature in degrees Celsius.",
+            city_weather_format(),
+            thinking,
+        );
+        let text = collect_text(&model, request, &label).await;
+        let parsed: CityWeather = parse_output(&text, &label);
+        assert!(!parsed.city.is_empty(), "{label}: the city is empty");
+        let _ = parsed.temperature_c;
+        assert_eq!(
+            model.policy.path(),
+            expected_path,
+            "{label}: the output path after the request"
+        );
+    }
+}
+
+/// Send one raw forced-choice request. Returns the status, the error type and
+/// the error message.
+async fn forced_choice_status(
+    model: &AnthropicModel,
+    model_id: &str,
+    thinking: Option<serde_json::Value>,
+) -> (u16, String, String) {
+    let mut body = serde_json::json!({
+        "model": model_id,
+        "max_tokens": 4096,
+        "messages": [{ "role": "user", "content": "Give the weather in Paris." }],
+        "tools": [{
+            "name": "answer",
+            "description": "Give the answer.",
+            "input_schema": {
+                "type": "object",
+                "properties": { "city": { "type": "string" } },
+                "required": ["city"]
+            }
+        }],
+        "tool_choice": { "type": "any" }
+    });
+    if let Some(thinking) = thinking {
+        body["thinking"] = thinking;
+    }
+    let response = model
+        .cfg
+        .http
+        .post(crate::http::messages_url(&model.cfg))
+        .headers(crate::http::build_headers(&model.cfg))
+        .json(&body)
+        .send()
+        .await
+        .unwrap_or_else(|e| panic!("{model_id}: the request failed to send: {e}"));
+    let status = response.status().as_u16();
+    let value: serde_json::Value = response
+        .json()
+        .await
+        .unwrap_or_else(|e| panic!("{model_id}: the response is not JSON: {e}"));
+    let field = |name: &str| value["error"][name].as_str().unwrap_or_default().to_owned();
+    (status, field("type"), field("message"))
+}
+
+/// The canary of the static rule. A forced `any` gets the rejection on
+/// `claude-sonnet-5-5`, and `claude-haiku-4-5` rejects it with manual thinking.
+/// If this test fails, the API changed and the policy needs a new look.
+#[tokio::test]
+#[ignore]
+async fn live_forced_choice_canary() {
+    if !has_key() {
+        return;
+    }
+    let model = make_model(None);
+
+    let (status, error_type, message) =
+        forced_choice_status(&model, "claude-sonnet-5-5", None).await;
+    assert!(
+        crate::error::is_forced_choice_rejection(status, &error_type, &message),
+        "claude-sonnet-5-5: forced `any` is not rejected as expected: status {status}, \
+         type {error_type}, message {message}"
+    );
+
+    let (status, _error_type, message) = forced_choice_status(
+        &model,
+        "claude-haiku-4-5",
+        Some(serde_json::json!({ "type": "enabled", "budget_tokens": 1024 })),
+    )
+    .await;
+    assert_eq!(status, 400, "claude-haiku-4-5: the HTTP status is {status}");
+    assert!(
+        message.contains("Thinking may not be enabled when tool_choice forces tool use."),
+        "claude-haiku-4-5: unexpected message: {message}"
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn live_structured_output_native_models() {
+    if !has_key() {
+        return;
+    }
+    for model_id in ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"] {
+        assert_city_weather(model_id, OutputPath::Native).await;
+    }
+}
+
+/// `claude-haiku-4-5` with manual thinking takes the native path. One
+/// configuration only. The budget is below `max_output_tokens`.
+#[tokio::test]
+#[ignore]
+async fn live_structured_output_manual_thinking() {
+    if !has_key() {
+        return;
+    }
+    let label = "claude-haiku-4-5 [enabled 1024]";
+    let thinking = ExtendedThinking::Enabled {
+        budget_tokens: 1024,
+    };
+    let model = structured_model("claude-haiku-4-5", thinking);
+    assert_eq!(
+        model.policy.path(),
+        OutputPath::Native,
+        "{label}: the output path before the request"
+    );
+    let request = structured_request(
+        "Give the city Paris and a plausible temperature in degrees Celsius.",
+        city_weather_format(),
+        thinking,
+    );
+    let text = collect_text(&model, request, label).await;
+    let parsed: CityWeather = parse_output(&text, label);
+    assert!(!parsed.city.is_empty(), "{label}: the city is empty");
+}
+
+#[tokio::test]
+#[ignore]
+async fn live_structured_output_forced_path() {
+    if !has_key() {
+        return;
+    }
+    assert_city_weather("claude-sonnet-5", OutputPath::ForcedTool).await;
+}
+
+/// The finalizing turn has a tool call and a tool result in the history, and
+/// no tools in the request.
+#[tokio::test]
+#[ignore]
+async fn live_finalizing_turn_native() {
+    if !has_key() {
+        return;
+    }
+    for (config, thinking) in thinking_configs() {
+        let label = format!("finalizing turn [{config}]");
+        let model = structured_model("claude-sonnet-5-5", thinking);
+        let mut request = structured_request(
+            "What is the weather in Paris? Use the tool, then give the answer.",
+            city_weather_format(),
+            thinking,
+        );
+        request.messages.push(Item::ToolCall {
+            call_id: "toolu_live_1".into(),
+            name: "weather_by_city".into(),
+            args: serde_json::json!({ "city": "Paris" }),
+        });
+        request.messages.push(Item::ToolResult {
+            call_id: "toolu_live_1".into(),
+            content: vec![ContentPart::Text {
+                text: "Paris: 18 C, light rain".into(),
+            }],
+        });
+        assert!(request.tools.is_empty(), "{label}: the request has tools");
+        let text = collect_text(&model, request, &label).await;
+        let parsed: CityWeather = parse_output(&text, &label);
+        assert_eq!(parsed.city, "Paris", "{label}: unexpected city");
+        assert_eq!(parsed.temperature_c, 18, "{label}: unexpected temperature");
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+enum Mood {
+    Calm,
+    Stormy,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct Place {
+    name: String,
+    country: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct Wind {
+    speed_kmh: f64,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct Forecast {
+    days: u32,
+    rain_percent: u8,
+    place: Place,
+    mood: Option<Mood>,
+    wind: Option<Wind>,
+    average_c: f64,
+    #[serde(default)]
+    note: String,
+}
+
+/// The schema of `Forecast`. `schemars` is not a dependency of this crate, so
+/// this schema is written by hand in the shape that `schemars` 1.x emits for
+/// this struct: `format` and `minimum`/`maximum` on the integers, `anyOf` with
+/// `null` for the options, `$defs` with `$ref`, and `default`.
+fn forecast_schema() -> serde_json::Value {
+    serde_json::json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Forecast",
+        "type": "object",
+        "properties": {
+            "days": { "type": "integer", "format": "uint32", "minimum": 0 },
+            "rain_percent": {
+                "type": "integer", "format": "uint8", "minimum": 0, "maximum": 255
+            },
+            "place": { "$ref": "#/$defs/Place" },
+            "mood": { "anyOf": [{ "$ref": "#/$defs/Mood" }, { "type": "null" }] },
+            "wind": { "anyOf": [{ "$ref": "#/$defs/Wind" }, { "type": "null" }] },
+            "average_c": { "type": "number", "format": "double" },
+            "note": { "type": "string", "default": "" }
+        },
+        "required": ["days", "rain_percent", "place", "average_c"],
+        "$defs": {
+            "Place": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "country": { "type": "string" }
+                },
+                "required": ["name", "country"]
+            },
+            "Mood": { "type": "string", "enum": ["Calm", "Stormy"] },
+            "Wind": {
+                "type": "object",
+                "properties": { "speed_kmh": { "type": "number", "format": "double" } },
+                "required": ["speed_kmh"]
+            }
+        }
+    })
+}
+
+/// A schema of the shape that `schemars` emits must reach the native path and
+/// come back as valid JSON.
+#[tokio::test]
+#[ignore]
+async fn live_schemars_type_native() {
+    if !has_key() {
+        return;
+    }
+    for (config, thinking) in thinking_configs() {
+        let label = format!("schemars-shaped schema [{config}]");
+        let model = structured_model("claude-sonnet-5-5", thinking);
+        let request = structured_request(
+            "Give a 3 day forecast for Paris, France. Use a calm mood and no wind.",
+            paigasus_helikon_core::ResponseFormat::JsonSchema {
+                name: "forecast".into(),
+                schema: forecast_schema(),
+                strict: true,
+            },
+            thinking,
+        );
+        let text = collect_text(&model, request, &label).await;
+        let parsed: Forecast = parse_output(&text, &label);
+        assert!(!parsed.place.name.is_empty(), "{label}: the place is empty");
+        assert!(
+            !parsed.place.country.is_empty(),
+            "{label}: the country is empty"
+        );
+        let _ = (
+            parsed.days,
+            parsed.rain_percent,
+            parsed.average_c,
+            parsed.mood,
+            parsed.wind.map(|w| w.speed_kmh),
+            parsed.note,
+        );
+    }
+}
+
+/// With no static rule, the handle learns the native path from the rejection.
+#[tokio::test]
+#[ignore]
+async fn live_rule_b_learns() {
+    if !has_key() {
+        return;
+    }
+    for (config, thinking) in thinking_configs() {
+        let label = format!("rule B [{config}]");
+        let mut builder = AnthropicModel::messages("claude-sonnet-5-5").extended_thinking(thinking);
+        if matches!(thinking, ExtendedThinking::Adaptive) {
+            builder = builder.effort(Effort::Max);
+        }
+        let cfg = builder
+            .build_config()
+            .expect("the config builds from the env key");
+        let model = AnthropicModel::from_config_without_static_rule(cfg);
+        let request = structured_request(
+            "Give the city Paris and a plausible temperature in degrees Celsius.",
+            city_weather_format(),
+            thinking,
+        );
+        let text = collect_text(&model, request, &label).await;
+        let parsed: CityWeather = parse_output(&text, &label);
+        assert!(!parsed.city.is_empty(), "{label}: the city is empty");
+        assert_eq!(
+            model.policy.path(),
+            OutputPath::Native,
+            "{label}: the handle did not learn the native path"
+        );
+    }
+}
+
+/// A struct inside a newtype variant of `LedgerEntry`.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct Money {
+    amount: f64,
+    currency: String,
+}
+
+/// An internally tagged enum. `schemars` emits a `oneOf` whose branches have
+/// a `$ref` beside `properties`, the ref composition of the schema rewrite.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(tag = "type")]
+enum LedgerEntry {
+    Deposit(Money),
+    Transfer {
+        from: String,
+        to: String,
+        amount: f64,
+    },
+}
+
+/// The `schemars` schema of an internally tagged enum must reach the native
+/// path and come back as a value of the enum.
+#[tokio::test]
+#[ignore]
+async fn live_internally_tagged_enum_native() {
+    if !has_key() {
+        return;
+    }
+    let schema =
+        serde_json::to_value(schemars::schema_for!(LedgerEntry)).expect("the schema serializes");
+    for (config, thinking) in thinking_configs() {
+        let label = format!("internally tagged enum [{config}]");
+        let model = structured_model("claude-sonnet-5-5", thinking);
+        let request = structured_request(
+            "Record a deposit of 100 USD as a ledger entry.",
+            paigasus_helikon_core::ResponseFormat::JsonSchema {
+                name: "ledger_entry".into(),
+                schema: schema.clone(),
+                strict: true,
+            },
+            thinking,
+        );
+        let text = collect_text(&model, request, &label).await;
+        let parsed: LedgerEntry = parse_output(&text, &label);
+        match parsed {
+            LedgerEntry::Deposit(money) => {
+                assert!(!money.currency.is_empty(), "{label}: the currency is empty");
+                let _ = money.amount;
+            }
+            LedgerEntry::Transfer { from, to, amount } => panic!(
+                "{label}: expected a deposit, got a transfer (from {} bytes, to {} bytes, amount {amount})",
+                from.len(),
+                to.len()
+            ),
+        }
+    }
+}
+
+/// A struct with a flattened struct and a flattened internally tagged enum.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct FlatEntry {
+    id: String,
+    #[serde(flatten)]
+    detail: FlatDetail,
+    #[serde(flatten)]
+    entry: FlatKind,
+}
+
+/// The flattened struct of `FlatEntry`.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct FlatDetail {
+    note: String,
+    count: Option<u32>,
+}
+
+/// The flattened internally tagged enum of `FlatEntry`.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(tag = "kind")]
+enum FlatKind {
+    Deposit { amount: f64 },
+    Withdrawal { amount: f64, reason: String },
+}
+
+/// A flattened struct and a flattened internally tagged enum must reach the
+/// native path as a closed schema and come back as a value of the struct.
+#[tokio::test]
+#[ignore]
+async fn live_flattened_struct_and_enum_native() {
+    if !has_key() {
+        return;
+    }
+    let schema =
+        serde_json::to_value(schemars::schema_for!(FlatEntry)).expect("the schema serializes");
+    for (config, thinking) in thinking_configs() {
+        let label = format!("flattened struct and enum [{config}]");
+        let model = structured_model("claude-sonnet-5-5", thinking);
+        let mut request = structured_request(
+            "Record entry e1 with the note \"rent\" as a deposit of 100.",
+            paigasus_helikon_core::ResponseFormat::JsonSchema {
+                name: "flat_entry".into(),
+                schema: schema.clone(),
+                strict: true,
+            },
+            thinking,
+        );
+        request.model_settings.max_output_tokens = Some(2000);
+        let text = collect_text(&model, request, &label).await;
+        let parsed: FlatEntry = parse_output(&text, &label);
+        assert!(!parsed.id.is_empty(), "{label}: the id is empty");
+        assert!(!parsed.detail.note.is_empty(), "{label}: the note is empty");
+        let _ = parsed.detail.count;
+        match parsed.entry {
+            FlatKind::Deposit { amount } => {
+                let _ = amount;
+            }
+            FlatKind::Withdrawal { amount, reason } => panic!(
+                "{label}: expected a deposit, got a withdrawal (amount {amount}, reason {} bytes)",
+                reason.len()
+            ),
+        }
+    }
+}
+
+/// An adjacently tagged enum. A variant that the test does not expect has
+/// fields that no code reads.
+#[allow(dead_code)]
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(tag = "t", content = "c")]
+enum Adjacent {
+    Number(u32),
+    Text { value: String },
+}
+
+/// An externally tagged enum.
+#[allow(dead_code)]
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+enum External {
+    Credit,
+    Debit { amount: f64 },
+}
+
+/// The result type of the externally and adjacently tagged test.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct TaggedPair {
+    adjacent: Adjacent,
+    external: External,
+}
+
+/// An adjacently and an externally tagged enum must come back as values.
+#[tokio::test]
+#[ignore]
+async fn live_adjacently_and_externally_tagged_native() {
+    if !has_key() {
+        return;
+    }
+    let schema =
+        serde_json::to_value(schemars::schema_for!(TaggedPair)).expect("the schema serializes");
+    for (config, thinking) in thinking_configs() {
+        let label = format!("adjacently and externally tagged [{config}]");
+        let model = structured_model("claude-sonnet-5-5", thinking);
+        let mut request = structured_request(
+            "Give the adjacent value as the number 7 and the external value as a debit of 12.5.",
+            paigasus_helikon_core::ResponseFormat::JsonSchema {
+                name: "tagged_pair".into(),
+                schema: schema.clone(),
+                strict: true,
+            },
+            thinking,
+        );
+        request.model_settings.max_output_tokens = Some(2000);
+        let text = collect_text(&model, request, &label).await;
+        let parsed: TaggedPair = parse_output(&text, &label);
+        assert!(
+            matches!(parsed.adjacent, Adjacent::Number(7)),
+            "{label}: expected the adjacent number 7"
+        );
+        assert!(
+            matches!(parsed.external, External::Debit { amount } if (amount - 12.5).abs() < 1e-9),
+            "{label}: expected the external debit of 12.5"
+        );
+    }
+}
+
+/// Every case of the `schemars` corpus must pass the real API as a closed
+/// schema. The value must be accepted by S' and by `relax(S)`, and must
+/// deserialize into the Rust type. The check uses `relax(S)`, not S: the model
+/// can break a limit that the transform removed (difference 1), and the API
+/// does not enforce the removed limit.
+#[tokio::test]
+#[ignore]
+async fn live_native_corpus() {
+    use crate::translate::native_schema::corpus::corpus;
+    use crate::translate::native_schema::equiv::relax;
+    use crate::translate::native_schema::native_output_schema;
+
+    if !has_key() {
+        return;
+    }
+    let model = structured_model("claude-sonnet-5-5", ExtendedThinking::Disabled);
+    let mut failures: Vec<String> = Vec::new();
+    for case in corpus() {
+        let label = format!("corpus case {}", case.name);
+        let native = native_output_schema(&case.schema)
+            .unwrap_or_else(|e| panic!("{label}: the transform fails: {e}"));
+        let mut request = ModelRequest::new();
+        request.messages = vec![Item::UserMessage {
+            content: vec![ContentPart::Text {
+                text: "Give one example value of the schema. Use short, plain values.".into(),
+            }],
+        }];
+        request.model_settings.response_format =
+            Some(paigasus_helikon_core::ResponseFormat::JsonSchema {
+                name: "corpus_case".into(),
+                schema: case.schema.clone(),
+                strict: true,
+            });
+        request.model_settings.max_output_tokens = Some(2000);
+        let mut stream = match model.invoke(request, CancellationToken::new()).await {
+            Ok(stream) => stream,
+            Err(e) => {
+                failures.push(format!("{label}: invoke failed: {e}"));
+                continue;
+            }
+        };
+        let mut text = String::new();
+        let mut finish = None;
+        let mut error = None;
+        while let Some(event) = stream.next().await {
+            match event {
+                Ok(ModelEvent::TokenDelta { text: delta }) => text.push_str(&delta),
+                Ok(ModelEvent::Finish { reason }) => finish = Some(reason),
+                Ok(_) => {}
+                Err(e) => {
+                    error = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+        if let Some(e) = error {
+            failures.push(format!("{label}: stream error: {e}\nS': {}", native.schema));
+            continue;
+        }
+        match finish {
+            None => {
+                failures.push(format!("{label}: the stream has no Finish event"));
+                continue;
+            }
+            Some(FinishReason::Length) => {
+                failures.push(format!("{label}: the finish reason is Length"));
+                continue;
+            }
+            Some(_) => {}
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            failures.push(format!(
+                "{label}: the text ({} bytes) is not JSON",
+                text.len()
+            ));
+            continue;
+        };
+        let accepts = |schema: &serde_json::Value| {
+            jsonschema::validator_for(schema)
+                .map(|v| v.is_valid(&value))
+                .unwrap_or(false)
+        };
+        if !accepts(&native.schema) {
+            failures.push(format!("{label}: S' rejects the value {value}"));
+        } else if !accepts(&relax(&case.schema)) {
+            failures.push(format!("{label}: relax(S) rejects the value {value}"));
+        } else if !(case.deserializes)(&value) {
+            failures.push(format!("{label}: the value {value} does not deserialize"));
+        } else if case.own_type {
+            eprintln!("[live] {label}: ok ({} bytes)", text.len());
+        } else {
+            // The Rust check reads a twin type or a hand-written shape, not the type that gave
+            // the schema: this is a check of the wire schema only.
+            eprintln!(
+                "[live] {label}: ok, wire schema only, no own-type round trip ({} bytes)",
+                text.len()
+            );
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} corpus case(s) failed:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }

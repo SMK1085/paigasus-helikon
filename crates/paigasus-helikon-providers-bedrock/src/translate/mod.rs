@@ -20,7 +20,7 @@ use paigasus_helikon_core::{Item, ModelError, ModelRequest, ToolChoice};
 
 use crate::builder::Config;
 use crate::family::ModelFamily; // used by translate_tool_choice
-use crate::policy::{NativeNotice, OutputPath};
+use crate::policy::{NativeNotice, OutputPath, SchemaPointers};
 use crate::translate::additional::{AdditionalFields, AdditionalToolChoice};
 use crate::translate::request::{
     items_to_messages, items_to_messages_with_replay, TranslatedMessages,
@@ -56,6 +56,9 @@ pub(crate) struct PreparedConverse {
     /// The changes of meaning that the native path made to the request.
     /// The forced-tool path always leaves this empty.
     pub(crate) notices: Vec<NativeNotice>,
+    /// The input pointers of the pointer notices (`BranchesRemoved`, `FreeObjectClosed`).
+    /// Only the native path with a `JsonSchema` format fills them.
+    pub(crate) schema_pointers: SchemaPointers,
     /// The fields for `additionalModelRequestFields`.
     pub(crate) additional: AdditionalFields,
     /// Maps a tool name that a Nova 1 model returned without its leading
@@ -182,9 +185,18 @@ fn build_inference_config(req: &ModelRequest, cfg: &Config) -> Option<InferenceC
 /// `path` selects the wire path. On [`OutputPath::Native`] the request goes to
 /// the native builder, which sends structured output in `outputConfig` and
 /// never forces a tool choice. The errors below are for
-/// [`OutputPath::ForcedTool`].
+/// [`OutputPath::ForcedTool`], except the first one.
 ///
 /// # Errors
+/// - On [`OutputPath::Native`]: a `JsonSchema` schema that has no closed form
+///   (for example a map, a recursive type or `serde_json::Value`). The error is
+///   `ModelError::Other` before any request. Its message starts with
+///   `the output schema has no form that native structured output accepts:`,
+///   followed by the keyword, the pointer into the schema and a remedy. The
+///   remedy is to change the output type, for example to use `Vec<Entry>` with
+///   a key field in place of a map.
+///   A type that nests too deeply gives the keyword `size`, with a pointer. The
+///   remedy is to make the type smaller or less deeply nested.
 /// - Reserved tool name (`paigasus_structured_output` or the legacy `__paigasus_structured_output__` used by the caller).
 /// - `ResponseFormat::JsonSchema`/`JsonObject` combined with `ToolChoice::Tool` (conflict).
 /// - `ResponseFormat::JsonSchema`/`JsonObject` combined with `ToolChoice::None` (conflict).
@@ -328,6 +340,7 @@ fn build_prepared(
             synthesizing: false,
             output_config: None,
             notices: Vec::new(),
+            schema_pointers: SchemaPointers::default(),
             additional: outcome.additional,
             tool_names: NameRestore::default(),
         });
@@ -430,6 +443,7 @@ fn build_prepared(
         synthesizing,
         output_config: None,
         notices: Vec::new(),
+        schema_pointers: SchemaPointers::default(),
         additional,
         tool_names,
     })
@@ -694,7 +708,7 @@ mod tests {
 
     use crate::capabilities::caps_for;
     use crate::family::ModelFamily;
-    use crate::policy::{ForcedChoicePolicy, NativeNotice};
+    use crate::policy::{ForcedChoicePolicy, NativeNotice, SchemaPointers};
 
     fn make_cfg(model_id: &str) -> Config {
         crate::builder::offline_config(model_id)
@@ -2008,6 +2022,84 @@ mod tests {
             err.to_string().contains("not defined in the tool list"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn native_map_schema_fails_and_forced_map_schema_builds() {
+        let mut req = ModelRequest::new();
+        req.messages = vec![user_text("Count the words.")];
+        req.model_settings.response_format = Some(ResponseFormat::JsonSchema {
+            name: "m".into(),
+            schema: json!({"type":"object","properties":{"m":{"type":"object",
+                "additionalProperties":{"type":"integer"}}}}),
+            strict: false,
+        });
+        let cfg = make_cfg("global.anthropic.claude-sonnet-5-5");
+        let e = build_request(&cfg, &req, OutputPath::Native).err().unwrap();
+        assert!(matches!(e, ModelError::Other(_)), "{e:?}");
+        let text = e.to_string();
+        assert!(text.starts_with(native_schema::ERROR_PREFIX), "{text}");
+        assert!(
+            text.starts_with(
+                "the output schema has no form that native structured output accepts:"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("`additionalProperties` at /properties/m"),
+            "{text}"
+        );
+        // The forced path sends the raw schema and does not run the transform.
+        let p = build_request(&cfg, &req, OutputPath::ForcedTool).unwrap();
+        assert!(p.notices.is_empty());
+        assert_eq!(p.schema_pointers, SchemaPointers::default());
+    }
+
+    #[test]
+    fn native_request_reports_a_closed_free_object() {
+        let mut req = ModelRequest::new();
+        req.messages = vec![user_text("Extract the metadata.")];
+        req.model_settings.response_format = Some(ResponseFormat::JsonSchema {
+            name: "M".into(),
+            schema: json!({"type":"object","properties":{"meta":{"type":"object"}}}),
+            strict: false,
+        });
+        req.model_settings.tool_choice = Some(ToolChoice::Required);
+        let p = build(&sonnet55_cfg(), &req).unwrap();
+        assert_eq!(
+            p.notices,
+            vec![
+                NativeNotice::FreeObjectClosed,
+                NativeNotice::RequiredOmitted
+            ]
+        );
+        assert_eq!(p.schema_pointers.closed_free_objects, ["/properties/meta"]);
+        assert!(p.schema_pointers.removed_branches.is_empty());
+        let w = to_wire_json(&p);
+        assert_eq!(
+            w["outputConfig"]["textFormat"]["structure"]["jsonSchema"]["schema"]["properties"]
+                ["meta"],
+            json!({"type":"object","additionalProperties":false})
+        );
+    }
+
+    #[test]
+    fn native_request_reports_a_removed_branch() {
+        let mut req = ModelRequest::new();
+        req.messages = vec![user_text("Extract the value.")];
+        req.model_settings.response_format = Some(ResponseFormat::JsonSchema {
+            name: "B".into(),
+            schema: json!({"type":"object","properties":{"x":{"anyOf":[{"type":"string"},false]}},
+                "required":["x"]}),
+            strict: false,
+        });
+        let p = build(&sonnet55_cfg(), &req).unwrap();
+        assert_eq!(p.notices, vec![NativeNotice::BranchesRemoved]);
+        assert_eq!(
+            p.schema_pointers.removed_branches,
+            ["/properties/x/anyOf/1"]
+        );
+        assert!(p.schema_pointers.closed_free_objects.is_empty());
     }
 
     #[test]

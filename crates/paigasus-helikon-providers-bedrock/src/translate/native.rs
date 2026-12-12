@@ -12,7 +12,7 @@ use aws_sdk_bedrockruntime::types::{
 use paigasus_helikon_core::{ModelError, ModelRequest, ResponseFormat, ToolChoice};
 
 use crate::builder::Config;
-use crate::policy::NativeNotice;
+use crate::policy::{NativeNotice, SchemaPointers};
 use crate::translate::additional::AdditionalFields;
 use crate::translate::native_schema::native_output_schema;
 use crate::translate::response_format::synthesize;
@@ -27,7 +27,8 @@ use crate::translate::{
 
 /// Assemble a [`PreparedConverse`] for the native path.
 ///
-/// - `JsonSchema` goes to `outputConfig`. The `strict` flag has no effect.
+/// - `JsonSchema` goes to `outputConfig`, after the closed-schema transform.
+///   The `strict` flag has no effect.
 /// - `JsonObject` degrades to text, because native output cannot express a
 ///   free-form object.
 /// - `ToolChoice::Required` and `ToolChoice::Tool` are omitted. `Auto` stays.
@@ -39,6 +40,8 @@ use crate::translate::{
 ///   `toolConfig` when the history holds a tool call or a tool result.
 ///
 /// # Errors
+/// - A `JsonSchema` schema that has no closed form: `ModelError::Other` that
+///   wraps the transform error. It comes before any request.
 /// - Reserved tool name (`paigasus_structured_output` or the legacy `__paigasus_structured_output__` used by the caller).
 /// - `ToolChoice::Required` with no tool and no structured response format.
 /// - `ToolChoice::Tool` with a name that is not in the tool list.
@@ -54,6 +57,7 @@ pub(crate) fn build_native(
     let rf = req.model_settings.response_format.as_ref();
     let tool_choice = req.model_settings.tool_choice.as_ref();
     let mut notices = Vec::new();
+    let mut schema_pointers = SchemaPointers::default();
 
     let mut translated = history.translate()?;
 
@@ -64,7 +68,15 @@ pub(crate) fn build_native(
     );
     let output_config = match rf {
         Some(ResponseFormat::JsonSchema { name, schema, .. }) => {
-            Some(json_schema_output_config(name, schema)?)
+            let (config, pointers) = json_schema_output_config(name, schema)?;
+            if !pointers.removed_branches.is_empty() {
+                notices.push(NativeNotice::BranchesRemoved);
+            }
+            if !pointers.closed_free_objects.is_empty() {
+                notices.push(NativeNotice::FreeObjectClosed);
+            }
+            schema_pointers = pointers;
+            Some(config)
         }
         Some(ResponseFormat::JsonObject) => {
             notices.push(NativeNotice::JsonObjectAsText);
@@ -166,22 +178,37 @@ pub(crate) fn build_native(
         synthesizing,
         output_config,
         notices,
+        schema_pointers,
         additional,
         tool_names: NameRestore::default(),
     })
 }
 
 /// Make the `outputConfig` for a `JsonSchema` response format.
+///
+/// The schema goes through the closed-schema transform. The function returns
+/// the input pointers that the transform reports, for the pointer notices.
+///
+/// # Errors
+/// - A schema with no closed form: `ModelError::Other` that wraps the
+///   transform error, so its message starts with the fixed prefix.
+/// - A serialization or SDK builder error.
 fn json_schema_output_config(
     name: &str,
     schema: &serde_json::Value,
-) -> Result<OutputConfig, ModelError> {
+) -> Result<(OutputConfig, SchemaPointers), ModelError> {
     let builder_error = |e| {
         ModelError::Other(anyhow::anyhow!(
             "failed to build the native output config: {e}"
         ))
     };
-    let schema = serde_json::to_string(&native_output_schema(schema)).map_err(|e| {
+    let native =
+        native_output_schema(schema).map_err(|e| ModelError::Other(anyhow::Error::new(e)))?;
+    let pointers = SchemaPointers {
+        removed_branches: native.removed_branches,
+        closed_free_objects: native.closed_free_objects,
+    };
+    let schema = serde_json::to_string(&native.schema).map_err(|e| {
         ModelError::Other(anyhow::anyhow!(
             "failed to serialize the native output schema: {e}"
         ))
@@ -196,5 +223,8 @@ fn json_schema_output_config(
         .structure(OutputFormatStructure::JsonSchema(definition))
         .build()
         .map_err(builder_error)?;
-    Ok(OutputConfig::builder().text_format(format).build())
+    Ok((
+        OutputConfig::builder().text_format(format).build(),
+        pointers,
+    ))
 }

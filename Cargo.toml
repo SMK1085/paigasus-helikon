@@ -45,6 +45,7 @@ http-body-util        = "0.1"
 hyper                 = { version = "1", default-features = false, features = ["http1", "server"] }
 hyper-util            = { version = "0.1", default-features = false, features = ["tokio"] }
 insta                 = "1"
+indexmap              = "2.14"
 globset               = "0.4"
 # Caret requirement, not an exact pin. An exact pin goes into every published
 # manifest and blocks consumers that need a newer jiff (SMA-818).
