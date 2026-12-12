@@ -580,6 +580,9 @@ mod bedrock {
 
     /// The same model as [`build_model_against`], for the given model id.
     /// The region and the credentials are the same.
+    // aws-config 1.14.0 deprecates v2026_11_17. The pin stays on purpose;
+    // SMA-936 tracks the move to v2026_12_14.
+    #[allow(deprecated)]
     fn build_model_against_id(
         base_url: &str,
         model_id: &str,

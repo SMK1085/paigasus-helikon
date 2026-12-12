@@ -206,7 +206,7 @@ impl Model for BedrockModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aws_config::{BehaviorVersion, Region};
+    use aws_config::Region;
     use futures_core::stream::BoxStream;
     use std::collections::HashMap;
 
@@ -247,7 +247,7 @@ mod tests {
             .build()
             .expect("tokio runtime");
         rt.block_on(async {
-            let sdk_cfg = aws_config::defaults(BehaviorVersion::v2026_11_17())
+            let sdk_cfg = aws_config::defaults(crate::builder::pinned_behavior_version())
                 .region(Region::new("us-east-1"))
                 .test_credentials()
                 .load()
@@ -524,7 +524,7 @@ mod tests {
                 return;
             }
         };
-        let cfg = aws_config::defaults(BehaviorVersion::v2026_11_17())
+        let cfg = aws_config::defaults(crate::builder::pinned_behavior_version())
             .load()
             .await;
         let model = BedrockModel::converse(&arn)
