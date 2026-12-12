@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01P5jY49P67kXCLC6jSbeyhH",
+  "agent_id": "aa0b23915393e5525",
+  "task_description": "Gate Bedrock native_output live tests",
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 81980,
+    "cache_read_tokens": 450145,
+    "output_tokens": 3934,
+    "api_call_count": 7
+  },
+  "started_at": "2026-12-12T11:42:33.947564+01:00",
+  "completed_at": "2026-12-12T11:43:33.46503+01:00"
+}
