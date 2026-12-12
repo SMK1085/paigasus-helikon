@@ -724,13 +724,56 @@ The API's own limits decide the rest (R2.5.1).
 
 A copy of a branch into a product combination counts its nodes, the same as a `$ref` copy.
 
-**Depth bound.** The steps recurse on the input. Step 0 therefore stops with the error `size` at a
-node whose depth on the walk path is above 256. The depth counts the nested subschema positions and
-the `$ref` targets, with the root at depth 1. Without this bound, a long `$ref` chain overflows the
-stack before the runaway guard starts. Known limit: the bound keeps step 0 safe. It does not make
-every later step safe. In a debug build on a 2 MiB thread stack, a chain of about 54 ref
-compositions, or a nesting of about 128 to 256 inline levels, still overflows the stack in steps 2
-to 8. The owner decides the fix (R2.10, item 13).
+**Depth bound.** The steps recurse on the input, and a stack overflow aborts the process: no
+error can catch it. Three bounds therefore keep each step inside a 2 MiB thread stack (the default
+stack of a spawned thread and of a Tokio worker), also in a debug build. Each bound gives the error
+`size` at the input pointer of the node where it stops, before any request. These bounds are not
+the runaway guard: the guard counts created nodes, and its error is always at `#`.
+
+1. **JSON depth.** Step 0 gives `size` for an object or array in the input that is nested deeper
+   than 128 levels, with the root at 1. The check covers every value, also outside the subschema
+   positions (for example a deep `default` or an unreferenced `$defs` entry), because the steps
+   copy, compare and drop `serde_json` values with a recursion. The check uses a loop.
+   `serde_json::from_str` accepts at most 127 levels, so a parsed input always passes.
+2. **Walk depth.** Step 0 gives `size` at a node whose depth on the walk path is above 256. The
+   depth counts the nested subschema positions and the `$ref` targets, with the root at depth 1.
+   The walk keeps the height of each finished target. When a path reaches a finished target, the
+   height counts on that path too, and a path that it makes too deep is walked again to find the
+   node. So the bound applies to the input with each `$ref` replaced by its target, and the node
+   trees of the later steps are not deeper. The search in `then` and `else` uses a loop.
+3. **Stack budget.** Each recursive function of steps 1 to 8 (`parse`, `walk`, `children`,
+   `settle`, `fold`, `distribute`, `combine`, `both`, the read of a `$ref` target, the step 2
+   walk and `visit`) counts a fixed frame size while it runs. The sum is per thread, so the
+   nested steps (a target that is read inside a merge inside step 2) add up. The transform gives
+   `size` when the sum goes above 1 MiB. Each frame size is the largest stack that a debug build
+   uses for that function, measured on aarch64 macOS. A release build uses less. The other
+   1 MiB is for the caller, for the frames that are not counted (`to_value`, step 9, and the
+   copies and drops of nodes and values, each bounded by item 1, item 2 or a counted recursion), and
+   for a compiler that makes larger frames.
+
+The step 2 walk inlines a chain of aliases (a target that is a plain `$ref` again) in a loop, so
+the alias chain of a review finding (each target finished before, then one `allOf` member that
+inlines the whole chain) is bounded by item 2 and uses no stack for each alias.
+
+Each bound is a function of these constants only, so it is the same on each platform. The tests
+run the deepest accepted input of each recursion on a 2 MiB thread, and one more level gives
+`size`:
+
+| Input (one level) | Accepted levels | Bound that stops the next level |
+| --- | --- | --- |
+| Nested objects (`properties`) | 63 | JSON depth |
+| Nested `items` | 67 | Stack budget |
+| Nested `allOf` or `anyOf` in a property | 62 | Stack budget |
+| A merge of two nested objects | 41 | Stack budget |
+| A flattened `anyOf` in each branch | 31 | Stack budget |
+| A chain of `$ref` beside `description` | 34 | Stack budget |
+| A chain of property `$ref` beside `description` | 22 | Stack budget |
+| A chain of objects under a root that is not an object (each `$ref` inlined) | 108 | Stack budget |
+| A chain of aliases | 253 | Walk depth |
+
+A struct with a documented field of a struct type is a property `$ref` beside `description`, so a
+schema with more than 22 such levels gives `size`. A plain property `$ref` is kept in `$defs`, so
+it uses no stack for each level: the 40-level shared-definition test schema passes.
 
 **Step 0. Check the input.** Walk the reachable input one time, from the root, through the
 positions above and through `$ref` targets. Give the R2.5 errors that the input shows directly:
@@ -896,7 +939,7 @@ The list is exhaustive for the current design. A builder adds a keyword only wit
 | `unevaluatedProperties` | A value other than `false` (case 35 rejects the keyword); `false` that step 9 still finds (R2.4) | Use a struct |
 | `const` / `enum` | An object or array value (case 11) | Use a scalar tag |
 | `$ref` | Recursive, not local, does not resolve; also `$anchor`, `$dynamicRef`, `$recursiveRef`, a non-root `$id` | Use a non-recursive type |
-| `size` | The runaway guard (100 000 created nodes) stops the transform, or the step 0 walk is deeper than 256 (R2.4) | Make the output type smaller |
+| `size` | The runaway guard (100 000 created nodes) stops the transform (pointer `#`); or the input nests JSON deeper than 128, the step 0 walk is deeper than 256, or the steps go above the stack budget (R2.4, depth bound; pointer at the node) | Make the output type smaller |
 | `prefixItems`, `items` as an array, `additionalItems`, `unevaluatedItems` | Any value (tuples). `[T; N]` is not an error (see below) | Use a struct or `Vec<T>` |
 | `contains`, `minContains`, `maxContains` | Any value | Remove the constraint |
 | `dependentRequired`, `dependentSchemas`, `dependencies` | Any value (case 23 rejects `dependentRequired`) | Remove the constraint |
@@ -1229,13 +1272,20 @@ runners. Copy the results into R2.1.
       removes (the entry still gets the entry rules, and a valid one stays in `$defs`);
     - two different `pattern` values merged before a later `allOf` member removes `string` (the
       result depends on the member order).
-13. **Open: stack depth of steps 2 to 8.** Step 0 stops a walk deeper than 256 (R2.4, depth bound).
-    The later steps use more stack for each level. Measured in a debug build on a 2 MiB thread: a
-    chain of about 54 ref compositions (`$ref` beside a `description`), about 128 to 256 inline
-    levels, or a merge of two objects about 64 to 128 levels deep overflows the stack. A lower
-    step 0 bound would reject the 40-level shared-definition test schema. The owner chooses a fix:
-    a separate bound for inlined refs, a transform thread with a larger stack, or less stack per
-    level.
+13. **Resolved: stack depth of steps 1 to 9.** Before the fix, step 0 stopped a walk deeper than
+    256, but the later steps used more stack for each level. Measured in a debug build on a 2 MiB
+    thread: 77 links of `$ref` beside `description`, 53 links of a property `$ref` beside
+    `description`, about 170 inline levels, a merge of two objects 91 levels deep, or 85 levels
+    of a flattened `anyOf` overflowed the stack. `parse` alone overflowed at 243 levels. Step 0
+    also skipped a finished target, so a chain of aliases that earlier properties finished passed
+    step 0 at any length, and step 2 then inlined it with one recursion for each alias (a review
+    finding). A `then` with a long `$ref` chain and a deep `default` value overflowed too.
+    The fix is the depth bound of R2.4: a JSON depth of 128, a walk depth of 256 that counts
+    finished targets again, a stack budget of 1 MiB for steps 1 to 8, and a loop for the alias
+    chains of step 2 and for the search in `then` and `else`. A lower step 0 bound alone was not
+    chosen, because it would reject the 40-level shared-definition test schema. A transform thread
+    with a larger stack was not chosen, because the bounds work without a thread, a spawn per
+    request, or a dependency on the async runtime.
 
 **Controller rulings during the implementation** (they changed the text above):
 
