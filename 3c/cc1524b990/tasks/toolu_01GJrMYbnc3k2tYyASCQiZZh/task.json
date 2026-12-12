@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01GJrMYbnc3k2tYyASCQiZZh",
+  "agent_id": "a3b72f18151cc83e3",
+  "task_description": "Review the CodeRabbit-round fixes",
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 97215,
+    "cache_read_tokens": 400400,
+    "output_tokens": 4093,
+    "api_call_count": 6
+  },
+  "started_at": "2026-12-12T03:01:31.413069+01:00",
+  "completed_at": "2026-12-12T03:02:19.952269+01:00"
+}

@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01LBstHdnXSx96zLRJ6hLMWq",
+  "agent_id": "a309a0061d9d6f8f2",
+  "task_description": "Review the stack-depth fix",
+  "token_usage": {
+    "input_tokens": 76,
+    "cache_creation_tokens": 151110,
+    "cache_read_tokens": 4672804,
+    "output_tokens": 34787,
+    "api_call_count": 38
+  },
+  "started_at": "2026-12-12T04:57:51.15438+01:00",
+  "completed_at": "2026-12-12T05:04:24.947738+01:00"
+}

@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01WmBu7usk31RCV19HSve7Xm",
+  "agent_id": "aaec6a994d3a641fb",
+  "task_description": "Triage and fix CodeRabbit round",
+  "token_usage": {
+    "input_tokens": 158,
+    "cache_creation_tokens": 251026,
+    "cache_read_tokens": 14439078,
+    "output_tokens": 72965,
+    "api_call_count": 79
+  },
+  "started_at": "2026-12-12T02:45:57.540595+01:00",
+  "completed_at": "2026-12-12T03:01:16.133564+01:00"
+}

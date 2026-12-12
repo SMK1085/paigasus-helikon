@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_014yvJpYhQ2PR8bVnn2gVkq4",
+  "agent_id": "a24b0fd4aa529b5b0",
+  "task_description": "Document the depth limit",
+  "token_usage": {
+    "input_tokens": 22,
+    "cache_creation_tokens": 94525,
+    "cache_read_tokens": 845667,
+    "output_tokens": 5078,
+    "api_call_count": 11
+  },
+  "started_at": "2026-12-12T05:04:38.029442+01:00",
+  "completed_at": "2026-12-12T05:06:13.158894+01:00"
+}

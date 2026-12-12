@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01DZHiyEed8mbvrQVrGjvwyc",
+  "agent_id": "a5c7be87064257e8f",
+  "task_description": "Fix the stack-depth crash class",
+  "token_usage": {
+    "input_tokens": 168,
+    "cache_creation_tokens": 293089,
+    "cache_read_tokens": 17486615,
+    "output_tokens": 141166,
+    "api_call_count": 84
+  },
+  "started_at": "2026-12-12T04:27:11.500765+01:00",
+  "completed_at": "2026-12-12T04:57:32.455012+01:00"
+}
