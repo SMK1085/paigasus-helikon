@@ -9,6 +9,11 @@
 
 set -euo pipefail
 
+# Keep the git commands on the fixture repository. A caller such as a git hook
+# can set these variables, and `git -C` does not override them. The check runs
+# as a child process, so it inherits the cleared environment.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 script="${repo_root}/scripts/check-native-schema-sync.sh"
 
@@ -71,6 +76,10 @@ expect "a tracked file on one side fails" "${fixture}" 1
 make_fixture "${fixture}"
 echo "pub fn scratch() {}" > "${fixture}/${bedrock}/native_schema/scratch.rs"
 expect "an untracked file on one side is ignored" "${fixture}" 0
+
+make_fixture "${fixture}"
+rm "${fixture}/${anthropic}/native_schema/a.rs" "${fixture}/${bedrock}/native_schema/a.rs"
+expect "a tracked file that is missing on both sides fails" "${fixture}" 1
 
 if [[ "${failures}" -ne 0 ]]; then
   echo "${failures} self-test case(s) failed" >&2

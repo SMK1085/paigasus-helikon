@@ -17,7 +17,8 @@
 # Set NATIVE_SCHEMA_SYNC_ROOT to run the check on another git work tree. The
 # self-test does this.
 #
-# Exit codes: 0 in sync, 1 a difference (the diff goes to stdout).
+# Exit codes: 0 in sync, 1 a difference (the diff goes to stdout) or a tracked
+# file that cannot be read.
 set -euo pipefail
 
 root="${NATIVE_SCHEMA_SYNC_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -50,12 +51,21 @@ strip() {
   sed -e '/^[[:space:]]*\/\/!/d' "$1"
 }
 
+# Strip into files, not process substitutions: the exit status of a process
+# substitution is lost, so a file that sed cannot read would compare as empty.
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
 status=0
 count=0
 while IFS= read -r file; do
   count=$((count + 1))
-  if ! diff -u --label "$anthropic/$file" --label "$bedrock/$file" \
-    <(strip "$anthropic/$file") <(strip "$bedrock/$file"); then
+  if ! strip "$anthropic/$file" > "$tmp/a" || ! strip "$bedrock/$file" > "$tmp/b"; then
+    echo "error: cannot read $file in one or both copies (a tracked file is missing?)" >&2
+    status=1
+    continue
+  fi
+  if ! diff -u --label "$anthropic/$file" --label "$bedrock/$file" "$tmp/a" "$tmp/b"; then
     status=1
   fi
 done <<< "$anthropic_files"
