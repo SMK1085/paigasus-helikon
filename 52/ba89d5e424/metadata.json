@@ -1,0 +1,44 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "52ba89d5e424",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-848-anthropic-provider-sends-a-forced",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-anthropic/src/translate/native_schema.rs",
+    "crates/paigasus-helikon-providers-anthropic/src/translate/native_schema/error.rs",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/native_schema.rs",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/native_schema/error.rs",
+    "docs/superpowers/specs/2026-12-10-sma-848-anthropic-forced-tool-choice-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/52/ba89d5e424/0/metadata.json",
+      "transcript": "/52/ba89d5e424/0/full.jsonl",
+      "compact_transcript": "/52/ba89d5e424/0/transcript.jsonl",
+      "content_hash": "/52/ba89d5e424/0/content_hash.txt",
+      "prompt": "/52/ba89d5e424/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 32,
+    "cache_creation_tokens": 16594,
+    "cache_read_tokens": 3115874,
+    "output_tokens": 9179,
+    "api_call_count": 16
+  },
+  "redaction": {
+    "replacements": 789,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 16,
+      "credentialed_uri": 0,
+      "entropy": 771,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
