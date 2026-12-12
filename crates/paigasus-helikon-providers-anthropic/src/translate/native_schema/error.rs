@@ -54,12 +54,16 @@ pub(super) const MAX_JSON_DEPTH: usize = 128;
 
 /// The stack budget of steps 1 to 8, in bytes. Each recursive function of these steps counts its
 /// frame size ([`frame`]) while it runs, and the transform gives `size` at the node of the frame
-/// that goes above the budget. The budget is half of a 2 MiB thread stack (the default stack of a
-/// spawned thread and of a Tokio worker). Step 0 is not counted here. Its walk depth is bounded
-/// separately by [`MAX_DEPTH`], and at that bound it uses about as much stack again. The caller
-/// keeps about 0.8 to 0.9 MiB in each step. That headroom is also for the frames that are not
-/// counted and for a compiler that makes larger frames. A frame that is not counted is small, and
-/// its depth is bounded by [`MAX_DEPTH`], [`MAX_JSON_DEPTH`] or a counted recursion.
+/// that goes above the budget. The budget is measured against the transform's own thread, not
+/// against the thread of the caller: `native_output_schema` runs the transform on a thread with an
+/// 8 MiB stack. The budget is also half of a 2 MiB thread stack (the default stack of a spawned
+/// thread and of a Tokio worker), and the tests run each deep input at the budget on a 2 MiB
+/// thread. When the 8 MiB thread cannot start, the transform runs on the caller's thread, and this
+/// margin then applies. Step 0 is not counted here. Its walk depth is bounded separately by
+/// [`MAX_DEPTH`], and at that bound it uses about as much stack again. On a 2 MiB thread, about 0.8
+/// to 0.9 MiB stays free in each step. That headroom is also for the frames that are not counted
+/// and for a compiler that makes larger frames. A frame that is not counted is small, and its depth
+/// is bounded by [`MAX_DEPTH`], [`MAX_JSON_DEPTH`] or a counted recursion.
 pub(super) const STACK_BUDGET: usize = 1 << 20;
 
 /// The frame size of each recursive function of steps 1 to 8, in bytes. Each value is the largest

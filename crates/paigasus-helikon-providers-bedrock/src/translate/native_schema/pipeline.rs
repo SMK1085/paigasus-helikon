@@ -828,6 +828,60 @@ pub(super) mod tests {
         }
     }
 
+    /// Run `f` on a scoped thread with a stack of `bytes`. A stack overflow aborts the test
+    /// process, so it cannot pass as a result.
+    fn on_stack<T: Send>(bytes: usize, f: impl FnOnce() -> T + Send) -> T {
+        std::thread::scope(|s| {
+            std::thread::Builder::new()
+                .stack_size(bytes)
+                .spawn_scoped(s, f)
+                .unwrap()
+                .join()
+                .unwrap()
+        })
+    }
+
+    #[test]
+    fn native_output_schema_does_not_use_the_stack_of_the_caller() {
+        // `native_output_schema` runs the transform on its own thread, so a caller with a small
+        // stack (the Windows main thread has 1 MiB) gets the same result as a 2 MiB thread. The
+        // inputs are the deepest inputs of the stack tests: each recursion at its bound, and one
+        // input that gives `size` for each recursion.
+        use super::super::native_output_schema;
+        for (name, n) in [
+            ("properties", 63),
+            ("items", 67),
+            ("allOf", 62),
+            ("anyOf", 62),
+            ("merge", 41),
+            ("distribute", 31),
+            ("ref composition", 34),
+            ("allOf $ref", 34),
+            ("property ref composition", 22),
+            ("inlined objects", 108),
+            ("alias", MAX_DEPTH - 3),
+            ("finished aliases", MAX_DEPTH - 4),
+            ("properties", 200),
+            ("items", 200),
+            ("allOf", 200),
+            ("anyOf", 200),
+            ("merge", 100),
+            ("distribute", 100),
+            ("ref composition", 100),
+            ("allOf $ref", 100),
+            ("property ref composition", 60),
+            ("finished aliases", 20_000),
+        ] {
+            let (_, input) = deep_inputs().into_iter().find(|(k, _)| *k == name).unwrap();
+            let input = input(n);
+            let expected = on_stack(2 << 20, || transform(&input));
+            let small = on_stack(256 << 10, || native_output_schema(&input));
+            assert_eq!(small, expected, "{name} {n}");
+            // `serde_json` drops a value with a recursion, so the input is not dropped.
+            std::mem::forget(input);
+        }
+    }
+
     #[test]
     fn the_stack_budget_is_free_after_each_transform() {
         use super::super::error::Frame;

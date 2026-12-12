@@ -48,14 +48,38 @@ pub(crate) use error::UnsupportedSchema;
 pub(crate) use error::ERROR_PREFIX;
 pub(crate) use pipeline::NativeSchema;
 
+/// The stack size of the thread that runs the transform, in bytes: 8 MiB.
+///
+/// The stack budget of the transform ([`error::STACK_BUDGET`]) is measured against this thread,
+/// not against the thread of the caller. The caller can be the Windows main thread (1 MiB) or a
+/// current-thread Tokio runtime, and a deep schema would overflow that stack. A stack overflow
+/// aborts the process, so the error `size` would never come.
+const TRANSFORM_STACK_SIZE: usize = 8 << 20;
+
 /// Rewrite a raw JSON schema into the closed form that native structured output accepts.
+///
+/// The transform runs on a scoped thread with a stack of [`TRANSFORM_STACK_SIZE`], so the stack
+/// of the caller's thread does not decide whether a deep schema overflows. A panic on that thread
+/// is raised again on the caller's thread. When the thread cannot start, the transform runs on
+/// the caller's thread, as before: the stack budget then assumes a stack of at least 2 MiB.
 ///
 /// # Errors
 ///
 /// Returns [`UnsupportedSchema`] for a schema that has no closed form. Its message starts with
 /// [`error::ERROR_PREFIX`].
 pub(crate) fn native_output_schema(schema: &Value) -> Result<NativeSchema, UnsupportedSchema> {
-    pipeline::transform(schema)
+    std::thread::scope(|scope| {
+        let spawned = std::thread::Builder::new()
+            .name("helikon-native-schema".into())
+            .stack_size(TRANSFORM_STACK_SIZE)
+            .spawn_scoped(scope, || pipeline::transform(schema));
+        match spawned {
+            Ok(handle) => handle
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            Err(_) => pipeline::transform(schema),
+        }
+    })
 }
 
 #[cfg(test)]

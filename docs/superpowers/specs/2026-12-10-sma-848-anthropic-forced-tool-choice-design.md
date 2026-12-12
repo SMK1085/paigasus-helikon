@@ -739,10 +739,14 @@ The API's own limits decide the rest (R2.5.1).
 A copy of a branch into a product combination counts its nodes, the same as a `$ref` copy.
 
 **Depth bound.** The steps recurse on the input, and a stack overflow aborts the process: no
-error can catch it. Three bounds therefore keep each step inside a 2 MiB thread stack (the default
-stack of a spawned thread and of a Tokio worker), also in a debug build. Each bound gives the error
-`size` at the input pointer of the node where it stops, before any request. These bounds are not
-the runaway guard: the guard counts created nodes, and its error is always at `#`.
+error can catch it. The transform therefore runs on its own scoped thread with an 8 MiB stack, not
+on the caller's thread. The caller can be the Windows main thread (1 MiB) or a current-thread Tokio
+runtime. A panic on the transform thread is raised again on the caller's thread. When the thread
+cannot start, the transform runs on the caller's thread. Three bounds keep each step inside a
+2 MiB thread stack (the default stack of a spawned thread and of a Tokio worker), also in a debug
+build, so the transform thread has a large margin. Each bound gives the error `size` at the input
+pointer of the node where it stops, before any request. These bounds are not the runaway guard:
+the guard counts created nodes, and its error is always at `#`.
 
 1. **JSON depth.** Step 0 gives `size` for an object or array in the input that is nested deeper
    than 128 levels, with the root at 1. The check covers every value, also outside the subschema
@@ -759,11 +763,12 @@ the runaway guard: the guard counts created nodes, and its error is always at `#
    `settle`, `fold`, `distribute`, `combine`, `both`, the read of a `$ref` target, the step 2
    walk and `visit`) counts a fixed frame size while it runs. The sum is per thread, so the
    nested steps (a target that is read inside a merge inside step 2) add up. The transform gives
-   `size` when the sum goes above 1 MiB. Each frame size is the largest stack that a debug build
-   uses for that function, measured on aarch64 macOS. A release build uses less. The other
-   1 MiB is for the caller, for the frames that are not counted (`to_value`, step 9, and the
-   copies and drops of nodes and values, each bounded by item 1, item 2 or a counted recursion), and
-   for a compiler that makes larger frames.
+   `size` when the sum goes above 1 MiB. The budget is measured against the transform's own
+   thread, not the caller's thread. Each frame size is the largest stack that a debug build uses
+   for that function, measured on aarch64 macOS. A release build uses less. On a 2 MiB thread,
+   the other 1 MiB is for the frames below the transform, for the frames that are not counted
+   (`to_value`, step 9, and the copies and drops of nodes and values, each bounded by item 1,
+   item 2 or a counted recursion), and for a compiler that makes larger frames.
 
 The step 2 walk inlines a chain of aliases (a target that is a plain `$ref` again) in a loop, so
 the alias chain of a review finding (each target finished before, then one `allOf` member that
@@ -771,7 +776,8 @@ inlines the whole chain) is bounded by item 2 and uses no stack for each alias.
 
 Each bound is a function of these constants only, so it is the same on each platform. The tests
 run the deepest accepted input of each recursion on a 2 MiB thread, and one more level gives
-`size`:
+`size`. A further test calls the transform with these inputs from a thread with a 256 KiB stack,
+and gets the same results as on a 2 MiB thread:
 
 | Input (one level) | Accepted levels | Bound that stops the next level |
 | --- | --- | --- |
