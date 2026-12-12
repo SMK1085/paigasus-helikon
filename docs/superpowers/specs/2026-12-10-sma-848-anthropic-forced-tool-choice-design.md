@@ -738,7 +738,8 @@ adds each new name in the order in which it first appears in the later members. 
 of a node are the first member. Step 3 merges the plain properties before step 5 distributes the
 `anyOf` and `oneOf` sources. So the plain properties of all members come first, in the order of
 the members and of first appearance. The properties of a distributed `anyOf` or `oneOf` branch
-follow them. For example, `{"allOf":[{"anyOf":[{"properties":{"b":{}}}]},{"properties":{"a":{}}}]}`
+follow them. For example, an `allOf` with the members
+`{"anyOf":[{"properties":{"b":{"type":"string"}}}]}` and `{"properties":{"a":{"type":"string"}}}`
 gives `a, b`. The transform keeps the order in an `IndexMap`, so it does not
 depend on `preserve_order`: without it, `serde_json` sorts the input and the output keys, and the
 output does not change. The order does not change an equality: two nodes that differ only in the
