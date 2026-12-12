@@ -1,0 +1,17 @@
+{
+  "tool_use_id": "toolu_01GAPFPXT7oCptquUeTGpjDd",
+  "agent_id": "a40eee19816ab44a1",
+  "task_description": "Commit probe evidence and probe test",
+  "files": [
+    "crates/paigasus-helikon-providers-anthropic/src/translate/probe_evidence.rs"
+  ],
+  "token_usage": {
+    "input_tokens": 54,
+    "cache_creation_tokens": 121121,
+    "cache_read_tokens": 2540213,
+    "output_tokens": 16845,
+    "api_call_count": 26
+  },
+  "started_at": "2026-12-12T12:19:24.386868+01:00",
+  "completed_at": "2026-12-12T12:21:25.473526+01:00"
+}
