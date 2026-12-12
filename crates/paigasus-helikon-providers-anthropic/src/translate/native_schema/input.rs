@@ -11,15 +11,19 @@
 //! (not an array of strings) or `type` (not a type name or an array of type names). The error is
 //! at the node that holds the keyword. Step 9 would otherwise find these forms in the output and
 //! give the error `internal`, which names a bug.
+//!
+//! The walk also gives the error `size` at a node that is deeper than `MAX_DEPTH` on the walk
+//! path. The later steps recurse on the input too, so the bound keeps a long `$ref` chain from
+//! overflowing the stack.
 
 use std::collections::BTreeSet;
 
 use serde_json::{Map, Value};
 
 use super::error::{
-    UnsupportedSchema, REMEDY_COMPOSITION, REMEDY_CONDITION, REMEDY_CONSTRAINT, REMEDY_MAP,
-    REMEDY_NEVER, REMEDY_PROPERTY_NAMES, REMEDY_RECURSION, REMEDY_SCALAR_TAG, REMEDY_STRUCT,
-    REMEDY_TUPLE,
+    UnsupportedSchema, MAX_DEPTH, REMEDY_COMPOSITION, REMEDY_CONDITION, REMEDY_CONSTRAINT,
+    REMEDY_MAP, REMEDY_NEVER, REMEDY_PROPERTY_NAMES, REMEDY_RECURSION, REMEDY_SCALAR_TAG,
+    REMEDY_SIZE, REMEDY_STRUCT, REMEDY_TUPLE,
 };
 use super::node::TypeSet;
 
@@ -56,6 +60,7 @@ pub(super) fn check_input(root: &Value) -> Result<(), UnsupportedSchema> {
         // The root (`#`) is on the stack, so a `$ref` to `#` is recursive.
         stack: vec![String::new()],
         done: BTreeSet::new(),
+        depth: 0,
     };
     walker.walk(root, "")
 }
@@ -176,10 +181,24 @@ struct Walker<'a> {
     /// The targets that a walk finished without an error. Such a target reaches no cycle,
     /// so a second walk of it gives no error either.
     done: BTreeSet<String>,
+    /// The depth of the current node on the walk path, with the root at 1 ([`MAX_DEPTH`]).
+    depth: usize,
 }
 
 impl<'a> Walker<'a> {
+    /// Walk the node at `ptr`. A path deeper than [`MAX_DEPTH`] gives `size` at that node.
     fn walk(&mut self, node: &'a Value, ptr: &str) -> Result<(), UnsupportedSchema> {
+        if self.depth >= MAX_DEPTH {
+            return Err(UnsupportedSchema::new("size", ptr, REMEDY_SIZE));
+        }
+        self.depth += 1;
+        let r = self.node(node, ptr);
+        self.depth -= 1;
+        r
+    }
+
+    /// The checks of one node and the walk of its subschemas.
+    fn node(&mut self, node: &'a Value, ptr: &str) -> Result<(), UnsupportedSchema> {
         let m = match node {
             Value::Object(m) => m,
             Value::Bool(_) => return Ok(()),
@@ -328,7 +347,8 @@ fn is_complex(v: &Value) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
+    use super::super::error::MAX_DEPTH;
     use super::*;
     use serde_json::json;
 
@@ -623,5 +643,35 @@ mod tests {
         defs.insert("D40".into(), json!({"type":"string"}));
         let s = json!({"type":"object","properties":{"x":{"$ref":"#/$defs/D0"}},"$defs":defs});
         assert!(check_input(&s).is_ok());
+    }
+
+    /// A root with the property `r` and a chain of `n` plain alias entries: `D0` refers to `D1`,
+    /// and so on, and `Dn` is a string. The step 0 walk of `Dk` is at depth `k + 3`.
+    pub(in crate::translate::native_schema) fn alias_chain(n: usize) -> Value {
+        let mut defs = serde_json::Map::new();
+        for i in 0..n {
+            defs.insert(
+                format!("D{i}"),
+                json!({ "$ref": format!("#/$defs/D{}", i + 1) }),
+            );
+        }
+        defs.insert(format!("D{n}"), json!({"type":"string"}));
+        json!({"type":"object","properties":{"r":{"$ref":"#/$defs/D0"}},"$defs":defs})
+    }
+    #[test]
+    fn step0_long_alias_chain_gives_size_error_and_no_stack_overflow() {
+        // Without the bound, each alias adds walk frames until the stack overflows.
+        assert_eq!(
+            err(alias_chain(20_000)),
+            ("size", format!("/$defs/D{}", MAX_DEPTH - 2))
+        );
+    }
+    #[test]
+    fn step0_alias_chain_at_the_depth_bound_passes() {
+        assert!(check_input(&alias_chain(MAX_DEPTH - 3)).is_ok());
+        assert_eq!(
+            err(alias_chain(MAX_DEPTH - 2)),
+            ("size", format!("/$defs/D{}", MAX_DEPTH - 2))
+        );
     }
 }

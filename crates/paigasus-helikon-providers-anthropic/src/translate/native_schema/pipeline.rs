@@ -573,4 +573,20 @@ mod tests {
             ("additionalProperties", "#")
         );
     }
+
+    #[test]
+    fn alias_chain_at_the_depth_bound_passes_every_step() {
+        // The longest chain that step 0 accepts must not overflow the stack of a test thread
+        // (2 MiB) in the later steps either. A longer chain gives `size` in step 0.
+        use super::super::error::MAX_DEPTH;
+        use super::super::input::tests::alias_chain;
+        let out = t(&alias_chain(MAX_DEPTH - 3));
+        assert_eq!(
+            out.schema,
+            json!({"type":"object","properties":{"r":{"$ref":"#/$defs/D0"}},
+                "additionalProperties":false,"$defs":{"D0":{"type":"string"}}})
+        );
+        let e = transform(&alias_chain(20_000)).unwrap_err();
+        assert_eq!(e.keyword, "size");
+    }
 }

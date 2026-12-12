@@ -39,6 +39,11 @@ pub(super) const REMEDY_INTERNAL: &str = "Report a bug.";
 /// The maximum number of nodes that the transform creates (R2.4, runaway guard).
 pub(super) const MAX_CREATED_NODES: usize = 100_000;
 
+/// The maximum depth of the step 0 walk: the nested subschema positions and `$ref` targets on one
+/// path, with the root at depth 1. A deeper input gives `size`. The steps recurse on the input, so
+/// without this bound a long `$ref` chain overflows the stack before the runaway guard starts.
+pub(super) const MAX_DEPTH: usize = 256;
+
 /// A schema that native structured output cannot accept (R2.5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct UnsupportedSchema {
