@@ -24,6 +24,19 @@ use crate::family::ModelFamily;
 use crate::policy::{ForcedChoicePolicy, OutputPath};
 use crate::settings::{Effort, ExtendedThinking, ReasoningFields};
 
+// ── Pinned AWS SDK behavior version ───────────────────────────────────────────
+
+/// Returns the AWS SDK behavior version that this crate pins.
+///
+/// The pin is `BehaviorVersion::v2026_11_17()` on purpose, so that a
+/// dependency update cannot change the SDK behavior. aws-config 1.14.0 marks
+/// this version as deprecated, so the call allows the `deprecated` lint.
+/// SMA-936 tracks the move to `v2026_12_14` and its new default identity cache.
+#[allow(deprecated)]
+pub(crate) fn pinned_behavior_version() -> aws_config::BehaviorVersion {
+    aws_config::BehaviorVersion::v2026_11_17()
+}
+
 // ── BuildError ────────────────────────────────────────────────────────────────
 
 /// Errors that can occur while building a [`crate::BedrockModel`].
@@ -116,7 +129,7 @@ pub(crate) fn offline_client() -> Client {
         .build()
         .expect("tokio runtime");
     rt.block_on(async {
-        let sdk_cfg = aws_config::defaults(aws_config::BehaviorVersion::v2026_11_17())
+        let sdk_cfg = aws_config::defaults(crate::builder::pinned_behavior_version())
             .region(Region::new("us-east-1"))
             .test_credentials()
             .load()
@@ -490,7 +503,7 @@ impl crate::BedrockModel {
     /// use paigasus_helikon_providers_bedrock::BedrockModel;
     /// # async fn f() -> Result<(), Box<dyn std::error::Error>> {
     /// let model = BedrockModel::converse("global.anthropic.claude-sonnet-5-5")
-    ///     .sdk_config(&aws_config::defaults(aws_config::BehaviorVersion::v2026_11_17())
+    ///     .sdk_config(&aws_config::defaults(crate::builder::pinned_behavior_version())
     ///         .load().await)
     ///     .build()?;
     /// # Ok(()) }
@@ -530,7 +543,7 @@ impl crate::BedrockModel {
         model_id: impl Into<String>,
         region: Option<impl Into<Region>>,
     ) -> Result<Self, BuildError> {
-        let mut loader = aws_config::defaults(aws_config::BehaviorVersion::v2026_11_17());
+        let mut loader = aws_config::defaults(crate::builder::pinned_behavior_version());
         if let Some(r) = region {
             loader = loader.region(r.into());
         }
@@ -590,7 +603,7 @@ mod tests {
             .build()
             .expect("tokio runtime");
         rt.block_on(async {
-            let sdk_cfg = aws_config::defaults(aws_config::BehaviorVersion::v2026_11_17())
+            let sdk_cfg = aws_config::defaults(crate::builder::pinned_behavior_version())
                 .region(Region::new("eu-west-1"))
                 .test_credentials()
                 .load()
@@ -675,7 +688,7 @@ mod tests {
             .build()
             .expect("tokio runtime");
         rt.block_on(async {
-            let sdk_cfg = aws_config::defaults(aws_config::BehaviorVersion::v2026_11_17())
+            let sdk_cfg = aws_config::defaults(crate::builder::pinned_behavior_version())
                 .region(Region::new("eu-west-1"))
                 .test_credentials()
                 .load()

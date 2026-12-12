@@ -148,6 +148,9 @@ pub fn decode_frames(raw: &[u8]) -> Vec<(String, Vec<u8>)> {
 /// header back off the server, which is the only thing that distinguishes a
 /// signed request from an unsigned one here.
 #[cfg(test)]
+// aws-config 1.14.0 deprecates v2026_11_17. The pin stays on purpose;
+// SMA-936 tracks the move to v2026_12_14.
+#[allow(deprecated)]
 fn build_bedrock_model_against(base_url: &str) -> paigasus_helikon_providers_bedrock::BedrockModel {
     use aws_sdk_bedrockruntime::config::{Credentials, SharedCredentialsProvider};
 

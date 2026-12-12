@@ -1519,7 +1519,7 @@ mod tests {
             .build()
             .expect("tokio rt");
         let client = rt.block_on(async {
-            let sdk_cfg = aws_config::defaults(aws_config::BehaviorVersion::v2026_11_17())
+            let sdk_cfg = aws_config::defaults(crate::builder::pinned_behavior_version())
                 .region(aws_config::Region::new("us-east-1"))
                 .test_credentials()
                 .load()
@@ -1647,7 +1647,7 @@ mod tests {
             .build()
             .expect("tokio rt");
         let client = rt.block_on(async {
-            let sdk_cfg = aws_config::defaults(aws_config::BehaviorVersion::v2026_11_17())
+            let sdk_cfg = aws_config::defaults(crate::builder::pinned_behavior_version())
                 .region(aws_config::Region::new("us-east-1"))
                 .test_credentials()
                 .load()

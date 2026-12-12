@@ -62,7 +62,7 @@ async fn make_model(
     effort: Option<Effort>,
     beta: Option<&str>,
 ) -> BedrockModel {
-    let sdk = aws_config::defaults(aws_config::BehaviorVersion::v2026_11_17())
+    let sdk = aws_config::defaults(crate::builder::pinned_behavior_version())
         .load()
         .await;
     let mut builder = BedrockModel::converse(id)
