@@ -283,6 +283,8 @@ fn distribute(
             pointers.push(origins[k][i].as_str());
             // An `Any` branch is the identity.
             if b.mark != Mark::Any && r.mark != Mark::Never {
+                // The copy of the branch is a set of created nodes too.
+                budget.add(b.count())?;
                 r = merge(r, b.clone(), &origin, defs, budget)?;
             }
         }
@@ -719,6 +721,21 @@ mod tests {
         let (v, removed) = n5(s).unwrap();
         assert_eq!(v["anyOf"].as_array().unwrap().len(), 4096);
         assert!(removed.is_empty());
+    }
+    #[test]
+    fn guard_counts_each_copy_of_a_large_branch() {
+        // A product of 255 copies a branch of 2 001 nodes into each combination: about 510 000
+        // created nodes. The product alone is far under the guard.
+        let big: serde_json::Map<String, Value> = (0..2000)
+            .map(|i| (format!("p{i}"), json!({"type":"string"})))
+            .collect();
+        let small: Vec<Value> = (0..255)
+            .map(|i| json!({"properties":{format!("q{i}"):{"type":"string"}}}))
+            .collect();
+        let s = json!({"type":"object","allOf":[
+            {"anyOf":[{"properties":big}]},{"anyOf":small}]});
+        // Do not print the output on a failure: it is about 20 MB.
+        assert_eq!(n5(s).map(|_| ()).unwrap_err(), ("size", "#".into()));
     }
     #[test]
     fn nested_branch_with_all_branches_removed_is_removed() {
