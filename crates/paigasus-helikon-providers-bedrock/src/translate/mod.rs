@@ -195,6 +195,8 @@ fn build_inference_config(req: &ModelRequest, cfg: &Config) -> Option<InferenceC
 ///   followed by the keyword, the pointer into the schema and a remedy. The
 ///   remedy is to change the output type, for example to use `Vec<Entry>` with
 ///   a key field in place of a map.
+///   A type that nests too deeply gives the keyword `size`, with a pointer. The
+///   remedy is to make the type smaller or less deeply nested.
 /// - Reserved tool name (`paigasus_structured_output` or the legacy `__paigasus_structured_output__` used by the caller).
 /// - `ResponseFormat::JsonSchema`/`JsonObject` combined with `ToolChoice::Tool` (conflict).
 /// - `ResponseFormat::JsonSchema`/`JsonObject` combined with `ToolChoice::None` (conflict).
