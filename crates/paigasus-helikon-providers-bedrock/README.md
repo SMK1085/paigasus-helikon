@@ -150,7 +150,7 @@ A schema that has no closed form gives an early error. The error comes before an
 
 The crate logs two notices with `warn!`, each one time for each handle. The first notice says that the rewrite removed branches that accept no value. The second says that the rewrite closed an object that declares no properties, so it accepts only `{}`. Both notices list the pointers into the input schema.
 
-Bedrock has grammar limits. It counts them over the whole schema. The limits below were probed on the direct Anthropic API and on Bedrock on 2026-12-12. Both gave the same verdicts. Bedrock returns a `ValidationException` when a request goes over a limit. The text of that error is from Bedrock. The crate does not check the limits.
+Bedrock has grammar limits. It counts them over the whole schema. The limits below were probed on the direct Anthropic API on 2026-12-11 and on Bedrock on 2026-12-12. Both gave the same verdicts. Bedrock returns a `ValidationException` when a request goes over a limit. The text of that error is from Bedrock. The crate does not check the limits.
 
 - 16 properties with a union type. `Option<T>` is a union.
 - 24 optional properties.

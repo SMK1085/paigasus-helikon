@@ -297,9 +297,9 @@ property that the schema does not declare. It also accepts a value that matches
 more than one `oneOf` branch. The agent loop only checks that the result
 deserializes into the output type. Bedrock has grammar limits: 16 properties
 with a union type (`Option<T>` counts), 24 optional properties, the grammar
-size and 10 000 subschemas. Probes on 2026-12-12 gave the same limits on
-the direct Anthropic API and on Bedrock. Bedrock returns a `ValidationException` when you go
-over one. A flattened enum copies the parent fields into each variant. The
+size and 10 000 subschemas. Probes gave the same limits on the direct
+Anthropic API (2026-12-11) and on Bedrock (2026-12-12). Bedrock returns a
+`ValidationException` when you go over one. A flattened enum copies the parent fields into each variant. The
 provider also inlines a struct at each use when its reference has an annotation
 beside it, for example a field with a doc comment. Each copy counts toward the
 limits.
