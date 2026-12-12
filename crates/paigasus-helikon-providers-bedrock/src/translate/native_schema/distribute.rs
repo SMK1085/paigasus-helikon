@@ -40,7 +40,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 
 use super::error::{
-    Budget, UnsupportedSchema, REMEDY_ANY, REMEDY_COMPOSITION, REMEDY_SIZE, REMEDY_STRUCT,
+    frame, Budget, Frame, UnsupportedSchema, REMEDY_ANY, REMEDY_COMPOSITION, REMEDY_SIZE,
+    REMEDY_STRUCT,
 };
 use super::merge::merge;
 use super::node::{Mark, Node, Source, ANNOTATIONS};
@@ -128,6 +129,7 @@ fn walk(
     budget: &mut Budget,
     report: &mut Report,
 ) -> Result<Node, UnsupportedSchema> {
+    let _frame = Frame::enter(frame::WALK, &n.origin)?;
     let n = children(n, defs, budget, report)?;
     settle(n, pos, defs, budget, report)
 }
@@ -140,6 +142,7 @@ fn children(
     budget: &mut Budget,
     report: &mut Report,
 ) -> Result<Node, UnsupportedSchema> {
+    let _frame = Frame::enter(frame::CHILDREN, &n.origin)?;
     let mut n = n;
     if let Some(props) = n.properties.take() {
         let mut out = BTreeMap::new();
@@ -172,6 +175,7 @@ fn settle(
     budget: &mut Budget,
     report: &mut Report,
 ) -> Result<Node, UnsupportedSchema> {
+    let _frame = Frame::enter(frame::SETTLE, &n.origin)?;
     let mut n = n;
     if !n.all_of.is_empty() {
         n = fold(n, defs, budget)?;
@@ -194,6 +198,7 @@ fn settle(
 
 /// Step 3 at one node: fold the own keywords of `n` and then each `allOf` member, in input order.
 fn fold(n: Node, defs: &mut Defs<'_>, budget: &mut Budget) -> Result<Node, UnsupportedSchema> {
+    let _frame = Frame::enter(frame::FOLD, &n.origin)?;
     let mut n = n;
     let members = mem::take(&mut n.all_of);
     if n.mark == Mark::Schema && n.only_annotations() {
@@ -215,6 +220,7 @@ fn distribute(
     budget: &mut Budget,
     report: &mut Report,
 ) -> Result<Node, UnsupportedSchema> {
+    let _frame = Frame::enter(frame::DISTRIBUTE, &n.origin)?;
     let mut p = n;
     let origin = p.origin.clone();
     let mut sources = mem::take(&mut p.any_of);
@@ -701,7 +707,7 @@ mod tests {
     fn product_guard_stops_before_any_merge() {
         let forty = |k: &str| json!({"anyOf":(0..40).map(|i| json!({"properties":{format!("{k}{i}"):{"type":"string"}}})).collect::<Vec<_>>()});
         let s = json!({"type":"object","allOf":[forty("a"), forty("b")]}); // 1 600 branches
-        let root = crate::translate::native_schema::node::parse(&s, &s, "#", false);
+        let root = crate::translate::native_schema::node::parse(&s, &s, "#", false).unwrap();
         let mut budget = Budget::new();
         budget.add(MAX_CREATED_NODES - 1000).unwrap();
         let e = normalize(
@@ -973,7 +979,7 @@ mod tests {
     #[test]
     fn normalize_leaves_no_flattened_node() {
         let s = flat(json!([{"properties":{"x":{"type":"string"}}},{}]));
-        let root = crate::translate::native_schema::node::parse(&s, &s, "#", false);
+        let root = crate::translate::native_schema::node::parse(&s, &s, "#", false).unwrap();
         let mut defs = Defs::new(&s, false);
         let mut report = Report::default();
         let n = normalize(root, &mut defs, &mut Budget::new(), &mut report).unwrap();

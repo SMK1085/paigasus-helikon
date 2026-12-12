@@ -13,17 +13,20 @@
 //! give the error `internal`, which names a bug.
 //!
 //! The walk also gives the error `size` at a node that is deeper than `MAX_DEPTH` on the walk
-//! path. The later steps recurse on the input too, so the bound keeps a long `$ref` chain from
-//! overflowing the stack.
+//! path. The depth counts each `$ref` target on each path, also a target that the walk finished
+//! before: a finished target keeps its height, and a path that the height makes too deep is walked
+//! again to find the node. Before the walk, step 0 gives `size` for a value that nests JSON objects
+//! and arrays deeper than `MAX_JSON_DEPTH`, also outside the subschema positions. The later steps
+//! recurse on the input too, so these bounds keep the input from overflowing the stack.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
 use super::error::{
-    UnsupportedSchema, MAX_DEPTH, REMEDY_COMPOSITION, REMEDY_CONDITION, REMEDY_CONSTRAINT,
-    REMEDY_MAP, REMEDY_NEVER, REMEDY_PROPERTY_NAMES, REMEDY_RECURSION, REMEDY_SCALAR_TAG,
-    REMEDY_SIZE, REMEDY_STRUCT, REMEDY_TUPLE,
+    UnsupportedSchema, MAX_DEPTH, MAX_JSON_DEPTH, REMEDY_COMPOSITION, REMEDY_CONDITION,
+    REMEDY_CONSTRAINT, REMEDY_MAP, REMEDY_NEVER, REMEDY_PROPERTY_NAMES, REMEDY_RECURSION,
+    REMEDY_SCALAR_TAG, REMEDY_SIZE, REMEDY_STRUCT, REMEDY_TUPLE,
 };
 use super::node::TypeSet;
 
@@ -54,15 +57,42 @@ const IDENTITY: [&str; 3] = ["$anchor", "$dynamicRef", "$recursiveRef"];
 /// Returns the first [`UnsupportedSchema`] that the walk finds. The walk order is fixed, so the
 /// same input always gives the same error.
 pub(super) fn check_input(root: &Value) -> Result<(), UnsupportedSchema> {
+    check_json_depth(root)?;
     let mut walker = Walker {
         root,
         draft07: is_draft07(root),
         // The root (`#`) is on the stack, so a `$ref` to `#` is recursive.
         stack: vec![String::new()],
-        done: BTreeSet::new(),
+        done: BTreeMap::new(),
         depth: 0,
     };
-    walker.walk(root, "")
+    walker.walk(root, "").map(|_| ())
+}
+
+/// Give `size` at the first object or array (in document order) that is nested deeper than
+/// [`MAX_JSON_DEPTH`], with the root at 1. The check uses a list, not recursion.
+fn check_json_depth(root: &Value) -> Result<(), UnsupportedSchema> {
+    let mut todo: Vec<(&Value, usize, String)> = vec![(root, 1, String::new())];
+    while let Some((v, depth, ptr)) = todo.pop() {
+        let children: Vec<(&Value, String)> = match v {
+            Value::Object(m) => m
+                .iter()
+                .map(|(k, c)| (c, format!("{ptr}/{}", escape(k))))
+                .collect(),
+            Value::Array(a) => a
+                .iter()
+                .enumerate()
+                .map(|(i, c)| (c, format!("{ptr}/{i}")))
+                .collect(),
+            _ => continue,
+        };
+        if depth > MAX_JSON_DEPTH {
+            return Err(UnsupportedSchema::new("size", &ptr, REMEDY_SIZE));
+        }
+        // Reverse order, so that the first child is the next one to come off the list.
+        todo.extend(children.into_iter().rev().map(|(c, p)| (c, depth + 1, p)));
+    }
+    Ok(())
 }
 
 /// Return `true` when the root `$schema` names draft 07 or older. In these drafts the
@@ -178,30 +208,33 @@ struct Walker<'a> {
     draft07: bool,
     /// The expanded `$ref` targets on the current path, with the root first.
     stack: Vec<String>,
-    /// The targets that a walk finished without an error. Such a target reaches no cycle,
-    /// so a second walk of it gives no error either.
-    done: BTreeSet<String>,
+    /// The targets that a walk finished without an error, with the height of each: the number of
+    /// levels from the target to its deepest node, the target included. Such a target reaches no
+    /// cycle, so a second walk of it gives no error either, except `size` on a deeper path.
+    done: BTreeMap<String, usize>,
     /// The depth of the current node on the walk path, with the root at 1 ([`MAX_DEPTH`]).
     depth: usize,
 }
 
 impl<'a> Walker<'a> {
-    /// Walk the node at `ptr`. A path deeper than [`MAX_DEPTH`] gives `size` at that node.
-    fn walk(&mut self, node: &'a Value, ptr: &str) -> Result<(), UnsupportedSchema> {
+    /// Walk the node at `ptr` and return its height (1 for a node without subschemas). A path
+    /// deeper than [`MAX_DEPTH`] gives `size` at that node.
+    fn walk(&mut self, node: &'a Value, ptr: &str) -> Result<usize, UnsupportedSchema> {
         if self.depth >= MAX_DEPTH {
             return Err(UnsupportedSchema::new("size", ptr, REMEDY_SIZE));
         }
         self.depth += 1;
         let r = self.node(node, ptr);
         self.depth -= 1;
-        r
+        Ok(r? + 1)
     }
 
-    /// The checks of one node and the walk of its subschemas.
-    fn node(&mut self, node: &'a Value, ptr: &str) -> Result<(), UnsupportedSchema> {
+    /// The checks of one node and the walk of its subschemas. Return the largest height of the
+    /// subschemas and of the `$ref` target, or 0.
+    fn node(&mut self, node: &'a Value, ptr: &str) -> Result<usize, UnsupportedSchema> {
         let m = match node {
             Value::Object(m) => m,
-            Value::Bool(_) => return Ok(()),
+            Value::Bool(_) => return Ok(0),
             // A value that is not a schema (for example `5`) at a schema position.
             _ => return Err(UnsupportedSchema::new("schema", ptr, REMEDY_NEVER)),
         };
@@ -209,23 +242,25 @@ impl<'a> Walker<'a> {
             return self.follow(m, ptr);
         }
         self.check_keywords(m, ptr)?;
+        let mut height = 0;
         if let Some(props) = m.get("properties").and_then(Value::as_object) {
             for (name, v) in props {
-                self.walk(v, &format!("{ptr}/properties/{}", escape(name)))?;
+                let at = format!("{ptr}/properties/{}", escape(name));
+                height = height.max(self.walk(v, &at)?);
             }
         }
         if let Some(items) = m.get("items").filter(|v| !v.is_array()) {
-            self.walk(items, &format!("{ptr}/items"))?;
+            height = height.max(self.walk(items, &format!("{ptr}/items"))?);
         }
         for kw in ["allOf", "anyOf", "oneOf"] {
             for (i, v) in parts(m, kw).iter().enumerate() {
-                self.walk(v, &format!("{ptr}/{kw}/{i}"))?;
+                height = height.max(self.walk(v, &format!("{ptr}/{kw}/{i}"))?);
             }
         }
         if m.contains_key("$ref") {
-            self.follow(m, ptr)?;
+            height = height.max(self.follow(m, ptr)?);
         }
-        Ok(())
+        Ok(height)
     }
 
     /// Check the own keywords of one node, in key order.
@@ -255,12 +290,8 @@ impl<'a> Walker<'a> {
                 "enum" if parts(m, "enum").iter().any(is_complex) => {
                     Some(("enum", REMEDY_SCALAR_TAG))
                 }
-                "then" if self.has_object_keyword(v, &mut BTreeSet::new()) => {
-                    Some(("then", REMEDY_CONDITION))
-                }
-                "else" if self.has_object_keyword(v, &mut BTreeSet::new()) => {
-                    Some(("else", REMEDY_CONDITION))
-                }
+                "then" if self.has_object_keyword(v) => Some(("then", REMEDY_CONDITION)),
+                "else" if self.has_object_keyword(v) => Some(("else", REMEDY_CONDITION)),
                 k => ANY_VALUE.iter().find(|(kw, _)| *kw == k).copied(),
             };
             if let Some((keyword, remedy)) = hit {
@@ -270,8 +301,11 @@ impl<'a> Walker<'a> {
         Ok(())
     }
 
-    /// Expand the `$ref` of the node at `ptr`.
-    fn follow(&mut self, m: &Map<String, Value>, ptr: &str) -> Result<(), UnsupportedSchema> {
+    /// Expand the `$ref` of the node at `ptr` and return the height of the target.
+    ///
+    /// A finished target is not walked again when its height fits below the current depth. When
+    /// it does not fit, the walk runs again and gives `size` at the first node that is too deep.
+    fn follow(&mut self, m: &Map<String, Value>, ptr: &str) -> Result<usize, UnsupportedSchema> {
         let err = || UnsupportedSchema::new("$ref", ptr, REMEDY_RECURSION);
         let target = m
             .get("$ref")
@@ -282,62 +316,65 @@ impl<'a> Walker<'a> {
         if self.stack.contains(&target) {
             return Err(err());
         }
-        if self.done.contains(&target) {
-            return Ok(());
+        if let Some(&height) = self.done.get(&target) {
+            if self.depth + height <= MAX_DEPTH {
+                return Ok(height);
+            }
         }
         self.stack.push(target.clone());
-        self.walk(node, &target)?;
+        let height = self.walk(node, &target)?;
         self.stack.pop();
-        self.done.insert(target);
-        Ok(())
+        self.done.insert(target, height);
+        Ok(height)
     }
 
     /// Return `true` when the subtree of `v` has an object keyword. Used only for `then` and
-    /// `else`: the walk reports no other error inside them.
-    fn has_object_keyword(&self, v: &Value, seen: &mut BTreeSet<String>) -> bool {
-        let Some(m) = v.as_object() else {
-            return false;
-        };
-        let target = m
-            .get("$ref")
-            .and_then(Value::as_str)
-            .and_then(decode_fragment);
-        let mut ref_target = || {
-            target
-                .clone()
+    /// `else`: the walk reports no other error inside them. The search follows `items`, `then`,
+    /// `else`, the members of `allOf`, `anyOf` and `oneOf`, and each `$ref` target one time. It
+    /// uses a list, not recursion: the depth bound of the walk does not apply here.
+    fn has_object_keyword(&self, v: &Value) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut todo = vec![v];
+        while let Some(v) = todo.pop() {
+            let Some(m) = v.as_object() else {
+                continue;
+            };
+            let target = m
+                .get("$ref")
+                .and_then(Value::as_str)
+                .and_then(decode_fragment)
                 .filter(|t| seen.insert(t.clone()))
-                .and_then(|t| resolve(self.root, &t))
-        };
-        if self.draft07 && m.contains_key("$ref") {
-            return ref_target().is_some_and(|t| self.has_object_keyword(t, seen));
-        }
-        let typed_object = match m.get("type") {
-            Some(Value::String(t)) => t == "object",
-            Some(Value::Array(ts)) => ts.iter().any(|t| t == "object"),
-            _ => false,
-        };
-        if typed_object
-            || ["properties", "required", "additionalProperties"]
-                .iter()
-                .any(|k| m.contains_key(*k))
-        {
-            return true;
-        }
-        if let Some(t) = ref_target() {
-            if self.has_object_keyword(t, seen) {
+                .and_then(|t| resolve(self.root, &t));
+            if self.draft07 && m.contains_key("$ref") {
+                todo.extend(target);
+                continue;
+            }
+            let typed_object = match m.get("type") {
+                Some(Value::String(t)) => t == "object",
+                Some(Value::Array(ts)) => ts.iter().any(|t| t == "object"),
+                _ => false,
+            };
+            if typed_object
+                || ["properties", "required", "additionalProperties"]
+                    .iter()
+                    .any(|k| m.contains_key(*k))
+            {
                 return true;
             }
+            todo.extend(target);
+            let items: &[Value] = match m.get("items") {
+                Some(Value::Array(a)) => a,
+                Some(one) => std::slice::from_ref(one),
+                None => &[],
+            };
+            todo.extend(
+                items
+                    .iter()
+                    .chain(["then", "else"].iter().filter_map(|k| m.get(*k)))
+                    .chain(["allOf", "anyOf", "oneOf"].iter().flat_map(|k| parts(m, k))),
+            );
         }
-        let items: &[Value] = match m.get("items") {
-            Some(Value::Array(a)) => a,
-            Some(one) => std::slice::from_ref(one),
-            None => &[],
-        };
-        let mut children = items
-            .iter()
-            .chain(["then", "else"].iter().filter_map(|k| m.get(*k)))
-            .chain(["allOf", "anyOf", "oneOf"].iter().flat_map(|k| parts(m, k)));
-        children.any(|c| self.has_object_keyword(c, seen))
+        false
     }
 }
 
@@ -348,7 +385,7 @@ fn is_complex(v: &Value) -> bool {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::super::error::MAX_DEPTH;
+    use super::super::error::{MAX_DEPTH, MAX_JSON_DEPTH};
     use super::*;
     use serde_json::json;
 
@@ -673,5 +710,103 @@ pub(super) mod tests {
             err(alias_chain(MAX_DEPTH - 2)),
             ("size", format!("/$defs/D{}", MAX_DEPTH - 2))
         );
+    }
+
+    /// The shape of a review finding: `D0` is an object with the property `z`, and each `Dk`
+    /// (`k >= 1`) is a plain `$ref` to `Dk-1`. The root properties `p000000` to `p<n>` refer to
+    /// `D0` to `Dn` in that order, and a root `allOf` member refers to `Dn`. The walk finishes
+    /// each `Dk` before a later property reaches it again.
+    pub(in crate::translate::native_schema) fn finished_chain(n: usize) -> Value {
+        let mut defs = serde_json::Map::new();
+        let mut props = serde_json::Map::new();
+        defs.insert(
+            "D0".into(),
+            json!({"type":"object","properties":{"z":{"type":"string"}}}),
+        );
+        for i in 1..=n {
+            defs.insert(
+                format!("D{i}"),
+                json!({ "$ref": format!("#/$defs/D{}", i - 1) }),
+            );
+        }
+        for i in 0..=n {
+            props.insert(
+                format!("p{i:06}"),
+                json!({ "$ref": format!("#/$defs/D{i}") }),
+            );
+        }
+        json!({"type":"object","properties":props,
+            "allOf":[{ "$ref": format!("#/$defs/D{n}") }],"$defs":defs})
+    }
+    #[test]
+    fn step0_depth_counts_finished_targets_on_each_path() {
+        // The deepest path is `#`, `/properties/p…`, `Dn` to `D0`, and `z`. A finished target
+        // keeps its height, so the walk finds this path although each `Dk` is finished first.
+        assert!(check_input(&finished_chain(MAX_DEPTH - 4)).is_ok());
+        for n in [MAX_DEPTH - 3, 20_000] {
+            assert_eq!(
+                err(finished_chain(n)),
+                ("size", "/$defs/D0/properties/z".into())
+            );
+        }
+    }
+
+    /// `k` arrays, one in the other, around `1`.
+    fn nested_arrays(k: usize) -> Value {
+        (0..k).fold(json!(1), |v, _| Value::Array(vec![v]))
+    }
+    #[test]
+    fn step0_json_depth_bound_applies_to_every_value() {
+        // The object of `a` is at depth 3, so its `default` holds at most 125 nested arrays.
+        let with_default = |k: usize| {
+            let mut s = json!({"type":"object","properties":{"a":{"type":"string"}}});
+            s["properties"]["a"]["default"] = nested_arrays(k);
+            s
+        };
+        assert!(check_input(&with_default(MAX_JSON_DEPTH - 3)).is_ok());
+        let deep = format!("/properties/a/default{}", "/0".repeat(MAX_JSON_DEPTH - 3));
+        assert_eq!(err(with_default(MAX_JSON_DEPTH - 2)), ("size", deep));
+        // Also a `$defs` entry that no `$ref` reaches.
+        let mut s = json!({"type":"string","$defs":{}});
+        s["$defs"]["X"] = nested_arrays(MAX_JSON_DEPTH);
+        let deep = format!("/$defs/X{}", "/0".repeat(MAX_JSON_DEPTH - 2));
+        assert_eq!(err(s), ("size", deep));
+    }
+    #[test]
+    fn step0_json_depth_check_does_not_recurse() {
+        let e = super::super::pipeline::tests::on_2_mib_stack(|| {
+            let mut s = json!({"type":"object","properties":{"a":{"type":"string"}}});
+            s["properties"]["a"]["default"] = nested_arrays(100_000);
+            let e = check_input(&s).unwrap_err();
+            // `serde_json` drops a value with a recursion, so this value is not dropped.
+            std::mem::forget(s);
+            e
+        });
+        assert_eq!(e.keyword, "size");
+    }
+    #[test]
+    fn step0_then_with_a_long_ref_chain_does_not_recurse() {
+        // `then` is not a subschema position, so the depth bound does not apply to it.
+        let then_chain = |end: Value| {
+            let mut defs = serde_json::Map::new();
+            for i in 0..20_000 {
+                defs.insert(
+                    format!("T{i}"),
+                    json!({ "$ref": format!("#/$defs/T{}", i + 1) }),
+                );
+            }
+            defs.insert("T20000".into(), end);
+            json!({"type":"object","properties":{"a":{"type":"string",
+                "then":{"$ref":"#/$defs/T0"}}},"$defs":defs})
+        };
+        let (object, string) = super::super::pipeline::tests::on_2_mib_stack(move || {
+            (
+                check_input(&then_chain(json!({"type":"object"}))),
+                check_input(&then_chain(json!({"type":"string"}))),
+            )
+        });
+        let e = object.unwrap_err();
+        assert_eq!((e.keyword, e.pointer.as_str()), ("then", "/properties/a"));
+        assert!(string.is_ok());
     }
 }

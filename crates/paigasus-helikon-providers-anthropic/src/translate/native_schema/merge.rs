@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use super::error::{Budget, UnsupportedSchema, REMEDY_COMPOSITION, REMEDY_STRUCT};
+use super::error::{frame, Budget, Frame, UnsupportedSchema, REMEDY_COMPOSITION, REMEDY_STRUCT};
 use super::node::{JsonType, Mark, Node, TypeSet, ANNOTATIONS};
 use super::refs::Defs;
 
@@ -108,6 +108,7 @@ fn combine(
     defs: &mut Defs<'_>,
     budget: &mut Budget,
 ) -> Result<Node, UnsupportedSchema> {
+    let _frame = Frame::enter(frame::COMBINE, start)?;
     budget.add(1)?;
     let a = inline(a, defs, budget)?;
     let b = inline(b, defs, budget)?;
@@ -137,6 +138,7 @@ fn both(
     defs: &mut Defs<'_>,
     budget: &mut Budget,
 ) -> Result<Node, UnsupportedSchema> {
+    let _frame = Frame::enter(frame::BOTH, start)?;
     let never = || Ok(Node::never(&a.origin));
 
     // Row `type`.
@@ -386,7 +388,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     fn m(s: Value) -> Result<Value, (&'static str, String)> {
-        let root = parse(&s, &s, "#", false);
+        let root = parse(&s, &s, "#", false).unwrap();
         merge_all_of(root, &mut Defs::new(&s, false), &mut Budget::new())
             .map(|n| to_value(&n))
             .map_err(|e| (e.keyword, e.pointer))
@@ -486,7 +488,7 @@ mod tests {
     fn merge_two_any_of_sources_stay_apart() {
         // challenge (d)
         let s = json!({"allOf":[{"anyOf":[{"const":1},{"const":2}]},{"anyOf":[{"const":3},{"const":4}]}]});
-        let root = parse(&s, &s, "#", false);
+        let root = parse(&s, &s, "#", false).unwrap();
         let n = merge_all_of(root, &mut Defs::new(&s, false), &mut Budget::new()).unwrap();
         assert_eq!(n.any_of.len(), 2);
     }
@@ -622,7 +624,7 @@ mod tests {
     fn cases_06_and_07_record_forbidden_names() {
         let s = json!({"type":"object","additionalProperties":false,"allOf":[{"properties":{"a":{"type":"string"}},"required":["a"]},{"properties":{"b":{"type":"string"}},"required":["b"]}]});
         let n = merge_all_of(
-            parse(&s, &s, "#", false),
+            parse(&s, &s, "#", false).unwrap(),
             &mut Defs::new(&s, false),
             &mut Budget::new(),
         )
@@ -637,8 +639,12 @@ mod tests {
         let s = json!({"allOf":[{"type":"string"},{"minLength":1}]});
         let mut b = Budget::new();
         b.add(MAX_CREATED_NODES).unwrap();
-        let e =
-            merge_all_of(parse(&s, &s, "#", false), &mut Defs::new(&s, false), &mut b).unwrap_err();
+        let e = merge_all_of(
+            parse(&s, &s, "#", false).unwrap(),
+            &mut Defs::new(&s, false),
+            &mut b,
+        )
+        .unwrap_err();
         assert_eq!((e.keyword, e.pointer.as_str()), ("size", "#"));
     }
 
@@ -651,7 +657,7 @@ mod tests {
             {"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false},
             {"type":"object","properties":{"b":{"type":"string"}},"required":["b"],"additionalProperties":false}]});
         let n = merge_all_of(
-            parse(&s, &s, "#", false),
+            parse(&s, &s, "#", false).unwrap(),
             &mut Defs::new(&s, false),
             &mut Budget::new(),
         )
@@ -672,7 +678,7 @@ mod tests {
         let s =
             json!({"properties":{"a":{"type":"string"}},"allOf":[{"unevaluatedProperties":false}]});
         let n = merge_all_of(
-            parse(&s, &s, "#", false),
+            parse(&s, &s, "#", false).unwrap(),
             &mut Defs::new(&s, false),
             &mut Budget::new(),
         )

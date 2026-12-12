@@ -54,13 +54,13 @@ pub(super) fn upto(schema: &Value, last_step: u8) -> Result<(Value, Report), Uns
     match last_step {
         1 => {
             check_input(schema)?;
-            let root = parse(schema, schema, "#", is_draft07(schema));
+            let root = parse(schema, schema, "#", is_draft07(schema))?;
             Ok((to_value(&root), Report::default()))
         }
         2 => {
             check_input(schema)?;
             let draft07 = is_draft07(schema);
-            let root = parse(schema, schema, "#", draft07);
+            let root = parse(schema, schema, "#", draft07)?;
             let mut defs = Defs::new(schema, draft07);
             let mut budget = Budget::new();
             let root = merge_all_of(root, &mut defs, &mut budget)?;
@@ -77,7 +77,7 @@ pub(super) fn upto(schema: &Value, last_step: u8) -> Result<(Value, Report), Uns
 fn steps(schema: &Value, close_objects: bool) -> Result<(Value, Report), UnsupportedSchema> {
     check_input(schema)?;
     let draft07 = is_draft07(schema);
-    let root = parse(schema, schema, "#", draft07);
+    let root = parse(schema, schema, "#", draft07)?;
     let mut defs = Defs::new(schema, draft07);
     let mut budget = Budget::new();
     let mut report = Report::default();
@@ -172,8 +172,9 @@ pub(crate) fn transform(schema: &Value) -> Result<NativeSchema, UnsupportedSchem
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::error::ERROR_PREFIX;
+pub(super) mod tests {
+    use super::super::error::{ERROR_PREFIX, MAX_DEPTH};
+    use super::super::input::tests::finished_chain;
     use super::*;
     use serde_json::json;
 
@@ -578,7 +579,6 @@ mod tests {
     fn alias_chain_at_the_depth_bound_passes_every_step() {
         // The longest chain that step 0 accepts must not overflow the stack of a test thread
         // (2 MiB) in the later steps either. A longer chain gives `size` in step 0.
-        use super::super::error::MAX_DEPTH;
         use super::super::input::tests::alias_chain;
         let out = t(&alias_chain(MAX_DEPTH - 3));
         assert_eq!(
@@ -588,5 +588,254 @@ mod tests {
         );
         let e = transform(&alias_chain(20_000)).unwrap_err();
         assert_eq!(e.keyword, "size");
+    }
+
+    /// Run `f` on a thread with a 2 MiB stack, the default stack of a spawned thread and of a
+    /// Tokio worker. A stack overflow aborts the test process, so it cannot pass as a result.
+    pub(in crate::translate::native_schema) fn on_2_mib_stack<T: Send + 'static>(
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    /// Put `inner` in place of the first string `"@"` in `template`. `json!` copies an
+    /// interpolated value with a recursion, which a deep test input would overflow.
+    fn put(template: Value, inner: Value) -> Value {
+        fn find(v: &mut Value) -> Option<&mut Value> {
+            if v == "@" {
+                return Some(v);
+            }
+            match v {
+                Value::Object(m) => m.values_mut().find_map(find),
+                Value::Array(a) => a.iter_mut().find_map(find),
+                _ => None,
+            }
+        }
+        let mut t = template;
+        *find(&mut t).expect("the template has a marker") = inner;
+        t
+    }
+
+    /// `n` levels of `template` around `leaf`, each level at the marker `"@"`.
+    fn nest(n: usize, template: &Value, leaf: Value) -> Value {
+        (0..n).fold(leaf, |v, _| put(template.clone(), v))
+    }
+
+    /// A root object with the property `r` (a `$ref` to `D0`) and `$defs` entries `D0` to `Dn`.
+    /// Each `Dk` with `k < n` is `link` of the `$ref` string of `Dk+1`, and `Dn` is a string. With
+    /// `root_any_of`, the root is an `anyOf` of the `$ref` and `null`, so step 2 inlines every
+    /// `$ref`.
+    fn chain(n: usize, link: fn(String) -> Value, root_any_of: bool) -> Value {
+        let mut defs = serde_json::Map::new();
+        for i in 0..n {
+            defs.insert(format!("D{i}"), link(format!("#/$defs/D{}", i + 1)));
+        }
+        defs.insert(format!("D{n}"), json!({"type":"string"}));
+        let mut root = if root_any_of {
+            json!({"anyOf":[{"$ref":"#/$defs/D0"},{"type":"null"}]})
+        } else {
+            json!({"type":"object","properties":{"r":{"$ref":"#/$defs/D0"}}})
+        };
+        root["$defs"] = Value::Object(defs);
+        root
+    }
+
+    /// The deep inputs of the stack tests, one for each recursion of steps 1 to 8: `(name, input
+    /// with n levels)`. `chain` links are `$ref` targets; the other inputs nest inline.
+    #[allow(clippy::type_complexity)]
+    fn deep_inputs() -> Vec<(&'static str, Box<dyn Fn(usize) -> Value>)> {
+        let string = || json!({"type":"string"});
+        let object = json!({"type":"object","properties":{"a":"@"}});
+        let in_property = |v: Value| put(json!({"type":"object","properties":{"p":"@"}}), v);
+        vec![
+            // `parse`, `walk`, `children` and `visit` on nested objects.
+            ("properties", Box::new(move |n| nest(n, &object, string()))),
+            (
+                "items",
+                Box::new(move |n| {
+                    in_property(nest(n, &json!({"type":"array","items":"@"}), string()))
+                }),
+            ),
+            // `settle` and `fold` on nested `allOf` members.
+            (
+                "allOf",
+                Box::new(move |n| in_property(nest(n, &json!({"allOf":["@"]}), string()))),
+            ),
+            (
+                "anyOf",
+                Box::new(move |n| {
+                    in_property(nest(n, &json!({"anyOf":["@",{"type":"null"}]}), string()))
+                }),
+            ),
+            // `combine` and `both`: the merge of two deep objects.
+            (
+                "merge",
+                Box::new(|n| {
+                    let object = json!({"type":"object","properties":{"a":"@"}});
+                    let deep = || nest(n, &object, json!({"type":"string"}));
+                    put(
+                        put(json!({"type":"object","allOf":["@","@"]}), deep()),
+                        deep(),
+                    )
+                }),
+            ),
+            // `distribute`: a flattened node in each branch.
+            (
+                "distribute",
+                Box::new(|n| {
+                    let t = json!({"type":"object",
+                    "anyOf":[{"properties":{"x":"@"}},{"properties":{"y":{"type":"string"}}}]});
+                    nest(n, &t, json!({"type":"string"}))
+                }),
+            ),
+            // `Defs::form` in `Defs::form`: a `$ref` beside a keyword is a merge.
+            (
+                "ref composition",
+                Box::new(|n| chain(n, |r| json!({"$ref":r,"description":"d"}), false)),
+            ),
+            (
+                "allOf $ref",
+                Box::new(|n| chain(n, |r| json!({"allOf":[{"$ref":r}]}), false)),
+            ),
+            (
+                "property ref composition",
+                Box::new(|n| {
+                    let link = |r| json!({"type":"object","properties":{"a":{"$ref":r,"description":"d"}}});
+                    chain(n, link, false)
+                }),
+            ),
+            // `Finisher::node` and `visit`: a root that is not an object inlines each `$ref`.
+            (
+                "inlined objects",
+                Box::new(|n| {
+                    chain(
+                        n,
+                        |r| json!({"type":"object","properties":{"a":{"$ref":r}}}),
+                        true,
+                    )
+                }),
+            ),
+            // The alias chains of `Finisher::node` (a loop) and of step 0.
+            (
+                "alias",
+                Box::new(|n| chain(n, |r| json!({"$ref":r}), false)),
+            ),
+            ("finished aliases", Box::new(finished_chain)),
+        ]
+    }
+
+    #[test]
+    fn deep_inputs_give_size_and_no_stack_overflow() {
+        // Each input is deeper than one that overflowed a 2 MiB stack in a debug build before
+        // the stack budget. Each gives `size` at a pointer now.
+        for (name, n) in [
+            ("properties", 200),
+            ("items", 200),
+            ("allOf", 200),
+            ("anyOf", 200),
+            ("merge", 100),
+            ("distribute", 100),
+            ("ref composition", 100),
+            ("allOf $ref", 100),
+            ("property ref composition", 60),
+            ("finished aliases", 20_000),
+        ] {
+            let e = on_2_mib_stack(move || run(name, n).unwrap_err());
+            assert_eq!(e.keyword, "size", "{name}");
+            assert_ne!(e.pointer, "#", "{name}");
+        }
+    }
+
+    #[test]
+    fn deep_values_give_size_and_no_stack_overflow() {
+        // Step 1 copies each node map with its values, also an unreferenced `$defs` entry.
+        let deep = || (0..5_000).fold(json!(1), |v, _| Value::Array(vec![v]));
+        let (default, defs) = on_2_mib_stack(move || {
+            let mut a = json!({"type":"object","properties":{"a":{"type":"string"}}});
+            a["properties"]["a"]["default"] = deep();
+            let mut b = json!({"type":"object","properties":{"a":{"type":"string"}}});
+            b["$defs"] = json!({"X":"@"});
+            b["$defs"]["X"] = deep();
+            let r = (transform(&a).unwrap_err(), transform(&b).unwrap_err());
+            // `serde_json` drops a value with a recursion, so these values are not dropped.
+            std::mem::forget((a, b));
+            r
+        });
+        assert_eq!(default.keyword, "size");
+        assert!(default.pointer.starts_with("/properties/a/default/0/0"));
+        assert_eq!(defs.keyword, "size");
+        assert!(defs.pointer.starts_with("/$defs/X/0/0"));
+    }
+
+    /// [`transform`] of the deep input `name` with `n` levels. `serde_json` drops a value with a
+    /// recursion, so the input is not dropped: only the transform is under test.
+    fn run(name: &str, n: usize) -> Result<NativeSchema, UnsupportedSchema> {
+        let (_, input) = deep_inputs().into_iter().find(|(k, _)| *k == name).unwrap();
+        let input = input(n);
+        let r = transform(&input);
+        std::mem::forget(input);
+        r
+    }
+
+    /// The largest `n` for which the deep input `name` passes the transform, and the error for
+    /// `n + 1`. The search runs on a 2 MiB stack.
+    fn bound(name: &'static str) -> (usize, UnsupportedSchema) {
+        on_2_mib_stack(move || {
+            let (mut ok, mut fails) = (1, 2 * MAX_DEPTH);
+            assert!(run(name, ok).is_ok(), "{name}");
+            let mut error = run(name, fails).unwrap_err();
+            while fails - ok > 1 {
+                let mid = (ok + fails) / 2;
+                match run(name, mid) {
+                    Ok(_) => ok = mid,
+                    Err(e) => (fails, error) = (mid, e),
+                }
+            }
+            (ok, error)
+        })
+    }
+
+    #[test]
+    fn each_recursion_passes_at_its_bound_and_gives_size_past_it() {
+        // The bounds follow from the constants (`MAX_DEPTH`, `MAX_JSON_DEPTH`, `STACK_BUDGET`
+        // and the frame sizes), so they are the same on each platform. The input at the bound
+        // passes every step on a 2 MiB stack; one more level gives `size`.
+        for (name, at_bound) in [
+            // `MAX_JSON_DEPTH`: two JSON levels for each object level.
+            ("properties", 63),
+            ("items", 67),
+            ("allOf", 62),
+            ("anyOf", 62),
+            ("merge", 41),
+            ("distribute", 31),
+            ("ref composition", 34),
+            ("allOf $ref", 34),
+            ("property ref composition", 22),
+            ("inlined objects", 108),
+            // `MAX_DEPTH`: the root, `r` and `D0` to `D253`.
+            ("alias", MAX_DEPTH - 3),
+            // `MAX_DEPTH`: the root, `p…`, `D…` to `D0` and its property `z`.
+            ("finished aliases", MAX_DEPTH - 4),
+        ] {
+            let (n, e) = bound(name);
+            assert_eq!(n, at_bound, "{name}");
+            assert_eq!(e.keyword, "size", "{name}");
+        }
+    }
+
+    #[test]
+    fn the_stack_budget_is_free_after_each_transform() {
+        use super::super::error::Frame;
+        on_2_mib_stack(|| {
+            assert_eq!(run("merge", 200).unwrap_err().keyword, "size");
+            assert_eq!(Frame::in_use(), 0);
+            assert!(run("merge", 3).is_ok());
+            assert_eq!(Frame::in_use(), 0);
+        });
     }
 }

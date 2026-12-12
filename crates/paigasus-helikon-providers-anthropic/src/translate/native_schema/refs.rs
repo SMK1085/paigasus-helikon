@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use super::distribute::normalize_form;
-use super::error::{Budget, UnsupportedSchema, REMEDY_RECURSION};
+use super::error::{frame, Budget, Frame, UnsupportedSchema, REMEDY_RECURSION};
 use super::input::{escape, resolve, unescape};
 use super::node::{parse, JsonType, Mark, Node, Ref};
 use super::pipeline::Report;
@@ -60,6 +60,7 @@ impl<'a> Defs<'a> {
     /// the form count against the runaway guard.
     fn form(&mut self, target: &str, budget: &mut Budget) -> Result<&Node, UnsupportedSchema> {
         if !self.cache.contains_key(target) {
+            let _frame = Frame::enter(frame::FORM, target)?;
             // Step 0 rejects a recursive ref and a ref that does not resolve; these are defenses.
             if !self.reading.insert(target.to_owned()) {
                 return Err(UnsupportedSchema::new("$ref", target, REMEDY_RECURSION));
@@ -68,7 +69,7 @@ impl<'a> Defs<'a> {
             let v = resolve(root, target)
                 .ok_or_else(|| UnsupportedSchema::new("$ref", target, REMEDY_RECURSION))?;
             // Steps 1 to 5.
-            let n = parse(root, v, target, self.draft07);
+            let n = parse(root, v, target, self.draft07)?;
             let mut report = Report::default();
             let n = normalize_form(n, self, budget, &mut report)?;
             self.report.removed_branches.extend(report.removed_branches);
@@ -229,24 +230,28 @@ impl Finisher<'_, '_> {
 
     /// Finish the node `n`. `keepable` is `true` at a property value, an `items` schema and an
     /// `anyOf` branch.
+    ///
+    /// A chain of aliases (a target that is a plain `$ref` again) is inlined in a loop, one target
+    /// after the other, not by recursion. Step 0 bounds the length of the chain, but a recursion
+    /// for each alias would use the stack budget.
     fn node(&mut self, n: &mut Node, keepable: bool) -> Result<(), UnsupportedSchema> {
-        if let Some(r) = n.reference.clone() {
+        let _frame = Frame::enter(frame::FINISH, &n.origin)?;
+        // The targets that this call inlines stay on the stack until its subtree is finished.
+        let depth = self.stack.len();
+        while let Some(r) = n.reference.clone() {
             if keepable {
                 if let Some(name) = self.entry_name(&r) {
                     if self.mark_through_aliases(&r)? == Mark::Schema {
                         if self.wanted.insert(name.clone()) {
                             self.queue.push(name);
                         }
+                        self.stack.truncate(depth);
                         return Ok(());
                     }
                 }
             }
             self.push(&r, &n.origin)?;
-            let mut x = self.defs.expand(&r, self.budget)?;
-            self.node(&mut x, keepable)?;
-            self.stack.pop();
-            *n = x;
-            return Ok(());
+            *n = self.defs.expand(&r, self.budget)?;
         }
         for p in n.properties.iter_mut().flat_map(BTreeMap::values_mut) {
             self.node(p, true)?;
@@ -260,6 +265,7 @@ impl Finisher<'_, '_> {
         for b in n.any_of.iter_mut().flat_map(|s| &mut s.branches) {
             self.node(b, true)?;
         }
+        self.stack.truncate(depth);
         Ok(())
     }
 }
@@ -299,7 +305,7 @@ mod tests {
         let root = &s;
         let mut d = Defs::new(root, false);
         let mut b = Budget::new();
-        let _ = finish(parse(root, root, "#", false), &mut d, &mut b).unwrap();
+        let _ = finish(parse(root, root, "#", false).unwrap(), &mut d, &mut b).unwrap();
         assert_eq!(d.expansions(), 1);
     }
     #[test]
@@ -455,7 +461,7 @@ mod tests {
             "L":{"type":"object","properties":{"next":{"$ref":"#/$defs/L"}}}}});
         let mut d = Defs::new(&s, false);
         let mut b = Budget::new();
-        let e = finish(parse(&s, &s, "#", false), &mut d, &mut b).unwrap_err();
+        let e = finish(parse(&s, &s, "#", false).unwrap(), &mut d, &mut b).unwrap_err();
         assert_eq!(e.keyword, "$ref");
     }
     #[test]

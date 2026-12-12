@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
+use super::error::{frame, Frame, UnsupportedSchema};
 use super::input::{decode_fragment, escape};
 
 /// Keywords that step 1 removes from every schema node. The API does not enforce them.
@@ -309,20 +310,30 @@ impl Node {
 /// `root` is the input root. The root node (`origin` `#` or empty, or `v` is `root`) loses its
 /// `$id`; step 0 rejects a non-root `$id`. With `draft07`, a node with `$ref` is a plain-ref node
 /// and every keyword beside the `$ref` is ignored.
-pub(super) fn parse(root: &Value, v: &Value, origin: &str, draft07: bool) -> Node {
+///
+/// # Errors
+///
+/// Gives `size` when the stack budget of the transform runs out (`Frame`).
+pub(super) fn parse(
+    root: &Value,
+    v: &Value,
+    origin: &str,
+    draft07: bool,
+) -> Result<Node, UnsupportedSchema> {
+    let _frame = Frame::enter(frame::PARSE, origin)?;
     let m = match v {
-        Value::Bool(true) => return Node::any(origin),
-        Value::Bool(false) => return Node::never(origin),
+        Value::Bool(true) => return Ok(Node::any(origin)),
+        Value::Bool(false) => return Ok(Node::never(origin)),
         Value::Object(m) => m,
         // Not a schema. Step 0 rejects it with the error `schema`; `Never` keeps `parse` from
         // widening it.
-        _ => return Node::never(origin),
+        _ => return Ok(Node::never(origin)),
     };
     let base = if origin == "#" { "" } else { origin };
 
     if draft07 {
         if let Some(r) = plain_ref(m, origin) {
-            return r;
+            return Ok(r);
         }
     }
 
@@ -341,7 +352,7 @@ pub(super) fn parse(root: &Value, v: &Value, origin: &str, draft07: bool) -> Nod
             .is_some_and(Vec::is_empty)
     };
     if not_false || ["enum", "type", "anyOf", "oneOf"].into_iter().any(empty) {
-        return Node::never(origin);
+        return Ok(Node::never(origin));
     }
 
     let mut m = m.clone();
@@ -369,7 +380,7 @@ pub(super) fn parse(root: &Value, v: &Value, origin: &str, draft07: bool) -> Nod
         let r = plain_ref(&m, origin);
         m.remove("$ref");
         if m.is_empty() {
-            return r.unwrap_or_else(|| Node::any(origin));
+            return Ok(r.unwrap_or_else(|| Node::any(origin)));
         }
         r
     } else {
@@ -391,15 +402,14 @@ pub(super) fn parse(root: &Value, v: &Value, origin: &str, draft07: bool) -> Nod
         n.types = Some(t);
     }
     if let Some(Value::Object(props)) = m.get("properties") {
-        let props = props
-            .iter()
-            .map(|(name, s)| {
-                let at = format!("{base}/properties/{}", escape(name));
-                (name.clone(), parse(root, s, &at, draft07))
-            })
-            .collect();
+        // Loops, not iterator adapters: an adapter adds frames to each level of the recursion.
+        let mut out = BTreeMap::new();
+        for (name, s) in props {
+            let at = format!("{base}/properties/{}", escape(name));
+            out.insert(name.clone(), parse(root, s, &at, draft07)?);
+        }
         m.remove("properties");
-        n.properties = Some(props);
+        n.properties = Some(out);
     }
     if let Some(Value::Array(req)) = m.get("required") {
         if let Some(names) = req
@@ -417,29 +427,27 @@ pub(super) fn parse(root: &Value, v: &Value, origin: &str, draft07: bool) -> Nod
             items,
             &format!("{base}/items"),
             draft07,
-        )));
+        )?));
         m.remove("items");
     }
     if let Some(Value::Array(members)) = m.get("allOf") {
-        n.all_of = members
-            .iter()
-            .enumerate()
-            .map(|(i, s)| parse(root, s, &format!("{base}/allOf/{i}"), draft07))
-            .collect();
+        for (i, s) in members.iter().enumerate() {
+            let member = parse(root, s, &format!("{base}/allOf/{i}"), draft07)?;
+            n.all_of.push(member);
+        }
         m.remove("allOf");
     }
     n.all_of.extend(ref_member);
     // Rule 3: `anyOf` first, then `oneOf` (sorted key order).
     for keyword in ["anyOf", "oneOf"] {
         if let Some(Value::Array(branches)) = m.get(keyword) {
-            let branches = branches
-                .iter()
-                .enumerate()
-                .map(|(i, s)| parse(root, s, &format!("{base}/{keyword}/{i}"), draft07))
-                .collect();
+            let mut parsed = Vec::with_capacity(branches.len());
+            for (i, s) in branches.iter().enumerate() {
+                parsed.push(parse(root, s, &format!("{base}/{keyword}/{i}"), draft07)?);
+            }
             n.any_of.push(Source {
                 keyword,
-                branches,
+                branches: parsed,
                 pointers: Vec::new(),
             });
             m.remove(keyword);
@@ -451,7 +459,7 @@ pub(super) fn parse(root: &Value, v: &Value, origin: &str, draft07: bool) -> Nod
     if n.only_annotations() {
         n.mark = Mark::Any;
     }
-    n
+    Ok(n)
 }
 
 /// The plain-ref node for the `$ref` of `m`, or `None` when `m` has no string `$ref`.
@@ -536,7 +544,7 @@ mod tests {
     use serde_json::{json, Value};
 
     fn p(v: Value) -> Node {
-        parse(&v, &v, "#", false)
+        parse(&v, &v, "#", false).unwrap()
     }
 
     #[test]
@@ -624,7 +632,8 @@ mod tests {
             &json!({"$ref":"#/definitions/A","type":"string"}),
             "/properties/a",
             true,
-        );
+        )
+        .unwrap();
         assert!(
             n.reference.is_some()
                 && n.keywords.is_empty()
@@ -717,7 +726,8 @@ mod tests {
             &json!({"$id":"urn:y","type":"string"}),
             "/properties/a",
             false,
-        );
+        )
+        .unwrap();
         assert_eq!(n.keywords["$id"], json!("urn:y"));
     }
 

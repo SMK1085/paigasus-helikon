@@ -42,7 +42,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 
 use super::error::{
-    UnsupportedSchema, REMEDY_ANY, REMEDY_COMPOSITION, REMEDY_NEVER, REMEDY_REQUIRED,
+    frame, Frame, UnsupportedSchema, REMEDY_ANY, REMEDY_COMPOSITION, REMEDY_NEVER, REMEDY_REQUIRED,
 };
 use super::node::{JsonType, Mark, Node, TypeSet, ANNOTATIONS};
 use super::pipeline::Report;
@@ -104,6 +104,7 @@ pub(super) fn close(
 /// Steps 6 to 8 on `n`. A node that accepts no value is returned as [`Outcome::Never`] with its
 /// error; the caller decides.
 fn visit(n: Node, position: Position, report: &mut Report) -> Result<Outcome, UnsupportedSchema> {
+    let _frame = Frame::enter(frame::VISIT, &n.origin)?;
     match n.mark {
         Mark::Any => {
             if position == Position::Branch {
@@ -473,7 +474,7 @@ mod tests {
     #[test]
     fn close_in_a_branch_gives_never_and_no_error() {
         let s = json!({"type":"object","properties":{"a":{"type":"string"}},"required":["b"]});
-        let n = parse(&s, &s, "/anyOf/0", false);
+        let n = parse(&s, &s, "/anyOf/0", false).unwrap();
         let mut r = Report::default();
         let out = close(n.clone(), Position::Branch, &mut r).unwrap();
         assert_eq!(out.mark, Mark::Never);

@@ -1,5 +1,6 @@
 //! The early error of the closed-schema transform and the runaway guard.
 
+use std::cell::Cell;
 use std::fmt;
 
 /// The fixed start of every [`UnsupportedSchema`] message. A test pins it.
@@ -17,7 +18,7 @@ pub(super) const REMEDY_SCALAR_TAG: &str = "Use a scalar tag.";
 /// Remedy for a `$ref` that is recursive, not local or does not resolve.
 pub(super) const REMEDY_RECURSION: &str = "Use a non-recursive type.";
 /// Remedy for the runaway guard (`size`).
-pub(super) const REMEDY_SIZE: &str = "Make the output type smaller.";
+pub(super) const REMEDY_SIZE: &str = "Make the output type smaller or less deeply nested.";
 /// Remedy for `prefixItems`, `items` as an array, `additionalItems` and `unevaluatedItems`.
 pub(super) const REMEDY_TUPLE: &str = "Use a struct or `Vec<T>`.";
 /// Remedy for `contains`, `minContains`, `maxContains`, the dependency keywords,
@@ -40,9 +41,92 @@ pub(super) const REMEDY_INTERNAL: &str = "Report a bug.";
 pub(super) const MAX_CREATED_NODES: usize = 100_000;
 
 /// The maximum depth of the step 0 walk: the nested subschema positions and `$ref` targets on one
-/// path, with the root at depth 1. A deeper input gives `size`. The steps recurse on the input, so
-/// without this bound a long `$ref` chain overflows the stack before the runaway guard starts.
+/// path, with the root at depth 1. A deeper input gives `size`. The depth counts every `$ref`
+/// target again on each path, also a target that the walk finished before, so it bounds the depth
+/// of the input with each `$ref` replaced by its target. The node trees of steps 1 to 8 are not
+/// deeper than this, plus one.
 pub(super) const MAX_DEPTH: usize = 256;
+
+/// The maximum nesting of JSON objects and arrays in the input, with the root at 1. A deeper input
+/// gives `size`. Steps 1 to 9 copy, compare and drop `serde_json` values, and these operations
+/// recurse. `serde_json::from_str` accepts at most 127 levels, so a parsed input always passes.
+pub(super) const MAX_JSON_DEPTH: usize = 128;
+
+/// The stack budget of steps 1 to 8, in bytes. Each recursive function of these steps counts its
+/// frame size ([`frame`]) while it runs, and the transform gives `size` at the node of the frame
+/// that goes above the budget. The budget is half of a 2 MiB thread stack (the default stack of a
+/// spawned thread and of a Tokio worker). Step 0 is not counted here. Its walk depth is bounded
+/// separately by [`MAX_DEPTH`], and at that bound it uses about as much stack again. The caller
+/// keeps about 0.8 to 0.9 MiB in each step. That headroom is also for the frames that are not
+/// counted and for a compiler that makes larger frames. A frame that is not counted is small, and
+/// its depth is bounded by [`MAX_DEPTH`], [`MAX_JSON_DEPTH`] or a counted recursion.
+pub(super) const STACK_BUDGET: usize = 1 << 20;
+
+/// The frame size of each recursive function of steps 1 to 8, in bytes. Each value is the largest
+/// stack that a debug build uses from the frame of a caller to the frame of the function, measured
+/// on aarch64 macOS and rounded up to 256 bytes. A release build uses less. The tests run the
+/// worst input of each recursion at the budget on a 2 MiB thread, so a frame that grows too much
+/// makes a test fail.
+pub(super) mod frame {
+    /// `parse` (step 1).
+    pub(in super::super) const PARSE: usize = 14_080;
+    /// `walk` (steps 3 and 5), with `normalize_form` when `Defs::form` calls it.
+    pub(in super::super) const WALK: usize = 4_352;
+    /// `children` (steps 3 and 5).
+    pub(in super::super) const CHILDREN: usize = 10_752;
+    /// `settle` (steps 3 and 5).
+    pub(in super::super) const SETTLE: usize = 4_352;
+    /// `fold` (step 3).
+    pub(in super::super) const FOLD: usize = 3_584;
+    /// `distribute` (step 5).
+    pub(in super::super) const DISTRIBUTE: usize = 8_960;
+    /// `combine`, with `merge` (the merge of step 3).
+    pub(in super::super) const COMBINE: usize = 9_984;
+    /// `both` (the merge of step 3).
+    pub(in super::super) const BOTH: usize = 14_592;
+    /// `Defs::form` when it reads a target, with `expand` and the `inline` of the merge.
+    pub(in super::super) const FORM: usize = 7_424;
+    /// `Finisher::node` (step 2).
+    pub(in super::super) const FINISH: usize = 4_096;
+    /// `visit` (steps 6 to 8).
+    pub(in super::super) const VISIT: usize = 9_472;
+}
+
+thread_local! {
+    /// The sum of the frame sizes that count against [`STACK_BUDGET`] on this thread.
+    static STACK_IN_USE: Cell<usize> = const { Cell::new(0) };
+}
+
+/// One recursive frame that counts against [`STACK_BUDGET`] until it is dropped.
+#[must_use = "the frame counts only while the value lives"]
+pub(super) struct Frame(usize);
+
+impl Frame {
+    /// Count a frame of `bytes` for the node at `pointer`. Give `size` at `pointer` when the sum
+    /// goes above [`STACK_BUDGET`]; the sum then does not change.
+    pub(super) fn enter(bytes: usize, pointer: &str) -> Result<Frame, UnsupportedSchema> {
+        STACK_IN_USE.with(|used| {
+            let next = used.get() + bytes;
+            if next > STACK_BUDGET {
+                return Err(UnsupportedSchema::new("size", pointer, REMEDY_SIZE));
+            }
+            used.set(next);
+            Ok(Frame(bytes))
+        })
+    }
+
+    /// The sum of the frame sizes that count now on this thread.
+    #[cfg(test)]
+    pub(super) fn in_use() -> usize {
+        STACK_IN_USE.with(Cell::get)
+    }
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        STACK_IN_USE.with(|used| used.set(used.get() - self.0));
+    }
+}
 
 /// A schema that native structured output cannot accept (R2.5).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,7 +225,10 @@ mod tests {
             (REMEDY_STRUCT, "Use a struct."),
             (REMEDY_SCALAR_TAG, "Use a scalar tag."),
             (REMEDY_RECURSION, "Use a non-recursive type."),
-            (REMEDY_SIZE, "Make the output type smaller."),
+            (
+                REMEDY_SIZE,
+                "Make the output type smaller or less deeply nested.",
+            ),
             (REMEDY_TUPLE, "Use a struct or `Vec<T>`."),
             (REMEDY_CONSTRAINT, "Remove the constraint."),
             (REMEDY_CONDITION, "Remove the condition."),
@@ -175,5 +262,23 @@ mod tests {
         let e: Box<dyn std::error::Error> =
             Box::new(UnsupportedSchema::new("size", "", REMEDY_SIZE));
         assert!(e.to_string().starts_with(ERROR_PREFIX));
+    }
+
+    #[test]
+    fn frames_count_against_the_stack_budget_until_dropped() {
+        assert_eq!(Frame::in_use(), 0);
+        let half = Frame::enter(STACK_BUDGET / 2, "/a").unwrap();
+        let rest = Frame::enter(STACK_BUDGET - STACK_BUDGET / 2, "/b").unwrap();
+        assert_eq!(Frame::in_use(), STACK_BUDGET);
+        let e = Frame::enter(1, "/c").err().unwrap();
+        assert_eq!(
+            (e.keyword, e.pointer.as_str(), e.remedy),
+            ("size", "/c", REMEDY_SIZE)
+        );
+        assert_eq!(Frame::in_use(), STACK_BUDGET);
+        drop(rest);
+        assert!(Frame::enter(1, "/c").is_ok());
+        drop(half);
+        assert_eq!(Frame::in_use(), 0);
     }
 }
