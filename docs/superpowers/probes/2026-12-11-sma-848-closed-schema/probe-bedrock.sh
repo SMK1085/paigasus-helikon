@@ -21,7 +21,7 @@ tmp=$(mktemp -d) || exit 1
 chmod 700 "$tmp"
 trap 'rm -rf "$tmp"' EXIT
 n=0
-while IFS= read -r line; do
+while IFS= read -r line || [ -n "$line" ]; do
   n=$((n + 1))
   name=$(jq -r .name <<<"$line")
   jq -c --arg m "$MODEL" '{modelId:$m,messages:[{role:"user",content:[{text:"Return any valid value for the schema."}]}],inferenceConfig:{maxTokens:2000},outputConfig:{textFormat:{type:"json_schema",structure:{jsonSchema:{schema:(.schema|tojson),name:"probe"}}}}}' <<<"$line" > "$tmp/req.json"

@@ -19,14 +19,20 @@ mkdir -p "$OUT" || exit 1
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 n=0
-while IFS= read -r line; do
+while IFS= read -r line || [ -n "$line" ]; do
   n=$((n + 1))
   name=$(jq -r .name <<<"$line")
   jq -c --arg m "$MODEL" '{model:$m,max_tokens:2000,messages:[{role:"user",content:"Return any valid value for the schema."}],output_config:{format:{type:"json_schema",schema:.schema}}}' <<<"$line" > "$tmp/req.json"
+  label=$(printf '%03d' "$n")
+  rm -f "$tmp/body" "$tmp/headers" "$OUT/$label.json"
   code=$(curl -s -o "$tmp/body" -D "$tmp/headers" -w '%{http_code}' https://api.anthropic.com/v1/messages \
     -H "x-api-key: $ANTHROPIC_API_KEY" -H "anthropic-version: 2023-06-01" -H "content-type: application/json" --data-binary "@$tmp/req.json")
-  rid=$(grep -i '^request-id:' "$tmp/headers" | tr -d '\r' | awk '{print $2}')
-  cp "$tmp/body" "$OUT/$(printf '%03d' "$n").json"
+  rid=$(grep -i '^request-id:' "$tmp/headers" 2>/dev/null | tr -d '\r' | awk '{print $2}')
+  if [ ! -s "$tmp/body" ]; then
+    echo "$name => $code stop_reason=- request_id=${rid:--}: no response body, nothing written for $label"
+    continue
+  fi
+  cp "$tmp/body" "$OUT/$label.json"
   if [ "$code" = "200" ]; then
     stop=$(jq -r '.stop_reason // "-"' "$tmp/body")
     out=$(jq -r '[.content[]|select(.type=="text")|.text]|join("")' "$tmp/body" | head -c 200)
