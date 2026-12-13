@@ -14,6 +14,7 @@ use paigasus_helikon_core::{
 use crate::auth::Auth;
 use crate::builder::{BuildError, Config, GeminiModelBuilder, Transport};
 use crate::error::{classify_http, classify_in_stream, parse_retry_after_ms};
+use crate::error_body::read_limited_body;
 use crate::sse::GeminiChunk;
 use crate::stream::StreamTranslator;
 use crate::transport::{auth_header, stream_url};
@@ -122,8 +123,16 @@ impl Model for GeminiModel {
             let status = response.status();
             if !status.is_success() {
                 let retry_after_ms = parse_retry_after_ms(response.headers());
-                let bytes = response.bytes().await.unwrap_or_default();
-                yield Err(classify_http(status.as_u16(), &bytes, retry_after_ms));
+                let body = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return,
+                    b = read_limited_body(response) => b,
+                };
+                yield Err(classify_http(
+                    status.as_u16(),
+                    body.as_deref().map_err(|r| *r),
+                    retry_after_ms,
+                ));
                 return;
             }
 

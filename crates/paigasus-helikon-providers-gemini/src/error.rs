@@ -5,6 +5,8 @@ use std::borrow::Cow;
 use paigasus_helikon_core::ModelError;
 use serde_json::Value;
 
+use crate::error_body::not_read_text;
+
 /// Classify a Google API error into a core [`ModelError`].
 ///
 /// `status` is the HTTP status. It is `None` when an in-stream error has no
@@ -62,7 +64,35 @@ pub(crate) fn classify(
 }
 
 /// Map a non-2xx HTTP response body.
-pub(crate) fn classify_http(status: u16, body: &[u8], retry_after_ms: Option<u64>) -> ModelError {
+///
+/// `body` is the body, or the reason that the read stopped (`timeout`,
+/// `too_large` or `read_error`). A body that is read is parsed as a Google
+/// error object. A body that is not read maps from the status alone. At 400
+/// the result is `Other` with a fixed text that names the reason. Each other
+/// status goes to [`classify`] with the text from `not_read_text`, with no
+/// status field and no details.
+pub(crate) fn classify_http(
+    status: u16,
+    body: Result<&[u8], &'static str>,
+    retry_after_ms: Option<u64>,
+) -> ModelError {
+    let body = match body {
+        Ok(bytes) => bytes,
+        Err(reason) if status == 400 => {
+            return ModelError::Other(anyhow::anyhow!(
+                "gemini http 400: error body not read ({reason})"
+            ));
+        }
+        Err(reason) => {
+            return classify(
+                Some(status),
+                None,
+                &not_read_text(status, reason),
+                None,
+                retry_after_ms,
+            );
+        }
+    };
     match serde_json::from_slice::<Value>(body) {
         Ok(v) => match v.get("error") {
             Some(error) => {
@@ -251,7 +281,7 @@ mod tests {
 
     #[test]
     fn http_body_that_is_not_json_keeps_the_raw_text() {
-        match classify_http(403, b"<html>no</html>", None) {
+        match classify_http(403, Ok(b"<html>no</html>"), None) {
             ModelError::Refused { reason } => assert_eq!(reason, "<html>no</html>"),
             other => panic!("{other:?}"),
         }
@@ -260,10 +290,10 @@ mod tests {
     #[test]
     fn http_body_without_an_error_key_maps_by_status() {
         assert!(matches!(
-            classify_http(503, b"{}", None),
+            classify_http(503, Ok(b"{}"), None),
             ModelError::Unavailable
         ));
-        match classify_http(403, b"{}", None) {
+        match classify_http(403, Ok(b"{}"), None) {
             ModelError::Refused { reason } => assert_eq!(reason, ""),
             other => panic!("{other:?}"),
         }
@@ -279,9 +309,53 @@ mod tests {
         }});
         let bytes = serde_json::to_vec(&body).unwrap();
         assert!(matches!(
-            classify_http(403, &bytes, None),
+            classify_http(403, Ok(&bytes), None),
             ModelError::QuotaExceeded { .. }
         ));
+    }
+
+    #[test]
+    fn unread_body_maps_from_the_status() {
+        let text = |s: u16| format!("error body not read (http {s}, timeout)");
+        match classify_http(400, Err("timeout"), Some(7000)) {
+            ModelError::Other(e) => {
+                assert_eq!(
+                    e.to_string(),
+                    "gemini http 400: error body not read (timeout)"
+                );
+            }
+            other => panic!("expected Other, got {other:?}"),
+        }
+        for status in [401u16, 403] {
+            match classify_http(status, Err("timeout"), Some(7000)) {
+                ModelError::Refused { reason } => assert_eq!(reason, text(status)),
+                other => panic!("status {status}: expected Refused, got {other:?}"),
+            }
+        }
+        match classify_http(429, Err("timeout"), Some(7000)) {
+            ModelError::RateLimited { retry_after_ms } => assert_eq!(retry_after_ms, Some(7000)),
+            other => panic!("expected RateLimited, got {other:?}"),
+        }
+        for status in [500u16, 502, 503, 504] {
+            assert!(
+                matches!(
+                    classify_http(status, Err("timeout"), Some(7000)),
+                    ModelError::Unavailable
+                ),
+                "status {status}"
+            );
+        }
+        for status in [304u16, 402, 404, 413, 501, 529] {
+            match classify_http(status, Err("timeout"), Some(7000)) {
+                ModelError::Other(e) => {
+                    assert!(
+                        e.to_string().contains(&text(status)),
+                        "status {status}: {e}"
+                    );
+                }
+                other => panic!("status {status}: expected Other, got {other:?}"),
+            }
+        }
     }
 
     #[test]
@@ -398,7 +472,7 @@ mod tests {
             ),
         ];
         for (code, body) in bodies {
-            let http = classify_http(code, &serde_json::to_vec(&body).unwrap(), None);
+            let http = classify_http(code, Ok(&serde_json::to_vec(&body).unwrap()), None);
             let stream = classify_in_stream(&body["error"]);
             assert_eq!(
                 std::mem::discriminant(&http),
