@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01RtKQ9Mcby1YBMzZhJS68p7",
+  "agent_id": "a01d2d8cd2b886c2b",
+  "subagent_type": "general-purpose",
+  "task_description": "Whole-branch review of SMA-915",
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 146852,
+    "cache_read_tokens": 500077,
+    "output_tokens": 9333,
+    "api_call_count": 6
+  },
+  "started_at": "2026-12-13T16:48:49.782029+01:00",
+  "completed_at": "2026-12-13T16:50:26.7107+01:00"
+}
