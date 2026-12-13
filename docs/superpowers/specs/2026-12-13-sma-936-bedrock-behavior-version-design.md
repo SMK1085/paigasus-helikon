@@ -29,6 +29,10 @@ of the published crates shows that this is not correct:
 A move with 1.14.0 changes nothing now. A later `cargo update` then starts the
 new cache. The pin exists to prevent that.
 
+A trial of the new test on 2026-12-13 confirms this. With the published crates,
+the SDK sends one request and does not retry, with `v2026_11_17` and also with
+`v2026_12_14`.
+
 ### Start conditions
 
 Read the **published** crates. Start the implementation only if all of these are
@@ -139,14 +143,15 @@ did.
     from the host environment, because `AWS_BEARER_TOKEN_BEDROCK` and
     `AWS_MAX_ATTEMPTS` change the result.
   - The HTTP side answers the first request with 403 and
-    `ExpiredTokenException`, and the second with a normal stream. Try the replay
-    client from `aws-smithy-http-client` (`test-util`) first. Use a local server
-    only if that does not work.
+    `ExpiredTokenException`, and the second with 200. Use a small `HttpConnector`
+    in the test. The replay client from `aws-smithy-http-client` adds 12 packages
+    to `Cargo.lock`.
+  - Read the stream in the test. The provider sends the request only then.
   - A custom credentials provider returns a different access key on each call,
     with no expiry. A short expiry makes the old cache refresh too.
   - Assert that the second request is signed with the second access key.
-  - The test needs `aws-credential-types` and possibly
-    `aws-smithy-http-client` as dev-dependencies.
+  - The test needs `aws-credential-types` as a dev-dependency. It is already in
+    `Cargo.lock`.
   - Mutation check: with `v2026_11_17`, the test must fail. Record the result in
     the PR body.
   - Fallback if the test becomes too large: assert that the debug text of
