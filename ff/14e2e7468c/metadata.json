@@ -1,0 +1,55 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "ff14e2e7468c",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-915-map-bedrock-and-gemini-billing-disabled",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-gemini/CHANGELOG.md",
+    "crates/paigasus-helikon-providers-gemini/README.md",
+    "crates/paigasus-helikon-providers-gemini/src/error.rs",
+    "crates/paigasus-helikon-providers-gemini/src/model.rs",
+    "crates/paigasus-helikon-providers-gemini/src/sse.rs",
+    "crates/paigasus-helikon-providers-gemini/src/stream.rs",
+    "crates/paigasus-helikon-providers-gemini/tests/gemini_streaming.rs",
+    "docs/book/src/concepts/model-providers.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/ff/14e2e7468c/0/metadata.json",
+      "transcript": "/ff/14e2e7468c/0/full.jsonl",
+      "compact_transcript": "/ff/14e2e7468c/0/transcript.jsonl",
+      "content_hash": "/ff/14e2e7468c/0/content_hash.txt",
+      "prompt": "/ff/14e2e7468c/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 10932,
+    "cache_read_tokens": 950233,
+    "output_tokens": 2906,
+    "api_call_count": 4,
+    "subagent_tokens": {
+      "input_tokens": 36,
+      "cache_creation_tokens": 157033,
+      "cache_read_tokens": 1252851,
+      "output_tokens": 15696,
+      "api_call_count": 17
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 32,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 32,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
