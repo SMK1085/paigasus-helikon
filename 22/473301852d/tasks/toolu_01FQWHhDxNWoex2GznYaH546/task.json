@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01FQWHhDxNWoex2GznYaH546",
+  "agent_id": "aad05292b6aad8c87",
+  "subagent_type": "general-purpose",
+  "task_description": "Fix final review findings",
+  "token_usage": {
+    "input_tokens": 38,
+    "cache_creation_tokens": 84589,
+    "cache_read_tokens": 1353231,
+    "output_tokens": 9717,
+    "api_call_count": 19
+  },
+  "started_at": "2026-12-13T16:57:01.581729+01:00",
+  "completed_at": "2026-12-13T16:58:12.621549+01:00"
+}
