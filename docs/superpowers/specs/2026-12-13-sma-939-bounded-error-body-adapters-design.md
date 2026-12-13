@@ -149,7 +149,8 @@ read is already inside the `select!` of the send. A test proves it.
    status. `RetryingModel` retries it at 429 and at each 5xx that gives
    `Unavailable`. A 400 with a
    context-length message gives `Rejected` or `Other`, not
-   `ContextLengthExceeded`. Assumption: a real error object is much smaller
+   `ContextLengthExceeded`. A LiteLLM 400 of type `content_policy_violation`
+   or `no_db_connection` gives `Other`, not `Refused`. Assumption: a real error object is much smaller
    than 16 KiB. We have no capture that proves it for each error. The risk is
    highest for LiteLLM, because a proxy can put a long upstream message in
    the body. The reason `too_large` shows this case.
