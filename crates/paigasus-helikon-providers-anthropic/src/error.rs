@@ -19,20 +19,31 @@
 //!   does not retry `Rejected`.
 //! - `authentication_error` and `permission_error` on the in-stream path (no
 //!   status) give `Refused`.
+//! - HTTP 429 with any other type gives `RateLimited`, with the
+//!   `retry-after` value. HTTP 402 with no type gives `QuotaExceeded`.
 //! - HTTP 500 to 504 and 529 give `Unavailable`. Any other status gives
 //!   `Other`. With no status, the result is `Transport`.
+//!
+//! The body of an HTTP error is read with a time limit and a size limit (see
+//! `error_body`). When the read stops, `failure_from_body` maps from the
+//! status alone. The message is a fixed text that names the reason, and the
+//! type is empty.
 //!
 //! The same helper is invoked from both the HTTP-response path and the
 //! in-stream `error` SSE event path so behavior is consistent.
 
 use paigasus_helikon_core::ModelError;
 
+use crate::error_body::not_read_text;
+
 /// `error.type` (with optional HTTP status) → `ModelError`.
 ///
 /// Stream path passes `status: None` and `retry_after_ms: None`. HTTP path
 /// supplies both. A `billing_error` and the two account-limit phrases give
 /// `QuotaExceeded`; the rule runs before the status rules and drops
-/// `retry_after_ms`.
+/// `retry_after_ms`. After the type rules, HTTP 429 gives `RateLimited` for
+/// any type, and HTTP 402 with an empty type gives `QuotaExceeded`. An empty
+/// message at 402 gets the text `anthropic http 402 payment required`.
 pub(crate) fn map_error_type(
     status: Option<u16>,
     error_type: &str,
@@ -62,6 +73,14 @@ pub(crate) fn map_error_type(
             error_type: error_type.to_owned(),
             message: message.to_owned(),
         },
+        (Some(429), _) => ModelError::RateLimited { retry_after_ms },
+        (Some(402), "") => ModelError::QuotaExceeded {
+            message: if message.is_empty() {
+                "anthropic http 402 payment required".to_owned()
+            } else {
+                message.to_owned()
+            },
+        },
         (None, "authentication_error" | "permission_error") => ModelError::Refused {
             reason: message.to_owned(),
         },
@@ -90,6 +109,41 @@ pub(crate) fn is_forced_choice_rejection(status: u16, error_type: &str, message:
     status == 400
         && error_type == "invalid_request_error"
         && message.contains("type \"tool\" and \"any\" are not supported")
+}
+
+/// Map the body of an HTTP error to a [`SendFailure`].
+///
+/// `body` is the body, or the reason that the read stopped (`timeout`,
+/// `too_large` or `read_error`). A body that is read is parsed for the
+/// `error.type` and `error.message`. A body that is not JSON gives an empty
+/// type and the text of the body. A body that is not read gives an empty type
+/// and the text from `not_read_text`, so the status alone decides the result.
+/// Only a body that is read can be a rejection of a forced tool choice.
+pub(crate) fn failure_from_body(
+    status: u16,
+    body: Result<&[u8], &'static str>,
+    retry_after_ms: Option<u64>,
+) -> SendFailure {
+    let (ty, message) = match body {
+        Err(reason) => (String::new(), not_read_text(status, reason)),
+        Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(bytes) {
+            Ok(v) => {
+                let field = |name: &str| {
+                    v.get("error")
+                        .and_then(|e| e.get(name))
+                        .and_then(|t| t.as_str())
+                        .unwrap_or("")
+                        .to_owned()
+                };
+                (field("type"), field("message"))
+            }
+            Err(_) => (String::new(), String::from_utf8_lossy(bytes).into_owned()),
+        },
+    };
+    SendFailure {
+        forced_choice_rejected: body.is_ok() && is_forced_choice_rejection(status, &ty, &message),
+        error: map_error_type(Some(status), &ty, &message, retry_after_ms),
+    }
 }
 
 /// Parse the `retry-after` header (seconds, integer) into milliseconds.
@@ -367,5 +421,98 @@ mod tests {
             FORCED_TEXT
         ));
         assert!(!is_forced_choice_rejection(400, "api_error", FORCED_TEXT));
+    }
+
+    #[test]
+    fn http_429_without_a_known_type_is_rate_limited() {
+        for ty in ["", "throttling_error"] {
+            match map_error_type(Some(429), ty, "x", Some(5000)) {
+                ModelError::RateLimited { retry_after_ms } => {
+                    assert_eq!(retry_after_ms, Some(5000));
+                }
+                other => panic!("type {ty:?}: expected RateLimited, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn http_402_without_a_type_is_quota_exceeded() {
+        assert_quota(map_error_type(Some(402), "", "pay", None), "pay");
+        assert_quota(
+            map_error_type(Some(402), "", "", None),
+            "anthropic http 402 payment required",
+        );
+    }
+
+    #[test]
+    fn unread_body_maps_from_the_status() {
+        for status in [400u16, 401, 403, 404, 413] {
+            let f = failure_from_body(status, Err("timeout"), Some(7000));
+            assert!(!f.forced_choice_rejected);
+            assert_rejected(
+                f.error,
+                status,
+                "",
+                &format!("error body not read (http {status}, timeout)"),
+            );
+        }
+        let f = failure_from_body(402, Err("timeout"), Some(7000));
+        assert!(!f.forced_choice_rejected);
+        assert_quota(f.error, "error body not read (http 402, timeout)");
+
+        let f = failure_from_body(429, Err("timeout"), Some(7000));
+        assert!(!f.forced_choice_rejected);
+        match f.error {
+            ModelError::RateLimited { retry_after_ms } => assert_eq!(retry_after_ms, Some(7000)),
+            other => panic!("expected RateLimited, got {other:?}"),
+        }
+
+        for status in [500u16, 501, 502, 503, 504, 529] {
+            let f = failure_from_body(status, Err("timeout"), Some(7000));
+            assert!(!f.forced_choice_rejected);
+            assert!(
+                matches!(f.error, ModelError::Unavailable),
+                "status {status}"
+            );
+        }
+
+        for status in [304u16, 409, 422, 505] {
+            let f = failure_from_body(status, Err("timeout"), Some(7000));
+            assert!(!f.forced_choice_rejected);
+            match f.error {
+                ModelError::Other(e) => assert!(
+                    e.to_string()
+                        .contains(&format!("error body not read (http {status}, timeout)")),
+                    "status {status}: {e}"
+                ),
+                other => panic!("status {status}: expected Other, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn read_body_keeps_its_mapping() {
+        let body = format!(
+            r#"{{"type":"error","error":{{"type":"invalid_request_error","message":{}}}}}"#,
+            serde_json::to_string(FORCED_TEXT).unwrap()
+        );
+        let f = failure_from_body(400, Ok(body.as_bytes()), None);
+        assert!(f.forced_choice_rejected);
+        assert_rejected(f.error, 400, "invalid_request_error", FORCED_TEXT);
+
+        let f = failure_from_body(401, Ok(b"<html>denied</html>"), None);
+        assert!(!f.forced_choice_rejected);
+        assert_rejected(f.error, 401, "", "<html>denied</html>");
+
+        // A proxy page has no error type, so the status gives the result.
+        let f = failure_from_body(429, Ok(b"<html>slow</html>"), Some(7000));
+        assert!(matches!(
+            f.error,
+            ModelError::RateLimited {
+                retry_after_ms: Some(7000)
+            }
+        ));
+        let f = failure_from_body(402, Ok(b"<html>pay</html>"), None);
+        assert_quota(f.error, "<html>pay</html>");
     }
 }
