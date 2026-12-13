@@ -770,10 +770,7 @@ impl<'a> RunHooks<'a> {
         let settings = &self.backend.settings;
         check_listener_fd(&listener, settings.listener_port)?;
 
-        // The command starts after this byte, so every check comes before it.
-        self.reached = SandboxStep::Go;
-        channel.send_go().await?;
-        drop(channel);
+        // Before `Go`, so that the command never runs after a failure here.
         let relay = start_relay(
             listener,
             self.backend.permits.clone(),
@@ -781,6 +778,12 @@ impl<'a> RunHooks<'a> {
             settings.relay,
         )
         .map_err(|e| os_error(SandboxStep::FdHandoff, "cannot start the relay", &e))?;
+
+        // The command starts after this byte, so everything that can fail comes before it. An
+        // error drops `relay`, which stops it.
+        self.reached = SandboxStep::Go;
+        channel.send_go().await?;
+        drop(channel);
         self.relay = Some(relay);
         Ok(())
     }
@@ -825,8 +828,9 @@ impl SpawnHooks for RunHooks<'_> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::net::TcpListener;
+    use std::net::{Shutdown, TcpListener};
     use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::os::unix::net::UnixStream;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::super::OsSandboxBackend;
@@ -1391,6 +1395,42 @@ mod tests {
                 Ok(()) => assert!(accepted),
                 Err(e) => assert_eq!(setup_error(e).step, SandboxStep::FdHandoff),
             }
+        }
+    }
+
+    /// The relay starts before `Go`. If the init cannot take `Go`, the listener must close.
+    #[tokio::test]
+    async fn a_failed_go_stops_the_relay() {
+        if skip_as_root() {
+            return;
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let backend = Fixture::new()
+            .builder()
+            .listener_port(addr.port())
+            .into_backend()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let (mut hooks, mut init) = hooks(&backend);
+        let control = &hooks.child_fds.as_ref().unwrap().control;
+        let socket = UnixStream::from(control.try_clone().unwrap());
+        let init = std::thread::spawn(move || {
+            init.send(&Hello::current(), None).unwrap();
+            init.recv_config().unwrap();
+            // From here, a send of the worker gives `EPIPE`.
+            socket.shutdown(Shutdown::Read).unwrap();
+            init.send(&ready(), Some(listener.as_fd())).unwrap();
+        });
+        let error = hooks.after_spawn().await.unwrap_err();
+        init.join().unwrap();
+        let error = setup_error(error);
+        assert!(error.detail.contains("Go byte"), "{error:?}");
+        assert!(hooks.relay.is_none());
+        // The runtime stops the relay soon after the drop.
+        let end = std::time::Instant::now() + Duration::from_secs(2);
+        while std::net::TcpStream::connect(addr).is_ok() {
+            assert!(std::time::Instant::now() < end, "the listener is open");
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 

@@ -154,14 +154,35 @@ fn matching(text: &str) -> Vec<(i32, String)> {
     found
 }
 
-/// Wait until a process has `text` in its command line. Without this, a test that expects "no
-/// process" also passes when the command never ran.
-async fn wait_for_process(text: &str) {
+/// The value of one line in `/proc/<pid>/status`.
+fn status_line(pid: i32, name: &str) -> Option<String> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let line = status.lines().find_map(|l| l.strip_prefix(name))?;
+    Some(line.trim().to_owned())
+}
+
+/// Whether the process is in a PID namespace below the one of this test. It then has two pids.
+fn in_sandbox(pid: i32) -> bool {
+    status_line(pid, "NSpid:").is_some_and(|pids| pids.split_whitespace().count() > 1)
+}
+
+/// Wait until a live process fulfils `test`. Without this, a test that expects "no process" also
+/// passes when the command never ran.
+async fn wait_for(what: &str, test: impl Fn(i32, &str) -> bool) {
     let end = Instant::now() + Duration::from_secs(10);
-    while matching(text).is_empty() {
-        assert!(Instant::now() < end, "`{text}` did not start");
+    while !processes().iter().any(|(pid, line)| test(*pid, line)) {
+        assert!(Instant::now() < end, "`{what}`: no such process");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+/// Wait until a process in a sandbox has exactly this command line. So neither a process of the
+/// test nor the `sh -c` around the command can match.
+async fn wait_for_command(command_line: &str) {
+    wait_for(command_line, |pid, line| {
+        line.trim_end() == command_line && in_sandbox(pid)
+    })
+    .await;
 }
 
 /// No process may have `text` in its command line within 2 s.
@@ -179,9 +200,7 @@ fn assert_gone(text: &str) {
 }
 
 fn parent_of(pid: i32) -> Option<i32> {
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-    let line = status.lines().find_map(|l| l.strip_prefix("PPid:"))?;
-    line.trim().parse().ok()
+    status_line(pid, "PPid:")?.parse().ok()
 }
 
 fn kill(pid: i32) {
@@ -217,7 +236,7 @@ pub fn e2e_timeout_kills_setsid_background(ctx: &Ctx) -> Outcome {
     let req = ExecRequest::new("setsid sleep 1000 & sleep 1000");
     let (out, ()) = ctx
         .rt
-        .block_on(async { tokio::join!(backend.run(req), wait_for_process("sleep 1000")) });
+        .block_on(async { tokio::join!(backend.run(req), wait_for_command("sleep 1000")) });
     let out = out.unwrap_or_else(|e| panic!("run: {e:?}"));
     assert!(out.timed_out);
     assert_eq!(out.exit_code, None);
@@ -235,7 +254,7 @@ pub fn e2e_future_drop_kills_sandbox(ctx: &Ctx) -> Outcome {
                 panic!("the command must still run: {out:?}")
             }
             () = async {
-                wait_for_process("sleep 1500").await;
+                wait_for_command("sleep 1500").await;
                 tokio::time::sleep(Duration::from_millis(500)).await;
             } => {}
         }
@@ -344,7 +363,8 @@ pub fn e2e_hanging_init_fails_at_init_hello(ctx: &Ctx) -> Outcome {
     let (result, ()) = ctx.rt.block_on(async {
         tokio::join!(
             backend.run(ExecRequest::new("echo no")),
-            wait_for_process("sleep 60")
+            // The init program is a host process, so it is not in a sandbox.
+            wait_for("sleep 60", |_, line| line.trim_end() == "sleep 60")
         )
     });
     let e = setup_error(result);
@@ -474,43 +494,48 @@ pub fn e2e_concurrent_runs_share_one_permit(ctx: &Ctx) -> Outcome {
 }
 
 /// A sub-worker that runs one command. A test kills it.
-pub fn worker_main(rootfs: &str, command: &str) -> i32 {
+///
+/// `key` selects the command. The command must not be an argument: a scan for the processes of
+/// the command would then also find the sub-worker.
+pub fn worker_main(rootfs: &str, key: &str) -> i32 {
+    let command = match key {
+        "sleep" => "sleep 9999.25",
+        "stop-group" => "setsid sleep 9999.5 & kill -STOP 0; sleep 9999.5",
+        _ => panic!("unknown key `{key}`"),
+    };
     let ctx = Ctx::new(Some(PathBuf::from(rootfs)), true);
     let out = run_ok(&ctx, command);
     eprintln!("the sub-worker ended: {out:?}");
     1
 }
 
-fn start_worker(ctx: &Ctx, command: &str) -> std::process::Child {
+fn start_worker(ctx: &Ctx, key: &str) -> std::process::Child {
     Command::new(std::env::current_exe().unwrap())
         .arg("__worker")
         .arg(ctx.rootfs.as_ref().unwrap())
-        .arg(command)
+        .arg(key)
         .spawn()
         .unwrap()
 }
 
 pub fn e2e_worker_death_kills_sandbox(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
-    let mut worker = start_worker(ctx, "sleep 9999.25");
-    ctx.rt.block_on(wait_for_process("sleep 9999.25"));
+    let mut worker = start_worker(ctx, "sleep");
+    ctx.rt.block_on(wait_for_command("sleep 9999.25"));
     worker.kill().unwrap();
     worker.wait().unwrap();
     assert_gone("9999.25");
     Outcome::Pass
 }
 
-/// Wait until a process with `text` in its command line is stopped by a signal.
+/// Wait until a process in a sandbox with `text` in its command line is stopped by a signal.
 async fn wait_for_stopped(text: &str) {
-    let stopped = |pid: i32| {
-        std::fs::read_to_string(format!("/proc/{pid}/status"))
-            .is_ok_and(|s| s.lines().any(|l| l.starts_with("State:\tT")))
-    };
-    let end = Instant::now() + Duration::from_secs(10);
-    while !matching(text).iter().any(|(pid, _)| stopped(*pid)) {
-        assert!(Instant::now() < end, "`{text}` did not stop");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_for(text, |pid, line| {
+        line.contains(text)
+            && in_sandbox(pid)
+            && status_line(pid, "State:").is_some_and(|s| s.starts_with('T'))
+    })
+    .await;
     // The same `kill` call signals the whole group. Give every member time to stop.
     tokio::time::sleep(Duration::from_millis(200)).await;
 }
@@ -518,8 +543,7 @@ async fn wait_for_stopped(text: &str) {
 /// A stopped stage 1 does not see that the worker is gone.
 pub fn e2e_command_cannot_signal_stage1(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
-    let command = "setsid sleep 9999.5 & kill -STOP 0; sleep 9999.5";
-    let mut worker = start_worker(ctx, command);
+    let mut worker = start_worker(ctx, "stop-group");
     ctx.rt.block_on(wait_for_stopped("9999.5"));
     worker.kill().unwrap();
     worker.wait().unwrap();
@@ -560,10 +584,16 @@ pub fn e2e_group_signals_do_not_stop_the_cleanup(ctx: &Ctx) -> Outcome {
     }
 
     // The shell is in the group, so this is a signal death of the command. The output stays.
-    let out = run_ok(
-        ctx,
-        "echo before; setsid sleep 1600 & sleep 0.2; kill -KILL 0; echo after",
-    );
+    let (builder, _ws) = ns_backend(ctx);
+    let backend = build(builder);
+    let command = "echo before; setsid sleep 1600 & sleep 1; kill -KILL 0; echo after";
+    let (out, ()) = ctx.rt.block_on(async {
+        tokio::join!(
+            backend.run(ExecRequest::new(command)),
+            wait_for_command("sleep 1600")
+        )
+    });
+    let out = out.unwrap_or_else(|e| panic!("run: {e:?}"));
     assert_eq!(out.stdout, "before\n", "{out:?}");
     assert_eq!(out.stderr, "", "{out:?}");
     assert_eq!(out.exit_code, None, "{out:?}");
@@ -589,7 +619,7 @@ pub fn e2e_stage1_death_kills_sandbox(ctx: &Ctx) -> Outcome {
     let backend = build(builder);
     let (out, ()) = ctx.rt.block_on(async {
         tokio::join!(backend.run(ExecRequest::new("sleep 9999.75")), async {
-            wait_for_process("sleep 9999.75").await;
+            wait_for_command("sleep 9999.75").await;
             kill(stage1_pid());
         })
     });
@@ -602,8 +632,17 @@ pub fn e2e_stage1_death_kills_sandbox(ctx: &Ctx) -> Outcome {
 
 pub fn e2e_background_job_does_not_hold_run(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
+    let (builder, _ws) = ns_backend(ctx);
+    let backend = build(builder);
     let start = Instant::now();
-    let out = run_ok(ctx, "sleep 100 & echo done");
+    // The shell waits for 1 s, so that the test can see the background job.
+    let (out, ()) = ctx.rt.block_on(async {
+        tokio::join!(
+            backend.run(ExecRequest::new("sleep 100 & sleep 1; echo done")),
+            wait_for_command("sleep 100")
+        )
+    });
+    let out = out.unwrap_or_else(|e| panic!("run: {e:?}"));
     assert!(start.elapsed() < Duration::from_secs(5));
     assert_eq!(out.stdout, "done\n");
     assert_eq!(out.exit_code, Some(0));
