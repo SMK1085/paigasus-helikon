@@ -27,7 +27,13 @@ async fn tls_controller() -> (String, Vec<u8>) {
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der));
     let chain = vec![CertificateDer::from(certified.cert.der().to_vec())];
 
-    let cfg = ServerConfig::builder()
+    // Name the provider explicitly: `ServerConfig::builder()` is deprecated
+    // since rustls 0.23.49. aws-lc-rs is the only provider feature in the
+    // graph, so this is the provider `builder()` resolved to.
+    let provider = Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider());
+    let cfg = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(chain, key)
         .unwrap();
