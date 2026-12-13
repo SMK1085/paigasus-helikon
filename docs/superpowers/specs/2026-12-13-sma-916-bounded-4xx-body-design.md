@@ -89,6 +89,10 @@ says that a stopped read gives an empty body. Correct it.
 - Text A: `openai http S: no openai error object (N bytes)`
 - Text B: `openai http S: error body not read (R)`
 - Text C: `openai error response body not read (status S, R)`
+- Text D: `openai http S: error object has no message (N bytes)`. It replaces
+  an empty reason when a 401 or a 403 has an `error` object with no message.
+  Added during implementation, because an empty reason tells the user less
+  than the text of today.
 
 `S` is the status with its name, for example `403 Forbidden`. `N` is the byte
 count. `R` is the reason. No text holds body content.
