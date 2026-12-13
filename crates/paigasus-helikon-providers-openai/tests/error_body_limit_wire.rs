@@ -49,6 +49,15 @@ fn responses(base_url: String) -> OpenAiModel {
 /// Start a server that sends the head of `status_line` with
 /// `content-length: 4096`, 40 body bytes, and then holds the socket for 30 s.
 async fn stall_server(status_line: &'static str) -> String {
+    stall_server_signalled(status_line, None).await
+}
+
+/// Like `stall_server`. It sends on `sent` after the headers and the partial
+/// body are written.
+async fn stall_server_signalled(
+    status_line: &'static str,
+    sent: Option<tokio::sync::oneshot::Sender<()>>,
+) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -61,6 +70,9 @@ async fn stall_server(status_line: &'static str) -> String {
             .await
             .unwrap();
         sock.flush().await.unwrap();
+        if let Some(tx) = sent {
+            let _ = tx.send(());
+        }
         // Hold the socket open. The body never ends.
         tokio::time::sleep(Duration::from_secs(30)).await;
         drop(sock);
@@ -289,17 +301,24 @@ async fn chunked_400_body_keeps_its_code() {
 }
 
 /// A cancel ends the stream while the body read is stalled.
+///
+/// The server signals after it wrote the headers and the partial body. The
+/// cancel comes 200 ms after that signal. Without a working cancel, the read
+/// runs to the 2 s limit and the stream then gives an `Err` item. So the
+/// assertion "the stream ends with no item" is enough, and it needs no
+/// timing limit beyond the outer 20 s.
 #[tokio::test]
 async fn cancel_stops_a_stalled_body_read() {
-    let base = stall_server("400 Bad Request").await;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let base = stall_server_signalled("400 Bad Request", Some(tx)).await;
     let model = chat(base);
     let token = CancellationToken::new();
     let canceller = token.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        let _ = rx.await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
         canceller.cancel();
     });
-    let started = Instant::now();
     let item = tokio::time::timeout(Duration::from_secs(20), async {
         match model.invoke(request(), token).await {
             Err(e) => Some(Err(e)),
@@ -308,7 +327,5 @@ async fn cancel_stops_a_stalled_body_read() {
     })
     .await
     .expect("no result within 20 seconds");
-    let elapsed = started.elapsed();
     assert!(item.is_none(), "expected no item, got {item:?}");
-    assert!(elapsed < Duration::from_millis(1500), "took {elapsed:?}");
 }

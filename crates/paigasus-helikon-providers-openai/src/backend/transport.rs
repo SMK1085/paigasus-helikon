@@ -21,7 +21,9 @@ pub(crate) type SseStream = BoxStream<'static, Result<String, ModelError>>;
 /// POST `body` as JSON to `config.url(path)` and return the SSE `data:` strings.
 ///
 /// The request matches async-openai: same URL, query, headers and JSON body.
-/// A non-2xx status gives one mapped error and no retry.
+/// A non-2xx status gives one mapped error and no retry. A 5xx maps from the
+/// status alone. The body of every other non-2xx status is read with a time
+/// limit and a size limit.
 pub(crate) async fn post_sse<B: serde::Serialize>(
     http: reqwest::Client,
     config: OpenAIConfig,
@@ -49,7 +51,7 @@ pub(crate) async fn post_sse<B: serde::Serialize>(
         // limit, so that a stalled or large body cannot hold the call. If
         // the read stops, `map_error_status` maps from the status and the
         // reason.
-        let body = read_limited_body(response, status).await;
+        let body = read_limited_body(response).await;
         return Err(map_error_status(
             status,
             &headers,
@@ -103,10 +105,8 @@ const ERROR_BODY_MAX_BYTES: usize = 16 * 1024;
 /// expires, when a read fails, or when the body passes the size limit. Each
 /// of these cases logs one DEBUG line with the status, the reason and the
 /// byte count. No body text reaches the log.
-async fn read_limited_body(
-    mut response: reqwest::Response,
-    status: reqwest::StatusCode,
-) -> Result<Vec<u8>, &'static str> {
+async fn read_limited_body(mut response: reqwest::Response) -> Result<Vec<u8>, &'static str> {
+    let status = response.status();
     let mut body = Vec::new();
     let read = tokio::time::timeout(ERROR_BODY_TIMEOUT, async {
         loop {
@@ -150,9 +150,10 @@ async fn read_limited_body(
 /// 403 with no `error` object gives `Refused`. An unread body gives the same
 /// result as a body with no `error` object, except that a 401 or 403 text
 /// names the reason. For another 4xx status the error text can hold the
-/// server's error message from the JSON error object. A body that is not
-/// that object never reaches the error text. No response body reaches a log
-/// line.
+/// server's error message from the JSON error object. A body that is read
+/// and is not that object gives the "malformed" text. An unread body gives
+/// the "body not read" text. A body that is not that object never reaches
+/// the error text. No response body reaches a log line.
 pub(crate) fn map_error_status(
     status: reqwest::StatusCode,
     headers: &reqwest::header::HeaderMap,
@@ -179,13 +180,26 @@ pub(crate) fn map_error_status(
             .and_then(serde_json::Value::as_object)
         {
             let f = read_error_fields(error);
-            return classify_api_error(
+            let mapped = classify_api_error(
                 ErrorOrigin::Http(status),
                 f.code.as_deref(),
                 f.ty.as_deref(),
                 &f.message,
                 retry_after_ms,
             );
+            // A 401 or 403 object with no message gives an empty reason.
+            // Give the reason a text that says why it is empty.
+            if let ModelError::Refused { reason } = &mapped {
+                if reason.is_empty() {
+                    return ModelError::Refused {
+                        reason: format!(
+                            "openai http {status}: error object has no message ({} bytes)",
+                            body.map_or(0, <[u8]>::len)
+                        ),
+                    };
+                }
+            }
+            return mapped;
         }
         return match status {
             reqwest::StatusCode::TOO_MANY_REQUESTS => ModelError::RateLimited { retry_after_ms },
@@ -551,6 +565,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_error_object_with_no_message_keeps_a_reason() {
+        use reqwest::header::HeaderMap;
+        use reqwest::StatusCode;
+        for status in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
+            let code = status.as_u16();
+            let bodies = [
+                r#"{"error":{}}"#.to_owned(),
+                format!(r#"{{"error":{{"code":{code}}}}}"#),
+                format!(r#"{{"error":{{"message":"","code":{code}}}}}"#),
+            ];
+            for body in &bodies {
+                match map_error_status(status, &HeaderMap::new(), Ok(body.as_bytes())) {
+                    ModelError::Refused { reason } => assert_eq!(
+                        reason,
+                        format!(
+                            "openai http {status}: error object has no message ({} bytes)",
+                            body.len()
+                        ),
+                        "{body}"
+                    ),
+                    other => panic!("{status} {body}: expected Refused, got {other:?}"),
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn stopped_read_logs_the_status_and_no_body() {
         crate::test_tracing::start();
@@ -577,8 +618,8 @@ mod tests {
         assert_eq!(lines.len(), 1, "{lines:?}");
         let (target, fields) = &lines[0];
         assert_eq!(target, "paigasus::openai::transport");
-        assert!(fields.contains("400"), "{fields}");
-        assert!(fields.contains("too_large"), "{fields}");
+        assert!(fields.contains("status=400;"), "{fields}");
+        assert!(fields.contains("reason=\"too_large\";"), "{fields}");
         for (t, f) in crate::test_tracing::captured_with_debug() {
             assert!(!t.contains(sentinel) && !f.contains(sentinel), "{t} {f}");
         }
