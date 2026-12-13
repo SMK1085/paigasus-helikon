@@ -1,0 +1,40 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "d57866949db5",
+  "session_id": "80b51b68-fceb-4454-b618-e9ae1b04aa8c",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-13T15:13:32.391032Z",
+  "branch": "feature/sma-936-providers-bedrock-move-to-aws-config",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-13-sma-936-bedrock-behavior-version-design.md"
+  ],
+  "agent": "Claude Code",
+  "model": "",
+  "turn_id": "4dd259ebbb93",
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "prompt-skill-claude-code-feature-pipeline-2026-12-13T15:07:13.442491Z",
+      "event_type": "prompt_invocation",
+      "skill": {
+        "name": "feature-pipeline"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "prompt_slash_command",
+        "confidence": "explicit"
+      },
+      "turn_id": "4dd259ebbb93",
+      "timestamp": "2026-12-13T15:07:13.442491Z",
+      "native": {
+        "command": "/feature-pipeline"
+      },
+      "collapse": {
+        "target": "user_message",
+        "label": "/feature-pipeline",
+        "default_collapsed": true
+      }
+    }
+  ]
+}
