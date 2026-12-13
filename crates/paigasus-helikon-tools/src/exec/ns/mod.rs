@@ -3,5 +3,6 @@
 // removed in Task 11
 #![allow(dead_code)]
 
+pub(crate) mod channel;
 pub(crate) mod protocol;
 pub(crate) mod step;
