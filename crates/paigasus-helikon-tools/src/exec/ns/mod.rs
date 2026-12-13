@@ -130,8 +130,8 @@ impl NamespaceBuilder {
     /// Show the host file `src` read-only at the path `dst` in the sandbox (default: none).
     ///
     /// `src` must be a regular file outside `rootfs_dir`. `dst` must already exist as a
-    /// regular file in `rootfs_dir`, and no part of it can be a symlink. Each call adds one
-    /// file.
+    /// regular file in `rootfs_dir`, and no part of it can be a symlink or `..`. Each call adds
+    /// one file.
     ///
     /// `src` must not be in the workspace, because a command could change the file. `dst` must
     /// not be in `/workspace`, `/tmp`, `/dev` or `/proc`, because a later mount hides it.
@@ -227,6 +227,7 @@ impl NamespaceBuilder {
     /// - `rootfs_dir` has the directories `workspace`, `tmp`, `dev` and `proc`, and a
     ///   regular file for each `bind_ro_file` destination. No part of these paths is a
     ///   symlink or leaves `rootfs_dir`.
+    /// - No `bind_ro_file` destination contains `..`.
     /// - No `bind_ro_file` destination is in `/workspace`, `/tmp`, `/dev` or `/proc`, because a
     ///   later mount hides it.
     /// - Each `bind_ro_file` source is a regular file.
@@ -306,51 +307,8 @@ impl NamespaceBuilder {
             init_real.clone()
         };
 
-        // `Sandbox::root` is canonical already.
-        let outside = [("the workspace", self.workspace.root())]
-            .into_iter()
-            .chain(
-                file_binds
-                    .iter()
-                    .map(|(src, _)| ("a bind_ro_file source", src.as_path())),
-            )
-            .chain([("the init program", init_real.as_path())]);
-        for (what, path) in outside {
-            if path.starts_with(&rootfs_dir) {
-                return refuse(format!("rootfs_dir must not equal or contain {what}"));
-            }
-        }
-
-        // A command can write in the workspace. It must not change what the next run uses.
-        let trusted = [
-            ("rootfs_dir", rootfs_dir.as_path()),
-            ("the init program", init_real.as_path()),
-        ]
-        .into_iter()
-        .chain(
-            file_binds
-                .iter()
-                .map(|(src, _)| ("a bind_ro_file source", src.as_path())),
-        );
-        for (what, path) in trusted {
-            if path.starts_with(self.workspace.root()) {
-                return refuse(format!("{what} must not be in the workspace"));
-            }
-        }
-
-        for dir in MOUNT_POINTS {
-            check_mount_point(root.as_fd(), "mount point", Path::new(dir), true)?;
-        }
-        for (_, dst) in &file_binds {
-            let real = without_dots(dst);
-            if let Some(dir) = MOUNT_POINTS.iter().find(|dir| real.starts_with(dir)) {
-                return refuse(format!(
-                    "bind_ro_file destination `{}` must not be in `/{dir}`",
-                    dst.display()
-                ));
-            }
-            check_mount_point(root.as_fd(), "bind_ro_file destination", dst, false)?;
-        }
+        check_overlaps(&rootfs_dir, self.workspace.root(), &file_binds, &init_real)?;
+        check_mount_points(root.as_fd(), &file_binds)?;
 
         // Root is exempt from `RLIMIT_NPROC`.
         // SAFETY: `getuid` and `geteuid` have no preconditions.
@@ -405,22 +363,77 @@ fn resolve(what: &str, path: &Path) -> Result<PathBuf, OsSandboxError> {
     })
 }
 
-/// Remove the leading `/` and all `.` and `..` components of a sandbox path.
+/// Check that `rootfs_dir` holds no outer file, and that the workspace holds no trusted file.
 ///
-/// The result is correct only for a path without symlinks. [`open_beneath`] refuses the others,
-/// and also a path that leaves the root.
-fn without_dots(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::Normal(name) => out.push(name),
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+/// All paths are canonical.
+fn check_overlaps(
+    rootfs_dir: &Path,
+    workspace: &Path,
+    file_binds: &[(PathBuf, PathBuf)],
+    init_program: &Path,
+) -> Result<(), OsSandboxError> {
+    let sources = || {
+        file_binds
+            .iter()
+            .map(|(src, _)| ("a bind_ro_file source", src.as_path()))
+    };
+    let outside = [("the workspace", workspace)]
+        .into_iter()
+        .chain(sources())
+        .chain([("the init program", init_program)]);
+    for (what, path) in outside {
+        if path.starts_with(rootfs_dir) {
+            return refuse(format!("rootfs_dir must not equal or contain {what}"));
         }
     }
-    out
+
+    // A command can write in the workspace. It must not change what the next run uses.
+    let trusted = [
+        ("rootfs_dir", rootfs_dir),
+        ("the init program", init_program),
+    ]
+    .into_iter()
+    .chain(sources());
+    for (what, path) in trusted {
+        if path.starts_with(workspace) {
+            return refuse(format!("{what} must not be in the workspace"));
+        }
+    }
+    Ok(())
+}
+
+/// Check the fixed mount points and the destination of each bind below `root`.
+fn check_mount_points(
+    root: BorrowedFd<'_>,
+    file_binds: &[(PathBuf, PathBuf)],
+) -> Result<(), OsSandboxError> {
+    for dir in MOUNT_POINTS {
+        check_mount_point(root, "mount point", Path::new(dir), true)?;
+    }
+    for (_, dst) in file_binds {
+        let bad = |why: &str| {
+            refuse(format!(
+                "bind_ro_file destination `{}` {why}",
+                dst.display()
+            ))
+        };
+        if dst.components().any(|part| part == Component::ParentDir) {
+            return bad("must not contain `..`");
+        }
+        let real = without_dots(dst);
+        if let Some(dir) = MOUNT_POINTS.iter().find(|dir| real.starts_with(dir)) {
+            return bad(&format!("must not be in `/{dir}`"));
+        }
+        check_mount_point(root, "bind_ro_file destination", dst, false)?;
+    }
+    Ok(())
+}
+
+/// Remove the leading `/` and all `.` components of a sandbox path without `..`.
+fn without_dots(path: &Path) -> PathBuf {
+    path.components()
+        .filter(|part| matches!(part, Component::Normal(_)))
+        .collect()
 }
 
 /// Check that this process can execute the file at `path`.
@@ -793,9 +806,12 @@ mod tests {
             ("/helper/link.pem", "must not contain a symlink"),
             ("/helper-link/ca.pem", "must not contain a symlink"),
             // The file `ca.pem` next to the rootfs exists.
-            ("/../ca.pem", "must be inside rootfs_dir"),
-            ("../ca.pem", "must be inside rootfs_dir"),
-            ("/helper/../../ca.pem", "must be inside rootfs_dir"),
+            ("/../ca.pem", "must not contain `..`"),
+            ("../ca.pem", "must not contain `..`"),
+            ("/helper/../../ca.pem", "must not contain `..`"),
+            // These lead to the valid file `/helper/ca.pem`.
+            ("/tmp/../helper/ca.pem", "must not contain `..`"),
+            ("/helper/../helper/ca.pem", "must not contain `..`"),
         ] {
             refused(
                 f.builder().bind_ro_file(f.path("ca.pem"), dst),
@@ -871,11 +887,24 @@ mod tests {
         }
         let copy = f.path("test-copy");
         fs::copy(std::env::current_exe().unwrap(), &copy).unwrap();
-        let out = std::process::Command::new(&copy)
-            .args(["--exact", "exec::ns::tests::deleted_executable_is_refused"])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
+        // Other test threads fork. Until its `exec`, such a child holds the fd with which
+        // `copy` was written, and the kernel refuses to start a file that is open for writing.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let out = loop {
+            let out = std::process::Command::new(&copy)
+                .args(["--exact", "exec::ns::tests::deleted_executable_is_refused"])
+                .env(CHILD, "1")
+                .output();
+            match out {
+                Err(e)
+                    if e.kind() == io::ErrorKind::ExecutableFileBusy
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                out => break out.unwrap(),
+            }
+        };
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success(), "{text}");
         assert!(text.contains("1 passed"), "the child ran no test: {text}");
@@ -916,7 +945,6 @@ mod tests {
                 format!("/{dir}/x"),
                 format!("{dir}/x"),
                 format!("/./{dir}/x"),
-                format!("/helper/../{dir}/x"),
             ] {
                 refused(
                     f.builder().bind_ro_file(f.path("ca.pem"), &dst),
@@ -926,7 +954,7 @@ mod tests {
         }
     }
 
-    /// A sibling with the same name prefix is not inside, and `..` can leave a mount point.
+    /// A sibling with the same name prefix is not inside.
     #[test]
     fn names_with_the_same_prefix_are_accepted() {
         if skip_as_root() {
@@ -942,7 +970,7 @@ mod tests {
             .init_program(f.path("ws-init"))
             .bind_ro_file(f.path("ws-ca.pem"), "/tmpfile")
             .bind_ro_file(f.path("ws-ca.pem"), "/devices")
-            .bind_ro_file(f.path("ws-ca.pem"), "/tmp/../helper/ca.pem")
+            .bind_ro_file(f.path("ws-ca.pem"), "/./helper/ca.pem")
             .into_backend()
             .unwrap_or_else(|e| panic!("{e}"));
     }
