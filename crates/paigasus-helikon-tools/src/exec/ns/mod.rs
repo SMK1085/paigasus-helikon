@@ -16,7 +16,7 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -132,6 +132,9 @@ impl NamespaceBuilder {
     /// `src` must be a regular file outside `rootfs_dir`. `dst` must already exist as a
     /// regular file in `rootfs_dir`, and no part of it can be a symlink. Each call adds one
     /// file.
+    ///
+    /// `src` must not be in the workspace, because a command could change the file. `dst` must
+    /// not be in `/workspace`, `/tmp`, `/dev` or `/proc`, because a later mount hides it.
     pub fn bind_ro_file(mut self, src: impl Into<PathBuf>, dst: impl Into<PathBuf>) -> Self {
         self.file_binds.push((src.into(), dst.into()));
         self
@@ -199,7 +202,9 @@ impl NamespaceBuilder {
     /// The program that sets up the sandbox (default `/proc/self/exe`, the executable of
     /// this process).
     ///
-    /// It must be an executable file outside `rootfs_dir`.
+    /// It must be an executable file outside `rootfs_dir`. It must not be in the workspace,
+    /// because a command could replace it, and the next run would start the replacement outside
+    /// the sandbox. Both rules also apply to the default.
     pub fn init_program(mut self, path: impl Into<PathBuf>) -> Self {
         self.init_program = path.into();
         self
@@ -216,11 +221,17 @@ impl NamespaceBuilder {
     /// - `rootfs_dir` is an absolute path to a directory, and it is not `/`.
     /// - `rootfs_dir` does not equal or contain the workspace, a `bind_ro_file` source or
     ///   the init program. Symlinks are resolved before this check.
+    /// - `rootfs_dir`, the init program and each `bind_ro_file` source are not in the
+    ///   workspace, because a command could change them for the next run. Symlinks are resolved
+    ///   before this check.
     /// - `rootfs_dir` has the directories `workspace`, `tmp`, `dev` and `proc`, and a
     ///   regular file for each `bind_ro_file` destination. No part of these paths is a
     ///   symlink or leaves `rootfs_dir`.
+    /// - No `bind_ro_file` destination is in `/workspace`, `/tmp`, `/dev` or `/proc`, because a
+    ///   later mount hides it.
     /// - Each `bind_ro_file` source is a regular file.
-    /// - The init program is an executable file.
+    /// - The init program is an executable file. If the executable of this process was deleted,
+    ///   the default init program is refused.
     /// - This process does not run as uid 0.
     ///
     /// [`OsSandboxError::Unsupported`] when the kernel cannot enforce Landlock.
@@ -310,10 +321,34 @@ impl NamespaceBuilder {
             }
         }
 
+        // A command can write in the workspace. It must not change what the next run uses.
+        let trusted = [
+            ("rootfs_dir", rootfs_dir.as_path()),
+            ("the init program", init_real.as_path()),
+        ]
+        .into_iter()
+        .chain(
+            file_binds
+                .iter()
+                .map(|(src, _)| ("a bind_ro_file source", src.as_path())),
+        );
+        for (what, path) in trusted {
+            if path.starts_with(self.workspace.root()) {
+                return refuse(format!("{what} must not be in the workspace"));
+            }
+        }
+
         for dir in MOUNT_POINTS {
             check_mount_point(root.as_fd(), "mount point", Path::new(dir), true)?;
         }
         for (_, dst) in &file_binds {
+            let real = without_dots(dst);
+            if let Some(dir) = MOUNT_POINTS.iter().find(|dir| real.starts_with(dir)) {
+                return refuse(format!(
+                    "bind_ro_file destination `{}` must not be in `/{dir}`",
+                    dst.display()
+                ));
+            }
             check_mount_point(root.as_fd(), "bind_ro_file destination", dst, false)?;
         }
 
@@ -368,6 +403,24 @@ fn resolve(what: &str, path: &Path) -> Result<PathBuf, OsSandboxError> {
             path.display()
         ))
     })
+}
+
+/// Remove the leading `/` and all `.` and `..` components of a sandbox path.
+///
+/// The result is correct only for a path without symlinks. [`open_beneath`] refuses the others,
+/// and also a path that leaves the root.
+fn without_dots(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::Normal(name) => out.push(name),
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+        }
+    }
+    out
 }
 
 /// Check that this process can execute the file at `path`.
@@ -782,6 +835,116 @@ mod tests {
             f.builder().init_program(f.path("ca.pem")),
             "the init program must be executable",
         );
+    }
+
+    #[test]
+    fn init_program_in_the_workspace_is_refused() {
+        let f = Fixture::new();
+        let rule = "the init program must not be in the workspace";
+        let inside = f.path("ws/init");
+        f.script(&inside);
+        symlink(&inside, f.path("init-link")).unwrap();
+        refused(f.builder().init_program(&inside), rule);
+        refused(f.builder().init_program(f.path("init-link")), rule);
+    }
+
+    /// The default init program is the test binary, so its directory is the workspace.
+    #[test]
+    fn default_init_program_in_the_workspace_is_refused() {
+        let f = Fixture::new();
+        let exe = std::env::current_exe().unwrap().canonicalize().unwrap();
+        refused(
+            f.builder_at(exe.parent().unwrap(), f.rootfs()),
+            "the init program must not be in the workspace",
+        );
+    }
+
+    /// Starts a copy of the test binary that deletes itself and then calls `build()`.
+    #[test]
+    fn deleted_executable_is_refused() {
+        const CHILD: &str = "HELIKON_TEST_DELETED_EXE";
+        let f = Fixture::new();
+        if std::env::var_os(CHILD).is_some() {
+            fs::remove_file(std::env::current_exe().unwrap()).unwrap();
+            refused(f.builder(), "the init program cannot be resolved");
+            return;
+        }
+        let copy = f.path("test-copy");
+        fs::copy(std::env::current_exe().unwrap(), &copy).unwrap();
+        let out = std::process::Command::new(&copy)
+            .args(["--exact", "exec::ns::tests::deleted_executable_is_refused"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{text}");
+        assert!(text.contains("1 passed"), "the child ran no test: {text}");
+        assert!(!copy.exists(), "the child must delete its executable");
+    }
+
+    #[test]
+    fn rootfs_in_the_workspace_is_refused() {
+        let f = Fixture::new();
+        let rule = "rootfs_dir must not be in the workspace";
+        let inside = f.path("ws/rootfs");
+        fs::rename(f.rootfs(), &inside).unwrap();
+        symlink(&inside, f.path("link")).unwrap();
+        refused(f.builder_at(&f.path("ws"), &inside), rule);
+        refused(f.builder_at(&f.path("ws"), f.path("link")), rule);
+    }
+
+    #[test]
+    fn bind_source_in_the_workspace_is_refused() {
+        let f = Fixture::new();
+        let rule = "a bind_ro_file source must not be in the workspace";
+        let inside = f.path("ws/ca.pem");
+        fs::write(&inside, "").unwrap();
+        symlink(&inside, f.path("ca-link.pem")).unwrap();
+        for source in [inside, f.path("ca-link.pem")] {
+            refused(f.builder().bind_ro_file(source, "/helper/ca.pem"), rule);
+        }
+    }
+
+    #[test]
+    fn bind_destinations_below_a_mount_point_are_refused() {
+        let f = Fixture::new();
+        for dir in MOUNT_POINTS {
+            // The file exists, so only the rule can refuse it.
+            fs::write(f.rootfs().join(dir).join("x"), "").unwrap();
+            for dst in [
+                format!("/{dir}"),
+                format!("/{dir}/x"),
+                format!("{dir}/x"),
+                format!("/./{dir}/x"),
+                format!("/helper/../{dir}/x"),
+            ] {
+                refused(
+                    f.builder().bind_ro_file(f.path("ca.pem"), &dst),
+                    &format!("destination `{dst}` must not be in `/{dir}`"),
+                );
+            }
+        }
+    }
+
+    /// A sibling with the same name prefix is not inside, and `..` can leave a mount point.
+    #[test]
+    fn names_with_the_same_prefix_are_accepted() {
+        if skip_as_root() {
+            return;
+        }
+        let f = Fixture::new();
+        for name in ["rootfs/tmpfile", "rootfs/devices", "ws-ca.pem"] {
+            fs::write(f.path(name), "").unwrap();
+        }
+        f.script(&f.path("ws-init"));
+        fs::rename(f.rootfs(), f.path("ws-rootfs")).unwrap();
+        f.builder_at(&f.path("ws"), f.path("ws-rootfs"))
+            .init_program(f.path("ws-init"))
+            .bind_ro_file(f.path("ws-ca.pem"), "/tmpfile")
+            .bind_ro_file(f.path("ws-ca.pem"), "/devices")
+            .bind_ro_file(f.path("ws-ca.pem"), "/tmp/../helper/ca.pem")
+            .into_backend()
+            .unwrap_or_else(|e| panic!("{e}"));
     }
 
     /// Runs only in the separate root run of the test binary.

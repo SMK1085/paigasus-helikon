@@ -287,6 +287,8 @@ impl OsSandboxBackend {
     /// that the [`connector`](NamespaceBuilder::connector) serves.
     ///
     /// `rootfs_dir` must have the directories `workspace`, `tmp`, `dev` and `proc`.
+    /// It must not be in the workspace, because a command could change the image for the
+    /// next run.
     /// See [`NamespaceBuilder::build`] for all rules.
     pub fn namespaced(workspace: Sandbox, rootfs_dir: impl Into<PathBuf>) -> NamespaceBuilder {
         NamespaceBuilder::new(workspace, rootfs_dir.into())
