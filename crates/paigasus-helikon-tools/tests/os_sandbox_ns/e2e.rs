@@ -25,7 +25,7 @@ use crate::runner::{skip_or_fail, Ctx, Outcome};
 /// The `PATH` in the sandbox.
 const PATH: &str = "/usr/bin:/bin";
 /// The port of the relay listener.
-const PORT: u16 = 3128;
+pub const PORT: u16 = 3128;
 
 /// Return from the test when there is no root filesystem.
 macro_rules! need_rootfs {

@@ -4,6 +4,7 @@
 //! namespace. It completes the sandbox, starts the command and reaps the children. Both have one
 //! thread, so ordinary Rust is safe here, also after `fork`.
 
+mod harden;
 mod mounts;
 mod stage1;
 mod stage2;

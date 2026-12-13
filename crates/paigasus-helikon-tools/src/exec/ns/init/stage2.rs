@@ -8,7 +8,11 @@ use std::os::fd::{AsFd, AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use super::super::channel::{os_error, InitChannel};
 use super::super::dup_high;
 use super::super::protocol::{encode_status, InitConfig, InitMsg, Ready};
+use super::super::seccomp;
 use super::super::step::{SandboxStep, StepError};
+use super::harden::{
+    apply_child_limits, cannot_start, drop_caps, landlock, no_new_privs, nproc_scoped, CANNOT_START,
+};
 use super::mounts::build_root;
 use super::{close_from, exit, fail, reset_signals, say, wait_for, CONTROL_FD, FAILED};
 
@@ -18,8 +22,6 @@ const HOSTNAME: &str = "sandbox";
 const LISTENER_FD: RawFd = 4;
 /// The number of the status pipe after step 16.
 const STATUS_FD: RawFd = 5;
-/// The exit code when the command cannot start.
-const CANNOT_START: libc::c_int = 127;
 
 /// Complete the sandbox, run the command and report its status.
 ///
@@ -54,7 +56,7 @@ pub(super) fn run(config: &InitConfig, mut channel: InitChannel, status_w: Owned
     }
     drop(channel);
 
-    run_command(&setup.command, &setup.status_w)
+    run_command(config, &setup.command, &setup.status_w)
 }
 
 /// The result of the steps before `Ready`.
@@ -86,17 +88,25 @@ fn complete(config: &InitConfig, status_w: OwnedFd) -> Result<Setup, StepError> 
     // step 16
     let (listener, status_w) = arrange_fds(listener, status_w)
         .map_err(|e| os_error(SandboxStep::CloseFds, "cannot arrange the fds", &e))?;
-    // steps 17 to 20: the restrictions
+    // Before the restrictions, so that a filter that does not compile changes nothing.
+    let (filter_a, filter_b) = (seccomp::filter_a()?, seccomp::filter_b());
+    // step 17
+    drop_caps()?;
+    // step 18
+    no_new_privs()?;
+    // step 19
+    let rules = landlock(config.listener_port)?;
+    // step 20. This is the last one, because it forbids calls that the other steps need.
+    seccomp::install(&filter_a, &filter_b)?;
     Ok(Setup {
         command,
         listener,
         status_w,
-        // The restrictions set the other real values.
         ready: Ready {
             proc_available: root.proc_available,
-            landlock_abi: 0,
-            tcp_port_rule: false,
-            nproc_scoped: false,
+            landlock_abi: rules.abi,
+            tcp_port_rule: rules.tcp_port_rule,
+            nproc_scoped: nproc_scoped(),
         },
     })
 }
@@ -211,8 +221,10 @@ impl CommandLine {
         })
     }
 
-    /// Replace this process with the shell. It returns only an error.
-    fn exec(&self) -> io::Error {
+    /// Call `last_step`, and then replace this process with the shell. It returns only an error.
+    ///
+    /// `last_step` can set a small memory limit, so nothing after it may allocate.
+    fn exec(&self, last_step: impl FnOnce()) -> io::Error {
         fn pointers<'a>(strings: impl Iterator<Item = &'a CStr>) -> Vec<*const libc::c_char> {
             strings
                 .map(CStr::as_ptr)
@@ -221,6 +233,7 @@ impl CommandLine {
         }
         let args = pointers([c"sh", c"-c", &self.command].into_iter());
         let env = pointers(self.env.iter().map(CString::as_c_str));
+        last_step();
         // SAFETY: both arrays end with a null pointer, and all strings live during the call.
         unsafe { libc::execve(c"/bin/sh".as_ptr(), args.as_ptr(), env.as_ptr()) };
         io::Error::last_os_error()
@@ -228,7 +241,7 @@ impl CommandLine {
 }
 
 /// Start the command, reap all children, and write the status record when the command ends.
-fn run_command(command: &CommandLine, status_w: &OwnedFd) -> ! {
+fn run_command(config: &InitConfig, command: &CommandLine, status_w: &OwnedFd) -> ! {
     // step 23
     // SAFETY: this process has one thread, so the child is a complete copy.
     let child = unsafe { libc::fork() };
@@ -243,14 +256,12 @@ fn run_command(command: &CommandLine, status_w: &OwnedFd) -> ! {
         // the sandbox stays alive.
         // SAFETY: `setsid` has no preconditions.
         if unsafe { libc::setsid() } == -1 {
-            let e = io::Error::last_os_error();
-            say(format_args!("cannot start the command: setsid: {e}"));
-            exit(CANNOT_START);
+            cannot_start("setsid", &io::Error::last_os_error());
         }
         reset_signals();
-        let e = command.exec();
-        say(format_args!("cannot start the command: {e}"));
-        exit(CANNOT_START);
+        // This also closes the status pipe of this copy of the process.
+        let e = command.exec(|| apply_child_limits(&config.rlimits, config.max_processes));
+        cannot_start("execve", &e);
     }
 
     // step 24

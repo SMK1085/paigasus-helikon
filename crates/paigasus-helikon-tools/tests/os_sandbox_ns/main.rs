@@ -37,6 +37,12 @@ mod fs;
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
+mod harden;
+#[cfg(all(
+    feature = "os-sandbox",
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 mod hostile;
 
 #[cfg(all(
@@ -200,6 +206,44 @@ mod runner {
             "fs_workspace_submount_is_refused",
             crate::fs::fs_workspace_submount_is_refused,
         ),
+        (
+            "harden_netlink_socket_denied",
+            crate::harden::harden_netlink_socket_denied,
+        ),
+        (
+            "harden_both_filters_are_active",
+            crate::harden::harden_both_filters_are_active,
+        ),
+        ("harden_capbset_empty", crate::harden::harden_capbset_empty),
+        (
+            "harden_status_of_command_and_pid1",
+            crate::harden::harden_status_of_command_and_pid1,
+        ),
+        ("harden_fd_set_exact", crate::harden::harden_fd_set_exact),
+        (
+            "harden_pid1_not_dumpable",
+            crate::harden::harden_pid1_not_dumpable,
+        ),
+        (
+            "harden_no_fifo_or_socket",
+            crate::harden::harden_no_fifo_or_socket,
+        ),
+        ("harden_landlock_fs", crate::harden::harden_landlock_fs),
+        (
+            "harden_connect_only_to_the_relay",
+            crate::harden::harden_connect_only_to_the_relay,
+        ),
+        (
+            "harden_rlimits_reach_command",
+            crate::harden::harden_rlimits_reach_command,
+        ),
+        ("harden_nproc_cap", crate::harden::harden_nproc_cap),
+        (
+            "harden_pty_ioctl_and_tty",
+            crate::harden::harden_pty_ioctl_and_tty,
+        ),
+        ("harden_x32_killed", crate::harden::harden_x32_killed),
+        ("harden_int80_killed", crate::harden::harden_int80_killed),
     ];
 
     /// Find the filter in the arguments. Ignore flags, and ignore `--skip` with its value.
@@ -265,6 +309,7 @@ fn main() {
     match arg(0) {
         "__d4" => std::process::exit(d4::child(arg(1))),
         "__hostile" => std::process::exit(hostile::main(&args[1..])),
+        "__pty_inner" => std::process::exit(harden::pty_inner()),
         "__worker" => std::process::exit(e2e::worker_main(arg(1), arg(2))),
         _ => {}
     }

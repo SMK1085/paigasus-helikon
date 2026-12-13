@@ -3,8 +3,12 @@
 //! The tests copy this test binary into the root filesystem. `__hostile <check>` prints one line,
 //! and the exit code is 0 when the result is as expected and 1 when it is not.
 
+use std::ffi::CString;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::net::TcpStream;
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::net::UnixListener;
 use std::time::Duration;
 
 /// Run one check. It gives the exit code.
@@ -14,7 +18,9 @@ pub fn main(args: &[String]) -> i32 {
         "uname" => uname(),
         "shmget" => shmget(arg(1)),
         "relay" => relay(arg(1)),
-        other => Err(format!("unknown check `{other}`")),
+        check => restriction(check, arg(1))
+            .map(|detail| format!("PASS {detail}"))
+            .map_err(|why| format!("FAIL {why}")),
     };
     match result {
         Ok(line) => {
@@ -80,4 +86,300 @@ fn round_trip(port: u16) -> io::Result<String> {
         return Err(io::Error::other("the bytes are different"));
     }
     Ok("relay ok".into())
+}
+
+/// The checks of the restrictions. `main` adds `PASS` or `FAIL` to the result.
+fn restriction(check: &str, arg: &str) -> Result<String, String> {
+    match check {
+        "netlink" => netlink(),
+        "unshare" => unshare(),
+        "clone3" => clone3(),
+        "capbset" => capbset(),
+        "status" => status(arg),
+        "fds" => fds(),
+        "pid1" => pid1(),
+        "special_files" => special_files(),
+        "write" => write(),
+        "ports" => ports(arg),
+        "forks" => forks(),
+        "tty" => tty(),
+        #[cfg(target_arch = "x86_64")]
+        "x32_getpid" => Err(format!("x32 getpid gave {}", x32_getpid())),
+        #[cfg(target_arch = "x86_64")]
+        "int80_getpid" => Err(format!("int 0x80 getpid gave {}", int80_getpid())),
+        other => Err(format!("unknown check `{other}`")),
+    }
+}
+
+/// The result must be the error `errno`.
+fn refused<T>(what: &str, result: io::Result<T>, errno: i32) -> Result<(), String> {
+    match result {
+        Ok(_) => Err(format!("{what} succeeded")),
+        Err(e) if e.raw_os_error() == Some(errno) => Ok(()),
+        Err(e) => Err(format!("{what}: {e}")),
+    }
+}
+
+/// The result of a system call that gives -1 for an error.
+fn result(rc: impl Into<i64>) -> io::Result<i64> {
+    match rc.into() {
+        -1 => Err(io::Error::last_os_error()),
+        value => Ok(value),
+    }
+}
+
+fn netlink() -> Result<String, String> {
+    // SAFETY: `socket` has no memory-safety preconditions.
+    let rc = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW, libc::NETLINK_ROUTE) };
+    refused("a netlink socket", result(rc), libc::EPERM)?;
+    Ok("EPERM".into())
+}
+
+fn unshare() -> Result<String, String> {
+    // SAFETY: `unshare` changes only this process.
+    let rc = unsafe { libc::unshare(libc::CLONE_NEWUSER) };
+    refused("unshare", result(rc), libc::EPERM)?;
+    Ok("EPERM".into())
+}
+
+fn clone3() -> Result<String, String> {
+    // SAFETY: the size 0 is not valid, so the kernel reads nothing and starts no process.
+    let rc = unsafe { libc::syscall(libc::SYS_clone3, std::ptr::null::<u8>(), 0) };
+    refused("clone3", result(rc), libc::ENOSYS)?;
+    Ok("ENOSYS".into())
+}
+
+fn capbset() -> Result<String, String> {
+    let mut left = Vec::new();
+    for cap in 0.. {
+        // SAFETY: `PR_CAPBSET_READ` takes only integers.
+        match unsafe { libc::prctl(libc::PR_CAPBSET_READ, cap as libc::c_ulong, 0, 0, 0) } {
+            0 => {}
+            1 => left.push(cap),
+            // `CAP_SYS_ADMIN` is 21, so the loop must come further.
+            _ if cap > 21 => break,
+            _ => {
+                return Err(format!(
+                    "PR_CAPBSET_READ {cap}: {}",
+                    io::Error::last_os_error()
+                ))
+            }
+        }
+    }
+    if !left.is_empty() {
+        return Err(format!("in the bounding set: {left:?}"));
+    }
+    Ok(String::new())
+}
+
+/// The restrictions of one process as the kernel reports them.
+fn status(pid: &str) -> Result<String, String> {
+    let path = format!("/proc/{pid}/status");
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+    let none = "0000000000000000";
+    for (name, want) in [
+        ("CapInh", none),
+        ("CapPrm", none),
+        ("CapEff", none),
+        ("CapBnd", none),
+        ("CapAmb", none),
+        ("NoNewPrivs", "1"),
+        ("Seccomp", "2"),
+        ("Seccomp_filters", "2"),
+    ] {
+        let line = format!("{name}:\t{want}");
+        if !text.lines().any(|l| l == line) {
+            let got = text.lines().find(|l| l.starts_with(&format!("{name}:")));
+            return Err(format!("{path}: {got:?}, want {line:?}"));
+        }
+    }
+    Ok(String::new())
+}
+
+/// The open fds must be exactly 0, 1 and 2.
+fn fds() -> Result<String, String> {
+    // Without `/proc`, look at the low numbers.
+    let candidates: Vec<i32> = match std::fs::read_dir("/proc/self/fd") {
+        Ok(dir) => dir
+            .map(|entry| {
+                entry
+                    .unwrap()
+                    .file_name()
+                    .to_str()
+                    .unwrap()
+                    .parse()
+                    .unwrap()
+            })
+            .collect(),
+        Err(_) => (0..1024).collect(),
+    };
+    // The fd of the directory is closed now.
+    let mut open = candidates;
+    // SAFETY: `F_GETFD` has no argument, and it only fails for a number that is not open.
+    open.retain(|fd| unsafe { libc::fcntl(*fd, libc::F_GETFD) } >= 0);
+    open.sort_unstable();
+    if open == [0, 1, 2] {
+        Ok(String::new())
+    } else {
+        Err(format!("the open fds are {open:?}"))
+    }
+}
+
+/// The command has the uid of PID 1, so only the dumpable flag protects these files.
+fn pid1() -> Result<String, String> {
+    refused("readlink", std::fs::read_link("/proc/1/exe"), libc::EACCES)?;
+    refused("opendir", std::fs::read_dir("/proc/1/fd"), libc::EACCES)?;
+    Ok("EACCES".into())
+}
+
+/// A FIFO in the workspace blocks a tool of the worker that opens it.
+fn special_files() -> Result<String, String> {
+    for dir in ["/workspace", "/tmp"] {
+        std::fs::write(format!("{dir}/file"), "x").map_err(|e| format!("{dir}/file: {e}"))?;
+
+        let path = format!("{dir}/fifo");
+        let c_path = CString::new(path.as_str()).unwrap();
+        // SAFETY: the path is a valid C string.
+        let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+        refused(&path, result(rc), libc::EACCES)?;
+
+        let path = format!("{dir}/socket");
+        refused(&path, UnixListener::bind(&path), libc::EACCES)?;
+
+        // The device number 0 is the only one that the kernel permits without a capability.
+        let path = format!("{dir}/char");
+        let c_path = CString::new(path.as_str()).unwrap();
+        // SAFETY: the path is a valid C string.
+        let rc = unsafe { libc::mknod(c_path.as_ptr(), libc::S_IFCHR | 0o600, 0) };
+        refused(&path, result(rc), libc::EACCES)?;
+    }
+    Ok("EACCES".into())
+}
+
+fn write() -> Result<String, String> {
+    let open = |path: &str| OpenOptions::new().write(true).open(path);
+    for path in ["/dev/null", "/dev/zero"] {
+        open(path)
+            .and_then(|mut f| f.write_all(b"x"))
+            .map_err(|e| format!("{path}: {e}"))?;
+    }
+    for path in ["/dev/random", "/dev/urandom", "/dev/tty", "/proc/self/comm"] {
+        if path.starts_with("/proc") && !std::path::Path::new(path).exists() {
+            continue;
+        }
+        refused(path, open(path), libc::EACCES)?;
+    }
+    Ok("EACCES".into())
+}
+
+/// Only `relay` is a permitted port for `connect`.
+fn ports(relay: &str) -> Result<String, String> {
+    let relay: u16 = relay.parse().map_err(|_| "bad port".to_owned())?;
+    // A server in the sandbox, so that one other port accepts connections.
+    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| format!("bind: {e}"))?;
+    let server = server.local_addr().unwrap().port();
+    let connect = |port: u16| TcpStream::connect((Ipv4Addr::LOCALHOST, port));
+    refused("connect to the server", connect(server), libc::EACCES)?;
+    for port in (1..=u16::MAX).filter(|p| *p != relay) {
+        refused(
+            &format!("connect to port {port}"),
+            connect(port),
+            libc::EACCES,
+        )?;
+    }
+    connect(relay).map_err(|e| format!("connect to the relay: {e}"))?;
+    Ok("EACCES".into())
+}
+
+/// Start children until `fork` fails. It gives the number of the children.
+fn forks() -> Result<String, String> {
+    const MOST: usize = 600;
+    let mut ends = [0; 2];
+    // SAFETY: `ends` has a place for two fds.
+    result(unsafe { libc::pipe(ends.as_mut_ptr()) }).map_err(|e| format!("pipe: {e}"))?;
+    // SAFETY: the call made both fds, and nothing else owns them.
+    let [read, write] = ends.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
+    let mut children = Vec::with_capacity(MOST);
+    let mut error = None;
+    while children.len() < MOST {
+        // SAFETY: this process has one thread. The child makes only system calls.
+        match unsafe { libc::fork() } {
+            -1 => {
+                error = Some(io::Error::last_os_error());
+                break;
+            }
+            0 => {
+                let mut byte = 0u8;
+                // Wait until the parent closes the pipe.
+                // SAFETY: the fds are open, and `byte` is a valid buffer of one byte.
+                unsafe {
+                    libc::close(write.as_raw_fd());
+                    libc::read(read.as_raw_fd(), (&raw mut byte).cast(), 1);
+                    libc::_exit(0);
+                }
+            }
+            pid => children.push(pid),
+        }
+    }
+    drop(write);
+    for pid in &children {
+        // SAFETY: the status pointer can be null.
+        unsafe { libc::waitpid(*pid, std::ptr::null_mut(), 0) };
+    }
+    match error {
+        Some(e) if e.raw_os_error() == Some(libc::EAGAIN) => Ok(children.len().to_string()),
+        Some(e) => Err(format!("fork: {e}")),
+        None => Err(format!("{MOST} children")),
+    }
+}
+
+/// The session of the command has no terminal, and no ioctl can put input into one.
+fn tty() -> Result<String, String> {
+    // Read-only, because Landlock refuses a write before the kernel looks for the terminal.
+    refused("open /dev/tty", File::open("/dev/tty"), libc::ENXIO)?;
+    let byte = b'x';
+    for request in [libc::TIOCSTI, libc::TIOCLINUX] {
+        // SAFETY: both requests read at most one byte from the pointer here.
+        let rc = unsafe { libc::ioctl(0, request, &raw const byte) };
+        // Fd 0 is `/dev/null`. Without the filter, it gives `ENOTTY`.
+        refused(&format!("ioctl {request:#x}"), result(rc), libc::EPERM)?;
+    }
+    Ok("ENXIO EPERM".into())
+}
+
+/// `getpid` with the x32 bit in the number. The filter must kill this process.
+#[cfg(target_arch = "x86_64")]
+fn x32_getpid() -> i64 {
+    let mut ret = 0x4000_0000 | libc::SYS_getpid;
+    // SAFETY: `getpid` uses no memory. The kernel changes only rax, rcx and r11.
+    unsafe {
+        std::arch::asm!(
+            "syscall",
+            inlateout("rax") ret,
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack),
+        );
+    }
+    ret
+}
+
+/// `getpid` of the 32-bit table. The filter must kill this process.
+#[cfg(target_arch = "x86_64")]
+fn int80_getpid() -> i32 {
+    // The number of `getpid` on i386.
+    let mut ret = 20;
+    // SAFETY: `getpid` uses no memory. Some kernels clear r8 to r11 here.
+    unsafe {
+        std::arch::asm!(
+            "int 0x80",
+            inlateout("eax") ret,
+            lateout("r8") _,
+            lateout("r9") _,
+            lateout("r10") _,
+            lateout("r11") _,
+            options(nostack),
+        );
+    }
+    ret
 }
