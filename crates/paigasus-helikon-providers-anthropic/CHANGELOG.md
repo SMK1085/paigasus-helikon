@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- SMA-939 read an HTTP error body with a 2 s time limit and a 16 KiB size limit, also for a 5xx. Before, a stalled or large body held the call. If the read stops, the error comes from the status. The text of `Rejected`, `QuotaExceeded` or `Other` names the reason: `timeout`, `too_large` or `read_error`. No body text reaches a log line. A late body adds up to 2 s to each attempt. A 429 with a type that the adapter does not know now gives `RateLimited`. A 402 with no type now gives `QuotaExceeded`.
+
+### Upgrade notes
+
+- SMA-939: a body of more than 16 KiB, or one that takes more than 2 s, loses its message and its type. A `billing_error` then gives the result of the status. `RetryingModel` retries it at a 429 and at a 5xx that gives `Unavailable`. A 400 with a long "prompt is too long" message gives `Rejected`, not `ContextLengthExceeded`.
+- SMA-939: a body read that failed gave an empty message. The text now names the status and the reason. The variant does not change, except for a 429 or a 402.
+- SMA-939: a 429 with no known `error.type` gave `Other`. It now gives `RateLimited`, and `RetryingModel` retries it. A 402 with no `error.type` gave `Other`. It now gives `QuotaExceeded`. A 402 with a type keeps its result.
+- SMA-939: a body that was too large or late gave its text in the error. The error now holds the status and the reason only.
+- SMA-939: a 400 forced-choice rejection whose body is not read does not start the fallback to native output. The caller gets `Rejected`, and the handle does not record the rejection.
+
 ## [0.5.7](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-anthropic-v0.5.6...paigasus-helikon-providers-anthropic-v0.5.7) - 2026-12-13
 
 ### Fixed

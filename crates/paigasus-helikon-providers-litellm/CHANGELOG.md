@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- SMA-939 read an HTTP error body, also of a 5xx and of a 2xx reply that is not SSE, with a 2 s time limit and a 16 KiB size limit. Before, a stalled or large body held the call. If the read stops, the error comes from the status. The text of `Refused` or `Other` names the reason: `timeout`, `too_large` or `read_error`. No body text reaches a log line. A late body adds up to 2 s to each attempt. A cancel during the read ends the stream with no item.
+
+### Upgrade notes
+
+- SMA-939: a body of more than 16 KiB, or one that takes more than 2 s, loses its message, type and code. A budget error, an upstream account-limit code or a context-window error then gives the result of the status. `RetryingModel` retries it at a 429 and at a 5xx that gives `Unavailable`. A 400 gives `Other`, also for the types `content_policy_violation` and `no_db_connection`, which gave `Refused`. A proxy can put a long upstream message in the body, so this risk is highest for LiteLLM.
+- SMA-939: a body read that failed gave an empty message. The text now names the status and the reason. The variant does not change.
+- SMA-939: a body that was too large or late gave its first 512 bytes in the error. The error now holds the status and the reason, with the content type and the call id.
+
 ## [0.4.5](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-litellm-v0.4.4...paigasus-helikon-providers-litellm-v0.4.5) - 2026-12-13
 
 ### Fixed

@@ -152,6 +152,17 @@ recorded test fixtures or request logs.
   `ModelError::QuotaExceeded`, for an HTTP error and for an in-band error
   frame. A retry cannot clear these errors, so the retry policy does not
   retry them. A plain 429 stays `RateLimited`.
+- **An error body has a time limit and a size limit.** The adapter reads up to
+  16 KiB of an error body, for up to 2 s. This also applies to a 5xx and to a
+  2xx reply that is not SSE, because the body can name an account limit. If the
+  body is late, too large or fails to read, the status gives the error. The
+  text of `Refused` or `Other` then names the status and the reason
+  (`timeout`, `too_large` or `read_error`), and keeps the content type and the
+  call id. A 429 gives
+  `RateLimited` with the `Retry-After` value. A 401 or 403 gives `Refused`. A
+  500, 502, 503 or 504 gives `Unavailable`. Any other status gives `Other`,
+  also a 2xx that is not SSE. A cancel during the read ends the stream with no
+  item.
 
 ## Links
 

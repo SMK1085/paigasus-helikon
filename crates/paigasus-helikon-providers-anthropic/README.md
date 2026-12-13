@@ -42,14 +42,16 @@ The adapter maps HTTP errors and stop reasons as follows:
 
 | Source | `ModelError` |
 | --- | --- |
-| `billing_error` at any status; `invalid_request_error` at any status, also in the stream, with "credit balance is too low" or "reached your specified API usage limits" | `QuotaExceeded` |
+| `billing_error` at any status; `invalid_request_error` at any status, also in the stream, with "credit balance is too low" or "reached your specified API usage limits"; HTTP 402 with no type | `QuotaExceeded` |
 | `invalid_request_error` with `prompt is too long` | `ContextLengthExceeded` |
 | HTTP 400, 401, 403, 404, 413 | `Rejected { status, error_type, message }` |
-| `rate_limit_error` | `RateLimited`, with the `retry-after` value |
-| HTTP 500 to 504 and 529 | `Unavailable` |
+| `rate_limit_error`, or any other HTTP 429 that no other rule matches | `RateLimited`, with the `retry-after` value |
+| `overloaded_error` at any status; HTTP 500 to 504 and 529 | `Unavailable` |
 | Stop reason `refusal` | `Refused` |
 
 `RetryingModel` does not retry `Rejected` or `QuotaExceeded`.
+
+The adapter reads up to 16 KiB of an error body, for up to 2 s. This also applies to a 5xx, because a `billing_error` at any status gives `QuotaExceeded`. If the body is late, too large or fails to read, the status gives the error. The text of `Rejected`, `QuotaExceeded` or `Other` then names the status and the reason: `timeout`, `too_large` or `read_error`. A 400, 401, 403, 404 or 413 gives `Rejected` with an empty type. A 429 gives `RateLimited` with the `retry-after` value. A 402 gives `QuotaExceeded`. A 500 to 504 or 529 gives `Unavailable`. Any other status gives `Other`. A body that is not read never starts the fallback to native output, which the next section describes.
 
 ## Structured output and forced tool choice
 

@@ -178,9 +178,11 @@ The default feature `rustls-aws-lc` uses the aws-lc rustls provider, and the fac
 
 An `invalid_request_error` whose message contains `prompt is too long` gives `ContextLengthExceeded`. The quota rules in the next paragraph are checked before it.
 
-The error type `billing_error`, at any status and also in the stream, gives `QuotaExceeded`. An `invalid_request_error`, at any status and also in the stream, whose message contains `credit balance is too low` or `reached your specified API usage limits` also gives `QuotaExceeded`.
+The error type `billing_error`, at any status and also in the stream, gives `QuotaExceeded`. An `invalid_request_error`, at any status and also in the stream, whose message contains `credit balance is too low` or `reached your specified API usage limits` also gives `QuotaExceeded`. HTTP 402 with no error type gives `QuotaExceeded` too.
 
-Otherwise the adapter maps HTTP 400, 401, 403, 404 and 413 to `ModelError::Rejected { status, error_type, message }`. It maps HTTP 429 (`rate_limit_error`) to `RateLimited` with the `retry-after` value, and HTTP 500 to 504 and 529 to `Unavailable`. The stop reason `refusal` gives `Refused`. `RetryingModel` does not retry `Rejected` or `QuotaExceeded`.
+Otherwise the adapter maps HTTP 400, 401, 403, 404 and 413 to `ModelError::Rejected { status, error_type, message }`. It maps `rate_limit_error`, and any other HTTP 429 that no other rule matches, to `RateLimited` with the `retry-after` value, and `overloaded_error` at any status and HTTP 500 to 504 and 529 to `Unavailable`. The stop reason `refusal` gives `Refused`. `RetryingModel` does not retry `Rejected` or `QuotaExceeded`.
+
+The adapter reads up to 16 KiB of an error body, for up to 2 seconds, also for a 5xx. If the body is late, too large or fails to read, the status gives the error. The text of `Rejected`, `QuotaExceeded` or `Other` then names the status and the reason. A 400, 401, 403, 404 or 413 gives `Rejected` with an empty type. A 429 gives `RateLimited` with the `retry-after` value. A 402 gives `QuotaExceeded`. A 500 to 504 or 529 gives `Unavailable`. Any other status gives `Other`. A body that is not read never starts the fallback to native output.
 
 Some Claude models reject a forced tool choice. These are the models with `claude-sonnet-5-5`, `claude-opus-5-5` or `claude-fable-5-2` in the id. The API also rejects a forced choice when `ExtendedThinking::Enabled` is on. `Adaptive` does not. On these handles, the adapter sends `ResponseFormat::JsonSchema` as native output (`output_config.format`). It sends no hidden tool and no forced `tool_choice`.
 
@@ -525,7 +527,7 @@ size.
 
 > Model ids are examples. Use any model that your account can reach. Vertex model availability differs by region.
 
-HTTP 429 `RESOURCE_EXHAUSTED` stays `RateLimited`, also when the cause is a quota. An error with the reason `BILLING_DISABLED` gives `QuotaExceeded`, on the HTTP path and in the stream. An `error` object in an HTTP 200 stream gives the same variant as the same error on the HTTP path. No `Finish` event follows it. Gemini does not use provider tool types. It sends the generic schema for every tool. See [Provider tool types](./tools.md#provider-tool-types).
+HTTP 429 `RESOURCE_EXHAUSTED` stays `RateLimited`, also when the cause is a quota. An error with the reason `BILLING_DISABLED` gives `QuotaExceeded`, on the HTTP path and in the stream. An `error` object in an HTTP 200 stream gives the same variant as the same error on the HTTP path. No `Finish` event follows it. The adapter reads up to 16 KiB of an error body, for up to 2 seconds, also for a 5xx. If the body is late, too large or fails to read, the status gives the error. The text of `Refused` or `Other` then names the status and the reason. A 429 gives `RateLimited` with the `Retry-After` value. A 401 or 403 gives `Refused`. A 500, 502, 503 or 504 gives `Unavailable`. Any other status gives `Other`. Gemini does not use provider tool types. It sends the generic schema for every tool. See [Provider tool types](./tools.md#provider-tool-types).
 
 ### LiteLLM — `paigasus-helikon-providers-litellm`
 
@@ -580,7 +582,7 @@ let model = LiteLlmModel::chat("prod-fast")
 > Model ids are illustrative — swap them for whatever alias your proxy operator
 > configured.
 
-A budget error gives `QuotaExceeded`. This is an error whose type contains `budget`, with any 4xx status. An upstream account-limit code in `error.provider_specific_fields.code` also gives `QuotaExceeded`, also when the error comes in the stream with the code "500". LiteLLM does not use provider tool types. It sends the generic schema for every tool. See [Provider tool types](./tools.md#provider-tool-types).
+A budget error gives `QuotaExceeded`. This is an error whose type contains `budget`, with any 4xx status. An upstream account-limit code in `error.provider_specific_fields.code` also gives `QuotaExceeded`, also when the error comes in the stream with the code "500". The adapter reads up to 16 KiB of an error body, for up to 2 seconds. This also applies to a 5xx and to a 2xx reply that is not SSE. If the body is late, too large or fails to read, the status gives the error. The text of `Refused` or `Other` then names the status and the reason, and keeps the content type and the call id. A 429 gives `RateLimited` with the `Retry-After` value. A 401 or 403 gives `Refused`. A 500, 502, 503 or 504 gives `Unavailable`. Any other status gives `Other`, also a 2xx that is not SSE. LiteLLM does not use provider tool types. It sends the generic schema for every tool. See [Provider tool types](./tools.md#provider-tool-types).
 
 ## Switching providers is one line
 
