@@ -13,7 +13,7 @@ use paigasus_helikon_core::{
 
 use crate::auth::Auth;
 use crate::builder::{BuildError, Config, GeminiModelBuilder, Transport};
-use crate::error::{classify, parse_retry_after_ms};
+use crate::error::{classify_http, parse_retry_after_ms};
 use crate::sse::GeminiChunk;
 use crate::stream::StreamTranslator;
 use crate::transport::{auth_header, stream_url};
@@ -123,17 +123,7 @@ impl Model for GeminiModel {
             if !status.is_success() {
                 let retry_after_ms = parse_retry_after_ms(response.headers());
                 let bytes = response.bytes().await.unwrap_or_default();
-                let parsed: Result<serde_json::Value, _> = serde_json::from_slice(&bytes);
-                let (sfield, message) = parsed
-                    .as_ref()
-                    .ok()
-                    .map(|v| {
-                        let s = v.get("error").and_then(|e| e.get("status")).and_then(|t| t.as_str()).unwrap_or("").to_owned();
-                        let m = v.get("error").and_then(|e| e.get("message")).and_then(|t| t.as_str()).unwrap_or("").to_owned();
-                        (s, m)
-                    })
-                    .unwrap_or_else(|| (String::new(), String::from_utf8_lossy(&bytes).into_owned()));
-                yield Err(classify(status.as_u16(), Some(&sfield).filter(|s| !s.is_empty()).map(|s| s.as_str()), &message, retry_after_ms));
+                yield Err(classify_http(status.as_u16(), &bytes, retry_after_ms));
                 return;
             }
 
