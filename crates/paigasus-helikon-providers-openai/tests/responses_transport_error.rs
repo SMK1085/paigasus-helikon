@@ -7,12 +7,13 @@
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use paigasus_helikon_core::{
-    CancellationToken, ContentPart, FinishReason, Item, Model, ModelError, ModelEvent, ModelRequest,
-};
+use paigasus_helikon_core::{CancellationToken, FinishReason, Model, ModelError, ModelEvent};
 use paigasus_helikon_providers_openai::OpenAiModel;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
+
+mod common;
+use common::{accept_request, request};
 
 /// The text delta frame. Source: the first `data:` line of
 /// `tests/fixtures/responses_delta_after_completed.txt`.
@@ -30,30 +31,7 @@ async fn serve_cut_body(payload: String) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        let (mut sock, _) = listener.accept().await.unwrap();
-        // Read the request head.
-        let mut buf = Vec::new();
-        let mut tmp = [0u8; 4096];
-        let head_end = loop {
-            let n = sock.read(&mut tmp).await.unwrap();
-            assert!(n > 0, "client closed before the request head ended");
-            buf.extend_from_slice(&tmp[..n]);
-            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                break pos + 4;
-            }
-        };
-        let head = String::from_utf8_lossy(&buf[..head_end]).to_ascii_lowercase();
-        let content_length: usize = head
-            .lines()
-            .find_map(|l| l.strip_prefix("content-length:"))
-            .map(|v| v.trim().parse().unwrap())
-            .unwrap_or(0);
-        // Read the request body.
-        while buf.len() < head_end + content_length {
-            let n = sock.read(&mut tmp).await.unwrap();
-            assert!(n > 0, "client closed before the request body ended");
-            buf.extend_from_slice(&tmp[..n]);
-        }
+        let mut sock = accept_request(&listener).await;
         let response = format!(
             "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n{:x}\r\n{}\r\n",
             payload.len(),
@@ -73,12 +51,7 @@ async fn collect(base_url: String) -> Vec<Result<ModelEvent, ModelError>> {
         .base_url(base_url)
         .build()
         .unwrap();
-    let mut req = ModelRequest::new();
-    req.messages = vec![Item::UserMessage {
-        content: vec![ContentPart::Text {
-            text: "hi".to_owned(),
-        }],
-    }];
+    let req = request();
     tokio::time::timeout(Duration::from_secs(10), async move {
         let mut s = model.invoke(req, CancellationToken::new()).await.unwrap();
         let mut out = Vec::new();
