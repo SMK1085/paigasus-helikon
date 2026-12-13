@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.6](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-tools-v0.5.5...paigasus-helikon-tools-v0.5.6) - 2026-12-13
+
+### Fixed
+
+- *(tools)* SMA-938 replace the deprecated rustls ServerConfig builder in the forkd tls test ([#467](https://github.com/SMK1085/paigasus-helikon/pull/467))
+
 ## [0.5.5](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-tools-v0.5.4...paigasus-helikon-tools-v0.5.5) - 2026-12-08
 
 ### Other
