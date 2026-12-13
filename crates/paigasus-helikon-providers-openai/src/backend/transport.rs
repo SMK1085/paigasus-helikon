@@ -43,23 +43,18 @@ pub(crate) async fn post_sse<B: serde::Serialize>(
         // A 5xx maps from the status alone. Do not wait for a body that a
         // stalled server may never finish.
         if status.is_server_error() {
-            return Err(map_error_status(status, &headers, &[]));
+            return Err(map_error_status(status, &headers, Ok(&[])));
         }
-        // A 429 or 402 body can name an account limit. Read it with a time
-        // limit and a size limit, so that a stalled or large body cannot
-        // hold the call. If the read stops, the body is empty. The 429 then
-        // gives `RateLimited` and the 402 gives `QuotaExceeded`.
-        if status == reqwest::StatusCode::TOO_MANY_REQUESTS
-            || status == reqwest::StatusCode::PAYMENT_REQUIRED
-        {
-            let bytes = read_limited_body(response).await;
-            return Err(map_error_status(status, &headers, &bytes));
-        }
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|e| ModelError::Transport(e.to_string()))?;
-        return Err(map_error_status(status, &headers, &bytes));
+        // Every other status reads its body with a time limit and a size
+        // limit, so that a stalled or large body cannot hold the call. If
+        // the read stops, `map_error_status` maps from the status and the
+        // reason.
+        let body = read_limited_body(response, status).await;
+        return Err(map_error_status(
+            status,
+            &headers,
+            body.as_deref().map_err(|r| *r),
+        ));
     }
 
     let mut events = response.bytes_stream().eventsource();
@@ -85,34 +80,39 @@ pub(crate) async fn post_sse<B: serde::Serialize>(
     Ok(stream.boxed())
 }
 
-/// The time limit for the read of a 429 body.
+/// The time limit for the read of an error body.
 ///
-/// A 429 body can name an account limit, so the adapter reads it. A server
-/// can send the headers and then stall the body. This limit stops the read,
-/// so that a stalled body adds at most this time to each attempt.
-const QUOTA_BODY_TIMEOUT: Duration = Duration::from_secs(2);
+/// An error body can name an account limit or a context-length error, so the
+/// adapter reads it. A server can send the headers and then stall the body.
+/// This limit stops the read, so that a stalled body adds at most this time
+/// to each attempt.
+const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// The size limit for the read of a 429 body.
+/// The size limit for the read of an error body.
 ///
 /// An OpenAI error object is much smaller than this. The limit stops the
 /// read of a large body (for example a proxy page), so that the cost of the
 /// read stays low.
-const QUOTA_BODY_MAX_BYTES: usize = 16 * 1024;
+const ERROR_BODY_MAX_BYTES: usize = 16 * 1024;
 
-/// Read the body of `response` with [`QUOTA_BODY_TIMEOUT`] and
-/// [`QUOTA_BODY_MAX_BYTES`].
+/// Read the body of `response` with [`ERROR_BODY_TIMEOUT`] and
+/// [`ERROR_BODY_MAX_BYTES`].
 ///
-/// One time limit applies to the whole read. The result is an empty `Vec`
-/// when the time limit expires, when a read fails, or when the body passes
-/// the size limit. Each of these cases logs one DEBUG line with the reason
-/// and the byte count. No body text reaches the log.
-async fn read_limited_body(mut response: reqwest::Response) -> Vec<u8> {
+/// One time limit applies to the whole read. The result is `Err` with the
+/// reason (`timeout`, `too_large` or `read_error`) when the time limit
+/// expires, when a read fails, or when the body passes the size limit. Each
+/// of these cases logs one DEBUG line with the status, the reason and the
+/// byte count. No body text reaches the log.
+async fn read_limited_body(
+    mut response: reqwest::Response,
+    status: reqwest::StatusCode,
+) -> Result<Vec<u8>, &'static str> {
     let mut body = Vec::new();
-    let read = tokio::time::timeout(QUOTA_BODY_TIMEOUT, async {
+    let read = tokio::time::timeout(ERROR_BODY_TIMEOUT, async {
         loop {
             match response.chunk().await {
                 Ok(Some(chunk)) => {
-                    if body.len() + chunk.len() > QUOTA_BODY_MAX_BYTES {
+                    if body.len() + chunk.len() > ERROR_BODY_MAX_BYTES {
                         return Err(("too_large", body.len() + chunk.len()));
                     }
                     body.extend_from_slice(&chunk);
@@ -124,43 +124,55 @@ async fn read_limited_body(mut response: reqwest::Response) -> Vec<u8> {
     })
     .await;
     let (reason, bytes) = match read {
-        Ok(Ok(())) => return body,
+        Ok(Ok(())) => return Ok(body),
         Ok(Err(stop)) => stop,
         Err(_) => ("timeout", body.len()),
     };
     tracing::debug!(
         target: "paigasus::openai::transport",
+        status = status.as_u16(),
         reason,
         bytes,
         "error body not read"
     );
-    Vec::new()
+    Err(reason)
 }
 
 /// Map a non-2xx status and its body to a [`ModelError`].
 ///
-/// Every 5xx status gives `Unavailable`. A 429 or 402 status reads the
-/// `error` object of the body, if there is one, and classifies it. An
+/// `body` is the body, or the reason that `read_limited_body` stopped.
+///
+/// Every 5xx status gives `Unavailable`. A 429, 402, 401 or 403 status reads
+/// the `error` object of the body, if there is one, and classifies it. An
 /// account-limit code gives `QuotaExceeded`. Any other 429 gives
 /// `RateLimited`, with the `Retry-After` value (whole seconds) from
-/// `headers`. A 429 or 402 body with no `error` object gives `RateLimited`
-/// and `QuotaExceeded` respectively. For another 4xx status the error text
-/// can hold the server's error message from the JSON error object. A body
-/// that is not that object never reaches the error text. No response body
-/// reaches a log line.
+/// `headers`. A 402 with no `error` object gives `QuotaExceeded`. A 401 or
+/// 403 with no `error` object gives `Refused`. An unread body gives the same
+/// result as a body with no `error` object, except that a 401 or 403 text
+/// names the reason. For another 4xx status the error text can hold the
+/// server's error message from the JSON error object. A body that is not
+/// that object never reaches the error text. No response body reaches a log
+/// line.
 pub(crate) fn map_error_status(
     status: reqwest::StatusCode,
     headers: &reqwest::header::HeaderMap,
-    body: &[u8],
+    body: Result<&[u8], &'static str>,
 ) -> ModelError {
     if status.is_server_error() {
         return ModelError::Unavailable;
     }
     let retry_after_ms = parse_retry_after_ms(headers);
-    if status == reqwest::StatusCode::TOO_MANY_REQUESTS
-        || status == reqwest::StatusCode::PAYMENT_REQUIRED
-    {
-        let parsed = serde_json::from_slice::<serde_json::Value>(body).ok();
+    let tolerant = [
+        reqwest::StatusCode::TOO_MANY_REQUESTS,
+        reqwest::StatusCode::PAYMENT_REQUIRED,
+        reqwest::StatusCode::UNAUTHORIZED,
+        reqwest::StatusCode::FORBIDDEN,
+    ]
+    .contains(&status);
+    if tolerant {
+        let parsed = body
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok());
         if let Some(error) = parsed
             .as_ref()
             .and_then(|v| v.get("error"))
@@ -175,15 +187,31 @@ pub(crate) fn map_error_status(
                 retry_after_ms,
             );
         }
-        return if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            ModelError::RateLimited { retry_after_ms }
-        } else {
-            ModelError::QuotaExceeded {
+        return match status {
+            reqwest::StatusCode::TOO_MANY_REQUESTS => ModelError::RateLimited { retry_after_ms },
+            reqwest::StatusCode::PAYMENT_REQUIRED => ModelError::QuotaExceeded {
                 message: "openai http 402 payment required".into(),
-            }
+            },
+            _ => ModelError::Refused {
+                reason: match body {
+                    Ok(b) => format!(
+                        "openai http {status}: no openai error object ({} bytes)",
+                        b.len()
+                    ),
+                    Err(r) => format!("openai http {status}: error body not read ({r})"),
+                },
+            },
         };
     }
-    match serde_json::from_slice::<WrappedError>(body) {
+    let bytes = match body {
+        Ok(b) => b,
+        Err(r) => {
+            return ModelError::Other(anyhow::anyhow!(
+                "openai error response body not read (status {status}, {r})"
+            ))
+        }
+    };
+    match serde_json::from_slice::<WrappedError>(bytes) {
         Ok(wrapped) => map_api_error_response(
             ApiErrorResponse {
                 status_code: status,
@@ -193,7 +221,7 @@ pub(crate) fn map_error_status(
         ),
         Err(_) => ModelError::Other(anyhow::anyhow!(
             "malformed openai error response (status {status}, {} bytes)",
-            body.len()
+            bytes.len()
         )),
     }
 }
@@ -327,25 +355,25 @@ mod tests {
         use reqwest::StatusCode;
         let err = br#"{"error":{"message":"m","type":"t","param":null,"code":null}}"#;
         assert!(matches!(
-            map_error_status(StatusCode::UNAUTHORIZED, &HeaderMap::new(), err),
+            map_error_status(StatusCode::UNAUTHORIZED, &HeaderMap::new(), Ok(err)),
             ModelError::Refused { .. }
         ));
         assert!(matches!(
-            map_error_status(StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new(), err),
+            map_error_status(StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new(), Ok(err)),
             ModelError::RateLimited { .. }
         ));
         assert!(matches!(
             map_error_status(
                 StatusCode::SERVICE_UNAVAILABLE,
                 &HeaderMap::new(),
-                b"anything"
+                Ok(b"anything")
             ),
             ModelError::Unavailable
         ));
         let e = map_error_status(
             StatusCode::BAD_REQUEST,
             &HeaderMap::new(),
-            b"<html>SMA893_SENTINEL_t</html>",
+            Ok(b"<html>SMA893_SENTINEL_t</html>"),
         );
         assert!(matches!(e, ModelError::Other(_)));
         let text = e.to_string();
@@ -364,7 +392,7 @@ mod tests {
             let e = map_error_status(
                 StatusCode::from_u16(code).unwrap(),
                 &HeaderMap::new(),
-                b"SMA893_SENTINEL_5xx",
+                Ok(b"SMA893_SENTINEL_5xx"),
             );
             assert!(matches!(e, ModelError::Unavailable), "{code}: {e:?}");
             assert!(!e.to_string().contains("SMA893_SENTINEL_5xx"));
@@ -378,11 +406,11 @@ mod tests {
         let err = br#"{"error":{"message":"m","type":"t","param":null,"code":null}}"#;
         let mut h = HeaderMap::new();
         h.insert(RETRY_AFTER, HeaderValue::from_static("7"));
-        match map_error_status(StatusCode::TOO_MANY_REQUESTS, &h, err) {
+        match map_error_status(StatusCode::TOO_MANY_REQUESTS, &h, Ok(err)) {
             ModelError::RateLimited { retry_after_ms } => assert_eq!(retry_after_ms, Some(7000)),
             other => panic!("expected RateLimited, got {other:?}"),
         }
-        match map_error_status(StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new(), err) {
+        match map_error_status(StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new(), Ok(err)) {
             ModelError::RateLimited { retry_after_ms } => assert_eq!(retry_after_ms, None),
             other => panic!("expected RateLimited, got {other:?}"),
         }
@@ -390,21 +418,21 @@ mod tests {
             RETRY_AFTER,
             HeaderValue::from_static("Wed, 21 Oct 2026 07:28:00 GMT"),
         );
-        match map_error_status(StatusCode::TOO_MANY_REQUESTS, &h, err) {
+        match map_error_status(StatusCode::TOO_MANY_REQUESTS, &h, Ok(err)) {
             ModelError::RateLimited { retry_after_ms } => assert_eq!(retry_after_ms, None),
             other => panic!("expected RateLimited, got {other:?}"),
         }
     }
 
     /// A 429 whose body has no quota code gives `RateLimited`: an empty body
-    /// and a non-JSON proxy page both do. When `read_limited_body` stops a
-    /// read (time limit, size limit or read error), the body here is empty.
+    /// and a non-JSON proxy page both do. A body that `read_limited_body`
+    /// did not read (`Err`) gives the same result, as the next test shows.
     #[test]
     fn a_429_is_rate_limited_for_any_body() {
         use reqwest::header::HeaderMap;
         use reqwest::StatusCode;
         for body in [&b""[..], &b"<html>slow down</html>"[..]] {
-            match map_error_status(StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new(), body) {
+            match map_error_status(StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new(), Ok(body)) {
                 ModelError::RateLimited { retry_after_ms } => assert_eq!(retry_after_ms, None),
                 other => panic!("expected RateLimited, got {other:?}"),
             }
@@ -431,5 +459,128 @@ mod tests {
         )
         .await;
         assert!(matches!(r, Err(ModelError::RateLimited { .. })));
+    }
+
+    #[test]
+    fn stopped_read_gives_other_with_the_reason() {
+        use reqwest::header::HeaderMap;
+        use reqwest::StatusCode;
+        for code in [304u16, 400, 404, 413, 422] {
+            let status = StatusCode::from_u16(code).unwrap();
+            let e = map_error_status(status, &HeaderMap::new(), Err("timeout"));
+            assert!(matches!(e, ModelError::Other(_)), "{code}: {e:?}");
+            let text = e.to_string();
+            assert!(text.contains("body not read"), "{text}");
+            assert!(text.contains(&code.to_string()), "{text}");
+            assert!(text.contains("timeout"), "{text}");
+            assert!(!text.contains("malformed"), "{text}");
+        }
+    }
+
+    #[test]
+    fn stopped_read_keeps_429_and_402() {
+        use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+        use reqwest::StatusCode;
+        let mut h = HeaderMap::new();
+        h.insert(RETRY_AFTER, HeaderValue::from_static("7"));
+        match map_error_status(StatusCode::TOO_MANY_REQUESTS, &h, Err("timeout")) {
+            ModelError::RateLimited { retry_after_ms } => assert_eq!(retry_after_ms, Some(7000)),
+            other => panic!("expected RateLimited, got {other:?}"),
+        }
+        match map_error_status(
+            StatusCode::PAYMENT_REQUIRED,
+            &HeaderMap::new(),
+            Err("timeout"),
+        ) {
+            ModelError::QuotaExceeded { message } => {
+                assert_eq!(message, "openai http 402 payment required")
+            }
+            other => panic!("expected QuotaExceeded, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn status_401_and_403_give_refused() {
+        use reqwest::header::HeaderMap;
+        use reqwest::StatusCode;
+        let h = HeaderMap::new();
+        for status in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
+            // The body was not read.
+            match map_error_status(status, &h, Err("too_large")) {
+                ModelError::Refused { reason } => assert_eq!(
+                    reason,
+                    format!("openai http {status}: error body not read (too_large)")
+                ),
+                other => panic!("{status}: expected Refused, got {other:?}"),
+            }
+            // The body was read, and it has no `error` object.
+            let bodies: [&[u8]; 3] = [b"", b"<html>SMA916_SENTINEL</html>", br#"{"error":"text"}"#];
+            for body in bodies {
+                match map_error_status(status, &h, Ok(body)) {
+                    ModelError::Refused { reason } => {
+                        assert_eq!(
+                            reason,
+                            format!(
+                                "openai http {status}: no openai error object ({} bytes)",
+                                body.len()
+                            )
+                        );
+                        assert!(!reason.contains("SMA916_SENTINEL"), "{reason}");
+                    }
+                    other => panic!("{status}: expected Refused, got {other:?}"),
+                }
+            }
+            // An integer `code` keeps the server message.
+            let body = format!(
+                r#"{{"error":{{"message":"No credentials","code":{}}}}}"#,
+                status.as_u16()
+            );
+            match map_error_status(status, &h, Ok(body.as_bytes())) {
+                ModelError::Refused { reason } => assert_eq!(reason, "No credentials"),
+                other => panic!("{status}: expected Refused, got {other:?}"),
+            }
+            // An account-limit type gives `QuotaExceeded`.
+            let body = format!(
+                r#"{{"error":{{"message":"m","code":{},"type":"insufficient_quota"}}}}"#,
+                status.as_u16()
+            );
+            match map_error_status(status, &h, Ok(body.as_bytes())) {
+                ModelError::QuotaExceeded { message } => assert_eq!(message, "m"),
+                other => panic!("{status}: expected QuotaExceeded, got {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn stopped_read_logs_the_status_and_no_body() {
+        crate::test_tracing::start();
+        let sentinel = "SMA916_SENTINEL";
+        let mut body = format!("<html>{sentinel}</html>").into_bytes();
+        body.resize(ERROR_BODY_MAX_BYTES + 1, b' ');
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(400).set_body_raw(body, "text/html"))
+            .mount(&server)
+            .await;
+        let r = post_sse(
+            reqwest::Client::new(),
+            config(&server.uri()),
+            "/chat/completions",
+            &json!({"a":1}),
+        )
+        .await;
+        assert!(matches!(r, Err(ModelError::Other(_))));
+        let lines: Vec<_> = crate::test_tracing::captured_with_debug()
+            .into_iter()
+            .filter(|(_, f)| f.contains("error body not read"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let (target, fields) = &lines[0];
+        assert_eq!(target, "paigasus::openai::transport");
+        assert!(fields.contains("400"), "{fields}");
+        assert!(fields.contains("too_large"), "{fields}");
+        for (t, f) in crate::test_tracing::captured_with_debug() {
+            assert!(!t.contains(sentinel) && !f.contains(sentinel), "{t} {f}");
+        }
     }
 }
