@@ -249,10 +249,21 @@ impl Progress {
     }
 }
 
+/// The side of one copy direction that failed.
+enum Broken {
+    Read,
+    Write,
+}
+
+/// The client reset the connection. Nothing can reach it.
+struct ClientGone;
+
 /// Copy bytes in both directions, each with its own fixed buffer.
 ///
-/// It ends when both directions are at EOF, when one direction fails, or when no byte moves for
-/// `idle`. The streams close at the end.
+/// It ends when both directions ended, when the client is gone, or when no byte moves for `idle`.
+/// A failure of the host side does not stop the other direction: a host that refuses an upload
+/// sends its response and closes, and the client must still get that response. The streams close
+/// at the end.
 async fn copy_both<CR, CW, HR, HW>(client: (CR, CW), host: (HR, HW), idle: Duration)
 where
     CR: AsyncRead + Unpin,
@@ -263,15 +274,28 @@ where
     let (mut client_read, mut client_write) = client;
     let (mut host_read, mut host_write) = host;
     let progress = Progress(Mutex::new(Instant::now()));
-    // An error here is the normal end of a connection that one side broke. The command controls
-    // it, so there is no log entry.
+    let upload = async {
+        match copy_one(&mut client_read, &mut host_write, &progress).await {
+            Ok(()) => Ok(()),
+            Err(Broken::Read) => Err(ClientGone),
+            Err(Broken::Write) => discard(&mut client_read).await,
+        }
+    };
+    let download = async {
+        match copy_one(&mut host_read, &mut client_write, &progress).await {
+            Ok(()) => Ok(()),
+            // A host that closes with unread bytes gives a reset after its last byte. The client
+            // has all bytes that the host sent, so it gets an EOF.
+            Err(Broken::Read) => {
+                let _ = client_write.shutdown().await;
+                Ok(())
+            }
+            Err(Broken::Write) => Err(ClientGone),
+        }
+    };
+    // The command controls how a connection ends, so there is no log entry.
     tokio::select! {
-        _ = async {
-            tokio::try_join!(
-                copy_one(&mut client_read, &mut host_write, &progress),
-                copy_one(&mut host_read, &mut client_write, &progress),
-            )
-        } => {}
+        _ = async { tokio::try_join!(upload, download) } => {}
         () = progress.idle_for(idle) => {}
     }
 }
@@ -281,22 +305,39 @@ async fn copy_one(
     from: &mut (impl AsyncRead + Unpin),
     to: &mut (impl AsyncWrite + Unpin),
     progress: &Progress,
-) -> io::Result<()> {
+) -> Result<(), Broken> {
     let mut buf = vec![0u8; COPY_BUFFER];
     loop {
-        let len = from.read(&mut buf).await?;
+        let len = from.read(&mut buf).await.map_err(|_| Broken::Read)?;
         if len == 0 {
-            return to.shutdown().await;
+            // This fails only when `to` is closed already.
+            let _ = to.shutdown().await;
+            return Ok(());
         }
         progress.mark();
         let mut sent = 0;
         while sent < len {
-            let n = to.write(&buf[sent..len]).await?;
-            if n == 0 {
-                return Err(io::ErrorKind::WriteZero.into());
+            match to.write(&buf[sent..len]).await {
+                Ok(0) | Err(_) => return Err(Broken::Write),
+                Ok(n) => sent += n,
             }
-            sent += n;
             progress.mark();
+        }
+    }
+}
+
+/// Read the rest of an upload that the host does not take, until the client closes.
+///
+/// A close of a TCP socket with unread bytes sends a reset, and the kernel then drops the part of
+/// the response that it did not send yet. These bytes are not progress. So the idle limit still
+/// closes the connection of a client that never stops.
+async fn discard(client: &mut (impl AsyncRead + Unpin)) -> Result<(), ClientGone> {
+    let mut buf = vec![0u8; COPY_BUFFER];
+    loop {
+        match client.read(&mut buf).await {
+            Ok(0) => return Ok(()),
+            Ok(_) => {}
+            Err(_) => return Err(ClientGone),
         }
     }
 }
@@ -546,26 +587,162 @@ mod tests {
 
     #[tokio::test]
     async fn idle_connection_closes() {
+        let idle = ms(600);
         let (fd, addr) = listener();
         let (connector, mut peers) = handed();
         let permits = Arc::new(Semaphore::new(1));
         let settings = RelaySettings {
-            idle: ms(200),
+            idle,
             ..Default::default()
         };
         let _relay = start_relay(fd, permits.clone(), connector, settings).unwrap();
         let mut c = client(addr).await;
         let mut peer = next_peer(&mut peers).await;
         // Traffic in only one direction keeps the connection open for longer than the limit.
+        let mut last = Instant::now();
         for _ in 0..8 {
-            sleep(ms(50)).await;
+            sleep(ms(100)).await;
+            last = Instant::now();
             peer.write_all(b"x").await.unwrap();
             assert_eq!(timeout(SEC, c.read_u8()).await.unwrap().unwrap(), b'x');
         }
-        let last = Instant::now();
-        assert_closes(&mut c, SEC).await;
-        assert!(last.elapsed() >= ms(150), "closed too early");
+        assert_closes(&mut c, 2 * SEC).await;
+        assert!(last.elapsed() >= idle, "closed too early");
         eventually("the permit returns", || permits.available_permits() == 1).await;
+    }
+
+    /// When the client reads the response.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Reads {
+        /// During the upload, at once.
+        AtOnce,
+        /// During the upload, after a pause.
+        Late,
+        /// After the upload.
+        Last,
+    }
+
+    /// The peer reads the first bytes of an upload, sends a response and closes, like a proxy
+    /// that refuses a request. The client must get the full response.
+    async fn early_response(size: usize, reads: Reads) {
+        let (fd, addr) = listener();
+        let (connector, mut peers) = handed();
+        let permits = Arc::new(Semaphore::new(1));
+        let _relay = start_relay(fd, permits.clone(), connector, RelaySettings::default()).unwrap();
+        let upload = vec![1u8; 4 * 1024 * 1024];
+        let mut sizes = Vec::new();
+        for _ in 0..40 {
+            let mut c = client(addr).await;
+            let mut peer = next_peer(&mut peers).await;
+            let host = tokio::spawn(async move {
+                peer.read_exact(&mut [0; 1024]).await.unwrap();
+                peer.write_all(&vec![2; size]).await.unwrap();
+            });
+            let mut got = Vec::new();
+            let (mut r, mut w) = c.split();
+            // An error is not a panic here: the sizes show all the runs that fail.
+            let done = timeout(5 * SEC, async {
+                if reads == Reads::Last {
+                    let _ = w.write_all(&upload).await;
+                    let _ = r.read_to_end(&mut got).await;
+                    return;
+                }
+                let _ = tokio::join!(w.write_all(&upload), async {
+                    if reads == Reads::Late {
+                        sleep(ms(20)).await;
+                    }
+                    r.read_to_end(&mut got).await
+                });
+            });
+            done.await.expect("the client hangs");
+            sizes.push(got.len());
+            host.await.unwrap();
+            drop(c);
+            eventually("the permit returns", || permits.available_permits() == 1).await;
+        }
+        let bad = sizes.iter().filter(|n| **n != size).count();
+        assert_eq!(bad, 0, "runs without the full response; sizes: {sizes:?}");
+    }
+
+    #[tokio::test]
+    async fn early_response_is_delivered_during_an_upload() {
+        early_response(100_000, Reads::AtOnce).await;
+    }
+
+    #[tokio::test]
+    async fn early_response_is_delivered_after_an_upload() {
+        early_response(100_000, Reads::Last).await;
+    }
+
+    /// This response is larger than the receive buffer of the client. So its end is still in the
+    /// socket of the relay when the peer closes, and a reset there would lose it.
+    #[tokio::test]
+    async fn large_early_response_is_delivered_to_a_slow_client() {
+        early_response(1_000_000, Reads::Late).await;
+    }
+
+    #[tokio::test]
+    async fn endless_upload_after_the_response_is_bounded() {
+        let (fd, addr) = listener();
+        let (connector, mut peers) = handed();
+        let permits = Arc::new(Semaphore::new(1));
+        let settings = RelaySettings {
+            idle: ms(300),
+            ..Default::default()
+        };
+        let _relay = start_relay(fd, permits.clone(), connector, settings).unwrap();
+        let mut c = client(addr).await;
+        let mut peer = next_peer(&mut peers).await;
+        peer.write_all(b"no").await.unwrap();
+        drop(peer);
+        let chunk = [0u8; 4096];
+        timeout(3 * SEC, async {
+            while c.write_all(&chunk).await.is_ok() {}
+        })
+        .await
+        .expect("the upload holds the connection");
+        eventually("the permit returns", || permits.available_permits() == 1).await;
+    }
+
+    /// The idle limit is 60 s here, so it cannot close the connection in time.
+    #[tokio::test]
+    async fn client_that_disappears_returns_the_permit() {
+        let (fd, addr) = listener();
+        let (connector, mut peers) = handed();
+        let permits = Arc::new(Semaphore::new(1));
+        let _relay = start_relay(fd, permits.clone(), connector, RelaySettings::default()).unwrap();
+        for case in [
+            "large transfer",
+            "large transfer, blocked upload",
+            "silent peer",
+        ] {
+            let mut c = client(addr).await;
+            let mut peer = next_peer(&mut peers).await;
+            // The peer never reads. It stays open until the relay closes the stream.
+            let host = tokio::spawn(async move {
+                if case == "silent peer" {
+                    peer.write_all(b"x").await.unwrap();
+                    std::future::pending::<()>().await;
+                }
+                while peer.write_all(&[0; 64 * 1024]).await.is_ok() {}
+            });
+            if case == "large transfer, blocked upload" {
+                let chunk = [0u8; 64 * 1024];
+                while timeout(ms(100), c.write(&chunk)).await.is_ok() {}
+            }
+            // Unread bytes are in the socket, so this close sends a reset.
+            timeout(SEC, c.readable()).await.unwrap().unwrap();
+            assert_eq!(permits.available_permits(), 0);
+            drop(c);
+            timeout(SEC, async {
+                while permits.available_permits() == 0 {
+                    sleep(ms(5)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("the permit is not back in 1 s: {case}"));
+            host.abort();
+        }
     }
 
     #[tokio::test]
