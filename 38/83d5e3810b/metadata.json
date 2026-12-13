@@ -1,0 +1,46 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "3883d5e3810b",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-938-tools-replace-the-deprecated-rustls",
+  "checkpoints_count": 5,
+  "files_touched": null,
+  "sessions": [
+    {
+      "metadata": "/38/83d5e3810b/0/metadata.json",
+      "transcript": "/38/83d5e3810b/0/full.jsonl",
+      "compact_transcript": "/38/83d5e3810b/0/transcript.jsonl",
+      "content_hash": "/38/83d5e3810b/0/content_hash.txt",
+      "prompt": "/38/83d5e3810b/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 42,
+    "cache_creation_tokens": 150053,
+    "cache_read_tokens": 3104375,
+    "output_tokens": 11085,
+    "api_call_count": 21,
+    "subagent_tokens": {
+      "input_tokens": 18,
+      "cache_creation_tokens": 81161,
+      "cache_read_tokens": 600949,
+      "output_tokens": 4067,
+      "api_call_count": 9
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 818,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 16,
+      "credentialed_uri": 0,
+      "entropy": 800,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
