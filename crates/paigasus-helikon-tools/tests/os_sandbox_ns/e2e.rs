@@ -473,25 +473,102 @@ pub fn e2e_concurrent_runs_share_one_permit(ctx: &Ctx) -> Outcome {
     Outcome::Pass
 }
 
-/// The sub-worker of `e2e_worker_death_kills_sandbox`.
-pub fn worker_main(rootfs: &str) -> i32 {
+/// A sub-worker that runs one command. A test kills it.
+pub fn worker_main(rootfs: &str, command: &str) -> i32 {
     let ctx = Ctx::new(Some(PathBuf::from(rootfs)), true);
-    let out = run_ok(&ctx, "sleep 9999.25");
+    let out = run_ok(&ctx, command);
     eprintln!("the sub-worker ended: {out:?}");
     1
 }
 
-pub fn e2e_worker_death_kills_sandbox(ctx: &Ctx) -> Outcome {
-    need_rootfs!(ctx);
-    let mut worker = Command::new(std::env::current_exe().unwrap())
+fn start_worker(ctx: &Ctx, command: &str) -> std::process::Child {
+    Command::new(std::env::current_exe().unwrap())
         .arg("__worker")
         .arg(ctx.rootfs.as_ref().unwrap())
+        .arg(command)
         .spawn()
-        .unwrap();
+        .unwrap()
+}
+
+pub fn e2e_worker_death_kills_sandbox(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    let mut worker = start_worker(ctx, "sleep 9999.25");
     ctx.rt.block_on(wait_for_process("sleep 9999.25"));
     worker.kill().unwrap();
     worker.wait().unwrap();
     assert_gone("9999.25");
+    Outcome::Pass
+}
+
+/// Wait until a process with `text` in its command line is stopped by a signal.
+async fn wait_for_stopped(text: &str) {
+    let stopped = |pid: i32| {
+        std::fs::read_to_string(format!("/proc/{pid}/status"))
+            .is_ok_and(|s| s.lines().any(|l| l.starts_with("State:\tT")))
+    };
+    let end = Instant::now() + Duration::from_secs(10);
+    while !matching(text).iter().any(|(pid, _)| stopped(*pid)) {
+        assert!(Instant::now() < end, "`{text}` did not stop");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The same `kill` call signals the whole group. Give every member time to stop.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+}
+
+/// A stopped stage 1 does not see that the worker is gone.
+pub fn e2e_command_cannot_signal_stage1(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    let command = "setsid sleep 9999.5 & kill -STOP 0; sleep 9999.5";
+    let mut worker = start_worker(ctx, command);
+    ctx.rt.block_on(wait_for_stopped("9999.5"));
+    worker.kill().unwrap();
+    worker.wait().unwrap();
+    assert_gone("9999.5");
+    Outcome::Pass
+}
+
+/// A command that signals its group, or all processes that it sees, cannot outlive the run.
+pub fn e2e_group_signals_do_not_stop_the_cleanup(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    for signal in ["-STOP 0", "-STOP -1"] {
+        let command = format!("setsid sleep 1600 & sleep 0.2; kill {signal}; sleep 1600");
+        let (builder, _ws) = ns_backend(ctx);
+        let backend = build(builder.timeout(Duration::from_secs(2)));
+        let (out, ()) = ctx.rt.block_on(async {
+            tokio::join!(
+                backend.run(ExecRequest::new(&command)),
+                wait_for_stopped("sleep 1600")
+            )
+        });
+        let out = out.unwrap_or_else(|e| panic!("{signal}: {e:?}"));
+        assert!(out.timed_out, "{signal}: {out:?}");
+        assert_eq!(out.exit_code, None, "{signal}");
+        assert_eq!(out.stderr, "", "{signal}");
+        assert_gone("sleep 1600");
+
+        let (builder, _ws) = ns_backend(ctx);
+        let backend = build(builder);
+        ctx.rt.block_on(async {
+            tokio::select! {
+                out = backend.run(ExecRequest::new(&command)) => {
+                    panic!("{signal}: the command must still run: {out:?}")
+                }
+                () = wait_for_stopped("sleep 1600") => {}
+            }
+        });
+        assert_gone("sleep 1600");
+    }
+
+    // The shell is in the group, so this is a signal death of the command. The output stays.
+    let out = run_ok(
+        ctx,
+        "echo before; setsid sleep 1600 & sleep 0.2; kill -KILL 0; echo after",
+    );
+    assert_eq!(out.stdout, "before\n", "{out:?}");
+    assert_eq!(out.stderr, "", "{out:?}");
+    assert_eq!(out.exit_code, None, "{out:?}");
+    assert!(!out.timed_out, "{out:?}");
+    assert_gone("sleep 1600");
     Outcome::Pass
 }
 

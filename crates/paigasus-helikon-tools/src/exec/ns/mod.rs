@@ -803,10 +803,15 @@ impl SpawnHooks for RunHooks<'_> {
     }
 
     fn setup_timed_out(&mut self) -> ToolError {
-        log_error(StepError::new(
-            self.reached,
-            "the deadline came before the end of the setup",
-        ))
+        let detail = match self.reached {
+            SandboxStep::InitHello => "the deadline passed before the init program said Hello",
+            // The init sends no progress, so the worker does not know its step.
+            SandboxStep::InitExited => {
+                "the deadline passed while the init was building the sandbox"
+            }
+            _ => "the deadline passed during the setup",
+        };
+        log_error(StepError::new(self.reached, detail))
     }
 
     fn after_wait(&mut self) {
@@ -1342,11 +1347,11 @@ mod tests {
     }
 
     #[track_caller]
-    fn setup_step(error: ToolError) -> SandboxStep {
+    fn setup_error(error: ToolError) -> NamespaceSetupError {
         let ToolError::Other(e) = error else {
             panic!("not a setup error: {error}");
         };
-        e.downcast::<NamespaceSetupError>().unwrap().step
+        e.downcast().unwrap()
     }
 
     fn ready() -> InitMsg {
@@ -1384,7 +1389,7 @@ mod tests {
             assert_eq!(init.join().unwrap(), accepted, "the Go byte");
             match result {
                 Ok(()) => assert!(accepted),
-                Err(e) => assert_eq!(setup_step(e), SandboxStep::FdHandoff),
+                Err(e) => assert_eq!(setup_error(e).step, SandboxStep::FdHandoff),
             }
         }
     }
@@ -1403,7 +1408,7 @@ mod tests {
         init.send(&InitMsg::Failed(failed), None).unwrap();
         drop(init);
         let error = hooks.after_spawn().await.unwrap_err();
-        assert_eq!(setup_step(error), SandboxStep::Tmp);
+        assert_eq!(setup_error(error).step, SandboxStep::Tmp);
     }
 
     /// The error of a deadline names the step that the setup reached.
@@ -1414,9 +1419,17 @@ mod tests {
         }
         let backend = Fixture::new().builder().into_backend();
         let backend = backend.unwrap_or_else(|e| panic!("{e}"));
-        for (with_hello, step) in [
-            (false, SandboxStep::InitHello),
-            (true, SandboxStep::InitExited),
+        for (with_hello, step, detail) in [
+            (
+                false,
+                SandboxStep::InitHello,
+                "before the init program said Hello",
+            ),
+            (
+                true,
+                SandboxStep::InitExited,
+                "while the init was building the sandbox",
+            ),
         ] {
             let (mut hooks, mut init) = hooks(&backend);
             if with_hello {
@@ -1426,7 +1439,9 @@ mod tests {
             tokio::time::timeout(limit, hooks.after_spawn())
                 .await
                 .expect_err("the init does not answer");
-            assert_eq!(setup_step(hooks.setup_timed_out()), step);
+            let e = setup_error(hooks.setup_timed_out());
+            assert_eq!(e.step, step);
+            assert!(e.detail.contains(detail), "{e:?}");
         }
     }
 

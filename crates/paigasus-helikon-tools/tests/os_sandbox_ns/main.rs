@@ -147,6 +147,14 @@ mod runner {
             crate::e2e::e2e_worker_death_kills_sandbox,
         ),
         (
+            "e2e_command_cannot_signal_stage1",
+            crate::e2e::e2e_command_cannot_signal_stage1,
+        ),
+        (
+            "e2e_group_signals_do_not_stop_the_cleanup",
+            crate::e2e::e2e_group_signals_do_not_stop_the_cleanup,
+        ),
+        (
             "e2e_stage1_death_kills_sandbox",
             crate::e2e::e2e_stage1_death_kills_sandbox,
         ),
@@ -223,7 +231,7 @@ fn main() {
     match arg(0) {
         "__d4" => std::process::exit(d4::child(arg(1))),
         "__hostile" => std::process::exit(hostile::main(&args[1..])),
-        "__worker" => std::process::exit(e2e::worker_main(arg(1))),
+        "__worker" => std::process::exit(e2e::worker_main(arg(1), arg(2))),
         _ => {}
     }
     std::process::exit(runner::run_all(runner::parse_filter(&args)));

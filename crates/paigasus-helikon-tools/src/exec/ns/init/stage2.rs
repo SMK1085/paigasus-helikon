@@ -237,6 +237,15 @@ fn run_command(command: &CommandLine, status_w: &OwnedFd) -> ! {
         finish(status_w, 0, CANNOT_START);
     }
     if child == 0 {
+        // Without its own session, the command shares the process group with stage 1 and can stop
+        // it with `kill(0, SIGSTOP)`. A stopped stage 1 does not see that the worker crashed, and
+        // the sandbox stays alive.
+        // SAFETY: `setsid` has no preconditions.
+        if unsafe { libc::setsid() } == -1 {
+            let e = io::Error::last_os_error();
+            say(format_args!("cannot start the command: setsid: {e}"));
+            exit(CANNOT_START);
+        }
         reset_signals();
         let e = command.exec();
         say(format_args!("cannot start the command: {e}"));

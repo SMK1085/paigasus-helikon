@@ -25,6 +25,8 @@ const FAILED: libc::c_int = 125;
 /// Run the init. The caller checked `argv[1]`.
 pub(crate) fn main() -> ! {
     exit_on_panic();
+    #[cfg(test)]
+    tests::panic_on_request();
     stage1::run()
 }
 
@@ -107,13 +109,21 @@ fn wait_for(pid: libc::pid_t) -> io::Result<(libc::pid_t, libc::c_int)> {
 mod tests {
     use super::*;
 
-    /// Starts the test binary again for this one test. The child ends in the hook.
+    const CHILD: &str = "HELIKON_TEST_INIT_PANIC";
+
+    /// `main` calls this only in the unit test build.
+    pub(super) fn panic_on_request() {
+        if std::env::var_os(CHILD).is_some() {
+            panic!("a secret");
+        }
+    }
+
+    /// Starts the test binary again for this one test. The child runs the real `main`, and the
+    /// hook that `main` installs must end it.
     #[test]
     fn a_panic_exits_with_125() {
-        const CHILD: &str = "HELIKON_TEST_INIT_PANIC";
         if std::env::var_os(CHILD).is_some() {
-            exit_on_panic();
-            let _ = std::panic::catch_unwind(|| panic!("a secret"));
+            let _ = std::panic::catch_unwind(|| main());
             exit(0);
         }
         let out = std::process::Command::new(std::env::current_exe().unwrap())
