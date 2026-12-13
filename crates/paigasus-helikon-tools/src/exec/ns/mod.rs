@@ -9,3 +9,883 @@ pub(crate) mod relay;
 pub(crate) mod seccomp;
 pub(crate) mod step;
 pub(crate) mod syscalls;
+
+use std::ffi::{CString, OsString};
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use paigasus_helikon_core::ToolError;
+use tokio::sync::Semaphore;
+
+use super::os_sandbox::{add_fixed_env, probe_landlock};
+use super::{
+    ExecConfig, ExecOutput, ExecRequest, ExecutionBackend, Isolation, OsSandboxError,
+    ResourceLimits, SandboxGuarantees, DEFAULT_MAX_OUTPUT, DEFAULT_TIMEOUT,
+};
+use crate::sandbox::Sandbox;
+use relay::RelaySettings;
+
+pub use relay::RelayConnector;
+pub use step::{NamespaceSetupError, SandboxStep};
+
+/// The default init program: the executable of this process.
+const SELF_EXE: &str = "/proc/self/exe";
+/// The directories that `rootfs_dir` must have.
+const MOUNT_POINTS: [&str; 4] = ["workspace", "tmp", "dev", "proc"];
+/// The largest value of `max_relay_connections`.
+const MAX_RELAY_CONNECTIONS: usize = 1024;
+
+/// The checked settings that a run sends to the init or uses for the relay.
+pub(crate) struct NsSettings {
+    /// The canonical path of the new root.
+    pub(crate) rootfs_dir: PathBuf,
+    /// The canonical path of the workspace.
+    pub(crate) workspace: PathBuf,
+    /// The canonical sources, and the destinations as the caller gave them.
+    pub(crate) file_binds: Vec<(PathBuf, PathBuf)>,
+    /// The whole environment of the command. It goes only into the `Config` frame.
+    pub(crate) fixed_env: Vec<(OsString, OsString)>,
+    pub(crate) tmp_size_bytes: u64,
+    pub(crate) listener_port: u16,
+    pub(crate) max_relay_connections: usize,
+    pub(crate) relay: RelaySettings,
+    pub(crate) max_processes: u64,
+    pub(crate) limits: ResourceLimits,
+    /// [`SELF_EXE`] or a canonical path.
+    pub(crate) init_program: PathBuf,
+}
+
+/// Builder for the namespace mode of the OS sandbox.
+///
+/// Make one with [`OsSandboxBackend::namespaced`](super::OsSandboxBackend::namespaced).
+/// Only [`connector`](Self::connector) is required.
+pub struct NamespaceBuilder {
+    workspace: Sandbox,
+    rootfs_dir: PathBuf,
+    connector: Option<Arc<dyn RelayConnector>>,
+    fixed_env: Vec<(OsString, OsString)>,
+    file_binds: Vec<(PathBuf, PathBuf)>,
+    tmp_size_bytes: u64,
+    listener_port: u16,
+    max_relay_connections: usize,
+    relay_idle_timeout: Duration,
+    max_processes: u64,
+    timeout: Duration,
+    max_output_bytes: usize,
+    limits: ResourceLimits,
+    init_program: PathBuf,
+}
+
+impl NamespaceBuilder {
+    pub(super) fn new(workspace: Sandbox, rootfs_dir: PathBuf) -> Self {
+        Self {
+            workspace,
+            rootfs_dir,
+            connector: None,
+            fixed_env: Vec::new(),
+            file_binds: Vec::new(),
+            tmp_size_bytes: 256 << 20,
+            listener_port: 3128,
+            max_relay_connections: 64,
+            relay_idle_timeout: RelaySettings::default().idle,
+            max_processes: 512,
+            timeout: DEFAULT_TIMEOUT,
+            max_output_bytes: DEFAULT_MAX_OUTPUT,
+            limits: ResourceLimits::default(),
+            init_program: PathBuf::from(SELF_EXE),
+        }
+    }
+
+    /// The connector that opens the host side of each relayed connection.
+    ///
+    /// Required. There is no default.
+    pub fn connector(mut self, connector: Arc<dyn RelayConnector>) -> Self {
+        self.connector = Some(connector);
+        self
+    }
+
+    /// The environment variables of the command (default: none).
+    ///
+    /// The command gets only these variables. Nothing comes from the environment of
+    /// this process, so set a `PATH` with paths inside the sandbox.
+    ///
+    /// A second call adds to the first. The last value of a name wins.
+    pub fn fixed_env<I, K, V>(mut self, vars: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<OsString>,
+        V: Into<OsString>,
+    {
+        add_fixed_env(&mut self.fixed_env, vars);
+        self
+    }
+
+    /// Show the host file `src` read-only at the path `dst` in the sandbox (default: none).
+    ///
+    /// `src` must be a regular file outside `rootfs_dir`. `dst` must already exist as a
+    /// regular file in `rootfs_dir`, and no part of it can be a symlink. Each call adds one
+    /// file.
+    pub fn bind_ro_file(mut self, src: impl Into<PathBuf>, dst: impl Into<PathBuf>) -> Self {
+        self.file_binds.push((src.into(), dst.into()));
+        self
+    }
+
+    /// The size of the `tmpfs` at `/tmp`, in bytes (default 256 MiB, minimum 1).
+    ///
+    /// Each command gets a new, empty `/tmp`.
+    pub fn tmp_size_bytes(mut self, n: u64) -> Self {
+        self.tmp_size_bytes = n;
+        self
+    }
+
+    /// The port of the relay listener on `127.0.0.1` in the sandbox (default 3128).
+    ///
+    /// The range is 1 to 65535.
+    pub fn listener_port(mut self, port: u16) -> Self {
+        self.listener_port = port;
+        self
+    }
+
+    /// The most relayed connections at one time (default 64, range 1 to 1024).
+    ///
+    /// All runs of one backend share this limit.
+    pub fn max_relay_connections(mut self, n: usize) -> Self {
+        self.max_relay_connections = n;
+        self
+    }
+
+    /// Close a relayed connection after this time without data (default 60 s).
+    ///
+    /// The value must be more than zero.
+    pub fn relay_idle_timeout(mut self, timeout: Duration) -> Self {
+        self.relay_idle_timeout = timeout;
+        self
+    }
+
+    /// The most processes and threads of the command, as `RLIMIT_NPROC` (default 512,
+    /// minimum 1).
+    ///
+    /// Before Linux 5.14, the kernel also counts the other processes of the worker's uid.
+    pub fn max_processes(mut self, n: u64) -> Self {
+        self.max_processes = n;
+        self
+    }
+
+    /// Wall-clock timeout for the sandbox setup and the command together (default 30 s).
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Truncate captured stdout and stderr to this many bytes each (default 1 MiB).
+    pub fn max_output_bytes(mut self, n: usize) -> Self {
+        self.max_output_bytes = n;
+        self
+    }
+
+    /// Resource limits for the command (default: the limits of this process).
+    pub fn rlimits(mut self, limits: ResourceLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// The program that sets up the sandbox (default `/proc/self/exe`, the executable of
+    /// this process).
+    ///
+    /// It must be an executable file outside `rootfs_dir`.
+    pub fn init_program(mut self, path: impl Into<PathBuf>) -> Self {
+        self.init_program = path.into();
+        self
+    }
+
+    /// Finish building. It starts no process and makes no namespace.
+    ///
+    /// # Errors
+    ///
+    /// [`OsSandboxError::Config`] when one of these rules is broken:
+    ///
+    /// - A connector is set.
+    /// - Each number and time is in the range that its method states.
+    /// - `rootfs_dir` is an absolute path to a directory, and it is not `/`.
+    /// - `rootfs_dir` does not equal or contain the workspace, a `bind_ro_file` source or
+    ///   the init program. Symlinks are resolved before this check.
+    /// - `rootfs_dir` has the directories `workspace`, `tmp`, `dev` and `proc`, and a
+    ///   regular file for each `bind_ro_file` destination. No part of these paths is a
+    ///   symlink or leaves `rootfs_dir`.
+    /// - Each `bind_ro_file` source is a regular file.
+    /// - The init program is an executable file.
+    /// - This process does not run as uid 0.
+    ///
+    /// [`OsSandboxError::Unsupported`] when the kernel cannot enforce Landlock.
+    pub fn build(self) -> Result<Arc<dyn ExecutionBackend>, OsSandboxError> {
+        let backend = self.into_backend()?;
+        // Last, so that a kernel without Landlock does not hide a configuration error.
+        probe_landlock()?;
+        Ok(Arc::new(backend))
+    }
+
+    /// Check all [`OsSandboxError::Config`] rules and make the backend.
+    fn into_backend(self) -> Result<NamespacedBackend, OsSandboxError> {
+        let Some(connector) = self.connector else {
+            return refuse("a connector is required");
+        };
+        if self.tmp_size_bytes == 0 {
+            return refuse("tmp_size_bytes must be more than 0");
+        }
+        if !(1..=MAX_RELAY_CONNECTIONS).contains(&self.max_relay_connections) {
+            return refuse(format!(
+                "max_relay_connections must be in 1..={MAX_RELAY_CONNECTIONS}"
+            ));
+        }
+        if self.relay_idle_timeout.is_zero() {
+            return refuse("relay_idle_timeout must be more than 0");
+        }
+        if self.listener_port == 0 {
+            return refuse("listener_port must not be 0");
+        }
+        if self.max_processes == 0 {
+            return refuse("max_processes must be more than 0");
+        }
+
+        if !self.rootfs_dir.is_absolute() {
+            return refuse("rootfs_dir must be an absolute path");
+        }
+        let rootfs_dir = resolve("rootfs_dir", &self.rootfs_dir)?;
+        if rootfs_dir == Path::new("/") {
+            return refuse("rootfs_dir must not be `/`");
+        }
+        let root = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+            .open(&rootfs_dir)
+            .or_else(|e| refuse(format!("rootfs_dir must be a directory: {e}")))?;
+
+        let mut file_binds = Vec::with_capacity(self.file_binds.len());
+        for (src, dst) in self.file_binds {
+            let src = resolve("a bind_ro_file source", &src)?;
+            if !src.is_file() {
+                return refuse(format!(
+                    "a bind_ro_file source must be a regular file: {}",
+                    src.display()
+                ));
+            }
+            file_binds.push((src, dst));
+        }
+
+        let init_real = resolve("the init program", &self.init_program)?;
+        if !init_real.is_file() {
+            return refuse("the init program must be a regular file");
+        }
+        if let Err(e) = check_executable(&init_real) {
+            return refuse(format!("the init program must be executable: {e}"));
+        }
+        // The init starts with the workspace as its working directory, so a relative path
+        // must not stay relative. Keep `SELF_EXE`: it stays correct if the file on disk is
+        // replaced after this check.
+        let init_program = if self.init_program == Path::new(SELF_EXE) {
+            self.init_program
+        } else {
+            init_real.clone()
+        };
+
+        // `Sandbox::root` is canonical already.
+        let outside = [("the workspace", self.workspace.root())]
+            .into_iter()
+            .chain(
+                file_binds
+                    .iter()
+                    .map(|(src, _)| ("a bind_ro_file source", src.as_path())),
+            )
+            .chain([("the init program", init_real.as_path())]);
+        for (what, path) in outside {
+            if path.starts_with(&rootfs_dir) {
+                return refuse(format!("rootfs_dir must not equal or contain {what}"));
+            }
+        }
+
+        for dir in MOUNT_POINTS {
+            check_mount_point(root.as_fd(), "mount point", Path::new(dir), true)?;
+        }
+        for (_, dst) in &file_binds {
+            check_mount_point(root.as_fd(), "bind_ro_file destination", dst, false)?;
+        }
+
+        // Root is exempt from `RLIMIT_NPROC`.
+        // SAFETY: `getuid` and `geteuid` have no preconditions.
+        if unsafe { libc::getuid() == 0 || libc::geteuid() == 0 } {
+            return refuse("the process must not run as uid 0");
+        }
+
+        Ok(NamespacedBackend {
+            cfg: ExecConfig {
+                cwd: self.workspace.root().to_path_buf(),
+                // The init must start with an empty environment. The variables of the
+                // command are in `settings`.
+                env_allowlist: Vec::new(),
+                fixed_env: Vec::new(),
+                timeout: self.timeout,
+                max_output_bytes: self.max_output_bytes,
+            },
+            permits: Arc::new(Semaphore::new(self.max_relay_connections)),
+            connector,
+            settings: NsSettings {
+                rootfs_dir,
+                workspace: self.workspace.root().to_path_buf(),
+                file_binds,
+                fixed_env: self.fixed_env,
+                tmp_size_bytes: self.tmp_size_bytes,
+                listener_port: self.listener_port,
+                max_relay_connections: self.max_relay_connections,
+                relay: RelaySettings {
+                    idle: self.relay_idle_timeout,
+                    ..RelaySettings::default()
+                },
+                max_processes: self.max_processes,
+                limits: self.limits,
+                init_program,
+            },
+        })
+    }
+}
+
+/// Give the [`OsSandboxError::Config`] error for a broken rule.
+fn refuse<T>(rule: impl Into<String>) -> Result<T, OsSandboxError> {
+    Err(OsSandboxError::Config(rule.into()))
+}
+
+/// Resolve all symlinks of `path`. `what` names the setting in the error.
+fn resolve(what: &str, path: &Path) -> Result<PathBuf, OsSandboxError> {
+    path.canonicalize().or_else(|e| {
+        refuse(format!(
+            "{what} cannot be resolved: {}: {e}",
+            path.display()
+        ))
+    })
+}
+
+/// Check that this process can execute the file at `path`.
+fn check_executable(path: &Path) -> io::Result<()> {
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: `path` is a valid C string that lives during the call.
+    if unsafe { libc::access(path.as_ptr(), libc::X_OK) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Open the sandbox path `path` below `root`. A leading `/` means `root`.
+///
+/// It fails with `ELOOP` for a symlink in any part of the path, and with `EXDEV` for a path
+/// that leaves `root`.
+pub(crate) fn open_beneath(
+    root: BorrowedFd<'_>,
+    path: &Path,
+    flags: libc::c_int,
+) -> io::Result<OwnedFd> {
+    // `RESOLVE_BENEATH` refuses an absolute path.
+    let path = path.strip_prefix("/").unwrap_or(path);
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: `open_how` has only integer fields, so all zeros is a valid value.
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = (flags | libc::O_CLOEXEC) as u64;
+    how.resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS;
+    // SAFETY: `root` is an open fd, `path` is a valid C string and `how` is a valid
+    // `open_how` of the given size. All of them live during the call.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            root.as_raw_fd(),
+            path.as_ptr(),
+            &how as *const libc::open_how,
+            std::mem::size_of::<libc::open_how>(),
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call gave a new fd that nothing else owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) })
+}
+
+/// Check that `path` exists below `root` with the right type.
+fn check_mount_point(
+    root: BorrowedFd<'_>,
+    what: &str,
+    path: &Path,
+    want_dir: bool,
+) -> Result<(), OsSandboxError> {
+    let bad = |why: &str| refuse(format!("{what} `{}` {why}", path.display()));
+    let meta = match open_beneath(root, path, libc::O_PATH).and_then(|fd| File::from(fd).metadata())
+    {
+        Ok(meta) => meta,
+        Err(e) => {
+            return match e.raw_os_error() {
+                Some(libc::ELOOP) => bad("must not contain a symlink"),
+                Some(libc::EXDEV) => bad("must be inside rootfs_dir"),
+                Some(libc::ENOENT) => bad("does not exist in rootfs_dir"),
+                _ => bad(&format!("cannot be opened: {e}")),
+            }
+        }
+    };
+    if want_dir && !meta.is_dir() {
+        return bad("must be a directory");
+    }
+    if !want_dir && !meta.is_file() {
+        return bad("must be a regular file");
+    }
+    Ok(())
+}
+
+/// The execution backend of the namespace mode.
+pub(crate) struct NamespacedBackend {
+    /// For the init process, so both environment lists are empty.
+    cfg: ExecConfig,
+    settings: NsSettings,
+    /// One permit for each relayed connection, shared by all runs.
+    permits: Arc<Semaphore>,
+    connector: Arc<dyn RelayConnector>,
+}
+
+#[async_trait]
+impl ExecutionBackend for NamespacedBackend {
+    async fn run(&self, _req: ExecRequest) -> Result<ExecOutput, ToolError> {
+        Err(ToolError::Other(anyhow::anyhow!(
+            "the namespace mode is not implemented"
+        )))
+    }
+
+    fn guarantees(&self) -> SandboxGuarantees {
+        SandboxGuarantees {
+            filesystem: Isolation::OsKernel,
+            network: Isolation::Proxied,
+            syscalls: Isolation::OsKernel,
+            label: "os-sandbox (namespaces+landlock+seccomp, proxied)",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::super::OsSandboxBackend;
+    use super::*;
+
+    /// A rootfs that obeys all rules, with a workspace and a bind source next to it.
+    struct Fixture {
+        tmp: tempfile::TempDir,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let f = Self {
+                tmp: tempfile::tempdir().unwrap(),
+            };
+            for dir in MOUNT_POINTS.iter().chain(&["helper"]) {
+                fs::create_dir_all(f.rootfs().join(dir)).unwrap();
+            }
+            fs::write(f.rootfs().join("helper/ca.pem"), "").unwrap();
+            fs::create_dir(f.path("ws")).unwrap();
+            fs::write(f.path("ca.pem"), "pem").unwrap();
+            f
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.tmp.path().join(name)
+        }
+
+        fn rootfs(&self) -> PathBuf {
+            self.path("rootfs")
+        }
+
+        /// An executable script at `path` that writes the file `marker`.
+        fn script(&self, path: &Path) {
+            let marker = self.path("marker");
+            fs::write(path, format!("#!/bin/sh\necho x > {}\n", marker.display())).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        fn builder_at(&self, workspace: &Path, rootfs: impl Into<PathBuf>) -> NamespaceBuilder {
+            OsSandboxBackend::namespaced(Sandbox::open(workspace).unwrap(), rootfs)
+                .connector(Arc::new(|| async { Err(io::Error::other("not used")) }))
+        }
+
+        /// A builder that obeys all rules, with one bind.
+        fn builder(&self) -> NamespaceBuilder {
+            self.builder_at(&self.path("ws"), self.rootfs())
+                .bind_ro_file(self.path("ca.pem"), "/helper/ca.pem")
+        }
+    }
+
+    fn is_root() -> bool {
+        // SAFETY: `geteuid` has no preconditions.
+        unsafe { libc::geteuid() == 0 }
+    }
+
+    /// The positive tests need a uid that is not 0. Returns true if the caller should return.
+    fn skip_as_root() -> bool {
+        if is_root() {
+            eprintln!("SKIP: the namespace builder refuses uid 0");
+        }
+        is_root()
+    }
+
+    /// `build()` must give a `Config` error whose text contains `rule`.
+    #[track_caller]
+    fn refused(builder: NamespaceBuilder, rule: &str) {
+        match builder.build() {
+            Err(OsSandboxError::Config(msg)) => {
+                assert!(msg.contains(rule), "`{msg}` does not contain `{rule}`");
+            }
+            Err(e) => panic!("expected a Config error with `{rule}`, got: {e}"),
+            Ok(_) => panic!("expected a Config error with `{rule}`, got a backend"),
+        }
+    }
+
+    #[test]
+    fn no_connector_is_refused() {
+        let f = Fixture::new();
+        let ws = Sandbox::open(f.path("ws")).unwrap();
+        refused(
+            OsSandboxBackend::namespaced(ws, f.rootfs()),
+            "a connector is required",
+        );
+    }
+
+    #[test]
+    fn numbers_out_of_range_are_refused() {
+        let f = Fixture::new();
+        refused(f.builder().tmp_size_bytes(0), "tmp_size_bytes");
+        refused(
+            f.builder().max_relay_connections(0),
+            "max_relay_connections",
+        );
+        refused(
+            f.builder().max_relay_connections(1025),
+            "max_relay_connections",
+        );
+        refused(
+            f.builder().relay_idle_timeout(Duration::ZERO),
+            "relay_idle_timeout",
+        );
+        refused(f.builder().listener_port(0), "listener_port");
+        refused(f.builder().max_processes(0), "max_processes");
+    }
+
+    #[test]
+    fn numbers_at_the_limits_are_accepted() {
+        if skip_as_root() {
+            return;
+        }
+        let f = Fixture::new();
+        for n in [1, 1024] {
+            let b = f
+                .builder()
+                .tmp_size_bytes(1)
+                .max_relay_connections(n)
+                .relay_idle_timeout(Duration::from_nanos(1))
+                .listener_port(1)
+                .max_processes(1)
+                .into_backend()
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(b.permits.available_permits(), n);
+        }
+    }
+
+    #[test]
+    fn relative_rootfs_is_refused() {
+        let f = Fixture::new();
+        // This path leads to the valid rootfs, so only the rule can refuse it.
+        let up = "../".repeat(std::env::current_dir().unwrap().components().count() - 1);
+        let rel = PathBuf::from(up).join(f.rootfs().strip_prefix("/").unwrap());
+        assert!(rel.join("workspace").is_dir());
+        refused(f.builder_at(&f.path("ws"), rel), "must be an absolute path");
+    }
+
+    #[test]
+    fn rootfs_that_is_not_a_directory_is_refused() {
+        let f = Fixture::new();
+        let ws = f.path("ws");
+        refused(
+            f.builder_at(&ws, f.path("missing")),
+            "rootfs_dir cannot be resolved",
+        );
+        refused(
+            f.builder_at(&ws, f.path("ca.pem")),
+            "rootfs_dir must be a directory",
+        );
+    }
+
+    #[test]
+    fn root_directory_as_rootfs_is_refused() {
+        let f = Fixture::new();
+        symlink("/", f.path("slash")).unwrap();
+        for rootfs in [PathBuf::from("/"), f.path("slash")] {
+            refused(
+                f.builder_at(&f.path("ws"), rootfs),
+                "rootfs_dir must not be `/`",
+            );
+        }
+    }
+
+    #[test]
+    fn rootfs_with_the_workspace_is_refused() {
+        let f = Fixture::new();
+        let rule = "must not equal or contain the workspace";
+        symlink(f.rootfs(), f.path("link")).unwrap();
+        for workspace in [f.rootfs(), f.rootfs().join("helper")] {
+            for rootfs in [f.rootfs(), f.path("link")] {
+                refused(f.builder_at(&workspace, rootfs), rule);
+            }
+        }
+    }
+
+    #[test]
+    fn rootfs_with_a_bind_source_is_refused() {
+        let f = Fixture::new();
+        let rule = "must not equal or contain a bind_ro_file source";
+        let inside = f.rootfs().join("helper/key.pem");
+        fs::write(&inside, "").unwrap();
+        symlink(&inside, f.path("key-link.pem")).unwrap();
+        symlink(f.rootfs(), f.path("link")).unwrap();
+        for source in [inside, f.path("key-link.pem")] {
+            for rootfs in [f.rootfs(), f.path("link")] {
+                refused(
+                    f.builder_at(&f.path("ws"), rootfs)
+                        .bind_ro_file(&source, "/helper/ca.pem"),
+                    rule,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rootfs_with_the_init_program_is_refused() {
+        let f = Fixture::new();
+        let rule = "must not equal or contain the init program";
+        let inside = f.rootfs().join("helper/init");
+        f.script(&inside);
+        symlink(&inside, f.path("init-link")).unwrap();
+        symlink(f.rootfs(), f.path("link")).unwrap();
+        for init in [inside, f.path("init-link")] {
+            for rootfs in [f.rootfs(), f.path("link")] {
+                refused(
+                    f.builder_at(&f.path("ws"), rootfs).init_program(&init),
+                    rule,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn missing_mount_points_are_refused() {
+        for dir in MOUNT_POINTS {
+            let f = Fixture::new();
+            fs::remove_dir(f.rootfs().join(dir)).unwrap();
+            refused(
+                f.builder(),
+                &format!("mount point `{dir}` does not exist in rootfs_dir"),
+            );
+        }
+    }
+
+    #[test]
+    fn mount_points_of_the_wrong_type_are_refused() {
+        for dir in MOUNT_POINTS {
+            let f = Fixture::new();
+            let path = f.rootfs().join(dir);
+            fs::remove_dir(&path).unwrap();
+            fs::write(&path, "").unwrap();
+            refused(
+                f.builder(),
+                &format!("mount point `{dir}` must be a directory"),
+            );
+        }
+    }
+
+    #[test]
+    fn symlinked_mount_points_are_refused() {
+        for dir in MOUNT_POINTS {
+            let f = Fixture::new();
+            let path = f.rootfs().join(dir);
+            fs::remove_dir(&path).unwrap();
+            // The target is inside the rootfs, so only the symlink rule can refuse it.
+            symlink("helper", &path).unwrap();
+            refused(
+                f.builder(),
+                &format!("mount point `{dir}` must not contain a symlink"),
+            );
+        }
+    }
+
+    #[test]
+    fn bad_bind_destinations_are_refused() {
+        let f = Fixture::new();
+        symlink("ca.pem", f.rootfs().join("helper/link.pem")).unwrap();
+        symlink("helper", f.rootfs().join("helper-link")).unwrap();
+        for (dst, rule) in [
+            ("/helper/missing.pem", "does not exist in rootfs_dir"),
+            ("/helper", "must be a regular file"),
+            ("/", "does not exist in rootfs_dir"),
+            // Symlinks whose target is inside the rootfs.
+            ("/helper/link.pem", "must not contain a symlink"),
+            ("/helper-link/ca.pem", "must not contain a symlink"),
+            // The file `ca.pem` next to the rootfs exists.
+            ("/../ca.pem", "must be inside rootfs_dir"),
+            ("../ca.pem", "must be inside rootfs_dir"),
+            ("/helper/../../ca.pem", "must be inside rootfs_dir"),
+        ] {
+            refused(
+                f.builder().bind_ro_file(f.path("ca.pem"), dst),
+                &format!("bind_ro_file destination `{dst}` {rule}"),
+            );
+        }
+        assert!(f.rootfs().join("../ca.pem").is_file());
+    }
+
+    #[test]
+    fn bad_bind_sources_are_refused() {
+        let f = Fixture::new();
+        refused(
+            f.builder()
+                .bind_ro_file(f.path("missing.pem"), "/helper/ca.pem"),
+            "bind_ro_file source cannot be resolved",
+        );
+        refused(
+            f.builder().bind_ro_file(f.path("ws"), "/helper/ca.pem"),
+            "bind_ro_file source must be a regular file",
+        );
+    }
+
+    #[test]
+    fn bad_init_programs_are_refused() {
+        let f = Fixture::new();
+        refused(
+            f.builder().init_program(f.path("missing")),
+            "the init program cannot be resolved",
+        );
+        // A directory has the `x` permission, so only the file rule can refuse it.
+        refused(
+            f.builder().init_program(f.path("ws")),
+            "the init program must be a regular file",
+        );
+        refused(
+            f.builder().init_program(f.path("ca.pem")),
+            "the init program must be executable",
+        );
+    }
+
+    /// Runs only in the separate root run of the test binary.
+    #[test]
+    fn build_refuses_root() {
+        if !is_root() {
+            eprintln!("SKIP: build_refuses_root needs uid 0");
+            return;
+        }
+        refused(Fixture::new().builder(), "uid 0");
+    }
+
+    #[test]
+    fn guarantees_are_proxied() {
+        if skip_as_root() {
+            return;
+        }
+        let b = Fixture::new().builder().into_backend();
+        let g = b.unwrap_or_else(|e| panic!("{e}")).guarantees();
+        assert_eq!(g.filesystem, Isolation::OsKernel);
+        assert_eq!(g.network, Isolation::Proxied);
+        assert_eq!(g.syscalls, Isolation::OsKernel);
+        assert_eq!(g.label, "os-sandbox (namespaces+landlock+seccomp, proxied)");
+    }
+
+    #[test]
+    fn build_starts_no_process() {
+        if skip_as_root() {
+            return;
+        }
+        let f = Fixture::new();
+        let init = f.path("init");
+        f.script(&init);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let built = f
+            .builder()
+            .init_program(&init)
+            .connector(Arc::new(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                async { Err(io::Error::other("not used")) }
+            }))
+            .build();
+        // A kernel without Landlock is not a failure of this test.
+        assert!(!matches!(built, Err(OsSandboxError::Config(_))));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!f.path("marker").exists(), "build() started the init");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        // The control: the same script does write the marker.
+        assert!(std::process::Command::new(&init)
+            .status()
+            .unwrap()
+            .success());
+        assert!(f.path("marker").exists());
+    }
+
+    /// A fixed `LD_PRELOAD` must not reach the init, so it goes only into the settings.
+    #[test]
+    fn init_gets_no_env() {
+        if skip_as_root() {
+            return;
+        }
+        let b = Fixture::new()
+            .builder()
+            .fixed_env([("LD_PRELOAD", "/x.so"), ("A", "1")])
+            .fixed_env([("A", "2")])
+            .into_backend()
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(b.cfg.env_allowlist.is_empty());
+        assert!(b.cfg.fixed_env.is_empty());
+        let want: Vec<(OsString, OsString)> = vec![
+            ("LD_PRELOAD".into(), "/x.so".into()),
+            ("A".into(), "2".into()),
+        ];
+        assert_eq!(b.settings.fixed_env, want);
+    }
+
+    /// The init starts in the workspace, which a command can write. So a relative path must
+    /// not stay relative, and a symlink must not change after the check.
+    #[test]
+    fn settings_hold_canonical_paths() {
+        if skip_as_root() {
+            return;
+        }
+        let f = Fixture::new();
+        f.script(&f.path("init"));
+        for (link, target) in [("r", "rootfs"), ("c", "ca.pem"), ("i", "init")] {
+            symlink(f.path(target), f.path(link)).unwrap();
+        }
+        let b = f
+            .builder_at(&f.path("ws"), f.path("r"))
+            .bind_ro_file(f.path("c"), "/helper/ca.pem")
+            .init_program(f.path("i"))
+            .into_backend()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let real = |name: &str| f.path(name).canonicalize().unwrap();
+        assert_eq!(b.settings.rootfs_dir, real("rootfs"));
+        assert_eq!(
+            b.settings.file_binds,
+            [(real("ca.pem"), PathBuf::from("/helper/ca.pem"))]
+        );
+        assert_eq!(b.settings.init_program, real("init"));
+
+        let b = f.builder().into_backend().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(b.settings.init_program, Path::new(SELF_EXE));
+    }
+}

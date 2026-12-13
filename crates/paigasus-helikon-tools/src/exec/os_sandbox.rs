@@ -3,6 +3,7 @@
 //! if the kernel cannot enforce the requested isolation.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,6 +19,7 @@ use seccompiler::{
     SeccompFilter, SeccompRule, TargetArch,
 };
 
+use super::ns::NamespaceBuilder;
 use super::{
     spawn_capped, ExecConfig, ExecOutput, ExecRequest, ExecutionBackend, Isolation, ResourceLimits,
     SandboxGuarantees, DEFAULT_ENV_ALLOWLIST, DEFAULT_MAX_OUTPUT, DEFAULT_TIMEOUT,
@@ -42,6 +44,24 @@ pub enum OsSandboxError {
     /// The kernel cannot enforce Landlock at the required ABI.
     #[error("OS sandbox unavailable: {0}")]
     Unsupported(String),
+    /// A builder setting is not valid. Only [`NamespaceBuilder::build`] gives this
+    /// error. The text names the rule, and it can hold host paths.
+    #[error("OS sandbox configuration: {0}")]
+    Config(String),
+}
+
+/// Add `vars` to `env`. A later value replaces an earlier value of the same name.
+pub(super) fn add_fixed_env<I, K, V>(env: &mut Vec<(OsString, OsString)>, vars: I)
+where
+    I: IntoIterator<Item = (K, V)>,
+    K: Into<OsString>,
+    V: Into<OsString>,
+{
+    for (name, value) in vars {
+        let name = name.into();
+        env.retain(|(n, _)| *n != name);
+        env.push((name, value.into()));
+    }
 }
 
 /// Builder for [`OsSandboxBackend`].
@@ -49,6 +69,7 @@ pub struct OsSandboxBackendBuilder {
     sandbox: Sandbox,
     timeout: Duration,
     env_allowlist: Vec<String>,
+    fixed_env: Vec<(OsString, OsString)>,
     max_output_bytes: usize,
     limits: ResourceLimits,
     allow_network: bool,
@@ -74,6 +95,21 @@ impl OsSandboxBackendBuilder {
         S: Into<String>,
     {
         self.env_allowlist = names.into_iter().map(Into::into).collect();
+        self
+    }
+    /// Variables with a fixed value for the child (default: none).
+    ///
+    /// They are set after the [`env_allowlist`](Self::env_allowlist) variables, so
+    /// they override them. A fixed `PATH` must contain the directory of `sh`.
+    ///
+    /// A second call adds to the first. The last value of a name wins.
+    pub fn fixed_env<I, K, V>(mut self, vars: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<OsString>,
+        V: Into<OsString>,
+    {
+        add_fixed_env(&mut self.fixed_env, vars);
         self
     }
     /// Truncate captured stdout/stderr to this many bytes each (default 1 MiB).
@@ -109,6 +145,7 @@ impl OsSandboxBackendBuilder {
             cfg: ExecConfig {
                 cwd: self.sandbox.root().to_path_buf(),
                 env_allowlist: self.env_allowlist,
+                fixed_env: self.fixed_env,
                 timeout: self.timeout,
                 max_output_bytes: self.max_output_bytes,
             },
@@ -122,7 +159,7 @@ impl OsSandboxBackendBuilder {
 
 /// Probe Landlock support without restricting the current process: create a
 /// ruleset fd under a hard-requirement compat level and drop it.
-fn probe_landlock() -> Result<(), OsSandboxError> {
+pub(super) fn probe_landlock() -> Result<(), OsSandboxError> {
     Ruleset::default()
         .set_compatibility(CompatLevel::HardRequirement)
         .handle_access(AccessFs::from_all(LANDLOCK_ABI))
@@ -234,11 +271,25 @@ impl OsSandboxBackend {
                 .iter()
                 .map(|s| (*s).to_owned())
                 .collect(),
+            fixed_env: Vec::new(),
             max_output_bytes: DEFAULT_MAX_OUTPUT,
             limits: ResourceLimits::default(),
             allow_network: false,
             read_paths: Vec::new(),
         }
+    }
+
+    /// Start building the namespace mode.
+    ///
+    /// Each command gets its own user, mount, network, PID, IPC and UTS namespaces.
+    /// It sees `rootfs_dir` read-only as `/` and the root of `workspace` read-write
+    /// as `/workspace`. Its only way out of the network namespace is a TCP listener
+    /// that the [`connector`](NamespaceBuilder::connector) serves.
+    ///
+    /// `rootfs_dir` must have the directories `workspace`, `tmp`, `dev` and `proc`.
+    /// See [`NamespaceBuilder::build`] for all rules.
+    pub fn namespaced(workspace: Sandbox, rootfs_dir: impl Into<PathBuf>) -> NamespaceBuilder {
+        NamespaceBuilder::new(workspace, rootfs_dir.into())
     }
 }
 

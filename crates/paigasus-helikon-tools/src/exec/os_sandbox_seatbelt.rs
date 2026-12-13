@@ -116,6 +116,7 @@ impl OsSandboxBackendBuilder {
             cfg: ExecConfig {
                 cwd: root,
                 env_allowlist: self.env_allowlist,
+                fixed_env: Vec::new(),
                 timeout: self.timeout,
                 max_output_bytes: self.max_output_bytes,
             },

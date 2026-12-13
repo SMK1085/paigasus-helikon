@@ -145,3 +145,28 @@ async fn os_sandbox_allows_network_when_opted_in() {
         out.stdout
     );
 }
+
+#[tokio::test]
+async fn fixed_env_overrides_allowlist() {
+    let tmp = tempfile::tempdir().unwrap();
+    if landlock_unavailable(tmp.path()) {
+        return;
+    }
+    // `std` finds `sh` through the `PATH` of the child, so the fixed `PATH` keeps
+    // the real directories.
+    let path = "/usr/bin:/bin:/x";
+    assert_ne!(std::env::var("PATH").as_deref(), Ok(path));
+    let backend = OsSandboxBackend::builder(Sandbox::open(tmp.path()).unwrap())
+        .env_allowlist(["PATH"])
+        .fixed_env([("PATH", path), ("HELIKON_X", "1")])
+        .build()
+        .unwrap();
+    let out = backend
+        .run(paigasus_helikon_tools::ExecRequest::new("env"))
+        .await
+        .unwrap();
+    assert_eq!(out.exit_code, Some(0), "{}", out.stderr);
+    let vars: Vec<&str> = out.stdout.lines().collect();
+    assert!(vars.contains(&"PATH=/usr/bin:/bin:/x"), "{vars:?}");
+    assert!(vars.contains(&"HELIKON_X=1"), "{vars:?}");
+}

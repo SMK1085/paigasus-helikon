@@ -36,6 +36,12 @@ pub use os_sandbox::{OsSandboxBackend, OsSandboxBackendBuilder, OsSandboxError};
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod ns;
+#[cfg(all(
+    feature = "os-sandbox",
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub use ns::{NamespaceBuilder, NamespaceSetupError, RelayConnector, SandboxStep};
 
 #[cfg(all(feature = "os-sandbox", target_os = "macos"))]
 mod os_sandbox_seatbelt;
@@ -282,6 +288,8 @@ pub struct ResourceLimits {
 pub(crate) struct ExecConfig {
     pub(crate) cwd: PathBuf,
     pub(crate) env_allowlist: Vec<String>,
+    /// Variables that the child gets in addition to the allowlist. They override it.
+    pub(crate) fixed_env: Vec<(OsString, OsString)>,
     pub(crate) timeout: Duration,
     pub(crate) max_output_bytes: usize,
 }
@@ -418,6 +426,9 @@ pub(crate) async fn spawn_prepared(
         if let Some(val) = std::env::var_os(name) {
             cmd.env(name, val);
         }
+    }
+    for (name, val) in &cfg.fixed_env {
+        cmd.env(name, val);
     }
     match group {
         GroupMode::ProcessGroup => {
@@ -817,6 +828,7 @@ mod spawn_tests {
         ExecConfig {
             cwd: cwd.to_path_buf(),
             env_allowlist: vec!["PATH".to_owned()],
+            fixed_env: Vec::new(),
             timeout,
             max_output_bytes: DEFAULT_MAX_OUTPUT,
         }

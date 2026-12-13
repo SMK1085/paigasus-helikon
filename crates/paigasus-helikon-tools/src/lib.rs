@@ -49,7 +49,10 @@ pub use exec::{ForkdBackend, ForkdBackendBuilder, ForkdError, ReconcileReport};
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-pub use exec::{OsSandboxBackend, OsSandboxBackendBuilder, OsSandboxError};
+pub use exec::{
+    NamespaceBuilder, NamespaceSetupError, OsSandboxBackend, OsSandboxBackendBuilder,
+    OsSandboxError, RelayConnector, SandboxStep,
+};
 #[cfg(all(feature = "os-sandbox", target_os = "macos"))]
 pub use exec::{OsSandboxBackend, OsSandboxBackendBuilder, OsSandboxError};
 pub use read::ReadTool;
