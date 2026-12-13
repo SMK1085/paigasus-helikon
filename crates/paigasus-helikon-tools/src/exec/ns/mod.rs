@@ -5,4 +5,5 @@
 
 pub(crate) mod channel;
 pub(crate) mod protocol;
+pub(crate) mod relay;
 pub(crate) mod step;
