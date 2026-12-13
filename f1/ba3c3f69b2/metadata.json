@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "f1ba3c3f69b2",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-915-map-bedrock-and-gemini-billing-disabled",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-13-sma-915-billing-quota-exceeded-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/f1/ba3c3f69b2/0/metadata.json",
+      "transcript": "/f1/ba3c3f69b2/0/full.jsonl",
+      "compact_transcript": "/f1/ba3c3f69b2/0/transcript.jsonl",
+      "content_hash": "/f1/ba3c3f69b2/0/content_hash.txt",
+      "prompt": "/f1/ba3c3f69b2/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 24,
+    "cache_creation_tokens": 135896,
+    "cache_read_tokens": 1074838,
+    "output_tokens": 12453,
+    "api_call_count": 10,
+    "subagent_tokens": {
+      "input_tokens": 16,
+      "cache_creation_tokens": 87673,
+      "cache_read_tokens": 90742,
+      "output_tokens": 13380,
+      "api_call_count": 6
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 18,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 18,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
