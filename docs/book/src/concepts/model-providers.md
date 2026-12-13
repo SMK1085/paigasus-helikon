@@ -406,7 +406,7 @@ Bedrock's validator without any manual schema adjustment.
 
 #### Throttling and quotas
 
-`ThrottlingException` gives `RateLimited`. `RetryingModel` retries it. `ServiceQuotaExceededException` is not mapped, so it gives `Other`. `RetryingModel` does not retry it. Neither error gives `QuotaExceeded`.
+`ThrottlingException` gives `RateLimited`. `RetryingModel` retries it. `ServiceQuotaExceededException` is not mapped, so it gives `Other`. `RetryingModel` does not retry it. `AccessDeniedException` with the text `INVALID_PAYMENT_INSTRUMENT` gives `QuotaExceeded`. Each other `AccessDeniedException` gives `Refused`. `RetryingModel` retries neither.
 
 #### Credentials and TLS
 
