@@ -1,7 +1,8 @@
 name: integration
 
-# Signal-only integration jobs (SMA-457): the live Temporal suite and the
-# AgentCore image gates, both shipped local-only by SMA-332.
+# Signal-only integration jobs: the live Temporal suite and the AgentCore image
+# gates (SMA-457, both shipped local-only by SMA-332), and the aarch64 namespace
+# sandbox tests (SMA-920).
 #
 # Deliberately NOT in ci.yml. `temporal-it` is *expected* to flake while it earns
 # promotion to a required check — crash_resume_mid_tool_call aborts a real worker
@@ -11,7 +12,7 @@ name: integration
 # triggers ci.yml does not have: the nightly cron is what accumulates the flake
 # record the promotion decision depends on.
 #
-# Neither job is in .github/rulesets/main-protection-checks.json. "Signal-only"
+# None of these jobs is in .github/rulesets/main-protection-checks.json. "Signal-only"
 # means *not listed as required* — never `continue-on-error`, which would report
 # green unconditionally and remove the signal rather than weaken it.
 
