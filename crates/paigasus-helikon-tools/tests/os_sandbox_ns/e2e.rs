@@ -35,21 +35,20 @@ macro_rules! need_rootfs {
         }
     };
 }
+pub(crate) use need_rootfs;
 
 /// The shell command that runs one hostile check in the sandbox.
 ///
 /// The first call copies this test binary to `helper/hostile` in the root filesystem.
 pub fn hostile_cmd(ctx: &Ctx, check: &str) -> String {
-    static COPY: OnceLock<PathBuf> = OnceLock::new();
-    let path = COPY.get_or_init(|| {
+    static COPY: OnceLock<()> = OnceLock::new();
+    COPY.get_or_init(|| {
         let helper = ctx.rootfs.as_ref().expect("a rootfs").join("helper");
         let new = helper.join("hostile.new");
         std::fs::copy(std::env::current_exe().unwrap(), &new).expect("copy the test binary");
-        let path = helper.join("hostile");
-        std::fs::rename(&new, &path).unwrap();
-        path
+        std::fs::rename(&new, helper.join("hostile")).unwrap();
     });
-    format!("{} __hostile {check}", path.display())
+    format!("/helper/hostile __hostile {check}")
 }
 
 /// A builder with a new workspace and a connector whose peer returns all bytes.
@@ -79,19 +78,19 @@ async fn echo(mut stream: UnixStream) {
     }
 }
 
-type Backend = Arc<dyn ExecutionBackend>;
+pub type Backend = Arc<dyn ExecutionBackend>;
 
-fn build(builder: NamespaceBuilder) -> Backend {
+pub fn build(builder: NamespaceBuilder) -> Backend {
     builder.build().unwrap_or_else(|e| panic!("build: {e}"))
 }
 
-fn run(ctx: &Ctx, backend: &Backend, command: &str) -> Result<ExecOutput, ToolError> {
+pub fn run(ctx: &Ctx, backend: &Backend, command: &str) -> Result<ExecOutput, ToolError> {
     ctx.rt.block_on(backend.run(ExecRequest::new(command)))
 }
 
 /// Run `command` with the default settings. The setup must succeed.
 #[track_caller]
-fn run_ok(ctx: &Ctx, command: &str) -> ExecOutput {
+pub fn run_ok(ctx: &Ctx, command: &str) -> ExecOutput {
     let (builder, _ws) = ns_backend(ctx);
     run(ctx, &build(builder), command).unwrap_or_else(|e| panic!("run: {e:?}"))
 }
@@ -106,7 +105,7 @@ fn hostile_ok(ctx: &Ctx, check: &str) -> String {
 
 /// The setup error of a failed run. Its text must show only the step.
 #[track_caller]
-fn setup_error(result: Result<ExecOutput, ToolError>) -> NamespaceSetupError {
+pub fn setup_error(result: Result<ExecOutput, ToolError>) -> NamespaceSetupError {
     match result {
         Err(ToolError::Other(e)) => {
             let text = format!("{e:#}");
@@ -310,9 +309,8 @@ pub fn e2e_fixed_env_exact(ctx: &Ctx) -> Outcome {
     assert!(std::env::vars_os().next().is_some());
     let (builder, _ws) = ns_backend(ctx);
     let backend = build(builder.fixed_env([("HELIKON_A", "a b"), ("EMPTY", "")]));
-    // `env` is not exact, because `dash` adds `PWD`. The shell opens the file, so `self` is the
-    // shell. Until the sandbox has its own `/proc`, `$$` is not a pid of this `/proc`.
-    let out = run(ctx, &backend, r"tr '\0' '\n' < /proc/self/environ").unwrap();
+    // `env` is not exact, because `dash` adds `PWD`.
+    let out = run(ctx, &backend, r"tr '\0' '\n' < /proc/$$/environ").unwrap();
     assert_eq!(
         out.stdout,
         format!("PATH={PATH}\nHELIKON_A=a b\nEMPTY=\n"),
@@ -456,11 +454,7 @@ pub fn e2e_thread_before_entry_reports_user_namespace(ctx: &Ctx) -> Outcome {
     let (builder, ws) = ns_backend(ctx);
     let marker = ws.path().join("ran");
     let backend = build(builder.init_program(init));
-    let e = setup_error(run(
-        ctx,
-        &backend,
-        &format!("echo x > {}", marker.display()),
-    ));
+    let e = setup_error(run(ctx, &backend, "echo x > /workspace/ran"));
     assert_eq!(e.step, SandboxStep::UserNamespace, "{e:?}");
     assert_eq!(e.errno, Some(libc::EINVAL), "{e:?}");
     let want = "unshare EINVAL: a thread started before run_sandbox_init_if_requested";
@@ -498,6 +492,9 @@ pub fn e2e_concurrent_runs_share_one_permit(ctx: &Ctx) -> Outcome {
 /// `key` selects the command. The command must not be an argument: a scan for the processes of
 /// the command would then also find the sub-worker.
 pub fn worker_main(rootfs: &str, key: &str) -> i32 {
+    if key == "submount" {
+        return crate::fs::submount_worker(rootfs);
+    }
     let command = match key {
         "sleep" => "sleep 9999.25",
         "stop-group" => "setsid sleep 9999.5 & kill -STOP 0; sleep 9999.5",

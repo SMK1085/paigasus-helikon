@@ -1,15 +1,15 @@
 //! Stage 2: PID 1 of the new PID namespace.
 
-use std::ffi::{CStr, CString, OsStr};
+use std::ffi::{CStr, CString};
 use std::io;
 use std::net::Ipv4Addr;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
-use std::os::unix::ffi::OsStrExt;
 
 use super::super::channel::{os_error, InitChannel};
 use super::super::dup_high;
 use super::super::protocol::{encode_status, InitConfig, InitMsg, Ready};
 use super::super::step::{SandboxStep, StepError};
+use super::mounts::build_root;
 use super::{close_from, exit, fail, reset_signals, say, wait_for, CONTROL_FD, FAILED};
 
 /// The host name in the sandbox.
@@ -74,13 +74,14 @@ fn complete(config: &InitConfig, status_w: OwnedFd) -> Result<Setup, StepError> 
     if unsafe { libc::sethostname(HOSTNAME.as_ptr().cast(), HOSTNAME.len()) } != 0 {
         return Err(StepError::os(SandboxStep::Hostname, "sethostname"));
     }
-    // steps 3 to 12: the mounts
+    // steps 3 to 12
+    let root = build_root(config)?;
     // step 13
     loopback_up()?;
     // step 14
     let listener = listen(config)?;
-    // step 15. Without the mounts of steps 3 to 12, the workspace has its outer path.
-    std::env::set_current_dir(OsStr::from_bytes(&config.workspace))
+    // step 15
+    std::env::set_current_dir("/workspace")
         .map_err(|e| os_error(SandboxStep::WorkspaceBind, "chdir to the workspace", &e))?;
     // step 16
     let (listener, status_w) = arrange_fds(listener, status_w)
@@ -90,9 +91,9 @@ fn complete(config: &InitConfig, status_w: OwnedFd) -> Result<Setup, StepError> 
         command,
         listener,
         status_w,
-        // The mounts and the restrictions set the real values.
+        // The restrictions set the other real values.
         ready: Ready {
-            proc_available: false,
+            proc_available: root.proc_available,
             landlock_abi: 0,
             tcp_port_rule: false,
             nproc_scoped: false,

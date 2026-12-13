@@ -31,6 +31,12 @@ mod e2e;
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
+mod fs;
+#[cfg(all(
+    feature = "os-sandbox",
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 mod hostile;
 
 #[cfg(all(
@@ -165,6 +171,30 @@ mod runner {
         (
             "e2e_command_gets_three_fds",
             crate::e2e::e2e_command_gets_three_fds,
+        ),
+        ("fs_mount_set_is_exact", crate::fs::fs_mount_set_is_exact),
+        ("fs_mount_flags", crate::fs::fs_mount_flags),
+        (
+            "fs_workspace_write_visible_outside",
+            crate::fs::fs_workspace_write_visible_outside,
+        ),
+        (
+            "fs_tmp_fresh_each_command",
+            crate::fs::fs_tmp_fresh_each_command,
+        ),
+        ("fs_tmp_full_at_size", crate::fs::fs_tmp_full_at_size),
+        ("fs_tmp_inode_limit", crate::fs::fs_tmp_inode_limit),
+        ("fs_ca_bind_read_only", crate::fs::fs_ca_bind_read_only),
+        ("fs_dev_minimal", crate::fs::fs_dev_minimal),
+        (
+            "fs_setup_failure_never_runs_command",
+            crate::fs::fs_setup_failure_never_runs_command,
+        ),
+        ("fs_noexec_bind_source", crate::fs::fs_noexec_bind_source),
+        ("fs_outer_path_hidden", crate::fs::fs_outer_path_hidden),
+        (
+            "fs_workspace_submount_is_refused",
+            crate::fs::fs_workspace_submount_is_refused,
         ),
     ];
 
