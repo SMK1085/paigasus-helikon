@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "923b746dbb25",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-920-ossandboxbackend-namespace-mode-private",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-tools/src/exec/ns/mod.rs",
+    "crates/paigasus-helikon-tools/src/exec/ns/relay.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/92/3b746dbb25/0/metadata.json",
+      "transcript": "/92/3b746dbb25/0/full.jsonl",
+      "compact_transcript": "/92/3b746dbb25/0/transcript.jsonl",
+      "content_hash": "/92/3b746dbb25/0/content_hash.txt",
+      "prompt": "/92/3b746dbb25/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 10663,
+    "cache_read_tokens": 1079765,
+    "output_tokens": 2811,
+    "api_call_count": 4,
+    "subagent_tokens": {
+      "input_tokens": 30,
+      "cache_creation_tokens": 237112,
+      "cache_read_tokens": 1332809,
+      "output_tokens": 41299,
+      "api_call_count": 15
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 27,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 27,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
