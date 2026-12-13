@@ -1,0 +1,196 @@
+<agent-message from="a688dbdfe5b9de107">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE_WITH_CONCERNS
+  
+  Commits (not pushed):
+  - d4c45288 `fix(tools): SMA-920 refuse parent components in a bind destination`
+  - bb4a63aa `feat(tools): SMA-920 run commands in per-command namespaces with a relay`
+  
+  Tests:
+  - The namespace suite gives 22 of 22 ok in the container. Ten runs give 220 of 220, and no process is left.
+  - The lib tests give 147 ok, and the root test passes. The macOS crate suite is green.
+  - Clippy and `cargo doc` with `-D warnings` are clean on macOS and in the container. The Windows-gnu check passes.
+  - x86_64 Linux was only compiled, not run.
+  
+  Mutations: all 7 that you asked for were done, plus 4 more. Each one fails its named test, with one exception. No e2e test sees "Go before the fd checks", so I added the unit test `only_a_checked_listener_gets_go`, which fails for it.
+  
+  Concerns:
+  1. **A6 gap in the spec design, measured.** A command can stop stage 1 with `kill -STOP 0` and keep a `setsid` process.
+     - If the worker then dies by SIGKILL, stage 1 does not see the lifeline EOF. The sandbox was still alive 2 s later.
+     - R2 does not cover this case. From the design, the run timeout and a future drop still kill the group with SIGKILL; I did not test them with a stopped stage 1.
+     - Proposal: call `setsid()` in the command child before `execve`, and add a test. I did not implement or test it, because step 23 is pinned. This needs your decision.
+  2. `e2e_fixed_env_exact` reads `/proc/self/environ`, not `/proc/$$/environ`. Until Task 9 the sandbox sees the outer `/proc`.
+  3. A unit test covers the panic hook, but no test proves that `init::main` installs it.
+  4. A deadline while the worker waits for `Ready` reports step `init_exited`. The enum has no better name.
+  
+  Report: /Users/smaschek/dev/paigasus/paigasus-helikon/.claude/worktrees/sma-920-namespace-mode/.superpowers/sdd/2026-12-13-sma-920-namespace-mode/task-8-report.md
+</agent-message>
+
+---
+
+<agent-message from="a688dbdfe5b9de107">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE. The A6 gap is closed.
+  
+  Commit (not pushed): 41d3c121 `fix(tools): SMA-920 give the command its own session`. The earlier Task 8 commits are d4c45288 and bb4a63aa.
+  
+  Tests: the namespace suite ran 10 times, 240 of 240 ok, and no process is left. The lib tests give 147 ok. The crate suite and clippy pass on macOS and in the container.
+  
+  - **setsid:** without it, `e2e_command_cannot_signal_stage1` fails with "still alive", and `ps` shows stage 1 stopped. With it, the test passes.
+  - **Signal variants:** a timeout and a future drop both end the sandbox after `kill -STOP 0` and `kill -STOP -1`. This test also passed before the fix, so it only protects the behaviour.
+  - **`kill -KILL 0`:** the run returns `Ok` with `exit_code: None`, `timed_out: false` and the output from before the signal.
+  - **Output:** stderr is empty in all these variants. The signal-death, timeout and output tests pass without a change.
+  - **Panic hook:** a `#[cfg(test)]` trigger in `init::main` tests it, and it does not ship. The test fails when `main` does not install the hook.
+  - **Deadline text:** the step stays `init_exited`. The detail is now "the deadline passed while the init was building the sandbox".
+  
+  Open: I did not change the spec. Section 6 step 23 and R2 in section 12 still describe the old behaviour.
+  
+  Report: /Users/smaschek/dev/paigasus/paigasus-helikon/.claude/worktrees/sma-920-namespace-mode/.superpowers/sdd/2026-12-13-sma-920-namespace-mode/task-8-report.md
+</agent-message>
+
+---
+
+<agent-message from="a13e089e3aa4200b9">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ### Spec Compliance
+  
+  - ❌ One issue: `e2e_worker_death_kills_sandbox` no longer proves what Review Focus 3 and the brief require (Important 1). All other Task 8 requirements are in the diff.
+  - ✅ The four controller additions are present:
+    - `build()` refuses `..` (`ns/mod.rs:415-439`).
+    - The command child calls `setsid()` before `execve` (`stage2.rs`, `run_command`).
+    - 0 matched tests exit 1 when namespaces are required (`main.rs`, `run_all`).
+    - A failed spawn gives step `init_hello` (`ns/mod.rs:791`).
+  - ⚠️ Cannot verify from the diff:
+    - The spec text still describes the old state. Section 6 step 23 has no `setsid()`, and R2 says that a command can signal stage 1. The implementer also reports this. The controller must assign the update.
+    - x86_64 was compiled only, not run.
+    - `init/` sends `Ready` with constant `false` values, and `guarantees()` already claims `OsKernel`. This is correct only after Tasks 9 and 10.
+    - No test covers the `AT_SECURE` refusal. I checked it only by reading `stage1.rs:72-76`.
+  
+  **Named risks (checked by reading; I ran no tests)**
+  
+  1. **Fail-open: no path found that runs the command after a failed setup.**
+     - Every worker check comes before `send_go` (`ns/mod.rs:762-775`). Stage 2 forks the command only after a valid `Go`. EOF, a wrong byte or a panic gives `_exit(125)`.
+     - After `Go`, an init fault (a panic, or a `waitpid` error) gives `Ok` with code 125. A failed `fork`, `setsid` or `execve` gives `Ok` with code 127. The spec defines 127 in step 23 and 125 for an invalid record.
+     - See Minor 1 for the relay start after `Go`.
+  2. **A6: the code is correct, except for one very small window (Minor 2).**
+     - Future drop: there is no await between the spawn and the guard, and the guard drops before `child`.
+     - Stage 1 death before `PDEATHSIG` is set: stage 2 closes its read end first, so the start byte gets `EPIPE`.
+     - Worker death before `poll`: `recv_config` and `recv_go` read EOF, and the lifeline gives `POLLHUP` later.
+     - Stopped command: `setsid()` removes the command from the group of stage 1.
+  3. **Fds: correct.**
+     - The sources are at 10 or higher, so no `dup2` in `install` destroys a source.
+     - The worker drops its copies of the child ends (`drop(cmd)`, and `child_fds = None`).
+     - At `execve`, the command child holds 0, 1, 2 and the status write end (fd 5, close-on-exec). The listener and the control socket are closed before the fork.
+     - Task 10 must add `close_range(3, ~0U, 0)` after `setsid` and `reset_signals`, and the rlimits.
+  4. **Async-signal safety: correct.** The hooks call only `setsid` and `dup2`. `unshare(CLONE_NEWUSER)` refuses a process with more than one thread, so both later forks have one thread.
+  5. **Status record: correct.** `EINTR` is handled for `waitpid`, `poll`, `write` and `read_to_end`. The 5-byte write to a pipe is atomic. A `raise` that returns gives 125. An exit without a record gives 125, and a killed PID 1 gives `SIGKILL`.
+  6. **Entry function: correct.** It only reads `argv[1]` on a normal start. A direct start gives no new rights. `AT_SECURE` is checked first.
+  7. **Leaks: none found.** `Display` shows only the step, and `detail` goes to the log. The init environment is empty (`env_clear`, and both lists are empty). Output from before `Go` is discarded with the `Err`.
+  8. **Tests:** see Important 1.
+  
+  ### Strengths
+  
+  - The fd plan is careful: high copies, originals held until the spawn ends, and `arrange_fds` moves both sources before the first `dup3`.
+  - `set_up` reads a pending `Failed` frame after a failed config send, so the real step is not lost. A unit test covers it.
+  - Most tests have a real control: the outside `shmget`, the marker script that must run for a valid command, and the wrong-listener case that checks the `Go` byte.
+  - The implementer measured and reported the `SIGSTOP` gap against the spec. The new test for it waits for a stopped process.
+  
+  ### Issues
+  
+  #### Critical (Must Fix)
+  
+  None.
+  
+  #### Important (Should Fix)
+  
+  1. **`tests/os_sandbox_ns/e2e.rs:484-501`: `e2e_worker_death_kills_sandbox` can pass without a sandbox.**
+     - Commit 41d3c121 changed `start_worker` to pass the command in `argv`. The sub-worker's own command line is now `… __worker <rootfs> sleep 9999.25`.
+     - `wait_for_process("sleep 9999.25")` joins the arguments with spaces and searches all of `/proc`. So it matches the sub-worker itself, immediately after the spawn.
+     - The test then kills the sub-worker, most likely before the command starts. If the init exists by then, it ends by EOF on the control socket, not by the lifeline poll.
+     - At bb4a63aa the command was a constant inside `worker_main`, so the wait was correct there. The mutation "remove the lifeline poll" is in the report section for that commit. The follow-up section does not repeat it, so it is not evidence for HEAD.
+     - This is the only test of a plain worker death during a command. `e2e_command_cannot_signal_stage1` does use the lifeline, because it waits for a stopped process. But it tests a different case, and it does not repair this test.
+     - Fix: do not put the command text in the sub-worker's `argv`. For example, pass it in an environment variable or select it by a key. As an alternative, exclude the pid of the sub-worker from the wait. Then run the lifeline mutation again at the new HEAD and record that this test fails.
+  
+  #### Minor (Nice to Have)
+  
+  1. **`ns/mod.rs:774-784` (plan-mandated order): the relay starts after `Go`.** If `start_relay` fails (for example, the epoll registration fails), `run()` gives step `fd_handoff`, but the command can already run for a short time. The group kill ends it. The error then looks like "the command never ran". Fix: start the relay before `send_go`, or write this case in the comment.
+  2. **`exec/mod.rs:684-692`: `kill_process_group` sends `SIGSTOP` and then `SIGKILL`.** If the worker dies between the two calls, stage 1 stays stopped and does not see the lifeline EOF. This is the same A6 gap that `setsid()` closes for the command. The window is only two adjacent system calls. In `GroupMode::NewSession`, `SIGSTOP` is probably not necessary, because the death of PID 1 kills the namespace. Skip it there, or record the residual in R2.
+  3. **`ns/mod.rs:567-589`: a fixed-env string that is too long for `execve` is not refused before the spawn.** The run then gives `Ok` with code 127 and "cannot start the command" on stderr. The spec names only the command length, so this is not a spec defect. A check next to the NUL check gives a clear error.
+  4. **`ns/mod.rs` now has 1477 lines, and this task added about 480.** The run loop (`RunHooks`, `ChildFds`, `log_error`, the fd helpers) is a separate responsibility from the builder. The plan puts `run()` in this file, so this is only a suggestion to move it to `ns/run.rs`.
+  
+  ### Assessment
+  
+  **Task quality:** Needs fixes
+  
+  **Reasoning:** I found no path in the production code that runs a command after a failed setup, and the process and fd handling is correct apart from one very small stop window. But the follow-up commit made the worker-death test match its own sub-worker, so a required A6 test no longer proves its claim. The fix is small and only in the tests.
+</agent-message>
+
+---
+
+<agent-message from="a688dbdfe5b9de107">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE. Both fixes are in.
+  
+  Commit (not pushed): e5254429 `fix(tools): SMA-920 make the worker death test see the real command`.
+  
+  Tests: the namespace suite ran 10 times, 240 of 240 ok, and no process is left. The lib tests give 148 ok. The crate suite and clippy pass on macOS and in the container.
+  
+  1. **Worker death test:** your finding is correct. A key now selects the sub-worker's command, so the text is not in its argv. The wait needs the exact argv and a second pid in `NSpid`, which proves a nested PID namespace.
+     - I checked every other scan. Two had no proof that the process ever ran: `e2e_background_job_does_not_hold_run` and the `kill -KILL 0` case. Both now wait for it.
+     - For this, the background test now runs `sleep 100 & sleep 1; echo done`, which differs from the brief.
+  2. **Relay order:** it is now fd check, start the relay, Go, close the control socket. A failed `send_go` drops the `RelayHandle`. The new unit test `a_failed_go_stops_the_relay` proves that the listener closes.
+  
+  Mutations at the new code, each fails the named test:
+  - Lifeline poll removed: `e2e_worker_death_kills_sandbox` (and also `e2e_command_cannot_signal_stage1`).
+  - `PR_SET_PDEATHSIG` removed: `e2e_stage1_death_kills_sandbox`.
+  - Child's `setsid` removed: `e2e_command_cannot_signal_stage1`.
+  - Go before the fd check: `only_a_checked_listener_gets_go`.
+  - Relay kept after a failed Go: `a_failed_go_stops_the_relay`.
+  
+  Concern: no test makes `start_relay` itself fail, so no test proves that part of the new order.
+  
+  Report: /Users/smaschek/dev/paigasus/paigasus-helikon/.claude/worktrees/sma-920-namespace-mode/.superpowers/sdd/2026-12-13-sma-920-namespace-mode/task-8-report.md
+</agent-message>
+
+---
+
+<agent-message from="a15a5cae161bc2a6d">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  **Finding 1 — worker death test can pass without a sandbox:** ADDRESSED.
+  - e2e.rs `worker_main` now takes a key (`sleep`, `stop-group`) and `start_worker` passes only that key. The command text, `sleep 9999.25`, is no longer in the sub-worker's argv.
+  - `wait_for_command` (e2e.rs, new helper) needs an exact argv, `line.trim_end() == command_line`. It also needs `in_sandbox(pid)`, which means two or more pids in the `NSpid:` line of `/proc/<pid>/status`. Neither the sub-worker nor the test process can satisfy that.
+  - `e2e_worker_death_kills_sandbox` now uses `wait_for_command("sleep 9999.25")`. The `sh -c` wrapper is excluded by the exact-argv match, and by the `NSpid` check for any host-side process.
+  - Other waits and scans, checked one by one:
+    - `e2e_timeout_kills_setsid_background`, `e2e_future_drop_kills_sandbox` and `e2e_stage1_death_kills_sandbox` use `wait_for_command`.
+    - `wait_for_stopped` needs `in_sandbox`, the text and state `T`.
+    - The hanging-init wait matches the exact `sleep 60` argv. That process is a host process by design, and the test process does not have that argv. It is not a self-match.
+    - `assert_gone` still scans all processes, but a self-match there can only fail the test, never pass it.
+    - `e2e_group_signals_do_not_stop_the_cleanup` (the `kill -KILL 0` case) and `e2e_background_job_does_not_hold_run` had no proof that the command ran. Both now wait for it.
+  - Mutations: I did not re-run them, as the rules say. The report lists all three with results at the new HEAD, and the diff supports them.
+    - Removing the lifeline poll fails `e2e_worker_death_kills_sandbox` with "sleep alive". `e2e_command_cannot_signal_stage1` also fails.
+    - Removing `PR_SET_PDEATHSIG` fails `e2e_stage1_death_kills_sandbox`.
+    - Removing the child's `setsid` fails `e2e_command_cannot_signal_stage1`.
+  - The PDEATHSIG mutation is named against the stage-1 test, not the worker-death test. This is the same pairing the report used before this round.
+  
+  **Finding 2 — relay must start before `send_go`:** ADDRESSED.
+  - mod.rs: the order is now fd check, `start_relay`, then `self.reached = Go; channel.send_go().await?; drop(channel); self.relay = Some(relay)`.
+  - A failed `send_go` returns early. The local `relay` is dropped, and `RelayHandle::drop` calls `accept_task.abort()` (relay.rs:81). A `start_relay` failure happens before `Go`, so the command never runs.
+  - The new unit test `a_failed_go_stops_the_relay` makes `send_go` fail with `EPIPE` and asserts that `hooks.relay.is_none()` and that the listener port closes. The report says no test makes `start_relay` itself fail. That is acceptable.
+  
+  **Extra checks:**
+  - **Race between the wait and a short command:** none.
+    - Every waited process is long-lived: `sleep 9999.x`, `sleep 1000`, `sleep 1500` and `sleep 1600` (the last runs under `setsid`).
+    - `wait_for_command("sleep 100")` waits for the background `sleep 100`, which lives 100 s or until cleanup. The cleanup only happens after `run` returns, and `run` returns after the shell's `sleep 1`. The 20 ms poll has about 1 s to see it, and the timeout is 10 s.
+    - In the `kill -KILL 0` case, the `setsid sleep 1600` survives the group kill until cleanup. The `sleep 1` before the kill gives the wait time to match.
+  - **`sleep 100 & sleep 1; echo done` still proves that a background job does not hold `run()`.** The wait proves the job ran. The test asserts `run` took under 5 s, the output was `done\n` with exit code 0, and `assert_gone("sleep 100")` passed afterwards. A `run` held for the job would take about 100 s, so the check still holds. The `sleep 1` in the command is intended, and the report explains it.
+  - **Consistency:** `status_line` was extracted and `parent_of` now reuses it with identical behaviour. The `Shutdown` and `UnixStream` imports are used only by the new test, inside `#[cfg(test)]`.
+  
+  ### New Breakage in the Fix Diff
+  None.
+  
+  ### Out-of-Scope Observations
+  None.
+  
+  ### Verdict
+  **Fix round:** All findings addressed, no new Critical/Important breakage.
+</agent-message>
