@@ -7,7 +7,7 @@ makes sure that a dependency update cannot change the SDK behavior without a
 decision. `v2026_11_17` is deprecated since `aws-smithy-runtime-api` 1.23.0.
 SMA-935 allowed the deprecation for a time. This change makes the move.
 
-## Precondition: `aws-config` 1.15.0 is published
+## Precondition: a published AWS SDK release contains smithy-rs PR 5127
 
 **Do not implement this change before the precondition is true.** Sven decided
 this on 2026-12-13.
@@ -29,40 +29,62 @@ of the published crates shows that this is not correct:
 A move with 1.14.0 changes nothing now. A later `cargo update` then starts the
 new cache. The pin exists to prevent that.
 
-Before the implementation starts, read the **published** crates again. Confirm:
+### Start conditions
 
-1. `aws-config` uses `StaticStabilityCache` for `v2026_12_14`.
-2. Which `aws-sdk-bedrockruntime` version first has the
-   `CredentialAuthFailureInterceptor` and the default `StaticStabilityCache` in
-   its `ServiceRuntimePlugin`.
-3. The name is still `v2026_12_14`. PR 5127 changed the date one time already.
+Read the **published** crates. Start the implementation only if all of these are
+true:
 
-If one of these is different, stop and correct this document first.
+1. The `aws-config` loader uses `StaticStabilityCache` for `v2026_12_14`. The
+   expected version is 1.15.0.
+2. A published `aws-sdk-bedrockruntime` has `CredentialAuthFailureInterceptor` on
+   `ConverseStream`, and the default `StaticStabilityCache` for `v2026_12_14`.
+3. In the same version, the `ConverseStream` retry classifier has the
+   `ExpiredToken` codes for `v2026_12_14` and later.
+4. `v2026_12_14` exists and is not deprecated.
+5. The new crates declare a `rust-version` of 1.94.x or lower.
+
+If only some crates are published, wait. If the name or the deprecation is
+different, or the MSRV is higher, correct this document and ask Sven.
+
+**Trigger.** Nothing starts this work automatically. Check crates.io again from
+2026-12-14. The Dependabot group `rust-minor-patch` runs each Monday at 06:00 UTC
+and can also propose the new version. Such a PR can merge alone: with the old
+pin, the cache, the IMDS protection and the retry rules stay as they are.
 
 ## What changes for users
 
 This text comes from the source and changelog of PR 5127.
 
+"Supported providers" are IMDS, the ECS/container endpoint, SSO, web identity,
+assume role and `aws login`. Environment variables, static keys,
+`credential_process` and custom providers are not supported providers.
+
 | Topic | `v2026_11_17` (lazy cache) | `v2026_12_14` (static stability cache) |
 |---|---|---|
-| Refresh fails | The request fails in the client. The IMDS provider is an exception: it has its own protection. | For supported credential providers, the SDK continues to use the cached credentials, also after they expire. It waits 60 to 600 seconds before the next refresh. It logs a warning. |
-| Non-recoverable refresh error | The request fails. | The request fails. The SDK keeps the error for 1 to 5 seconds and does not call the source in that time. |
-| Bedrock returns `ExpiredToken` or `ExpiredTokenException` | The cache keeps the rejected credentials. | The cache marks the credentials for refresh. The retry resolves credentials again. |
-| Refresh window for supported providers | About 10 seconds before expiry | 5, 15 or 60 minutes before expiry. The window depends on the credential lifetime. |
-| Custom providers without static stability, and `credential_process` | Refresh about 10 seconds before expiry | The same window. The cache does not use expired credentials. |
-| Credentials without an expiry | Refresh after 15 minutes | The same |
-| Cache scope | One cache for each `SdkConfig` | The same. Models built from one `SdkConfig` share the cache. Each `from_env` call makes a new one. |
+| Temporary refresh failure, supported providers | The request fails in the client. IMDS is an exception: it has its own protection. | The SDK continues to use the cached credentials, also after they expire. It logs a warning. The next refresh occurs after 60 to 600 seconds, or after 60 to 90 seconds if the credentials are expired. |
+| Permanent refresh failure, for example a denied assume role | The request fails. The refresh starts about 10 seconds before expiry. | The request fails at once, also when the cached credentials are still valid. The refresh starts up to 60 minutes before expiry, so this failure can come earlier. The SDK keeps the error for 1 to 5 seconds. |
+| SSO session is expired | The request fails when the credentials expire. | The SDK uses the cached credentials until they expire. Then the request fails. |
+| Bedrock returns `ExpiredToken` or `ExpiredTokenException` | No SDK retry. The cache keeps the rejected credentials. | The cache marks the credentials for refresh and the SDK retries. The retry has new credentials only if the source gives new ones and no refresh backoff is active. |
+| Refresh window, supported providers | About 10 seconds before expiry | 5, 15 or 60 minutes before expiry. The window depends on the credential lifetime. |
+| Other providers, with an expiry | Refresh about 10 seconds before expiry | The same. The cache does not use expired credentials. |
+| Credentials without an expiry | Refresh after 15 minutes | The same. A failed refresh returns the error. |
+| Cache scope | One cache for each `SdkConfig` from the loader | The same. Models built from one such `SdkConfig` share the cache. Each `from_env` call makes a new one. |
 
-Two consequences need a place in the docs:
+Three consequences need a place in the docs:
 
-- **During an outage of the credential source, the error can change.** The
-  request can reach Bedrock with expired credentials. Bedrock then rejects it.
-  The provider maps `ExpiredTokenException` to `ModelError::Other`. Before, the
-  client failed before the send and the provider returned
-  `ModelError::Transport`. This change does not alter the mapping.
-- **IMDS with an explicit `IdentityCache::lazy()` loses its protection.** The
-  IMDS provider no longer extends expired credentials under `v2026_12_14`. This
-  affects only users who build their own `SdkConfig` with that cache.
+- **During an outage, a retryable error can become a non-retryable error.**
+  Before, the client failed before the send. The provider returned
+  `ModelError::Transport`, and `RetryingModel` retries that. Now the request can
+  reach Bedrock with expired credentials. Bedrock rejects it, and the provider
+  returns `ModelError::Other`. `RetryingModel` does not retry `Other`. Because of
+  the refresh backoff, this can continue for up to about 90 seconds after the
+  source is available again.
+- **Expired static session tokens cause more requests.** The source gives the
+  same keys again, so the SDK sends the rejected request up to 3 times (the
+  default number of attempts).
+- **An explicit identity cache removes the IMDS protection.** This applies only
+  to a user who builds an `SdkConfig` with `v2026_12_14` and also sets
+  `IdentityCache::lazy()` or `no_cache()`.
 
 `from_env` and `from_env_with_region` change for all users. A user who passes
 `.sdk_config(..)` or `.client(..)` keeps the behavior version of that object.
@@ -82,11 +104,11 @@ Two consequences need a place in the docs:
 ## Design
 
 1. **Minimum versions** in the root `Cargo.toml`:
-   - `aws-config` = `1.15.0`. The ticket says 1.14.0; the precondition gives the
+   - `aws-config` = the first version that meets start condition 1 (expected:
+     1.15.0). The ticket says 1.14.0; the precondition gives the
      reason for the difference.
-   - `aws-sdk-bedrockruntime` = the version from precondition step 2. A
-     `v2026_12_14` client from an older version of this crate does not refresh
-     rejected credentials.
+   - `aws-sdk-bedrockruntime` = the first version that meets start conditions 2
+     and 3. An older version does not refresh rejected credentials.
    - Update `Cargo.lock` only for these crates and the crates that they need.
 2. **The pin.** `pinned_behavior_version()` in `builder.rs` returns
    `v2026_12_14()`. Remove `#[allow(deprecated)]` there. Correct its doc comment.
@@ -97,25 +119,41 @@ Two consequences need a place in the docs:
 4. **Docs.** Change the version in the Bedrock `README.md`, the `builder.rs` doc
    comments and `docs/book/src/concepts/model-providers.md`. In the credentials
    section of the README and of the book page, add a short text about the new
-   refresh behavior, the changed outage error and the IMDS exception. Link to the
-   AWS page `feature-credential-refresh.html`.
+   refresh behavior and the three consequences. Link to
+   <https://docs.aws.amazon.com/sdkref/latest/guide/feature-credential-refresh.html>.
+   Before the merge, open this page in a browser and compare it with the table.
+   A fetch on 2026-12-13 returned HTTP 200 but only the page title.
 5. **One regression test.** See the next section.
 
 The public API does not change. The PR title uses `fix(providers)`, as SMA-817
-did. No crate version changes by hand; release-plz makes the bump.
+did. No crate version changes by hand; release-plz makes the bump. Add an
+"Upgrade notes" text for the Bedrock crate to the release PR, as earlier releases
+did.
 
 ## Tests
 
-- **New offline test: rejected credentials are replaced.** A local HTTP server
-  answers the first request with HTTP 403 and `ExpiredTokenException`, and the
-  second request with a normal stream. A credentials provider returns a different
-  access key on each call. The model is built from a config that uses the same
-  behavior version as the pin. The test asserts that the second request is signed
-  with the second access key and that the call succeeds.
-  - Mutation check: with `v2026_11_17`, the test must fail. If it passes, the
-    test does not prove that the new cache is active.
-  - The test must call `pinned_behavior_version()`, or a second pin can hide a
-    wrong first pin. So it is a unit test in the Bedrock crate.
+- **New offline test: rejected credentials are replaced.** It is a unit test in
+  the Bedrock crate, because it must call `pinned_behavior_version()`.
+  - Use the `aws_config::defaults(..)` loader, as `from_env` does. Do not use
+    `SdkConfig::builder()`, which tests a different default. Isolate the loader
+    from the host environment, because `AWS_BEARER_TOKEN_BEDROCK` and
+    `AWS_MAX_ATTEMPTS` change the result.
+  - The HTTP side answers the first request with 403 and
+    `ExpiredTokenException`, and the second with a normal stream. Try the replay
+    client from `aws-smithy-http-client` (`test-util`) first. Use a local server
+    only if that does not work.
+  - A custom credentials provider returns a different access key on each call,
+    with no expiry. A short expiry makes the old cache refresh too.
+  - Assert that the second request is signed with the second access key.
+  - The test needs `aws-credential-types` and possibly
+    `aws-smithy-http-client` as dev-dependencies.
+  - Mutation check: with `v2026_11_17`, the test must fail. Record the result in
+    the PR body.
+  - Fallback if the test becomes too large: assert that the debug text of
+    `SdkConfig::identity_cache()` contains `StaticStabilityCache`. This proves the
+    cache, but not the refresh after a rejection.
+- **Minimum versions.** Run the new test one time with both crates set to their
+  declared minimum (`cargo update --precise`).
 - **Existing offline tests** must pass: `cargo test --workspace --all-features`.
 - **Live tests** (`--ignored`) run against Claude Sonnet 5.5, with static
   credentials from `aws configure export-credentials`. They prove that normal
@@ -130,10 +168,14 @@ did. No crate version changes by hand; release-plz makes the bump.
   `docs/superpowers/` are history and are not changed.
 - No `#[allow(deprecated)]` for the behavior version remains.
 - The PR body states the identity-cache change for users, from the table above.
-- The PR body states why the minimum is 1.15.0 and not 1.14.0.
+- The PR body states why the minimum is not 1.14.0.
+- The new test passes, and the PR body records the mutation result.
+- The README and the book page contain the three consequences.
 
 ## Non-goals
 
 - A new builder option for the identity cache. A user can pass `.sdk_config(..)`.
-- A change to the error mapping of `ExpiredTokenException`.
+- A change to the error mapping of `ExpiredTokenException`. Expired static
+  credentials give the same code, and a retry does not help there. A follow-up
+  issue can examine this.
 - A change to the workspace MSRV. The locked AWS crates already declare 1.94.1.
