@@ -239,6 +239,10 @@ mod runner {
         ),
         ("harden_nproc_cap", crate::harden::harden_nproc_cap),
         (
+            "harden_lower_nproc_limit_of_the_worker",
+            crate::harden::harden_lower_nproc_limit_of_the_worker,
+        ),
+        (
             "harden_pty_ioctl_and_tty",
             crate::harden::harden_pty_ioctl_and_tty,
         ),

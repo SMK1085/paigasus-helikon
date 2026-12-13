@@ -495,6 +495,7 @@ pub fn worker_main(rootfs: &str, key: &str) -> i32 {
     let command = match key {
         "submount" => return crate::fs::submount_worker(rootfs),
         "shared-mounts" => return crate::fs::shared_mounts_worker(rootfs),
+        "nproc-limit" => return crate::harden::nproc_limit_worker(rootfs),
         "sleep" => "sleep 9999.25",
         "stop-group" => "setsid sleep 9999.5 & kill -STOP 0; sleep 9999.5",
         _ => panic!("unknown key `{key}`"),

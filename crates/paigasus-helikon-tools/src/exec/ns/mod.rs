@@ -182,7 +182,7 @@ impl NamespaceBuilder {
     }
 
     /// The most processes and threads of the command, as `RLIMIT_NPROC` (default 512,
-    /// minimum 1).
+    /// minimum 1). If the worker has a lower hard limit, the command gets that one.
     ///
     /// Before Linux 5.14, the kernel also counts the other processes of the worker's uid.
     pub fn max_processes(mut self, n: u64) -> Self {

@@ -18,7 +18,7 @@ pub fn main(args: &[String]) -> i32 {
         "uname" => uname(),
         "shmget" => shmget(arg(1)),
         "relay" => relay(arg(1)),
-        check => restriction(check, arg(1))
+        check => restriction(check, arg(1), arg(2))
             .map(|detail| format!("PASS {detail}"))
             .map_err(|why| format!("FAIL {why}")),
     };
@@ -89,13 +89,13 @@ fn round_trip(port: u16) -> io::Result<String> {
 }
 
 /// The checks of the restrictions. `main` adds `PASS` or `FAIL` to the result.
-fn restriction(check: &str, arg: &str) -> Result<String, String> {
+fn restriction(check: &str, arg: &str, more: &str) -> Result<String, String> {
     match check {
         "netlink" => netlink(),
         "unshare" => unshare(),
         "clone3" => clone3(),
         "capbset" => capbset(),
-        "status" => status(arg),
+        "status" => status(arg, more),
         "fds" => fds(),
         "pid1" => pid1(),
         "special_files" => special_files(),
@@ -172,8 +172,9 @@ fn capbset() -> Result<String, String> {
     Ok(String::new())
 }
 
-/// The restrictions of one process as the kernel reports them.
-fn status(pid: &str) -> Result<String, String> {
+/// The restrictions of one process as the kernel reports them. `filters` is the number of the
+/// seccomp filters, with those that the worker had.
+fn status(pid: &str, filters: &str) -> Result<String, String> {
     let path = format!("/proc/{pid}/status");
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
     let none = "0000000000000000";
@@ -185,7 +186,7 @@ fn status(pid: &str) -> Result<String, String> {
         ("CapAmb", none),
         ("NoNewPrivs", "1"),
         ("Seccomp", "2"),
-        ("Seccomp_filters", "2"),
+        ("Seccomp_filters", filters),
     ] {
         let line = format!("{name}:\t{want}");
         if !text.lines().any(|l| l == line) {

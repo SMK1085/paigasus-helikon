@@ -10,7 +10,7 @@ mod stage1;
 mod stage2;
 
 use std::fmt::Display;
-use std::io;
+use std::io::{self, Write};
 use std::os::fd::RawFd;
 
 use super::channel::InitChannel;
@@ -52,10 +52,19 @@ fn exit(code: libc::c_int) -> ! {
 }
 
 /// Write one line to stderr. It ignores an error, because stderr can be a closed pipe.
+///
+/// This allocates nothing itself. It cuts a line that is longer than the buffer.
 fn say(line: impl Display) {
-    let line = format!("helikon sandbox init: {line}\n");
-    // SAFETY: the pointer and the length describe `line`.
-    unsafe { libc::write(libc::STDERR_FILENO, line.as_ptr().cast(), line.len()) };
+    let mut buffer = [0u8; 512];
+    let mut rest = &mut buffer[..];
+    // The only error is a full buffer.
+    let _ = write!(rest, "helikon sandbox init: {line}");
+    // Keep a place for the end of the line.
+    let free = rest.len().max(1);
+    let end = buffer.len() - free;
+    buffer[end] = b'\n';
+    // SAFETY: the pointer and the length describe the start of `buffer`.
+    unsafe { libc::write(libc::STDERR_FILENO, buffer.as_ptr().cast(), end + 1) };
 }
 
 /// Tell the worker about a failed step, and exit.

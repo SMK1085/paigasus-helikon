@@ -351,7 +351,7 @@ pub fn fs_workspace_submount_is_refused(ctx: &Ctx) -> Outcome {
 
 /// Run a sub-worker. It must exit with 0.
 #[track_caller]
-fn run_worker(ctx: &Ctx, key: &str) -> Outcome {
+pub fn run_worker(ctx: &Ctx, key: &str) -> Outcome {
     let out = Command::new(std::env::current_exe().unwrap())
         .args([
             "__worker".as_ref(),

@@ -232,10 +232,19 @@ fn has_scoped_nproc(release: &str) -> bool {
 /// The command child calls this directly before `execve`. Nothing may own an fd from 3.
 pub(super) fn apply_child_limits(rlimits: &RlimitsWire, max_processes: u64) {
     const FIRST: RawFd = libc::STDERR_FILENO + 1;
-    let nproc = libc::rlimit {
-        rlim_cur: max_processes,
-        rlim_max: max_processes,
+    let mut nproc = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
     };
+    // SAFETY: `nproc` is a valid buffer.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NPROC, &raw mut nproc) } != 0 {
+        cannot_start("read RLIMIT_NPROC", &io::Error::last_os_error());
+    }
+    // The worker can have a lower hard limit, and this process cannot raise it. "No limit" is the
+    // largest number (`RLIM_INFINITY`), so the minimum is correct for it too.
+    let lower = max_processes.min(nproc.rlim_max);
+    nproc.rlim_cur = lower;
+    nproc.rlim_max = lower;
     // SAFETY: the pointer is to a valid `rlimit`.
     if unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &raw const nproc) } != 0 {
         cannot_start("RLIMIT_NPROC", &io::Error::last_os_error());
@@ -253,9 +262,17 @@ pub(super) fn apply_child_limits(rlimits: &RlimitsWire, max_processes: u64) {
     }
 }
 
-/// End the command child before `execve`.
+/// End the command child. This allocates nothing, because a limit can stop every allocation.
 pub(super) fn cannot_start(what: &str, error: &io::Error) -> ! {
-    say(format_args!("cannot start the command: {what}: {error}"));
+    let code = error.raw_os_error().unwrap_or(0);
+    // The `Display` of `io::Error` allocates.
+    let mut text = [0u8; 128];
+    // SAFETY: the pointer and the length describe `text`, and the call writes a terminated string.
+    unsafe { libc::strerror_r(code, text.as_mut_ptr().cast(), text.len()) };
+    let text = CStr::from_bytes_until_nul(&text).map_or("", |t| t.to_str().unwrap_or(""));
+    say(format_args!(
+        "cannot start the command: {what}: {text} (os error {code})"
+    ));
     exit(CANNOT_START)
 }
 
@@ -423,6 +440,57 @@ mod tests {
         }
         let out = run_again("child_limits_apply");
         assert_eq!(out.status.code(), Some(7), "{out:?}");
+    }
+
+    /// A worker can have a hard limit below `max_processes`, and nothing can raise it.
+    #[test]
+    fn a_lower_process_limit_of_the_worker_stays() {
+        if std::env::var_os(CHILD).is_some() {
+            let hard = libc::rlimit {
+                rlim_cur: 90,
+                rlim_max: 100,
+            };
+            // SAFETY: the pointer is to a valid `rlimit`.
+            assert_eq!(
+                unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &raw const hard) },
+                0
+            );
+            for (max_processes, want) in [(512, 100), (100, 100), (64, 64)] {
+                apply_child_limits(&RlimitsWire::default(), max_processes);
+                assert_eq!(limit_of(libc::RLIMIT_NPROC as _), (want, want));
+            }
+            exit(7);
+        }
+        // SAFETY: `geteuid` has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root can raise the limit
+        }
+        let out = run_again("a_lower_process_limit_of_the_worker_stays");
+        assert_eq!(out.status.code(), Some(7), "{out:?}");
+    }
+
+    /// The address space limit of the command can stop every allocation.
+    #[test]
+    fn cannot_start_works_without_memory() {
+        if std::env::var_os(CHILD).is_some() {
+            let limits = RlimitsWire {
+                address_space_bytes: Some(1),
+                ..RlimitsWire::default()
+            };
+            apply_child_limits(&limits, 64);
+            for size in (3..=20).rev().map(|shift| 1 << shift) {
+                // SAFETY: `malloc` has no preconditions. The process ends soon, so it can leak.
+                while !std::hint::black_box(unsafe { libc::malloc(size) }).is_null() {}
+            }
+            cannot_start("execve", &io::Error::from_raw_os_error(libc::ENOENT));
+        }
+        let out = run_again("cannot_start_works_without_memory");
+        assert_eq!(out.status.code(), Some(CANNOT_START), "{out:?}");
+        assert_eq!(
+            String::from_utf8(out.stderr).unwrap(),
+            "helikon sandbox init: cannot start the command: execve: No such file or directory \
+             (os error 2)\n"
+        );
     }
 
     #[test]

@@ -8,6 +8,7 @@ use std::process::{Command, Stdio};
 use paigasus_helikon_tools::{ExecOutput, ResourceLimits};
 
 use crate::e2e::{build, hostile_cmd, need_rootfs, ns_backend, run, run_ok, Backend, PORT};
+use crate::fs::run_worker;
 use crate::runner::{skip_or_fail, Ctx, Outcome};
 
 /// The line that shows that the checks on the terminal passed.
@@ -74,8 +75,12 @@ pub fn harden_status_of_command_and_pid1(ctx: &Ctx) -> Outcome {
     if !has_proc(ctx) {
         return skip_or_fail(ctx, "the sandbox has no /proc");
     }
+    // The worker can have a filter already, for example the one of a container runtime.
+    let own = std::fs::read_to_string("/proc/self/status").unwrap();
+    let own = own.lines().find_map(|l| l.strip_prefix("Seccomp_filters:"));
+    let filters = 2 + own.unwrap().trim().parse::<u32>().unwrap();
     for pid in ["self", "1"] {
-        passes(ctx, &format!("status {pid}"));
+        passes(ctx, &format!("status {pid} {filters}"));
     }
     Outcome::Pass
 }
@@ -114,6 +119,15 @@ pub fn harden_no_fifo_or_socket(ctx: &Ctx) -> Outcome {
     Outcome::Pass
 }
 
+/// The Landlock ABI of the kernel. It is negative when there is no Landlock.
+fn landlock_abi() -> libc::c_long {
+    // `LANDLOCK_CREATE_RULESET_VERSION`
+    const VERSION: libc::c_uint = 1;
+    let none = std::ptr::null::<u8>();
+    // SAFETY: with this flag, the pointer must be null and the call gives only a number.
+    unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, none, 0usize, VERSION) }
+}
+
 /// Only `/workspace`, `/tmp`, `/dev/null` and `/dev/zero` are writable. The other files here have
 /// a writable mount and mode, so only Landlock can refuse them.
 pub fn harden_landlock_fs(ctx: &Ctx) -> Outcome {
@@ -127,12 +141,14 @@ pub fn harden_landlock_fs(ctx: &Ctx) -> Outcome {
     );
     assert_eq!(out.exit_code, Some(0), "{out:?}");
     assert_eq!((&*out.stdout, &*out.stderr), ("out\n", "err\n"));
-    // A move between directories needs its own right.
-    let out = run_ok(
-        ctx,
+    // `mv` copies the file when the kernel refuses the move to another directory. `ln` cannot do
+    // that, and ABI 1 has no right for it.
+    let link = if landlock_abi() >= 2 { "ln" } else { "cp" };
+    let command = format!(
         "mkdir /workspace/d && echo a > /workspace/f && mv /workspace/f /workspace/d/f && \
-         ln /workspace/d/f /workspace/g && : > /workspace/g && rm -r /workspace/d",
+         {link} /workspace/d/f /workspace/g && : > /workspace/g && rm -r /workspace/d"
     );
+    let out = run_ok(ctx, &command);
     assert_eq!(out.exit_code, Some(0), "{out:?}");
     Outcome::Pass
 }
@@ -141,16 +157,7 @@ pub fn harden_landlock_fs(ctx: &Ctx) -> Outcome {
 /// namespace is empty. Landlock gives `EACCES`.
 pub fn harden_connect_only_to_the_relay(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
-    // `LANDLOCK_CREATE_RULESET_VERSION`
-    // SAFETY: with this flag, the call has no pointer and gives only a number.
-    let abi = unsafe {
-        libc::syscall(
-            libc::SYS_landlock_create_ruleset,
-            std::ptr::null::<u8>(),
-            0,
-            1,
-        )
-    };
+    let abi = landlock_abi();
     if abi < 4 {
         return skip_or_fail(ctx, &format!("Landlock ABI {abi} has no port rule"));
     }
@@ -193,6 +200,32 @@ pub fn harden_nproc_cap(ctx: &Ctx) -> Outcome {
     // The other processes of the sandbox also count. The processes of the worker do not.
     assert!((56..64).contains(&forks), "{out:?}");
     Outcome::Pass
+}
+
+/// The worker of this test has a hard limit below the default of `max_processes`.
+pub fn harden_lower_nproc_limit_of_the_worker(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    run_worker(ctx, "nproc-limit")
+}
+
+/// The sub-worker of [`harden_lower_nproc_limit_of_the_worker`].
+pub fn nproc_limit_worker(rootfs: &str) -> i32 {
+    let ctx = Ctx::new(Some(rootfs.into()), true);
+    // The limit of the worker counts every process of its uid, so stay near 512.
+    let limit = libc::rlimit {
+        rlim_cur: 500,
+        rlim_max: 500,
+    };
+    // SAFETY: the pointer is to a valid `rlimit`.
+    let rc = unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &raw const limit) };
+    assert_eq!(rc, 0, "setrlimit: {}", std::io::Error::last_os_error());
+    // `sh -c` starts a process, so this also shows that the limit permits one.
+    let command = "grep '^Max processes' /proc/self/limits; sh -c 'exit 0'";
+    let out = run_ok(&ctx, command);
+    assert_eq!(out.exit_code, Some(0), "{out:?}");
+    let words: Vec<&str> = out.stdout.split_whitespace().collect();
+    assert_eq!(words, ["Max", "processes", "500", "500", "processes"]);
+    0
 }
 
 /// The worker of this test has a controlling terminal.
@@ -251,6 +284,8 @@ pub fn harden_x32_killed(ctx: &Ctx) -> Outcome {
 
 #[cfg(target_arch = "x86_64")]
 pub fn harden_int80_killed(ctx: &Ctx) -> Outcome {
+    // A kernel with the IA-32 emulation off (`ia32_emulation=0`) has no `int 0x80`. The command
+    // then dies by `SIGSEGV` (139) before seccomp, and this test fails.
     dies_by_sigsys(ctx, "int80_getpid")
 }
 
