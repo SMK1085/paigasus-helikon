@@ -219,3 +219,16 @@ async fn null_error_is_no_error() {
         .any(|e| matches!(e, Ok(ModelEvent::Finish { .. }))));
     assert!(evs.iter().all(Result::is_ok), "{evs:?}");
 }
+
+#[tokio::test]
+async fn null_error_in_an_unparseable_chunk_is_no_error() {
+    // HAND-AUTHORED, not captured. `"candidates":null` does not parse as a
+    // `GeminiChunk`, so the `"error":null` filter must still run. The null
+    // error must not become an `Err`.
+    let evs = run("data: {\"error\":null,\"candidates\":null}\n\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"a\"}]},\"finishReason\":\"STOP\"}]}\n\n").await;
+    assert!(evs.iter().all(Result::is_ok), "{evs:?}");
+    assert!(matches!(&evs[0], Ok(ModelEvent::TokenDelta { text }) if text == "a"));
+    assert!(evs
+        .iter()
+        .any(|e| matches!(e, Ok(ModelEvent::Finish { .. }))));
+}

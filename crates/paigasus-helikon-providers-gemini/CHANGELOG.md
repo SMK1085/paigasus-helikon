@@ -9,13 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- *(providers)* SMA-915 map an error with the reason `BILLING_DISABLED` to `QuotaExceeded`
-- *(providers)* SMA-915 stop dropping an `error` object in an HTTP 200 stream. It now gives the same variant as the same error on the HTTP path.
+- Map an error with the reason `BILLING_DISABLED` to `QuotaExceeded`.
+- Stop dropping an `error` object in an HTTP 200 stream. It now gives the same variant as the same error on the HTTP path.
 
 ### Upgrade notes
 
 - Code that matched `Refused` for a billing error must now match `QuotaExceeded`.
-- A stream that ended with partial text and no error can now give an `Err`.
+- A stream with an `error` object after partial text now gives an `Err`. Before, it ended with no error.
+- An error object without a `message` now gives its JSON text as the message. Before, the message was empty.
 - An error after a `finishReason` now fails the run. No `Finish` follows it.
 - An in-stream 429 or 5xx as the first item is now retried by `RetryingModel`.
 - The billing error shapes are not verified on the wire.

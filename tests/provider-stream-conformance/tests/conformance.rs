@@ -4289,7 +4289,8 @@ mod anthropic {
 /// This is the one subject in this suite whose driver has **two distinct
 /// terminal arms**: `model.rs`'s event loop flushes `translator.finish()` from
 /// both a `[DONE]` sentinel arm and a bare-EOF arm
-/// (`crates/paigasus-helikon-providers-gemini/src/model.rs:149-158`). `S2`
+/// (the `None` arm and the `[DONE]` check in the stream loop of
+/// `crates/paigasus-helikon-providers-gemini/src/model.rs`). `S2`
 /// (`TruncatedAfterStopReason`) is what makes that non-vacuous: `CleanStop`
 /// below ends with `[DONE]`, `TruncatedAfterStopReason` ends at bare EOF with
 /// no `[DONE]` anywhere in its script, and Step 4 of this subject's
@@ -4621,7 +4622,7 @@ mod gemini {
 
     /// The `[DONE]` sentinel `model.rs`'s driver compares against verbatim
     /// (`event.data == "[DONE]"`,
-    /// `crates/paigasus-helikon-providers-gemini/src/model.rs:155`).
+    /// the `[DONE]` check in `crates/paigasus-helikon-providers-gemini/src/model.rs`).
     /// Synthetic, not captured.
     ///
     /// No committed fixture anywhere in the repo exercises this arm — a
@@ -4710,7 +4711,7 @@ mod gemini {
             // Full stream: deltas, then the combined stop-reason/usage chunk,
             // then the `[DONE]` sentinel and a clean end of body. This is the
             // arm that exercises `model.rs`'s `[DONE]` terminal path
-            // (`model.rs:155-158`) — see the module doc's two-terminal-arms
+            // (the `[DONE]` check in `model.rs`) — see the module doc's two-terminal-arms
             // section.
             Scenario::CleanStop => {
                 let mut chunks = through_stop();
@@ -4720,7 +4721,7 @@ mod gemini {
             // The stop reason and usage are observed, then the body simply
             // ends — no `[DONE]` anywhere in this script — so the buffered
             // stop reason has to be flushed by the bare-EOF arm
-            // (`model.rs:149-152`), the OTHER terminal path. Together with
+            // (the `None` arm in `model.rs`), the OTHER terminal path. Together with
             // `CleanStop` this is what makes S2 non-vacuous for this subject:
             // each scenario exercises a different arm of `model.rs`'s event
             // loop, not the same one twice.

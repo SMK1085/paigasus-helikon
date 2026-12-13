@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- *(providers)* SMA-915 map an `AccessDeniedException` whose text contains `INVALID_PAYMENT_INSTRUMENT` to `QuotaExceeded`
+- Map an `AccessDeniedException` whose text contains `INVALID_PAYMENT_INSTRUMENT` to `QuotaExceeded`.
 
 ### Upgrade notes
 
