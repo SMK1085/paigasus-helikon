@@ -86,7 +86,7 @@ Bedrock `[dev-dependencies]`: `aws-credential-types = { workspace = true }`.
 
 - [ ] **Step 2: Write the first test**
 
-Add `#[cfg(test)] mod credential_refresh;` to `lib.rs`. This code ran on 2026-12-13:
+Add `#[cfg(test)] mod credential_refresh;` to `lib.rs`. This code, without the last assertion, ran on 2026-12-13:
 
 ```rust
 //! Offline test: the pinned behavior version replaces rejected credentials.
@@ -184,6 +184,8 @@ async fn rejected_credentials_are_replaced_on_retry() {
     assert_eq!(auth.len(), 2, "the SDK must retry one time, got {auth:?}");
     assert!(auth[0].contains("Credential=AKIDTEST1/"), "{auth:?}");
     assert!(auth[1].contains("Credential=AKIDTEST2/"), "{auth:?}");
+    // The connector returns an empty 200 body, so only this error is relevant.
+    assert!(!format!("{events:?}").contains("ExpiredTokenException"), "{events:?}");
 }
 ```
 
@@ -225,7 +227,7 @@ Run the tests again. Expected: both still FAIL with 1 request. This is the mutat
 
 - [ ] **Step 7: Run the tests. They must pass.**
 
-Run: `cargo test -p paigasus-helikon-providers-bedrock -p provider-stream-conformance --all-features`
+Run: `cargo test -p paigasus-helikon-providers-bedrock -p paigasus-helikon-provider-stream-conformance --all-features`
 Expected: PASS. `cargo update` in Step 5 set the declared minimums, so this run also proves the minimum versions. Confirm with `git diff Cargo.lock` that both crates are at `<CFG>` and `<BR>`, and that no unrelated package changed.
 
 - [ ] **Step 8: Commit**
