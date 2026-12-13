@@ -13,6 +13,7 @@ use paigasus_helikon_core::{
 
 use crate::builder::{BuildError, Config, LiteLlmModelBuilder};
 use crate::error::{classify, parse_retry_after_ms};
+use crate::error_body::{not_read_text, read_limited_body};
 use crate::sse::StreamChunk;
 use crate::stream::ChatTranslator;
 
@@ -133,9 +134,17 @@ impl Model for LiteLlmModel {
 
             if !status.is_success() || !is_sse {
                 let retry_after_ms = parse_retry_after_ms(&headers);
-                let bytes = response.bytes().await.unwrap_or_default();
+                let body = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return,
+                    b = read_limited_body(response, &call_id) => b,
+                };
                 let err = error_from_body(
-                    status.as_u16(), &bytes, retry_after_ms, &call_id, &content_type,
+                    status.as_u16(),
+                    body.as_deref().map_err(|r| *r),
+                    retry_after_ms,
+                    &call_id,
+                    &content_type,
                 );
                 yield Err(err);
                 return;
@@ -189,7 +198,7 @@ impl Model for LiteLlmModel {
                         if let Some(err) = chunk.error.as_ref().filter(|e| !e.is_null()) {
                             yield Err(error_from_body(
                                 status_from_code(err),
-                                event.data.as_bytes(),
+                                Ok(event.data.as_bytes()),
                                 None,
                                 &call_id,
                                 &content_type,
@@ -338,14 +347,27 @@ fn truncated_body(bytes: &[u8]) -> String {
 /// loop (a gateway that silently doesn't stream, or a corporate proxy
 /// returning an interstitial), where the content-type actually received is
 /// the one fact an operator needs to diagnose a misconfigured gateway.
+///
+/// `body` is the body, or the reason that the read stopped (`timeout`,
+/// `too_large` or `read_error`). A body that was not read gives no code, no
+/// type and no upstream code. The message is the text from `not_read_text`,
+/// and `is_parsed_error_message` is `false`. The status, the content type and
+/// the call id still show in the message.
 fn error_from_body(
     status: u16,
-    bytes: &[u8],
+    body: Result<&[u8], &'static str>,
     retry_after_ms: Option<u64>,
     call_id: &str,
     content_type: &str,
 ) -> ModelError {
-    let parsed: Option<serde_json::Value> = serde_json::from_slice(bytes).ok();
+    let ct = if content_type.is_empty() {
+        "none"
+    } else {
+        content_type
+    };
+    let parsed: Option<serde_json::Value> = body
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(bytes).ok());
     let error_obj = parsed.as_ref().and_then(|v| v.get("error"));
     // Whether `message` below came from a genuine parsed `error.message`
     // field, as opposed to the whole-body fallback. Threaded through to
@@ -370,17 +392,11 @@ fn error_from_body(
             )
         })
         .unwrap_or_else(|| {
-            let ct = if content_type.is_empty() {
-                "none"
-            } else {
-                content_type
+            let text = match body {
+                Ok(bytes) => truncated_body(bytes),
+                Err(reason) => not_read_text(status, reason),
             };
-            (
-                None,
-                None,
-                None,
-                format!("{} (content-type: {ct})", truncated_body(bytes)),
-            )
+            (None, None, None, format!("{text} (content-type: {ct})"))
         });
 
     let message = if call_id.is_empty() {
@@ -557,7 +573,7 @@ mod tests {
     #[test]
     fn whole_body_fallback_is_truncated_with_an_elision_marker() {
         let huge_body = "z".repeat(4096);
-        let err = error_from_body(400, huge_body.as_bytes(), None, "call-123", "text/html");
+        let err = error_from_body(400, Ok(huge_body.as_bytes()), None, "call-123", "text/html");
         match err {
             ModelError::Other(e) => {
                 let msg = e.to_string();
@@ -588,7 +604,7 @@ mod tests {
     #[test]
     fn short_whole_body_fallback_is_not_truncated() {
         let body = "not json";
-        let err = error_from_body(400, body.as_bytes(), None, "", "text/plain");
+        let err = error_from_body(400, Ok(body.as_bytes()), None, "", "text/plain");
         match err {
             ModelError::Other(e) => {
                 let msg = e.to_string();
@@ -597,6 +613,49 @@ mod tests {
                     !msg.contains("truncated"),
                     "a short body must not carry an elision marker: {msg}"
                 );
+            }
+            other => panic!("expected Other, got {other:?}"),
+        }
+    }
+
+    /// A body that was not read maps from the status. The text is
+    /// `error body not read (http S, reason)` in place of the body.
+    #[test]
+    fn unread_body_maps_from_the_status() {
+        let message = |s: u16, ct: &str| {
+            format!("error body not read (http {s}, timeout) (content-type: {ct}) (x-litellm-call-id: call-1)")
+        };
+        let call = |s: u16, ct: &str| error_from_body(s, Err("timeout"), Some(7000), "call-1", ct);
+        for status in [401u16, 403] {
+            match call(status, "text/html") {
+                ModelError::Refused { reason } => {
+                    assert_eq!(reason, message(status, "text/html"));
+                }
+                other => panic!("status {status}: expected Refused, got {other:?}"),
+            }
+        }
+        match call(429, "text/html") {
+            ModelError::RateLimited { retry_after_ms } => assert_eq!(retry_after_ms, Some(7000)),
+            other => panic!("expected RateLimited, got {other:?}"),
+        }
+        for status in [500u16, 502, 503, 504] {
+            assert!(
+                matches!(call(status, "text/html"), ModelError::Unavailable),
+                "status {status}"
+            );
+        }
+        for status in [200u16, 304, 400, 402, 404, 413, 422, 501, 529] {
+            match call(status, "text/html") {
+                ModelError::Other(e) => assert_eq!(
+                    e.to_string(),
+                    format!("litellm http {status}: {}", message(status, "text/html")),
+                ),
+                other => panic!("status {status}: expected Other, got {other:?}"),
+            }
+        }
+        match call(400, "") {
+            ModelError::Other(e) => {
+                assert!(e.to_string().contains("(content-type: none)"), "{e}");
             }
             other => panic!("expected Other, got {other:?}"),
         }

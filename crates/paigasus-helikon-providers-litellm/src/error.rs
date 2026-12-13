@@ -102,7 +102,8 @@ fn is_budget_exhaustion(
 ///
 /// `is_parsed_error_message` is `true` when `message` came from a genuine
 /// parsed `error.message` field, and `false` when it came from
-/// `error_from_body`'s whole-response-body fallback (no `error` key at all).
+/// `error_from_body`'s whole-response-body fallback (no `error` key at all),
+/// or from the text of a body that was not read (`error body not read ...`).
 /// See [`is_context_overflow`] for why that distinction matters.
 pub(crate) fn classify(
     status: u16,
