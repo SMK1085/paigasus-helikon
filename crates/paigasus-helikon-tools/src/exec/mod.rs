@@ -30,6 +30,13 @@ mod os_sandbox;
 ))]
 pub use os_sandbox::{OsSandboxBackend, OsSandboxBackendBuilder, OsSandboxError};
 
+#[cfg(all(
+    feature = "os-sandbox",
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod ns;
+
 #[cfg(all(feature = "os-sandbox", target_os = "macos"))]
 mod os_sandbox_seatbelt;
 #[cfg(all(feature = "os-sandbox", target_os = "macos"))]
