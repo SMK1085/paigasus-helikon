@@ -525,7 +525,7 @@ size.
 
 > Model ids are examples. Use any model that your account can reach. Vertex model availability differs by region.
 
-HTTP 429 `RESOURCE_EXHAUSTED` stays `RateLimited`, also when the cause is a quota. Gemini does not use provider tool types. It sends the generic schema for every tool. See [Provider tool types](./tools.md#provider-tool-types).
+HTTP 429 `RESOURCE_EXHAUSTED` stays `RateLimited`, also when the cause is a quota. An error with the reason `BILLING_DISABLED` gives `QuotaExceeded`, on the HTTP path and in the stream. An `error` object in an HTTP 200 stream gives the same variant as the same error on the HTTP path. No `Finish` event follows it. Gemini does not use provider tool types. It sends the generic schema for every tool. See [Provider tool types](./tools.md#provider-tool-types).
 
 ### LiteLLM — `paigasus-helikon-providers-litellm`
 

@@ -7,7 +7,8 @@ use serde_json::Value;
 
 /// Classify a Google API error into a core [`ModelError`].
 ///
-/// `status` is the HTTP status, or `None` for an error inside a stream.
+/// `status` is the HTTP status. It is `None` when an in-stream error has no
+/// usable status.
 /// `status_field` is the JSON `error.status` string (for example
 /// `RESOURCE_EXHAUSTED`). `message` is `error.message`. `details` is
 /// `error.details`.
@@ -28,10 +29,10 @@ pub(crate) fn classify(
         };
     }
     let Some(status) = status else {
-        return ModelError::Other(anyhow::anyhow!(
-            "gemini stream error {}: {message}",
-            status_field.unwrap_or("")
-        ));
+        return ModelError::Other(match status_field {
+            Some(f) => anyhow::anyhow!("gemini stream error {f}: {message}"),
+            None => anyhow::anyhow!("gemini stream error: {message}"),
+        });
     };
     match status {
         429 => ModelError::RateLimited { retry_after_ms },
@@ -84,6 +85,31 @@ pub(crate) fn classify_http(status: u16, body: &[u8], retry_after_ms: Option<u64
             retry_after_ms,
         ),
     }
+}
+
+/// Classify the `error` object of an in-stream error event.
+///
+/// The status is `error.code` if it is an integer from 400 to 599. If not, it
+/// comes from `error.status` (for example `UNAVAILABLE` gives 503). If neither
+/// is usable, the status is `None`. An in-stream error has no `Retry-After`.
+pub(crate) fn classify_in_stream(error: &Value) -> ModelError {
+    let f = error_fields(error);
+    let from_code = error
+        .get("code")
+        .and_then(Value::as_u64)
+        .filter(|c| (400..=599).contains(c))
+        .and_then(|c| u16::try_from(c).ok());
+    let status = from_code.or_else(|| match f.status? {
+        "INVALID_ARGUMENT" => Some(400),
+        "UNAUTHENTICATED" => Some(401),
+        "PERMISSION_DENIED" => Some(403),
+        "RESOURCE_EXHAUSTED" => Some(429),
+        "INTERNAL" => Some(500),
+        "UNAVAILABLE" => Some(503),
+        "DEADLINE_EXCEEDED" => Some(504),
+        _ => None,
+    });
+    classify(status, f.status, &f.message, f.details, None)
 }
 
 /// The `status`, `message` and `details` of a Google `error` object.
@@ -271,6 +297,115 @@ mod tests {
     fn stream_error_without_status_is_other() {
         let e = classify(None, Some("INTERNAL"), "boom", None, None);
         assert_eq!(e.to_string(), "gemini stream error INTERNAL: boom");
+    }
+
+    #[test]
+    fn in_stream_status_comes_from_code_then_status() {
+        use std::mem::discriminant as d;
+        let unavailable = ModelError::Unavailable;
+        let rate = ModelError::RateLimited {
+            retry_after_ms: None,
+        };
+        let refused = ModelError::Refused {
+            reason: String::new(),
+        };
+        let other = ModelError::Other(anyhow::anyhow!("x"));
+        let cases: Vec<(Value, &ModelError)> = vec![
+            (json!({"code": 503}), &unavailable),
+            (
+                json!({"code": "503", "status": "UNAVAILABLE"}),
+                &unavailable,
+            ),
+            (json!({"code": 200, "status": "RESOURCE_EXHAUSTED"}), &rate),
+            (json!({"status": "INVALID_ARGUMENT"}), &other),
+            (json!({"status": "UNAUTHENTICATED"}), &refused),
+            (json!({"status": "PERMISSION_DENIED"}), &refused),
+            (json!({"status": "RESOURCE_EXHAUSTED"}), &rate),
+            (json!({"status": "INTERNAL"}), &unavailable),
+            (json!({"status": "UNAVAILABLE"}), &unavailable),
+            (json!({"status": "DEADLINE_EXCEEDED"}), &unavailable),
+        ];
+        for (error, want) in cases {
+            let got = classify_in_stream(&error);
+            assert_eq!(d(&got), d(want), "{error}: {got:?}");
+        }
+        match classify_in_stream(&json!({"status": "ABORTED", "message": "m"})) {
+            ModelError::Other(e) => {
+                let t = e.to_string();
+                assert!(t.contains("ABORTED") && t.contains('m'), "{t}");
+            }
+            other => panic!("{other:?}"),
+        }
+        match classify_in_stream(&json!({"message": "m"})) {
+            ModelError::Other(e) => assert_eq!(e.to_string(), "gemini stream error: m"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn in_stream_error_without_fields_is_other() {
+        assert!(matches!(
+            classify_in_stream(&json!({})),
+            ModelError::Other(_)
+        ));
+        match classify_in_stream(&json!("boom")) {
+            ModelError::Other(e) => assert!(e.to_string().contains("boom"), "{e}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn http_and_stream_paths_agree() {
+        // HAND-AUTHORED, not captured. The bodies follow the Google API error
+        // envelope (`error.code`, `error.message`, `error.status`,
+        // `error.details`). The billing body uses the `ErrorInfo` shape from
+        // `google/api/error_reason.proto`.
+        let bodies: Vec<(u16, Value)> = vec![
+            (
+                400,
+                json!({"error": {"code": 400, "status": "INVALID_ARGUMENT",
+                    "message": "input token count exceeds the maximum"}}),
+            ),
+            (
+                401,
+                json!({"error": {"code": 401, "status": "UNAUTHENTICATED", "message": "no"}}),
+            ),
+            (
+                403,
+                json!({"error": {"code": 403, "status": "PERMISSION_DENIED", "message": "no"}}),
+            ),
+            (
+                403,
+                json!({"error": {"code": 403, "status": "PERMISSION_DENIED",
+                    "message": "billing off",
+                    "details": details("BILLING_DISABLED", "googleapis.com")}}),
+            ),
+            (
+                429,
+                json!({"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "q"}}),
+            ),
+            (
+                500,
+                json!({"error": {"code": 500, "status": "INTERNAL", "message": "i"}}),
+            ),
+            (
+                503,
+                json!({"error": {"code": 503, "status": "UNAVAILABLE", "message": "u"}}),
+            ),
+            (
+                404,
+                json!({"error": {"code": 404, "status": "NOT_FOUND", "message": "n"}}),
+            ),
+        ];
+        for (code, body) in bodies {
+            let http = classify_http(code, &serde_json::to_vec(&body).unwrap(), None);
+            let stream = classify_in_stream(&body["error"]);
+            assert_eq!(
+                std::mem::discriminant(&http),
+                std::mem::discriminant(&stream),
+                "{code}: http {http:?}, stream {stream:?}"
+            );
+        }
     }
 
     #[test]

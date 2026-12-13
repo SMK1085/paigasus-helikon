@@ -147,3 +147,75 @@ async fn parallel_signed_fixture_emits_provider_data_per_call() {
     assert!(data[1].1.get("thoughtSignature").is_none());
     assert!(data[2].1.get("thoughtSignature").is_none());
 }
+
+// The in-stream 503 event below follows the Discourse report
+// https://meta.discourse.org/t/413854, which does not name the endpoint.
+
+#[tokio::test]
+async fn in_stream_error_after_a_finish_reason_gives_no_finish() {
+    // HAND-AUTHORED, not captured. The first chunk is a plain text chunk. The
+    // second is the 503 event from the Discourse report (https://meta.discourse.org/t/413854).
+    let sse: &'static str = concat!(
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"a\"}]},\"finishReason\":\"STOP\"}]}\n\n",
+        "data: {\"error\":{\"code\":503,\"message\":\"This model is currently experiencing high demand.\",\"status\":\"UNAVAILABLE\"}}\n\n",
+    );
+    let evs = run(sse).await;
+    assert_eq!(evs.len(), 2, "{evs:?}");
+    assert!(matches!(&evs[0], Ok(ModelEvent::TokenDelta { text }) if text == "a"));
+    assert!(matches!(&evs[1], Err(ModelError::Unavailable)));
+}
+
+#[tokio::test]
+async fn in_stream_429_is_the_first_item() {
+    // HAND-AUTHORED, not captured. The shape is the Google API error envelope
+    // with `RESOURCE_EXHAUSTED`.
+    let evs = run("data: {\"error\":{\"code\":429,\"message\":\"quota\",\"status\":\"RESOURCE_EXHAUSTED\"}}\n\n").await;
+    assert_eq!(evs.len(), 1, "{evs:?}");
+    assert!(matches!(
+        &evs[0],
+        Err(ModelError::RateLimited {
+            retry_after_ms: None
+        })
+    ));
+}
+
+#[tokio::test]
+async fn in_stream_billing_disabled_maps_to_quota_exceeded() {
+    // HAND-AUTHORED, not captured. A synthetic combination of two shapes: the
+    // in-stream `error` envelope (Discourse report named at the top of this section) and the
+    // `ErrorInfo` entry with reason `BILLING_DISABLED` from
+    // `google/api/error_reason.proto`.
+    let evs = run("data: {\"error\":{\"code\":403,\"message\":\"billing off\",\"status\":\"PERMISSION_DENIED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"BILLING_DISABLED\",\"domain\":\"googleapis.com\"}]}}\n\n").await;
+    assert_eq!(evs.len(), 1, "{evs:?}");
+    assert!(matches!(&evs[0], Err(ModelError::QuotaExceeded { .. })));
+}
+
+#[tokio::test]
+async fn in_stream_error_ignores_other_fields_of_the_chunk() {
+    // HAND-AUTHORED, not captured. The 503 event from the Discourse report plus a valid
+    // candidate, to test that the error wins.
+    let evs = run("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"a\"}]}}],\"error\":{\"code\":503,\"message\":\"m\",\"status\":\"UNAVAILABLE\"}}\n\n").await;
+    assert_eq!(evs.len(), 1, "{evs:?}");
+    assert!(matches!(&evs[0], Err(ModelError::Unavailable)));
+}
+
+#[tokio::test]
+async fn in_stream_error_survives_a_bad_sibling_field() {
+    // HAND-AUTHORED, not captured. `"candidates":null` does not parse as a
+    // `GeminiChunk`; the error must still reach the caller.
+    let evs = run("data: {\"candidates\":null,\"error\":{\"code\":503,\"message\":\"m\",\"status\":\"UNAVAILABLE\"}}\n\n").await;
+    assert_eq!(evs.len(), 1, "{evs:?}");
+    assert!(matches!(&evs[0], Err(ModelError::Unavailable)));
+}
+
+#[tokio::test]
+async fn null_error_is_no_error() {
+    // HAND-AUTHORED, not captured. A chunk with `"error":null` and a normal
+    // candidate.
+    let evs = run("data: {\"error\":null,\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"a\"}]},\"finishReason\":\"STOP\"}]}\n\n").await;
+    assert!(matches!(&evs[0], Ok(ModelEvent::TokenDelta { text }) if text == "a"));
+    assert!(evs
+        .iter()
+        .any(|e| matches!(e, Ok(ModelEvent::Finish { .. }))));
+    assert!(evs.iter().all(Result::is_ok), "{evs:?}");
+}

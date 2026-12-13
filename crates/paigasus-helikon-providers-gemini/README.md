@@ -107,9 +107,13 @@ The following feature is not yet implemented:
 
 - **Reasoning streaming** — Gemini's `thoughtsContent` field in streaming responses is currently discarded. Reasoning delta events (`ModelEvent::ReasoningDelta`) are not emitted by this provider. This will be addressed in a future release.
 
-## Quota errors
+## Error mapping
 
 HTTP 429 `RESOURCE_EXHAUSTED` stays `RateLimited`, also when the cause is a quota.
+
+An error with the reason `BILLING_DISABLED` gives `QuotaExceeded`. This applies to an HTTP error and to an error in the stream. `RetryingModel` does not retry it.
+
+An `error` object can also arrive in an HTTP 200 stream. It gives the same variant as the same error on the HTTP path. No `Finish` event follows it.
 
 ## Links
 

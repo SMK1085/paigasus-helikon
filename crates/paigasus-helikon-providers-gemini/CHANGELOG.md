@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- *(providers)* SMA-915 map an error with the reason `BILLING_DISABLED` to `QuotaExceeded`
+- *(providers)* SMA-915 stop dropping an `error` object in an HTTP 200 stream. It now gives the same variant as the same error on the HTTP path.
+
+### Upgrade notes
+
+- Code that matched `Refused` for a billing error must now match `QuotaExceeded`.
+- A stream that ended with partial text and no error can now give an `Err`.
+- An error after a `finishReason` now fails the run. No `Finish` follows it.
+- An in-stream 429 or 5xx as the first item is now retried by `RetryingModel`.
+- The billing error shapes are not verified on the wire.
+
 ## [0.4.5](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-gemini-v0.4.4...paigasus-helikon-providers-gemini-v0.4.5) - 2026-12-13
 
 ### Fixed
