@@ -586,7 +586,16 @@ pub(crate) async fn spawn_prepared(
         }
     };
     hooks.after_wait();
-    let exit_code = result?;
+    let exit_code = match result {
+        Ok(code) => code,
+        Err(e) => {
+            // Nobody reads the output of a failed run. A process that left the
+            // group can hold the pipes open, so do not wait for EOF.
+            out_handle.abort();
+            err_handle.abort();
+            return Err(e);
+        }
+    };
 
     let ((stdout, out_trunc), (stderr, err_trunc)) =
         tokio::join!(join_reader(out_handle), join_reader(err_handle));
@@ -905,6 +914,9 @@ mod spawn_tests {
         /// The pid that the command wrote to `pid_file`.
         pid: Option<i32>,
         after_waits: usize,
+        /// Gets the pid when `after_spawn` goes to its last state. No `.await`
+        /// comes between the send and that state.
+        reached: Option<tokio::sync::oneshot::Sender<i32>>,
     }
 
     impl TestHooks {
@@ -914,6 +926,7 @@ mod spawn_tests {
                 then,
                 pid: None,
                 after_waits: 0,
+                reached: None,
             }
         }
     }
@@ -921,7 +934,11 @@ mod spawn_tests {
     #[async_trait]
     impl SpawnHooks for TestHooks {
         async fn after_spawn(&mut self) -> Result<(), ToolError> {
-            self.pid = Some(read_pid(&self.pid_file).await);
+            let pid = read_pid(&self.pid_file).await;
+            self.pid = Some(pid);
+            if let Some(reached) = self.reached.take() {
+                let _ = reached.send(pid);
+            }
             match self.then {
                 Then::Finish => Ok(()),
                 Then::Fail => Err(ToolError::Other(anyhow::anyhow!("hook failed"))),
@@ -948,6 +965,8 @@ mod spawn_tests {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = config(tmp.path(), LONG);
         let mut hooks = TestHooks::new(tmp.path(), then);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        hooks.reached = Some(tx);
         let mut run = Box::pin(spawn_prepared(
             &cfg,
             build_command(&[], SLEEPER),
@@ -955,18 +974,11 @@ mod spawn_tests {
             &mut hooks,
             |_| {},
         ));
-        let file = tmp.path().join("pid");
         let pid = tokio::select! {
             _ = &mut run => panic!("the command must still run"),
-            pid = async {
-                let pid = read_pid(&file).await;
-                // Let the hook read the file too, and go to its last state.
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                pid
-            } => pid,
+            pid = rx => pid.expect("the hook must send the pid"),
         };
         drop(run);
-        assert_eq!(hooks.pid, Some(pid), "the hook must have read the pid");
         let gone = gone_within(pid, Duration::from_secs(2)).await;
         if !gone {
             kill_pid(pid);
@@ -1065,7 +1077,7 @@ mod spawn_tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut hooks = TestHooks::new(tmp.path(), Then::Pend);
         let err = spawn_prepared(
-            &config(tmp.path(), Duration::from_secs(2)),
+            &config(tmp.path(), Duration::from_secs(5)),
             build_command(&[], SLEEPER),
             GroupMode::NewSession,
             &mut hooks,
@@ -1102,6 +1114,44 @@ mod spawn_tests {
         assert_eq!(hooks.after_waits, 1);
         let pid = hooks.pid.unwrap();
         assert!(gone_within(pid, Duration::from_secs(2)).await);
+    }
+
+    /// A process that left the group holds both output pipes open after the kill.
+    /// The run must stop its readers, or they live as long as that process.
+    #[tokio::test]
+    async fn failed_run_stops_the_output_readers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut hooks = TestHooks::new(tmp.path(), Then::Fail);
+        let metrics = tokio::runtime::Handle::current().metrics();
+        let tasks_before = metrics.num_alive_tasks();
+        spawn_prepared(
+            &config(tmp.path(), LONG),
+            build_command(
+                &[],
+                r#"perl -e 'setpgrp(0, 0); open(F, ">pid"); print F "$$\n"; close(F);
+                   exec("sleep", "1000")' & wait"#,
+            ),
+            GroupMode::NewSession,
+            &mut hooks,
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+        let holder = hooks.pid.unwrap();
+        let end = std::time::Instant::now() + Duration::from_secs(2);
+        while metrics.num_alive_tasks() > tasks_before && std::time::Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let tasks_after = metrics.num_alive_tasks();
+        let holder_gone = gone_within(holder, Duration::ZERO).await;
+        if !holder_gone {
+            kill_pid(holder);
+        }
+        assert!(
+            !holder_gone,
+            "the test needs a process that holds the pipes"
+        );
+        assert_eq!(tasks_after, tasks_before, "a reader task is still alive");
     }
 
     /// Asks for the session of the command, then lets the command end.
@@ -1165,7 +1215,7 @@ mod spawn_tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut hooks = TestHooks::new(tmp.path(), Then::Finish);
         let out = spawn_prepared(
-            &config(tmp.path(), Duration::from_secs(2)),
+            &config(tmp.path(), Duration::from_secs(5)),
             build_command(&[], SLEEPER),
             GroupMode::NewSession,
             &mut hooks,
