@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Map an `AccessDeniedException` whose text contains `INVALID_PAYMENT_INSTRUMENT` to `QuotaExceeded`.
+
+### Upgrade notes
+
+- Code that matched `Refused` for this error must now match `QuotaExceeded`. The message text is not verified on the wire.
+
 ## [0.5.6](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-bedrock-v0.5.5...paigasus-helikon-providers-bedrock-v0.5.6) - 2026-12-13
 
 ### Fixed

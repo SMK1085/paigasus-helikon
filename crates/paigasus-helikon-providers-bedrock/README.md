@@ -271,7 +271,7 @@ If Bedrock rejects one block, each later request of the session fails. To recove
 
 ## Throttling and quotas
 
-`ThrottlingException` gives `RateLimited`. `RetryingModel` retries it. `ServiceQuotaExceededException` is not mapped, so it gives `Other`. `RetryingModel` does not retry it. Neither error gives `QuotaExceeded`.
+`ThrottlingException` gives `RateLimited`. `RetryingModel` retries it. `ServiceQuotaExceededException` is not mapped, so it gives `Other`. `RetryingModel` does not retry it. `AccessDeniedException` with the text `INVALID_PAYMENT_INSTRUMENT` gives `QuotaExceeded`. Each other `AccessDeniedException` gives `Refused`. `RetryingModel` retries neither. This applies when the request is sent. A stream exception without an error code gives `Other`.
 
 ## Credentials and TLS
 

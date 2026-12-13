@@ -12,6 +12,10 @@ pub(crate) struct GeminiChunk {
     pub(crate) usage_metadata: Option<UsageMetadata>,
     #[serde(default)]
     pub(crate) prompt_feedback: Option<PromptFeedback>,
+    /// An in-stream error. Kept as raw JSON, so an unexpected shape never
+    /// rejects the chunk. `"error": null` is no error.
+    #[serde(default)]
+    pub(crate) error: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]

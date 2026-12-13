@@ -35,6 +35,7 @@ use paigasus_helikon_core::ModelError;
 /// |------------------------------|------------------------------------|
 /// | `ThrottlingException`        | `RateLimited { retry_after_ms }`   |
 /// | `ServiceUnavailableException`, `ModelNotReadyException`, `InternalServerException`, `ModelStreamErrorException`, `ModelTimeoutException` | `Unavailable` |
+/// | `AccessDeniedException` + message contains `INVALID_PAYMENT_INSTRUMENT` | `QuotaExceeded { message }` |
 /// | `AccessDeniedException`      | `Refused { reason: message }`      |
 /// | `ValidationException` + message contains "too long"/"maximum context" | `ContextLengthExceeded` |
 /// | `ValidationException` (other)| `Other`                            |
@@ -54,6 +55,12 @@ pub(crate) fn classify(
             | "ModelStreamErrorException"
             | "ModelTimeoutException",
         ) => ModelError::Unavailable,
+        // An account billing problem is a quota problem, not an access rule.
+        Some("AccessDeniedException") if message.contains("INVALID_PAYMENT_INSTRUMENT") => {
+            ModelError::QuotaExceeded {
+                message: message.to_owned(),
+            }
+        }
         Some("AccessDeniedException") => ModelError::Refused {
             reason: message.to_owned(),
         },
@@ -436,5 +443,64 @@ mod tests {
         ));
         assert!(!f.forced_choice_rejected);
         assert!(matches!(f.error, ModelError::ContextLengthExceeded));
+    }
+
+    // ── billing errors (SMA-915) ──────────────────────────────────────────────
+
+    // HAND-AUTHORED, not captured. Source: the SMA-915 ticket text. The full
+    // message is not verified on the wire. Only the marker is known.
+    const BILLING_MSG: &str =
+        "Model access is denied due to INVALID_PAYMENT_INSTRUMENT: a valid payment instrument must be provided.";
+
+    #[test]
+    fn invalid_payment_instrument_maps_to_quota_exceeded() {
+        match classify(Some("AccessDeniedException"), Some(403), BILLING_MSG, None) {
+            ModelError::QuotaExceeded { message } => assert_eq!(message, BILLING_MSG),
+            other => panic!("expected QuotaExceeded, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn invalid_payment_instrument_needs_the_access_denied_code() {
+        assert!(matches!(
+            classify(Some("ValidationException"), Some(400), BILLING_MSG, None),
+            ModelError::Other(_)
+        ));
+        assert!(matches!(
+            classify(None, None, BILLING_MSG, None),
+            ModelError::Other(_)
+        ));
+    }
+
+    #[test]
+    fn send_error_invalid_payment_instrument_maps_to_quota_exceeded() {
+        let err = service_error("AccessDeniedException", BILLING_MSG, 403);
+        assert!(matches!(
+            map_sdk_http_error(err),
+            ModelError::QuotaExceeded { .. }
+        ));
+    }
+
+    #[test]
+    fn stream_error_invalid_payment_instrument_needs_a_code() {
+        // The SDK reads a stream error code only from the payload, so the
+        // stream path needs the code in the metadata to map to QuotaExceeded.
+        let meta = aws_smithy_types::error::ErrorMetadata::builder()
+            .code("AccessDeniedException")
+            .message(BILLING_MSG)
+            .build();
+        let err: SdkError<aws_smithy_types::error::ErrorMetadata, ()> =
+            SdkError::service_error(meta, ());
+        assert!(matches!(
+            map_sdk_error(err),
+            ModelError::QuotaExceeded { .. }
+        ));
+
+        let meta = aws_smithy_types::error::ErrorMetadata::builder()
+            .message(BILLING_MSG)
+            .build();
+        let err: SdkError<aws_smithy_types::error::ErrorMetadata, ()> =
+            SdkError::service_error(meta, ());
+        assert!(matches!(map_sdk_error(err), ModelError::Other(_)));
     }
 }

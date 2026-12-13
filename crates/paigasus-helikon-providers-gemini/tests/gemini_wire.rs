@@ -124,3 +124,50 @@ async fn http_429_maps_to_rate_limited() {
         })
     ));
 }
+
+#[tokio::test]
+async fn http_403_billing_disabled_maps_to_quota_exceeded() {
+    let server = MockServer::start().await;
+    // HAND-AUTHORED, not captured. The `details` shape follows the
+    // `BILLING_DISABLED` comment in `google/api/error_reason.proto`
+    // (googleapis): an `ErrorInfo` entry with reason `BILLING_DISABLED` and
+    // domain `googleapis.com`. The envelope around it is assumed.
+    let body = serde_json::json!({"error": {
+        "code": 403,
+        "status": "PERMISSION_DENIED",
+        "message": "This API method requires billing to be enabled.",
+        "details": [
+            {"@type": "type.googleapis.com/google.rpc.Help", "links": []},
+            {
+                "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                "reason": "BILLING_DISABLED",
+                "domain": "googleapis.com",
+                "metadata": {
+                    "consumer": "projects/123",
+                    "service": "aiplatform.googleapis.com"
+                }
+            }
+        ]
+    }});
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(body))
+        .mount(&server)
+        .await;
+
+    let model = GeminiModel::developer("gemini-3.8-flash")
+        .api_key("k")
+        .base_url(server.uri())
+        .build()
+        .unwrap();
+    let mut s = model
+        .invoke(user("hi"), CancellationToken::new())
+        .await
+        .unwrap();
+    match s.next().await.unwrap() {
+        Err(ModelError::QuotaExceeded { message }) => {
+            assert_eq!(message, "This API method requires billing to be enabled.");
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+    assert!(s.next().await.is_none());
+}

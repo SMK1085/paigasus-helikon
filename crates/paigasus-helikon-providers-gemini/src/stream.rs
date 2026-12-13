@@ -30,6 +30,13 @@ impl StreamTranslator {
     pub(crate) fn consume(&mut self, chunk: GeminiChunk) -> Vec<Result<ModelEvent, ModelError>> {
         let mut out = Vec::new();
 
+        // An in-stream error ends the stream. Other fields of the chunk are
+        // ignored, and no `Finish` follows.
+        if let Some(error) = &chunk.error {
+            out.push(Err(crate::error::classify_in_stream(error)));
+            return out;
+        }
+
         if let Some(pf) = &chunk.prompt_feedback {
             if let Some(reason) = &pf.block_reason {
                 out.push(Err(ModelError::Refused {
