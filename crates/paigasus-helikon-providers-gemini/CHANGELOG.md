@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.6](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-gemini-v0.4.5...paigasus-helikon-providers-gemini-v0.4.6) - 2026-12-13
+
+### Fixed
+
+- *(providers)* SMA-915 map bedrock and gemini billing errors to quota exceeded ([#469](https://github.com/SMK1085/paigasus-helikon/pull/469))
+
 ### Fixed
 
 - Map an error with the reason `BILLING_DISABLED` to `QuotaExceeded`.
