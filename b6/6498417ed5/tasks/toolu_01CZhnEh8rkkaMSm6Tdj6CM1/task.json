@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01CZhnEh8rkkaMSm6Tdj6CM1",
+  "agent_id": "a7da7dae8466794b3",
+  "subagent_type": "general-purpose",
+  "task_description": "Implement Task 1: Bedrock billing",
+  "token_usage": {
+    "input_tokens": 22,
+    "cache_creation_tokens": 89064,
+    "cache_read_tokens": 782269,
+    "output_tokens": 10688,
+    "api_call_count": 11
+  },
+  "started_at": "2026-12-13T16:42:08.371306+01:00",
+  "completed_at": "2026-12-13T16:43:35.354236+01:00"
+}
