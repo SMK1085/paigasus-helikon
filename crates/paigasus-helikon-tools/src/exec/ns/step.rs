@@ -210,12 +210,46 @@ mod tests {
     fn step_display_matches_serde_name() {
         let all = [
             SandboxStep::InitHello,
+            SandboxStep::UserNamespace,
+            SandboxStep::IdMap,
             SandboxStep::Hostname,
+            SandboxStep::MountPropagation,
+            SandboxStep::RootBind,
+            SandboxStep::RootReadOnly,
+            SandboxStep::WorkspaceBind,
+            SandboxStep::FileBind,
+            SandboxStep::Tmp,
+            SandboxStep::Dev,
+            SandboxStep::Proc,
+            SandboxStep::PivotRoot,
             SandboxStep::DetachOldRoot,
+            SandboxStep::Loopback,
+            SandboxStep::Listener,
+            SandboxStep::CloseFds,
+            SandboxStep::DropCaps,
+            SandboxStep::NoNewPrivs,
+            SandboxStep::Landlock,
+            SandboxStep::Seccomp,
+            SandboxStep::FdHandoff,
+            SandboxStep::Go,
+            SandboxStep::InitExited,
+            SandboxStep::Protocol,
+            SandboxStep::CheckLoopbackOnly,
+            SandboxStep::CheckPublicUnreachable,
+            SandboxStep::CheckOtherPortDenied,
+            SandboxStep::CheckOuterPathHidden,
+            SandboxStep::CheckRootReadOnly,
+            SandboxStep::CheckLandlockFs,
             SandboxStep::CheckCloneNewuserDenied,
+            SandboxStep::CheckUnshareDenied,
+            SandboxStep::CheckClone3Enosys,
+            SandboxStep::CheckRelayRoundTrip,
             SandboxStep::CheckExec,
         ];
-        for s in all {
+        // The array has every variant: each index is the number of its variant, up to the last.
+        assert_eq!(all.len(), SandboxStep::CheckExec as usize + 1);
+        for (i, s) in all.into_iter().enumerate() {
+            assert_eq!(s as usize, i, "{s}");
             let json = serde_json::to_string(&s).unwrap();
             assert_eq!(json, format!("\"{s}\""));
         }

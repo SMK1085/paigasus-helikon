@@ -20,9 +20,6 @@ pub(crate) enum ProtocolError {
     /// The body is larger than [`MAX_FRAME`].
     #[error("frame of {0} bytes is over the limit")]
     TooLarge(usize),
-    /// The header or the body is not complete.
-    #[error("frame is not complete")]
-    Short,
     /// The body is not valid JSON for the type.
     #[error("frame body is not valid: {0}")]
     Json(#[from] serde_json::Error),
