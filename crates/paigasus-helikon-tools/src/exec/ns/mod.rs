@@ -654,6 +654,12 @@ impl NamespacedBackend {
 
 /// Log a setup failure, and make the error for the caller. Only the log has the detail.
 fn log_error(e: StepError) -> ToolError {
+    log_step(&e);
+    ToolError::Other(anyhow::Error::new(NamespaceSetupError::from(e)))
+}
+
+/// Log a failed step with its detail.
+fn log_step(e: &StepError) {
     tracing::warn!(
         target: "paigasus::tools::exec",
         step = %e.step,
@@ -661,7 +667,6 @@ fn log_error(e: StepError) -> ToolError {
         detail = %e.detail,
         "the namespace sandbox setup failed"
     );
-    ToolError::Other(anyhow::Error::new(NamespaceSetupError::from(e)))
 }
 
 /// Duplicate `fd` to the lowest free number from 10, with close-on-exec.

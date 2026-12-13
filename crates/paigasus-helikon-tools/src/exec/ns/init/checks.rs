@@ -1,4 +1,4 @@
-//! The checks of the probe. PID 1 runs them in the place of the command, with all restrictions.
+//! The checks of the probe. PID 1 runs them in the place of the command, after all setup steps.
 //!
 //! Each check passes only for the exact result that the restriction gives. Another error is a
 //! failure, because something else refused the call then.
@@ -172,13 +172,16 @@ fn check_outer_path_hidden(canary: &Path) -> Result<(), StepError> {
     Ok(())
 }
 
-/// The root and its sub-mounts are read-only.
+/// The root is read-only, and also the sub-mount of the test image. Nothing checks the sub-mounts
+/// of other images.
 fn check_root_read_only() -> Result<(), StepError> {
     let step = SandboxStep::CheckRootReadOnly;
     let name = format!("probe-{:032x}", u128::from_ne_bytes(nonce(step)?));
-    let sub_mount = Path::new(SUB_MOUNT);
-    let dirs = [Path::new("/"), sub_mount];
-    for dir in dirs.into_iter().filter(|dir| dir.is_dir()) {
+    let mut dirs = vec![Path::new("/")];
+    if exists(step, Path::new(SUB_MOUNT))? {
+        dirs.push(Path::new(SUB_MOUNT));
+    }
+    for dir in dirs {
         let path = dir.join(&name);
         let made = OpenOptions::new()
             .write(true)
@@ -194,6 +197,15 @@ fn check_root_read_only() -> Result<(), StepError> {
         refused(step, &what, made, libc::EROFS)?;
     }
     Ok(())
+}
+
+/// Whether `path` exists. Only `ENOENT` means that it does not.
+fn exists(step: SandboxStep, path: &Path) -> Result<bool, StepError> {
+    match fs::metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => Ok(false),
+        Err(e) => Err(os_error(step, &format!("stat `{}`", path.display()), &e)),
+    }
 }
 
 /// Landlock refuses a write to a device that has no rule. The mount and the mode permit it.
@@ -355,6 +367,18 @@ mod tests {
         // An error of `std` has no number.
         let timed_out: io::Result<()> = Err(io::ErrorKind::TimedOut.into());
         refused(STEP, "call", timed_out, libc::EPERM).unwrap_err();
+    }
+
+    #[test]
+    fn only_a_missing_directory_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(exists(STEP, dir.path()).unwrap());
+        assert!(!exists(STEP, &dir.path().join("a/b")).unwrap());
+
+        let turn = dir.path().join("turn");
+        std::os::unix::fs::symlink(&turn, &turn).unwrap();
+        let e = exists(STEP, &turn).unwrap_err();
+        assert_eq!((e.step, e.errno), (STEP, Some(libc::ELOOP)));
     }
 
     #[test]

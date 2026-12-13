@@ -65,7 +65,7 @@ pub(super) fn run(config: &InitConfig, mut channel: InitChannel, status_w: Owned
     }
     drop(channel);
 
-    // All restrictions are in force here, for a probe and for a command.
+    // All setup steps are done here, for a probe and for a command.
     match &config.probe {
         Some(probe) => run_probe(config, probe, ready.tcp_port_rule, &command, &status_w),
         None => run_command(config, &command, &status_w),

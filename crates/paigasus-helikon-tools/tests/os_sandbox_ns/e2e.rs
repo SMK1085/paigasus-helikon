@@ -177,7 +177,7 @@ pub async fn wait_for(what: &str, test: impl Fn(i32, &str) -> bool) {
 
 /// Wait until a process in a sandbox has exactly this command line. So neither a process of the
 /// test nor the `sh -c` around the command can match.
-async fn wait_for_command(command_line: &str) {
+pub async fn wait_for_command(command_line: &str) {
     wait_for(command_line, |pid, line| {
         line.trim_end() == command_line && in_sandbox(pid)
     })
@@ -492,6 +492,9 @@ pub fn e2e_concurrent_runs_share_one_permit(ctx: &Ctx) -> Outcome {
 /// `key` selects the command. The command must not be an argument: a scan for the processes of
 /// the command would then also find the sub-worker.
 pub fn worker_main(rootfs: &str, key: &str) -> i32 {
+    if let Some(code) = crate::probe::worker(rootfs, key) {
+        return code;
+    }
     let command = match key {
         "submount" => return crate::fs::submount_worker(rootfs),
         "shared-mounts" => return crate::fs::shared_mounts_worker(rootfs),

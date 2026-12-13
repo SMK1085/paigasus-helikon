@@ -135,6 +135,10 @@ mod runner {
             crate::probe::probe_drop_deletes_the_scratch,
         ),
         (
+            "probe_deadline_during_the_checks",
+            crate::probe::probe_deadline_during_the_checks,
+        ),
+        (
             "e2e_exit_code_and_output",
             crate::e2e::e2e_exit_code_and_output,
         ),
@@ -298,10 +302,14 @@ mod runner {
         None
     }
 
+    /// Whether this run requires namespaces.
+    pub fn required() -> bool {
+        std::env::var("HELIKON_REQUIRE_NAMESPACES").is_ok_and(|v| v == "1")
+    }
+
     pub fn run_all(filter: Option<String>) -> i32 {
         let rootfs = std::env::var_os("HELIKON_TEST_ROOTFS").map(PathBuf::from);
-        let require = std::env::var("HELIKON_REQUIRE_NAMESPACES").is_ok_and(|v| v == "1");
-        let ctx = Ctx::new(rootfs, require);
+        let ctx = Ctx::new(rootfs, required());
         let mut matched = 0;
         let mut failed = 0;
         for (name, test) in TESTS {

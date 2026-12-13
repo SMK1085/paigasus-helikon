@@ -1,4 +1,4 @@
-//! The public probe: a real sandbox that checks its own restrictions.
+//! The public probe: a real sandbox that does a list of checks from the inside.
 
 use std::ffi::{CString, OsString};
 use std::fs::{self, File};
@@ -17,7 +17,7 @@ use super::channel::os_error;
 use super::protocol::{ProbeOutcome, ProbeReply, ProbeWire, Ready};
 use super::step::StepError;
 use super::{
-    check_init_program, log_error, runs_as_root, NamespaceBuilder, NamespaceSetupError,
+    check_init_program, log_error, log_step, runs_as_root, NamespaceBuilder, NamespaceSetupError,
     NamespacedBackend, SandboxStep, SELF_EXE,
 };
 use crate::sandbox::Sandbox;
@@ -58,12 +58,16 @@ impl NamespaceProbeParams {
 
 /// The result of [`probe_namespace_mode`].
 ///
-/// The fields other than `outcome` are facts about this host. They are known only after the setup
-/// of the sandbox is complete, so a probe that fails before that has the "not known" values.
+/// The fields other than `outcome` are what the setup of the sandbox reports. The probe does not
+/// check them. They are known only after the setup is complete, so a probe that fails before that has
+/// `None`, `false` and an empty list.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct NamespaceProbeReport {
-    /// `Ok` when each check passed, or the first step that failed.
+    /// `Ok` when no setup step reported an error and each check passed, or the first step that
+    /// failed.
+    ///
+    /// [`probe_namespace_mode`] lists the checks, and the restrictions that it does not check.
     pub outcome: Result<(), ProbeFailure>,
     /// Whether a command has its own `/proc`. `None` when the setup did not complete.
     ///
@@ -74,14 +78,16 @@ pub struct NamespaceProbeReport {
     pub landlock_abi: Option<u8>,
     /// Whether Landlock limits TCP `connect` to the relay port (Landlock ABI 4 or later).
     ///
-    /// `false` is not a failure. The probe then does not check other ports. The network namespace
-    /// still has no route to the outside.
+    /// `false` is not a failure. The probe then does not check other ports. It still checks that
+    /// a public address has no route.
     pub tcp_port_rule: bool,
-    /// Whether the process limit counts only the sandbox (Linux 5.14 or later).
+    /// Whether the process limit counts only the sandbox (Linux 5.14 or later). It comes from the
+    /// version number of the kernel.
     ///
     /// When it is `false`, the kernel counts all processes of the worker's uid.
     pub nproc_scoped: bool,
-    /// The interfaces of the sandbox other than `lo`. They are down and have no address.
+    /// The interfaces of the sandbox other than `lo`. The first check found them down and without
+    /// an address.
     ///
     /// The kernel adds them when a tunnel module is loaded, for example `tunl0`. The list is empty
     /// when the probe failed.
@@ -104,29 +110,49 @@ pub struct ProbeFailure {
     pub detail: String,
 }
 
-/// Start a real namespace sandbox, and check from the inside that each restriction is in force.
+/// Start a real namespace sandbox, and do a list of checks from the inside.
 ///
 /// A host calls this one time at its start, and refuses to run commands when
 /// [`outcome`](NamespaceProbeReport::outcome) is an error. It needs no connector. The `main` of the
 /// init program must call [`run_sandbox_init_if_requested`](crate::run_sandbox_init_if_requested)
 /// first, as for a command.
 ///
-/// The probe uses the same setup as a command of the namespace mode. Then PID 1 of the sandbox
-/// does the checks, in this order:
+/// The probe uses the same setup as a command of the namespace mode. A setup step that reports an
+/// error stops the sandbox, and the probe fails at that step. After the setup, PID 1 of the sandbox
+/// does these checks, in this order:
 ///
 /// 1. Only the interface `lo` is up.
 /// 2. A public address has no route.
-/// 3. Landlock refuses a TCP connect to a port that is not the relay port.
-/// 4. An outer file is not visible.
-/// 5. The root file system is read-only.
-/// 6. Landlock refuses a write outside its rules.
-/// 7. `clone`, `unshare` and `clone3` cannot make a namespace.
+/// 3. Landlock refuses a TCP connect to a port next to the relay port (Landlock ABI 4 or later).
+/// 4. A host file next to the workspace is not visible.
+/// 5. No file can be made in `/`, because the mount is read-only.
+/// 6. Landlock refuses a write to a device that has no rule.
+/// 7. `clone` and `unshare` cannot make a user namespace, and `clone3` gives `ENOSYS`.
 /// 8. Bytes go through the relay and come back.
 /// 9. `/bin/sh` of the root file system runs.
 ///
+/// # What the probe does not check
+///
+/// For all other parts of the sandbox, the probe sees only an error that a setup step reports. It
+/// does not check the result from the inside. These are the most important ones:
+///
+/// - the drop of the capabilities, `no_new_privs` and the dumpable flag
+/// - the PID, IPC and UTS namespaces
+/// - the limits for processes and for `/tmp`
+/// - the seccomp rules for `socket` and `ioctl`
+/// - mounts below `rootfs_dir`: the setup makes them read-only too, but the probe tries only `/` and,
+///   if it exists, `/helper/rw`, which is a path of the test image of this crate
+///
+/// The probe also does not use the settings of your backend, for example
+/// [`bind_ro_file`](NamespaceBuilder::bind_ro_file), [`fixed_env`](NamespaceBuilder::fixed_env), the
+/// limits and the connector. It has its own workspace and the default values.
+///
+/// # Time limit and scratch directory
+///
 /// The whole probe has a time limit of 30 s. It makes a scratch directory in
-/// [`std::env::temp_dir`], and deletes it at the end, also when the future is dropped. Only a crash
-/// of this process leaves the directory there.
+/// [`std::env::temp_dir`], and deletes it at the end, also when the future is dropped. The directory
+/// stays there when this process crashes, or when the delete fails. A failed delete gives a warning
+/// in the log.
 ///
 /// # Errors
 ///
@@ -254,10 +280,11 @@ fn read_reply(out: &ExecOutput) -> Result<ProbeOutcome, StepError> {
     Err(e)
 }
 
-/// The failure for the report. The log has it already.
+/// The failure for the report. After this, the log has it one time.
 fn failure(e: ToolError) -> ProbeFailure {
-    let detail = match e {
+    let e = match e {
         ToolError::Other(e) => match e.downcast::<NamespaceSetupError>() {
+            // `log_error` made this one, so the log has it.
             Ok(e) => {
                 return ProbeFailure {
                     step: e.step,
@@ -265,15 +292,22 @@ fn failure(e: ToolError) -> ProbeFailure {
                     detail: e.detail,
                 }
             }
-            // The wait for the init failed.
-            Err(e) => e.to_string(),
+            // The wait for the init failed. Nothing logged this.
+            Err(e) => StepError {
+                step: SandboxStep::InitExited,
+                errno: e
+                    .downcast_ref::<io::Error>()
+                    .and_then(io::Error::raw_os_error),
+                detail: format!("cannot wait for the init: {e}"),
+            },
         },
-        e => e.to_string(),
+        e => StepError::new(SandboxStep::InitExited, e.to_string()),
     };
+    log_step(&e);
     ProbeFailure {
-        step: SandboxStep::InitExited,
-        errno: None,
-        detail,
+        step: e.step,
+        errno: e.errno,
+        detail: e.detail,
     }
 }
 
@@ -329,6 +363,7 @@ impl Drop for Scratch {
 mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::super::protocol::Failed;
     use super::*;
@@ -407,6 +442,44 @@ mod tests {
         fs::write(scratch.workspace().join("file"), "x").unwrap();
         drop(scratch);
         assert!(!dir.exists());
+    }
+
+    /// Counts the log events.
+    struct Counter(AtomicUsize);
+
+    impl tracing::Subscriber for Counter {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, _: &tracing::Event<'_>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    #[test]
+    fn each_failure_has_one_log_event() {
+        let counted = |make: fn() -> ToolError| {
+            let counter = Arc::new(Counter(AtomicUsize::new(0)));
+            let e = tracing::subscriber::with_default(counter.clone(), || failure(make()));
+            (e, counter.0.load(Ordering::SeqCst))
+        };
+        // A setup step and a check: `log_error` made the error.
+        let (e, events) =
+            counted(|| log_error(StepError::new(SandboxStep::CheckLandlockFs, "why")));
+        assert_eq!((e.step, events), (SandboxStep::CheckLandlockFs, 1));
+
+        // The wait for the init failed: `spawn_prepared` gives the plain error.
+        let (e, events) =
+            counted(|| ToolError::Other(io::Error::from_raw_os_error(libc::ECHILD).into()));
+        assert_eq!((e.step, events), (SandboxStep::InitExited, 1));
+        assert_eq!(e.errno, Some(libc::ECHILD));
     }
 
     /// A root directory and an init program that writes its working directory to `cwd`.

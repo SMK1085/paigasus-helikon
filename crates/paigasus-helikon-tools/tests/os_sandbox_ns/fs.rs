@@ -258,15 +258,17 @@ pub fn fs_dev_minimal(ctx: &Ctx) -> Outcome {
     Outcome::Pass
 }
 
-/// Copy `/bin/sh` and the libraries that it needs to the same paths below `root`.
-fn install_shell(root: &Path) {
-    let out = Command::new("ldd").arg("/bin/sh").output().unwrap();
+/// Copy `program` to the path `target` below `root`, and the libraries that it needs to the same
+/// paths below `root`.
+pub fn install_program(root: &Path, program: &Path, target: &str) {
+    let out = Command::new("ldd").arg(program).output().unwrap();
     assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8(out.stdout).unwrap();
     // The vDSO has no path.
     let libraries = text.split_whitespace().filter(|word| word.starts_with('/'));
-    for path in libraries.chain(["/bin/sh"]) {
-        let target = root.join(path.strip_prefix('/').unwrap());
+    let copies = libraries.map(|path| (Path::new(path), path.strip_prefix('/').unwrap()));
+    for (path, target) in copies.chain([(program, target)]) {
+        let target = root.join(target);
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::copy(path, target).unwrap();
     }
@@ -275,7 +277,7 @@ fn install_shell(root: &Path) {
 pub fn fs_setup_failure_never_runs_command(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
     let root = tempfile::tempdir().unwrap();
-    install_shell(root.path());
+    install_program(root.path(), Path::new("/bin/sh"), "bin/sh");
     for dir in ["workspace", "tmp", "dev", "proc"] {
         std::fs::create_dir(root.path().join(dir)).unwrap();
     }

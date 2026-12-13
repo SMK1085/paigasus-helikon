@@ -69,7 +69,7 @@ pub(crate) struct RlimitsWire {
 
 /// The parameters of a probe run.
 ///
-/// PID 1 reads them only after `Go`, when all restrictions are in force. It then does the checks
+/// PID 1 reads them only after `Go`, when all setup steps are done. It then does the checks
 /// before the command. The setup does not depend on them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ProbeWire {

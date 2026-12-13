@@ -1,14 +1,15 @@
 //! The public probe, and the rule that skips the tests on a host without namespaces.
 
-use std::collections::BTreeSet;
-
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
 
 use paigasus_helikon_tools::{
     probe_namespace_mode, NamespaceProbeParams, NamespaceProbeReport, ProbeFailure, SandboxStep,
 };
 
-use crate::e2e::{assert_gone, need_rootfs, run_ok, script, wait_for};
+use crate::e2e::{assert_gone, need_rootfs, run_ok, script, wait_for, wait_for_command};
+use crate::fs::install_program;
 use crate::runner::{skip_or_fail, Ctx, Outcome};
 
 /// The reason why the sandbox tests cannot run here, if there is one.
@@ -47,8 +48,8 @@ fn params(ctx: &Ctx) -> NamespaceProbeParams {
     NamespaceProbeParams::new(ctx.rootfs.as_ref().expect("a rootfs"))
 }
 
-/// The scratch directories of all probes on this host.
-fn scratch_dirs() -> BTreeSet<PathBuf> {
+/// The scratch directories of the probes that use the temporary directory of this process.
+fn scratch_dirs() -> Vec<PathBuf> {
     std::fs::read_dir(std::env::temp_dir())
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -59,12 +60,66 @@ fn scratch_dirs() -> BTreeSet<PathBuf> {
         .collect()
 }
 
+/// Run `body` in a sub-worker that has its own temporary directory. So no other process can make
+/// or delete a scratch directory there.
+///
+/// `name` is the name of a row in [`BODIES`].
+#[track_caller]
+fn in_own_tmp(ctx: &Ctx, name: &str) -> Outcome {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = Command::new(std::env::current_exe().unwrap())
+        .arg("__worker")
+        .arg(ctx.rootfs.as_ref().unwrap())
+        .arg(name)
+        .env("TMPDIR", tmp.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // The line shows that the body ran.
+    assert_eq!(out.stdout, format!("{name} done\n").as_bytes());
+    Outcome::Pass
+}
+
+/// A test in a sub-worker. It panics to fail.
+type Body = fn(&Ctx);
+
+/// The tests that run in a sub-worker.
+const BODIES: &[(&str, Body)] = &[
+    ("probe_passes", passes),
+    ("probe_passes_at_the_last_port", passes_at_the_last_port),
+    ("probe_report_lists_down_interfaces", lists_down_interfaces),
+    ("probe_rootfs_missing_fails", rootfs_missing_fails),
+    (
+        "probe_without_a_shell_fails_at_check_exec",
+        without_a_shell_fails_at_check_exec,
+    ),
+    ("probe_drop_deletes_the_scratch", drop_deletes_the_scratch),
+    (
+        "probe_deadline_during_the_checks",
+        deadline_during_the_checks,
+    ),
+];
+
+/// The sub-worker of [`in_own_tmp`]. It gives `None` when `name` is not in [`BODIES`].
+pub fn worker(rootfs: &str, name: &str) -> Option<i32> {
+    let (_, body) = BODIES.iter().find(|(n, _)| *n == name)?;
+    let ctx = Ctx::new(Some(rootfs.into()), crate::runner::required());
+    assert_eq!(scratch_dirs(), [] as [PathBuf; 0]);
+    body(&ctx);
+    println!("{name} done");
+    Some(0)
+}
+
 /// Run the probe. It must delete its scratch directory.
 #[track_caller]
 fn probe(ctx: &Ctx, params: NamespaceProbeParams) -> NamespaceProbeReport {
-    let before = scratch_dirs();
     let report = ctx.rt.block_on(probe_namespace_mode(params));
-    assert_eq!(scratch_dirs(), before, "{report:?}");
+    assert_eq!(scratch_dirs(), [] as [PathBuf; 0], "{report:?}");
     report
 }
 
@@ -82,7 +137,7 @@ fn failure(ctx: &Ctx, params: NamespaceProbeParams) -> (ProbeFailure, NamespaceP
 pub fn probe_only() -> i32 {
     let rootfs = std::env::var_os("HELIKON_TEST_ROOTFS").expect("HELIKON_TEST_ROOTFS is not set");
     let ctx = Ctx::new(Some(rootfs.into()), true);
-    let report = probe(&ctx, params(&ctx));
+    let report = ctx.rt.block_on(probe_namespace_mode(params(&ctx)));
     println!("{report:#?}");
     i32::from(report.outcome.is_err() || report.proc_available != Some(false))
 }
@@ -102,6 +157,10 @@ fn kernel_landlock_abi() -> i64 {
 
 pub fn probe_passes(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
+    in_own_tmp(ctx, "probe_passes")
+}
+
+fn passes(ctx: &Ctx) {
     let report = probe(ctx, params(ctx));
     assert_eq!(report.outcome, Ok(()), "{report:?}");
     assert!(report.proc_available.is_some(), "{report:?}");
@@ -116,27 +175,33 @@ pub fn probe_passes(ctx: &Ctx) -> Outcome {
         assert!(report.tcp_port_rule, "{report:?}");
         assert!(report.nproc_scoped, "{report:?}");
     }
-    Outcome::Pass
 }
 
 /// The check of the other port uses the port below this one.
 pub fn probe_passes_at_the_last_port(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
+    in_own_tmp(ctx, "probe_passes_at_the_last_port")
+}
+
+fn passes_at_the_last_port(ctx: &Ctx) {
     let mut params = params(ctx);
     params.listener_port = u16::MAX;
     let report = probe(ctx, params);
     assert_eq!(report.outcome, Ok(()), "{report:?}");
-    Outcome::Pass
 }
 
 pub fn probe_report_lists_down_interfaces(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
+    in_own_tmp(ctx, "probe_report_lists_down_interfaces")
+}
+
+fn lists_down_interfaces(ctx: &Ctx) {
     let report = probe(ctx, params(ctx));
     assert_eq!(report.outcome, Ok(()), "{report:?}");
     let mut listed = report.down_interfaces.clone();
     assert!(!listed.iter().any(|name| name == "lo"), "{report:?}");
     if report.proc_available != Some(true) {
-        return Outcome::Pass;
+        return;
     }
     // Two lines of titles, then one line `name: numbers` for each interface.
     let table = run_ok(ctx, "cat /proc/net/dev").stdout;
@@ -147,12 +212,15 @@ pub fn probe_report_lists_down_interfaces(ctx: &Ctx) -> Outcome {
     want.sort_unstable();
     listed.sort_unstable();
     assert_eq!(listed, want);
-    Outcome::Pass
 }
 
 /// Bad parameters give a failed setup step, and no panic.
 pub fn probe_rootfs_missing_fails(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
+    in_own_tmp(ctx, "probe_rootfs_missing_fails")
+}
+
+fn rootfs_missing_fails(ctx: &Ctx) {
     let (e, report) = failure(ctx, NamespaceProbeParams::new("/nonexistent/rootfs"));
     assert_eq!(e.step, SandboxStep::RootBind, "{e:?}");
     assert!(e.detail.contains("/nonexistent/rootfs"), "{e:?}");
@@ -178,16 +246,25 @@ pub fn probe_rootfs_missing_fails(ctx: &Ctx) -> Outcome {
     let mut no_entry = params(ctx);
     no_entry.init_program = Some("/bin/true".into());
     assert_eq!(failure(ctx, no_entry).0.step, SandboxStep::InitHello);
-    Outcome::Pass
+}
+
+/// A root file system with only the mount points.
+fn empty_image() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    for dir in ["workspace", "tmp", "dev", "proc"] {
+        std::fs::create_dir(root.path().join(dir)).unwrap();
+    }
+    root
 }
 
 /// Only the last check needs the files of the image. All others pass before it.
 pub fn probe_without_a_shell_fails_at_check_exec(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
-    let root = tempfile::tempdir().unwrap();
-    for dir in ["workspace", "tmp", "dev", "proc"] {
-        std::fs::create_dir(root.path().join(dir)).unwrap();
-    }
+    in_own_tmp(ctx, "probe_without_a_shell_fails_at_check_exec")
+}
+
+fn without_a_shell_fails_at_check_exec(ctx: &Ctx) {
+    let root = empty_image();
     let (e, report) = failure(ctx, NamespaceProbeParams::new(root.path()));
     assert_eq!(e.step, SandboxStep::CheckExec, "{e:?}");
     assert!(e.detail.contains("127"), "{e:?}");
@@ -196,30 +273,73 @@ pub fn probe_without_a_shell_fails_at_check_exec(ctx: &Ctx) -> Outcome {
     // The setup was complete, so the report has its facts.
     assert!(report.landlock_abi.is_some(), "{report:?}");
     assert!(report.proc_available.is_some(), "{report:?}");
-    Outcome::Pass
 }
 
 /// A dropped future kills the init and deletes the scratch directory.
 pub fn probe_drop_deletes_the_scratch(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
+    in_own_tmp(ctx, "probe_drop_deletes_the_scratch")
+}
+
+fn drop_deletes_the_scratch(ctx: &Ctx) {
     let dir = tempfile::tempdir().unwrap();
     let mut params = params(ctx);
     params.init_program = Some(script(&dir, "sleep 1700"));
-    let before = scratch_dirs();
     ctx.rt.block_on(async {
         tokio::select! {
             report = probe_namespace_mode(params) => panic!("the probe ended: {report:?}"),
             () = async {
                 wait_for("sleep 1700", |_, line| line.trim_end() == "sleep 1700").await;
                 // The control: the scratch exists now, with the workspace and the canary.
-                let new: Vec<_> = scratch_dirs().difference(&before).cloned().collect();
+                let new = scratch_dirs();
                 assert_eq!(new.len(), 1, "{new:?}");
                 assert!(new[0].join("workspace").is_dir());
                 assert!(new[0].join("canary").is_file());
             } => {}
         }
     });
-    assert_eq!(scratch_dirs(), before);
+    assert_eq!(scratch_dirs(), [] as [PathBuf; 0]);
     assert_gone("sleep 1700");
-    Outcome::Pass
+}
+
+/// The shell of the image hangs in the last check. The deadline must end the probe.
+pub fn probe_deadline_during_the_checks(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    in_own_tmp(ctx, "probe_deadline_during_the_checks")
+}
+
+fn deadline_during_the_checks(ctx: &Ctx) {
+    let root = empty_image();
+    install_program(root.path(), Path::new("/bin/sh"), "bin/real-sh");
+    install_program(root.path(), Path::new("/bin/sleep"), "bin/sleep");
+    let shell = root.path().join("bin/sh");
+    std::fs::write(&shell, "#!/bin/real-sh\nexec /bin/sleep 1900\n").unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&shell, mode).unwrap();
+
+    let start = Instant::now();
+    let (report, ()) = ctx.rt.block_on(async {
+        tokio::join!(
+            probe_namespace_mode(NamespaceProbeParams::new(root.path())),
+            async {
+                wait_for_command("/bin/sleep 1900").await;
+                assert_eq!(scratch_dirs().len(), 1);
+                // The limit is 30 s and not a setting. So move the clock of the runtime.
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_secs(31)).await;
+                tokio::time::resume();
+            }
+        )
+    });
+    let e = report.outcome.clone().unwrap_err();
+    assert_eq!(e.step, SandboxStep::InitExited, "{e:?}");
+    assert!(
+        e.detail.contains("deadline passed during the checks"),
+        "{e:?}"
+    );
+    // The setup was complete.
+    assert!(report.landlock_abi.is_some(), "{report:?}");
+    assert!(start.elapsed() < Duration::from_secs(20));
+    assert_eq!(scratch_dirs(), [] as [PathBuf; 0]);
+    assert_gone("/bin/sleep 1900");
 }
