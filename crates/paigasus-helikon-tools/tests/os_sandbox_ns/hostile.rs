@@ -129,9 +129,12 @@ fn result(rc: impl Into<i64>) -> io::Result<i64> {
 }
 
 fn netlink() -> Result<String, String> {
-    // SAFETY: `socket` has no memory-safety preconditions.
-    let rc = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW, libc::NETLINK_ROUTE) };
-    refused("a netlink socket", result(rc), libc::EPERM)?;
+    // The filter refuses `SOCK_RAW` for each family. So only `SOCK_DGRAM` shows the family rule.
+    for (name, kind) in [("raw", libc::SOCK_RAW), ("dgram", libc::SOCK_DGRAM)] {
+        // SAFETY: `socket` has no memory-safety preconditions.
+        let rc = unsafe { libc::socket(libc::AF_NETLINK, kind, libc::NETLINK_ROUTE) };
+        refused(&format!("a netlink {name} socket"), result(rc), libc::EPERM)?;
+    }
     Ok("EPERM".into())
 }
 
