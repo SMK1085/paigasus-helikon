@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- SMA-916 read the body of every HTTP error status except 5xx with a 2 s time limit and a 16 KiB size limit. Before, a stalled or large body of a 400, 401, 403 or similar status held the call. If the read stops, the error comes from the status. A 401 or 403 gives `Refused`, and any other status gives `Other`. The text names the reason: `timeout`, `too_large` or `read_error`. No body text reaches a log line or an error text. A late body adds up to 2 s to each attempt.
+- SMA-916 read the body of every HTTP error status except 5xx with a 2 s time limit and a 16 KiB size limit. Before, a stalled or large body of a 400, 401, 403 or similar status held the call. If the read stops, the error comes from the status. A 401 or 403 gives `Refused`. A 429 and a 402 do not change. Any other status gives `Other`. The text of `Refused` and `Other` names the reason: `timeout`, `too_large` or `read_error`. No body text reaches a log line. A late body adds up to 2 s to each attempt.
 
 ### Upgrade notes
 
