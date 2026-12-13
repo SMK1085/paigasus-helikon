@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- SMA-939 read an HTTP error body with a 2 s time limit and a 16 KiB size limit, also for a 5xx. Before, a stalled or large body held the call. If the read stops, the error comes from the status. The text of `Refused` or `Other` names the reason: `timeout`, `too_large` or `read_error`. No body text reaches a log line. A late body adds up to 2 s to each attempt. A cancel during the read ends the stream with no item.
+
+### Upgrade notes
+
+- SMA-939: a body of more than 16 KiB, or one that takes more than 2 s, loses its message, status and details. An error with `BILLING_DISABLED` then gives `Refused` at a 401 or 403, `RateLimited` at a 429, and `Unavailable` at a 500, 502, 503 or 504. `RetryingModel` retries the last two. A 400 with a context-length message gives `Other`, not `ContextLengthExceeded`.
+- SMA-939: a body read that failed gave an empty message. The text now names the status and the reason. The variant does not change.
+- SMA-939: a body that was too large or late gave its text in the error. The error now holds the status and the reason only.
+
 ## [0.4.6](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-gemini-v0.4.5...paigasus-helikon-providers-gemini-v0.4.6) - 2026-12-13
 
 ### Fixed

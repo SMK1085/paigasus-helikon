@@ -47,6 +47,7 @@
 mod builder;
 mod capabilities;
 mod error;
+mod error_body;
 mod model;
 mod sse;
 mod stream;

@@ -41,14 +41,21 @@
 //! to `ModelError::ContextLengthExceeded`. The quota rules below are checked before
 //! it. Otherwise
 //! HTTP 400, 401, 403, 404 and 413 map to `ModelError::Rejected` with the
-//! status, the error type and the message. The error type `rate_limit_error`
-//! maps to `ModelError::RateLimited` with the `retry-after` value. The error
+//! status, the error type and the message. The error type `rate_limit_error`,
+//! and any other HTTP 429 that no other rule matches, map to
+//! `ModelError::RateLimited` with the `retry-after` value. The error
 //! type `billing_error` at any status, and an `invalid_request_error` (at any status, also in
 //! the stream) with
 //! "credit balance is too low" or "reached your specified API usage limits",
-//! map to `ModelError::QuotaExceeded`. HTTP 500 to 504
-//! and 529 map to `ModelError::Unavailable`. The stop reason `refusal` maps to
+//! map to `ModelError::QuotaExceeded`. HTTP 402 with no error type does too.
+//! The error type `overloaded_error` at any status, and HTTP 500 to 504
+//! and 529, map to `ModelError::Unavailable`. The stop reason `refusal` maps to
 //! `ModelError::Refused`. `RetryingModel` does not retry `Rejected` or `QuotaExceeded`.
+//!
+//! The adapter reads up to 16 KiB of an error body, for up to 2 seconds. If the
+//! body is late, too large or fails to read, the status gives the error. The
+//! text of `Rejected`, `QuotaExceeded` or `Other` then names the status and the
+//! reason.
 //!
 //! One HTTP 400 is an exception. If the API rejects a forced `tool_choice`
 //! (the message contains `type "tool" and "any" are not supported`), the
@@ -117,6 +124,7 @@
 mod builder;
 mod capabilities;
 mod error;
+mod error_body;
 mod fallback;
 mod http;
 #[cfg(test)]

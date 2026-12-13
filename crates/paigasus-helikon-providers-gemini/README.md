@@ -113,6 +113,8 @@ HTTP 429 `RESOURCE_EXHAUSTED` stays `RateLimited`, also when the cause is a quot
 
 An error with the reason `BILLING_DISABLED` gives `QuotaExceeded`. This applies to an HTTP error and to an error in the stream. `RetryingModel` does not retry it.
 
+The adapter reads up to 16 KiB of an error body, for up to 2 s, also for a 5xx. If the body is late, too large or fails to read, the status gives the error. The text of `Refused` or `Other` then names the status and the reason: `timeout`, `too_large` or `read_error`. A 429 gives `RateLimited` with the `Retry-After` value. A 401 or 403 gives `Refused`. A 500, 502, 503 or 504 gives `Unavailable`. Any other status gives `Other`. A cancel during the read ends the stream with no item.
+
 An `error` object can also arrive in an HTTP 200 stream. It gives the same variant as the same error on the HTTP path. No `Finish` event follows it.
 
 ## Links

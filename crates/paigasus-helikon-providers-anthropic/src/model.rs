@@ -12,7 +12,8 @@ use paigasus_helikon_core::{
 };
 
 use crate::builder::{AnthropicModelBuilder, Config};
-use crate::error::{is_forced_choice_rejection, map_error_type, parse_retry_after_ms, SendFailure};
+use crate::error::{failure_from_body, parse_retry_after_ms, SendFailure};
+use crate::error_body::read_limited_body;
 use crate::fallback::send_with_fallback;
 use crate::http::{build_headers, messages_url};
 use crate::policy::{ForcedChoicePolicy, OutputPath};
@@ -52,7 +53,8 @@ impl AnthropicModel {
     }
 }
 
-/// Post one body. A non-success status reads the error body once and gives a `SendFailure`.
+/// Post one body. A non-success status reads the error body once, with a time limit and a size
+/// limit, and gives a `SendFailure`.
 async fn post_once(
     client: reqwest::Client,
     url: String,
@@ -74,36 +76,12 @@ async fn post_once(
         return Ok(response);
     }
     let retry_after_ms = parse_retry_after_ms(response.headers());
-    let body_bytes = response.bytes().await.unwrap_or_default();
-    let parsed: Result<serde_json::Value, _> = serde_json::from_slice(&body_bytes);
-    let (ty, message) = parsed
-        .as_ref()
-        .ok()
-        .map(|v| {
-            let ty = v
-                .get("error")
-                .and_then(|e| e.get("type"))
-                .and_then(|t| t.as_str())
-                .unwrap_or("")
-                .to_owned();
-            let msg = v
-                .get("error")
-                .and_then(|e| e.get("message"))
-                .and_then(|m| m.as_str())
-                .unwrap_or("")
-                .to_owned();
-            (ty, msg)
-        })
-        .unwrap_or_else(|| {
-            (
-                String::new(),
-                String::from_utf8_lossy(&body_bytes).into_owned(),
-            )
-        });
-    Err(SendFailure {
-        forced_choice_rejected: is_forced_choice_rejection(status.as_u16(), &ty, &message),
-        error: map_error_type(Some(status.as_u16()), &ty, &message, retry_after_ms),
-    })
+    let body = read_limited_body(response).await;
+    Err(failure_from_body(
+        status.as_u16(),
+        body.as_deref().map_err(|r| *r),
+        retry_after_ms,
+    ))
 }
 
 #[async_trait]

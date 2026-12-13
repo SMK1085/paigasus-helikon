@@ -105,6 +105,10 @@ const ERROR_BODY_MAX_BYTES: usize = 16 * 1024;
 /// expires, when a read fails, or when the body passes the size limit. Each
 /// of these cases logs one DEBUG line with the status, the reason and the
 /// byte count. No body text reaches the log.
+///
+/// The Anthropic, Gemini and LiteLLM crates each have a copy of this function
+/// and of the two limits, in `src/error_body.rs`. A change of a limit must go
+/// to all four copies.
 async fn read_limited_body(mut response: reqwest::Response) -> Result<Vec<u8>, &'static str> {
     let status = response.status();
     let mut body = Vec::new();
