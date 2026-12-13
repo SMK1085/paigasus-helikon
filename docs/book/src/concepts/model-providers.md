@@ -131,7 +131,7 @@ let model = OpenAiModel::chat("gpt-5-mini").build()?;
 
 The adapter sends each request once and does not retry. HTTP 429 gives `RateLimited`, with the `Retry-After` value when the server sends whole seconds. The codes `insufficient_quota`, `billing_not_active` and `billing_hard_limit_reached` (in `code` or in `type`) and HTTP 402 give `QuotaExceeded`. This applies on the HTTP path and on both streams.
 
-For every error status except 5xx, the adapter reads up to 16 KiB of the body for up to 2 seconds to find the code. If the body is late, too large or fails to read, a 429 gives `RateLimited` and a 402 gives `QuotaExceeded`. A 401 or 403 gives `Refused`, and the reason names why the body was not read. Any other status gives `Other`, and the text names the status and the reason.
+For every error status except 5xx, the adapter reads up to 16 KiB of the body for up to 2 seconds to find the code. If the body is late, too large or fails to read, a 429 gives `RateLimited` and a 402 gives `QuotaExceeded`. A 401 or 403 gives `Refused`, and the reason names why the body was not read. A 401 or 403 body with no `error` object also gives `Refused`. Any other status gives `Other`, and the text names the status and the reason.
 
 Every HTTP 5xx status gives `Unavailable`. To retry these errors, wrap the model in `RetryingModel`. See [Retrying transient errors](#retrying-transient-errors).
 

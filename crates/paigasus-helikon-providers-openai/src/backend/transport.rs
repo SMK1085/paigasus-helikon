@@ -147,13 +147,15 @@ async fn read_limited_body(mut response: reqwest::Response) -> Result<Vec<u8>, &
 /// account-limit code gives `QuotaExceeded`. Any other 429 gives
 /// `RateLimited`, with the `Retry-After` value (whole seconds) from
 /// `headers`. A 402 with no `error` object gives `QuotaExceeded`. A 401 or
-/// 403 with no `error` object gives `Refused`. An unread body gives the same
-/// result as a body with no `error` object, except that a 401 or 403 text
-/// names the reason. For another 4xx status the error text can hold the
-/// server's error message from the JSON error object. A body that is read
-/// and is not that object gives the "malformed" text. An unread body gives
-/// the "body not read" text. A body that is not that object never reaches
-/// the error text. No response body reaches a log line.
+/// 403 with no `error` object gives `Refused`. A 401 or 403 object with no
+/// message gives `Refused` with a fixed reason. For these four statuses, an
+/// unread body gives the same variant as a body with no `error` object.
+///
+/// For another 4xx status the error text can hold the server's error message
+/// from the JSON error object. A body that is read and is not that object
+/// gives the "malformed" text. An unread body gives the "body not read"
+/// text. A body that is not that object never reaches the error text. No
+/// response body reaches a log line.
 pub(crate) fn map_error_status(
     status: reqwest::StatusCode,
     headers: &reqwest::header::HeaderMap,

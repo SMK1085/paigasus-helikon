@@ -28,7 +28,7 @@ const QUOTA_BODY: &str = r#"{"error":{"message":"You exceeded your current quota
 /// The message of `QUOTA_BODY`.
 const QUOTA_MESSAGE: &str = "You exceeded your current quota";
 
-/// The size limit of the 429 body read in the adapter (16 KiB).
+/// The size limit of the error body read in the adapter (16 KiB).
 const LIMIT: usize = 16 * 1024;
 
 fn model(base_url: String) -> OpenAiModel {

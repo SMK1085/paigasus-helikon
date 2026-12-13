@@ -19,8 +19,8 @@ only. This change applies it to each error status whose body is read.
 - The adapter keeps no more than 16 KiB of an error body.
 - When a limit stops the read, the error is mapped from the status.
 - A body that is read in full gives the same `ModelError` as before, with
-  one exception: a 401 or a 403 that the strict parser of today rejects
-  (section 5.3).
+  one exception: a 401 or a 403 that the strict parser of today rejects,
+  or that has an empty message (section 5.3).
 
 ## 3. Non-goals
 
@@ -103,7 +103,7 @@ Today that gives `Other` with the "malformed" text. With a fallback to
 `Refused` only, the server message would be lost, and an account-limit `type`
 would give `Refused` and not `QuotaExceeded`. So 401 and 403 use the branch
 that 429 and 402 use. An object that the strict parser accepts gives the same
-result as before.
+result as before, except that an empty reason becomes text D.
 
 **401 and 403 with a body that has no `error` object.** Today this gives
 `Other`. It becomes `Refused`, because the result must depend on the status
