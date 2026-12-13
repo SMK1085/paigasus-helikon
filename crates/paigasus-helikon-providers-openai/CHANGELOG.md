@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- SMA-916 read the body of every HTTP error status except 5xx with a 2 s time limit and a 16 KiB size limit. Before, a stalled or large body of a 400, 401, 403 or similar status held the call. If the read stops, the error comes from the status. A 401 or 403 gives `Refused`. A 429 and a 402 do not change. Any other status gives `Other`. The text of `Refused` and `Other` names the reason: `timeout`, `too_large` or `read_error`. No body text reaches a log line. A late body adds up to 2 s to each attempt.
+
+### Upgrade notes
+
+- SMA-916: a body read that fails gave `Transport`, and `RetryingModel` retried it. It now gives the error of the status, and `RetryingModel` retries only a 429. A 408, 409 or 425 with a failed body read loses a retry that could succeed.
+- SMA-916: a body of more than 16 KiB, or one that takes more than 2 s, loses its message and its code. A 400 with `context_length_exceeded`, `content_filter` or an account-limit code then gives `Other`.
+- SMA-916: a 401 or 403 with no `error` object gave `Other`. It now gives `Refused`. A 401 or 403 with an integer `code` now gives the result of the classifier, and not `Other`.
+
 ## [0.6.4](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.3...paigasus-helikon-providers-openai-v0.6.4) - 2026-12-13
 
 ### Fixed

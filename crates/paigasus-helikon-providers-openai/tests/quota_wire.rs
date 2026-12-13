@@ -11,16 +11,16 @@
 
 use std::time::{Duration, Instant};
 
-use futures_util::StreamExt;
-use paigasus_helikon_core::{
-    CancellationToken, ContentPart, Item, Model, ModelError, ModelEvent, ModelRequest,
-};
+use paigasus_helikon_core::ModelError;
 use paigasus_helikon_providers_openai::OpenAiModel;
 use paigasus_helikon_runtime_tokio::{RetryPolicy, RetryingModel};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::AsyncWriteExt;
+use tokio::net::TcpListener;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
+
+mod common;
+use common::{accept_request, first_item, padded_json_body};
 
 /// The quota body. HAND-AUTHORED after the OpenAI error object.
 const QUOTA_BODY: &str = r#"{"error":{"message":"You exceeded your current quota","type":"insufficient_quota","param":null,"code":"insufficient_quota"}}"#;
@@ -28,18 +28,8 @@ const QUOTA_BODY: &str = r#"{"error":{"message":"You exceeded your current quota
 /// The message of `QUOTA_BODY`.
 const QUOTA_MESSAGE: &str = "You exceeded your current quota";
 
-/// The size limit of the 429 body read in the adapter (16 KiB).
+/// The size limit of the error body read in the adapter (16 KiB).
 const LIMIT: usize = 16 * 1024;
-
-fn request() -> ModelRequest {
-    let mut req = ModelRequest::new();
-    req.messages = vec![Item::UserMessage {
-        content: vec![ContentPart::Text {
-            text: "hi".to_owned(),
-        }],
-    }];
-    req
-}
 
 fn model(base_url: String) -> OpenAiModel {
     OpenAiModel::chat("gpt-4o")
@@ -47,15 +37,6 @@ fn model(base_url: String) -> OpenAiModel {
         .base_url(base_url)
         .build()
         .unwrap()
-}
-
-/// Invoke `model` and return the first stream item. An `Err` from `invoke`
-/// itself is returned as that item.
-async fn first_item<M: Model>(model: &M) -> Result<ModelEvent, ModelError> {
-    match model.invoke(request(), CancellationToken::new()).await {
-        Err(e) => Err(e),
-        Ok(mut s) => s.next().await.expect("stream not empty"),
-    }
 }
 
 /// Serve one response with `status`, `body` and an optional `Retry-After`.
@@ -136,56 +117,19 @@ async fn empty_429_body_keeps_retry_after() {
     assert_rate_limited(&e, Some(5000));
 }
 
-/// `QUOTA_BODY` padded with spaces inside the JSON to exactly `len` bytes.
-fn padded_quota_body(len: usize) -> Vec<u8> {
-    let head = &QUOTA_BODY[..QUOTA_BODY.len() - 1];
-    let pad = len - QUOTA_BODY.len();
-    let body = format!("{head}{}}}", " ".repeat(pad));
-    assert_eq!(body.len(), len);
-    body.into_bytes()
-}
-
 /// The size limit: a body of exactly 16 384 bytes is read, a body of
 /// 16 385 bytes is not.
 #[tokio::test]
 async fn body_at_limit_is_read_and_one_byte_more_is_not() {
-    let at = padded_quota_body(LIMIT);
+    let at = padded_json_body(QUOTA_BODY, LIMIT);
     assert_eq!(at.len(), 16_384);
     let e = first_item_from(429, &at, None).await;
     assert_quota(&e, QUOTA_MESSAGE);
 
-    let over = padded_quota_body(LIMIT + 1);
+    let over = padded_json_body(QUOTA_BODY, LIMIT + 1);
     assert_eq!(over.len(), 16_385);
     let e = first_item_from(429, &over, None).await;
     assert_rate_limited(&e, None);
-}
-
-/// Accept one connection and read the whole request (head and body).
-/// Source: the request read of `tests/responses_transport_error.rs`.
-async fn accept_request(listener: TcpListener) -> TcpStream {
-    let (mut sock, _) = listener.accept().await.unwrap();
-    let mut buf = Vec::new();
-    let mut tmp = [0u8; 4096];
-    let head_end = loop {
-        let n = sock.read(&mut tmp).await.unwrap();
-        assert!(n > 0, "client closed before the request head ended");
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos + 4;
-        }
-    };
-    let head = String::from_utf8_lossy(&buf[..head_end]).to_ascii_lowercase();
-    let content_length: usize = head
-        .lines()
-        .find_map(|l| l.strip_prefix("content-length:"))
-        .map(|v| v.trim().parse().unwrap())
-        .unwrap_or(0);
-    while buf.len() < head_end + content_length {
-        let n = sock.read(&mut tmp).await.unwrap();
-        assert!(n > 0, "client closed before the request body ended");
-        buf.extend_from_slice(&tmp[..n]);
-    }
-    sock
 }
 
 /// A chunked quota body in 1-byte to 8-byte chunks is read whole.
@@ -194,7 +138,7 @@ async fn chunked_quota_body_is_read_whole() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        let mut sock = accept_request(listener).await;
+        let mut sock = accept_request(&listener).await;
         sock.write_all(
             b"HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\n\r\n",
         )
@@ -234,7 +178,7 @@ async fn stalled_quota_body_falls_back_fast() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        let mut sock = accept_request(listener).await;
+        let mut sock = accept_request(&listener).await;
         sock.write_all(
             b"HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\ncontent-length: 4096\r\n\r\n",
         )
@@ -266,7 +210,7 @@ async fn stalled_payment_required_body_gives_quota_exceeded() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        let mut sock = accept_request(listener).await;
+        let mut sock = accept_request(&listener).await;
         sock.write_all(
             b"HTTP/1.1 402 Payment Required\r\ncontent-type: application/json\r\ncontent-length: 4096\r\n\r\n",
         )

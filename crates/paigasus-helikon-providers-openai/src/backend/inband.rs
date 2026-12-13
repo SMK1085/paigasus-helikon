@@ -140,7 +140,7 @@ mod tests {
             let http = map_error_status(
                 status,
                 &HeaderMap::new(),
-                format!("{{\"error\":{e}}}").as_bytes(),
+                Ok(format!("{{\"error\":{e}}}").as_bytes()),
             );
             assert_eq!(model_error_kind(&stream), *expected, "stream kind for {e}");
             assert_eq!(model_error_kind(&http), *expected, "http kind for {e}");
