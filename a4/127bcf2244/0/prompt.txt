@@ -1,0 +1,7 @@
+<task-notification>
+<task-id>b4vqrgmuy</task-id>
+<tool-use-id>toolu_019dpWKZktZ18to8nPQnnr5w</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-smaschek-dev-paigasus-paigasus-helikon--claude-worktrees-sma-920-namespace-mode/84aa4dd9-088c-4a1d-8b70-28bf94447948/tasks/b4vqrgmuy.output</output-file>
+<status>completed</status>
+<summary>Background command "Compile the crate and its tests for Windows in a container" completed (exit code 0)</summary>
+</task-notification>
