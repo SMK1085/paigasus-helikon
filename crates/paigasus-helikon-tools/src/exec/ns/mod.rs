@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub(crate) mod channel;
+pub(crate) mod init;
 pub(crate) mod protocol;
 pub(crate) mod relay;
 pub(crate) mod seccomp;
@@ -25,12 +26,17 @@ use paigasus_helikon_core::ToolError;
 use tokio::sync::Semaphore;
 
 use super::os_sandbox::{add_fixed_env, probe_landlock};
+use super::sandbox_init::SANDBOX_INIT_ARG;
 use super::{
-    ExecConfig, ExecOutput, ExecRequest, ExecutionBackend, Isolation, OsSandboxError,
-    ResourceLimits, SandboxGuarantees, DEFAULT_MAX_OUTPUT, DEFAULT_TIMEOUT,
+    spawn_prepared, ExecConfig, ExecOutput, ExecRequest, ExecutionBackend, GroupMode, Isolation,
+    OsSandboxError, ResourceLimits, SandboxGuarantees, SpawnHooks, DEFAULT_MAX_OUTPUT,
+    DEFAULT_TIMEOUT,
 };
 use crate::sandbox::Sandbox;
-use relay::RelaySettings;
+use channel::{check_listener_fd, os_error, WorkerChannel};
+use protocol::{InitConfig, InitMsg, RlimitsWire, PROTOCOL};
+use relay::{start_relay, RelayHandle, RelaySettings};
+use step::StepError;
 
 pub use relay::RelayConnector;
 pub use step::{NamespaceSetupError, SandboxStep};
@@ -41,6 +47,9 @@ const SELF_EXE: &str = "/proc/self/exe";
 const MOUNT_POINTS: [&str; 4] = ["workspace", "tmp", "dev", "proc"];
 /// The largest value of `max_relay_connections`.
 const MAX_RELAY_CONNECTIONS: usize = 1024;
+/// The longest command, in bytes. `execve` refuses a longer string (`MAX_ARG_STRLEN`, which also
+/// counts the NUL byte).
+const MAX_COMMAND_LEN: usize = 131_071;
 
 /// The checked settings that a run sends to the init or uses for the relay.
 pub(crate) struct NsSettings {
@@ -521,10 +530,26 @@ pub(crate) struct NamespacedBackend {
 
 #[async_trait]
 impl ExecutionBackend for NamespacedBackend {
-    async fn run(&self, _req: ExecRequest) -> Result<ExecOutput, ToolError> {
-        Err(ToolError::Other(anyhow::anyhow!(
-            "the namespace mode is not implemented"
-        )))
+    async fn run(&self, req: ExecRequest) -> Result<ExecOutput, ToolError> {
+        // step 1
+        self.check_request(&req.command)?;
+        // step 2
+        let mut hooks = RunHooks::new(self, self.init_config(&req.command)).map_err(log_error)?;
+        // step 3
+        let high = hooks.child_fds.as_ref().expect("a new value has the fds");
+        let high = high
+            .dup_high()
+            .map_err(|e| log_error(os_error(SandboxStep::InitHello, "F_DUPFD_CLOEXEC", &e)))?;
+        let mut init = tokio::process::Command::new(&self.settings.init_program);
+        init.arg(SANDBOX_INIT_ARG);
+        spawn_prepared(&self.cfg, init, GroupMode::NewSession, &mut hooks, |cmd| {
+            // SAFETY: the hook runs in the forked child before `exec`. It calls only `dup2`,
+            // which is async-signal-safe, and reads `errno`. It does not allocate or lock.
+            unsafe {
+                cmd.pre_exec(move || high.install());
+            }
+        })
+        .await
     }
 
     fn guarantees(&self) -> SandboxGuarantees {
@@ -537,13 +562,271 @@ impl ExecutionBackend for NamespacedBackend {
     }
 }
 
+impl NamespacedBackend {
+    /// Refuse what `execve` in the sandbox cannot take.
+    fn check_request(&self, command: &str) -> Result<(), ToolError> {
+        let denied = |reason: String| Err(ToolError::Denied { reason });
+        if command.len() > MAX_COMMAND_LEN {
+            return denied(format!(
+                "the command is longer than {MAX_COMMAND_LEN} bytes"
+            ));
+        }
+        if command.contains('\0') {
+            return denied("the command has a NUL byte".into());
+        }
+        let has_nul = |s: &OsString| s.as_bytes().contains(&0);
+        if let Some((name, _)) = self
+            .settings
+            .fixed_env
+            .iter()
+            .find(|(name, value)| has_nul(name) || has_nul(value))
+        {
+            return Err(ToolError::Other(anyhow::anyhow!(
+                "the fixed environment variable {name:?} has a NUL byte"
+            )));
+        }
+        Ok(())
+    }
+
+    /// The configuration frame for one command.
+    fn init_config(&self, command: &str) -> InitConfig {
+        let bytes = |path: &Path| path.as_os_str().as_bytes().to_vec();
+        let s = &self.settings;
+        InitConfig {
+            protocol: PROTOCOL,
+            command: command.as_bytes().to_vec(),
+            fixed_env: s
+                .fixed_env
+                .iter()
+                .map(|(name, value)| (name.as_bytes().to_vec(), value.as_bytes().to_vec()))
+                .collect(),
+            rootfs_dir: bytes(&s.rootfs_dir),
+            workspace: bytes(&s.workspace),
+            file_binds: s
+                .file_binds
+                .iter()
+                .map(|(src, dst)| (bytes(src), bytes(dst)))
+                .collect(),
+            tmp_size_bytes: s.tmp_size_bytes,
+            listener_port: s.listener_port,
+            // `build()` limits the value to 1024.
+            max_relay_connections: s.max_relay_connections as u32,
+            max_processes: s.max_processes,
+            rlimits: RlimitsWire {
+                cpu_seconds: s.limits.cpu_seconds,
+                file_size_bytes: s.limits.file_size_bytes,
+                address_space_bytes: s.limits.address_space_bytes,
+            },
+            // The kernel checks an id map against the effective ids.
+            // SAFETY: both calls have no preconditions.
+            outer_uid: unsafe { libc::geteuid() },
+            // SAFETY: as above.
+            outer_gid: unsafe { libc::getegid() },
+            probe: None,
+        }
+    }
+}
+
+/// Log a setup failure, and make the error for the caller. Only the log has the detail.
+fn log_error(e: StepError) -> ToolError {
+    tracing::warn!(
+        target: "paigasus::tools::exec",
+        step = %e.step,
+        errno = ?e.errno,
+        detail = %e.detail,
+        "the namespace sandbox setup failed"
+    );
+    ToolError::Other(anyhow::Error::new(NamespaceSetupError::from(e)))
+}
+
+/// Duplicate `fd` to the lowest free number from 10, with close-on-exec.
+///
+/// The init uses the fixed numbers 3 to 5. So a later `dup2` or `dup3` to one of them cannot
+/// close this copy.
+pub(crate) fn dup_high(fd: &OwnedFd) -> io::Result<OwnedFd> {
+    // SAFETY: `F_DUPFD_CLOEXEC` takes an integer.
+    let new = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
+    if new < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call gave a new fd that nothing else owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(new) })
+}
+
+/// Make two connected fds with `make`. It gets a place for both, and returns 0 for success.
+pub(crate) fn fd_pair(
+    make: impl FnOnce(*mut libc::c_int) -> libc::c_int,
+) -> io::Result<(OwnedFd, OwnedFd)> {
+    let mut fds = [-1; 2];
+    if make(fds.as_mut_ptr()) != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call gave two new fds that nothing else owns.
+    Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
+}
+
+/// The two fds that the init gets from the worker.
+struct ChildFds {
+    /// The init end of the control socket. It is a blocking socket.
+    control: OwnedFd,
+    /// The read end of the lifeline pipe.
+    lifeline: OwnedFd,
+}
+
+impl ChildFds {
+    fn dup_high(&self) -> io::Result<Self> {
+        Ok(Self {
+            control: dup_high(&self.control)?,
+            lifeline: dup_high(&self.lifeline)?,
+        })
+    }
+
+    /// Put the fds at the numbers that the init uses, without close-on-exec.
+    ///
+    /// `self` must come from [`dup_high`](Self::dup_high). Then no source is also a target.
+    /// The function is async-signal-safe.
+    fn install(&self) -> io::Result<()> {
+        for (from, to) in [
+            (&self.control, init::CONTROL_FD),
+            (&self.lifeline, init::LIFELINE_FD),
+        ] {
+            // SAFETY: `dup2` has no memory-safety preconditions. This is the forked child before
+            // `exec`, so no Rust value there uses the old fd of the number again.
+            if unsafe { libc::dup2(from.as_raw_fd(), to) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The worker side of one run. A drop stops the relay and closes the lifeline.
+struct RunHooks<'a> {
+    backend: &'a NamespacedBackend,
+    config: InitConfig,
+    /// The originals of the init's fds, until the spawn is done. They keep the numbers 3 and 4
+    /// in use, so that the spawn itself does not use these numbers.
+    child_fds: Option<ChildFds>,
+    /// The worker end of the control socket, until the setup starts.
+    control: Option<OwnedFd>,
+    /// Nobody writes to the lifeline. Stage 1 ends the sandbox when it reads EOF.
+    _lifeline: OwnedFd,
+    relay: Option<RelayHandle>,
+    /// The step that the setup reached.
+    reached: SandboxStep,
+}
+
+impl<'a> RunHooks<'a> {
+    fn new(backend: &'a NamespacedBackend, config: InitConfig) -> Result<Self, StepError> {
+        let failed =
+            |what: &'static str| move |e: io::Error| os_error(SandboxStep::InitHello, what, &e);
+        let kind = libc::SOCK_STREAM | libc::SOCK_CLOEXEC;
+        // SAFETY: `fd_pair` gives a place for two fds.
+        let (control, init_control) =
+            fd_pair(|fds| unsafe { libc::socketpair(libc::AF_UNIX, kind, 0, fds) })
+                .map_err(failed("socketpair"))?;
+        // SAFETY: as above.
+        let (init_lifeline, lifeline) = fd_pair(|fds| unsafe { libc::pipe2(fds, libc::O_CLOEXEC) })
+            .map_err(failed("lifeline pipe"))?;
+        Ok(Self {
+            backend,
+            config,
+            child_fds: Some(ChildFds {
+                control: init_control,
+                lifeline: init_lifeline,
+            }),
+            control: Some(control),
+            _lifeline: lifeline,
+            relay: None,
+            reached: SandboxStep::InitHello,
+        })
+    }
+
+    /// Steps 5 to 7: the frames, the check of the listener, and the relay.
+    async fn set_up(&mut self) -> Result<(), StepError> {
+        let control = self.control.take().expect("the setup runs one time");
+        let mut channel = WorkerChannel::new(control)?;
+        channel.recv_hello().await?;
+
+        self.reached = SandboxStep::Protocol;
+        if let Err(e) = channel.send_config(&self.config).await {
+            // The init can fail before it reads the whole frame. Its report is in the socket then.
+            if e.step == SandboxStep::InitExited {
+                if let Ok((InitMsg::Failed(failed), _)) = channel.recv_init_msg().await {
+                    return Err(failed.into());
+                }
+            }
+            return Err(e);
+        }
+
+        self.reached = SandboxStep::InitExited;
+        let listener = match channel.recv_init_msg().await? {
+            (InitMsg::Ready(_), Some(listener)) => listener,
+            (InitMsg::Failed(failed), _) => return Err(failed.into()),
+            (InitMsg::Ready(_), None) => {
+                return Err(StepError::new(SandboxStep::FdHandoff, "no listener fd"))
+            }
+        };
+        let settings = &self.backend.settings;
+        check_listener_fd(&listener, settings.listener_port)?;
+
+        // The command starts after this byte, so every check comes before it.
+        self.reached = SandboxStep::Go;
+        channel.send_go().await?;
+        drop(channel);
+        let relay = start_relay(
+            listener,
+            self.backend.permits.clone(),
+            self.backend.connector.clone(),
+            settings.relay,
+        )
+        .map_err(|e| os_error(SandboxStep::FdHandoff, "cannot start the relay", &e))?;
+        self.relay = Some(relay);
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl SpawnHooks for RunHooks<'_> {
+    fn spawn_failed(&mut self, error: io::Error) -> ToolError {
+        log_error(os_error(
+            SandboxStep::InitHello,
+            "cannot start the init program",
+            &error,
+        ))
+    }
+
+    async fn after_spawn(&mut self) -> Result<(), ToolError> {
+        // While this process holds a copy, the control socket never gives EOF.
+        self.child_fds = None;
+        self.set_up().await.map_err(log_error)
+    }
+
+    fn setup_timed_out(&mut self) -> ToolError {
+        log_error(StepError::new(
+            self.reached,
+            "the deadline came before the end of the setup",
+        ))
+    }
+
+    fn after_wait(&mut self) {
+        // step 8
+        if let Some(relay) = self.relay.take() {
+            relay.stop();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::net::TcpListener;
     use std::os::unix::fs::{symlink, PermissionsExt};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::super::OsSandboxBackend;
+    use super::channel::InitChannel;
+    use super::protocol::{Failed, Hello, Ready};
     use super::*;
 
     /// A rootfs that obeys all rules, with a workspace and a bind source next to it.
@@ -1048,6 +1331,103 @@ mod tests {
             ("A".into(), "2".into()),
         ];
         assert_eq!(b.settings.fixed_env, want);
+    }
+
+    /// The worker side of a run, and the init end of its control socket.
+    fn hooks(backend: &NamespacedBackend) -> (RunHooks<'_>, InitChannel) {
+        let hooks = RunHooks::new(backend, backend.init_config("true")).unwrap();
+        let control = &hooks.child_fds.as_ref().unwrap().control;
+        let init = InitChannel::new(control.try_clone().unwrap());
+        (hooks, init)
+    }
+
+    #[track_caller]
+    fn setup_step(error: ToolError) -> SandboxStep {
+        let ToolError::Other(e) = error else {
+            panic!("not a setup error: {error}");
+        };
+        e.downcast::<NamespaceSetupError>().unwrap().step
+    }
+
+    fn ready() -> InitMsg {
+        InitMsg::Ready(Ready {
+            proc_available: false,
+            landlock_abi: 0,
+            tcp_port_rule: false,
+            nproc_scoped: false,
+        })
+    }
+
+    /// The command starts after `Go`. So the init must not get it for a wrong listener.
+    #[tokio::test]
+    async fn only_a_checked_listener_gets_go() {
+        if skip_as_root() {
+            return;
+        }
+        let right = TcpListener::bind("127.0.0.1:0").unwrap();
+        let wrong = TcpListener::bind("127.0.0.1:0").unwrap();
+        let backend = Fixture::new()
+            .builder()
+            .listener_port(right.local_addr().unwrap().port())
+            .into_backend()
+            .unwrap_or_else(|e| panic!("{e}"));
+        for (listener, accepted) in [(right, true), (wrong, false)] {
+            let (mut hooks, mut init) = hooks(&backend);
+            let init = std::thread::spawn(move || {
+                init.send(&Hello::current(), None).unwrap();
+                init.recv_config().unwrap();
+                init.send(&ready(), Some(listener.as_fd())).unwrap();
+                init.recv_go().is_ok()
+            });
+            let result = hooks.after_spawn().await;
+            assert_eq!(hooks.relay.is_some(), accepted);
+            assert_eq!(init.join().unwrap(), accepted, "the Go byte");
+            match result {
+                Ok(()) => assert!(accepted),
+                Err(e) => assert_eq!(setup_step(e), SandboxStep::FdHandoff),
+            }
+        }
+    }
+
+    /// The init can fail and end before it reads the configuration. Its report must not be lost.
+    #[tokio::test]
+    async fn an_early_failure_keeps_its_step() {
+        if skip_as_root() {
+            return;
+        }
+        let backend = Fixture::new().builder().into_backend();
+        let backend = backend.unwrap_or_else(|e| panic!("{e}"));
+        let (mut hooks, mut init) = hooks(&backend);
+        init.send(&Hello::current(), None).unwrap();
+        let failed = Failed::from(StepError::new(SandboxStep::Tmp, "early"));
+        init.send(&InitMsg::Failed(failed), None).unwrap();
+        drop(init);
+        let error = hooks.after_spawn().await.unwrap_err();
+        assert_eq!(setup_step(error), SandboxStep::Tmp);
+    }
+
+    /// The error of a deadline names the step that the setup reached.
+    #[tokio::test]
+    async fn a_deadline_names_the_reached_step() {
+        if skip_as_root() {
+            return;
+        }
+        let backend = Fixture::new().builder().into_backend();
+        let backend = backend.unwrap_or_else(|e| panic!("{e}"));
+        for (with_hello, step) in [
+            (false, SandboxStep::InitHello),
+            (true, SandboxStep::InitExited),
+        ] {
+            let (mut hooks, mut init) = hooks(&backend);
+            if with_hello {
+                init.send(&Hello::current(), None).unwrap();
+            }
+            let limit = Duration::from_millis(500);
+            tokio::time::timeout(limit, hooks.after_spawn())
+                .await
+                .expect_err("the init does not answer");
+            assert_eq!(setup_step(hooks.setup_timed_out()), step);
+        }
     }
 
     /// The init starts in the workspace, which a command can write. So a relative path must

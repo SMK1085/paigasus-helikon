@@ -35,7 +35,7 @@ const fn cmsg_space(fds: usize) -> usize {
 }
 
 /// Make a [`StepError`] from an OS error.
-fn os_error(step: SandboxStep, what: &str, e: &io::Error) -> StepError {
+pub(crate) fn os_error(step: SandboxStep, what: &str, e: &io::Error) -> StepError {
     StepError {
         step,
         errno: e.raw_os_error(),
@@ -479,7 +479,7 @@ impl InitChannel {
 }
 
 /// Read an integer socket option of level `SOL_SOCKET`.
-fn socket_option(fd: &OwnedFd, option: libc::c_int) -> io::Result<libc::c_int> {
+pub(crate) fn socket_option(fd: BorrowedFd<'_>, option: libc::c_int) -> io::Result<libc::c_int> {
     let mut value: libc::c_int = 0;
     let mut len = size_of::<libc::c_int>() as libc::socklen_t;
     // SAFETY: the pointers are to `value` and `len`, and `len` is the size of `value`.
@@ -531,7 +531,7 @@ pub(crate) fn check_listener_fd(fd: &OwnedFd, port: u16) -> Result<(), StepError
     ];
     let mut faults = Vec::new();
     for (name, option, want) in options {
-        let got = socket_option(fd, option).map_err(|e| os_error(step, name, &e))?;
+        let got = socket_option(fd.as_fd(), option).map_err(|e| os_error(step, name, &e))?;
         if got != want {
             faults.push(format!("{name} is {got}, not {want}"));
         }

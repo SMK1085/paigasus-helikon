@@ -1,0 +1,545 @@
+//! Commands that run in the sandbox through the public API.
+
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixDatagram;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use paigasus_helikon_core::ToolError;
+use paigasus_helikon_tools::{
+    ExecOutput, ExecRequest, ExecutionBackend, NamespaceBuilder, NamespaceSetupError,
+    OsSandboxBackend, Sandbox, SandboxStep, SANDBOX_INIT_ARG,
+};
+use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
+
+use crate::hostile;
+use crate::runner::{skip_or_fail, Ctx, Outcome};
+
+/// The `PATH` in the sandbox.
+const PATH: &str = "/usr/bin:/bin";
+/// The port of the relay listener.
+const PORT: u16 = 3128;
+
+/// Return from the test when there is no root filesystem.
+macro_rules! need_rootfs {
+    ($ctx:expr) => {
+        if $ctx.rootfs.is_none() {
+            return skip_or_fail($ctx, "HELIKON_TEST_ROOTFS is not set");
+        }
+    };
+}
+
+/// The shell command that runs one hostile check in the sandbox.
+///
+/// The first call copies this test binary to `helper/hostile` in the root filesystem.
+pub fn hostile_cmd(ctx: &Ctx, check: &str) -> String {
+    static COPY: OnceLock<PathBuf> = OnceLock::new();
+    let path = COPY.get_or_init(|| {
+        let helper = ctx.rootfs.as_ref().expect("a rootfs").join("helper");
+        let new = helper.join("hostile.new");
+        std::fs::copy(std::env::current_exe().unwrap(), &new).expect("copy the test binary");
+        let path = helper.join("hostile");
+        std::fs::rename(&new, &path).unwrap();
+        path
+    });
+    format!("{} __hostile {check}", path.display())
+}
+
+/// A builder with a new workspace and a connector whose peer returns all bytes.
+///
+/// The caller keeps the `TempDir`.
+pub fn ns_backend(ctx: &Ctx) -> (NamespaceBuilder, TempDir) {
+    let ws = tempfile::tempdir().unwrap();
+    let builder = OsSandboxBackend::namespaced(
+        Sandbox::open(ws.path()).unwrap(),
+        ctx.rootfs.as_ref().expect("a rootfs"),
+    )
+    .connector(Arc::new(|| async {
+        let (ours, theirs) = UnixStream::pair()?;
+        tokio::spawn(echo(theirs));
+        Ok(ours)
+    }))
+    .fixed_env([("PATH", PATH)]);
+    (builder, ws)
+}
+
+async fn echo(mut stream: UnixStream) {
+    let mut buf = [0u8; 1024];
+    while let Ok(n @ 1..) = stream.read(&mut buf).await {
+        if stream.write_all(&buf[..n]).await.is_err() {
+            return;
+        }
+    }
+}
+
+type Backend = Arc<dyn ExecutionBackend>;
+
+fn build(builder: NamespaceBuilder) -> Backend {
+    builder.build().unwrap_or_else(|e| panic!("build: {e}"))
+}
+
+fn run(ctx: &Ctx, backend: &Backend, command: &str) -> Result<ExecOutput, ToolError> {
+    ctx.rt.block_on(backend.run(ExecRequest::new(command)))
+}
+
+/// Run `command` with the default settings. The setup must succeed.
+#[track_caller]
+fn run_ok(ctx: &Ctx, command: &str) -> ExecOutput {
+    let (builder, _ws) = ns_backend(ctx);
+    run(ctx, &build(builder), command).unwrap_or_else(|e| panic!("run: {e:?}"))
+}
+
+/// Run a hostile check with the default settings. It must exit with 0.
+#[track_caller]
+fn hostile_ok(ctx: &Ctx, check: &str) -> String {
+    let out = run_ok(ctx, &hostile_cmd(ctx, check));
+    assert_eq!(out.exit_code, Some(0), "{out:?}");
+    out.stdout
+}
+
+/// The setup error of a failed run. Its text must show only the step.
+#[track_caller]
+fn setup_error(result: Result<ExecOutput, ToolError>) -> NamespaceSetupError {
+    match result {
+        Err(ToolError::Other(e)) => {
+            let text = format!("{e:#}");
+            let e: NamespaceSetupError = e.downcast().expect("a NamespaceSetupError");
+            assert_eq!(
+                text,
+                format!("namespace sandbox setup failed at {}", e.step)
+            );
+            e
+        }
+        other => panic!("expected a setup error, got {other:?}"),
+    }
+}
+
+/// Write an executable script outside the workspace.
+fn script(dir: &TempDir, body: &str) -> PathBuf {
+    let path = dir.path().join("init");
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// The live processes as `(pid, command line)`.
+fn processes() -> Vec<(i32, String)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
+            continue;
+        };
+        // A process can end during the scan. A zombie has an empty command line.
+        if let Ok(raw) = std::fs::read(entry.path().join("cmdline")) {
+            let line = String::from_utf8_lossy(&raw).replace('\0', " ");
+            if !line.is_empty() {
+                found.push((pid, line));
+            }
+        }
+    }
+    found
+}
+
+/// The live processes with `text` in the command line.
+fn matching(text: &str) -> Vec<(i32, String)> {
+    let mut found = processes();
+    found.retain(|(_, line)| line.contains(text));
+    found
+}
+
+/// Wait until a process has `text` in its command line. Without this, a test that expects "no
+/// process" also passes when the command never ran.
+async fn wait_for_process(text: &str) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while matching(text).is_empty() {
+        assert!(Instant::now() < end, "`{text}` did not start");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// No process may have `text` in its command line within 2 s.
+#[track_caller]
+fn assert_gone(text: &str) {
+    let end = Instant::now() + Duration::from_secs(2);
+    loop {
+        let left = matching(text);
+        if left.is_empty() {
+            return;
+        }
+        assert!(Instant::now() < end, "still alive: {left:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn parent_of(pid: i32) -> Option<i32> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let line = status.lines().find_map(|l| l.strip_prefix("PPid:"))?;
+    line.trim().parse().ok()
+}
+
+fn kill(pid: i32) {
+    // SAFETY: `kill` has no memory-safety preconditions.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+}
+
+pub fn e2e_exit_code_and_output(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    let out = run_ok(ctx, "echo out; echo err >&2; exit 7");
+    assert_eq!(out.stdout, "out\n");
+    assert_eq!(out.stderr, "err\n");
+    assert_eq!(out.exit_code, Some(7));
+    assert!(!out.timed_out);
+    Outcome::Pass
+}
+
+pub fn e2e_signal_death_has_no_exit_code(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    for signal in ["KILL", "TERM", "SEGV", "PIPE"] {
+        let out = run_ok(ctx, &format!("echo before; kill -{signal} $$"));
+        assert_eq!(out.stdout, "before\n", "{signal}");
+        assert_eq!(out.exit_code, None, "{signal}");
+        assert!(!out.timed_out, "{signal}");
+    }
+    Outcome::Pass
+}
+
+pub fn e2e_timeout_kills_setsid_background(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    let (builder, _ws) = ns_backend(ctx);
+    let backend = build(builder.timeout(Duration::from_secs(1)));
+    let req = ExecRequest::new("setsid sleep 1000 & sleep 1000");
+    let (out, ()) = ctx
+        .rt
+        .block_on(async { tokio::join!(backend.run(req), wait_for_process("sleep 1000")) });
+    let out = out.unwrap_or_else(|e| panic!("run: {e:?}"));
+    assert!(out.timed_out);
+    assert_eq!(out.exit_code, None);
+    assert_gone("sleep 1000");
+    Outcome::Pass
+}
+
+pub fn e2e_future_drop_kills_sandbox(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    let (builder, _ws) = ns_backend(ctx);
+    let backend = build(builder);
+    ctx.rt.block_on(async {
+        tokio::select! {
+            out = backend.run(ExecRequest::new("setsid sleep 1500 & sleep 1500")) => {
+                panic!("the command must still run: {out:?}")
+            }
+            () = async {
+                wait_for_process("sleep 1500").await;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            } => {}
+        }
+    });
+    assert_gone("sleep 1500");
+    Outcome::Pass
+}
+
+pub fn e2e_id_is_1000(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    assert_eq!(run_ok(ctx, "id -u; id -g").stdout, "1000\n1000\n");
+    Outcome::Pass
+}
+
+pub fn e2e_uts_hostname(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    assert_ne!(hostile::nodename(), "sandbox");
+    assert_eq!(hostile_ok(ctx, "uname"), "sandbox\n");
+    // The step changed only the name in the sandbox.
+    assert_ne!(hostile::nodename(), "sandbox");
+    Outcome::Pass
+}
+
+/// A SysV segment that a drop removes.
+struct Segment(libc::c_int);
+
+impl Drop for Segment {
+    fn drop(&mut self) {
+        // SAFETY: `IPC_RMID` does not use the buffer argument.
+        unsafe { libc::shmctl(self.0, libc::IPC_RMID, std::ptr::null_mut()) };
+    }
+}
+
+pub fn e2e_ipc_isolated(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    let key = 0x4845_0000 | (std::process::id() as libc::key_t & 0xffff);
+    // SAFETY: `shmget` has no memory-safety preconditions.
+    let id = unsafe { libc::shmget(key, 4096, libc::IPC_CREAT | libc::IPC_EXCL | 0o600) };
+    assert!(id >= 0, "shmget: {}", std::io::Error::last_os_error());
+    let _segment = Segment(id);
+    // The control: outside the sandbox, the same check finds the segment.
+    let outside = Command::new(std::env::current_exe().unwrap())
+        .args(["__hostile", "shmget", &key.to_string()])
+        .output()
+        .unwrap();
+    assert_eq!(outside.status.code(), Some(1), "{outside:?}");
+    assert_eq!(hostile_ok(ctx, &format!("shmget {key}")), "ENOENT\n");
+    Outcome::Pass
+}
+
+pub fn e2e_fixed_env_exact(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    assert!(std::env::vars_os().next().is_some());
+    let (builder, _ws) = ns_backend(ctx);
+    let backend = build(builder.fixed_env([("HELIKON_A", "a b"), ("EMPTY", "")]));
+    // `env` is not exact, because `dash` adds `PWD`. The shell opens the file, so `self` is the
+    // shell. Until the sandbox has its own `/proc`, `$$` is not a pid of this `/proc`.
+    let out = run(ctx, &backend, r"tr '\0' '\n' < /proc/self/environ").unwrap();
+    assert_eq!(
+        out.stdout,
+        format!("PATH={PATH}\nHELIKON_A=a b\nEMPTY=\n"),
+        "{out:?}"
+    );
+    Outcome::Pass
+}
+
+pub fn e2e_fixed_env_non_utf8_passes(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    let (builder, _ws) = ns_backend(ctx);
+    let value = std::ffi::OsString::from_vec(vec![0xff, 0xfe]);
+    let backend = build(builder.fixed_env([("HELIKON_B", value)]));
+    let out = run(ctx, &backend, r#"printf %s "$HELIKON_B" | od -An -tx1"#).unwrap();
+    assert_eq!(out.stdout.trim(), "ff fe", "{out:?}");
+    Outcome::Pass
+}
+
+pub fn e2e_relay_round_trip(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    assert_eq!(hostile_ok(ctx, &format!("relay {PORT}")), "relay ok\n");
+    Outcome::Pass
+}
+
+pub fn e2e_missing_entry_fails_at_init_hello(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    let (builder, _ws) = ns_backend(ctx);
+    let backend = build(builder.init_program("/bin/true"));
+    let start = Instant::now();
+    let e = setup_error(run(ctx, &backend, "echo no"));
+    assert_eq!(e.step, SandboxStep::InitHello, "{e:?}");
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "the worker got no EOF"
+    );
+    Outcome::Pass
+}
+
+pub fn e2e_hanging_init_fails_at_init_hello(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    let dir = tempfile::tempdir().unwrap();
+    let (builder, _ws) = ns_backend(ctx);
+    let backend = build(
+        builder
+            .init_program(script(&dir, "sleep 60"))
+            .timeout(Duration::from_secs(1)),
+    );
+    let (result, ()) = ctx.rt.block_on(async {
+        tokio::join!(
+            backend.run(ExecRequest::new("echo no")),
+            wait_for_process("sleep 60")
+        )
+    });
+    let e = setup_error(result);
+    assert_eq!(e.step, SandboxStep::InitHello, "{e:?}");
+    assert_gone("sleep 60");
+    Outcome::Pass
+}
+
+/// The init program can go away after `build()`.
+pub fn e2e_failed_spawn_is_a_setup_error(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    let dir = tempfile::tempdir().unwrap();
+    let (builder, _ws) = ns_backend(ctx);
+    let init = script(&dir, "exit 0");
+    let backend = build(builder.init_program(&init));
+    std::fs::remove_file(&init).unwrap();
+    let e = setup_error(run(ctx, &backend, "echo no"));
+    assert_eq!(e.step, SandboxStep::InitHello, "{e:?}");
+    assert_eq!(e.errno, Some(libc::ENOENT), "{e:?}");
+    Outcome::Pass
+}
+
+pub fn e2e_bad_command_is_refused_before_spawn(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("marker");
+    let init = script(&dir, &format!("echo x > {}", marker.display()));
+    let (builder, _ws) = ns_backend(ctx);
+    let backend = build(builder.init_program(&init));
+    let long = "a".repeat(131_072);
+    for command in ["echo a\0b", long.as_str()] {
+        let refused = run(ctx, &backend, command);
+        assert!(matches!(refused, Err(ToolError::Denied { .. })));
+    }
+    for (name, value) in [("HELIKON_A", "a\0b"), ("HELIKON\0A", "a")] {
+        let (builder, _ws) = ns_backend(ctx);
+        let backend = build(builder.init_program(&init).fixed_env([(name, value)]));
+        assert!(run(ctx, &backend, "echo no").is_err());
+    }
+    assert!(!marker.exists(), "the init program ran");
+    // The control: a valid command starts the same script.
+    assert!(run(ctx, &backend, "echo no").is_err());
+    assert!(marker.exists());
+
+    // The longest permitted command runs.
+    let command = format!("exit 5 #{}", "a".repeat(131_071 - 8));
+    assert_eq!(command.len(), 131_071);
+    assert_eq!(run_ok(ctx, &command).exit_code, Some(5));
+    Outcome::Pass
+}
+
+pub fn e2e_entry_refuses_a_direct_start(_ctx: &Ctx) -> Outcome {
+    let datagram = UnixDatagram::unbound().unwrap();
+    for with_wrong_socket in [false, true] {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.arg(SANDBOX_INIT_ARG);
+        let fd = datagram.as_raw_fd();
+        // SAFETY: the hook calls only `dup2` and `close`, which are async-signal-safe.
+        unsafe {
+            cmd.pre_exec(move || {
+                if with_wrong_socket {
+                    // The source can be fd 3 already, and then `dup2` keeps its close-on-exec
+                    // flag. So go through another number.
+                    if libc::dup2(fd, 20) < 0 || libc::dup2(20, 3) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            });
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(125), "{out:?}");
+        assert!(out.stdout.is_empty(), "{out:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(stderr.contains("fd 3"), "{stderr}");
+    }
+    Outcome::Pass
+}
+
+pub fn e2e_thread_before_entry_reports_user_namespace(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    let dir = tempfile::tempdir().unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let init = script(
+        &dir,
+        &format!("exec '{}' \"$1\" --thread-first", exe.display()),
+    );
+    let (builder, ws) = ns_backend(ctx);
+    let marker = ws.path().join("ran");
+    let backend = build(builder.init_program(init));
+    let e = setup_error(run(
+        ctx,
+        &backend,
+        &format!("echo x > {}", marker.display()),
+    ));
+    assert_eq!(e.step, SandboxStep::UserNamespace, "{e:?}");
+    assert_eq!(e.errno, Some(libc::EINVAL), "{e:?}");
+    let want = "unshare EINVAL: a thread started before run_sandbox_init_if_requested";
+    assert!(e.detail.contains(want), "{e:?}");
+    assert!(!marker.exists(), "the command ran");
+    Outcome::Pass
+}
+
+/// The first command holds an idle relay. It must not take the one permit.
+pub fn e2e_concurrent_runs_share_one_permit(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    let (builder, _ws) = ns_backend(ctx);
+    let backend = build(builder.max_relay_connections(1));
+    let round_trip = hostile_cmd(ctx, &format!("relay {PORT}"));
+    let (a, (b, took)) = ctx.rt.block_on(async {
+        tokio::join!(backend.run(ExecRequest::new("sleep 4")), async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let start = Instant::now();
+            let b = backend.run(ExecRequest::new(round_trip)).await;
+            (b, start.elapsed())
+        })
+    });
+    assert_eq!(a.unwrap().exit_code, Some(0));
+    let b = b.unwrap();
+    assert_eq!(b.exit_code, Some(0), "{b:?}");
+    assert!(
+        took < Duration::from_secs(2),
+        "the idle relay held the permit"
+    );
+    Outcome::Pass
+}
+
+/// The sub-worker of `e2e_worker_death_kills_sandbox`.
+pub fn worker_main(rootfs: &str) -> i32 {
+    let ctx = Ctx::new(Some(PathBuf::from(rootfs)), true);
+    let out = run_ok(&ctx, "sleep 9999.25");
+    eprintln!("the sub-worker ended: {out:?}");
+    1
+}
+
+pub fn e2e_worker_death_kills_sandbox(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    let mut worker = Command::new(std::env::current_exe().unwrap())
+        .arg("__worker")
+        .arg(ctx.rootfs.as_ref().unwrap())
+        .spawn()
+        .unwrap();
+    ctx.rt.block_on(wait_for_process("sleep 9999.25"));
+    worker.kill().unwrap();
+    worker.wait().unwrap();
+    assert_gone("9999.25");
+    Outcome::Pass
+}
+
+/// The pid of stage 1: the init process whose parent is this process.
+fn stage1_pid() -> i32 {
+    let me = std::process::id() as i32;
+    let mut inits = matching(SANDBOX_INIT_ARG);
+    inits.retain(|(pid, _)| parent_of(*pid) == Some(me));
+    match inits[..] {
+        [(pid, _)] => pid,
+        _ => panic!("expected one stage 1 process: {inits:?}"),
+    }
+}
+
+pub fn e2e_stage1_death_kills_sandbox(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    let (builder, _ws) = ns_backend(ctx);
+    let backend = build(builder);
+    let (out, ()) = ctx.rt.block_on(async {
+        tokio::join!(backend.run(ExecRequest::new("sleep 9999.75")), async {
+            wait_for_process("sleep 9999.75").await;
+            kill(stage1_pid());
+        })
+    });
+    let out = out.unwrap();
+    assert_eq!(out.exit_code, None);
+    assert!(!out.timed_out);
+    assert_gone("9999.75");
+    Outcome::Pass
+}
+
+pub fn e2e_background_job_does_not_hold_run(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    let start = Instant::now();
+    let out = run_ok(ctx, "sleep 100 & echo done");
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert_eq!(out.stdout, "done\n");
+    assert_eq!(out.exit_code, Some(0));
+    assert_gone("sleep 100");
+    Outcome::Pass
+}
+
+/// The command must get only fds 0, 1 and 2.
+pub fn e2e_command_gets_three_fds(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    assert!(Path::new("/proc/self/fd").is_dir());
+    // `ls` opens the directory itself. That fd gets the lowest free number, 3.
+    let out = run_ok(ctx, "ls /proc/self/fd");
+    assert_eq!(out.stdout, "0\n1\n2\n3\n", "{out:?}");
+    Outcome::Pass
+}

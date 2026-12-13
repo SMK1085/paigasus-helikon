@@ -37,6 +37,8 @@ mod web;
 
 pub use bash::{BashTool, BashToolBuilder};
 pub use edit::EditTool;
+#[cfg(feature = "os-sandbox")]
+pub use exec::{run_sandbox_init_if_requested, SANDBOX_INIT_ARG};
 pub use exec::{
     ExecOutput, ExecRequest, ExecutionBackend, HostBackend, HostBackendBuilder, Isolation,
     ResourceLimits, SandboxGuarantees, DEFAULT_ENV_ALLOWLIST,

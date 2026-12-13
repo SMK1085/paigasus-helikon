@@ -9,6 +9,8 @@
     any(target_arch = "x86_64", target_arch = "aarch64")
 )))]
 fn main() {
+    // A host `main` needs no `cfg` for this call.
+    paigasus_helikon_tools::run_sandbox_init_if_requested();
     println!("SKIP: os_sandbox_ns is Linux-only");
 }
 
@@ -18,6 +20,18 @@ fn main() {
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod d4;
+#[cfg(all(
+    feature = "os-sandbox",
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod e2e;
+#[cfg(all(
+    feature = "os-sandbox",
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod hostile;
 
 #[cfg(all(
     feature = "os-sandbox",
@@ -31,13 +45,26 @@ mod runner {
     /// The shared state of every test.
     pub struct Ctx {
         /// The test root filesystem, from `HELIKON_TEST_ROOTFS`.
-        #[allow(dead_code)]
         pub rootfs: Option<PathBuf>,
         /// `true` when `HELIKON_REQUIRE_NAMESPACES` is `1`. A skip then becomes a failure.
         pub require: bool,
         /// A current-thread runtime. It is built after the dispatch.
-        #[allow(dead_code)]
         pub rt: tokio::runtime::Runtime,
+    }
+
+    impl Ctx {
+        /// Make the state and its runtime.
+        pub fn new(rootfs: Option<PathBuf>, require: bool) -> Self {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("build the tokio runtime");
+            Self {
+                rootfs,
+                require,
+                rt,
+            }
+        }
     }
 
     /// The result of a test that did not panic.
@@ -60,7 +87,78 @@ mod runner {
     pub type TestFn = fn(&Ctx) -> Outcome;
 
     /// Every test. Later tasks add rows here.
-    pub const TESTS: &[(&str, TestFn)] = &[("d4_init_order", crate::d4::d4_init_order)];
+    pub const TESTS: &[(&str, TestFn)] = &[
+        ("d4_init_order", crate::d4::d4_init_order),
+        (
+            "e2e_exit_code_and_output",
+            crate::e2e::e2e_exit_code_and_output,
+        ),
+        (
+            "e2e_signal_death_has_no_exit_code",
+            crate::e2e::e2e_signal_death_has_no_exit_code,
+        ),
+        (
+            "e2e_timeout_kills_setsid_background",
+            crate::e2e::e2e_timeout_kills_setsid_background,
+        ),
+        (
+            "e2e_future_drop_kills_sandbox",
+            crate::e2e::e2e_future_drop_kills_sandbox,
+        ),
+        ("e2e_id_is_1000", crate::e2e::e2e_id_is_1000),
+        ("e2e_uts_hostname", crate::e2e::e2e_uts_hostname),
+        ("e2e_ipc_isolated", crate::e2e::e2e_ipc_isolated),
+        ("e2e_fixed_env_exact", crate::e2e::e2e_fixed_env_exact),
+        (
+            "e2e_fixed_env_non_utf8_passes",
+            crate::e2e::e2e_fixed_env_non_utf8_passes,
+        ),
+        ("e2e_relay_round_trip", crate::e2e::e2e_relay_round_trip),
+        (
+            "e2e_missing_entry_fails_at_init_hello",
+            crate::e2e::e2e_missing_entry_fails_at_init_hello,
+        ),
+        (
+            "e2e_hanging_init_fails_at_init_hello",
+            crate::e2e::e2e_hanging_init_fails_at_init_hello,
+        ),
+        (
+            "e2e_failed_spawn_is_a_setup_error",
+            crate::e2e::e2e_failed_spawn_is_a_setup_error,
+        ),
+        (
+            "e2e_bad_command_is_refused_before_spawn",
+            crate::e2e::e2e_bad_command_is_refused_before_spawn,
+        ),
+        (
+            "e2e_entry_refuses_a_direct_start",
+            crate::e2e::e2e_entry_refuses_a_direct_start,
+        ),
+        (
+            "e2e_thread_before_entry_reports_user_namespace",
+            crate::e2e::e2e_thread_before_entry_reports_user_namespace,
+        ),
+        (
+            "e2e_concurrent_runs_share_one_permit",
+            crate::e2e::e2e_concurrent_runs_share_one_permit,
+        ),
+        (
+            "e2e_worker_death_kills_sandbox",
+            crate::e2e::e2e_worker_death_kills_sandbox,
+        ),
+        (
+            "e2e_stage1_death_kills_sandbox",
+            crate::e2e::e2e_stage1_death_kills_sandbox,
+        ),
+        (
+            "e2e_background_job_does_not_hold_run",
+            crate::e2e::e2e_background_job_does_not_hold_run,
+        ),
+        (
+            "e2e_command_gets_three_fds",
+            crate::e2e::e2e_command_gets_three_fds,
+        ),
+    ];
 
     /// Find the filter in the arguments. Ignore flags, and ignore `--skip` with its value.
     pub fn parse_filter(args: &[String]) -> Option<String> {
@@ -80,15 +178,7 @@ mod runner {
     pub fn run_all(filter: Option<String>) -> i32 {
         let rootfs = std::env::var_os("HELIKON_TEST_ROOTFS").map(PathBuf::from);
         let require = std::env::var("HELIKON_REQUIRE_NAMESPACES").is_ok_and(|v| v == "1");
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("build the tokio runtime");
-        let ctx = Ctx {
-            rootfs,
-            require,
-            rt,
-        };
+        let ctx = Ctx::new(rootfs, require);
         let mut matched = 0;
         let mut failed = 0;
         for (name, test) in TESTS {
@@ -107,6 +197,8 @@ mod runner {
         }
         if matched == 0 {
             println!("0 tests matched");
+            // A required run must not be green without a test.
+            return i32::from(ctx.require);
         }
         i32::from(failed > 0)
     }
@@ -119,10 +211,20 @@ mod runner {
 ))]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let arg = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
+    // A host that starts a thread too early. The sandbox init must refuse this.
+    if arg(1) == "--thread-first" {
+        std::thread::spawn(|| loop {
+            std::thread::park();
+        });
+    }
     // The dispatch comes first. A child must not build a runtime or read the environment.
-    if args.first().map(String::as_str) == Some("__d4") {
-        let order = args.get(1).map(String::as_str).unwrap_or("");
-        std::process::exit(d4::child(order));
+    paigasus_helikon_tools::run_sandbox_init_if_requested();
+    match arg(0) {
+        "__d4" => std::process::exit(d4::child(arg(1))),
+        "__hostile" => std::process::exit(hostile::main(&args[1..])),
+        "__worker" => std::process::exit(e2e::worker_main(arg(1))),
+        _ => {}
     }
     std::process::exit(runner::run_all(runner::parse_filter(&args)));
 }

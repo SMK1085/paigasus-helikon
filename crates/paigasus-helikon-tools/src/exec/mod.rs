@@ -43,6 +43,11 @@ mod ns;
 ))]
 pub use ns::{NamespaceBuilder, NamespaceSetupError, RelayConnector, SandboxStep};
 
+#[cfg(feature = "os-sandbox")]
+mod sandbox_init;
+#[cfg(feature = "os-sandbox")]
+pub use sandbox_init::{run_sandbox_init_if_requested, SANDBOX_INIT_ARG};
+
 #[cfg(all(feature = "os-sandbox", target_os = "macos"))]
 mod os_sandbox_seatbelt;
 #[cfg(all(feature = "os-sandbox", target_os = "macos"))]
@@ -308,16 +313,27 @@ pub(crate) enum GroupMode {
     ProcessGroup,
     /// A new session with no controlling terminal. A drop guard kills the group
     /// when the run ends before the child is reaped.
+    // Only the Linux namespace backend uses this variant.
     #[cfg(unix)]
-    // Only the Linux namespace backend uses this variant. When that backend
-    // starts to use it, limit this attribute to the other targets with `cfg_attr`.
-    #[allow(dead_code)]
+    #[cfg_attr(
+        not(all(
+            feature = "os-sandbox",
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )),
+        allow(dead_code)
+    )]
     NewSession,
 }
 
 /// Work that a backend does around the wait for its child.
 #[async_trait]
 pub(crate) trait SpawnHooks: Send {
+    /// Gives the error for a child that cannot start. No other hook runs then.
+    fn spawn_failed(&mut self, error: std::io::Error) -> ToolError {
+        ToolError::Other(anyhow::anyhow!("failed to spawn shell: {error}"))
+    }
+
     /// Runs after the spawn, under the same deadline as the wait. An error kills
     /// the group, and the run returns that error.
     async fn after_spawn(&mut self) -> Result<(), ToolError>;
@@ -456,9 +472,7 @@ pub(crate) async fn spawn_prepared(
     }
     configure(&mut cmd);
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| ToolError::Other(anyhow::anyhow!("failed to spawn shell: {e}")))?;
+    let mut child = cmd.spawn().map_err(|e| hooks.spawn_failed(e))?;
 
     #[cfg(unix)]
     let pgid = child.id();

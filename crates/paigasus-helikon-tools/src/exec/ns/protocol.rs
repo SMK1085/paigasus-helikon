@@ -3,7 +3,7 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::step::SandboxStep;
+use super::step::{SandboxStep, StepError};
 
 /// The protocol version.
 pub(crate) const PROTOCOL: u32 = 1;
@@ -120,6 +120,26 @@ pub(crate) struct Failed {
     pub(crate) step: SandboxStep,
     pub(crate) errno: Option<i32>,
     pub(crate) detail: String,
+}
+
+impl From<StepError> for Failed {
+    fn from(e: StepError) -> Self {
+        Self {
+            step: e.step,
+            errno: e.errno,
+            detail: e.detail,
+        }
+    }
+}
+
+impl From<Failed> for StepError {
+    fn from(e: Failed) -> Self {
+        Self {
+            step: e.step,
+            errno: e.errno,
+            detail: e.detail,
+        }
+    }
 }
 
 /// The reply of the init process to the configuration.
