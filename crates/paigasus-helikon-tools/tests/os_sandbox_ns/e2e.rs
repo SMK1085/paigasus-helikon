@@ -27,11 +27,11 @@ const PATH: &str = "/usr/bin:/bin";
 /// The port of the relay listener.
 pub const PORT: u16 = 3128;
 
-/// Return from the test when there is no root filesystem.
+/// Return from the test when there is no root filesystem, or when the host has no namespaces.
 macro_rules! need_rootfs {
     ($ctx:expr) => {
-        if $ctx.rootfs.is_none() {
-            return skip_or_fail($ctx, "HELIKON_TEST_ROOTFS is not set");
+        if let Some(reason) = crate::probe::unavailable($ctx) {
+            return skip_or_fail($ctx, &reason);
         }
     };
 }
@@ -121,7 +121,7 @@ pub fn setup_error(result: Result<ExecOutput, ToolError>) -> NamespaceSetupError
 }
 
 /// Write an executable script outside the workspace.
-fn script(dir: &TempDir, body: &str) -> PathBuf {
+pub fn script(dir: &TempDir, body: &str) -> PathBuf {
     let path = dir.path().join("init");
     std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -167,7 +167,7 @@ fn in_sandbox(pid: i32) -> bool {
 
 /// Wait until a live process fulfils `test`. Without this, a test that expects "no process" also
 /// passes when the command never ran.
-async fn wait_for(what: &str, test: impl Fn(i32, &str) -> bool) {
+pub async fn wait_for(what: &str, test: impl Fn(i32, &str) -> bool) {
     let end = Instant::now() + Duration::from_secs(10);
     while !processes().iter().any(|(pid, line)| test(*pid, line)) {
         assert!(Instant::now() < end, "`{what}`: no such process");
@@ -186,7 +186,7 @@ async fn wait_for_command(command_line: &str) {
 
 /// No process may have `text` in its command line within 2 s.
 #[track_caller]
-fn assert_gone(text: &str) {
+pub fn assert_gone(text: &str) {
     let end = Instant::now() + Duration::from_secs(2);
     loop {
         let left = matching(text);

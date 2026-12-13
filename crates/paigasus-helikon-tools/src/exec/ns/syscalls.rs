@@ -134,6 +134,8 @@ pub(crate) const ALLOWED: &[(&str, i64)] = syscall_table! {
 /// The system calls that must never be in [`ALLOWED`].
 ///
 /// The default moby profile allows some of them, but they can weaken the sandbox.
+/// Only the tests use this list.
+#[cfg(test)]
 pub(crate) const DENIED: &[&str] = &[
     "unshare",
     "setns",

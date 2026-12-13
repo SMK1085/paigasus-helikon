@@ -1,15 +1,20 @@
 //! Stage 2: PID 1 of the new PID namespace.
 
-use std::ffi::{CStr, CString};
-use std::io;
+use std::ffi::{CStr, CString, OsStr};
+use std::io::{self, Write};
 use std::net::Ipv4Addr;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 
 use super::super::channel::{os_error, InitChannel};
 use super::super::dup_high;
-use super::super::protocol::{encode_status, InitConfig, InitMsg, Ready};
+use super::super::protocol::{
+    encode_status, Failed, InitConfig, InitMsg, ProbeReply, ProbeWire, Ready,
+};
 use super::super::seccomp;
 use super::super::step::{SandboxStep, StepError};
+use super::checks;
 use super::harden::{
     apply_child_limits, cannot_start, drop_caps, landlock, no_new_privs, nproc_scoped, CANNOT_START,
 };
@@ -38,17 +43,21 @@ pub(super) fn run(config: &InitConfig, mut channel: InitChannel, status_w: Owned
         exit(FAILED);
     }
 
-    let setup = match complete(config, status_w) {
+    let Setup {
+        command,
+        listener,
+        status_w,
+        ready,
+    } = match complete(config, status_w) {
         Ok(setup) => setup,
         Err(e) => fail(&mut channel, e),
     };
 
     // step 21
-    let ready = InitMsg::Ready(setup.ready);
-    if let Err(e) = channel.send(&ready, Some(setup.listener.as_fd())) {
+    if let Err(e) = channel.send(&InitMsg::Ready(ready), Some(listener.as_fd())) {
         fail(&mut channel, e);
     }
-    drop(setup.listener);
+    drop(listener);
 
     // step 22. The command starts only after the worker accepted the listener.
     if channel.recv_go().is_err() {
@@ -56,7 +65,11 @@ pub(super) fn run(config: &InitConfig, mut channel: InitChannel, status_w: Owned
     }
     drop(channel);
 
-    run_command(config, &setup.command, &setup.status_w)
+    // All restrictions are in force here, for a probe and for a command.
+    match &config.probe {
+        Some(probe) => run_probe(config, probe, ready.tcp_port_rule, &command, &status_w),
+        None => run_command(config, &command, &status_w),
+    }
 }
 
 /// The result of the steps before `Ready`.
@@ -243,12 +256,51 @@ impl CommandLine {
 /// Start the command, reap all children, and write the status record when the command ends.
 fn run_command(config: &InitConfig, command: &CommandLine, status_w: &OwnedFd) -> ! {
     // step 23
+    let child = start(config, command).unwrap_or_else(|e| {
+        say(format_args!("cannot start the command: {e}"));
+        finish(status_w, 0, CANNOT_START)
+    });
+    // step 24
+    let Ok(status) = reap_until(child) else {
+        exit(FAILED)
+    };
+    if libc::WIFSIGNALED(status) {
+        finish(status_w, 1, libc::WTERMSIG(status));
+    }
+    finish(status_w, 0, libc::WEXITSTATUS(status))
+}
+
+/// Do the checks of the probe, and write the reply to stdout. The command is the last check.
+fn run_probe(
+    config: &InitConfig,
+    probe: &ProbeWire,
+    tcp_port_rule: bool,
+    command: &CommandLine,
+    status_w: &OwnedFd,
+) -> ! {
+    let reply: ProbeReply = checks::run_all(
+        config.listener_port,
+        Path::new(OsStr::from_bytes(&probe.canary)),
+        tcp_port_rule,
+        || start(config, command).and_then(reap_until),
+    )
+    .map_err(Failed::from);
+    let written = serde_json::to_string(&reply)
+        .map_err(io::Error::from)
+        .and_then(|line| writeln!(io::stdout(), "{line}"));
+    if let Err(e) = written {
+        say(format_args!("cannot write the probe reply: {e}"));
+        exit(FAILED);
+    }
+    finish(status_w, 0, i32::from(reply.is_err()))
+}
+
+/// Start the command in a child process, with its limits.
+fn start(config: &InitConfig, command: &CommandLine) -> io::Result<libc::pid_t> {
     // SAFETY: this process has one thread, so the child is a complete copy.
     let child = unsafe { libc::fork() };
     if child < 0 {
-        let e = io::Error::last_os_error();
-        say(format_args!("cannot start the command: {e}"));
-        finish(status_w, 0, CANNOT_START);
+        return Err(io::Error::last_os_error());
     }
     if child == 0 {
         // Without its own session, the command shares the process group with stage 1 and can stop
@@ -263,19 +315,16 @@ fn run_command(config: &InitConfig, command: &CommandLine, status_w: &OwnedFd) -
         let e = command.exec(|| apply_child_limits(&config.rlimits, config.max_processes));
         cannot_start("execve", &e);
     }
+    Ok(child)
+}
 
-    // step 24
+/// Reap all children until `child` ends, and give its wait status.
+fn reap_until(child: libc::pid_t) -> io::Result<libc::c_int> {
     loop {
-        let Ok((pid, status)) = wait_for(-1) else {
-            exit(FAILED)
-        };
-        if pid != child {
-            continue;
+        let (pid, status) = wait_for(-1)?;
+        if pid == child {
+            return Ok(status);
         }
-        if libc::WIFSIGNALED(status) {
-            finish(status_w, 1, libc::WTERMSIG(status));
-        }
-        finish(status_w, 0, libc::WEXITSTATUS(status));
     }
 }
 

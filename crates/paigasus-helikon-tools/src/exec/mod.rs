@@ -41,7 +41,10 @@ mod ns;
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-pub use ns::{NamespaceBuilder, NamespaceSetupError, RelayConnector, SandboxStep};
+pub use ns::{
+    probe_namespace_mode, NamespaceBuilder, NamespaceProbeParams, NamespaceProbeReport,
+    NamespaceSetupError, ProbeFailure, RelayConnector, SandboxStep,
+};
 
 #[cfg(feature = "os-sandbox")]
 mod sandbox_init;

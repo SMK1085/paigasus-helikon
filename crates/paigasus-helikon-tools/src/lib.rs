@@ -37,6 +37,16 @@ mod web;
 
 pub use bash::{BashTool, BashToolBuilder};
 pub use edit::EditTool;
+#[cfg(all(
+    feature = "os-sandbox",
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub use exec::{
+    probe_namespace_mode, NamespaceBuilder, NamespaceProbeParams, NamespaceProbeReport,
+    NamespaceSetupError, OsSandboxBackend, OsSandboxBackendBuilder, OsSandboxError, ProbeFailure,
+    RelayConnector, SandboxStep,
+};
 #[cfg(feature = "os-sandbox")]
 pub use exec::{run_sandbox_init_if_requested, SANDBOX_INIT_ARG};
 pub use exec::{
@@ -46,15 +56,6 @@ pub use exec::{
 /// forkd microVM backend types.
 #[cfg(feature = "microvm")]
 pub use exec::{ForkdBackend, ForkdBackendBuilder, ForkdError, ReconcileReport};
-#[cfg(all(
-    feature = "os-sandbox",
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
-pub use exec::{
-    NamespaceBuilder, NamespaceSetupError, OsSandboxBackend, OsSandboxBackendBuilder,
-    OsSandboxError, RelayConnector, SandboxStep,
-};
 #[cfg(all(feature = "os-sandbox", target_os = "macos"))]
 pub use exec::{OsSandboxBackend, OsSandboxBackendBuilder, OsSandboxError};
 pub use read::ReadTool;

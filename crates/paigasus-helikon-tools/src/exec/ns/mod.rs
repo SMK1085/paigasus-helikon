@@ -1,10 +1,8 @@
 //! The namespace mode of the OS sandbox (SMA-920).
 
-// removed in Task 11
-#![allow(dead_code)]
-
 pub(crate) mod channel;
 pub(crate) mod init;
+mod probe;
 pub(crate) mod protocol;
 pub(crate) mod relay;
 pub(crate) mod seccomp;
@@ -34,10 +32,11 @@ use super::{
 };
 use crate::sandbox::Sandbox;
 use channel::{check_listener_fd, os_error, WorkerChannel};
-use protocol::{InitConfig, InitMsg, RlimitsWire, PROTOCOL};
+use protocol::{InitConfig, InitMsg, Ready, RlimitsWire, PROTOCOL};
 use relay::{start_relay, RelayHandle, RelaySettings};
 use step::StepError;
 
+pub use probe::{probe_namespace_mode, NamespaceProbeParams, NamespaceProbeReport, ProbeFailure};
 pub use relay::RelayConnector;
 pub use step::{NamespaceSetupError, SandboxStep};
 
@@ -300,13 +299,7 @@ impl NamespaceBuilder {
             file_binds.push((src, dst));
         }
 
-        let init_real = resolve("the init program", &self.init_program)?;
-        if !init_real.is_file() {
-            return refuse("the init program must be a regular file");
-        }
-        if let Err(e) = check_executable(&init_real) {
-            return refuse(format!("the init program must be executable: {e}"));
-        }
+        let init_real = check_init_program(&self.init_program)?;
         // The init starts with the workspace as its working directory, so a relative path
         // must not stay relative. Keep `SELF_EXE`: it stays correct if the file on disk is
         // replaced after this check.
@@ -319,9 +312,7 @@ impl NamespaceBuilder {
         check_overlaps(&rootfs_dir, self.workspace.root(), &file_binds, &init_real)?;
         check_mount_points(root.as_fd(), &file_binds)?;
 
-        // Root is exempt from `RLIMIT_NPROC`.
-        // SAFETY: `getuid` and `geteuid` have no preconditions.
-        if unsafe { libc::getuid() == 0 || libc::geteuid() == 0 } {
+        if runs_as_root() {
             return refuse("the process must not run as uid 0");
         }
 
@@ -360,6 +351,24 @@ impl NamespaceBuilder {
 /// Give the [`OsSandboxError::Config`] error for a broken rule.
 fn refuse<T>(rule: impl Into<String>) -> Result<T, OsSandboxError> {
     Err(OsSandboxError::Config(rule.into()))
+}
+
+/// Whether this process runs as uid 0. Root is exempt from `RLIMIT_NPROC`.
+fn runs_as_root() -> bool {
+    // SAFETY: `getuid` and `geteuid` have no preconditions.
+    unsafe { libc::getuid() == 0 || libc::geteuid() == 0 }
+}
+
+/// Check that the init program is an executable file. It gives the canonical path.
+fn check_init_program(program: &Path) -> Result<PathBuf, OsSandboxError> {
+    let real = resolve("the init program", program)?;
+    if !real.is_file() {
+        return refuse("the init program must be a regular file");
+    }
+    if let Err(e) = check_executable(&real) {
+        return refuse(format!("the init program must be executable: {e}"));
+    }
+    Ok(real)
 }
 
 /// Resolve all symlinks of `path`. `what` names the setting in the error.
@@ -533,23 +542,9 @@ impl ExecutionBackend for NamespacedBackend {
     async fn run(&self, req: ExecRequest) -> Result<ExecOutput, ToolError> {
         // step 1
         self.check_request(&req.command)?;
-        // step 2
-        let mut hooks = RunHooks::new(self, self.init_config(&req.command)).map_err(log_error)?;
-        // step 3
-        let high = hooks.child_fds.as_ref().expect("a new value has the fds");
-        let high = high
-            .dup_high()
-            .map_err(|e| log_error(os_error(SandboxStep::InitHello, "F_DUPFD_CLOEXEC", &e)))?;
-        let mut init = tokio::process::Command::new(&self.settings.init_program);
-        init.arg(SANDBOX_INIT_ARG);
-        spawn_prepared(&self.cfg, init, GroupMode::NewSession, &mut hooks, |cmd| {
-            // SAFETY: the hook runs in the forked child before `exec`. It calls only `dup2`,
-            // which is async-signal-safe, and reads `errno`. It does not allocate or lock.
-            unsafe {
-                cmd.pre_exec(move || high.install());
-            }
-        })
-        .await
+        // `init_config` sets no probe. Only `probe.rs` does.
+        self.run_init(self.init_config(&req.command), &mut None)
+            .await
     }
 
     fn guarantees(&self) -> SandboxGuarantees {
@@ -563,6 +558,36 @@ impl ExecutionBackend for NamespacedBackend {
 }
 
 impl NamespacedBackend {
+    /// Steps 2 to 8: start the init with `config`, and wait for its end.
+    ///
+    /// `ready` gets the report of the init about the complete sandbox, also when the run fails
+    /// after it.
+    async fn run_init(
+        &self,
+        config: InitConfig,
+        ready: &mut Option<Ready>,
+    ) -> Result<ExecOutput, ToolError> {
+        // step 2
+        let mut hooks = RunHooks::new(self, config).map_err(log_error)?;
+        // step 3
+        let high = hooks.child_fds.as_ref().expect("a new value has the fds");
+        let high = high
+            .dup_high()
+            .map_err(|e| log_error(os_error(SandboxStep::InitHello, "F_DUPFD_CLOEXEC", &e)))?;
+        let mut init = tokio::process::Command::new(&self.settings.init_program);
+        init.arg(SANDBOX_INIT_ARG);
+        let out = spawn_prepared(&self.cfg, init, GroupMode::NewSession, &mut hooks, |cmd| {
+            // SAFETY: the hook runs in the forked child before `exec`. It calls only `dup2`,
+            // which is async-signal-safe, and reads `errno`. It does not allocate or lock.
+            unsafe {
+                cmd.pre_exec(move || high.install());
+            }
+        })
+        .await;
+        *ready = hooks.ready;
+        out
+    }
+
     /// Refuse what `execve` in the sandbox cannot take.
     fn check_request(&self, command: &str) -> Result<(), ToolError> {
         let denied = |reason: String| Err(ToolError::Denied { reason });
@@ -712,6 +737,8 @@ struct RunHooks<'a> {
     /// Nobody writes to the lifeline. Stage 1 ends the sandbox when it reads EOF.
     _lifeline: OwnedFd,
     relay: Option<RelayHandle>,
+    /// The report of the init.
+    ready: Option<Ready>,
     /// The step that the setup reached.
     reached: SandboxStep,
 }
@@ -738,6 +765,7 @@ impl<'a> RunHooks<'a> {
             control: Some(control),
             _lifeline: lifeline,
             relay: None,
+            ready: None,
             reached: SandboxStep::InitHello,
         })
     }
@@ -761,7 +789,10 @@ impl<'a> RunHooks<'a> {
 
         self.reached = SandboxStep::InitExited;
         let listener = match channel.recv_init_msg().await? {
-            (InitMsg::Ready(_), Some(listener)) => listener,
+            (InitMsg::Ready(ready), Some(listener)) => {
+                self.ready = Some(ready);
+                listener
+            }
             (InitMsg::Failed(failed), _) => return Err(failed.into()),
             (InitMsg::Ready(_), None) => {
                 return Err(StepError::new(SandboxStep::FdHandoff, "no listener fd"))

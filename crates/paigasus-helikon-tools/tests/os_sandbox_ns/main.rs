@@ -44,6 +44,12 @@ mod harden;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod hostile;
+#[cfg(all(
+    feature = "os-sandbox",
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod probe;
 
 #[cfg(all(
     feature = "os-sandbox",
@@ -51,8 +57,11 @@ mod hostile;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod runner {
+    use std::cell::OnceCell;
     use std::panic::{catch_unwind, AssertUnwindSafe};
     use std::path::PathBuf;
+
+    use paigasus_helikon_tools::NamespaceProbeReport;
 
     /// The shared state of every test.
     pub struct Ctx {
@@ -62,6 +71,8 @@ mod runner {
         pub require: bool,
         /// A current-thread runtime. It is built after the dispatch.
         pub rt: tokio::runtime::Runtime,
+        /// The report of the probe. `probe::unavailable` sets it.
+        pub report: OnceCell<NamespaceProbeReport>,
     }
 
     impl Ctx {
@@ -75,6 +86,7 @@ mod runner {
                 rootfs,
                 require,
                 rt,
+                report: OnceCell::new(),
             }
         }
     }
@@ -101,6 +113,27 @@ mod runner {
     /// Every test. Later tasks add rows here.
     pub const TESTS: &[(&str, TestFn)] = &[
         ("d4_init_order", crate::d4::d4_init_order),
+        ("probe_passes", crate::probe::probe_passes),
+        (
+            "probe_passes_at_the_last_port",
+            crate::probe::probe_passes_at_the_last_port,
+        ),
+        (
+            "probe_report_lists_down_interfaces",
+            crate::probe::probe_report_lists_down_interfaces,
+        ),
+        (
+            "probe_rootfs_missing_fails",
+            crate::probe::probe_rootfs_missing_fails,
+        ),
+        (
+            "probe_without_a_shell_fails_at_check_exec",
+            crate::probe::probe_without_a_shell_fails_at_check_exec,
+        ),
+        (
+            "probe_drop_deletes_the_scratch",
+            crate::probe::probe_drop_deletes_the_scratch,
+        ),
         (
             "e2e_exit_code_and_output",
             crate::e2e::e2e_exit_code_and_output,
@@ -314,6 +347,7 @@ fn main() {
         "__d4" => std::process::exit(d4::child(arg(1))),
         "__hostile" => std::process::exit(hostile::main(&args[1..])),
         "__pty_inner" => std::process::exit(harden::pty_inner()),
+        "--probe-only" => std::process::exit(probe::probe_only()),
         "__worker" => std::process::exit(e2e::worker_main(arg(1), arg(2))),
         _ => {}
     }

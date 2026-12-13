@@ -68,11 +68,24 @@ pub(crate) struct RlimitsWire {
 }
 
 /// The parameters of a probe run.
+///
+/// PID 1 reads them only after `Go`, when all restrictions are in force. It then does the checks
+/// before the command. The setup does not depend on them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ProbeWire {
     /// The path of the canary file, as bytes.
     pub(crate) canary: Vec<u8>,
 }
+
+/// What the checks of a probe found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ProbeOutcome {
+    /// The interfaces other than `lo`.
+    pub(crate) down_interfaces: Vec<String>,
+}
+
+/// The reply of a probe run: one JSON line on the stdout of PID 1.
+pub(crate) type ProbeReply = Result<ProbeOutcome, Failed>;
 
 /// The configuration frame, from the worker to the init process.
 ///
