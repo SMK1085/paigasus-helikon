@@ -292,19 +292,121 @@ use tokio::io::AsyncReadExt;
 /// Grace period for reaping a killed process and draining its pipes.
 const GRACE: Duration = Duration::from_secs(5);
 
+/// How the child is separated from the process group of this process.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum GroupMode {
+    /// A new process group on unix, and a Job Object on Windows. No drop guard:
+    /// a dropped run future does not kill the command.
+    ProcessGroup,
+    /// A new session with no controlling terminal. A drop guard kills the group
+    /// when the run ends before the child is reaped.
+    #[cfg(unix)]
+    // Only the Linux namespace backend uses this variant. When that backend
+    // starts to use it, limit this attribute to the other targets with `cfg_attr`.
+    #[allow(dead_code)]
+    NewSession,
+}
+
+/// Work that a backend does around the wait for its child.
+#[async_trait]
+pub(crate) trait SpawnHooks: Send {
+    /// Runs after the spawn, under the same deadline as the wait. An error kills
+    /// the group, and the run returns that error.
+    async fn after_spawn(&mut self) -> Result<(), ToolError>;
+
+    /// Gives the error for a deadline that arrives while `after_spawn` runs. It
+    /// runs before `after_wait`.
+    fn setup_timed_out(&mut self) -> ToolError;
+
+    /// Runs one time after the wait for the child, on each path that returns. It
+    /// does not run when the spawn fails or when the caller drops the future.
+    fn after_wait(&mut self);
+}
+
+/// Hooks that do nothing.
+pub(crate) struct NoHooks;
+
+#[async_trait]
+impl SpawnHooks for NoHooks {
+    async fn after_spawn(&mut self) -> Result<(), ToolError> {
+        Ok(())
+    }
+
+    fn setup_timed_out(&mut self) -> ToolError {
+        // Not reached: `after_spawn` is always ready, so no deadline can arrive.
+        ToolError::Other(anyhow::anyhow!("the command setup timed out"))
+    }
+
+    fn after_wait(&mut self) {}
+}
+
+/// Kills the process group of a child on drop, unless it is disarmed.
+///
+/// Disarm it only when `wait()` returned a status. Before that, the child is
+/// alive or a zombie, so its pid cannot belong to another process. After that,
+/// it can.
+#[cfg(unix)]
+struct GroupKillGuard {
+    pgid: Option<u32>,
+}
+
+#[cfg(unix)]
+impl GroupKillGuard {
+    fn disarm(&mut self) {
+        self.pgid = None;
+    }
+}
+
+#[cfg(unix)]
+impl Drop for GroupKillGuard {
+    fn drop(&mut self) {
+        if let Some(pgid) = self.pgid {
+            kill_process_group(pgid);
+        }
+    }
+}
+
 /// Spawn `command` under `cfg`, draining stdout/stderr concurrently, killing the
 /// whole process subtree on timeout — a process group on unix, a Job Object on
 /// Windows. `prefix`, when non-empty, is prepended as
 /// `program [args...]` ahead of `sh -c <command>` (used by the macOS Seatbelt
 /// backend to wrap the shell in `sandbox-exec`). `configure_child` runs in the
 /// **parent** to install backend-specific `pre_exec` hooks before spawn.
+///
+/// A dropped future does not kill the command (see [`GroupMode::ProcessGroup`]).
 pub(crate) async fn spawn_capped(
     cfg: &ExecConfig,
     prefix: &[OsString],
     command: &str,
     configure_child: impl FnOnce(&mut tokio::process::Command),
 ) -> Result<ExecOutput, ToolError> {
-    let mut cmd = build_command(prefix, command);
+    spawn_prepared(
+        cfg,
+        build_command(prefix, command),
+        GroupMode::ProcessGroup,
+        &mut NoHooks,
+        configure_child,
+    )
+    .await
+}
+
+/// Run the pre-built `cmd` under `cfg`. This is the one spawn path of all local
+/// backends.
+///
+/// It sets the working directory, the environment, the group mode and the
+/// standard streams of `cmd`, and then calls `configure` in the **parent**. So a
+/// `pre_exec` hook that `configure` adds runs after `setsid`.
+///
+/// `hooks.after_spawn()` and the wait share one `cfg.timeout`. A deadline during
+/// the wait is a normal result with `timed_out: true`. A deadline during
+/// `after_spawn` is the error from `hooks.setup_timed_out()`.
+pub(crate) async fn spawn_prepared(
+    cfg: &ExecConfig,
+    mut cmd: tokio::process::Command,
+    group: GroupMode,
+    hooks: &mut dyn SpawnHooks,
+    configure: impl FnOnce(&mut tokio::process::Command),
+) -> Result<ExecOutput, ToolError> {
     cmd.current_dir(&cfg.cwd)
         .env_clear()
         .stdin(Stdio::null())
@@ -317,12 +419,31 @@ pub(crate) async fn spawn_capped(
             cmd.env(name, val);
         }
     }
-    #[cfg(unix)]
-    {
-        // New process group so a timeout can kill the whole subtree.
-        cmd.process_group(0);
+    match group {
+        GroupMode::ProcessGroup => {
+            // New process group so a timeout can kill the whole subtree.
+            #[cfg(unix)]
+            cmd.process_group(0);
+        }
+        #[cfg(unix)]
+        GroupMode::NewSession => {
+            // `setsid` also makes a new process group with `pgid == pid`. Do not
+            // set `process_group(0)` too: `setsid` fails for a group leader.
+            //
+            // SAFETY: the hook runs in the forked child before `exec`. It calls
+            // only `setsid`, which is async-signal-safe, and reads `errno`. It
+            // does not allocate or lock.
+            unsafe {
+                cmd.pre_exec(|| {
+                    if libc::setsid() == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
     }
-    configure_child(&mut cmd);
+    configure(&mut cmd);
 
     let mut child = cmd
         .spawn()
@@ -330,6 +451,15 @@ pub(crate) async fn spawn_capped(
 
     #[cfg(unix)]
     let pgid = child.id();
+    // Declared after `child`, so it drops first: the drop of `child` can reap the
+    // process, and then the pid is free.
+    #[cfg(unix)]
+    let mut guard = GroupKillGuard {
+        pgid: match group {
+            GroupMode::ProcessGroup => None,
+            GroupMode::NewSession => pgid,
+        },
+    };
 
     // Assign as the very next statement after spawn: a grandchild spawned in
     // the window before this lands escapes the job (accepted gap, SMA-613).
@@ -361,6 +491,10 @@ pub(crate) async fn spawn_capped(
         }
     };
 
+    // Close the fds that the `pre_exec` closures own. While this process holds a
+    // copy of a child's socket end, the other end never reads EOF.
+    drop(cmd);
+
     let stdout_pipe = child.stdout.take().expect("piped stdout");
     let stderr_pipe = child.stderr.take().expect("piped stderr");
 
@@ -368,11 +502,25 @@ pub(crate) async fn spawn_capped(
     let out_handle = tokio::spawn(read_capped(stdout_pipe, cap));
     let err_handle = tokio::spawn(read_capped(stderr_pipe, cap));
 
+    let mut setup_done = false;
+    let waited = tokio::time::timeout(cfg.timeout, async {
+        hooks.after_spawn().await?;
+        setup_done = true;
+        Ok::<_, ToolError>(child.wait().await)
+    })
+    .await;
+
     let mut timed_out = false;
-    let exit_code: Option<i32> = match tokio::time::timeout(cfg.timeout, child.wait()).await {
-        Ok(status) => status.map_err(|e| ToolError::Other(e.into()))?.code(),
-        Err(_) => {
-            timed_out = true;
+    let result: Result<Option<i32>, ToolError> = match waited {
+        Ok(Ok(Ok(status))) => {
+            // The child is reaped. No `.await` may come before this line.
+            #[cfg(unix)]
+            guard.disarm();
+            Ok(status.code())
+        }
+        Ok(Ok(Err(e))) => Err(ToolError::Other(e.into())),
+        // The deadline arrived, or `after_spawn` failed.
+        Err(_) | Ok(Err(_)) => {
             #[cfg(unix)]
             {
                 if let Some(pid) = pgid {
@@ -419,10 +567,26 @@ pub(crate) async fn spawn_capped(
             // exit code; on unix the child can still win the race to exit normally
             // before the group `SIGSTOP`/`SIGKILL` lands. All of those would
             // otherwise contradict the `ExecOutput::exit_code` contract.
-            let _ = tokio::time::timeout(GRACE, child.wait()).await;
-            None
+            let reaped = tokio::time::timeout(GRACE, child.wait()).await;
+            #[cfg(unix)]
+            if matches!(reaped, Ok(Ok(_))) {
+                guard.disarm();
+            }
+            #[cfg(not(unix))]
+            let _ = reaped;
+
+            match waited {
+                Ok(Err(e)) => Err(e),
+                _ if setup_done => {
+                    timed_out = true;
+                    Ok(None)
+                }
+                _ => Err(hooks.setup_timed_out()),
+            }
         }
     };
+    hooks.after_wait();
+    let exit_code = result?;
 
     let ((stdout, out_trunc), (stderr, err_trunc)) =
         tokio::join!(join_reader(out_handle), join_reader(err_handle));
@@ -469,7 +633,8 @@ fn build_command(prefix: &[OsString], command: &str) -> tokio::process::Command 
     }
 }
 
-/// Kill every process in the process group `pgid` on a timeout (SMA-710).
+/// Kill every process in the process group `pgid` on a timeout (SMA-710), after a
+/// failed setup, or from [`GroupKillGuard`].
 ///
 /// Stops the group first, then kills it, so that the death of one member cannot
 /// wake another member into user code before that member is also killed. A
@@ -625,5 +790,410 @@ mod tests {
             .as_slice(),
             "SMA-614 pins the Windows default; changing it needs a spec update"
         );
+    }
+}
+
+/// Tests of the shared spawn path. They need only a unix `sh`, so they also run
+/// on macOS.
+#[cfg(all(test, unix))]
+mod spawn_tests {
+    use std::path::Path;
+
+    use super::*;
+
+    /// Longer than any test runs, so this deadline never fires by accident.
+    const LONG: Duration = Duration::from_secs(60);
+
+    fn config(cwd: &Path, timeout: Duration) -> ExecConfig {
+        ExecConfig {
+            cwd: cwd.to_path_buf(),
+            env_allowlist: vec!["PATH".to_owned()],
+            timeout,
+            max_output_bytes: DEFAULT_MAX_OUTPUT,
+        }
+    }
+
+    /// Wait until the command wrote a complete line with a pid to `file`.
+    async fn read_pid(file: &Path) -> i32 {
+        loop {
+            if let Ok(text) = std::fs::read_to_string(file) {
+                if let Some(line) = text.strip_suffix('\n') {
+                    return line.parse().expect("a pid");
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Whether the process `pid` is gone (`ESRCH`) before `limit` ends.
+    async fn gone_within(pid: i32, limit: Duration) -> bool {
+        let end = std::time::Instant::now() + limit;
+        loop {
+            // SAFETY: `kill` with signal 0 only checks that the process exists.
+            let rc = unsafe { libc::kill(pid, 0) };
+            if rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+                return true;
+            }
+            if std::time::Instant::now() >= end {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn kill_pid(pid: i32) {
+        // SAFETY: `kill` has no memory-safety preconditions. The caller passes
+        // the pid of a process that the test started and that is alive.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+
+    /// A background job of a host command continues after a normal exit.
+    #[tokio::test]
+    async fn host_background_job_outlives_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = spawn_capped(
+            &config(tmp.path(), LONG),
+            &[],
+            "sleep 5 >/dev/null 2>&1 & echo $!",
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.exit_code, Some(0));
+        let pid: i32 = out.stdout.trim().parse().unwrap();
+        let gone = gone_within(pid, Duration::from_millis(500)).await;
+        if !gone {
+            kill_pid(pid);
+        }
+        assert!(!gone, "the run must not kill a background job");
+    }
+
+    /// A host command continues when the caller drops the `run()` future.
+    #[tokio::test]
+    async fn dropping_host_run_future_keeps_command() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = config(tmp.path(), LONG);
+        let file = tmp.path().join("pid");
+        let mut run = Box::pin(spawn_capped(
+            &cfg,
+            &[],
+            "sleep 5 >/dev/null 2>&1 & echo $! > pid; wait",
+            |_| {},
+        ));
+        let pid = tokio::select! {
+            _ = &mut run => panic!("the command must still run"),
+            pid = read_pid(&file) => pid,
+        };
+        drop(run);
+        let gone = gone_within(pid, Duration::from_millis(500)).await;
+        if !gone {
+            kill_pid(pid);
+        }
+        assert!(!gone, "a dropped host run must not kill its command");
+    }
+
+    /// What `TestHooks::after_spawn` does after it read the pid.
+    enum Then {
+        Finish,
+        Fail,
+        Pend,
+    }
+
+    struct TestHooks {
+        pid_file: PathBuf,
+        then: Then,
+        /// The pid that the command wrote to `pid_file`.
+        pid: Option<i32>,
+        after_waits: usize,
+    }
+
+    impl TestHooks {
+        fn new(dir: &Path, then: Then) -> Self {
+            Self {
+                pid_file: dir.join("pid"),
+                then,
+                pid: None,
+                after_waits: 0,
+            }
+        }
+    }
+
+    #[async_trait]
+    impl SpawnHooks for TestHooks {
+        async fn after_spawn(&mut self) -> Result<(), ToolError> {
+            self.pid = Some(read_pid(&self.pid_file).await);
+            match self.then {
+                Then::Finish => Ok(()),
+                Then::Fail => Err(ToolError::Other(anyhow::anyhow!("hook failed"))),
+                Then::Pend => std::future::pending().await,
+            }
+        }
+
+        fn setup_timed_out(&mut self) -> ToolError {
+            assert_eq!(self.after_waits, 0, "after_wait must run last");
+            ToolError::Other(anyhow::anyhow!("setup timed out"))
+        }
+
+        fn after_wait(&mut self) {
+            self.after_waits += 1;
+        }
+    }
+
+    /// A shell with a child that does not stop without a signal. It writes the
+    /// pid of that child to the file `pid`.
+    const SLEEPER: &str = "sleep 1000 & echo $! > pid; wait";
+
+    /// Drop the run future in `NewSession` mode when the command runs.
+    async fn drop_new_session_run(then: Then) {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = config(tmp.path(), LONG);
+        let mut hooks = TestHooks::new(tmp.path(), then);
+        let mut run = Box::pin(spawn_prepared(
+            &cfg,
+            build_command(&[], SLEEPER),
+            GroupMode::NewSession,
+            &mut hooks,
+            |_| {},
+        ));
+        let file = tmp.path().join("pid");
+        let pid = tokio::select! {
+            _ = &mut run => panic!("the command must still run"),
+            pid = async {
+                let pid = read_pid(&file).await;
+                // Let the hook read the file too, and go to its last state.
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                pid
+            } => pid,
+        };
+        drop(run);
+        assert_eq!(hooks.pid, Some(pid), "the hook must have read the pid");
+        let gone = gone_within(pid, Duration::from_secs(2)).await;
+        if !gone {
+            kill_pid(pid);
+        }
+        assert!(gone, "a dropped run must kill the group");
+    }
+
+    #[tokio::test]
+    async fn dropping_run_future_kills_group() {
+        drop_new_session_run(Then::Pend).await;
+    }
+
+    #[tokio::test]
+    async fn dropping_run_future_during_wait_kills_group() {
+        drop_new_session_run(Then::Finish).await;
+    }
+
+    /// The guard must not send a signal after the reap. The group of the
+    /// background job has the number of the reaped leader, so a guard that is
+    /// still armed kills the job.
+    #[tokio::test]
+    async fn guard_is_disarmed_after_a_normal_exit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = spawn_prepared(
+            &config(tmp.path(), LONG),
+            build_command(&[], "sleep 5 >/dev/null 2>&1 & echo $!"),
+            GroupMode::NewSession,
+            &mut NoHooks,
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.exit_code, Some(0));
+        let pid: i32 = out.stdout.trim().parse().unwrap();
+        let gone = gone_within(pid, Duration::from_millis(500)).await;
+        if !gone {
+            kill_pid(pid);
+        }
+        assert!(!gone, "the guard must be disarmed after the reap");
+    }
+
+    /// Reads EOF from the socket whose other end only the `pre_exec` closure owns.
+    struct EofHooks(std::os::unix::net::UnixStream);
+
+    #[async_trait]
+    impl SpawnHooks for EofHooks {
+        async fn after_spawn(&mut self) -> Result<(), ToolError> {
+            use std::io::Read;
+            self.0.set_nonblocking(true).unwrap();
+            let end = std::time::Instant::now() + Duration::from_secs(1);
+            while std::time::Instant::now() < end {
+                match self.0.read(&mut [0u8; 1]) {
+                    Ok(0) => return Ok(()),
+                    Ok(_) => panic!("nobody writes to this socket"),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(e) => panic!("read failed: {e}"),
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Err(ToolError::Other(anyhow::anyhow!("no EOF")))
+        }
+
+        fn setup_timed_out(&mut self) -> ToolError {
+            ToolError::Other(anyhow::anyhow!("setup timed out"))
+        }
+
+        fn after_wait(&mut self) {}
+    }
+
+    #[tokio::test]
+    async fn spawn_closes_parent_copies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let out = spawn_prepared(
+            &config(tmp.path(), LONG),
+            build_command(&[], "exit 0"),
+            GroupMode::NewSession,
+            &mut EofHooks(ours),
+            move |cmd| {
+                // SAFETY: the hook does nothing. It only owns `theirs`.
+                unsafe {
+                    cmd.pre_exec(move || {
+                        let _owned = &theirs;
+                        Ok(())
+                    });
+                }
+            },
+        )
+        .await
+        .expect("the hook must read EOF");
+        assert_eq!(out.exit_code, Some(0));
+    }
+
+    #[tokio::test]
+    async fn setup_deadline_returns_setup_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut hooks = TestHooks::new(tmp.path(), Then::Pend);
+        let err = spawn_prepared(
+            &config(tmp.path(), Duration::from_secs(2)),
+            build_command(&[], SLEEPER),
+            GroupMode::NewSession,
+            &mut hooks,
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("setup timed out"), "{err}");
+        assert_eq!(hooks.after_waits, 1);
+        let pid = hooks.pid.expect("the command must have started");
+        assert!(gone_within(pid, Duration::from_secs(2)).await);
+    }
+
+    /// Uses `ProcessGroup`, which has no guard, so the error path itself must
+    /// kill the group.
+    #[tokio::test]
+    async fn after_spawn_error_kills_and_returns_err() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut hooks = TestHooks::new(tmp.path(), Then::Fail);
+        let err = tokio::time::timeout(
+            Duration::from_secs(20),
+            spawn_prepared(
+                &config(tmp.path(), LONG),
+                build_command(&[], SLEEPER),
+                GroupMode::ProcessGroup,
+                &mut hooks,
+                |_| {},
+            ),
+        )
+        .await
+        .expect("the error must not wait for the deadline")
+        .unwrap_err();
+        assert!(err.to_string().contains("hook failed"), "{err}");
+        assert_eq!(hooks.after_waits, 1);
+        let pid = hooks.pid.unwrap();
+        assert!(gone_within(pid, Duration::from_secs(2)).await);
+    }
+
+    /// Asks for the session of the command, then lets the command end.
+    struct SessionHooks {
+        dir: PathBuf,
+        pid_and_sid: Option<(i32, i32)>,
+    }
+
+    #[async_trait]
+    impl SpawnHooks for SessionHooks {
+        async fn after_spawn(&mut self) -> Result<(), ToolError> {
+            let pid = read_pid(&self.dir.join("pid")).await;
+            // SAFETY: `getsid` has no memory-safety preconditions.
+            self.pid_and_sid = Some((pid, unsafe { libc::getsid(pid) }));
+            std::fs::write(self.dir.join("go"), "").unwrap();
+            Ok(())
+        }
+
+        fn setup_timed_out(&mut self) -> ToolError {
+            ToolError::Other(anyhow::anyhow!("setup timed out"))
+        }
+
+        fn after_wait(&mut self) {}
+    }
+
+    #[tokio::test]
+    async fn new_session_mode_sets_sid() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut hooks = SessionHooks {
+            dir: tmp.path().to_path_buf(),
+            pid_and_sid: None,
+        };
+        let out = spawn_prepared(
+            &config(tmp.path(), LONG),
+            build_command(&[], "echo $$ > pid; while [ ! -e go ]; do sleep 0.05; done"),
+            GroupMode::NewSession,
+            &mut hooks,
+            |cmd| {
+                // SAFETY: only `getsid` and `getpid`, which are async-signal-safe.
+                unsafe {
+                    cmd.pre_exec(|| {
+                        // The hooks of `configure` must run after `setsid`.
+                        if libc::getsid(0) == libc::getpid() {
+                            Ok(())
+                        } else {
+                            Err(std::io::Error::from_raw_os_error(libc::EPROTO))
+                        }
+                    });
+                }
+            },
+        )
+        .await
+        .expect("setsid must run before the hooks of `configure`");
+        assert_eq!(out.exit_code, Some(0));
+        let (pid, sid) = hooks.pid_and_sid.unwrap();
+        assert_eq!(sid, pid, "the command must lead its own session");
+    }
+
+    #[tokio::test]
+    async fn after_wait_runs_on_timeout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut hooks = TestHooks::new(tmp.path(), Then::Finish);
+        let out = spawn_prepared(
+            &config(tmp.path(), Duration::from_secs(2)),
+            build_command(&[], SLEEPER),
+            GroupMode::NewSession,
+            &mut hooks,
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert!(out.timed_out);
+        assert_eq!(out.exit_code, None);
+        assert_eq!(hooks.after_waits, 1);
+        assert!(gone_within(hooks.pid.unwrap(), Duration::from_secs(2)).await);
+    }
+
+    #[tokio::test]
+    async fn after_wait_runs_on_a_normal_exit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut hooks = TestHooks::new(tmp.path(), Then::Finish);
+        let out = spawn_prepared(
+            &config(tmp.path(), LONG),
+            build_command(&[], "echo $$ > pid; echo out; exit 3"),
+            GroupMode::NewSession,
+            &mut hooks,
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.exit_code, Some(3));
+        assert_eq!(out.stdout, "out\n");
+        assert_eq!(hooks.after_waits, 1);
     }
 }
