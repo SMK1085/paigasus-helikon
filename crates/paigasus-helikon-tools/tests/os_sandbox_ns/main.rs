@@ -175,6 +175,10 @@ mod runner {
         ("fs_mount_set_is_exact", crate::fs::fs_mount_set_is_exact),
         ("fs_mount_flags", crate::fs::fs_mount_flags),
         (
+            "fs_mounts_are_private_below_shared_ones",
+            crate::fs::fs_mounts_are_private_below_shared_ones,
+        ),
+        (
             "fs_workspace_write_visible_outside",
             crate::fs::fs_workspace_write_visible_outside,
         ),

@@ -492,10 +492,9 @@ pub fn e2e_concurrent_runs_share_one_permit(ctx: &Ctx) -> Outcome {
 /// `key` selects the command. The command must not be an argument: a scan for the processes of
 /// the command would then also find the sub-worker.
 pub fn worker_main(rootfs: &str, key: &str) -> i32 {
-    if key == "submount" {
-        return crate::fs::submount_worker(rootfs);
-    }
     let command = match key {
+        "submount" => return crate::fs::submount_worker(rootfs),
+        "shared-mounts" => return crate::fs::shared_mounts_worker(rootfs),
         "sleep" => "sleep 9999.25",
         "stop-group" => "setsid sleep 9999.5 & kill -STOP 0; sleep 9999.5",
         _ => panic!("unknown key `{key}`"),

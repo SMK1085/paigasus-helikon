@@ -12,11 +12,13 @@ use paigasus_helikon_tools::{OsSandboxBackend, Sandbox, SandboxStep};
 use crate::e2e::{build, need_rootfs, ns_backend, run, run_ok, setup_error};
 use crate::runner::{skip_or_fail, Ctx, Outcome};
 
-/// One mount: the mount point and the flags of the mount itself.
+/// One mount: the mount point, the flags of the mount itself and the propagation fields.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Mount {
     point: String,
     flags: String,
+    /// The optional fields, for example `shared:1` or `master:1`. A private mount has none.
+    propagation: Vec<String>,
 }
 
 impl Mount {
@@ -35,6 +37,7 @@ fn parse_mountinfo(text: &str) -> Vec<Mount> {
             Mount {
                 point: next(),
                 flags: next(),
+                propagation: fields.take_while(|f| f != "-").collect(),
             }
         })
         .collect();
@@ -59,6 +62,15 @@ fn outer_file(content: &str) -> (tempfile::TempDir, PathBuf) {
     let path = dir.path().join("ca.pem");
     std::fs::write(&path, content).unwrap();
     (dir, path)
+}
+
+/// The mounts that receive or send mount events of another namespace.
+fn not_private(mounts: &[Mount]) -> Vec<&Mount> {
+    let linked = |f: &String| f.starts_with("shared:") || f.starts_with("master:");
+    let mounts = mounts.iter();
+    mounts
+        .filter(|m| m.propagation.iter().any(linked))
+        .collect()
 }
 
 /// The mounts in a sandbox with one bind at `/helper/ca.pem`. `None` means: no `/proc`.
@@ -127,7 +139,32 @@ pub fn fs_mount_flags(ctx: &Ctx) -> Outcome {
         missing.extend(absent.map(|flag| format!("{}: no `{flag}`", mount.point)));
     }
     assert!(missing.is_empty(), "{missing:?}");
+    assert_eq!(not_private(&mounts), Vec::<&Mount>::new());
     Outcome::Pass
+}
+
+/// A container can have only private outer mounts. So this test makes shared ones first.
+pub fn fs_mounts_are_private_below_shared_ones(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    run_worker(ctx, "shared-mounts")
+}
+
+/// The sub-worker of [`fs_mounts_are_private_below_shared_ones`].
+pub fn shared_mounts_worker(rootfs: &str) -> i32 {
+    let ctx = Ctx::new(Some(PathBuf::from(rootfs)), true);
+    own_mount_namespace();
+    let none = std::ptr::null();
+    let flags = libc::MS_REC | libc::MS_SHARED;
+    // SAFETY: the target is a valid C string, and this call uses no other string.
+    let rc = unsafe { libc::mount(none, c"/".as_ptr(), none, flags, none.cast()) };
+    assert_eq!(rc, 0, "make `/` shared: {}", io::Error::last_os_error());
+    // The control: the mounts that the sandbox copies are shared.
+    let outer = parse_mountinfo(&std::fs::read_to_string("/proc/self/mountinfo").unwrap());
+    assert_eq!(not_private(&outer).len(), outer.len(), "{outer:?}");
+
+    let mounts = sandbox_mounts(&ctx).expect("the sandbox has no /proc");
+    assert_eq!(not_private(&mounts), Vec::<&Mount>::new());
+    0
 }
 
 pub fn fs_workspace_write_visible_outside(ctx: &Ctx) -> Outcome {
@@ -221,9 +258,24 @@ pub fn fs_dev_minimal(ctx: &Ctx) -> Outcome {
     Outcome::Pass
 }
 
+/// Copy `/bin/sh` and the libraries that it needs to the same paths below `root`.
+fn install_shell(root: &Path) {
+    let out = Command::new("ldd").arg("/bin/sh").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    // The vDSO has no path.
+    let libraries = text.split_whitespace().filter(|word| word.starts_with('/'));
+    for path in libraries.chain(["/bin/sh"]) {
+        let target = root.join(path.strip_prefix('/').unwrap());
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::copy(path, target).unwrap();
+    }
+}
+
 pub fn fs_setup_failure_never_runs_command(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
     let root = tempfile::tempdir().unwrap();
+    install_shell(root.path());
     for dir in ["workspace", "tmp", "dev", "proc"] {
         std::fs::create_dir(root.path().join(dir)).unwrap();
     }
@@ -234,11 +286,19 @@ pub fn fs_setup_failure_never_runs_command(ctx: &Ctx) -> Outcome {
             || async { Err(io::Error::other("no connection")) },
         )),
     );
+    let command = "echo x > /workspace/ran";
+    let marker = ws.path().join("ran");
+    // The control: with a complete root, the command runs.
+    let out = run(ctx, &backend, command).unwrap_or_else(|e| panic!("run: {e:?}"));
+    assert_eq!(out.exit_code, Some(0), "{out:?}");
+    std::fs::remove_file(&marker).unwrap();
+
     std::fs::remove_dir(root.path().join("tmp")).unwrap();
-    let e = setup_error(run(ctx, &backend, "echo x > /workspace/ran"));
+    let result = run(ctx, &backend, command);
+    assert!(!marker.exists(), "the command ran: {result:?}");
+    let e = setup_error(result);
     assert_eq!(e.step, SandboxStep::Tmp, "{e:?}");
     assert_eq!(e.errno, Some(libc::ENOENT), "{e:?}");
-    assert!(!ws.path().join("ran").exists(), "the command ran");
     Outcome::Pass
 }
 
@@ -286,24 +346,27 @@ pub fn fs_outer_path_hidden(ctx: &Ctx) -> Outcome {
 /// A mount below the workspace must not come into the sandbox. The run fails.
 pub fn fs_workspace_submount_is_refused(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
+    run_worker(ctx, "submount")
+}
+
+/// Run a sub-worker. It must exit with 0.
+#[track_caller]
+fn run_worker(ctx: &Ctx, key: &str) -> Outcome {
     let out = Command::new(std::env::current_exe().unwrap())
         .args([
             "__worker".as_ref(),
             ctx.rootfs.as_ref().unwrap().as_os_str(),
         ])
-        .arg("submount")
+        .arg(key)
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
     Outcome::Pass
 }
 
-/// The sub-worker of [`fs_workspace_submount_is_refused`]. It makes the sub-mount in its own
-/// user and mount namespace, because the test has no right to mount outside.
-pub fn submount_worker(rootfs: &str) -> i32 {
-    // The runtime has no thread of its own, so `unshare` works after this.
-    let ctx = Ctx::new(Some(PathBuf::from(rootfs)), true);
-    let (builder, ws) = ns_backend(&ctx);
+/// Give this process its own user and mount namespace, because a test has no right to mount
+/// outside. The process must have one thread.
+fn own_mount_namespace() {
     // SAFETY: `getuid`, `getgid` and `unshare` have no memory-safety preconditions.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     // SAFETY: as above.
@@ -312,7 +375,14 @@ pub fn submount_worker(rootfs: &str) -> i32 {
     std::fs::write("/proc/self/setgroups", "deny").unwrap();
     std::fs::write("/proc/self/uid_map", format!("{uid} {uid} 1")).unwrap();
     std::fs::write("/proc/self/gid_map", format!("{gid} {gid} 1")).unwrap();
+}
 
+/// The sub-worker of [`fs_workspace_submount_is_refused`].
+pub fn submount_worker(rootfs: &str) -> i32 {
+    // The runtime has no thread of its own, so `unshare` works after this.
+    let ctx = Ctx::new(Some(PathBuf::from(rootfs)), true);
+    let (builder, ws) = ns_backend(&ctx);
+    own_mount_namespace();
     let backend = build(builder);
     // The control: without the sub-mount, a sandbox works here.
     let out = run(&ctx, &backend, "echo ok").unwrap_or_else(|e| panic!("run: {e:?}"));
