@@ -1,0 +1,40 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "11f90e8a0247",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-916-openai-transport-put-a-time-limit-on-the",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/plans/2026-12-13-sma-916-bounded-4xx-body.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/11/f90e8a0247/0/metadata.json",
+      "transcript": "/11/f90e8a0247/0/full.jsonl",
+      "compact_transcript": "/11/f90e8a0247/0/transcript.jsonl",
+      "content_hash": "/11/f90e8a0247/0/content_hash.txt",
+      "prompt": "/11/f90e8a0247/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 10,
+    "cache_creation_tokens": 21606,
+    "cache_read_tokens": 648529,
+    "output_tokens": 8244,
+    "api_call_count": 4
+  },
+  "redaction": {
+    "replacements": 4,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 4,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
