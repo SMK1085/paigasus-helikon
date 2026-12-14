@@ -372,6 +372,7 @@ jobs:
             sandbox:
               - 'crates/paigasus-helikon-tools/**'
               - 'scripts/make-test-rootfs.sh'
+              - 'Cargo.toml'
               - 'Cargo.lock'
               - '.github/workflows/integration.yml'
       - id: decide
