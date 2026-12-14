@@ -87,7 +87,7 @@ It gets a **connector** (an async function that returns a connected `UnixStream`
   | Feature | Needed for | If missing |
   |---|---|---|
   | Unprivileged user namespaces | everything | fail closed; step `user_namespace` |
-  | `kernel.apparmor_restrict_unprivileged_userns=0` (Ubuntu 23.10+) | caps inside the new user namespace | `unshare` succeeds, the first `mount` gets `EPERM`; step `mount_propagation` |
+  | `kernel.apparmor_restrict_unprivileged_userns=0` (Ubuntu 23.10+) | caps inside the new user namespace | `unshare` succeeds, the first call that needs a capability gets `EPERM`; step `id_map` or `hostname` (corrected, §15) |
   | `user.max_user_namespaces > 0` (Bottlerocket) | `unshare` | fail closed; step `user_namespace` |
   | A new `proc` mount (`mount_too_revealing`) | `/proc` in the sandbox | continue without `/proc`; `proc_available = false` |
   | Landlock ABI ≥ 1 | filesystem rules | fail closed; step `landlock` |
@@ -756,8 +756,8 @@ changed. File names are below `crates/paigasus-helikon-tools/`.
   and each `bind_ro_file` source must not be in the workspace, because a command could change
   them for the next run. A `bind_ro_file` destination must not contain `..`, and must not be in
   `/workspace`, `/tmp`, `/dev` or `/proc`, because a later mount hides it. The path checks do not
-  find a hard link or a second bind mount of the init program in the workspace. The README says
-  so. [`src/exec/ns/mod.rs`]
+  find a hard link or a second bind mount in the workspace. This is true for the init program,
+  `rootfs_dir`, the files in it and the bind sources. The README says so. [`src/exec/ns/mod.rs`]
 - **`Hostname` step (§9.1).** `SandboxStep::Hostname` (`hostname`) is the step of `sethostname`
   (stage 2 step 2). [`src/exec/ns/step.rs`]
 - **Control socket pair (§6 worker step 2).** The worker makes the pair as §6 says. Only the
@@ -781,9 +781,60 @@ changed. File names are below `crates/paigasus-helikon-tools/`.
   hard limit in the worker, the value of step 23 gives exit code 127 for each command. The
   `ResourceLimits` values stay strict: a value above the hard limit gives exit code 127.
   [`src/exec/ns/init/harden.rs`]
+- **First failed step under AppArmor (§3).** Stage 2 calls `sethostname` before the first mount, and
+  both need `CAP_SYS_ADMIN`. So the first failed step is `id_map` or `hostname`, not
+  `mount_propagation`. Nobody measured this on a restricted host. The skip rule of the tests has
+  all three steps. [`src/exec/ns/init/stage2.rs`]
+- **Guard against a missing entry call (§6, §9.2).** `run()` and the probe fail before any spawn
+  when the first argument of this process is `SANDBOX_INIT_ARG`. The step is `init_hello`. Such a
+  process is a copy of a host without the entry call. Without the guard, each copy can start a
+  further copy in a new session, and the copies continue without end. The test is
+  `e2e_missing_entry_makes_no_chain`. A custom init program that removes the argument defeats the
+  guard. [`src/exec/ns/mod.rs`, `src/exec/sandbox_init.rs`]
+- **Text of an EOF before the hello (§9.1).** When the init closes the control socket before its
+  hello, the detail of `init_hello` names a missing `run_sandbox_init_if_requested()` call as a
+  possible cause. It does not say that this is the only cause. The test is
+  `e2e_missing_entry_fails_at_init_hello`. [`src/exec/ns/channel.rs`]
+- **Working directory of the init (§6 worker step 3).** The init starts in `/`, not in the
+  workspace. A command can write files in the workspace, and the init starts outside the sandbox. A
+  host without the entry call could read such a file, for example `.env`. Stage 2 goes to
+  `/workspace` for the command, as before. [`src/exec/ns/mod.rs`]
+- **No `SIGSTOP` in this mode (§6 "Timeout").** `GroupMode::NewSession` sends only `SIGKILL` to the
+  group. All other modes send `SIGSTOP` and then `SIGKILL`, as before. If the worker dies between
+  the two signals, stage 1 stays stopped and does not end the sandbox. The stop is not necessary
+  here: PID 1 dies with stage 1, and the kernel then ends the PID namespace. No test can show the
+  window between the two signals. [`src/exec/mod.rs`]
+- **End of a run after a timeout (§2 A6).** `run()` waits for stage 1 and for the output pipes, not
+  for the last process of the sandbox. The kernel kills these processes a short time later. The
+  README lists this as a known limit.
+- **Limits for each uid (§12 R1).** The kernel counts file descriptors in flight on Unix sockets,
+  inotify instances and pipe pages for each uid. The command shares them with the worker. This is
+  not measured. The README lists this as a known limit.
+- **Probe report (§8).** `proc_available` is `None` for each failure before `Ready`, not only for a
+  failure before the `/proc` step. `check_root_read_only` also tries `/helper/rw`, if it is a
+  directory. Another image can have a file at `/helper/rw` or at `/helper`, and the probe ignores
+  it. Only the test image has this writable sub-mount. [`src/exec/ns/probe.rs`,
+  `src/exec/ns/init/checks.rs`]
+- **Name of the moby list (§7.3).** The file is `tests/fixtures/moby-seccomp-unconditional.list`. The
+  workspace lint for wire-format fixtures reads each `.txt` file there and needs another header.
 - **Time limit of the probe (§8).** The whole probe has a limit of 30 s (`DEFAULT_TIMEOUT`). §8
   names no limit. `check_public_unreachable` does not wait: each result other than `ENETUNREACH`
   fails at once. [`src/exec/ns/probe.rs`]
+- **CI commands (§10).** The `test` job does not run `cargo test -p … --test os_sandbox_ns`. Both `-p`
+  and `--test` select other dependency features and build about 100 crates again. One step finds the
+  binary of the workspace build, and the test steps run it. [`.github/workflows/ci.yml`]
+- **Shared process limit (§6 step 23).** The kernel also counts stage 1, PID 1 and the shell for
+  `max_processes`. Measured: the shell can make its first child only with a value of 4 or more. The
+  test is `harden_smallest_nproc_for_a_child`. [`src/exec/ns/mod.rs`]
+- **Largest `/tmp` size (§9.3).** `build()` and the init refuse a `tmp_size_bytes` above `i64::MAX`.
+  Near `u64::MAX`, the kernel rounds the size up to 0 pages, and 0 means no limit.
+  [`src/exec/ns/mod.rs`, `src/exec/ns/init/mounts.rs`]
+- **Mount at `proc` in the image (§6 step 10).** When the kernel refuses a new `/proc` and
+  `rootfs_dir` has a mount at `proc`, the setup fails at the step `proc`. Without this check, the
+  command sees that mount, which can show the processes of the host. The test is
+  `fs_proc_mount_of_the_image_is_refused`. [`src/exec/ns/init/mounts.rs`]
+- **musl (§6 stage 2).** The request type of `ioctl` is `c_int` in musl, so the calls use `as _`. No
+  CI job compiles this code for musl. [`src/exec/ns/init/stage2.rs`]
 
 Corrections to §10.4:
 

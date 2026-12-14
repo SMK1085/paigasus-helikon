@@ -99,6 +99,8 @@ impl OsSandboxBackendBuilder {
     }
     /// Variables with a fixed value for the child (default: none).
     ///
+    /// Linux only: the builder of the macOS backend does not have this method.
+    ///
     /// They are set after the [`env_allowlist`](Self::env_allowlist) variables, so
     /// they override them. A fixed `PATH` must contain the directory of `sh`.
     ///
@@ -284,7 +286,9 @@ impl OsSandboxBackend {
     /// Each command gets its own user, mount, network, PID, IPC and UTS namespaces.
     /// It sees `rootfs_dir` read-only as `/` and the root of `workspace` read-write
     /// as `/workspace`. Its only way out of the network namespace is a TCP listener
-    /// that the [`connector`](NamespaceBuilder::connector) serves.
+    /// that the [`connector`](NamespaceBuilder::connector) serves. This does not cover Unix
+    /// sockets that have a path: a command can connect to a host socket in the workspace or in
+    /// `rootfs_dir`, so put none there.
     ///
     /// `rootfs_dir` must have the directories `workspace`, `tmp`, `dev` and `proc`.
     /// It must not be in the workspace, because a command could change the image for the
