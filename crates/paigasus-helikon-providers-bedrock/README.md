@@ -45,7 +45,7 @@ use aws_config::BehaviorVersion;
 use paigasus_helikon_providers_bedrock::BedrockModel;
 
 async fn build_model() -> Result<BedrockModel, paigasus_helikon_providers_bedrock::BuildError> {
-    let sdk_cfg = aws_config::defaults(BehaviorVersion::v2026_11_17())
+    let sdk_cfg = aws_config::defaults(BehaviorVersion::v2026_12_14())
         .region(aws_config::Region::new("us-east-1"))
         .load()
         .await;
@@ -276,6 +276,10 @@ If Bedrock rejects one block, each later request of the session fails. To recove
 ## Credentials and TLS
 
 - **Credential chain:** the standard AWS credential chain — environment variables, `~/.aws/credentials`/`~/.aws/config`, SSO, IMDS, ECS task role, etc. — via `aws-config`. The chain is **lazy**: credential failures surface at `invoke()` time, not at construction.
+- **Credential refresh:** `from_env` uses the AWS SDK behavior version `v2026_12_14`. If a credential refresh fails temporarily, the SDK continues to use the cached credentials and tries the refresh again later. This applies to IMDS, the ECS/container endpoint, SSO, web identity, assume role and `aws login`. It does not apply to environment variables, static keys or `credential_process`. If Bedrock rejects credentials as expired, the SDK asks the provider for new credentials and retries. See [credential refresh](https://docs.aws.amazon.com/sdkref/latest/guide/feature-credential-refresh.html) in the AWS reference.
+  - During an outage of the credential source, Bedrock can reject expired credentials. The provider then returns `ModelError::Other`, and `RetryingModel` does not retry it. This can continue for about 90 seconds after the source is available again.
+  - If static session keys expire, the SDK sends the rejected request up to 3 times.
+  - If you build your own `SdkConfig` with `v2026_12_14`, do not set `IdentityCache::lazy()` or `no_cache()` with IMDS credentials. These caches do not protect you during an IMDS outage.
 - **TLS:** uses `aws-lc-rs` (the workspace's existing crypto provider, already registered by `reqwest`/`async-openai`). Do not enable the `ring` feature on the AWS SDK crates alongside this crate — a second `CryptoProvider` panics.
 
 ## Links

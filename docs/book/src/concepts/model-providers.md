@@ -248,7 +248,7 @@ For explicit configuration, use the synchronous builder:
 use aws_config::BehaviorVersion;
 use paigasus_helikon::bedrock::BedrockModel;
 
-let sdk_cfg = aws_config::defaults(BehaviorVersion::v2026_11_17())
+let sdk_cfg = aws_config::defaults(BehaviorVersion::v2026_12_14())
     .region(aws_config::Region::new("us-east-1"))
     .load()
     .await;
@@ -417,6 +417,25 @@ The provider uses the standard AWS credential chain via `aws-config`
 the `aws-lc-rs` TLS backend — the same crypto provider the workspace already
 uses via `reqwest`/`async-openai`. Do not enable the AWS SDK `ring` feature
 alongside this crate; a second `CryptoProvider` panics.
+
+`from_env` uses the AWS SDK behavior version `v2026_12_14`. If a credential
+refresh fails temporarily, the SDK continues to use the cached credentials and
+tries the refresh again later. This applies to IMDS, the ECS/container endpoint,
+SSO, web identity, assume role and `aws login`. It does not apply to environment
+variables, static keys or `credential_process`. If Bedrock rejects credentials
+as expired, the SDK asks the provider for new credentials and retries. See
+[credential refresh](https://docs.aws.amazon.com/sdkref/latest/guide/feature-credential-refresh.html)
+in the AWS reference.
+
+- During an outage of the credential source, Bedrock can reject expired
+  credentials. The provider then returns `ModelError::Other`, and
+  `RetryingModel` does not retry it. This can continue for about 90 seconds
+  after the source is available again.
+- If static session keys expire, the SDK sends the rejected request up to 3
+  times.
+- If you build your own `SdkConfig` with `v2026_12_14`, do not set
+  `IdentityCache::lazy()` or `no_cache()` with IMDS credentials. These caches
+  do not protect you during an IMDS outage.
 
 > Model ids are illustrative — swap them for any model your account can reach
 > if the provider rejects the id.
