@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-anthropic-v0.5.7...paigasus-helikon-providers-anthropic-v0.5.8) - 2026-12-14
+
+### Fixed
+
+- *(providers)* SMA-939 limit the read of every error body in three adapters ([#471](https://github.com/SMK1085/paigasus-helikon/pull/471))
+
 ### Fixed
 
 - SMA-939 read an HTTP error body with a 2 s time limit and a 16 KiB size limit, also for a 5xx. Before, a stalled or large body held the call. If the read stops, the error comes from the status. The text of `Rejected`, `QuotaExceeded` or `Other` names the reason: `timeout`, `too_large` or `read_error`. No body text reaches a log line. A late body adds up to 2 s to each attempt. A 429 with a type that the adapter does not know now gives `RateLimited`. A 402 with no type now gives `QuotaExceeded`.

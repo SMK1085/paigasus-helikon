@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.6](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.5...paigasus-helikon-providers-openai-v0.6.6) - 2026-12-14
+
+### Fixed
+
+- *(providers)* SMA-939 limit the read of every error body in three adapters ([#471](https://github.com/SMK1085/paigasus-helikon/pull/471))
+
 ## [0.6.5](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.4...paigasus-helikon-providers-openai-v0.6.5) - 2026-12-13
 
 ### Fixed
