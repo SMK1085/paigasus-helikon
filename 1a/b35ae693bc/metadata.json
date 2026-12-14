@@ -1,0 +1,37 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "1ab35ae693bc",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-920-ossandboxbackend-namespace-mode-private",
+  "checkpoints_count": 12,
+  "files_touched": [
+    "crates/paigasus-helikon-tools/README.md",
+    "crates/paigasus-helikon-tools/src/exec/os_sandbox.rs",
+    "crates/paigasus-helikon-tools/src/lib.rs",
+    "docs/book/src/concepts/tools.md",
+    "docs/superpowers/specs/2026-12-13-sma-920-namespace-mode-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/1a/b35ae693bc/0/metadata.json",
+      "transcript": "/1a/b35ae693bc/0/full.jsonl",
+      "compact_transcript": "/1a/b35ae693bc/0/transcript.jsonl",
+      "content_hash": "/1a/b35ae693bc/0/content_hash.txt",
+      "prompt": "/1a/b35ae693bc/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 179,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 181,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
