@@ -811,8 +811,26 @@ changed. File names are below `crates/paigasus-helikon-tools/`.
 - **Limits for each uid (§12 R1).** The kernel counts file descriptors in flight on Unix sockets,
   inotify instances and pipe pages for each uid. The command shares them with the worker. This is
   not measured. The README lists this as a known limit.
-- **Probe report (§8).** `proc_available` is `None` for each failure before `Ready`, not only for a
-  failure before the `/proc` step. `check_root_read_only` also tries `/helper/rw`, if it is a
+- **Unix sockets with a path (§1, A1).** The claim of §1, "any socket of the worker", and A1 do not
+  cover a Unix socket that a host process made in the workspace or in `rootfs_dir`. A command can
+  connect to it, and this connection does not use the relay. `build()` does not look for such
+  sockets. The host must put none there. The README and the book say so.
+- **Data at the end of a command (§6 worker step 8, §7.2).** The worker stops the relay when the
+  init ends, and aborts each connection task. Bytes that the relay did not forward yet are lost,
+  although the exit code is 0. This is the design of step 8. So a command must wait for the answer
+  of its peer before it ends. HTTP clients do that. The README and the book list this as a known
+  limit. [`src/exec/ns/mod.rs`, `src/exec/ns/relay.rs`]
+- **Fixed variables (§6 worker step 1, §9.3).** `build()` gives `Config` for a name or a value with a
+  NUL byte, for an empty name and for a name with `=`. The NUL checks in `run()` and in the init
+  stay as a second barrier. [`src/exec/ns/mod.rs`]
+- **Limits of `check_loopback_only` (§8).** The check finds IPv4 addresses only, and only the interface
+  numbers 1 to 64. `SIOCGIFADDR` has no IPv6 form. A complete list and the IPv6 addresses need
+  netlink, which filter A refuses, or `/proc`, which can be absent. The checks run after the
+  filters. Each new network namespace counts from 1. The public documentation states both limits.
+  [`src/exec/ns/init/checks.rs`]
+- **Probe report (§8).** `proc_available` and the other facts of the setup are unknown for each
+  failure before the worker sent `Go`, not only for a failure before the `/proc` step.
+  `check_root_read_only` also tries `/helper/rw`, if it is a
   directory. Another image can have a file at `/helper/rw` or at `/helper`, and the probe ignores
   it. Only the test image has this writable sub-mount. [`src/exec/ns/probe.rs`,
   `src/exec/ns/init/checks.rs`]
@@ -844,7 +862,8 @@ changed. File names are below `crates/paigasus-helikon-tools/`.
   for a negative number, for example -1. The kernel itself gives `ENOSYS`. This fails closed, and we
   keep it. The test is `x32_is_killed`. [`src/exec/ns/seccomp.rs`]
 - **Largest `/tmp` size (§9.3).** `build()` and the init refuse a `tmp_size_bytes` above `i64::MAX`.
-  Near `u64::MAX`, the kernel rounds the size up to 0 pages, and 0 means no limit.
+  Near `u64::MAX`, the kernel rounds the size up to 0 pages, and 0 means no limit. The kernel
+  rounds each other size up to a whole page.
   [`src/exec/ns/mod.rs`, `src/exec/ns/init/mounts.rs`]
 - **Mount at `proc` in the image (§6 step 10).** When the kernel refuses a new `/proc` and
   `rootfs_dir` has a mount at `proc`, the setup fails at the step `proc`. Without this check, the

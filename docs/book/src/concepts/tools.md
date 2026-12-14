@@ -478,7 +478,8 @@ makes each command fail at the step `proc`.
 
 **The probe.** Call `probe_namespace_mode` at the start of the host, and run no commands when
 it fails. It checks the network namespace, the root file system, Landlock, the block on new
-user namespaces, the relay and the shell. It does **not** check these parts from the inside:
+user namespaces, the relay and the shell. In the network namespace, it looks at the interface
+numbers 1 to 64 and at IPv4 addresses only. It does **not** check these parts from the inside:
 the drop of the capabilities, `no_new_privs`, the dumpable flag, the PID, IPC and UTS
 namespaces, the limits for processes and `/tmp`, the seccomp rules for `socket` and `ioctl`,
 and most mounts below `rootfs_dir`. It also does not use the settings of your backend, for
@@ -495,6 +496,9 @@ a probe, its scratch directory stays in the directory for temporary files.
 - Below Landlock ABI 4 there is no TCP port rule. The network namespace still has no route out.
 - A command cannot make a Unix socket or a FIFO in `/workspace` or `/tmp`. It can connect to
   a Unix socket that a host process made in the workspace.
+- When the command ends, the backend stops the relay and closes all its connections. Bytes that
+  the relay did not forward yet are lost, also when the exit code is 0. A command must wait for
+  the answer of its peer before it ends. HTTP clients do that.
 - From Landlock ABI 5, an `ioctl` on a device that the command opens itself, for example
   `/dev/null`, gives `EACCES`.
 - A `ResourceLimits` value above the hard limit of the worker gives exit code 127. For

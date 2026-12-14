@@ -92,7 +92,7 @@ The minimum kernel is Linux 5.13. The worker is the process that calls `run()`.
 
 Only the last three rows let a command run. For each other row, the command does not run, and `build()` or `run()` returns an error. The error text for the model has only the name of the step. The details go to the log, at the level `warn` with the target `paigasus::tools::exec`.
 
-### Rules for the root file system and the workspace
+### Rules for the root file system, the workspace and the variables
 
 `build()` checks these rules and gives `OsSandboxError::Config` when one is broken:
 
@@ -102,6 +102,7 @@ Only the last three rows let a command run. For each other row, the command does
 - The init program, `rootfs_dir` and each `bind_ro_file` source are not in the workspace. A command could change them, and the next run would then use the changed file. The init program is your own executable, unless you set `init_program`.
 - A `bind_ro_file` destination does not contain `..`.
 - A `bind_ro_file` destination is not in `/workspace`, `/tmp`, `/dev` or `/proc`, because a later mount hides it.
+- A `fixed_env` name is not empty and does not contain `=`. No name and no value contains a NUL byte.
 
 `build()` cannot check these points, so you must:
 
@@ -116,7 +117,7 @@ Only the last three rows let a command run. For each other row, the command does
 
 It checks these points:
 
-- Only `lo` is up, and no other interface has an address.
+- Only `lo` is up, and no other interface has an IPv4 address. The check looks at the interface numbers 1 to 64, and the kernel starts at 1 in each new network namespace. It does not look for IPv6 addresses.
 - A public address has no route.
 - Landlock refuses a TCP connect to a port next to the relay port (ABI 4 or later).
 - A host file next to the workspace is not visible.
@@ -147,6 +148,7 @@ The probe makes a scratch directory `helikon-probe-*` in the system directory fo
 - **Landlock ABI below 4.** There is no TCP port rule. The network namespace still has no route out. But a command can connect to another listener that a process opened in the same sandbox.
 - **No new Unix sockets or FIFOs** in `/workspace` or `/tmp`. Tools that need a socket file fail, for example `ssh-agent` and `tmux`. Device nodes are not possible either, with one exception: some kernels (after Linux 7.0, or with the backport) permit a character device with the number 0:0. It has no driver, so an open fails at once.
 - **Host sockets in the workspace.** A command can connect to a Unix socket that a host process made in the workspace. Put no host socket there.
+- **Data that a command sends just before it ends.** When the command ends, the backend stops the relay and closes all its connections. Bytes that the relay did not forward yet are lost, also when the exit code is 0. A command must wait for the answer of its peer before it ends. HTTP clients do that. A background job also ends with the command.
 - **Device `ioctl` from Landlock ABI 5.** An `ioctl` on a device that the command opens itself, for example `/dev/null`, gives `EACCES`. Some tools expect `ENOTTY`.
 - **`ResourceLimits` above the hard limit of the worker.** The command cannot start, and the run gives exit code 127. `max_processes` is different: the command gets the lower value of `max_processes` and the hard `RLIMIT_NPROC` of the worker.
 - **The end of a run after a timeout.** After a timeout, or when you drop the run future, `run()` does not wait for the last process of the sandbox. The kernel kills these processes a short time later. Until then, they can still write to the workspace. So a delete of the workspace immediately after the run can fail, for example with `ENOTEMPTY`. Try the delete again. After a normal end, no process of the sandbox is left.
