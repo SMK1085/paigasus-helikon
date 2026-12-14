@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.7](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-gemini-v0.4.6...paigasus-helikon-providers-gemini-v0.4.7) - 2026-12-14
+
+### Fixed
+
+- *(providers)* SMA-939 limit the read of every error body in three adapters ([#471](https://github.com/SMK1085/paigasus-helikon/pull/471))
+
 ### Fixed
 
 - SMA-939 read an HTTP error body with a 2 s time limit and a 16 KiB size limit, also for a 5xx. Before, a stalled or large body held the call. If the read stops, the error comes from the status. The text of `Refused` or `Other` names the reason: `timeout`, `too_large` or `read_error`. No body text reaches a log line. A late body adds up to 2 s to each attempt. A cancel during the read ends the stream with no item.
