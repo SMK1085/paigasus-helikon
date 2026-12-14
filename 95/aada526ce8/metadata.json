@@ -1,0 +1,55 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "95aada526ce8",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-936-providers-bedrock-move-to-aws-config",
+  "checkpoints_count": 6,
+  "files_touched": [
+    "Cargo.lock",
+    "Cargo.toml",
+    "crates/paigasus-helikon-providers-bedrock/Cargo.toml",
+    "crates/paigasus-helikon-providers-bedrock/src/builder.rs",
+    "crates/paigasus-helikon-providers-bedrock/src/credential_refresh.rs",
+    "crates/paigasus-helikon-providers-bedrock/src/lib.rs",
+    "tests/provider-stream-conformance/src/eventstream.rs",
+    "tests/provider-stream-conformance/tests/conformance.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/95/aada526ce8/0/metadata.json",
+      "transcript": "/95/aada526ce8/0/full.jsonl",
+      "compact_transcript": "/95/aada526ce8/0/transcript.jsonl",
+      "content_hash": "/95/aada526ce8/0/content_hash.txt",
+      "prompt": "/95/aada526ce8/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 54,
+    "cache_creation_tokens": 350983,
+    "cache_read_tokens": 3586097,
+    "output_tokens": 11718,
+    "api_call_count": 23,
+    "subagent_tokens": {
+      "input_tokens": 14,
+      "cache_creation_tokens": 87800,
+      "cache_read_tokens": 452283,
+      "output_tokens": 6059,
+      "api_call_count": 7
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 25,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 25,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
