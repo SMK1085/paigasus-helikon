@@ -304,6 +304,25 @@ pub fn e2e_ipc_isolated(ctx: &Ctx) -> Outcome {
     Outcome::Pass
 }
 
+/// The command cannot signal a process of the worker, and its parent is PID 1.
+pub fn e2e_pid_isolated(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    let mut target = Command::new("sleep").arg("1700").spawn().unwrap();
+    let check = format!("echo $PPID; kill -0 {}", target.id());
+    // The control: outside the sandbox, the same command finds the process.
+    let outside = Command::new("sh").args(["-c", &check]).output().unwrap();
+    let (builder, _ws) = ns_backend(ctx);
+    let out = run(ctx, &build(builder), &check);
+    target.kill().unwrap();
+    target.wait().unwrap();
+    assert_eq!(outside.status.code(), Some(0), "{outside:?}");
+    let out = out.unwrap_or_else(|e| panic!("run: {e:?}"));
+    assert_ne!(out.exit_code, Some(0), "found {}: {out:?}", target.id());
+    assert!(out.stderr.contains("No such process"), "{out:?}");
+    assert_eq!(out.stdout, "1\n", "{out:?}");
+    Outcome::Pass
+}
+
 pub fn e2e_fixed_env_exact(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
     assert!(std::env::vars_os().next().is_some());

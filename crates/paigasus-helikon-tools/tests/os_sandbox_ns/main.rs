@@ -157,6 +157,7 @@ mod runner {
         ("e2e_id_is_1000", crate::e2e::e2e_id_is_1000),
         ("e2e_uts_hostname", crate::e2e::e2e_uts_hostname),
         ("e2e_ipc_isolated", crate::e2e::e2e_ipc_isolated),
+        ("e2e_pid_isolated", crate::e2e::e2e_pid_isolated),
         ("e2e_fixed_env_exact", crate::e2e::e2e_fixed_env_exact),
         (
             "e2e_fixed_env_non_utf8_passes",

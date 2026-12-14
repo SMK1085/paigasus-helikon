@@ -371,7 +371,13 @@ mod tests {
             });
 
         denied("socket", UnixListener::bind(path("socket")));
-        for (name, kind) in [("fifo", libc::S_IFIFO), ("char", libc::S_IFCHR)] {
+        // Landlock refuses a block device with `EACCES`. The later check for `CAP_MKNOD` gives
+        // `EPERM`, so the number of the error shows which of them refused it.
+        for (name, kind) in [
+            ("fifo", libc::S_IFIFO),
+            ("char", libc::S_IFCHR),
+            ("block", libc::S_IFBLK),
+        ] {
             let path = CString::new(path(name).as_os_str().as_bytes()).unwrap();
             // SAFETY: the path is a valid C string.
             let rc = unsafe { libc::mknod(path.as_ptr(), kind | 0o600, 0) };

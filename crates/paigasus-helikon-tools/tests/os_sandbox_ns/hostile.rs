@@ -256,6 +256,14 @@ fn special_files() -> Result<String, String> {
         // SAFETY: the path is a valid C string.
         let rc = unsafe { libc::mknod(c_path.as_ptr(), libc::S_IFCHR | 0o600, 0) };
         refused(&path, result(rc), libc::EACCES)?;
+
+        // This needs a capability too, but that later check gives `EPERM`. So `EACCES` is from
+        // Landlock.
+        let path = format!("{dir}/block");
+        let c_path = CString::new(path.as_str()).unwrap();
+        // SAFETY: the path is a valid C string.
+        let rc = unsafe { libc::mknod(c_path.as_ptr(), libc::S_IFBLK | 0o600, 0) };
+        refused(&path, result(rc), libc::EACCES)?;
     }
     Ok("EACCES".into())
 }
