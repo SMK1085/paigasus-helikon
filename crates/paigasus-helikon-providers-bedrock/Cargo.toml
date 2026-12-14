@@ -31,6 +31,7 @@ tracing                = { workspace = true }
 base64                 = { workspace = true }
 
 [dev-dependencies]
+aws-credential-types = { workspace = true }
 futures-util = { workspace = true }
 schemars     = { workspace = true }
 jsonschema   = { workspace = true }

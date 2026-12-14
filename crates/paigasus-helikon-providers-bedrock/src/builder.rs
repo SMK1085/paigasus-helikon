@@ -28,14 +28,12 @@ use crate::settings::{Effort, ExtendedThinking, ReasoningFields};
 
 /// Returns the AWS SDK behavior version that this crate pins.
 ///
-/// The pin is `BehaviorVersion::v2026_11_17()` on purpose, so that a
-/// dependency update cannot change the SDK behavior. aws-smithy-runtime-api
-/// 1.23.0 (with aws-config 1.14.0) marks this version as deprecated, so the
-/// call allows the `deprecated` lint.
-/// SMA-936 tracks the move to `v2026_12_14` and its new default identity cache.
-#[allow(deprecated)]
+/// The pin is `BehaviorVersion::v2026_12_14()` on purpose, so that a
+/// dependency update cannot change the SDK behavior. The test in
+/// `credential_refresh.rs` proves that the new identity cache of this version
+/// is active.
 pub(crate) fn pinned_behavior_version() -> aws_config::BehaviorVersion {
-    aws_config::BehaviorVersion::v2026_11_17()
+    aws_config::BehaviorVersion::v2026_12_14()
 }
 
 // ── BuildError ────────────────────────────────────────────────────────────────
@@ -504,7 +502,7 @@ impl crate::BedrockModel {
     /// use paigasus_helikon_providers_bedrock::BedrockModel;
     /// # async fn f() -> Result<(), Box<dyn std::error::Error>> {
     /// let model = BedrockModel::converse("global.anthropic.claude-sonnet-5-5")
-    ///     .sdk_config(&aws_config::defaults(aws_config::BehaviorVersion::v2026_11_17())
+    ///     .sdk_config(&aws_config::defaults(aws_config::BehaviorVersion::v2026_12_14())
     ///         .load().await)
     ///     .build()?;
     /// # Ok(()) }
@@ -525,10 +523,12 @@ impl crate::BedrockModel {
     ///
     /// ## BehaviorVersion
     ///
-    /// Uses the pinned `BehaviorVersion::v2026_11_17()` so that a Dependabot
+    /// Uses the pinned `BehaviorVersion::v2026_12_14()` so that a Dependabot
     /// `aws-config` bump cannot silently shift SDK behavior. This version
     /// applies the AWS SDK retry behavior from the Retry Behavior 2.1 spec.
     /// It also applies a default read timeout to AWS SDK clients.
+    /// It also continues to use cached credentials when a refresh fails, and
+    /// replaces credentials that Bedrock rejects as expired.
     ///
     /// ## Region
     ///
