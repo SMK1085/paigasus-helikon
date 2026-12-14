@@ -102,6 +102,7 @@ fn restriction(check: &str, arg: &str, more: &str) -> Result<String, String> {
         "write" => write(),
         "ports" => ports(arg),
         "forks" => forks(),
+        "nproc" => nproc(arg),
         "tty" => tty(),
         #[cfg(target_arch = "x86_64")]
         "x32_getpid" => Err(format!("x32 getpid gave {}", x32_getpid())),
@@ -344,6 +345,22 @@ fn forks() -> Result<String, String> {
         Some(e) if e.raw_os_error() == Some(libc::EAGAIN) => Ok(children.len().to_string()),
         Some(e) => Err(format!("fork: {e}")),
         None => Err(format!("{MOST} children")),
+    }
+}
+
+/// The soft and the hard `RLIMIT_NPROC` must be `want`.
+fn nproc(want: &str) -> Result<String, String> {
+    let want: libc::rlim_t = want.parse().map_err(|_| "bad limit".to_owned())?;
+    // SAFETY: all-zero bytes are a valid `rlimit`.
+    let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
+    // SAFETY: the pointer is to a valid `rlimit`.
+    result(unsafe { libc::getrlimit(libc::RLIMIT_NPROC, &raw mut limit) })
+        .map_err(|e| format!("getrlimit: {e}"))?;
+    let got = (limit.rlim_cur, limit.rlim_max);
+    if got == (want, want) {
+        Ok(want.to_string())
+    } else {
+        Err(format!("RLIMIT_NPROC is {got:?}, want {want}"))
     }
 }
 

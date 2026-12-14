@@ -10,6 +10,7 @@ use std::process::Command;
 use paigasus_helikon_tools::{OsSandboxBackend, Sandbox, SandboxStep};
 
 use crate::e2e::{build, need_rootfs, ns_backend, run, run_ok, setup_error};
+use crate::harden::has_proc;
 use crate::runner::{skip_or_fail, Ctx, Outcome};
 
 /// One mount: the mount point, the flags of the mount itself and the propagation fields.
@@ -27,6 +28,20 @@ impl Mount {
     }
 }
 
+/// Replace the escapes of the kernel in a path of `mountinfo`. The backslash is the last one, so
+/// that its result is not read as an escape.
+fn unescape(path: &str) -> String {
+    [
+        (r"\040", " "),
+        (r"\011", "\t"),
+        (r"\012", "\n"),
+        (r"\043", "#"),
+        (r"\134", r"\"),
+    ]
+    .iter()
+    .fold(path.to_owned(), |path, (from, to)| path.replace(from, to))
+}
+
 /// Read the text of a `mountinfo` file. The result is sorted and keeps stacked mounts.
 fn parse_mountinfo(text: &str) -> Vec<Mount> {
     let mut mounts: Vec<Mount> = text
@@ -35,7 +50,7 @@ fn parse_mountinfo(text: &str) -> Vec<Mount> {
             let mut fields = line.split(' ').skip(4).map(str::to_owned);
             let mut next = || fields.next().expect("a mountinfo field");
             Mount {
-                point: next(),
+                point: unescape(&next()),
                 flags: next(),
                 propagation: fields.take_while(|f| f != "-").collect(),
             }
@@ -146,6 +161,9 @@ pub fn fs_mount_flags(ctx: &Ctx) -> Outcome {
 /// A container can have only private outer mounts. So this test makes shared ones first.
 pub fn fs_mounts_are_private_below_shared_ones(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
+    if !has_proc(ctx) {
+        return skip_or_fail(ctx, "the sandbox has no /proc");
+    }
     run_worker(ctx, "shared-mounts")
 }
 
@@ -430,6 +448,19 @@ fn own_mount_namespace() {
     std::fs::write("/proc/self/gid_map", format!("{gid} {gid} 1")).unwrap();
 }
 
+/// A mount that a drop removes. While it is active, nothing can delete its directory.
+struct Mounted(CString);
+
+impl Drop for Mounted {
+    fn drop(&mut self) {
+        // SAFETY: the path is a valid C string.
+        let rc = unsafe { libc::umount2(self.0.as_ptr(), 0) };
+        if !std::thread::panicking() {
+            assert_eq!(rc, 0, "umount2: {}", io::Error::last_os_error());
+        }
+    }
+}
+
 /// The sub-worker of [`fs_workspace_submount_is_refused`].
 pub fn submount_worker(rootfs: &str) -> i32 {
     // The runtime has no thread of its own, so `unshare` works after this.
@@ -448,12 +479,11 @@ pub fn submount_worker(rootfs: &str) -> i32 {
     // SAFETY: the strings are valid C strings, and `tmpfs` permits no data.
     let rc = unsafe { libc::mount(fs, target.as_ptr(), fs, 0, std::ptr::null()) };
     assert_eq!(rc, 0, "mount: {}", io::Error::last_os_error());
+    // It drops before `ws`, also after a panic.
+    let _mounted = Mounted(target);
     let e = setup_error(run(&ctx, &backend, "ls /workspace"));
     assert_eq!(e.step, SandboxStep::WorkspaceBind, "{e:?}");
     assert_eq!(e.errno, Some(libc::EINVAL), "{e:?}");
     assert!(e.detail.contains("mounts below it"), "{e:?}");
-    // A busy mount point would keep the workspace directory on the disk.
-    // SAFETY: `target` is a valid C string.
-    assert_eq!(unsafe { libc::umount2(target.as_ptr(), 0) }, 0);
     0
 }

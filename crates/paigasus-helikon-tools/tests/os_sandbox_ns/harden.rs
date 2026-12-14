@@ -3,7 +3,7 @@
 //! Most tests run one check of `hostile.rs` in the sandbox. The check prints `PASS` or `FAIL`.
 
 use std::os::fd::AsRawFd;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 use paigasus_helikon_tools::{ExecOutput, ResourceLimits};
 
@@ -31,14 +31,19 @@ fn passes(ctx: &Ctx, check: &str) {
     passes_with(ctx, &build(builder), check);
 }
 
-/// Run a check outside the sandbox. It must fail, so the check can see the difference.
-#[track_caller]
-fn fails_outside(check: &str) -> String {
-    let out = Command::new(std::env::current_exe().unwrap())
+/// Run a check outside the sandbox.
+fn outside(check: &str) -> Output {
+    Command::new(std::env::current_exe().unwrap())
         .arg("__hostile")
         .args(check.split(' '))
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+/// Run a check outside the sandbox. It must fail, so the check can see the difference.
+#[track_caller]
+fn fails_outside(check: &str) -> String {
+    let out = outside(check);
     assert_eq!(out.status.code(), Some(1), "{check}: {out:?}");
     let line = String::from_utf8(out.stdout).unwrap();
     assert!(line.starts_with("FAIL"), "{check}: {line}");
@@ -55,10 +60,14 @@ pub fn harden_netlink_socket_denied(ctx: &Ctx) -> Outcome {
 /// `unshare` shows filter A. `clone3` shows filter B, and that B is the later one.
 pub fn harden_both_filters_are_active(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
-    for check in ["unshare", "clone3"] {
-        fails_outside(check);
-        passes(ctx, check);
+    fails_outside("unshare");
+    passes(ctx, "unshare");
+    // A container runtime can give `ENOSYS` for `clone3` too. Then the check cannot see filter B.
+    if outside("clone3").stdout == b"PASS ENOSYS\n" {
+        return skip_or_fail(ctx, "clone3 gives ENOSYS also outside the sandbox");
     }
+    fails_outside("clone3");
+    passes(ctx, "clone3");
     Outcome::Pass
 }
 
@@ -85,8 +94,13 @@ pub fn harden_status_of_command_and_pid1(ctx: &Ctx) -> Outcome {
     Outcome::Pass
 }
 
-fn has_proc(ctx: &Ctx) -> bool {
+pub fn has_proc(ctx: &Ctx) -> bool {
     run_ok(ctx, "test -e /proc/self").exit_code == Some(0)
+}
+
+/// Whether `max_processes` counts only the processes of the sandbox. Call it after `need_rootfs!`.
+fn nproc_scoped(ctx: &Ctx) -> bool {
+    ctx.report.get().expect("the report").nproc_scoped
 }
 
 pub fn harden_fd_set_exact(ctx: &Ctx) -> Outcome {
@@ -133,14 +147,13 @@ fn landlock_abi() -> libc::c_long {
 pub fn harden_landlock_fs(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
     passes(ctx, "write");
-    // The normal redirections of a shell. The last two open an fd again through `/proc`.
+    // The normal redirections of a shell.
     let out = run_ok(
         ctx,
-        "echo a > /dev/null && echo b >> /dev/null && : > /dev/zero && cat < /dev/null && \
-         echo out > /dev/stdout && echo err > /dev/stderr",
+        "echo a > /dev/null && echo b >> /dev/null && : > /dev/zero && cat < /dev/null",
     );
     assert_eq!(out.exit_code, Some(0), "{out:?}");
-    assert_eq!((&*out.stdout, &*out.stderr), ("out\n", "err\n"));
+    assert_eq!((&*out.stdout, &*out.stderr), ("", ""));
     // `mv` copies the file when the kernel refuses the move to another directory. `ln` cannot do
     // that, and ABI 1 has no right for it.
     let link = if landlock_abi() >= 2 { "ln" } else { "cp" };
@@ -150,6 +163,14 @@ pub fn harden_landlock_fs(ctx: &Ctx) -> Outcome {
     );
     let out = run_ok(ctx, &command);
     assert_eq!(out.exit_code, Some(0), "{out:?}");
+
+    // These two open an fd again through `/proc`.
+    if !has_proc(ctx) {
+        return skip_or_fail(ctx, "the sandbox has no /proc for /dev/stdout");
+    }
+    let out = run_ok(ctx, "echo out > /dev/stdout && echo err > /dev/stderr");
+    assert_eq!(out.exit_code, Some(0), "{out:?}");
+    assert_eq!((&*out.stdout, &*out.stderr), ("out\n", "err\n"));
     Outcome::Pass
 }
 
@@ -188,6 +209,9 @@ pub fn harden_rlimits_reach_command(ctx: &Ctx) -> Outcome {
 
 pub fn harden_nproc_cap(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
+    if !nproc_scoped(ctx) {
+        return skip_or_fail(ctx, "the kernel counts all processes of the uid");
+    }
     let (builder, _ws) = ns_backend(ctx);
     let out = passes_with(ctx, &build(builder.max_processes(64)), "forks");
     let forks: u32 = out
@@ -206,7 +230,7 @@ pub fn harden_nproc_cap(ctx: &Ctx) -> Outcome {
 /// documentation of `max_processes`.
 pub fn harden_smallest_nproc_for_a_child(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
-    if !ctx.report.get().expect("the report").nproc_scoped {
+    if !nproc_scoped(ctx) {
         return skip_or_fail(ctx, "the kernel counts all processes of the uid");
     }
     for limit in 1..=4 {
@@ -234,20 +258,32 @@ pub fn harden_lower_nproc_limit_of_the_worker(ctx: &Ctx) -> Outcome {
 /// The sub-worker of [`harden_lower_nproc_limit_of_the_worker`].
 pub fn nproc_limit_worker(rootfs: &str) -> i32 {
     let ctx = Ctx::new(Some(rootfs.into()), true);
-    // The limit of the worker counts every process of its uid, so stay near 512.
-    let limit = libc::rlimit {
-        rlim_cur: 500,
-        rlim_max: 500,
-    };
+    // SAFETY: all-zero bytes are a valid `rlimit`.
+    let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
+    // SAFETY: the pointer is to a valid `rlimit`.
+    let rc = unsafe { libc::getrlimit(libc::RLIMIT_NPROC, &raw mut limit) };
+    assert_eq!(rc, 0, "getrlimit: {}", std::io::Error::last_os_error());
+    // The limit of the worker counts every process of its uid, so stay near 512. The host can have a
+    // lower hard limit, and nothing can raise it.
+    let inherited = limit.rlim_max;
+    let want = inherited.min(500);
+    (limit.rlim_cur, limit.rlim_max) = (want, want);
     // SAFETY: the pointer is to a valid `rlimit`.
     let rc = unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &raw const limit) };
     assert_eq!(rc, 0, "setrlimit: {}", std::io::Error::last_os_error());
-    // `sh -c` starts a process, so this also shows that the limit permits one.
-    let command = "grep '^Max processes' /proc/self/limits; sh -c 'exit 0'";
-    let out = run_ok(&ctx, command);
-    assert_eq!(out.exit_code, Some(0), "{out:?}");
-    let words: Vec<&str> = out.stdout.split_whitespace().collect();
-    assert_eq!(words, ["Max", "processes", "500", "500", "processes"]);
+    // The parentheses make a child of the shell, so this also shows that the limit permits one.
+    let command = format!(
+        "({}) && echo done",
+        hostile_cmd(&ctx, &format!("nproc {want}"))
+    );
+    let (builder, _ws) = ns_backend(&ctx);
+    let why = format!(
+        "the inherited hard RLIMIT_NPROC is {inherited}; it must be larger than the number of \
+         processes of this uid"
+    );
+    let out = run(&ctx, &build(builder), &command).unwrap_or_else(|e| panic!("{why}: {e:?}"));
+    assert_eq!(out.exit_code, Some(0), "{why}: {out:?}");
+    assert_eq!(out.stdout, format!("PASS {want}\ndone\n"), "{out:?}");
     0
 }
 

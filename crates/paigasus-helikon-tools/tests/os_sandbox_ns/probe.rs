@@ -8,7 +8,7 @@ use paigasus_helikon_tools::{
     probe_namespace_mode, NamespaceProbeParams, NamespaceProbeReport, ProbeFailure, SandboxStep,
 };
 
-use crate::e2e::{assert_gone, need_rootfs, run_ok, script, wait_for, wait_for_command};
+use crate::e2e::{assert_gone, need_rootfs, own_sleep, run_ok, script, wait_for, wait_for_command};
 use crate::fs::install_program;
 use crate::runner::{skip_or_fail, Ctx, Outcome};
 
@@ -309,12 +309,13 @@ pub fn probe_drop_deletes_the_scratch(ctx: &Ctx) -> Outcome {
 fn drop_deletes_the_scratch(ctx: &Ctx) {
     let dir = tempfile::tempdir().unwrap();
     let mut params = params(ctx);
-    params.init_program = Some(script(&dir, "sleep 1700"));
+    let sleep = own_sleep(1700);
+    params.init_program = Some(script(&dir, &sleep));
     ctx.rt.block_on(async {
         tokio::select! {
             report = probe_namespace_mode(params) => panic!("the probe ended: {report:?}"),
             () = async {
-                wait_for("sleep 1700", |_, line| line.trim_end() == "sleep 1700").await;
+                wait_for(&sleep, |_, line| line.trim_end() == sleep).await;
                 // The control: the scratch exists now, with the workspace and the canary.
                 let new = scratch_dirs();
                 assert_eq!(new.len(), 1, "{new:?}");
@@ -324,7 +325,7 @@ fn drop_deletes_the_scratch(ctx: &Ctx) {
         }
     });
     assert_eq!(scratch_dirs(), [] as [PathBuf; 0]);
-    assert_gone("sleep 1700");
+    assert_gone(&sleep);
 }
 
 /// The shell of the image hangs in the last check. The deadline must end the probe.
@@ -338,7 +339,8 @@ fn deadline_during_the_checks(ctx: &Ctx) {
     install_program(root.path(), Path::new("/bin/sh"), "bin/real-sh");
     install_program(root.path(), Path::new("/bin/sleep"), "bin/sleep");
     let shell = root.path().join("bin/sh");
-    std::fs::write(&shell, "#!/bin/real-sh\nexec /bin/sleep 1900\n").unwrap();
+    let sleep = format!("/bin/{}", own_sleep(1900));
+    std::fs::write(&shell, format!("#!/bin/real-sh\nexec {sleep}\n")).unwrap();
     let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
     std::fs::set_permissions(&shell, mode).unwrap();
 
@@ -347,7 +349,7 @@ fn deadline_during_the_checks(ctx: &Ctx) {
         tokio::join!(
             probe_namespace_mode(NamespaceProbeParams::new(root.path())),
             async {
-                wait_for_command("/bin/sleep 1900").await;
+                wait_for_command(&sleep).await;
                 assert_eq!(scratch_dirs().len(), 1);
                 // The limit is 30 s and not a setting. So move the clock of the runtime.
                 tokio::time::pause();
@@ -366,5 +368,5 @@ fn deadline_during_the_checks(ctx: &Ctx) {
     assert!(report.landlock_abi.is_some(), "{report:?}");
     assert!(start.elapsed() < Duration::from_secs(20));
     assert_eq!(scratch_dirs(), [] as [PathBuf; 0]);
-    assert_gone("/bin/sleep 1900");
+    assert_gone(&sleep);
 }

@@ -56,13 +56,16 @@ pub fn child(order: &str) -> i32 {
     result.err().unwrap_or(0)
 }
 
+/// The exit code of the child. A signal is a failure of the test and not a limit of the host.
 fn run_child(order: &str) -> i32 {
     let exe = std::env::current_exe().expect("current_exe");
     let status = Command::new(exe)
         .args(["__d4", order])
         .status()
         .expect("start the d4 child");
-    status.code().unwrap_or(-1)
+    status
+        .code()
+        .unwrap_or_else(|| panic!("the d4 child `{order}` crashed: {status}"))
 }
 
 pub fn d4_init_order(ctx: &Ctx) -> Outcome {
