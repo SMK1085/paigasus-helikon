@@ -423,17 +423,20 @@ refresh fails temporarily, the SDK continues to use the cached credentials and
 tries the refresh again later. This applies to IMDS, the ECS/container endpoint,
 SSO, web identity, assume role and `aws login`. It does not apply to environment
 variables, static keys or `credential_process`. If Bedrock rejects credentials
-as expired, the SDK asks the provider for new credentials and retries. See
+as expired, the SDK asks the credential source for new credentials and
+retries the request. The retry uses new credentials only if the source gives
+them. See
 [credential refresh](https://docs.aws.amazon.com/sdkref/latest/guide/feature-credential-refresh.html)
 in the AWS reference.
 
 - During an outage of the credential source, the SDK cannot get new
-  credentials, and Bedrock can reject the expired ones. If the SDK retries also
-  fail, the provider returns `ModelError::Other`, and `RetryingModel` does not
-  retry it. This can continue for about 90 seconds after the source is
-  available again.
-- If static session keys expire, the SDK sends the rejected request up to 3
-  times.
+  credentials, and Bedrock can reject the expired ones. If the retries of the
+  SDK also fail, the Bedrock model provider returns `ModelError::Other`, and
+  `RetryingModel` does not retry it. With the older behavior version, this case
+  gave `ModelError::Transport`, which `RetryingModel` retries. The new error can
+  continue for up to about 90 seconds after the source is available again.
+- If static session keys expire, the source gives the same keys again. The SDK
+  thus sends the rejected request up to 3 times.
 - If you build your own `SdkConfig` with `v2026_12_14`, do not set
   `IdentityCache::lazy()` or `no_cache()` with IMDS credentials. These caches
   do not protect you during an IMDS outage.

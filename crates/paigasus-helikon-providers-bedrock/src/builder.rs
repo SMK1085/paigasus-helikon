@@ -531,8 +531,9 @@ impl crate::BedrockModel {
     /// cached credentials. This applies to IMDS, the ECS/container endpoint,
     /// SSO, web identity, assume role and `aws login`, but not to environment
     /// variables, static keys or `credential_process`. If Bedrock rejects
-    /// credentials as expired, the SDK asks the provider for new credentials
-    /// and retries.
+    /// credentials as expired, the SDK asks the credential source for new
+    /// credentials and retries the request. The retry uses new credentials
+    /// only if the source gives them.
     ///
     /// ## Region
     ///
