@@ -501,7 +501,7 @@ pub fn e2e_bad_command_is_refused_before_spawn(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("marker");
-    let init = script(&dir, &format!("echo x > {}", marker.display()));
+    let init = script(&dir, r#"echo x > "${0%/*}/marker""#);
     let (builder, _ws) = ns_backend(ctx);
     let backend = build(builder.init_program(&init));
     let long = "a".repeat(131_072);

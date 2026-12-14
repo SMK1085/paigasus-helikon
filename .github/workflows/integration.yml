@@ -412,6 +412,9 @@ jobs:
         run: sudo bash scripts/make-test-rootfs.sh "$RUNNER_TEMP/rootfs" "$(id -u)"
       - if: steps.decide.outputs.run == 'true'
         name: os sandbox unit tests
+        env:
+          # A kernel without Landlock is a failure and not a skip.
+          HELIKON_REQUIRE_SANDBOX: "1"
         run: cargo test -p paigasus-helikon-tools --all-features --lib
       - if: steps.decide.outputs.run == 'true'
         name: os sandbox namespace tests

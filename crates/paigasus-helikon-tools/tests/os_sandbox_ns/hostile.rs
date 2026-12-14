@@ -250,15 +250,17 @@ fn special_files() -> Result<String, String> {
         let path = format!("{dir}/socket");
         refused(&path, UnixListener::bind(&path), libc::EACCES)?;
 
-        // The device number 0 is the only one that the kernel permits without a capability.
+        // `/dev/null`. This needs a capability too, but that later check gives `EPERM`. So
+        // `EACCES` is from Landlock. The device number 0:0 needs no capability, but it is not a
+        // check here: Linux after v7.0 permits it with the right to make a file.
         let path = format!("{dir}/char");
         let c_path = CString::new(path.as_str()).unwrap();
         // SAFETY: the path is a valid C string.
-        let rc = unsafe { libc::mknod(c_path.as_ptr(), libc::S_IFCHR | 0o600, 0) };
+        let rc =
+            unsafe { libc::mknod(c_path.as_ptr(), libc::S_IFCHR | 0o600, libc::makedev(1, 3)) };
         refused(&path, result(rc), libc::EACCES)?;
 
-        // This needs a capability too, but that later check gives `EPERM`. So `EACCES` is from
-        // Landlock.
+        // As for the character device.
         let path = format!("{dir}/block");
         let c_path = CString::new(path.as_str()).unwrap();
         // SAFETY: the path is a valid C string.

@@ -81,10 +81,11 @@ pub struct NamespaceProbeReport {
     /// `false` is not a failure. The probe then does not check other ports. It still checks that
     /// a public address has no route.
     pub tcp_port_rule: bool,
-    /// Whether the process limit counts only the sandbox (Linux 5.14 or later). It comes from the
-    /// version number of the kernel.
+    /// Whether [`max_processes`](NamespaceBuilder::max_processes) counts only the sandbox (Linux
+    /// 5.14 or later). It comes from the version number of the kernel.
     ///
-    /// When it is `false`, the kernel counts all processes of the worker's uid.
+    /// When it is `false`, the kernel counts all processes of the worker's uid. When it is `true`,
+    /// the `RLIMIT_NPROC` of the worker can still be a second limit for all these processes.
     pub nproc_scoped: bool,
     /// The interfaces of the sandbox other than `lo`. The first check found them down and without
     /// an address.
@@ -482,6 +483,9 @@ mod tests {
     }
 
     /// A root directory and an init program that writes its working directory to `cwd`.
+    ///
+    /// The directory of the script is `"${0%/*}"`. A path in the text of the script would need
+    /// quotes.
     fn fixture(then: &str) -> (tempfile::TempDir, NamespaceProbeParams) {
         let tmp = tempfile::tempdir().unwrap();
         let rootfs = tmp.path().join("rootfs");
@@ -489,8 +493,7 @@ mod tests {
             fs::create_dir_all(rootfs.join(dir)).unwrap();
         }
         let init = tmp.path().join("init");
-        let cwd = tmp.path().join("cwd");
-        let script = format!("#!/bin/sh\npwd > {}\n{then}\n", cwd.display());
+        let script = format!("#!/bin/sh\npwd > \"${{0%/*}}/cwd\"\n{then}\n");
         fs::write(&init, script).unwrap();
         fs::set_permissions(&init, fs::Permissions::from_mode(0o755)).unwrap();
         let mut params = NamespaceProbeParams::new(rootfs);
@@ -500,7 +503,7 @@ mod tests {
 
     /// The scratch directories of all probes in the temporary directory.
     fn scratch_dirs() -> Vec<PathBuf> {
-        fs::read_dir(std::env::temp_dir().canonicalize().unwrap())
+        fs::read_dir(std::env::temp_dir())
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .filter(|path| {
@@ -510,19 +513,47 @@ mod tests {
             .collect()
     }
 
+    /// Marks the second process of [`a_timeout_deletes_the_scratch`].
+    const OWN_TMP: &str = "HELIKON_TEST_OWN_TMP";
+
+    /// The body runs in a second process with its own temporary directory. So no other probe can
+    /// make or delete a scratch directory there.
     #[tokio::test]
     async fn a_timeout_deletes_the_scratch() {
         if runs_as_root() {
             eprintln!("SKIP: the probe refuses uid 0");
             return;
         }
-        // A process that crashed earlier can leave a directory.
-        let old = scratch_dirs();
-        let tmp_dir = std::env::temp_dir().canonicalize().unwrap();
-        let (tmp, params) = fixture(&format!(
-            "ls -d {}/helikon-probe-* > \"${{0%/*}}/scratch\"\nsleep 60",
-            tmp_dir.display()
-        ));
+        if super::super::super::os_sandbox::skip_without_landlock() {
+            return;
+        }
+        if std::env::var_os(OWN_TMP).is_some() {
+            timeout_body().await;
+            println!("the body is done");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        // The space shows that the script has the correct quotes.
+        let own = tmp.path().join("own tmp");
+        fs::create_dir(&own).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg("exec::ns::probe::tests::a_timeout_deletes_the_scratch")
+            .env("TMPDIR", &own)
+            .env(OWN_TMP, "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        // The line shows that the body ran.
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("the body is done\n"), "{stdout}");
+    }
+
+    async fn timeout_body() {
+        assert_eq!(scratch_dirs(), [] as [PathBuf; 0]);
+        // The directory of the script is in the temporary directory.
+        let (tmp, params) =
+            fixture("ls -d \"${0%/*}\"/../helikon-probe-* > \"${0%/*}/scratch\"\nsleep 60");
         let report = probe_within(params, Duration::from_secs(2)).await;
         let e = report.outcome.unwrap_err();
         assert_eq!(e.step, SandboxStep::InitHello, "{e:?}");
@@ -531,17 +562,10 @@ mod tests {
         // The init must not start in the workspace: a command can write files there.
         let cwd = fs::read_to_string(tmp.path().join("cwd")).unwrap();
         assert_eq!(cwd, "/\n");
-        // A parallel test can have its own directory in this list, but not for 2 s.
+        // The control: the scratch was there during the probe.
         let seen = fs::read_to_string(tmp.path().join("scratch")).unwrap();
-        let new: Vec<_> = seen
-            .lines()
-            .map(PathBuf::from)
-            .filter(|dir| !old.contains(dir))
-            .collect();
-        assert!(!new.is_empty(), "the init saw no scratch directory");
-        for dir in new {
-            assert!(!dir.exists(), "{} still exists", dir.display());
-        }
+        assert_eq!(seen.lines().count(), 1, "{seen:?}");
+        assert_eq!(scratch_dirs(), [] as [PathBuf; 0]);
     }
 
     /// Runs only in the separate root run of the test binary.

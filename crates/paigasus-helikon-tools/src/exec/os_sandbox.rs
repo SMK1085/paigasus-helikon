@@ -170,6 +170,21 @@ pub(super) fn probe_landlock() -> Result<(), OsSandboxError> {
         .map_err(|e| OsSandboxError::Unsupported(e.to_string()))
 }
 
+/// Whether the caller must skip its test, because the kernel has no Landlock.
+///
+/// With `HELIKON_REQUIRE_SANDBOX=1`, as in CI, this is a failure and not a skip.
+#[cfg(test)]
+pub(super) fn skip_without_landlock() -> bool {
+    let Err(e) = probe_landlock() else {
+        return false;
+    };
+    if std::env::var("HELIKON_REQUIRE_SANDBOX").as_deref() == Ok("1") {
+        panic!("HELIKON_REQUIRE_SANDBOX=1, but this kernel has no Landlock: {e}");
+    }
+    eprintln!("SKIP: this kernel has no Landlock: {e}");
+    true
+}
+
 /// Read-only system paths a shell + common tools need. (`/usr/sbin` is covered
 /// by `/usr`; `/sbin` is listed for distros that have not usr-merged it.)
 const SYSTEM_RO: &[&str] = &["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc"];

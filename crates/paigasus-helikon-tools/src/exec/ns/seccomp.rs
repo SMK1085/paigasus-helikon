@@ -133,7 +133,9 @@ pub(crate) fn filter_a() -> Result<BpfProgram, StepError> {
 
 /// Filter B: the guard.
 ///
-/// - A call with another `arch`, and an x32 call on x86_64, kills the process.
+/// - A call with another `arch`, and an x32 call on x86_64, kills the process. The x32 rule also
+///   kills for a negative number, because the comparison has no sign. The kernel has no such call,
+///   so only a program that tests an invalid number sees a difference.
 /// - `clone3` and each call that is newer than the table give `ENOSYS`. A C library then uses an
 ///   older call. With `EPERM` it would fail.
 /// - Each other call is allowed, so filter A decides.
@@ -461,6 +463,10 @@ mod tests {
             check(0x4000_0000 | nr, &[], KILL);
         }
         check(0x3fff_ffff, &[], ENOSYS);
+        // The rule has no upper end, so it fails closed for a negative number.
+        for nr in [-1, i64::from(i32::MIN)] {
+            check(nr, &[], KILL);
+        }
     }
 
     #[test]

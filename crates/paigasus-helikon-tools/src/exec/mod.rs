@@ -976,7 +976,7 @@ mod spawn_tests {
         let out = spawn_capped(
             &config(tmp.path(), LONG),
             &[],
-            "sleep 5 >/dev/null 2>&1 & echo $!",
+            "sleep 1000 >/dev/null 2>&1 & echo $!",
             |_| {},
         )
         .await
@@ -999,7 +999,7 @@ mod spawn_tests {
         let mut run = Box::pin(spawn_capped(
             &cfg,
             &[],
-            "sleep 5 >/dev/null 2>&1 & echo $! > pid; wait",
+            "sleep 1000 >/dev/null 2>&1 & echo $! > pid; wait",
             |_| {},
         ));
         let pid = tokio::select! {
@@ -1117,7 +1117,7 @@ mod spawn_tests {
         let tmp = tempfile::tempdir().unwrap();
         let out = spawn_prepared(
             &config(tmp.path(), LONG),
-            build_command(&[], "sleep 5 >/dev/null 2>&1 & echo $!"),
+            build_command(&[], "sleep 1000 >/dev/null 2>&1 & echo $!"),
             GroupMode::NewSession,
             &mut NoHooks,
             |_| {},

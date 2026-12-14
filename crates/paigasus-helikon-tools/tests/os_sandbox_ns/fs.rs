@@ -351,7 +351,7 @@ pub fn fs_outer_path_hidden(ctx: &Ctx) -> Outcome {
     for path in [format!("{path}"), format!("/..{path}")] {
         // The control: the same path exists outside.
         assert!(Path::new(&path).exists(), "{path}");
-        let out = run(ctx, &backend, &format!("stat {path}")).unwrap();
+        let out = run(ctx, &backend, &format!("stat '{path}'")).unwrap();
         assert_ne!(out.exit_code, Some(0), "{path}: {out:?}");
         assert!(out.stderr.contains("No such file or directory"), "{out:?}");
     }

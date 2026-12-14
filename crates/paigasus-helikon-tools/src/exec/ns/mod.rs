@@ -191,6 +191,10 @@ impl NamespaceBuilder {
     /// command can start its first child process only with a value of 4 or more.
     ///
     /// Before Linux 5.14, the kernel also counts the other processes of the worker's uid.
+    ///
+    /// The soft `RLIMIT_NPROC` of the worker is a second limit. From Linux 5.16, the kernel
+    /// compares it with the number of all processes and threads of the worker's uid, also those of
+    /// other sandboxes. So the command can fail to start a process below `max_processes`.
     pub fn max_processes(mut self, n: u64) -> Self {
         self.max_processes = n;
         self
@@ -934,10 +938,9 @@ mod tests {
             self.path("rootfs")
         }
 
-        /// An executable script at `path` that writes the file `marker`.
+        /// An executable script at `path` that writes the file `marker` in its own directory.
         fn script(&self, path: &Path) {
-            let marker = self.path("marker");
-            fs::write(path, format!("#!/bin/sh\necho x > {}\n", marker.display())).unwrap();
+            fs::write(path, "#!/bin/sh\necho x > \"${0%/*}/marker\"\n").unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
         }
 

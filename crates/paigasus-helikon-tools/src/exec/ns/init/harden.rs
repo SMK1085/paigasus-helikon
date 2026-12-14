@@ -158,6 +158,10 @@ fn apply_rules(
 ) -> Result<RulesetStatus, Box<dyn Error>> {
     // A tool of the worker opens files in the workspace, and a FIFO would block it. Without these
     // rights, the command also cannot move such a file there.
+    //
+    // There is one exception. Linux after v7.0 guards a character device with the number 0:0 (a
+    // whiteout of overlayfs) with `MakeFile`, so a command can make one there. It has no driver:
+    // an open fails at once, and does not block a tool of the worker.
     let special =
         AccessFs::MakeFifo | AccessFs::MakeSock | AccessFs::MakeChar | AccessFs::MakeBlock;
     let mut rules: Vec<(&Path, BitFlags<AccessFs>)> =
@@ -203,7 +207,8 @@ fn os_errno(error: &(dyn Error + 'static)) -> Option<i32> {
 
 /// Whether the kernel counts `RLIMIT_NPROC` for each user namespace (Linux 5.14 or later).
 ///
-/// An older kernel counts every process of the outer uid.
+/// An older kernel counts every process of the outer uid. A newer one can also apply the limit that
+/// the worker had when the namespace was made, see `NamespaceBuilder::max_processes`.
 pub(super) fn nproc_scoped() -> bool {
     // SAFETY: `utsname` has only character arrays, so all zeros is a valid value.
     let mut uts: libc::utsname = unsafe { std::mem::zeroed() };
@@ -317,6 +322,9 @@ mod tests {
     /// Landlock restricts only the calling thread.
     #[test]
     fn rules_of_each_abi() {
+        if super::super::super::super::os_sandbox::skip_without_landlock() {
+            return;
+        }
         let newest = detect_abi().unwrap() as i32;
         assert!(newest >= 1);
         for number in 1..=newest {
@@ -371,16 +379,18 @@ mod tests {
             });
 
         denied("socket", UnixListener::bind(path("socket")));
-        // Landlock refuses a block device with `EACCES`. The later check for `CAP_MKNOD` gives
-        // `EPERM`, so the number of the error shows which of them refused it.
-        for (name, kind) in [
-            ("fifo", libc::S_IFIFO),
-            ("char", libc::S_IFCHR),
-            ("block", libc::S_IFBLK),
+        // Landlock refuses a device with `EACCES`. The later check for `CAP_MKNOD` gives `EPERM`,
+        // so the number of the error shows which of them refused it. The character device is
+        // `/dev/null`. The number 0:0 is a whiteout: it needs no capability, and the Landlock right
+        // for it depends on the kernel (`MakeChar` up to v7.0, `MakeFile` later).
+        for (name, kind, device) in [
+            ("fifo", libc::S_IFIFO, 0),
+            ("char", libc::S_IFCHR, libc::makedev(1, 3)),
+            ("block", libc::S_IFBLK, 0),
         ] {
             let path = CString::new(path(name).as_os_str().as_bytes()).unwrap();
             // SAFETY: the path is a valid C string.
-            let rc = unsafe { libc::mknod(path.as_ptr(), kind | 0o600, 0) };
+            let rc = unsafe { libc::mknod(path.as_ptr(), kind | 0o600, device) };
             let result = if rc == 0 {
                 Ok(())
             } else {
@@ -428,13 +438,15 @@ mod tests {
             // SAFETY: `dup2` has no memory-safety preconditions. The copy has no close-on-exec.
             let leaked = unsafe { libc::dup2(File::open("/dev/null").unwrap().into_raw_fd(), 900) };
             assert_eq!(leaked, 900);
+            // The host can have a lower hard limit, and nothing can raise it.
+            let nproc = limit_of(libc::RLIMIT_NPROC as _).1.min(64);
             let limits = RlimitsWire {
                 cpu_seconds: Some(77),
                 file_size_bytes: Some(1 << 20),
                 address_space_bytes: Some(1 << 40),
             };
             apply_child_limits(&limits, 64);
-            assert_eq!(limit_of(libc::RLIMIT_NPROC as _), (64, 64));
+            assert_eq!(limit_of(libc::RLIMIT_NPROC as _), (nproc, nproc));
             assert_eq!(limit_of(libc::RLIMIT_CPU as _), (77, 77));
             assert_eq!(limit_of(libc::RLIMIT_FSIZE as _), (1 << 20, 1 << 20));
             assert_eq!(limit_of(libc::RLIMIT_AS as _), (1 << 40, 1 << 40));
@@ -452,16 +464,18 @@ mod tests {
     #[test]
     fn a_lower_process_limit_of_the_worker_stays() {
         if std::env::var_os(CHILD).is_some() {
+            // The host can have a lower hard limit too.
+            let max = limit_of(libc::RLIMIT_NPROC as _).1.min(100);
             let hard = libc::rlimit {
-                rlim_cur: 90,
-                rlim_max: 100,
+                rlim_cur: max.min(90),
+                rlim_max: max,
             };
             // SAFETY: the pointer is to a valid `rlimit`.
             assert_eq!(
                 unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &raw const hard) },
                 0
             );
-            for (max_processes, want) in [(512, 100), (100, 100), (64, 64)] {
+            for (max_processes, want) in [(512, max), (max, max), (64, max.min(64))] {
                 apply_child_limits(&RlimitsWire::default(), max_processes);
                 assert_eq!(limit_of(libc::RLIMIT_NPROC as _), (want, want));
             }
