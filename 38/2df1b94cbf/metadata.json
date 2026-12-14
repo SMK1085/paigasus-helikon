@@ -1,0 +1,38 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "382df1b94cbf",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-920-ossandboxbackend-namespace-mode-private",
+  "checkpoints_count": 7,
+  "files_touched": [
+    "crates/paigasus-helikon-tools/tests/os_sandbox_ns/d4.rs",
+    "crates/paigasus-helikon-tools/tests/os_sandbox_ns/e2e.rs",
+    "crates/paigasus-helikon-tools/tests/os_sandbox_ns/fs.rs",
+    "crates/paigasus-helikon-tools/tests/os_sandbox_ns/harden.rs",
+    "crates/paigasus-helikon-tools/tests/os_sandbox_ns/hostile.rs",
+    "crates/paigasus-helikon-tools/tests/os_sandbox_ns/probe.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/38/2df1b94cbf/0/metadata.json",
+      "transcript": "/38/2df1b94cbf/0/full.jsonl",
+      "compact_transcript": "/38/2df1b94cbf/0/transcript.jsonl",
+      "content_hash": "/38/2df1b94cbf/0/content_hash.txt",
+      "prompt": "/38/2df1b94cbf/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 186,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 188,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
