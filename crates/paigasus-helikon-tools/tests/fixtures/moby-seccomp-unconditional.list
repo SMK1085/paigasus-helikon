@@ -1,4 +1,5 @@
 # The system calls that the default seccomp profile of moby allows without a condition.
+# The extension is not .txt, because the fixture lint expects an SSE header in each .txt file.
 #
 # CAPTURED: https://github.com/moby/profiles/blob/a0fa70805f742f7da15b367770d802ea2a86c68b/seccomp/default.json
 # Commit:   a0fa70805f742f7da15b367770d802ea2a86c68b (2026-11-20T19:00:59Z)

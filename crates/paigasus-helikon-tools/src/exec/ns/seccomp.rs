@@ -208,7 +208,7 @@ mod tests {
     /// The names that moby allows without a condition. The header of the file gives the source.
     const FIXTURE: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/moby-seccomp-unconditional.txt"
+        "/tests/fixtures/moby-seccomp-unconditional.list"
     ));
 
     #[cfg(target_arch = "x86_64")]
