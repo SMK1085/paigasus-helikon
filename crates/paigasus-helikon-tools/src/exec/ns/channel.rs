@@ -219,8 +219,8 @@ impl Partial {
     /// The number of bytes for the next read. `None` means that the frame is complete.
     ///
     /// The first byte is a read of its own. So an fd in that read belongs to the first byte,
-    /// and an fd in a later read does not.
-    fn want(&self) -> Result<Option<usize>, StepError> {
+    /// and an fd in a later read does not. `too_large` is the step for a length above the limit.
+    fn want(&self, too_large: SandboxStep) -> Result<Option<usize>, StepError> {
         let have = self.bytes.len();
         if have == 0 {
             return Ok(Some(1));
@@ -228,8 +228,7 @@ impl Partial {
         let Some(header) = self.bytes.first_chunk::<4>() else {
             return Ok(Some(4 - have));
         };
-        let body =
-            frame_len(*header).map_err(|e| StepError::new(SandboxStep::Protocol, e.to_string()))?;
+        let body = frame_len(*header).map_err(|e| StepError::new(too_large, e.to_string()))?;
         let left = 4 + body - have;
         Ok((left > 0).then_some(left))
     }
@@ -275,7 +274,8 @@ impl WorkerChannel {
     /// EOF names a possible cause, because only the init program knows the real one.
     pub(crate) async fn recv_hello(&mut self) -> Result<Hello, StepError> {
         let bad = |detail: String| StepError::new(SandboxStep::InitHello, detail);
-        let frame = self.recv_frame().await.map_err(|mut e| {
+        let frame = self.recv_frame(SandboxStep::InitHello).await;
+        let frame = frame.map_err(|mut e| {
             if e.step == SandboxStep::InitExited {
                 e.step = SandboxStep::InitHello;
                 e.detail.push_str(
@@ -306,7 +306,7 @@ impl WorkerChannel {
     ///
     /// An EOF gives the step `init_exited`. Every error closes every received fd.
     pub(crate) async fn recv_init_msg(&mut self) -> Result<(InitMsg, Option<OwnedFd>), StepError> {
-        let Partial { bytes, fd } = self.recv_frame().await?;
+        let Partial { bytes, fd } = self.recv_frame(SandboxStep::Protocol).await?;
         let msg: InitMsg = decode(&bytes[4..])
             .map_err(|e| StepError::new(SandboxStep::Protocol, e.to_string()))?;
         match (&msg, &fd) {
@@ -345,14 +345,15 @@ impl WorkerChannel {
     ///
     /// The partial frame lives in `self`. So a new call continues after a cancelled one, and a
     /// drop of the channel closes the fd. An error drops the partial frame and closes its fd.
-    async fn recv_frame(&mut self) -> Result<Partial, StepError> {
-        let done = self.fill_partial().await;
+    /// `too_large` is the step for a length above the limit.
+    async fn recv_frame(&mut self, too_large: SandboxStep) -> Result<Partial, StepError> {
+        let done = self.fill_partial(too_large).await;
         let frame = std::mem::take(&mut self.partial);
         done.map(|()| frame)
     }
 
-    async fn fill_partial(&mut self) -> Result<(), StepError> {
-        while let Some(want) = self.partial.want()? {
+    async fn fill_partial(&mut self, too_large: SandboxStep) -> Result<(), StepError> {
+        while let Some(want) = self.partial.want(too_large)? {
             let got = self
                 .recv_some(want)
                 .await
@@ -1114,6 +1115,17 @@ mod tests {
         init.send(&hello, None).unwrap();
         let err = worker.recv_hello().await.unwrap_err();
         assert_eq!(err.step, SandboxStep::InitHello);
+
+        // The length of the first frame is too large, for example because it is text.
+        let (mut worker, init) = pair();
+        send_raw(&init, b"HTTP", &[]);
+        let err = worker.recv_hello().await.unwrap_err();
+        assert_eq!(err.step, SandboxStep::InitHello, "{err:?}");
+        // Of a later frame, this is an error of the protocol.
+        let (mut worker, init) = pair();
+        send_raw(&init, b"HTTP", &[]);
+        let err = worker.recv_init_msg().await.unwrap_err();
+        assert_eq!(err.step, SandboxStep::Protocol, "{err:?}");
     }
 
     #[tokio::test]
