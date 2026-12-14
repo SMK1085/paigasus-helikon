@@ -186,7 +186,9 @@ let agent = LlmAgent::builder::<()>()
 `ReadTool`, `WriteTool`, and `EditTool` take a `Sandbox` via `::new(sandbox)`.
 `BashTool` takes an `Arc<dyn ExecutionBackend>` — use `HostBackend::builder(sandbox).build()`
 for the default unconfined backend, `OsSandboxBackend::builder(sandbox).build()`
-(Linux + macOS, feature `os-sandbox`) for OS-enforced containment, or
+(Linux + macOS, feature `os-sandbox`) for OS-enforced containment,
+`OsSandboxBackend::namespaced(sandbox, rootfs_dir)` (Linux, same feature) for the
+[namespace mode](#namespace-mode-linux-feature-os-sandbox), or
 `ForkdBackend::builder(controller_url).bearer_token(token).snapshot(tag).build()?`
 (Linux KVM, feature `microvm`, experimental) for microVM-level isolation — unlike the
 other backends it takes a forkd controller URL, not a `Sandbox`; add
@@ -343,10 +345,14 @@ What `OsSandboxBackend` enforces varies by platform:
 | Filesystem | Landlock (LSM, kernel ≥ 5.13) | Read+write only under the sandbox root; read-only for a system path set (`/usr`, `/bin`, `/lib`, …). Attempts to write outside the root fail at the OS layer — not just at the shell level. |
 | Network | seccomp-bpf | `socket(AF_INET)` and `socket(AF_INET6)` return `EPERM` by default. `AF_UNIX` (local sockets) is allowed. Pass `.allow_network(true)` to lift the IP egress restriction. |
 | Syscalls | seccomp-bpf | A small deny-list of dangerous syscalls (`ptrace`, `mount`, `pivot_root`, `chroot`, `setns`, `unshare`, `kexec_load`, `bpf`, `perf_event_open`) always returns `EPERM`. |
-| Resource | `setrlimit` | Configured via `.rlimits(ResourceLimits { … })`; defaults apply a CPU backstop and a 1 GiB file-size cap. |
+| Resource | `setrlimit` | Configured via `.rlimits(ResourceLimits { … })`; no limit is set by default, so the command has the limits of the parent process. |
 
-No Linux namespaces or privileged capabilities are needed — the entire mechanism is
-unprivileged.
+This default mode needs no Linux namespaces and no privileged capabilities — the entire
+mechanism is unprivileged. The [namespace mode](#namespace-mode-linux-feature-os-sandbox)
+below adds namespaces and a proxied network path.
+
+`.fixed_env([(name, value)])` sets variables with a fixed value. They override the
+`env_allowlist` variables. This method is Linux only: the macOS builder does not have it.
 
 `OsSandboxBackend::guarantees()` on Linux returns:
 
@@ -394,7 +400,131 @@ SandboxGuarantees {
 
 **Domain-level network egress filtering** (route outbound traffic through a
 policy-enforcing `EgressProxy` rather than blocking at the socket layer) is available
-for the `microvm` tier (SMA-437). See `ForkdBackend` and `Isolation::Proxied` above.
+for the `microvm` tier (SMA-437). See `ForkdBackend` and `Isolation::Proxied` above. On
+Linux, the namespace mode below sends all IP egress to a proxy of your host.
+
+#### Namespace mode (Linux; feature `os-sandbox`)
+
+`OsSandboxBackend::namespaced(workspace, rootfs_dir)` runs each command in its own user,
+mount, network, PID, IPC and UTS namespaces (x86_64 and aarch64, Linux 5.13 or later). The
+command sees `rootfs_dir` read-only as `/`, the workspace at `/workspace`, and a new `/tmp`.
+Landlock, a seccomp allow-list and the drop of all capabilities apply in addition.
+
+The network namespace has only `lo` up. The only way out of it is a TCP listener in the
+sandbox, by default on `127.0.0.1:3128` (`listener_port` changes the port). The host relays
+each connection to a Unix stream that its `RelayConnector` opens. The peer of the connector
+owns the domain policy. Helikon does not inspect the bytes. This does not cover Unix sockets
+that have a path: a command can connect to a host socket in the workspace or in
+`rootfs_dir`, so put none there.
+
+The proxy connects from your pod, so it must refuse loopback, private and cloud metadata
+addresses. The example needs a proxy that accepts HTTP `CONNECT` on a Unix socket.
+`EgressProxy` accepts connections only on a `TcpListener`.
+
+The host must have a synchronous `main`, because the backend starts the host executable
+again to set up each sandbox:
+
+```rust,ignore
+fn main() -> anyhow::Result<()> {
+    run_sandbox_init_if_requested(); // first, before a thread starts; not #[tokio::main]
+    let rt = tokio::runtime::Runtime::new()?; // has I/O and time, and both are required
+    rt.block_on(real_main())
+}
+
+async fn real_main() -> anyhow::Result<()> {
+    let report = probe_namespace_mode(NamespaceProbeParams::new("/opt/sandbox-rootfs")).await;
+    report.outcome?;
+
+    let workspace = Sandbox::open("./workspace")?;
+    let backend = OsSandboxBackend::namespaced(workspace, "/opt/sandbox-rootfs")
+        .connector(Arc::new(|| UnixStream::connect("/run/egress/proxy.sock")))
+        .fixed_env([("PATH", "/usr/bin:/bin"), ("HTTPS_PROXY", "http://127.0.0.1:3128")])
+        .build()?;
+    let tool = BashTool::<()>::new(backend);
+    Ok(())
+}
+```
+
+If the call of `run_sandbox_init_if_requested()` is missing, the backend starts a second copy
+of the host outside the sandbox, and each command fails at the step `init_hello`. The copy
+cannot start a sandbox itself. A program for `init_program` must make the same call first.
+
+The command gets only the `fixed_env` variables. `guarantees()` returns:
+
+```rust,ignore
+SandboxGuarantees {
+    filesystem: Isolation::OsKernel,
+    network:    Isolation::Proxied,   // backend-enforced: a private network namespace
+    syscalls:   Isolation::OsKernel,
+    label:      "os-sandbox (namespaces+landlock+seccomp, proxied)",
+}
+```
+
+**Requirements.** The kernel and the pod must permit unprivileged user namespaces, and the
+worker must not run as uid 0. Ubuntu also needs
+`kernel.apparmor_restrict_unprivileged_userns=0` or an AppArmor profile that permits them.
+`rootfs_dir` must have the directories `workspace`, `tmp`, `dev` and `proc`. If a setup step
+fails, the command does not run.
+
+**Rules for the paths.** The init program, `rootfs_dir` and the `bind_ro_file` sources must
+not be in the workspace, because a command could change them for the next run. A
+`bind_ro_file` destination must not be in `/workspace`, `/tmp`, `/dev` or `/proc`, because a
+later mount hides it. `build()` checks these paths, but it does not find a hard link or a
+second bind mount in the workspace. So do not make the init program, `rootfs_dir`, a file in
+it, or a `bind_ro_file` source available there in this way. If possible, make these files not
+writable for the worker's uid. Put no socket and no run data under `rootfs_dir`, and mount
+nothing at `proc` in it. If the kernel refuses a new `/proc` for the sandbox, such a mount
+makes each command fail at the step `proc`.
+
+**The probe.** Call `probe_namespace_mode` at the start of the host, and run no commands when
+it fails. It checks the network namespace, the root file system, Landlock, the block on new
+user namespaces, the relay and the shell. In the network namespace, it looks at the interface
+numbers 1 to 64 and at IPv4 addresses only. It does **not** check these parts from the inside:
+the drop of the capabilities, `no_new_privs`, the dumpable flag, the PID, IPC and UTS
+namespaces, the limits for processes and `/tmp`, the seccomp rules for `socket` and `ioctl`,
+and most mounts below `rootfs_dir`. It also does not use the settings of your backend, for
+example the binds, the variables, the limits and the connector. If the worker crashes during
+a probe, its scratch directory stays in the directory for temporary files.
+
+**Known limits:**
+
+- There is no cgroup. Memory, `/tmp` files and CPU time count against the pod.
+- `ResourceLimits` has no default values in this mode, and nothing limits the size of the
+  workspace. Set `rlimits`, and use a volume with a size limit.
+- Container runtimes usually mask parts of `/proc`. Commands then have no `/proc`, and
+  `/dev/fd`, `/dev/stdin`, `/dev/stdout` and `/dev/stderr` point to nothing.
+- Below Landlock ABI 4 there is no TCP port rule. The network namespace still has no route out.
+- A command cannot make a Unix socket or a FIFO in `/workspace` or `/tmp`. It can connect to
+  a Unix socket that a host process made in the workspace.
+- When the command ends, the backend stops the relay and closes all its connections. Bytes that
+  the relay did not forward yet are lost, also when the exit code is 0. A command must wait for
+  the answer of its peer before it ends. HTTP clients do that.
+- From Landlock ABI 5, an `ioctl` on a device that the command opens itself, for example
+  `/dev/null`, gives `EACCES`.
+- A `ResourceLimits` value above the hard limit of the worker gives exit code 127. For
+  `max_processes`, the command gets the lower of the two values.
+- Two processes of the sandbox itself and the shell share the limit `max_processes`. The
+  command can start its first child process only with a value of 4 or more.
+- The soft `RLIMIT_NPROC` of the worker is a second limit on Linux 5.16 and later. The kernel
+  compares it with the number of all processes and threads of the worker's uid, also those of
+  other sandboxes. So a command can fail to start a process below `max_processes`, also with
+  `nproc_scoped = true`.
+- After a timeout or a dropped run future, the kernel kills the last processes of the sandbox a
+  short time after the run ends. Until then, they can still write to the workspace. A delete of
+  the workspace can fail, for example with `ENOTEMPTY`. Try it again.
+- The command has the kernel uid of the worker. The kernel counts some resources for each uid:
+  file descriptors in flight on Unix sockets, inotify instances and pipe pages. A command can
+  use up such a limit, and other sandboxes with the same uid can then fail, for example at the
+  step `fd_handoff`. We did not measure this. Use one uid for each tenant.
+- If the sandbox has `/proc`, `/proc/self/mountinfo` shows the host paths of the workspace, of
+  `rootfs_dir` and of the `bind_ro_file` sources. Put no secret and no tenant name in them.
+- A custom `init_program` must pass `SANDBOX_INIT_ARG` on. If it removes the argument, a host
+  without the entry call can start copies of itself without end.
+- Each failed connector call writes one `warn` to the log, without a rate limit. A command
+  can fill the log of the worker while the proxy is down.
+
+The [README of `paigasus-helikon-tools`](https://github.com/SMK1085/paigasus-helikon/blob/main/crates/paigasus-helikon-tools/README.md)
+has the full list of requirements and limits.
 
 #### `HostBackend` (all platforms) — default, unconfined
 
@@ -488,8 +618,12 @@ SandboxGuarantees {
   `ForkdBackend`). The command runs inside a KVM guest; host filesystem and syscalls
   are inaccessible by construction. Network is separately gated — see
   `Isolation::Proxied` below.
-- `Isolation::Proxied` — egress filtered at a CONNECT/HTTP proxy (`EgressProxy`)
-  enforcing a domain allow/deny policy. Meaningful only in the **layered deployment**:
+- `Isolation::Proxied` — IP egress can leave only through a proxy. The domain policy belongs to
+  the proxy peer, and the backend cannot verify it. The L3/L4 default-deny is different for
+  each backend. In the namespace mode of `OsSandboxBackend` it is **backend-enforced**: a
+  private network namespace with only `lo` up. For `ForkdBackend` it is
+  **operator-attested**: egress is filtered at a CONNECT/HTTP proxy (`EgressProxy`)
+  enforcing a domain allow/deny policy. This is meaningful only in the **layered deployment**:
   a per-VM netns default-deny that forces all guest TCP through the proxy (UDP/QUIC
   cannot reach the proxy and are dropped at L3/L4). Without the netns rules, raw TCP
   and UDP escape. The backend cannot verify the host's netns configuration, so
@@ -497,7 +631,9 @@ SandboxGuarantees {
   the hypervisor boundary. See `ForkdBackendBuilder::enforce_egress`.
 
 The `label` field is a short human-readable string (`"host (no containment)"` /
-`"os-sandbox (landlock+seccomp)"` on Linux / `"os-sandbox (seatbelt)"` on macOS /
+`"os-sandbox (landlock+seccomp)"` on Linux /
+`"os-sandbox (namespaces+landlock+seccomp, proxied)"` in namespace mode /
+`"os-sandbox (seatbelt)"` on macOS /
 `"microvm (forkd/firecracker) [skeleton]"`) that `BashTool` surfaces in its tool
 description so the model knows what tier it is operating under.
 

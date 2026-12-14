@@ -95,6 +95,7 @@ impl HostBackendBuilder {
             cfg: ExecConfig {
                 cwd: self.sandbox.root().to_path_buf(),
                 env_allowlist: self.env_allowlist,
+                fixed_env: Vec::new(),
                 timeout: self.timeout,
                 max_output_bytes: self.max_output_bytes,
             },

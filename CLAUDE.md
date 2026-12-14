@@ -98,7 +98,7 @@ The general tiering rules are in the global `~/.claude/CLAUDE.md`. Only the repo
 
 `.github/workflows/ci.yml` runs nine jobs on every PR (`commits` is PR-only; the other eight also run on push to `main`): `fmt`, `clippy`, `test` (matrix `{ubuntu, macos, windows} × {stable, 1.94}`, `fail-fast: false`), `build-no-default-features`, `docs` (`RUSTDOCFLAGS=-D warnings`), `doc-coverage` (gated at `DOC_COVERAGE_THRESHOLD`, default 80%), `commits` (`convco check`), `sessions-it` (Postgres/Redis, path-filtered), and `markdown-lint`. The `paigasus-helikon-cli` crate is excluded from both the `missing_docs` lint and the coverage aggregator until its public API stabilizes.
 
-`.github/workflows/integration.yml` runs `temporal-it` and `agentcore-image` as **signal-only** jobs, deliberately outside `ci.yml` so an expected flake cannot make "ci is red on `main`" meaningless. **Signal-only means *not listed as required*, never `continue-on-error`.**
+`.github/workflows/integration.yml` runs `temporal-it`, `agentcore-image` and `os-sandbox-arm` as **signal-only** jobs, deliberately outside `ci.yml` so an expected flake cannot make "ci is red on `main`" meaningless. **Signal-only means *not listed as required*, never `continue-on-error`.**
 
 `.github/workflows/msrv.yml` runs `cargo msrv --path crates/paigasus-helikon-core verify` as a non-required signal that the declared MSRV is truthful.
 

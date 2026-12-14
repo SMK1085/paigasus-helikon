@@ -174,6 +174,78 @@ jobs:
       - run: >-
           cargo test --workspace --all-features
           ${{ (matrix.toolchain != 'stable' || matrix.os == 'windows-latest') && '-- --skip trybuild_ui' || '' }}
+      # SMA-920: the namespace sandbox tests run on the ubuntu legs only. The steps above run
+      # `cargo test --workspace` without HELIKON_TEST_ROOTFS, so there the namespace tests skip.
+      # `script` (util-linux) is needed by one test, and `jq` by the masked /proc step. Both are
+      # on the ubuntu-24.04 image today. This step makes the job independent of that.
+      - if: runner.os == 'Linux'
+        name: os sandbox tools
+        run: |
+          set -euo pipefail
+          if ! command -v script >/dev/null || ! command -v jq >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends util-linux jq
+          fi
+          command -v script
+          command -v jq
+      # Ubuntu 24.04 stops unprivileged user namespaces with AppArmor by default.
+      - if: runner.os == 'Linux'
+        name: allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - if: runner.os == 'Linux'
+        name: make the os sandbox test rootfs
+        run: sudo bash scripts/make-test-rootfs.sh "$RUNNER_TEMP/rootfs" "$(id -u)"
+      # Take the binary that `cargo test --workspace` built above. Do not add `-p` or `--test` here:
+      # each of them selects other dependency features, so cargo builds about 100 crates again.
+      - if: runner.os == 'Linux'
+        name: find the os sandbox test binary
+        id: os-sandbox-ns
+        run: |
+          set -euo pipefail
+          bin=$(cargo test --workspace --all-features --no-run --message-format=json \
+            | jq -r 'select(.target.name == "os_sandbox_ns" and .executable) | .executable')
+          count=$(printf '%s\n' "$bin" | grep -c . || true)
+          if [ "$count" -ne 1 ]; then
+            echo "::error::expected exactly one os_sandbox_ns binary, found $count"
+            printf '%s\n' "$bin"
+            exit 1
+          fi
+          test -x "$bin"
+          echo "bin=$bin" >> "$GITHUB_OUTPUT"
+      # A skip is a failure here: HELIKON_REQUIRE_NAMESPACES turns every skip into a panic.
+      # No env name starts with CARGO_ or RUST, so the rust-cache key does not change.
+      - if: runner.os == 'Linux'
+        name: os sandbox namespace tests
+        env:
+          HELIKON_REQUIRE_NAMESPACES: "1"
+          HELIKON_TEST_ROOTFS: ${{ runner.temp }}/rootfs
+          TEST_BIN: ${{ steps.os-sandbox-ns.outputs.bin }}
+        working-directory: crates/paigasus-helikon-tools
+        run: '"$TEST_BIN"'
+      # A container with a masked /proc: only `--probe-only` is correct there. It exits 0 only
+      # when the probe outcome is Ok and proc_available is false. The image version follows the
+      # runner, so the glibc of the test binary stays the same when ubuntu-latest moves.
+      - if: runner.os == 'Linux'
+        name: os sandbox probe with a masked /proc
+        env:
+          TEST_BIN: ${{ steps.os-sandbox-ns.outputs.bin }}
+        run: |
+          set -euo pipefail
+          image="ubuntu:$(. /etc/os-release; echo "$VERSION_ID")"
+          pulled=false
+          for attempt in 1 2 3; do
+            if docker pull "$image"; then pulled=true; break; fi
+            echo "pull attempt $attempt failed; retrying in 5s"; sleep 5
+          done
+          if [ "$pulled" != true ]; then
+            echo "::error::could not pull $image after 3 tries"
+            exit 1
+          fi
+          docker run --rm --pull=never --security-opt seccomp=unconfined \
+            --security-opt apparmor=unconfined \
+            --user "$(id -u)" -v "$TEST_BIN:/t:ro" -v "$RUNNER_TEMP/rootfs:/r" \
+            -e HELIKON_TEST_ROOTFS=/r \
+            "$image" /t --probe-only
 
   build-no-default-features:
     runs-on: ubuntu-latest

@@ -1,7 +1,8 @@
 name: integration
 
-# Signal-only integration jobs (SMA-457): the live Temporal suite and the
-# AgentCore image gates, both shipped local-only by SMA-332.
+# Signal-only integration jobs: the live Temporal suite and the AgentCore image
+# gates (SMA-457, both shipped local-only by SMA-332), and the aarch64 namespace
+# sandbox tests (SMA-920).
 #
 # Deliberately NOT in ci.yml. `temporal-it` is *expected* to flake while it earns
 # promotion to a required check — crash_resume_mid_tool_call aborts a real worker
@@ -11,7 +12,7 @@ name: integration
 # triggers ci.yml does not have: the nightly cron is what accumulates the flake
 # record the promotion decision depends on.
 #
-# Neither job is in .github/rulesets/main-protection-checks.json. "Signal-only"
+# None of these jobs is in .github/rulesets/main-protection-checks.json. "Signal-only"
 # means *not listed as required* — never `continue-on-error`, which would report
 # green unconditionally and remove the signal rather than weaken it.
 
@@ -349,3 +350,76 @@ jobs:
             docker system df || true
             echo '```'
           } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
+
+  os-sandbox-arm:
+    # SMA-920: the only check of the aarch64 seccomp table and the aarch64 syscall numbers. The
+    # x86_64 rows run only in the ubuntu legs of ci.yml. Signal-only: not in
+    # main-protection-checks.json, and never continue-on-error. No rust-cache: a cold build is
+    # acceptable for a non-required job, and the cache budget is fixed (SMA-618).
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # dorny/paths-filter has no base on schedule and workflow_dispatch; hence the event
+      # guard here and the `decide` step below.
+      - if: github.event_name == 'push' || github.event_name == 'pull_request'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          filters: |
+            sandbox:
+              - 'crates/paigasus-helikon-tools/**'
+              - 'scripts/make-test-rootfs.sh'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - '.github/workflows/integration.yml'
+      - id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          MATCHED: ${{ steps.filter.outputs.sandbox }}
+        run: |
+          # When the filter step is skipped its outputs are empty, hence :-false.
+          if [ "${EVENT}" = "workflow_dispatch" ] || [ "${EVENT}" = "schedule" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=${MATCHED:-false}" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.decide.outputs.run != 'true'
+        run: echo "No sandbox-related changes; nothing to run."
+      # Every remaining step is guarded at STEP level, not with a job-level `if:`.
+      - if: steps.decide.outputs.run == 'true'
+        # dtolnay/rust-toolchain: SHA-pinned to master; the `toolchain:` input
+        # below is mandatory, not stylistic -- see CLAUDE.md.
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+      - if: steps.decide.outputs.run == 'true'
+        name: os sandbox tools
+        run: |
+          set -euo pipefail
+          if ! command -v script >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends util-linux
+          fi
+          command -v script
+      - if: steps.decide.outputs.run == 'true'
+        name: allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - if: steps.decide.outputs.run == 'true'
+        name: make the os sandbox test rootfs
+        run: sudo bash scripts/make-test-rootfs.sh "$RUNNER_TEMP/rootfs" "$(id -u)"
+      - if: steps.decide.outputs.run == 'true'
+        name: os sandbox unit tests
+        env:
+          # A kernel without Landlock is a failure and not a skip.
+          HELIKON_REQUIRE_SANDBOX: "1"
+        run: cargo test -p paigasus-helikon-tools --all-features --lib
+      - if: steps.decide.outputs.run == 'true'
+        name: os sandbox namespace tests
+        env:
+          # A skip is a failure.
+          HELIKON_REQUIRE_NAMESPACES: "1"
+          HELIKON_TEST_ROOTFS: ${{ runner.temp }}/rootfs
+        run: cargo test -p paigasus-helikon-tools --all-features --test os_sandbox_ns
