@@ -203,6 +203,19 @@ pub fn fs_tmp_full_at_size(ctx: &Ctx) -> Outcome {
     Outcome::Pass
 }
 
+/// The largest size that `build()` accepts must still be a limit. Without one, the number of
+/// blocks is 0.
+pub fn fs_tmp_largest_size_is_a_limit(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    let (builder, _ws) = ns_backend(ctx);
+    let backend = build(builder.tmp_size_bytes(i64::MAX as u64));
+    let out = run(ctx, &backend, "stat -f -c '%b %s' /tmp").unwrap();
+    let (blocks, size) = out.stdout.trim().split_once(' ').expect("two numbers");
+    let bytes = blocks.parse::<u64>().unwrap() * size.parse::<u64>().unwrap();
+    assert_eq!(bytes, 1 << 63, "{out:?}");
+    Outcome::Pass
+}
+
 /// Empty files use kernel memory that `size=` does not count.
 pub fn fs_tmp_inode_limit(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
@@ -349,6 +362,44 @@ pub fn fs_outer_path_hidden(ctx: &Ctx) -> Outcome {
 pub fn fs_workspace_submount_is_refused(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
     run_worker(ctx, "submount")
+}
+
+/// The kernel refuses a new `/proc`, and the image has a `proc` mount. The command must not see it.
+pub fn fs_proc_mount_of_the_image_is_refused(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    run_worker(ctx, "image-proc")
+}
+
+/// The sub-worker of [`fs_proc_mount_of_the_image_is_refused`].
+pub fn image_proc_worker(rootfs: &str) -> i32 {
+    let ctx = Ctx::new(Some(PathBuf::from(rootfs)), true);
+    own_mount_namespace();
+    let bind = |source: &str, target: &str, flags| {
+        let [from, to] = [source, target].map(|path| CString::new(path).unwrap());
+        let none = std::ptr::null();
+        // SAFETY: the paths are valid C strings, and a bind uses no other string.
+        let rc = unsafe { libc::mount(from.as_ptr(), to.as_ptr(), none, flags, none.cast()) };
+        assert_eq!(rc, 0, "{source}: {}", io::Error::last_os_error());
+    };
+    // Hide a file of `/proc`, as a container runtime does. The kernel then refuses a new one.
+    bind("/dev/null", "/proc/version", libc::MS_BIND);
+    // The control: without a mount in the image, a command runs, and it has no `/proc`.
+    let command = "echo ran; ls -A /proc";
+    let out = run_ok(&ctx, command);
+    assert_eq!((out.exit_code, &*out.stdout), (Some(0), "ran\n"), "{out:?}");
+
+    // Recursive, so that the copy is hidden in part too. The kernel permits a new `/proc` if it
+    // finds a complete one.
+    bind(
+        "/proc",
+        &format!("{rootfs}/proc"),
+        libc::MS_BIND | libc::MS_REC,
+    );
+    let (builder, _ws) = ns_backend(&ctx);
+    let e = setup_error(run(&ctx, &build(builder), command));
+    assert_eq!((e.step, e.errno), (SandboxStep::Proc, Some(libc::EPERM)));
+    assert!(e.detail.contains("has a mount at `proc`"), "{e:?}");
+    0
 }
 
 /// Run a sub-worker. It must exit with 0.

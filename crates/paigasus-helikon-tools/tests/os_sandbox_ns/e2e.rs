@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 
 use paigasus_helikon_core::ToolError;
 use paigasus_helikon_tools::{
-    ExecOutput, ExecRequest, ExecutionBackend, NamespaceBuilder, NamespaceSetupError,
-    OsSandboxBackend, Sandbox, SandboxStep, SANDBOX_INIT_ARG,
+    probe_namespace_mode, ExecOutput, ExecRequest, ExecutionBackend, NamespaceBuilder,
+    NamespaceProbeParams, NamespaceSetupError, OsSandboxBackend, Sandbox, SandboxStep,
+    SANDBOX_INIT_ARG,
 };
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -231,7 +232,7 @@ pub fn e2e_signal_death_has_no_exit_code(ctx: &Ctx) -> Outcome {
 pub fn e2e_timeout_kills_setsid_background(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
     let (builder, _ws) = ns_backend(ctx);
-    let backend = build(builder.timeout(Duration::from_secs(1)));
+    let backend = build(builder.timeout(Duration::from_secs(3)));
     let req = ExecRequest::new("setsid sleep 1000 & sleep 1000");
     let (out, ()) = ctx
         .rt
@@ -354,6 +355,10 @@ pub fn e2e_relay_round_trip(ctx: &Ctx) -> Outcome {
     Outcome::Pass
 }
 
+/// A part of the error of a worker whose init ended before its hello.
+const MISSING_ENTRY: &str =
+    "a possible cause is a missing call of `run_sandbox_init_if_requested()`";
+
 pub fn e2e_missing_entry_fails_at_init_hello(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
     let (builder, _ws) = ns_backend(ctx);
@@ -365,6 +370,94 @@ pub fn e2e_missing_entry_fails_at_init_hello(ctx: &Ctx) -> Outcome {
         start.elapsed() < Duration::from_secs(5),
         "the worker got no EOF"
     );
+    assert!(e.detail.contains(MISSING_ENTRY), "{e:?}");
+    Outcome::Pass
+}
+
+/// The file name of the copy of this binary that is a host without the entry call.
+const NO_ENTRY: &str = "no-entry-host";
+/// The most processes that one start of [`NO_ENTRY`] can make. The correct number is 2.
+const MAX_COPIES: usize = 4;
+
+/// The `main` of [`NO_ENTRY`]. It gives `None` in each other process.
+///
+/// The files next to the program are its arguments, because a copy gets only the init argument and
+/// an empty environment.
+pub fn no_entry_main() -> Option<i32> {
+    let exe = std::env::current_exe().ok()?;
+    if exe.file_name()? != NO_ENTRY {
+        return None;
+    }
+    // Two limits, so that a chain of copies ends also when the backend does not stop it.
+    // SAFETY: `alarm` has no preconditions. Its signal ends this process.
+    unsafe { libc::alarm(20) };
+    let dir = exe.parent().unwrap();
+    let log = |line: &str| {
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(dir.join("log"))
+            .unwrap();
+        std::io::Write::write_all(&mut file, format!("{line}\n").as_bytes()).unwrap();
+    };
+    log("start");
+    let starts = std::fs::read_to_string(dir.join("log")).unwrap();
+    if starts.lines().filter(|l| *l == "start").count() >= MAX_COPIES {
+        return Some(3);
+    }
+
+    let rootfs = PathBuf::from(std::fs::read_to_string(dir.join("rootfs")).unwrap());
+    let ctx = Ctx::new(Some(rootfs.clone()), true);
+    let (step, detail) = if dir.join("probe").exists() {
+        let report = ctx
+            .rt
+            .block_on(probe_namespace_mode(NamespaceProbeParams::new(rootfs)));
+        let e = report.outcome.unwrap_err();
+        (e.step, e.detail)
+    } else {
+        let (builder, _ws) = ns_backend(&ctx);
+        let e = setup_error(run(&ctx, &build(builder), "echo no"));
+        (e.step, e.detail)
+    };
+    log(&format!("{step}: {detail}"));
+    Some(1)
+}
+
+/// A host without the entry call gets an error, and its copy does not start a further copy.
+pub fn e2e_missing_entry_makes_no_chain(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    for mode in ["run", "probe"] {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join(NO_ENTRY);
+        std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+        let rootfs = ctx.rootfs.as_ref().unwrap().to_str().unwrap();
+        std::fs::write(dir.path().join("rootfs"), rootfs).unwrap();
+        std::fs::write(dir.path().join(mode), "").unwrap();
+
+        let out = Command::new(&program).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{mode}: {out:?}");
+        // The command line of a copy starts with `/proc/self/exe`, so look for the executable.
+        let alive = |pid: &i32| {
+            std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| exe == program)
+        };
+        let end = Instant::now() + Duration::from_secs(2);
+        while processes().iter().any(|(pid, _)| alive(pid)) {
+            assert!(Instant::now() < end, "{mode}: a copy is still alive");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
+        let lines: Vec<_> = log.lines().collect();
+        // The host, its one copy, the error of the copy, and the error of the host.
+        assert_eq!(lines.len(), 4, "{mode}: {log}");
+        assert_eq!(lines[..2], ["start", "start"], "{mode}: {log}");
+        assert!(lines[2].starts_with("init_hello: "), "{mode}: {log}");
+        assert!(
+            lines[2].contains("`run_sandbox_init_if_requested()` is missing"),
+            "{mode}: {log}"
+        );
+        assert!(lines[3].starts_with("init_hello: "), "{mode}: {log}");
+        assert!(lines[3].contains(MISSING_ENTRY), "{mode}: {log}");
+    }
     Outcome::Pass
 }
 
@@ -489,7 +582,7 @@ pub fn e2e_concurrent_runs_share_one_permit(ctx: &Ctx) -> Outcome {
     let backend = build(builder.max_relay_connections(1));
     let round_trip = hostile_cmd(ctx, &format!("relay {PORT}"));
     let (a, (b, took)) = ctx.rt.block_on(async {
-        tokio::join!(backend.run(ExecRequest::new("sleep 4")), async {
+        tokio::join!(backend.run(ExecRequest::new("sleep 8")), async {
             tokio::time::sleep(Duration::from_secs(1)).await;
             let start = Instant::now();
             let b = backend.run(ExecRequest::new(round_trip)).await;
@@ -500,7 +593,7 @@ pub fn e2e_concurrent_runs_share_one_permit(ctx: &Ctx) -> Outcome {
     let b = b.unwrap();
     assert_eq!(b.exit_code, Some(0), "{b:?}");
     assert!(
-        took < Duration::from_secs(2),
+        took < Duration::from_secs(6),
         "the idle relay held the permit"
     );
     Outcome::Pass
@@ -517,6 +610,7 @@ pub fn worker_main(rootfs: &str, key: &str) -> i32 {
     let command = match key {
         "submount" => return crate::fs::submount_worker(rootfs),
         "shared-mounts" => return crate::fs::shared_mounts_worker(rootfs),
+        "image-proc" => return crate::fs::image_proc_worker(rootfs),
         "nproc-limit" => return crate::harden::nproc_limit_worker(rootfs),
         "sleep" => "sleep 9999.25",
         "stop-group" => "setsid sleep 9999.5 & kill -STOP 0; sleep 9999.5",

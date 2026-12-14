@@ -131,6 +131,10 @@ mod runner {
             crate::probe::probe_without_a_shell_fails_at_check_exec,
         ),
         (
+            "probe_passes_with_a_file_at_the_test_path",
+            crate::probe::probe_passes_with_a_file_at_the_test_path,
+        ),
+        (
             "probe_drop_deletes_the_scratch",
             crate::probe::probe_drop_deletes_the_scratch,
         ),
@@ -167,6 +171,10 @@ mod runner {
         (
             "e2e_missing_entry_fails_at_init_hello",
             crate::e2e::e2e_missing_entry_fails_at_init_hello,
+        ),
+        (
+            "e2e_missing_entry_makes_no_chain",
+            crate::e2e::e2e_missing_entry_makes_no_chain,
         ),
         (
             "e2e_hanging_init_fails_at_init_hello",
@@ -231,6 +239,10 @@ mod runner {
             crate::fs::fs_tmp_fresh_each_command,
         ),
         ("fs_tmp_full_at_size", crate::fs::fs_tmp_full_at_size),
+        (
+            "fs_tmp_largest_size_is_a_limit",
+            crate::fs::fs_tmp_largest_size_is_a_limit,
+        ),
         ("fs_tmp_inode_limit", crate::fs::fs_tmp_inode_limit),
         ("fs_ca_bind_read_only", crate::fs::fs_ca_bind_read_only),
         ("fs_dev_minimal", crate::fs::fs_dev_minimal),
@@ -243,6 +255,10 @@ mod runner {
         (
             "fs_workspace_submount_is_refused",
             crate::fs::fs_workspace_submount_is_refused,
+        ),
+        (
+            "fs_proc_mount_of_the_image_is_refused",
+            crate::fs::fs_proc_mount_of_the_image_is_refused,
         ),
         (
             "harden_netlink_socket_denied",
@@ -276,6 +292,10 @@ mod runner {
             crate::harden::harden_rlimits_reach_command,
         ),
         ("harden_nproc_cap", crate::harden::harden_nproc_cap),
+        (
+            "harden_smallest_nproc_for_a_child",
+            crate::harden::harden_smallest_nproc_for_a_child,
+        ),
         (
             "harden_lower_nproc_limit_of_the_worker",
             crate::harden::harden_lower_nproc_limit_of_the_worker,
@@ -349,6 +369,10 @@ fn main() {
         std::thread::spawn(|| loop {
             std::thread::park();
         });
+    }
+    // A host without the entry call. It is a copy of this binary with another name.
+    if let Some(code) = e2e::no_entry_main() {
+        std::process::exit(code);
     }
     // The dispatch comes first. A child must not build a runtime or read the environment.
     paigasus_helikon_tools::run_sandbox_init_if_requested();

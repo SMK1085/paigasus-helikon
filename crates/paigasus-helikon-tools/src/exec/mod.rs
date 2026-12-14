@@ -170,16 +170,17 @@ pub struct ExecOutput {
     /// On unix and Windows a timeout kills the whole spawned subtree, not just
     /// the direct child. On unix the process group gets `SIGSTOP`, then
     /// `SIGKILL`, so that the death of one member cannot wake another member into
-    /// user code before that member is also killed. On Windows the Job Object is
-    /// terminated. On any other target no subtree mechanism is available and only
-    /// the direct child is killed.
+    /// user code before that member is also killed. The namespace mode of the OS
+    /// sandbox on Linux sends only `SIGKILL`, and the kernel ends the PID namespace.
+    /// On Windows the Job Object is terminated. On any other target no subtree
+    /// mechanism is available and only the direct child is killed.
     ///
     /// Accepted gaps on unix: a `ptrace` tracer, a waiter that uses
     /// `WUNTRACED`, or a parent's `SIGCHLD` handler (without `SA_NOCLDSTOP`)
     /// sees the stop and can act on it before the `SIGKILL` arrives; on macOS, a
     /// process that a member forks between the two signals is not stopped and can
     /// run until the `SIGKILL` reaches it; a process that leaves the group
-    /// (`setpgid`, `setsid`) survives; and if either signal fails for a reason
+    /// (`setpgid`, `setsid`) survives, except in the namespace mode; and if either signal fails for a reason
     /// other than the group being gone, a warning is emitted on the
     /// `paigasus::tools::exec` target (after a failed `SIGKILL`, survivors may
     /// stay stopped or keep running).
@@ -231,15 +232,17 @@ pub enum Isolation {
     /// kernel. Stronger overall than `OsKernel`, but read each axis as "behind a
     /// VM boundary," not "restricted by an allowlist."
     Virtualized,
-    /// Egress can leave only through a proxy, and the proxy owns the **domain** policy. The
-    /// backend cannot verify that policy. What stops all other egress (the L3/L4 default-deny)
-    /// depends on the backend:
+    /// IP egress can leave only through a proxy, and the proxy owns the **domain** policy. The
+    /// backend cannot verify that policy, and it reports `Proxied` also when the proxy filters
+    /// nothing. What stops all other IP egress (the L3/L4 default-deny) depends on the backend:
     ///
     /// - **Namespace mode of the OS sandbox** (`OsSandboxBackend::namespaced`, Linux):
     ///   **backend-enforced**. Each command has a private network namespace in which only `lo`
-    ///   is up. The one way out is a TCP listener that the backend relays to the stream of the
-    ///   host's `RelayConnector`. The backend does not inspect the bytes, so the domain policy
-    ///   belongs to the peer of the connector.
+    ///   is up. The one way out of the network namespace is a TCP listener that the backend
+    ///   relays to the stream of the host's `RelayConnector`. The backend does not inspect the
+    ///   bytes, so the domain policy belongs to the peer of the connector. This does not cover
+    ///   Unix sockets that have a path: a command can connect to a host socket in the workspace
+    ///   or in `rootfs_dir`, so the host must put none there.
     /// - **`ForkdBackend`**: **operator-attested**. An allow/deny domain policy is applied at a
     ///   CONNECT/HTTP proxy (application layer). This is meaningful **only in the layered
     ///   deployment**: a per-VM netns default-deny that drops all egress except the proxy path
@@ -395,7 +398,8 @@ impl GroupKillGuard {
 impl Drop for GroupKillGuard {
     fn drop(&mut self) {
         if let Some(pgid) = self.pgid {
-            kill_process_group(pgid);
+            // Only this mode arms the guard.
+            kill_process_group(pgid, GroupMode::NewSession);
         }
     }
 }
@@ -559,7 +563,7 @@ pub(crate) async fn spawn_prepared(
             #[cfg(unix)]
             {
                 if let Some(pid) = pgid {
-                    kill_process_group(pid);
+                    kill_process_group(pid, group);
                 }
             }
             #[cfg(windows)]
@@ -680,6 +684,8 @@ fn build_command(prefix: &[OsString], command: &str) -> tokio::process::Command 
 /// Kill every process in the process group `pgid` on a timeout (SMA-710), after a
 /// failed setup, or from [`GroupKillGuard`].
 ///
+/// # `GroupMode::ProcessGroup`
+///
 /// Stops the group first, then kills it, so that the death of one member cannot
 /// wake another member into user code before that member is also killed. A
 /// single group `SIGKILL` is not enough on macOS: the kernel signals members
@@ -688,16 +694,48 @@ fn build_command(prefix: &[OsString], command: &str) -> tokio::process::Command 
 ///
 /// The two `kill` calls must stay back-to-back and synchronous: never put an
 /// `.await`, a lock, or other work between them. No `SIGCONT` is sent: `SIGKILL`
-/// terminates a stopped process. A failure of either signal, other than
-/// `ESRCH` (the group is gone), is logged as a warning.
+/// terminates a stopped process.
+///
+/// # `GroupMode::NewSession`
+///
+/// Sends only `SIGKILL`. A stop would add a risk: if this process dies between the
+/// two signals, the group leader stays stopped. That leader is stage 1 of the
+/// namespace sandbox. It kills the sandbox when this process is gone, and a stopped
+/// stage 1 cannot do that. The command is not in this group, so it would continue
+/// without a time limit.
+///
+/// The stop is not necessary, because no member of the group runs a command of the
+/// user outside the sandbox:
+///
+/// - Stage 1 only supervises, and it is the only member that matters. PID 1 of the
+///   sandbox has `PR_SET_PDEATHSIG` with `SIGKILL`, so it dies with stage 1. The
+///   kernel then kills all processes of the PID namespace.
+/// - PID 1 is also a member, so it usually gets the signal directly.
+/// - The command child calls `setsid` before `execve`. So it is not a member when the
+///   shell runs, and it dies with the PID namespace.
+///
+/// Before the sandbox exists, the members are the init program and its children. The
+/// init program is trusted code of the host, and it gets the command of the user only
+/// with the configuration. On Linux, one `kill` call signals all members before a
+/// parent can see the death of a child. So a wrapper script cannot continue between
+/// the deaths. Outside the tests, only Linux uses this mode.
+///
+/// # Failures
+///
+/// A failure of a signal, other than `ESRCH` (the group is gone), is logged as a
+/// warning.
 #[cfg(unix)]
-fn kill_process_group(pgid: u32) {
+fn kill_process_group(pgid: u32, mode: GroupMode) {
     // pid < 4_194_304 on supported platforms, so the cast and negation are valid.
     let target = -(pgid as i32);
+    let stop_err = match mode {
+        // SAFETY: `kill` has no memory-safety preconditions.
+        GroupMode::ProcessGroup => {
+            (unsafe { libc::kill(target, libc::SIGSTOP) } != 0).then(std::io::Error::last_os_error)
+        }
+        GroupMode::NewSession => None,
+    };
     // SAFETY: `kill` has no memory-safety preconditions.
-    let stop_err =
-        (unsafe { libc::kill(target, libc::SIGSTOP) } != 0).then(std::io::Error::last_os_error);
-    // SAFETY: as above.
     let kill_err =
         (unsafe { libc::kill(target, libc::SIGKILL) } != 0).then(std::io::Error::last_os_error);
 
@@ -870,13 +908,32 @@ mod spawn_tests {
         }
     }
 
-    /// Whether the process `pid` is gone (`ESRCH`) before `limit` ends.
+    /// Whether `pid` is a zombie: it ended, but its parent did not reap it.
+    #[cfg(target_os = "linux")]
+    fn is_zombie(pid: i32) -> bool {
+        // The name in the parentheses can contain `)`. The state comes after the last one.
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            stat.rsplit_once(')')
+                .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))
+        })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn is_zombie(_pid: i32) -> bool {
+        false
+    }
+
+    /// Whether the process `pid` is gone before `limit` ends: `ESRCH`, or a zombie on Linux.
     async fn gone_within(pid: i32, limit: Duration) -> bool {
         let end = std::time::Instant::now() + limit;
         loop {
             // SAFETY: `kill` with signal 0 only checks that the process exists.
             let rc = unsafe { libc::kill(pid, 0) };
             if rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+                return true;
+            }
+            // `kill` also succeeds for a zombie. An init that reaps late keeps it for some time.
+            if is_zombie(pid) {
                 return true;
             }
             if std::time::Instant::now() >= end {
@@ -890,6 +947,26 @@ mod spawn_tests {
         // SAFETY: `kill` has no memory-safety preconditions. The caller passes
         // the pid of a process that the test started and that is alive.
         unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+
+    /// The name of the process has a `)`, so a wrong parser does not find the state.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_zombie_counts_as_gone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let program = tmp.path().join("a) S (b");
+        std::os::unix::fs::symlink("/bin/sleep", &program).unwrap();
+        let mut child = std::process::Command::new(&program)
+            .arg("1000")
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        assert!(!gone_within(pid, Duration::ZERO).await, "it still runs");
+        kill_pid(pid);
+        assert!(gone_within(pid, Duration::from_secs(2)).await);
+        // SAFETY: as in `gone_within`. The control: the zombie still exists.
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
+        child.wait().unwrap();
     }
 
     /// A background job of a host command continues after a normal exit.
@@ -1162,14 +1239,29 @@ mod spawn_tests {
         let tasks_before = metrics.num_alive_tasks();
         spawn_prepared(
             &config(tmp.path(), LONG),
-            build_command(
-                &[],
-                r#"perl -e 'setpgrp(0, 0); open(F, ">pid"); print F "$$\n"; close(F);
-                   exec("sleep", "1000")' & wait"#,
-            ),
+            build_command(&[], "sleep 1000"),
             GroupMode::NewSession,
             &mut hooks,
-            |_| {},
+            |cmd| {
+                // Not in the shell: `dash` has no job control without a terminal, so it cannot
+                // make a process group.
+                // SAFETY: the hook makes only system calls, and `execl` gets C strings and a
+                // null pointer at the end.
+                unsafe {
+                    cmd.pre_exec(|| match libc::fork() {
+                        -1 => Err(std::io::Error::last_os_error()),
+                        0 => {
+                            libc::setpgid(0, 0);
+                            let script = c"echo $$ > pid; exec sleep 1000".as_ptr();
+                            let (sh, c) = (c"sh".as_ptr(), c"-c".as_ptr());
+                            let end = std::ptr::null::<libc::c_char>();
+                            libc::execl(c"/bin/sh".as_ptr(), sh, c, script, end);
+                            libc::_exit(127)
+                        }
+                        _ => Ok(()),
+                    });
+                }
+            },
         )
         .await
         .unwrap_err();

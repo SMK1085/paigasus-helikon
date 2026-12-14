@@ -24,7 +24,7 @@ use paigasus_helikon_core::ToolError;
 use tokio::sync::Semaphore;
 
 use super::os_sandbox::{add_fixed_env, probe_landlock};
-use super::sandbox_init::SANDBOX_INIT_ARG;
+use super::sandbox_init::{started_as_init, SANDBOX_INIT_ARG};
 use super::{
     spawn_prepared, ExecConfig, ExecOutput, ExecRequest, ExecutionBackend, GroupMode, Isolation,
     OsSandboxError, ResourceLimits, SandboxGuarantees, SpawnHooks, DEFAULT_MAX_OUTPUT,
@@ -46,6 +46,9 @@ const SELF_EXE: &str = "/proc/self/exe";
 const MOUNT_POINTS: [&str; 4] = ["workspace", "tmp", "dev", "proc"];
 /// The largest value of `max_relay_connections`.
 const MAX_RELAY_CONNECTIONS: usize = 1024;
+/// The largest value of `tmp_size_bytes`. The kernel rounds the size up to whole pages. Near
+/// `u64::MAX` the sum wraps to 0 pages, and 0 means no limit.
+pub(crate) const MAX_TMP_SIZE: u64 = i64::MAX as u64;
 /// The longest command, in bytes. `execve` refuses a longer string (`MAX_ARG_STRLEN`, which also
 /// counts the NUL byte).
 const MAX_COMMAND_LEN: usize = 131_071;
@@ -148,7 +151,8 @@ impl NamespaceBuilder {
         self
     }
 
-    /// The size of the `tmpfs` at `/tmp`, in bytes (default 256 MiB, minimum 1).
+    /// The size of the `tmpfs` at `/tmp`, in bytes (default 256 MiB, minimum 1, maximum
+    /// `i64::MAX`).
     ///
     /// Each command gets a new, empty `/tmp`.
     pub fn tmp_size_bytes(mut self, n: u64) -> Self {
@@ -183,6 +187,9 @@ impl NamespaceBuilder {
     /// The most processes and threads of the command, as `RLIMIT_NPROC` (default 512,
     /// minimum 1). If the worker has a lower hard limit, the command gets that one.
     ///
+    /// Two processes of the sandbox itself and the shell of the command share this limit. So the
+    /// command can start its first child process only with a value of 4 or more.
+    ///
     /// Before Linux 5.14, the kernel also counts the other processes of the worker's uid.
     pub fn max_processes(mut self, n: u64) -> Self {
         self.max_processes = n;
@@ -213,6 +220,17 @@ impl NamespaceBuilder {
     /// It must be an executable file outside `rootfs_dir`. It must not be in the workspace,
     /// because a command could replace it, and the next run would start the replacement outside
     /// the sandbox. Both rules also apply to the default.
+    ///
+    /// The backend starts the program with [`SANDBOX_INIT_ARG`] as its only argument. The
+    /// program must call
+    /// [`run_sandbox_init_if_requested`](crate::run_sandbox_init_if_requested) first in `main`.
+    /// It starts in `/` with an empty environment. If it does not make the call, it runs outside
+    /// the sandbox as an ordinary program, and each command fails at the step `init_hello`.
+    ///
+    /// The backend refuses to start a sandbox from a process that has this argument. So a host
+    /// without the call does not start copies of itself without end. A custom init program that
+    /// removes the argument, for example a wrapper script, defeats this guard. It must pass the
+    /// argument on.
     pub fn init_program(mut self, path: impl Into<PathBuf>) -> Self {
         self.init_program = path.into();
         self
@@ -259,6 +277,9 @@ impl NamespaceBuilder {
         if self.tmp_size_bytes == 0 {
             return refuse("tmp_size_bytes must be more than 0");
         }
+        if self.tmp_size_bytes > MAX_TMP_SIZE {
+            return refuse(format!("tmp_size_bytes must be at most {MAX_TMP_SIZE}"));
+        }
         if !(1..=MAX_RELAY_CONNECTIONS).contains(&self.max_relay_connections) {
             return refuse(format!(
                 "max_relay_connections must be in 1..={MAX_RELAY_CONNECTIONS}"
@@ -300,8 +321,8 @@ impl NamespaceBuilder {
         }
 
         let init_real = check_init_program(&self.init_program)?;
-        // The init starts with the workspace as its working directory, so a relative path
-        // must not stay relative. Keep `SELF_EXE`: it stays correct if the file on disk is
+        // The init starts in `/` and not in the working directory of this process, so a
+        // relative path must not stay relative. Keep `SELF_EXE`: it stays correct if the file on disk is
         // replaced after this check.
         let init_program = if self.init_program == Path::new(SELF_EXE) {
             self.init_program
@@ -318,7 +339,9 @@ impl NamespaceBuilder {
 
         Ok(NamespacedBackend {
             cfg: ExecConfig {
-                cwd: self.workspace.root().to_path_buf(),
+                // Not the workspace: a command can write files there, and the init starts
+                // outside the sandbox. Stage 2 goes to `/workspace` for the command.
+                cwd: PathBuf::from("/"),
                 // The init must start with an empty environment. The variables of the
                 // command are in `settings`.
                 env_allowlist: Vec::new(),
@@ -567,6 +590,16 @@ impl NamespacedBackend {
         config: InitConfig,
         ready: &mut Option<Ready>,
     ) -> Result<ExecOutput, ToolError> {
+        // The entry function never returns in an init. So the call is missing in `main`, and this
+        // copy of the host is outside the sandbox. Without this check it starts a further copy,
+        // and that one does the same.
+        if started_as_init() {
+            return Err(log_error(StepError::new(
+                SandboxStep::InitHello,
+                "this process was started as the sandbox init, so it cannot start a sandbox: the \
+                 call of `run_sandbox_init_if_requested()` is missing at the start of `main`",
+            )));
+        }
         // step 2
         let mut hooks = RunHooks::new(self, config).map_err(log_error)?;
         // step 3
@@ -958,7 +991,9 @@ mod tests {
     #[test]
     fn numbers_out_of_range_are_refused() {
         let f = Fixture::new();
-        refused(f.builder().tmp_size_bytes(0), "tmp_size_bytes");
+        for size in [0, MAX_TMP_SIZE + 1, u64::MAX] {
+            refused(f.builder().tmp_size_bytes(size), "tmp_size_bytes");
+        }
         refused(
             f.builder().max_relay_connections(0),
             "max_relay_connections",
@@ -981,10 +1016,10 @@ mod tests {
             return;
         }
         let f = Fixture::new();
-        for n in [1, 1024] {
+        for (n, size) in [(1, 1), (1024, MAX_TMP_SIZE)] {
             let b = f
                 .builder()
-                .tmp_size_bytes(1)
+                .tmp_size_bytes(size)
                 .max_relay_connections(n)
                 .relay_idle_timeout(Duration::from_nanos(1))
                 .listener_port(1)
@@ -1521,8 +1556,8 @@ mod tests {
         }
     }
 
-    /// The init starts in the workspace, which a command can write. So a relative path must
-    /// not stay relative, and a symlink must not change after the check.
+    /// The init starts in `/`, so a relative path must not stay relative. A symlink must not
+    /// change after the check.
     #[test]
     fn settings_hold_canonical_paths() {
         if skip_as_root() {

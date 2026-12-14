@@ -178,7 +178,7 @@ fn check_root_read_only() -> Result<(), StepError> {
     let step = SandboxStep::CheckRootReadOnly;
     let name = format!("probe-{:032x}", u128::from_ne_bytes(nonce(step)?));
     let mut dirs = vec![Path::new("/")];
-    if exists(step, Path::new(SUB_MOUNT))? {
+    if is_dir(step, Path::new(SUB_MOUNT))? {
         dirs.push(Path::new(SUB_MOUNT));
     }
     for dir in dirs {
@@ -199,11 +199,12 @@ fn check_root_read_only() -> Result<(), StepError> {
     Ok(())
 }
 
-/// Whether `path` exists. Only `ENOENT` means that it does not.
-fn exists(step: SandboxStep, path: &Path) -> Result<bool, StepError> {
-    match fs::metadata(path) {
-        Ok(_) => Ok(true),
-        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => Ok(false),
+/// Whether `path` is a directory, and not a symlink to one. Another image can have a file at
+/// `path` or at its parent.
+fn is_dir(step: SandboxStep, path: &Path) -> Result<bool, StepError> {
+    match fs::symlink_metadata(path) {
+        Ok(found) => Ok(found.is_dir()),
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => Ok(false),
         Err(e) => Err(os_error(step, &format!("stat `{}`", path.display()), &e)),
     }
 }
@@ -370,14 +371,23 @@ mod tests {
     }
 
     #[test]
-    fn only_a_missing_directory_is_skipped() {
+    fn only_a_directory_gets_the_extra_check() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(exists(STEP, dir.path()).unwrap());
-        assert!(!exists(STEP, &dir.path().join("a/b")).unwrap());
+        assert!(is_dir(STEP, dir.path()).unwrap());
+        assert!(!is_dir(STEP, &dir.path().join("a/b")).unwrap());
 
+        let file = dir.path().join("file");
+        fs::write(&file, "").unwrap();
+        assert!(!is_dir(STEP, &file).unwrap());
+        assert!(!is_dir(STEP, &file.join("rw")).unwrap());
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+        assert!(!is_dir(STEP, &link).unwrap());
+
+        // Another error is not an answer.
         let turn = dir.path().join("turn");
         std::os::unix::fs::symlink(&turn, &turn).unwrap();
-        let e = exists(STEP, &turn).unwrap_err();
+        let e = is_dir(STEP, &turn.join("rw")).unwrap_err();
         assert_eq!((e.step, e.errno), (STEP, Some(libc::ELOOP)));
     }
 

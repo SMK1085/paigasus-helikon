@@ -362,7 +362,6 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
-    use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::super::protocol::Failed;
@@ -499,23 +498,50 @@ mod tests {
         (tmp, params)
     }
 
+    /// The scratch directories of all probes in the temporary directory.
+    fn scratch_dirs() -> Vec<PathBuf> {
+        fs::read_dir(std::env::temp_dir().canonicalize().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                let name = path.file_name().unwrap().as_bytes();
+                name.starts_with(b"helikon-probe-")
+            })
+            .collect()
+    }
+
     #[tokio::test]
     async fn a_timeout_deletes_the_scratch() {
         if runs_as_root() {
             eprintln!("SKIP: the probe refuses uid 0");
             return;
         }
-        let (tmp, params) = fixture("sleep 60");
+        // A process that crashed earlier can leave a directory.
+        let old = scratch_dirs();
+        let tmp_dir = std::env::temp_dir().canonicalize().unwrap();
+        let (tmp, params) = fixture(&format!(
+            "ls -d {}/helikon-probe-* > \"${{0%/*}}/scratch\"\nsleep 60",
+            tmp_dir.display()
+        ));
         let report = probe_within(params, Duration::from_secs(2)).await;
         let e = report.outcome.unwrap_err();
         assert_eq!(e.step, SandboxStep::InitHello, "{e:?}");
         assert!(e.detail.contains("deadline"), "{e:?}");
         assert_eq!(report.proc_available, None);
-        // The init started in the workspace of the scratch directory.
+        // The init must not start in the workspace: a command can write files there.
         let cwd = fs::read_to_string(tmp.path().join("cwd")).unwrap();
-        let workspace = Path::new(cwd.trim());
-        assert!(workspace.ends_with("workspace"), "{cwd}");
-        assert!(!workspace.parent().unwrap().exists(), "{cwd}");
+        assert_eq!(cwd, "/\n");
+        // A parallel test can have its own directory in this list, but not for 2 s.
+        let seen = fs::read_to_string(tmp.path().join("scratch")).unwrap();
+        let new: Vec<_> = seen
+            .lines()
+            .map(PathBuf::from)
+            .filter(|dir| !old.contains(dir))
+            .collect();
+        assert!(!new.is_empty(), "the init saw no scratch directory");
+        for dir in new {
+            assert!(!dir.exists(), "{} still exists", dir.display());
+        }
     }
 
     /// Runs only in the separate root run of the test binary.

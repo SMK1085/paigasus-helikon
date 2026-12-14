@@ -40,7 +40,10 @@ pub fn unavailable(ctx: &Ctx) -> Option<String> {
 fn is_host_limit(step: SandboxStep) -> bool {
     matches!(
         step,
-        SandboxStep::UserNamespace | SandboxStep::IdMap | SandboxStep::MountPropagation
+        SandboxStep::UserNamespace
+            | SandboxStep::IdMap
+            | SandboxStep::Hostname
+            | SandboxStep::MountPropagation
     )
 }
 
@@ -97,6 +100,10 @@ const BODIES: &[(&str, Body)] = &[
     (
         "probe_without_a_shell_fails_at_check_exec",
         without_a_shell_fails_at_check_exec,
+    ),
+    (
+        "probe_passes_with_a_file_at_the_test_path",
+        passes_with_a_file_at_the_test_path,
     ),
     ("probe_drop_deletes_the_scratch", drop_deletes_the_scratch),
     (
@@ -273,6 +280,24 @@ fn without_a_shell_fails_at_check_exec(ctx: &Ctx) {
     // The setup was complete, so the report has its facts.
     assert!(report.landlock_abi.is_some(), "{report:?}");
     assert!(report.proc_available.is_some(), "{report:?}");
+}
+
+/// The probe also tries `/helper/rw` of the test image. Another image can have a file there.
+pub fn probe_passes_with_a_file_at_the_test_path(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    in_own_tmp(ctx, "probe_passes_with_a_file_at_the_test_path")
+}
+
+fn passes_with_a_file_at_the_test_path(ctx: &Ctx) {
+    for file in ["helper/rw", "helper"] {
+        let root = empty_image();
+        install_program(root.path(), Path::new("/bin/sh"), "bin/sh");
+        let path = root.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+        let report = probe(ctx, NamespaceProbeParams::new(root.path()));
+        assert_eq!(report.outcome, Ok(()), "{file}: {report:?}");
+    }
 }
 
 /// A dropped future kills the init and deletes the scratch directory.

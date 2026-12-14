@@ -139,14 +139,25 @@ fn loopback_up() -> Result<(), StepError> {
     for (to, from) in request.ifr_name.iter_mut().zip(b"lo") {
         *to = *from as libc::c_char;
     }
+    // The type of the request number is different in musl, hence `as _`.
     // SAFETY: `request` is a valid `ifreq` with a terminated name, and it lives during both
     // calls. After the first call, `ifru_flags` is the active field.
     unsafe {
-        if libc::ioctl(socket.as_raw_fd(), libc::SIOCGIFFLAGS, &raw mut request) != 0 {
+        if libc::ioctl(
+            socket.as_raw_fd(),
+            libc::SIOCGIFFLAGS as _,
+            &raw mut request,
+        ) != 0
+        {
             return Err(StepError::os(step, "SIOCGIFFLAGS"));
         }
         request.ifr_ifru.ifru_flags |= libc::IFF_UP as libc::c_short;
-        if libc::ioctl(socket.as_raw_fd(), libc::SIOCSIFFLAGS, &raw const request) != 0 {
+        if libc::ioctl(
+            socket.as_raw_fd(),
+            libc::SIOCSIFFLAGS as _,
+            &raw const request,
+        ) != 0
+        {
             return Err(StepError::os(step, "SIOCSIFFLAGS"));
         }
     }

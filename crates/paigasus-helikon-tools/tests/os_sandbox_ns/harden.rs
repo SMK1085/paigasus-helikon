@@ -202,6 +202,29 @@ pub fn harden_nproc_cap(ctx: &Ctx) -> Outcome {
     Outcome::Pass
 }
 
+/// Two processes of the sandbox and the shell use the first three places. The number 4 is in the
+/// documentation of `max_processes`.
+pub fn harden_smallest_nproc_for_a_child(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    if !ctx.report.get().expect("the report").nproc_scoped {
+        return skip_or_fail(ctx, "the kernel counts all processes of the uid");
+    }
+    for limit in 1..=4 {
+        let (builder, _ws) = ns_backend(ctx);
+        let backend = build(builder.max_processes(limit));
+        // The parentheses make a child of the shell.
+        let out = run(ctx, &backend, "echo shell; (echo child)").unwrap();
+        let want = if limit < 4 {
+            "shell\n"
+        } else {
+            "shell\nchild\n"
+        };
+        assert_eq!(out.stdout, want, "{limit}: {out:?}");
+        assert_eq!(out.exit_code == Some(0), limit == 4, "{limit}: {out:?}");
+    }
+    Outcome::Pass
+}
+
 /// The worker of this test has a hard limit below the default of `max_processes`.
 pub fn harden_lower_nproc_limit_of_the_worker(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);

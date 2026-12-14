@@ -3,6 +3,13 @@
 /// The first argument that makes the host binary run as the sandbox init.
 pub const SANDBOX_INIT_ARG: &str = "__helikon-sandbox-init";
 
+/// Whether this process was started to be the sandbox init.
+pub(super) fn started_as_init() -> bool {
+    std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == SANDBOX_INIT_ARG)
+}
+
 /// Run the sandbox init if this process was started for it.
 ///
 /// The namespace mode of the OS sandbox starts the host binary again with
@@ -23,13 +30,17 @@ pub const SANDBOX_INIT_ARG: &str = "__helikon-sandbox-init";
 /// }
 /// ```
 ///
+/// The program that `NamespaceBuilder::init_program` sets must make the same call first.
+///
+/// If the call is missing, the backend starts a second copy of the program outside the sandbox,
+/// with the rights of the host. The command does not run, and the run fails at the step
+/// `init_hello`. The second copy cannot start a sandbox itself: a run or a probe in a process
+/// with [`SANDBOX_INIT_ARG`] as the first argument fails before it starts a process.
+///
 /// Only Linux on x86_64 and aarch64 has the namespace mode. On every other target, the function
 /// exits with code 125 if the argument is there.
 pub fn run_sandbox_init_if_requested() {
-    if std::env::args_os()
-        .nth(1)
-        .is_none_or(|arg| arg != SANDBOX_INIT_ARG)
-    {
+    if !started_as_init() {
         return;
     }
     #[cfg(all(

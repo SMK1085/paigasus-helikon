@@ -728,7 +728,10 @@ mod tests {
             });
             if case == "large transfer, blocked upload" {
                 let chunk = [0u8; 64 * 1024];
-                while timeout(ms(100), c.write(&chunk)).await.is_ok() {}
+                // Only a blocked write ends this loop. An error is not the case under test.
+                while let Ok(written) = timeout(ms(100), c.write(&chunk)).await {
+                    assert!(matches!(written, Ok(1..)), "the upload ended: {written:?}");
+                }
             }
             // Unread bytes are in the socket, so this close sends a reset.
             timeout(SEC, c.readable()).await.unwrap().unwrap();

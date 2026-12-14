@@ -271,12 +271,17 @@ impl WorkerChannel {
 
     /// Receive the `Hello` frame and check it.
     ///
-    /// An EOF or a frame that is not a valid `Hello` gives the step `init_hello`.
+    /// An EOF or a frame that is not a valid `Hello` gives the step `init_hello`. The detail of an
+    /// EOF names a possible cause, because only the init program knows the real one.
     pub(crate) async fn recv_hello(&mut self) -> Result<Hello, StepError> {
         let bad = |detail: String| StepError::new(SandboxStep::InitHello, detail);
         let frame = self.recv_frame().await.map_err(|mut e| {
             if e.step == SandboxStep::InitExited {
                 e.step = SandboxStep::InitHello;
+                e.detail.push_str(
+                    " before its hello; a possible cause is a missing call of \
+                     `run_sandbox_init_if_requested()` at the start of `main`",
+                );
             }
             e
         })?;
@@ -795,12 +800,35 @@ mod tests {
     async fn inet6_listener_refused() {
         // The v4-mapped address also works on a host that has no IPv6 address.
         let addr = Ipv4Addr::LOCALHOST.to_ipv6_mapped();
-        let listener = TcpListener::bind((addr, 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        refuse(listener.into(), port, &["SO_DOMAIN"], || {
-            !connect_refused(port)
-        })
-        .await;
+        // SAFETY: `socket` has no memory-safety preconditions.
+        let fd = unsafe { libc::socket(libc::AF_INET6, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+        assert!(fd >= 0, "socket: {}", io::Error::last_os_error());
+        // SAFETY: the call gave a new fd that nothing else owns.
+        let sock = unsafe { OwnedFd::from_raw_fd(fd) };
+        // With `net.ipv6.bindv6only=1`, the bind of a v4-mapped address fails without this.
+        let off: libc::c_int = 0;
+        // SAFETY: the pointer and the length describe `off`.
+        let rc = unsafe {
+            libc::setsockopt(
+                fd,
+                libc::IPPROTO_IPV6,
+                libc::IPV6_V6ONLY,
+                (&raw const off).cast(),
+                size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        assert_eq!(rc, 0, "IPV6_V6ONLY: {}", io::Error::last_os_error());
+        // SAFETY: all-zero bytes are a valid `sockaddr_in6`.
+        let mut sa: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
+        sa.sin6_family = libc::AF_INET6 as libc::sa_family_t;
+        sa.sin6_addr.s6_addr = addr.octets();
+        let len = size_of::<libc::sockaddr_in6>() as libc::socklen_t;
+        // SAFETY: the pointer and the length describe `sa`.
+        let rc = unsafe { libc::bind(fd, (&raw const sa).cast(), len) };
+        assert_eq!(rc, 0, "bind: {}", io::Error::last_os_error());
+        listen(&sock);
+        let port = port_of(&sock);
+        refuse(sock, port, &["SO_DOMAIN"], || !connect_refused(port)).await;
     }
 
     #[tokio::test]
@@ -1073,8 +1101,12 @@ mod tests {
         drop(init);
         let err = worker.recv_hello().await.unwrap_err();
         assert_eq!(err.step, SandboxStep::InitHello);
+        let cause = "a possible cause is a missing call of `run_sandbox_init_if_requested()`";
+        assert!(err.detail.contains(cause), "{err:?}");
+        // After the hello, the cause is not possible.
         let err = worker.recv_init_msg().await.unwrap_err();
         assert_eq!(err.step, SandboxStep::InitExited);
+        assert!(!err.detail.contains("possible cause"), "{err:?}");
 
         let (mut worker, mut init) = pair();
         let mut hello = Hello::current();
