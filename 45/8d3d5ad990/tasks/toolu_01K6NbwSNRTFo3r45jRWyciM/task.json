@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01K6NbwSNRTFo3r45jRWyciM",
+  "agent_id": "a7ecb6b5fd47f0e45",
+  "task_description": "Replace deprecated rustls builder in test",
+  "token_usage": {
+    "input_tokens": 20,
+    "cache_creation_tokens": 82339,
+    "cache_read_tokens": 682110,
+    "output_tokens": 5925,
+    "api_call_count": 10
+  },
+  "started_at": "2026-12-13T09:58:25.108839+01:00",
+  "completed_at": "2026-12-13T10:01:18.602751+01:00"
+}

@@ -1,0 +1,50 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "458d3d5ad990",
+  "strategy": "manual-commit",
+  "branch": "main",
+  "checkpoints_count": 6,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-anthropic/src/translate/native_schema.rs",
+    "crates/paigasus-helikon-providers-anthropic/src/translate/probe_evidence.rs",
+    "docs/superpowers/plans/2026-12-11-sma-848-closed-schema-transform.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/45/8d3d5ad990/0/metadata.json",
+      "transcript": "/45/8d3d5ad990/0/full.jsonl",
+      "compact_transcript": "/45/8d3d5ad990/0/transcript.jsonl",
+      "content_hash": "/45/8d3d5ad990/0/content_hash.txt",
+      "prompt": "/45/8d3d5ad990/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 34,
+    "cache_creation_tokens": 172018,
+    "cache_read_tokens": 2861801,
+    "output_tokens": 7776,
+    "api_call_count": 17,
+    "subagent_tokens": {
+      "input_tokens": 2,
+      "cache_creation_tokens": 1178,
+      "cache_read_tokens": 81161,
+      "output_tokens": 1858,
+      "api_call_count": 1
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 824,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 16,
+      "credentialed_uri": 0,
+      "entropy": 806,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
