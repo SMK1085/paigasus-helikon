@@ -32,7 +32,7 @@ jobs:
       # below is mandatory, not stylistic -- see CLAUDE.md.
       # A SHA ref carries no toolchain name, so `toolchain:` is required here;
       # it is what the bare `@stable` ref used to supply (SMA-486).
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: stable
       # SMA-618: save only from the default branch — see the note on `clippy`.
@@ -45,7 +45,7 @@ jobs:
         with:
           prefix-key: v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-cyclonedx
 
