@@ -231,16 +231,23 @@ pub enum Isolation {
     /// kernel. Stronger overall than `OsKernel`, but read each axis as "behind a
     /// VM boundary," not "restricted by an allowlist."
     Virtualized,
-    /// Egress is filtered by an allow/deny **domain** policy at a CONNECT/HTTP
-    /// proxy (application layer). `Proxied` is meaningful **only in the layered
-    /// deployment**: a per-VM netns default-deny that drops all egress except the
-    /// proxy path (and DNS to a vetted resolver). Without that L3/L4 default-deny,
-    /// non-proxy-aware clients, DNS (UDP/53), QUIC/HTTP-3 (UDP/443), and raw TCP
-    /// **escape** — the proxy never sees them. The backend cannot verify the host's
-    /// netns rules, so this tier reflects an operator attestation (see
-    /// `ForkdBackendBuilder::enforce_egress`), the same trust model the other tiers
-    /// apply to the kernel/hypervisor. Read as "HTTP/S egress is domain-filtered,
-    /// given the netns default-deny," not "all packets are blocked."
+    /// Egress can leave only through a proxy, and the proxy owns the **domain** policy. The
+    /// backend cannot verify that policy. What stops all other egress (the L3/L4 default-deny)
+    /// depends on the backend:
+    ///
+    /// - **Namespace mode of the OS sandbox** (`OsSandboxBackend::namespaced`, Linux):
+    ///   **backend-enforced**. Each command has a private network namespace in which only `lo`
+    ///   is up. The one way out is a TCP listener that the backend relays to the stream of the
+    ///   host's `RelayConnector`. The backend does not inspect the bytes, so the domain policy
+    ///   belongs to the peer of the connector.
+    /// - **`ForkdBackend`**: **operator-attested**. An allow/deny domain policy is applied at a
+    ///   CONNECT/HTTP proxy (application layer). This is meaningful **only in the layered
+    ///   deployment**: a per-VM netns default-deny that drops all egress except the proxy path
+    ///   (and DNS to a vetted resolver). Without that L3/L4 default-deny, non-proxy-aware
+    ///   clients, DNS (UDP/53), QUIC/HTTP-3 (UDP/443), and raw TCP **escape** — the proxy never
+    ///   sees them. The backend cannot verify the host's netns rules (see
+    ///   `ForkdBackendBuilder::enforce_egress`). Read it as "HTTP/S egress is domain-filtered,
+    ///   given the netns default-deny," not "all packets are blocked."
     Proxied,
 }
 

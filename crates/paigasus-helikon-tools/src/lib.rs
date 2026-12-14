@@ -22,6 +22,17 @@
 //! write-only filesystem containment + an all-or-nothing network toggle). Each
 //! backend reports what it enforces via [`ExecutionBackend::guarantees`], surfaced
 //! in the tool's description.
+//!
+//! # Namespace mode (Linux)
+//!
+//! `OsSandboxBackend::namespaced` (feature `os-sandbox`, Linux on x86_64 and aarch64) runs each
+//! command in its own user, mount, network, PID, IPC and UTS namespaces. The only network path
+//! out of the sandbox is a TCP listener on its loopback interface. The host relays each
+//! connection to a stream that its `RelayConnector` opens, so the peer of the connector owns the
+//! egress policy. The host must have a synchronous `main` that calls
+//! `run_sandbox_init_if_requested` before any thread starts. `probe_namespace_mode` starts a real
+//! sandbox and does a list of checks; its documentation also lists what it does not check. The
+//! README of this crate has the kernel and pod requirements and the known limits.
 
 mod bash;
 mod edit;

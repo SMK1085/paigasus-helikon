@@ -4,6 +4,8 @@
 - **Date:** 2026-12-13
 - **Status:** Approved at Gate 1, 2026-12-13. Revision 2 (revision 1 was challenged, verdict:
   needs rework; revision 2 folds in every finding, §14). The answers to §13 are recorded there.
+- **Changes during implementation:** §15. Where §15 differs from the text of §1 to §14, §15 is
+  correct.
 - **Source:** the paigasus-core credential egress proxy design, section 9.1 (also 9.2, 10.2,
   11.3, 11.4). Requirements 1 to 10 (§4) come from that section and from the issue. Where I
   found a real defect, I flag it in §3.1 and do not change the requirement silently.
@@ -733,3 +735,60 @@ finding:
   (m12, m15), §9.1 (m14), §10.3 (m16), N6 and §6.3 and worker step 1 (m17).
 - Rejected: none. One refinement, my call: m2 also allows `SOCK_SEQPACKET` for `AF_UNIX`
   (local only).
+
+## 15. Changes during implementation
+
+This section lists where the code differs from §1 to §14. The text of those sections is not
+changed. File names are below `crates/paigasus-helikon-tools/`.
+
+- **Hidden outer path (§8, §10.4).** `check_outer_path_hidden` checks two paths: the canary
+  path and the same path below `/..`. Both must give `ENOENT`. Without `umount2`, the old root is
+  on top of the new root, and only `/..` goes there. So the check of §8 alone cannot fail.
+  [`src/exec/ns/init/checks.rs`]
+- **`setsid()` in the command child (§6 step 23, R2).** The command child calls `setsid()` after
+  the `fork`, before it resets the signals. If the call fails, the child exits with 127. The
+  command then has its own session and process group. So `kill(0, sig)` does not reach stage 1 or
+  PID 1. This replaces the last sentence of R2. The reason is A6: a command could stop stage 1
+  with `SIGSTOP`, and a stopped stage 1 does not see that the worker is gone. The tests are
+  `e2e_command_cannot_signal_stage1` and `e2e_group_signals_do_not_stop_the_cleanup`.
+  [`src/exec/ns/init/stage2.rs`]
+- **Workspace rules (§9.3).** `build()` has more `Config` rules. `rootfs_dir`, the init program
+  and each `bind_ro_file` source must not be in the workspace, because a command could change
+  them for the next run. A `bind_ro_file` destination must not contain `..`, and must not be in
+  `/workspace`, `/tmp`, `/dev` or `/proc`, because a later mount hides it. The path checks do not
+  find a hard link or a second bind mount of the init program in the workspace. The README says
+  so. [`src/exec/ns/mod.rs`]
+- **`Hostname` step (§9.1).** `SandboxStep::Hostname` (`hostname`) is the step of `sethostname`
+  (stage 2 step 2). [`src/exec/ns/step.rs`]
+- **Control socket pair (§6 worker step 2).** The worker makes the pair as §6 says. Only the
+  worker end becomes non-blocking. The init end stays a blocking socket, because the init has no
+  runtime. [`src/exec/ns/mod.rs`, `src/exec/ns/channel.rs`]
+- **`socketpair` in filter A (§7.3).** The moby profile has an argument rule for `socketpair`, and
+  §7.3 has no rule for it. Filter A allows it for `AF_UNIX` with the same types and protocol 0 as
+  `socket`. [`src/exec/ns/seccomp.rs`]
+- **`mount_setattr` in place of a remount (§6 steps 6, 7 and 9).** The workspace bind, the file
+  binds and the read-only flag of `/dev` use `mount_setattr` with only `attr_set`. It adds flags.
+  A remount replaces the flags, and gets `EPERM` when it leaves out a locked flag of the source
+  mount, for example `noexec`. [`src/exec/ns/init/mounts.rs`]
+- **Scope of the drop guard (§6 worker step 4, §9.4).** The guard is armed only in
+  `GroupMode::NewSession`, which only the namespace mode uses. A dropped `run()` future of the
+  host backend or the Landlock backend does not kill the command, as before.
+  [`src/exec/mod.rs`]
+- **The relay starts before `Go` (§6 worker step 7).** The worker checks the fd, starts the relay,
+  and then sends `Go`. So a relay that cannot start is a setup failure, and the command never
+  runs. [`src/exec/ns/mod.rs`]
+- **Process limit (§6 step 23).** `RLIMIT_NPROC` is `min(max_processes, hard limit)`. With a lower
+  hard limit in the worker, the value of step 23 gives exit code 127 for each command. The
+  `ResourceLimits` values stay strict: a value above the hard limit gives exit code 127.
+  [`src/exec/ns/init/harden.rs`]
+- **Time limit of the probe (§8).** The whole probe has a limit of 30 s (`DEFAULT_TIMEOUT`). §8
+  names no limit. `check_public_unreachable` does not wait: each result other than `ENETUNREACH`
+  fails at once. [`src/exec/ns/probe.rs`]
+
+Corrections to §10.4:
+
+- **`MS_REC|MS_PRIVATE` is not a known gap.** The test `fs_mounts_are_private_below_shared_ones`
+  makes the outer mounts shared, and fails when step 3 is removed.
+- **The x32 mutation gives `ENOSYS`, not `EPERM`.** Without the x32 rule, the number is above
+  `MAX_KNOWN_NR`, so filter B gives `ENOSYS`.
+- `PR_SET_NO_NEW_PRIVS` stays a known gap: no test fails when step 18 is removed.
