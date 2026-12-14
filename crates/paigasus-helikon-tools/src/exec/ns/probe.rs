@@ -88,9 +88,12 @@ pub struct NamespaceProbeReport {
     /// the `RLIMIT_NPROC` of the worker can still be a second limit for all these processes.
     pub nproc_scoped: bool,
     /// The interfaces of the sandbox other than `lo`. The first check found them down and without
-    /// an address.
+    /// an IPv4 address. It does not look for IPv6 addresses.
     ///
-    /// The kernel adds them when a tunnel module is loaded, for example `tunl0`. The list is empty
+    /// The check looks at the interface numbers 1 to 64. The kernel starts at 1 in each new network
+    /// namespace.
+    ///
+    /// The kernel adds such interfaces when a tunnel module is loaded, for example `tunl0`. The list is empty
     /// when the probe failed.
     pub down_interfaces: Vec<String>,
 }
@@ -122,7 +125,8 @@ pub struct ProbeFailure {
 /// error stops the sandbox, and the probe fails at that step. After the setup, PID 1 of the sandbox
 /// does these checks, in this order:
 ///
-/// 1. Only the interface `lo` is up.
+/// 1. Only the interface `lo` is up, and no other interface has an IPv4 address. The check looks at
+///    the interface numbers 1 to 64.
 /// 2. A public address has no route.
 /// 3. Landlock refuses a TCP connect to a port next to the relay port (Landlock ABI 4 or later).
 /// 4. A host file next to the workspace is not visible.

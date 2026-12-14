@@ -128,6 +128,9 @@ impl NamespaceBuilder {
     /// this process, so set a `PATH` with paths inside the sandbox.
     ///
     /// A second call adds to the first. The last value of a name wins.
+    ///
+    /// A name must not be empty and must not contain `=`. No name and no value can contain a NUL
+    /// byte.
     pub fn fixed_env<I, K, V>(mut self, vars: I) -> Self
     where
         I: IntoIterator<Item = (K, V)>,
@@ -153,6 +156,9 @@ impl NamespaceBuilder {
 
     /// The size of the `tmpfs` at `/tmp`, in bytes (default 256 MiB, minimum 1, maximum
     /// `i64::MAX`).
+    ///
+    /// The kernel rounds the size up to a whole page. So with pages of 4096 bytes, the value 4097
+    /// permits 8192 bytes.
     ///
     /// Each command gets a new, empty `/tmp`.
     pub fn tmp_size_bytes(mut self, n: u64) -> Self {
@@ -248,6 +254,8 @@ impl NamespaceBuilder {
     ///
     /// - A connector is set.
     /// - Each number and time is in the range that its method states.
+    /// - Each `fixed_env` name is not empty and contains no `=`. No name and no value contains a
+    ///   NUL byte.
     /// - `rootfs_dir` is an absolute path to a directory, and it is not `/`.
     /// - `rootfs_dir` does not equal or contain the workspace, a `bind_ro_file` source or
     ///   the init program. Symlinks are resolved before this check.
@@ -298,6 +306,7 @@ impl NamespaceBuilder {
         if self.max_processes == 0 {
             return refuse("max_processes must be more than 0");
         }
+        check_fixed_env(&self.fixed_env)?;
 
         if !self.rootfs_dir.is_absolute() {
             return refuse("rootfs_dir must be an absolute path");
@@ -378,6 +387,37 @@ impl NamespaceBuilder {
 /// Give the [`OsSandboxError::Config`] error for a broken rule.
 fn refuse<T>(rule: impl Into<String>) -> Result<T, OsSandboxError> {
     Err(OsSandboxError::Config(rule.into()))
+}
+
+/// Check that each variable gives one correct `name=value` string for `execve`.
+///
+/// The error shows no value. It also shows only the part of a name before a `=`, because a caller
+/// can put the whole `name=value` in the name.
+fn check_fixed_env(vars: &[(OsString, OsString)]) -> Result<(), OsSandboxError> {
+    for (name, value) in vars {
+        if name.is_empty() {
+            return refuse("a fixed_env name must not be empty");
+        }
+        let bytes = name.as_bytes();
+        if let Some(end) = bytes.iter().position(|b| *b == b'=') {
+            let start = String::from_utf8_lossy(&bytes[..end]);
+            return refuse(format!(
+                "the fixed_env name that starts with `{}` must not contain `=`",
+                start.escape_debug()
+            ));
+        }
+        if has_nul(name) || has_nul(value) {
+            return refuse(format!(
+                "the fixed_env variable `{}` must not contain a NUL byte",
+                name.to_string_lossy().escape_debug()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn has_nul(s: &OsString) -> bool {
+    s.as_bytes().contains(&0)
 }
 
 /// Whether this process runs as uid 0. Root is exempt from `RLIMIT_NPROC`.
@@ -636,7 +676,7 @@ impl NamespacedBackend {
         if command.contains('\0') {
             return denied("the command has a NUL byte".into());
         }
-        let has_nul = |s: &OsString| s.as_bytes().contains(&0);
+        // `build()` refuses this already. The init also checks it.
         if let Some((name, _)) = self
             .settings
             .fixed_env
@@ -779,7 +819,7 @@ struct RunHooks<'a> {
     /// Nobody writes to the lifeline. Stage 1 ends the sandbox when it reads EOF.
     _lifeline: OwnedFd,
     relay: Option<RelayHandle>,
-    /// The report of the init.
+    /// The report of the init. It is set only when the whole setup is complete.
     ready: Option<Ready>,
     /// The step that the setup reached.
     reached: SandboxStep,
@@ -830,11 +870,8 @@ impl<'a> RunHooks<'a> {
         }
 
         self.reached = SandboxStep::InitExited;
-        let listener = match channel.recv_init_msg().await? {
-            (InitMsg::Ready(ready), Some(listener)) => {
-                self.ready = Some(ready);
-                listener
-            }
+        let (ready, listener) = match channel.recv_init_msg().await? {
+            (InitMsg::Ready(ready), Some(listener)) => (ready, listener),
             (InitMsg::Failed(failed), _) => return Err(failed.into()),
             (InitMsg::Ready(_), None) => {
                 return Err(StepError::new(SandboxStep::FdHandoff, "no listener fd"))
@@ -857,6 +894,7 @@ impl<'a> RunHooks<'a> {
         self.reached = SandboxStep::Go;
         channel.send_go().await?;
         drop(channel);
+        self.ready = Some(ready);
         self.relay = Some(relay);
         Ok(())
     }
@@ -902,6 +940,7 @@ impl SpawnHooks for RunHooks<'_> {
 mod tests {
     use std::fs;
     use std::net::{Shutdown, TcpListener};
+    use std::os::unix::ffi::OsStringExt;
     use std::os::unix::fs::{symlink, PermissionsExt};
     use std::os::unix::net::UnixStream;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1011,6 +1050,77 @@ mod tests {
         );
         refused(f.builder().listener_port(0), "listener_port");
         refused(f.builder().max_processes(0), "max_processes");
+    }
+
+    /// `execve` takes one string `name=value` for each variable.
+    #[test]
+    fn bad_fixed_env_is_refused() {
+        let f = Fixture::new();
+        for (name, value, rule) in [
+            ("A", "a\0b", "`A` must not contain a NUL byte"),
+            ("A\0B", "b", "must not contain a NUL byte"),
+            ("", "a", "must not be empty"),
+            ("=", "a", "must not contain `=`"),
+            ("A=", "a", "must not contain `=`"),
+            ("A=hidden", "a", "starts with `A` must not contain `=`"),
+            ("A=hidden\0", "a", "starts with `A` must not contain `=`"),
+        ] {
+            refused(f.builder().fixed_env([("B", "b"), (name, value)]), rule);
+        }
+        // A caller can put the whole `name=value` in the name. The value can be a secret.
+        for (name, value) in [("A=hidden", ""), ("A", "hidden\0")] {
+            let built = f.builder().fixed_env([(name, value)]).build();
+            let e = built.err().expect("a Config error");
+            assert!(!e.to_string().contains("hidden"), "{e}");
+        }
+    }
+
+    #[test]
+    fn unusual_fixed_env_is_accepted() {
+        if skip_as_root() {
+            return;
+        }
+        let not_utf8 = OsString::from_vec(vec![0xff, 0xfe]);
+        let vars: [(OsString, OsString); 4] = [
+            ("A".into(), "b=c".into()),
+            ("EMPTY".into(), "".into()),
+            ("B".into(), not_utf8.clone()),
+            (not_utf8, "b".into()),
+        ];
+        let b = Fixture::new()
+            .builder()
+            .fixed_env(vars.clone())
+            .into_backend();
+        let b = b.unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(b.settings.fixed_env, vars);
+    }
+
+    /// The second barrier: a bad variable that `build()` did not see starts no process.
+    #[tokio::test]
+    async fn run_refuses_a_nul_byte_in_the_fixed_env() {
+        if skip_as_root() {
+            return;
+        }
+        let f = Fixture::new();
+        let init = f.path("init");
+        f.script(&init);
+        let backend = f.builder().init_program(&init).into_backend();
+        let mut backend = backend.unwrap_or_else(|e| panic!("{e}"));
+        for (name, value) in [("A", "a\0b"), ("A\0B", "b")] {
+            backend.settings.fixed_env = vec![(name.into(), value.into())];
+            let e = backend.run(ExecRequest::new("true")).await.unwrap_err();
+            assert!(format!("{e:?}").contains("has a NUL byte"), "{e:?}");
+        }
+        assert!(!f.path("marker").exists(), "the init program ran");
+        // The control: without the bad variable, the same script runs.
+        // The kernel refuses to start it while a child of another test thread has its file open for
+        // writing, so try again.
+        backend.settings.fixed_env.clear();
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while !f.path("marker").exists() {
+            assert!(std::time::Instant::now() < end, "the script did not run");
+            backend.run(ExecRequest::new("true")).await.unwrap_err();
+        }
     }
 
     #[test]
@@ -1464,6 +1574,8 @@ mod tests {
             });
             let result = hooks.after_spawn().await;
             assert_eq!(hooks.relay.is_some(), accepted);
+            // The probe shows these facts only for a complete setup.
+            assert_eq!(hooks.ready.is_some(), accepted);
             assert_eq!(init.join().unwrap(), accepted, "the Go byte");
             match result {
                 Ok(()) => assert!(accepted),
@@ -1500,6 +1612,7 @@ mod tests {
         let error = setup_error(error);
         assert!(error.detail.contains("Go byte"), "{error:?}");
         assert!(hooks.relay.is_none());
+        assert!(hooks.ready.is_none(), "the setup did not complete");
         // The runtime stops the relay soon after the drop.
         let end = std::time::Instant::now() + Duration::from_secs(2);
         while std::net::TcpStream::connect(addr).is_ok() {

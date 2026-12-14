@@ -803,7 +803,16 @@ mod tests {
         let addr = Ipv4Addr::LOCALHOST.to_ipv6_mapped();
         // SAFETY: `socket` has no memory-safety preconditions.
         let fd = unsafe { libc::socket(libc::AF_INET6, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
-        assert!(fd >= 0, "socket: {}", io::Error::last_os_error());
+        if fd < 0 {
+            let e = io::Error::last_os_error();
+            // The kernel has no IPv6, for example with `ipv6.disable=1`.
+            assert_eq!(e.raw_os_error(), Some(libc::EAFNOSUPPORT), "socket: {e}");
+            if std::env::var("HELIKON_REQUIRE_SANDBOX").as_deref() == Ok("1") {
+                panic!("HELIKON_REQUIRE_SANDBOX=1, but this kernel has no IPv6: {e}");
+            }
+            eprintln!("SKIP: this kernel has no IPv6: {e}");
+            return;
+        }
         // SAFETY: the call gave a new fd that nothing else owns.
         let sock = unsafe { OwnedFd::from_raw_fd(fd) };
         // With `net.ipv6.bindv6only=1`, the bind of a v4-mapped address fails without this.

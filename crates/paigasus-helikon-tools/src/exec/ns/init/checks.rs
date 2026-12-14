@@ -19,7 +19,8 @@ use super::exit;
 
 /// An address of TEST-NET-1 (RFC 5737). No host has it.
 const PUBLIC: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
-/// The highest interface index of [`check_loopback_only`].
+/// The highest interface index of [`check_loopback_only`]. Each new network namespace counts from 1,
+/// and only the kernel adds interfaces to this one.
 const MAX_INTERFACE: libc::c_int = 64;
 /// The most time for one read or write of [`check_relay_round_trip`].
 const RELAY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -52,7 +53,10 @@ pub(super) fn run_all(
     Ok(ProbeOutcome { down_interfaces })
 }
 
-/// `lo` is up, and no other interface is up or has an address. It gives the other interfaces.
+/// `lo` is up, and no other interface is up or has an IPv4 address. It gives the other interfaces.
+///
+/// The index limit and the IPv4 limit are in the public documentation. A complete list and the IPv6
+/// addresses need netlink, which the filter refuses here, or `/proc`, which can be absent.
 ///
 /// The kernel adds tunnel devices such as `tunl0` to each new network namespace. They are down.
 fn check_loopback_only() -> Result<Vec<String>, StepError> {
