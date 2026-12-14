@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01W8r1UvnRBQsAohLb1FvxHz",
+  "agent_id": "a2eaca5936bb7ccc8",
+  "subagent_type": "general-purpose",
+  "task_description": "Run Task 13: negative controls",
+  "token_usage": {
+    "input_tokens": 84,
+    "cache_creation_tokens": 2285415,
+    "cache_read_tokens": 7612206,
+    "output_tokens": 66317,
+    "api_call_count": 41
+  },
+  "started_at": "2026-12-13T23:35:56.894141+01:00",
+  "completed_at": "2026-12-14T01:10:36.095868+01:00"
+}
