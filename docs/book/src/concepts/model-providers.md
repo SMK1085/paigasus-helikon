@@ -427,10 +427,11 @@ as expired, the SDK asks the provider for new credentials and retries. See
 [credential refresh](https://docs.aws.amazon.com/sdkref/latest/guide/feature-credential-refresh.html)
 in the AWS reference.
 
-- During an outage of the credential source, Bedrock can reject expired
-  credentials. The provider then returns `ModelError::Other`, and
-  `RetryingModel` does not retry it. This can continue for about 90 seconds
-  after the source is available again.
+- During an outage of the credential source, the SDK cannot get new
+  credentials, and Bedrock can reject the expired ones. If the SDK retries also
+  fail, the provider returns `ModelError::Other`, and `RetryingModel` does not
+  retry it. This can continue for about 90 seconds after the source is
+  available again.
 - If static session keys expire, the SDK sends the rejected request up to 3
   times.
 - If you build your own `SdkConfig` with `v2026_12_14`, do not set
