@@ -87,7 +87,7 @@ The minimum kernel is Linux 5.13. The worker is the process that calls `run()`.
 | A worker uid that is not 0 | `build()` and the probe refuse uid 0. |
 | Landlock ABI 1 | `build()` gives `OsSandboxError::Unsupported`. |
 | Landlock ABI 4 | Commands run without the TCP port rule. The probe reports `tcp_port_rule = false`. |
-| Linux 5.14 | The limit `max_processes` also counts the other processes of the worker's uid. The probe reports `nproc_scoped = false`. |
+| Linux 5.14 | The limit `max_processes` also counts the other processes of the worker's uid. The probe reports `nproc_scoped = false`. See also "The process limit of the worker also applies" below. |
 | A worker `/proc` that the container runtime does not mask | Commands run without `/proc`. The probe reports `proc_available = false`. If `rootfs_dir` has a mount at `proc`, each command fails at the step `proc`. |
 
 Only the last three rows let a command run. For each other row, the command does not run, and `build()` or `run()` returns an error. The error text for the model has only the name of the step. The details go to the log, at the level `warn` with the target `paigasus::tools::exec`.
@@ -141,10 +141,11 @@ The probe makes a scratch directory `helikon-probe-*` in the system directory fo
 ### Known limits
 
 - **No cgroup.** `max_processes` limits only the number of processes and threads of a command. Two processes of the sandbox itself and the shell share this limit, so the command can start its first child process only with a value of 4 or more. Memory and CPU time count against your pod. This includes the files in `/tmp`, so N commands at one time can use N times `tmp_size_bytes`. Set the limits of the pod for this.
+- **The process limit of the worker also applies.** On Linux 5.16 and later, and on older kernels with the backport, the soft `RLIMIT_NPROC` of the worker is a second limit. For each new process, the kernel compares it with the number of all processes and threads of the worker's uid. This includes other sandboxes, and other containers in the same user namespace. So a command can fail to start a process (`EAGAIN`) when it has fewer than `max_processes`, also with `nproc_scoped = true`. If the soft limit of the worker is `unlimited`, only `max_processes` applies. `ulimit -Su` in `bash` shows the limit.
 - **No default `ResourceLimits`, and no limit on the size of the workspace.** Without `rlimits`, the command has the limits of the worker. A command can fill the file system that holds the workspace. Set `rlimits`, and use a volume with a size limit.
 - **Often no `/proc`.** Container runtimes usually mask parts of `/proc`, and the kernel then refuses a new one. Tools that read `/proc` fail. `/dev/fd`, `/dev/stdin`, `/dev/stdout` and `/dev/stderr` are then symlinks to paths that do not exist.
 - **Landlock ABI below 4.** There is no TCP port rule. The network namespace still has no route out. But a command can connect to another listener that a process opened in the same sandbox.
-- **No new Unix sockets or FIFOs** in `/workspace` or `/tmp`. Tools that need a socket file fail, for example `ssh-agent` and `tmux`.
+- **No new Unix sockets or FIFOs** in `/workspace` or `/tmp`. Tools that need a socket file fail, for example `ssh-agent` and `tmux`. Device nodes are not possible either, with one exception: some kernels (after Linux 7.0, or with the backport) permit a character device with the number 0:0. It has no driver, so an open fails at once.
 - **Host sockets in the workspace.** A command can connect to a Unix socket that a host process made in the workspace. Put no host socket there.
 - **Device `ioctl` from Landlock ABI 5.** An `ioctl` on a device that the command opens itself, for example `/dev/null`, gives `EACCES`. Some tools expect `ENOTTY`.
 - **`ResourceLimits` above the hard limit of the worker.** The command cannot start, and the run gives exit code 127. `max_processes` is different: the command gets the lower value of `max_processes` and the hard `RLIMIT_NPROC` of the worker.

@@ -92,7 +92,7 @@ It gets a **connector** (an async function that returns a connected `UnixStream`
   | A new `proc` mount (`mount_too_revealing`) | `/proc` in the sandbox | continue without `/proc`; `proc_available = false` |
   | Landlock ABI ≥ 1 | filesystem rules | fail closed; step `landlock` |
   | Landlock ABI ≥ 4 | TCP connect rule | skip the rule; `tcp_port_rule = false` (Q7) |
-  | Kernel ≥ 5.14 (ucounts `RLIMIT_NPROC` per user namespace) | `max_processes` counts only the sandbox | the limit counts every process of the outer uid; `nproc_scoped = false` |
+  | Kernel ≥ 5.14 (ucounts `RLIMIT_NPROC` per user namespace) | `max_processes` counts only the sandbox; the limit of the worker can also apply (§15) | the limit counts every process of the outer uid; `nproc_scoped = false` |
   | `seccomp` filter mode | the syscall filter | fail closed; step `seccomp` |
 
 - **Unprivileged user namespaces** are a deployment requirement. Core's runbook covers the pod
@@ -667,7 +667,8 @@ Landlock in its LSM list; then the tests skip loudly. I did not measure this.
 ## 12. Risks and residuals
 
 - R1. **No cgroup.** `max_processes` caps processes per command (on ≥ 5.14 counted only inside
-  the command's user namespace). Memory (including `/tmp` tmpfs pages, which are charged to the
+  the command's user namespace). The soft `RLIMIT_NPROC` of the worker is a second limit for all
+  processes of its uid (§15). Memory (including `/tmp` tmpfs pages, which are charged to the
   pod's memory cgroup, so N concurrent commands can use N × `tmp_size_bytes`) and CPU count
   against the pod (core R6).
 - R2. **Stage 1 is outside the PID namespace and has no seccomp.** It is not visible by pid, not
@@ -826,6 +827,22 @@ changed. File names are below `crates/paigasus-helikon-tools/`.
 - **Shared process limit (§6 step 23).** The kernel also counts stage 1, PID 1 and the shell for
   `max_processes`. Measured: the shell can make its first child only with a value of 4 or more. The
   test is `harden_smallest_nproc_for_a_child`. [`src/exec/ns/mod.rs`]
+- **Process limit of the worker (§3, §12 R1).** `nproc_scoped = true` is about `max_processes` only.
+  `create_user_ns` stores the soft `RLIMIT_NPROC` of the creator in the new user namespace. From
+  Linux 5.16 (and in 5.15.y), each `fork` compares it with the count of the uid in the parent
+  namespace (`is_rlimit_overlimit` in `kernel/ucount.c`). So other processes of the worker's uid can
+  stop a `fork` in the sandbox. Linux 5.14 compares it only with the count of the sandbox. Measured
+  on 7.0.14. [`src/exec/ns/mod.rs`, `src/exec/ns/probe.rs`, README]
+- **Character device 0:0 (§6.1, §13 Q5).** Linux after v7.0 (and kernels with the backport) guards
+  this number, a whiteout of overlayfs, with `MakeFile` and not with `MakeChar`. It needs no
+  capability, so a command can make such a node in `/workspace` or `/tmp`. This does not weaken the
+  containment: the number has no driver. An open in the worker fails at once with `ENXIO`, and it
+  does not block. The kernel still refuses each other device node. The tests use the number 1:3.
+  Do not use the workspace as a layer of an overlayfs: there, a whiteout hides a file of a lower
+  layer. [`src/exec/ns/init/harden.rs`, `tests/os_sandbox_ns/hostile.rs`]
+- **Negative call numbers on x86_64 (§7.3).** The x32 rule has no upper end, so filter B also kills
+  for a negative number, for example -1. The kernel itself gives `ENOSYS`. This fails closed, and we
+  keep it. The test is `x32_is_killed`. [`src/exec/ns/seccomp.rs`]
 - **Largest `/tmp` size (§9.3).** `build()` and the init refuse a `tmp_size_bytes` above `i64::MAX`.
   Near `u64::MAX`, the kernel rounds the size up to 0 pages, and 0 means no limit.
   [`src/exec/ns/mod.rs`, `src/exec/ns/init/mounts.rs`]

@@ -501,6 +501,10 @@ a probe, its scratch directory stays in the directory for temporary files.
   `max_processes`, the command gets the lower of the two values.
 - Two processes of the sandbox itself and the shell share the limit `max_processes`. The
   command can start its first child process only with a value of 4 or more.
+- The soft `RLIMIT_NPROC` of the worker is a second limit on Linux 5.16 and later. The kernel
+  compares it with the number of all processes and threads of the worker's uid, also those of
+  other sandboxes. So a command can fail to start a process below `max_processes`, also with
+  `nproc_scoped = true`.
 - After a timeout or a dropped run future, the kernel kills the last processes of the sandbox a
   short time after the run ends. Until then, they can still write to the workspace. A delete of
   the workspace can fail, for example with `ENOTEMPTY`. Try it again.
