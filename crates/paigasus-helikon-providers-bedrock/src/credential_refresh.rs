@@ -1,4 +1,5 @@
-//! Offline test: the pinned behavior version replaces rejected credentials.
+//! Offline tests for the pinned behavior version. Rejected credentials are
+//! replaced on retry. The same rejected key stops after three requests.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

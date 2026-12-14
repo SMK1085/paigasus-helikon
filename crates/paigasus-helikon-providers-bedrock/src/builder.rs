@@ -29,9 +29,9 @@ use crate::settings::{Effort, ExtendedThinking, ReasoningFields};
 /// Returns the AWS SDK behavior version that this crate pins.
 ///
 /// The pin is `BehaviorVersion::v2026_12_14()` on purpose, so that a
-/// dependency update cannot change the SDK behavior. The test in
-/// `credential_refresh.rs` proves that the new identity cache of this version
-/// is active.
+/// dependency update cannot change the SDK behavior. The test
+/// `rejected_credentials_are_replaced_on_retry` in `credential_refresh.rs`
+/// proves that the new identity cache of this version is active.
 pub(crate) fn pinned_behavior_version() -> aws_config::BehaviorVersion {
     aws_config::BehaviorVersion::v2026_12_14()
 }
@@ -527,8 +527,12 @@ impl crate::BedrockModel {
     /// `aws-config` bump cannot silently shift SDK behavior. This version
     /// applies the AWS SDK retry behavior from the Retry Behavior 2.1 spec.
     /// It also applies a default read timeout to AWS SDK clients.
-    /// It also continues to use cached credentials when a refresh fails, and
-    /// replaces credentials that Bedrock rejects as expired.
+    /// If a credential refresh fails temporarily, the SDK continues to use the
+    /// cached credentials. This applies to IMDS, the ECS/container endpoint,
+    /// SSO, web identity, assume role and `aws login`, but not to environment
+    /// variables, static keys or `credential_process`. If Bedrock rejects
+    /// credentials as expired, the SDK asks the provider for new credentials
+    /// and retries.
     ///
     /// ## Region
     ///
