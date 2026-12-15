@@ -140,7 +140,9 @@ def read_body(resp):
     Return (bytes, error name or None). `read1` returns the data of each socket
     read, so a timeout or a reset loses no block that arrived before it. A
     body that ends early can raise `IncompleteRead`, which holds the bytes of
-    the current read in `partial`.
+    the current read in `partial`. For a body with a `Content-Length`, `read1`
+    can return empty bytes before the body is complete. The function then
+    checks `length` (the bytes still declared) and returns `IncompleteBody`.
     """
     read = resp.read1 if hasattr(resp, "read1") else resp.read
     blocks = []
@@ -148,6 +150,9 @@ def read_body(resp):
         while True:
             block = read(65536)
             if not block:
+                missing = getattr(resp, "length", None)
+                if missing:
+                    return b"".join(blocks), "IncompleteBody"
                 return b"".join(blocks), None
             blocks.append(block)
     except http.client.IncompleteRead as err:

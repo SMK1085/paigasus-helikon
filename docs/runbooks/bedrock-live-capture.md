@@ -92,11 +92,16 @@ This runbook does not use curl. SMA-860 (2026-11-24) captured
 
 ## Before you commit a capture
 
-1. Search the body and every header file for account data. No hit is allowed:
+1. Search the body and every header file for account data. No hit is allowed.
+   The `-l` option prints only the names of the files with a hit, never the
+   matching text, so no account data goes into the terminal:
 
    ```bash
-   grep -E -i -a -n 'arn:|[0-9]{12}|@|AKIA|ASIA|x-amzn-requestid' <files>
+   grep -E -i -a -l 'arn:|[0-9]{12}|@|AKIA|ASIA|x-amzn-requestid' <files>
    ```
+
+   Open each named file in a private editor to find the hit. Do not print it
+   in a shared terminal or an agent session.
 
 2. Never paste a 403 body or a header dump into the repo, into Linear or into
    a transcript.
