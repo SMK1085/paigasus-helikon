@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01LwqsJ1TT3emAUhpUyCyWmH",
+  "agent_id": "a16034b76323d70c6",
+  "subagent_type": "general-purpose",
+  "task_description": "Fix wave for SMA-880 final review",
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 58609,
+    "cache_read_tokens": 210636,
+    "output_tokens": 2113,
+    "api_call_count": 4
+  },
+  "started_at": "2026-12-15T18:42:38.883589+01:00",
+  "completed_at": "2026-12-15T18:43:00.559579+01:00"
+}
