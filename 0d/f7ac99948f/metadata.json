@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "0df7ac99948f",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-947-bedrock-an-expired-token-during-a-credential",
+  "checkpoints_count": 5,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-15-sma-947-bedrock-expired-token-retry-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0d/f7ac99948f/0/metadata.json",
+      "transcript": "/0d/f7ac99948f/0/full.jsonl",
+      "compact_transcript": "/0d/f7ac99948f/0/transcript.jsonl",
+      "content_hash": "/0d/f7ac99948f/0/content_hash.txt",
+      "prompt": "/0d/f7ac99948f/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 64,
+    "cache_creation_tokens": 29796,
+    "cache_read_tokens": 6500931,
+    "output_tokens": 14776,
+    "api_call_count": 32,
+    "subagent_tokens": {
+      "input_tokens": 334,
+      "cache_creation_tokens": 1010669,
+      "cache_read_tokens": 31181411,
+      "output_tokens": 225187,
+      "api_call_count": 163
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 139,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 4,
+      "credentialed_uri": 0,
+      "entropy": 135,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

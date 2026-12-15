@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01KAvUhyC6DQaYEWmwYzQT3o",
+  "agent_id": "a099893b211ae6212",
+  "subagent_type": "feature-factory:spec-challenger",
+  "task_description": "Challenge SMA-946 spec",
+  "token_usage": {
+    "input_tokens": 72,
+    "cache_creation_tokens": 175670,
+    "cache_read_tokens": 4118142,
+    "output_tokens": 48602,
+    "api_call_count": 36
+  },
+  "started_at": "2026-12-15T19:53:28.281484+01:00",
+  "completed_at": "2026-12-15T20:01:03.866007+01:00"
+}
