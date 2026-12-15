@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::step::{SandboxStep, StepError};
 
 /// The protocol version.
-pub(crate) const PROTOCOL: u32 = 1;
+pub(crate) const PROTOCOL: u32 = 2;
 /// The magic string in the `Hello` frame.
 pub(crate) const MAGIC: &str = "helikon-sandbox-init";
 /// The largest body of a frame, in bytes (4 MiB).
@@ -102,6 +102,7 @@ pub(crate) struct InitConfig {
     pub(crate) listener_port: u16,
     pub(crate) max_relay_connections: u32,
     pub(crate) max_processes: u64,
+    pub(crate) max_open_files: u64,
     pub(crate) rlimits: RlimitsWire,
     pub(crate) outer_uid: u32,
     pub(crate) outer_gid: u32,
@@ -252,6 +253,7 @@ mod tests {
             listener_port: 3128,
             max_relay_connections: 64,
             max_processes: 512,
+            max_open_files: 1024,
             rlimits: RlimitsWire::default(),
             outer_uid: 1001,
             outer_gid: 1001,
@@ -313,7 +315,12 @@ mod tests {
         let mut cfg = sample_config();
         cfg.protocol = PROTOCOL + 1;
         let back: InitConfig = decode(&encode(&cfg).unwrap()[4..]).unwrap();
-        assert!(matches!(back.check(), Err(ProtocolError::Version(2))));
+        assert!(matches!(back.check(), Err(ProtocolError::Version(3))));
+        // This tests only `check()`. A real frame of protocol 1 has no `max_open_files`, so its
+        // decode fails first, and the `Hello` check refuses a version mismatch before that.
+        cfg.protocol = 1;
+        let back: InitConfig = decode(&encode(&cfg).unwrap()[4..]).unwrap();
+        assert!(matches!(back.check(), Err(ProtocolError::Version(1))));
 
         let mut hello = Hello::current();
         assert!(hello.check().is_ok());

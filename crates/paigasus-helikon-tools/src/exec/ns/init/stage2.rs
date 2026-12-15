@@ -323,7 +323,9 @@ fn start(config: &InitConfig, command: &CommandLine) -> io::Result<libc::pid_t> 
         }
         reset_signals();
         // This also closes the status pipe of this copy of the process.
-        let e = command.exec(|| apply_child_limits(&config.rlimits, config.max_processes));
+        let e = command.exec(|| {
+            apply_child_limits(&config.rlimits, config.max_processes, config.max_open_files)
+        });
         cannot_start("execve", &e);
     }
     Ok(child)

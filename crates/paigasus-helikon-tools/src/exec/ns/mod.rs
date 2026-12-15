@@ -68,6 +68,7 @@ pub(crate) struct NsSettings {
     pub(crate) max_relay_connections: usize,
     pub(crate) relay: RelaySettings,
     pub(crate) max_processes: u64,
+    pub(crate) max_open_files: u64,
     pub(crate) limits: ResourceLimits,
     /// [`SELF_EXE`] or a canonical path.
     pub(crate) init_program: PathBuf,
@@ -88,6 +89,7 @@ pub struct NamespaceBuilder {
     max_relay_connections: usize,
     relay_idle_timeout: Duration,
     max_processes: u64,
+    max_open_files: u64,
     timeout: Duration,
     max_output_bytes: usize,
     limits: ResourceLimits,
@@ -107,6 +109,7 @@ impl NamespaceBuilder {
             max_relay_connections: 64,
             relay_idle_timeout: RelaySettings::default().idle,
             max_processes: 512,
+            max_open_files: 1024,
             timeout: DEFAULT_TIMEOUT,
             max_output_bytes: DEFAULT_MAX_OUTPUT,
             limits: ResourceLimits::default(),
@@ -203,6 +206,19 @@ impl NamespaceBuilder {
     /// other sandboxes. So the command can fail to start a process below `max_processes`.
     pub fn max_processes(mut self, n: u64) -> Self {
         self.max_processes = n;
+        self
+    }
+
+    /// The most open files of the command, as `RLIMIT_NOFILE` (default 1024, minimum 16). If the
+    /// worker has a lower hard limit, the command gets that one.
+    ///
+    /// The sandbox itself and the shell of the command use some of the first fds. So a command
+    /// that opens many files needs a value above its own count.
+    ///
+    /// Before this limit existed, a command had the `RLIMIT_NOFILE` of the worker. To keep a
+    /// larger number, set it here.
+    pub fn max_open_files(mut self, n: u64) -> Self {
+        self.max_open_files = n;
         self
     }
 
@@ -306,6 +322,9 @@ impl NamespaceBuilder {
         if self.max_processes == 0 {
             return refuse("max_processes must be more than 0");
         }
+        if self.max_open_files < 16 {
+            return refuse("max_open_files must be at least 16");
+        }
         check_fixed_env(&self.fixed_env)?;
 
         if !self.rootfs_dir.is_absolute() {
@@ -378,6 +397,7 @@ impl NamespaceBuilder {
                     ..RelaySettings::default()
                 },
                 max_processes: self.max_processes,
+                max_open_files: self.max_open_files,
                 limits: self.limits,
                 init_program,
             },
@@ -717,6 +737,7 @@ impl NamespacedBackend {
             // `build()` limits the value to 1024.
             max_relay_connections: s.max_relay_connections as u32,
             max_processes: s.max_processes,
+            max_open_files: s.max_open_files,
             rlimits: RlimitsWire {
                 cpu_seconds: s.limits.cpu_seconds,
                 file_size_bytes: s.limits.file_size_bytes,
@@ -1054,6 +1075,10 @@ mod tests {
         );
         refused(f.builder().listener_port(0), "listener_port");
         refused(f.builder().max_processes(0), "max_processes");
+        refused(
+            f.builder().max_open_files(15),
+            "max_open_files must be at least 16",
+        );
     }
 
     /// `execve` takes one string `name=value` for each variable.
@@ -1141,10 +1166,21 @@ mod tests {
                 .relay_idle_timeout(Duration::from_nanos(1))
                 .listener_port(1)
                 .max_processes(1)
+                .max_open_files(16)
                 .into_backend()
                 .unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(b.permits.available_permits(), n);
         }
+    }
+
+    #[test]
+    fn max_open_files_defaults_to_1024() {
+        if skip_as_root() {
+            return;
+        }
+        let f = Fixture::new();
+        let backend = f.builder().into_backend().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(backend.init_config("true").max_open_files, 1024);
     }
 
     #[test]

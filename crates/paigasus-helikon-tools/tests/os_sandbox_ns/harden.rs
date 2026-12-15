@@ -200,6 +200,10 @@ pub fn harden_rlimits_reach_command(ctx: &Ctx) -> Outcome {
         let out = run(ctx, &backend, &command).unwrap();
         assert_eq!(out.stdout, "2048\n77\n1048576\n", "{out:?}");
     }
+    let (builder, _other_ws) = ns_backend(ctx);
+    let nofile = build(builder.max_open_files(77));
+    let out = run(ctx, &nofile, "ulimit -Sn; ulimit -Hn").unwrap();
+    assert_eq!(out.stdout, "77\n77\n", "{out:?}");
     let command = "head -c 2097152 /dev/zero > /workspace/big";
     let out = run(ctx, &backend, command).unwrap();
     assert_ne!(out.exit_code, Some(0), "{out:?}");

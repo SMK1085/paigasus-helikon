@@ -43,6 +43,11 @@ pub(super) fn run() -> ! {
         Err(e) => fail(&mut channel, e),
     };
 
+    // This process has one thread and no child yet. The command gets its own limit in stage 2.
+    if let Err(e) = raise_nofile() {
+        fail(&mut channel, e);
+    }
+
     // step 6
     let (status_r, status_w) = match status_pipe() {
         Ok(ends) => ends,
@@ -166,6 +171,28 @@ fn write_proc(path: &str, text: &str) -> Result<(), StepError> {
         .open(path)
         .and_then(|mut file| file.write_all(text.as_bytes()))
         .map_err(|e| os_error(SandboxStep::IdMap, path, &e))
+}
+
+/// Raise the soft `RLIMIT_NOFILE` to the hard limit, so the relay can hold many connections.
+fn raise_nofile() -> Result<(), StepError> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    let os_err = || {
+        let e = io::Error::last_os_error();
+        os_error(SandboxStep::UserNamespace, "raise RLIMIT_NOFILE", &e)
+    };
+    // SAFETY: `limit` is a valid buffer.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } != 0 {
+        return Err(os_err());
+    }
+    limit.rlim_cur = limit.rlim_max;
+    // SAFETY: the pointer is to a valid `rlimit`.
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) } != 0 {
+        return Err(os_err());
+    }
+    Ok(())
 }
 
 /// Make the pipe for the start byte and the status record. It gives the read end first.
