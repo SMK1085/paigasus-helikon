@@ -1,0 +1,52 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "12cb40b474aa",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-947-bedrock-an-expired-token-during-a-credential",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "Cargo.lock",
+    "Cargo.toml",
+    "crates/paigasus-helikon-providers-bedrock/Cargo.toml",
+    "crates/paigasus-helikon-providers-bedrock/src/credential_source.rs",
+    "crates/paigasus-helikon-providers-bedrock/src/lib.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/12/cb40b474aa/0/metadata.json",
+      "transcript": "/12/cb40b474aa/0/full.jsonl",
+      "compact_transcript": "/12/cb40b474aa/0/transcript.jsonl",
+      "content_hash": "/12/cb40b474aa/0/content_hash.txt",
+      "prompt": "/12/cb40b474aa/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 0,
+    "api_call_count": 0,
+    "subagent_tokens": {
+      "input_tokens": 36,
+      "cache_creation_tokens": 102664,
+      "cache_read_tokens": 1883582,
+      "output_tokens": 11784,
+      "api_call_count": 17
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 191,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 4,
+      "credentialed_uri": 0,
+      "entropy": 187,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
