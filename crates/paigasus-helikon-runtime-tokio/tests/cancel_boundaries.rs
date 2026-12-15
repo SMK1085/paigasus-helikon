@@ -1367,7 +1367,7 @@ async fn sibling_does_not_see_a_tool_cancel() {
 struct WaitForCancel {
     schema: serde_json::Value,
     started: Arc<std::sync::atomic::AtomicBool>,
-    woke: Arc<std::sync::atomic::AtomicBool>,
+    token: Arc<std::sync::Mutex<Option<CancellationToken>>>,
 }
 
 #[async_trait]
@@ -1386,9 +1386,11 @@ impl Tool<()> for WaitForCancel {
         ctx: &ToolContext<()>,
         _args: serde_json::Value,
     ) -> Result<ToolOutput, ToolError> {
+        // Keep a clone of the call token. A run cancel drops this future, so
+        // the test reads the token after the run ends.
+        *self.token.lock().unwrap() = Some(ctx.cancel().clone());
         self.started.store(true, Ordering::SeqCst);
         ctx.cancel().cancelled().await;
-        self.woke.store(true, Ordering::SeqCst);
         Ok(ToolOutput::new(serde_json::json!({"ok": true})))
     }
 }
@@ -1408,13 +1410,14 @@ async fn run_cancel_reaches_a_running_call_token() {
         },
     ]]);
     let started = Arc::new(AtomicBool::new(false));
-    let woke = Arc::new(AtomicBool::new(false));
+    let call_token: Arc<std::sync::Mutex<Option<CancellationToken>>> =
+        Arc::new(std::sync::Mutex::new(None));
     let agent = text_agent(
         model,
         vec![Arc::new(WaitForCancel {
             schema: serde_json::json!({"type": "object"}),
             started: started.clone(),
-            woke: woke.clone(),
+            token: call_token.clone(),
         }) as Arc<dyn Tool<()>>],
     );
     let token = CancellationToken::new();
@@ -1428,18 +1431,20 @@ async fn run_cancel_reaches_a_running_call_token() {
             token.cancel();
         })
     };
-    let _ = tokio::time::timeout(
+    let r = tokio::time::timeout(
         TEN_S,
         TokioRunner.run(&agent, ctx, AgentInput::from_user_text("go"), limit_one()),
     )
     .await
     .expect("the run did not hang");
+    assert!(matches!(r, Err(RunError::Cancelled)), "got {r:?}");
     tokio::time::timeout(TEN_S, canceller)
         .await
         .expect("canceller did not hang")
         .unwrap();
+    let call_token = call_token.lock().unwrap().clone().expect("the tool ran");
     assert!(
-        woke.load(Ordering::SeqCst),
+        call_token.is_cancelled(),
         "the call token did not see the run cancel"
     );
 }
