@@ -181,6 +181,8 @@ A tool can declare a provider tool type for the `anthropic` provider. For Claude
 
 Only `memory_*` types use the typed entry. The provider sends `{"type": "memory_20250818", "name": "<tool name>"}`, with the extra fields from `with_params`. It removes `cache_control`. Only the first `anthropic` declaration of a tool counts. If it is not a `memory_*` type, the tool gets the generic schema. Other families also get the generic schema.
 
+With the typed memory tool and a `JsonSchema` response format, a Claude model on the native output path (for example Claude Sonnet 5.5) can write a note to its memory directory before it answers. The turn then ends with `FinishReason::ToolCalls` and has no JSON answer. This is model behavior. An agent loop runs the call and sends the next turn. The model can call a tool again before it answers. If you call `Model::invoke` directly, run each tool call and send the next turn until a turn has no tool call.
+
 Set `native_tool_types(false)` to send the generic schema for every tool:
 
 ```rust,ignore
