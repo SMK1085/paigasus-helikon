@@ -842,6 +842,13 @@ where
     /// `cancel()` calls only cancel the tool's subtree — they do not
     /// propagate back to the run.
     ///
+    /// The agent loop calls this method once for each tool call. Each call
+    /// gets its own child of the run token. A `cancel()` call from a tool
+    /// cancels only the token of that call and the tokens made from it, for
+    /// example an `AgentAsTool` sub-run. A cancel of the run reaches the
+    /// token of every call. A runner that calls tools itself must make one
+    /// [`ToolContext`] for each call.
+    ///
     /// Tools do not see the session handle (the runner owns persistence). The
     /// run-level hook registry is projected as a `pub(crate)` carrier (for
     /// `agent_as_tool` to fire `OnSubagentStop`), but is not exposed to `Tool`
