@@ -765,7 +765,6 @@ async fn run_tools_concurrent<Ctx>(
     tools: &[std::sync::Arc<dyn crate::Tool<Ctx>>],
     calls: &[crate::ToolCallRequest],
     interceptors: &crate::control::Interceptors<'_, Ctx>,
-    tool_ctx: &crate::ToolContext<Ctx>,
     limit: Option<std::num::NonZeroUsize>,
     parent: &tracing::Span,
 ) -> (Vec<ConcurrentOutcome>, Vec<crate::AgentEvent>)
@@ -872,8 +871,11 @@ where
                 return ConcurrentOutcome::NotRun { call_id };
             }
             // Invoke, PostToolUse, then redaction (the final transform).
+            // One `ToolContext` for each call: the call token is its own child
+            // of the run token, so a tool's `cancel()` stays inside its call.
+            let tool_ctx = interceptors.ctx.to_tool_context();
             let outcome =
-                invoke_and_finalize(&tool, tool_ctx, args, interceptors, redact_output, secrets)
+                invoke_and_finalize(&tool, &tool_ctx, args, interceptors, redact_output, secrets)
                     .await;
 
             ConcurrentOutcome::Done(crate::ToolCallOutcome {
@@ -1654,13 +1656,11 @@ where
                         if ctx.cancel().is_cancelled() {
                             return;
                         }
-                        let tool_ctx = ctx.to_tool_context();
                         let tool_parent = turn_span.as_ref().unwrap_or(&run_span);
                         let (results, denied) = run_tools_concurrent(
                             &tools,
                             &calls,
                             &interceptors,
-                            &tool_ctx,
                             parallel_tool_call_limit,
                             tool_parent,
                         )
@@ -2251,7 +2251,6 @@ mod redaction_e2e_tests {
             TracerHandle::default(),
             CancellationToken::new(),
         );
-        let tool_ctx = ctx.to_tool_context();
         let interceptors = crate::control::Interceptors {
             ctx: &ctx,
             input_guardrails: &[],
@@ -2266,7 +2265,7 @@ mod redaction_e2e_tests {
         }];
         let span = tracing::Span::none();
         let (outcomes, _events) =
-            run_tools_concurrent(&tools, &calls, &interceptors, &tool_ctx, None, &span).await;
+            run_tools_concurrent(&tools, &calls, &interceptors, None, &span).await;
 
         assert_eq!(outcomes.len(), 1);
         let ConcurrentOutcome::Done(outcome) = &outcomes[0] else {
