@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "c219ae0629e1",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-940-bedrock-stream-exceptions-with-a-message",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "tests/provider-stream-conformance/src/eventstream.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/c2/19ae0629e1/0/metadata.json",
+      "transcript": "/c2/19ae0629e1/0/full.jsonl",
+      "compact_transcript": "/c2/19ae0629e1/0/transcript.jsonl",
+      "content_hash": "/c2/19ae0629e1/0/content_hash.txt",
+      "prompt": "/c2/19ae0629e1/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 12823,
+    "cache_read_tokens": 1407712,
+    "output_tokens": 4861,
+    "api_call_count": 7,
+    "subagent_tokens": {
+      "input_tokens": 22,
+      "cache_creation_tokens": 143552,
+      "cache_read_tokens": 692134,
+      "output_tokens": 7419,
+      "api_call_count": 11
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 252,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 252,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01JapAXx6aYFparNabYgKSDf",
+  "agent_id": "a2e7b418eac04c6d6",
+  "subagent_type": "general-purpose",
+  "task_description": "Implement Task 1: map_stream_error",
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 85399,
+    "cache_read_tokens": 509427,
+    "output_tokens": 6934,
+    "api_call_count": 8
+  },
+  "started_at": "2026-12-15T19:01:42.277762+01:00",
+  "completed_at": "2026-12-15T19:03:04.902031+01:00"
+}
