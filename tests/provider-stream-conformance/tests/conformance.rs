@@ -580,9 +580,6 @@ mod bedrock {
 
     /// The same model as [`build_model_against`], for the given model id.
     /// The region and the credentials are the same.
-    // aws-config 1.14.0 deprecates v2026_11_17. The pin stays on purpose;
-    // SMA-936 tracks the move to v2026_12_14.
-    #[allow(deprecated)]
     fn build_model_against_id(
         base_url: &str,
         model_id: &str,
@@ -593,7 +590,7 @@ mod bedrock {
             // Pinned, matching `BedrockModel::from_env`, so a Dependabot
             // `aws-config` bump cannot silently shift SDK behaviour under the
             // suite.
-            .behavior_version(aws_config::BehaviorVersion::v2026_11_17())
+            .behavior_version(aws_config::BehaviorVersion::v2026_12_14())
             .region(aws_config::Region::new("us-east-1"))
             .endpoint_url(base_url)
             .credentials_provider(SharedCredentialsProvider::new(Credentials::new(
