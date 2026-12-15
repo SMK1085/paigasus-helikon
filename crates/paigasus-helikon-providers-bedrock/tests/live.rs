@@ -55,6 +55,11 @@
 //!   -- --ignored --nocapture
 //! ```
 //!
+//! Three tests (`live_typed_memory_native_structured_after_round`,
+//! `live_typed_memory_two_turns` and `nova_1_underscore_tool_round_trip`) run a
+//! loop of at most 3 rounds after a tool result. They print one `[live] SMA-946`
+//! line with the round count.
+//!
 //! ## Forced tool call under end_turn (SMA-878)
 //!
 //! ```sh
@@ -79,8 +84,8 @@
 
 use futures_util::StreamExt;
 use paigasus_helikon_core::{
-    CancellationToken, ContentPart, FinishReason, Item, Model, ModelEvent, ModelRequest,
-    ProviderToolType, ResponseFormat, ToolChoice, ToolDef,
+    CancellationToken, ContentPart, FinishReason, Item, Model, ModelEvent, ModelRequest, ModelTurn,
+    ModelTurnAccumulator, ProviderToolType, ResponseFormat, TokenUsage, ToolChoice, ToolDef,
 };
 use paigasus_helikon_providers_bedrock::BedrockModel;
 
@@ -1055,6 +1060,153 @@ fn memory_request(messages: Vec<Item>) -> ModelRequest {
     req
 }
 
+// ── bounded tool loop (SMA-946) ───────────────────────────────────────────────
+
+/// What a bounded tool loop does after one turn.
+#[derive(Debug, PartialEq)]
+enum Step {
+    /// Run each call `(call_id, name, args)` and send the next round.
+    Continue(Vec<(String, String, serde_json::Value)>),
+    /// The final answer: the text of the turn.
+    Done(String),
+}
+
+/// The text parts of the `AssistantMessage` items of `turn`, joined.
+fn turn_text(turn: &ModelTurn) -> String {
+    let mut text = String::new();
+    for item in &turn.items {
+        if let Item::AssistantMessage { content, .. } = item {
+            for part in content {
+                if let ContentPart::Text { text: t } = part {
+                    text.push_str(t);
+                }
+            }
+        }
+    }
+    text
+}
+
+/// The log label of a call. It is `name:command` when `args["command"]` is a
+/// string. Otherwise it is `name`.
+fn call_label(name: &str, args: &serde_json::Value) -> String {
+    match args.get("command").and_then(|c| c.as_str()) {
+        Some(command) => format!("{name}:{command}"),
+        None => name.to_owned(),
+    }
+}
+
+/// Check one turn of a bounded tool loop. Panic on a turn that the loop
+/// must not accept. `round` counts from 1.
+fn classify_turn(
+    label: &str,
+    round: usize,
+    max_rounds: usize,
+    allowed: &[&str],
+    turn: &ModelTurn,
+) -> Step {
+    let calls: Vec<(String, String, serde_json::Value)> = turn
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::ToolCall {
+                call_id,
+                name,
+                args,
+            } => Some((call_id.clone(), name.clone(), args.clone())),
+            _ => None,
+        })
+        .collect();
+    if calls.is_empty() {
+        assert!(
+            turn.finish_reason == FinishReason::Stop,
+            "{label} round {round}: a turn without a tool call must end with Stop, got {:?}",
+            turn.finish_reason
+        );
+        return Step::Done(turn_text(turn));
+    }
+    for (_, name, _) in &calls {
+        // These names come from `src/translate/tools.rs` in this crate
+        // (`SYNTHESIZED_TOOL_NAME`, `LEGACY_SYNTHESIZED_TOOL_NAME`). That
+        // module is not public, so the test repeats the literals.
+        assert!(
+            name != "paigasus_structured_output" && name != "__paigasus_structured_output__",
+            "{label} round {round}: the model calls the structured-output placeholder `{name}`; \
+             see SMA-844 section 5.7"
+        );
+        assert!(
+            allowed.contains(&name.as_str()),
+            "{label} round {round}: the model calls a tool that is not allowed: {name}"
+        );
+    }
+    assert!(
+        turn.finish_reason == FinishReason::ToolCalls,
+        "{label} round {round}: a tool call must end with ToolCalls, got {:?}",
+        turn.finish_reason
+    );
+    assert!(
+        round < max_rounds,
+        "{label} round {round}: the turn still holds a tool call after {max_rounds} rounds"
+    );
+    let text = turn_text(turn);
+    if !text.trim().is_empty() {
+        eprintln!("[live] {label} round {round}: text and a tool call: {text:?}");
+    }
+    Step::Continue(calls)
+}
+
+/// Send `base`, then one more round for each accepted tool turn, at most
+/// `max_rounds` rounds. Return the final text and the number of rounds.
+async fn run_tool_loop(
+    label: &str,
+    model_id: &str,
+    base: ModelRequest,
+    allowed: &[&str],
+    max_rounds: usize,
+    result_for: fn(&str, &serde_json::Value) -> String,
+) -> (String, usize) {
+    let model = BedrockModel::from_env(model_id)
+        .await
+        .expect("from_env should succeed");
+    let mut history = base.messages.clone();
+    let mut log: Vec<Vec<String>> = Vec::new();
+    for round in 1..=max_rounds {
+        let mut req = base.clone();
+        req.messages = history.clone();
+        let mut stream = model
+            .invoke(req, CancellationToken::new())
+            .await
+            .expect("invoke should succeed");
+        let mut acc = ModelTurnAccumulator::new("live");
+        while let Some(ev) = stream.next().await {
+            let ev = ev.unwrap_or_else(|e| panic!("{label} round {round}: stream error: {e:?}"));
+            acc.observe(&ev);
+        }
+        let turn = acc
+            .finish()
+            .unwrap_or_else(|e| panic!("{label} round {round}: turn does not assemble: {e}"));
+        match classify_turn(label, round, max_rounds, allowed, &turn) {
+            Step::Continue(calls) => {
+                log.push(calls.iter().map(|(_, n, a)| call_label(n, a)).collect());
+                history.extend(turn.items);
+                for (call_id, name, args) in &calls {
+                    history.push(tool_result(call_id, &result_for(name, args)));
+                }
+            }
+            Step::Done(text) => {
+                log.push(Vec::new());
+                println!("[live] SMA-946 test={label} rounds={round} calls={log:?}");
+                return (text, round);
+            }
+        }
+    }
+    unreachable!("classify_turn panics in the last round on a tool call")
+}
+
+/// The result text for a `memory` call: always `OK`.
+fn memory_result(_name: &str, _args: &serde_json::Value) -> String {
+    "OK".to_owned()
+}
+
 /// Turn 1 (`Auto`) calls `memory`. Turn 2 answers in text.
 #[tokio::test]
 #[ignore]
@@ -1114,6 +1266,10 @@ async fn live_typed_memory_forced_structured_output() {
 }
 
 /// Structured output after a memory round: valid JSON with a `capital` key.
+/// The model can write a note with the `memory` tool before it answers (SMA-946).
+/// The test answers each `memory` call with `OK` and sends the next round.
+/// It sends at most 3 rounds. Every other turn fails the test.
+/// The cap and the rate come from Claude Sonnet 5.5 samples only.
 #[tokio::test]
 #[ignore]
 async fn live_typed_memory_native_structured_after_round() {
@@ -1128,7 +1284,16 @@ async fn live_typed_memory_native_structured_after_round() {
     }
     let mut req = memory_request(memory_round());
     req.model_settings.response_format = Some(capital_format());
-    let (text, _, _) = collect(&model_id, req).await;
+    req.model_settings.max_output_tokens = Some(1024);
+    let (text, _rounds) = run_tool_loop(
+        "live_typed_memory_native_structured_after_round",
+        &model_id,
+        req,
+        &["memory"],
+        3,
+        memory_result,
+    )
+    .await;
     let v: serde_json::Value = serde_json::from_str(&text)
         .unwrap_or_else(|e| panic!("output must be valid JSON ({e}); got: {text}"));
     assert!(v.get("capital").is_some(), "capital key: {v}");
@@ -1316,4 +1481,158 @@ async fn nova_1_underscore_tool_round_trip() {
     eprintln!("[live] turn 2: text={text:?} finish={finish:?}");
     assert!(!text.trim().is_empty(), "turn 2 text must not be empty");
     assert_eq!(finish, Some(FinishReason::Stop));
+}
+
+// ── unit tests of the bounded tool loop (SMA-946) ─────────────────────────────
+
+fn call_item(id: &str, name: &str, args: serde_json::Value) -> Item {
+    Item::ToolCall {
+        call_id: id.to_owned(),
+        name: name.to_owned(),
+        args,
+    }
+}
+
+fn turn_of(items: Vec<Item>, reason: FinishReason) -> ModelTurn {
+    ModelTurn::new(items, TokenUsage::default(), reason)
+}
+
+fn memory_create_args() -> serde_json::Value {
+    serde_json::json!({"command": "create", "path": "/memories/progress.md"})
+}
+
+#[test]
+fn classify_memory_call_continues() {
+    let turn = turn_of(
+        vec![call_item("c1", "memory", memory_create_args())],
+        FinishReason::ToolCalls,
+    );
+    assert_eq!(
+        classify_turn("t", 1, 3, &["memory"], &turn),
+        Step::Continue(vec![(
+            "c1".to_owned(),
+            "memory".to_owned(),
+            memory_create_args()
+        )])
+    );
+}
+
+#[test]
+fn classify_text_and_call_continues() {
+    let turn = turn_of(
+        vec![
+            assistant("{\"capital\":\"Paris\"}"),
+            call_item("c1", "memory", memory_create_args()),
+        ],
+        FinishReason::ToolCalls,
+    );
+    assert!(matches!(
+        classify_turn("t", 1, 3, &["memory"], &turn),
+        Step::Continue(c) if c.len() == 1
+    ));
+}
+
+#[test]
+fn classify_parallel_calls_continue_in_order() {
+    let turn = turn_of(
+        vec![
+            call_item("a", "memory", memory_create_args()),
+            call_item("b", "memory", memory_create_args()),
+        ],
+        FinishReason::ToolCalls,
+    );
+    let Step::Continue(calls) = classify_turn("t", 1, 3, &["memory"], &turn) else {
+        panic!("expected Continue");
+    };
+    let ids: Vec<&str> = calls.iter().map(|(id, _, _)| id.as_str()).collect();
+    assert_eq!(ids, ["a", "b"]);
+}
+
+#[test]
+fn classify_text_stop_is_done() {
+    let turn = turn_of(
+        vec![assistant("{\"capital\":\"Paris\"}")],
+        FinishReason::Stop,
+    );
+    assert_eq!(
+        classify_turn("t", 1, 3, &["memory"], &turn),
+        Step::Done("{\"capital\":\"Paris\"}".into())
+    );
+}
+
+#[test]
+#[should_panic(expected = "SMA-844 section 5.7")]
+fn classify_placeholder_call_panics() {
+    let turn = turn_of(
+        vec![call_item(
+            "c1",
+            "paigasus_structured_output",
+            serde_json::json!({}),
+        )],
+        FinishReason::ToolCalls,
+    );
+    classify_turn("t", 1, 3, &["memory"], &turn);
+}
+
+#[test]
+#[should_panic(expected = "SMA-844 section 5.7")]
+fn classify_legacy_placeholder_call_panics() {
+    let turn = turn_of(
+        vec![call_item(
+            "c1",
+            "__paigasus_structured_output__",
+            serde_json::json!({}),
+        )],
+        FinishReason::ToolCalls,
+    );
+    classify_turn("t", 1, 3, &["memory"], &turn);
+}
+
+#[test]
+#[should_panic(expected = "calls a tool that is not allowed")]
+fn classify_unknown_tool_panics() {
+    let turn = turn_of(
+        vec![call_item("c1", "x_tool", serde_json::json!({}))],
+        FinishReason::ToolCalls,
+    );
+    classify_turn("t", 1, 3, &["_x_tool", "get_balance"], &turn);
+}
+
+#[test]
+#[should_panic(expected = "a tool call must end with ToolCalls")]
+fn classify_call_with_stop_panics() {
+    let turn = turn_of(
+        vec![call_item("c1", "memory", memory_create_args())],
+        FinishReason::Stop,
+    );
+    classify_turn("t", 1, 3, &["memory"], &turn);
+}
+
+#[test]
+#[should_panic(expected = "a turn without a tool call must end with Stop")]
+fn classify_text_with_length_panics() {
+    let turn = turn_of(vec![assistant("{\"cap")], FinishReason::Length);
+    classify_turn("t", 1, 3, &["memory"], &turn);
+}
+
+#[test]
+#[should_panic(expected = "still holds a tool call after 3 rounds")]
+fn classify_call_in_last_round_panics() {
+    let turn = turn_of(
+        vec![call_item("c1", "memory", memory_create_args())],
+        FinishReason::ToolCalls,
+    );
+    classify_turn("t", 3, 3, &["memory"], &turn);
+}
+
+#[test]
+fn memory_call_name_shows_the_command() {
+    assert_eq!(
+        call_label("memory", &serde_json::json!({"command": "create"})),
+        "memory:create"
+    );
+    assert_eq!(
+        call_label("get_balance", &serde_json::json!({})),
+        "get_balance"
+    );
 }
