@@ -167,7 +167,7 @@ Expected: the three outage tests (no clock, clock, fallback) fail with `Other` i
 Run: `cargo test -p paigasus-helikon-providers-bedrock`
 Expected: all pass.
 
-- [ ] **Step 6: Mutation checks.** Apply each mutation alone, run the named test, record the result, then revert with `git diff` empty for that file (use an editor revert, not `git checkout`):
+- [ ] **Step 6: Mutation checks.** Before each mutation, save a copy of the file. Apply the mutation alone, run the named test, and record the result. Then restore the saved copy. The diff of that file must equal the diff before the mutation. Do not use `git checkout`:
   - (a) Send without `config_override` (always the `else` path) → the 3 outage tests fail.
   - (b) Make the probe's `invalidate` a no-op → `rejected_credentials_are_replaced_on_retry` fails.
   - (c) Remove the marker check in the probe → `lazy_cache_with_unmarked_stale_keys_stays_other` fails.
