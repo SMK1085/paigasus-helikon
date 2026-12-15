@@ -871,7 +871,6 @@ changed. File names are below `crates/paigasus-helikon-tools/`.
   `fs_proc_mount_of_the_image_is_refused`. [`src/exec/ns/init/mounts.rs`]
 - **musl (§6 stage 2).** The request type of `ioctl` is `c_int` in musl, so the calls use `as _`. No
   CI job compiles this code for musl. [`src/exec/ns/init/stage2.rs`]
-
 - **Exact end after a timeout (SMA-942).** After a timeout, the worker closes the lifeline, and
   stage 1 kills PID 1 and reaps it. The kernel frees PID 1 only after all other processes of the
   namespace are gone, so `run()` returns after the last process. If stage 1 does not end within
@@ -887,8 +886,8 @@ changed. File names are below `crates/paigasus-helikon-tools/`.
 - **Warning rate limit (SMA-942).** All relay warnings share one limiter for each backend: a burst of
   10, then 1 for each 60 s. Each written warning has the field `suppressed`. When a relay ends, one
   summary `warn` gives the number of suppressed warnings. The task review found that a count that
-  arrives in a short window at the very end of a relay can be lost. So the sentence "a count is never
-  lost" in the SMA-942 design (§7.3) is too strong. [`src/exec/ns/relay.rs`]
+  arrives in a short window at the very end of a relay can be lost. So the sentence "That is not
+  possible today" in the SMA-942 design (§7.3) is too strong. [`src/exec/ns/relay.rs`]
 
 Corrections to §10.4:
 
