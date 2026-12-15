@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "64fec662afad",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-944-capture-a-real-bedrock-conversestream",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-15-sma-944-bedrock-exception-capture-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/64/fec662afad/0/metadata.json",
+      "transcript": "/64/fec662afad/0/full.jsonl",
+      "compact_transcript": "/64/fec662afad/0/transcript.jsonl",
+      "content_hash": "/64/fec662afad/0/content_hash.txt",
+      "prompt": "/64/fec662afad/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 76,
+    "cache_creation_tokens": 142252,
+    "cache_read_tokens": 4518235,
+    "output_tokens": 27405,
+    "api_call_count": 36,
+    "subagent_tokens": {
+      "input_tokens": 80,
+      "cache_creation_tokens": 171113,
+      "cache_read_tokens": 4154157,
+      "output_tokens": 43175,
+      "api_call_count": 40
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 40,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 40,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
