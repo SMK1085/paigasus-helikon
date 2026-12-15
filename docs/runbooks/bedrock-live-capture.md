@@ -53,9 +53,11 @@ a `contentBlockDelta` event. For these frames it prints the payload keys, not
 the values. If a body is not an eventstream, the script prints
 `not eventstream, <n> bytes` and no body.
 
-An exception frame has no `:event-type` header. It has `:exception-type`
-(or, for an error frame, `:error-code`). The script prints all headers, so
-you see which one is present.
+An exception frame has no `:event-type` header. The SDK decoder reads
+`:exception-type` for it (`parse_response_headers` in
+`aws-smithy-eventstream`). The headers of an `error` frame are not known,
+because no capture holds one. The script prints all headers, so you see
+which headers are present.
 
 `decode_frames` in `tests/provider-stream-conformance/src/eventstream.rs`
 panics on a frame without `:event-type`. Change it before an exception frame
