@@ -18,12 +18,15 @@
 //!
 //! The `classify` function is a pure, unit-testable classifier that operates
 //! on string error codes and optional HTTP status codes, mirroring the style
-//! of the Anthropic provider's `map_error_type`. `map_sdk_error` wraps it
-//! by extracting the code/status from the real [`SdkError`] variants.
+//! of the Anthropic provider's `map_error_type`. `map_sdk_http_error` and
+//! `map_stream_error` wrap it. They extract the code and status from the real
+//! [`SdkError`] variants. `map_stream_error` also reads the `:exception-type`
+//! header of a stream exception frame when the payload has no code.
 
 use aws_smithy_runtime_api::client::result::SdkError;
 use aws_smithy_runtime_api::http::Headers;
 use aws_smithy_types::error::metadata::ProvideErrorMetadata;
+use aws_smithy_types::event_stream::RawMessage;
 use paigasus_helikon_core::ModelError;
 
 /// Classify a Bedrock error into a [`ModelError`] from raw components.
@@ -110,35 +113,85 @@ pub(crate) fn parse_retry_after_ms(headers: &Headers) -> Option<u64> {
         .map(|seconds| seconds.saturating_mul(1000))
 }
 
-/// Map a Bedrock SDK [`SdkError`] to a [`ModelError`].
+/// Map an error from the Bedrock event stream to a [`ModelError`].
 ///
-/// For `ServiceError`, the modeled error code and message are extracted via
-/// [`ProvideErrorMetadata`] and delegated to [`classify`]. Transport-level
-/// failures (`DispatchFailure`, `TimeoutError`, `ConstructionFailure`,
-/// `ResponseError`) map to [`ModelError::Transport`].
+/// The `recv()` path of `ConverseStream` returns `SdkError<_, RawMessage>`.
+/// For `ServiceError`, the SDK reads the error code only from the JSON
+/// payload of the exception frame. A frame can have no `__type` or `code` in
+/// the payload. The frame then still names the exception in its
+/// `:exception-type` header. This function uses that header as a fallback.
 ///
-/// This generic variant does **not** inspect HTTP headers (the response type `R`
-/// may not be an HTTP response — e.g. the event-stream `recv()` path produces
-/// `SdkError<_, RawMessage>`). Call [`map_sdk_http_error`] when `R` is known to
-/// be [`aws_smithy_runtime_api::http::Response`] and you want `Retry-After`
-/// header extraction.
-pub(crate) fn map_sdk_error<E, R>(err: SdkError<E, R>) -> ModelError
+/// The payload code wins when it is present. It is the old behavior. Both
+/// sources name the same exception in every known case. The function trims
+/// both values. An empty value does not count. The function changes the first
+/// character to uppercase, because the header uses lowerCamel names such as
+/// `throttlingException`. The result goes to [`classify`].
+///
+/// Transport-level failures (`DispatchFailure`, `TimeoutError`,
+/// `ConstructionFailure`, `ResponseError`) map to [`ModelError::Transport`].
+/// This function does not read HTTP headers. Use [`map_sdk_http_error`] for
+/// the initial `send()` call.
+pub(crate) fn map_stream_error<E>(err: SdkError<E, RawMessage>) -> ModelError
 where
     E: ProvideErrorMetadata + std::fmt::Debug,
-    R: std::fmt::Debug,
 {
     match &err {
         SdkError::ServiceError(svc) => {
-            let code = svc.err().code();
+            let payload = svc
+                .err()
+                .code()
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .map(normalize_code);
+            let (code, source) = match payload {
+                Some(c) => (Some(c), "payload"),
+                None => match exception_type_code(svc.raw()) {
+                    Some(c) => (Some(c), "header"),
+                    None => (None, "none"),
+                },
+            };
             let message = svc.err().message().unwrap_or("");
-            classify(code, None, message, None)
+            tracing::debug!(
+                target: "paigasus::bedrock::stream",
+                code = code.as_deref().unwrap_or(""),
+                source,
+                len = message.len(),
+                "bedrock stream exception"
+            );
+            classify(code.as_deref(), None, message, None)
         }
-        SdkError::DispatchFailure(_)
-        | SdkError::TimeoutError(_)
-        | SdkError::ConstructionFailure(_)
-        | SdkError::ResponseError(_) => ModelError::Transport(format!("{err:?}")),
-        // Non-exhaustive: treat any future variant as transport.
+        // Non-exhaustive: treat any other variant as transport.
         _ => ModelError::Transport(format!("{err:?}")),
+    }
+}
+
+/// Read the `:exception-type` header of an exception frame.
+///
+/// The last header with that name wins, as in the SDK. The result is `None`
+/// for an invalid frame, for a missing header, for a header that is not a
+/// string, and for an empty or blank value.
+fn exception_type_code(raw: &RawMessage) -> Option<String> {
+    match raw {
+        RawMessage::Decoded(m) => m
+            .headers()
+            .iter()
+            .rev()
+            .find(|h| h.name().as_str() == ":exception-type")
+            .and_then(|h| h.value().as_string().ok())
+            .map(|s| s.as_str().trim())
+            .filter(|s| !s.is_empty())
+            .map(normalize_code),
+        _ => None,
+    }
+}
+
+/// Change the first character to ASCII uppercase. The function works on
+/// characters, not bytes, so a non-ASCII first character does not panic.
+fn normalize_code(code: &str) -> String {
+    let mut chars = code.chars();
+    match chars.next() {
+        Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+        None => String::new(),
     }
 }
 
@@ -481,26 +534,203 @@ mod tests {
         ));
     }
 
+    // ── stream exception codes (SMA-940) ──────────────────────────────────────
+
+    use aws_smithy_types::event_stream::{Header, HeaderValue, Message};
+
+    fn exception_type(v: &str) -> Header {
+        Header::new(":exception-type", HeaderValue::String(v.to_owned().into()))
+    }
+
+    fn stream_err(
+        payload_code: Option<&str>,
+        message: &str,
+        headers: Vec<Header>,
+    ) -> SdkError<aws_smithy_types::error::ErrorMetadata, RawMessage> {
+        let mut b = aws_smithy_types::error::ErrorMetadata::builder().message(message);
+        if let Some(c) = payload_code {
+            b = b.code(c);
+        }
+        let raw = RawMessage::Decoded(Message::new_from_parts(headers, b"{}".to_vec()));
+        SdkError::service_error(b.build(), raw)
+    }
+
     #[test]
-    fn stream_error_invalid_payment_instrument_needs_a_code() {
-        // The SDK reads a stream error code only from the payload, so the
-        // stream path needs the code in the metadata to map to QuotaExceeded.
-        let meta = aws_smithy_types::error::ErrorMetadata::builder()
-            .code("AccessDeniedException")
-            .message(BILLING_MSG)
-            .build();
-        let err: SdkError<aws_smithy_types::error::ErrorMetadata, ()> =
-            SdkError::service_error(meta, ());
+    fn header_only_maps_each_modeled_exception() {
+        let rate = map_stream_error(stream_err(
+            None,
+            "",
+            vec![exception_type("throttlingException")],
+        ));
         assert!(matches!(
-            map_sdk_error(err),
+            rate,
+            ModelError::RateLimited {
+                retry_after_ms: None
+            }
+        ));
+        for h in [
+            "serviceUnavailableException",
+            "internalServerException",
+            "modelStreamErrorException",
+        ] {
+            assert!(
+                matches!(
+                    map_stream_error(stream_err(None, "", vec![exception_type(h)])),
+                    ModelError::Unavailable
+                ),
+                "{h}"
+            );
+        }
+        assert!(matches!(
+            map_stream_error(stream_err(
+                None,
+                "Input is too long for requested model.",
+                vec![exception_type("validationException")]
+            )),
+            ModelError::ContextLengthExceeded
+        ));
+    }
+
+    #[test]
+    fn header_only_access_denied_maps_to_refused_or_quota() {
+        let h = || vec![exception_type("accessDeniedException")];
+        match map_stream_error(stream_err(None, "no access", h())) {
+            ModelError::Refused { reason } => assert_eq!(reason, "no access"),
+            other => panic!("expected Refused, got {other:?}"),
+        }
+        assert!(matches!(
+            map_stream_error(stream_err(None, BILLING_MSG, h())),
+            ModelError::QuotaExceeded { .. }
+        ));
+    }
+
+    #[test]
+    fn payload_code_wins_over_header() {
+        let err = stream_err(
+            Some("ValidationException"),
+            "missing field",
+            vec![exception_type("throttlingException")],
+        );
+        assert!(matches!(map_stream_error(err), ModelError::Other(_)));
+    }
+
+    #[test]
+    fn lower_camel_payload_code_is_normalized() {
+        let err = stream_err(Some("throttlingException"), "", vec![]);
+        assert!(matches!(
+            map_stream_error(err),
+            ModelError::RateLimited { .. }
+        ));
+    }
+
+    #[test]
+    fn empty_payload_code_falls_back_to_header() {
+        for code in ["", "  "] {
+            let err = stream_err(Some(code), "", vec![exception_type("throttlingException")]);
+            assert!(
+                matches!(map_stream_error(err), ModelError::RateLimited { .. }),
+                "{code:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn payload_code_is_trimmed_before_classify() {
+        let err = stream_err(Some(" ThrottlingException "), "", vec![]);
+        assert!(matches!(
+            map_stream_error(err),
+            ModelError::RateLimited { .. }
+        ));
+    }
+
+    #[test]
+    fn last_exception_type_header_wins() {
+        let err = stream_err(
+            None,
+            "",
+            vec![
+                exception_type("validationException"),
+                exception_type("throttlingException"),
+            ],
+        );
+        assert!(matches!(
+            map_stream_error(err),
+            ModelError::RateLimited { .. }
+        ));
+    }
+
+    #[test]
+    fn non_ascii_first_char_does_not_panic() {
+        for h in ["éxception", "x", "ß"] {
+            let err = stream_err(None, "", vec![exception_type(h)]);
+            assert!(matches!(map_stream_error(err), ModelError::Other(_)), "{h}");
+        }
+    }
+
+    #[test]
+    fn unknown_header_names_the_exception() {
+        let err = stream_err(None, "", vec![exception_type("fooException")]);
+        match map_stream_error(err) {
+            ModelError::Other(e) => assert!(e.to_string().contains("FooException")),
+            other => panic!("expected Other, got {other:?}"),
+        }
+    }
+
+    // The SDK cannot produce this: `parse_response_headers` rejects such a
+    // frame before `unmarshall`.
+    #[test]
+    fn no_header_gives_other() {
+        let err = stream_err(None, "", vec![]);
+        assert!(matches!(map_stream_error(err), ModelError::Other(_)));
+    }
+
+    // The SDK cannot produce this: `parse_response_headers` rejects such a
+    // frame before `unmarshall`.
+    #[test]
+    fn non_string_header_gives_other() {
+        let h = Header::new(":exception-type", HeaderValue::Int32(1));
+        let err = stream_err(None, "", vec![h]);
+        assert!(matches!(map_stream_error(err), ModelError::Other(_)));
+    }
+
+    // The SDK cannot produce this: `parse_response_headers` rejects such a
+    // frame before `unmarshall`.
+    #[test]
+    fn invalid_raw_message_gives_other() {
+        let meta = aws_smithy_types::error::ErrorMetadata::builder().build();
+        let err: SdkError<aws_smithy_types::error::ErrorMetadata, RawMessage> =
+            SdkError::service_error(meta, RawMessage::Invalid(None));
+        assert!(matches!(map_stream_error(err), ModelError::Other(_)));
+    }
+
+    #[test]
+    fn stream_transport_variants_stay_transport() {
+        let err: SdkError<aws_smithy_types::error::ErrorMetadata, RawMessage> =
+            SdkError::timeout_error("timed out");
+        assert!(matches!(map_stream_error(err), ModelError::Transport(_)));
+    }
+
+    #[test]
+    fn stream_error_invalid_payment_instrument_maps_with_or_without_a_payload_code() {
+        // The SDK reads a stream error code only from the payload, so a frame
+        // without it relies on the `:exception-type` header for the code.
+        let err = stream_err(Some("AccessDeniedException"), BILLING_MSG, vec![]);
+        assert!(matches!(
+            map_stream_error(err),
             ModelError::QuotaExceeded { .. }
         ));
 
-        let meta = aws_smithy_types::error::ErrorMetadata::builder()
-            .message(BILLING_MSG)
-            .build();
-        let err: SdkError<aws_smithy_types::error::ErrorMetadata, ()> =
-            SdkError::service_error(meta, ());
-        assert!(matches!(map_sdk_error(err), ModelError::Other(_)));
+        let err = stream_err(
+            None,
+            BILLING_MSG,
+            vec![exception_type("accessDeniedException")],
+        );
+        assert!(matches!(
+            map_stream_error(err),
+            ModelError::QuotaExceeded { .. }
+        ));
+
+        let err = stream_err(None, BILLING_MSG, vec![]);
+        assert!(matches!(map_stream_error(err), ModelError::Other(_)));
     }
 }

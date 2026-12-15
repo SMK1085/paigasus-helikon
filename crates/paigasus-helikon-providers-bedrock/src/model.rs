@@ -19,7 +19,7 @@ use aws_smithy_types::Document;
 
 use crate::builder::Config;
 use crate::document::value_to_document;
-use crate::error::{map_sdk_error, send_failure, SendFailure};
+use crate::error::{map_stream_error, send_failure, SendFailure};
 use crate::fallback::{send_with_fallback, Sent};
 use crate::policy::ForcedChoicePolicy;
 use crate::stream::StreamTranslator;
@@ -176,7 +176,7 @@ impl Model for BedrockModel {
                     // in-band service exceptions. The gate drops the error when
                     // the terminal event was already emitted.
                     Err(e) => {
-                        if let Some(e) = translator.gate_stream_error(map_sdk_error(e)) {
+                        if let Some(e) = translator.gate_stream_error(map_stream_error(e)) {
                             yield Err(e);
                         }
                         return;

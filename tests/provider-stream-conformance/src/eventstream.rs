@@ -84,6 +84,48 @@ pub fn frame_raw(event_type: &str, payload: &[u8]) -> Vec<u8> {
     buf
 }
 
+/// Encode one Bedrock exception as a complete `vnd.amazon.eventstream` frame.
+///
+/// HAND-AUTHORED. No captured Bedrock stream holds an exception frame. The
+/// member names (`throttlingException`, `serviceUnavailableException` and the
+/// others) come from the vendored
+/// `aws-sdk-bedrockruntime-1.160.0/src/event_stream_serde.rs`. The three
+/// required headers come from `parse_response_headers` in
+/// `aws-smithy-eventstream-0.61.6/src/smithy.rs`. The decoder reads
+/// `:message-type` first. For `exception` it then reads `:exception-type` and
+/// `:content-type`.
+///
+/// `exception_type` is the member name as the SDK spells it, for example
+/// `throttlingException`. `payload` is the body bytes as given. The
+/// headers are `:message-type`, `:exception-type` and `:content-type`, in this
+/// order.
+///
+/// # Panics
+///
+/// Panics if the encoder rejects the message.
+pub fn exception_frame(exception_type: &str, payload: &[u8]) -> Vec<u8> {
+    let message = Message::new_from_parts(
+        vec![
+            Header::new(":message-type", HeaderValue::String("exception".into())),
+            Header::new(
+                ":exception-type",
+                // `StrBytes: From<&'static str>` only, so an ordinary `&str`
+                // has to go through `String`.
+                HeaderValue::String(exception_type.to_owned().into()),
+            ),
+            Header::new(
+                ":content-type",
+                HeaderValue::String("application/json".into()),
+            ),
+        ],
+        payload.to_vec(),
+    );
+
+    let mut buf = Vec::new();
+    write_message_to(&message, &mut buf).expect("eventstream message should encode");
+    buf
+}
+
 /// Decode concatenated eventstream frames into `(:event-type, payload)` pairs.
 ///
 /// The pairs come in wire order.
@@ -181,7 +223,7 @@ mod tests {
     use super::*;
     use futures_util::StreamExt as _;
     use paigasus_helikon_core::{
-        CancellationToken, ContentPart, Item, Model, ModelEvent, ModelRequest,
+        CancellationToken, ContentPart, Item, Model, ModelError, ModelEvent, ModelRequest,
     };
 
     /// A raw payload keeps its bytes, including key order and spacing.
@@ -397,6 +439,183 @@ mod tests {
         assert!(
             authorization.contains("Signature="),
             "a SigV4 header must carry a signature, got {authorization:?}"
+        );
+    }
+
+    /// Serve the chunks as one Bedrock stream and collect every item.
+    ///
+    /// The collected items include the errors. `invoke` itself must succeed,
+    /// because the exception frames come after the HTTP 200 response.
+    async fn invoke_items(chunks: Vec<Vec<u8>>) -> Vec<Result<ModelEvent, ModelError>> {
+        let script = crate::Script {
+            content_type: "application/vnd.amazon.eventstream",
+            chunks,
+            gate_after: None,
+            ending: crate::Ending::Clean,
+        };
+        let server = crate::PacedServer::start(script).await;
+
+        let model = build_bedrock_model_against(&server.base_url());
+        let mut req = ModelRequest::new();
+        req.messages = vec![Item::UserMessage {
+            content: vec![ContentPart::Text { text: "hi".into() }],
+        }];
+
+        let mut stream = model
+            .invoke(req, CancellationToken::new())
+            .await
+            .expect("invoke should reach the local endpoint");
+
+        let mut items = Vec::new();
+        while let Some(item) = stream.next().await {
+            items.push(item);
+        }
+        items
+    }
+
+    /// Pin the three exception headers by name, value and order.
+    ///
+    /// A mistyped header name makes the SDK decoder reject the frame. This
+    /// test fails on the encoder, so it separates a framing fault from a
+    /// mapping fault in the tests below.
+    #[test]
+    fn exception_frame_headers_are_exactly_the_three_the_decoder_requires() {
+        use aws_smithy_eventstream::frame::{DecodedFrame, MessageFrameDecoder};
+
+        let bytes = exception_frame("throttlingException", br#"{"message":"m"}"#);
+        let mut decoder = MessageFrameDecoder::new();
+        let decoded = match decoder
+            .decode_frame(bytes.as_slice())
+            .expect("a frame this module wrote must decode")
+        {
+            DecodedFrame::Complete(message) => message,
+            DecodedFrame::Incomplete => {
+                panic!("`exception_frame` must emit one complete, self-contained frame")
+            }
+        };
+
+        let headers: Vec<(String, String)> = decoded
+            .headers()
+            .iter()
+            .map(|h| {
+                (
+                    h.name().as_str().to_owned(),
+                    h.value()
+                        .as_string()
+                        .expect("every eventstream header here is a string header")
+                        .as_str()
+                        .to_owned(),
+                )
+            })
+            .collect();
+
+        assert_eq!(
+            headers,
+            vec![
+                (":message-type".to_owned(), "exception".to_owned()),
+                (
+                    ":exception-type".to_owned(),
+                    "throttlingException".to_owned()
+                ),
+                (":content-type".to_owned(), "application/json".to_owned()),
+            ],
+        );
+        assert_eq!(decoded.payload().as_ref(), br#"{"message":"m"}"#);
+    }
+
+    /// An exception frame as the only frame gives one `RateLimited` error.
+    ///
+    /// The payload has no error code. The adapter reads the code from the
+    /// `:exception-type` header.
+    #[tokio::test]
+    async fn exception_as_only_frame_gives_rate_limited_first_and_only() {
+        let items = invoke_items(vec![exception_frame(
+            "throttlingException",
+            br#"{"message":"slow down"}"#,
+        )])
+        .await;
+
+        assert_eq!(items.len(), 1, "expected exactly one item, got {items:?}");
+        assert!(
+            matches!(
+                &items[0],
+                Err(ModelError::RateLimited {
+                    retry_after_ms: None
+                })
+            ),
+            "expected RateLimited with no retry hint, got {:?}",
+            items[0]
+        );
+    }
+
+    /// An exception after `messageStart` gives `QuotaExceeded` and no `Finish`.
+    ///
+    /// HAND-AUTHORED: no source shows that Bedrock sends an
+    /// `accessDeniedException` frame with this message. The test pins the
+    /// adapter rule for the text `INVALID_PAYMENT_INSTRUMENT` only.
+    #[tokio::test]
+    async fn exception_after_message_start_gives_quota_exceeded() {
+        let items = invoke_items(vec![
+            frame("messageStart", &serde_json::json!({ "role": "assistant" })),
+            exception_frame(
+                "accessDeniedException",
+                br#"{"message":"INVALID_PAYMENT_INSTRUMENT: the account has no valid payment method"}"#,
+            ),
+        ])
+        .await;
+
+        assert!(
+            matches!(items.last(), Some(Err(ModelError::QuotaExceeded { .. }))),
+            "expected the last item to be QuotaExceeded, got {items:?}"
+        );
+        assert!(
+            !items
+                .iter()
+                .any(|i| matches!(i, Ok(ModelEvent::Finish { .. }))),
+            "an exception must not be followed by a Finish, got {items:?}"
+        );
+    }
+
+    /// A payload `__type` and the header agree, so the result is the same.
+    #[tokio::test]
+    async fn exception_with_type_in_payload_still_gives_rate_limited() {
+        let items = invoke_items(vec![exception_frame(
+            "throttlingException",
+            br#"{"__type":"ThrottlingException","message":"slow down"}"#,
+        )])
+        .await;
+
+        assert_eq!(items.len(), 1, "expected exactly one item, got {items:?}");
+        assert!(
+            matches!(
+                &items[0],
+                Err(ModelError::RateLimited {
+                    retry_after_ms: None
+                })
+            ),
+            "expected RateLimited, got {:?}",
+            items[0]
+        );
+    }
+
+    /// A body that is not JSON still maps by the header.
+    ///
+    /// The SDK builds an unhandled error with empty metadata for this frame.
+    /// The header rule gives the mapped variant `Unavailable`. Before the
+    /// header rule, this frame gave `Other`. This test pins that change.
+    #[tokio::test]
+    async fn exception_with_non_json_payload_maps_by_header() {
+        let items = invoke_items(vec![exception_frame(
+            "serviceUnavailableException",
+            b"not json",
+        )])
+        .await;
+
+        assert_eq!(items.len(), 1, "expected exactly one item, got {items:?}");
+        assert!(
+            matches!(&items[0], Err(ModelError::Unavailable)),
+            "expected Unavailable, got {:?}",
+            items[0]
         );
     }
 }

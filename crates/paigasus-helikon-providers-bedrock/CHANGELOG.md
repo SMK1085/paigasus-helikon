@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A stream exception whose payload has no error code now maps by its `:exception-type` header. Before, it gave `Other`.
+
+### Upgrade notes
+
+- A stream exception that gave `Other` now maps by its `:exception-type` header. Code that matched `Other` for these errors must change.
+- Throttling gives `RateLimited`. Service unavailable, internal server and model stream error give `Unavailable`.
+- A validation error about the context length gives `ContextLengthExceeded`. Access denied gives `Refused` or `QuotaExceeded`.
+- `RetryingModel` now retries an in-stream `throttlingException`, `serviceUnavailableException`, `internalServerException` or `modelStreamErrorException`. It retries only when the error comes before the first `ModelEvent`. This can send more requests.
+
 ## [0.5.7](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-bedrock-v0.5.6...paigasus-helikon-providers-bedrock-v0.5.7) - 2026-12-13
 
 ### Fixed
