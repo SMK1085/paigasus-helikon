@@ -54,12 +54,15 @@ assert_eq!(*probe.seen.lock().unwrap(), Some(false), "the sibling saw the tool's
 
 - [ ] **Step 2: Write T3-normal in `cancel_boundaries.rs`**
 
-Add `run_cancel_reaches_a_running_call_token`. A tool `WaitForCancel` (name `"wait"`) awaits `ctx.cancel().cancelled()`, then sets an `Arc<AtomicBool>` and returns `{"ok": true}`. Build the context with `common::run_context_with_cancel(token.clone())`. Spawn a task that waits until the tool has started (the tool sets a second `AtomicBool` `started`, poll it with `tokio::task::yield_now` in a loop) and then calls `token.cancel()`.
+Add `run_cancel_reaches_a_running_call_token`. A tool `WaitForCancel` (name `"wait"`) stores a clone of `ctx.cancel()` in an `Arc<Mutex<Option<CancellationToken>>>`, then awaits `ctx.cancel().cancelled()` and returns `{"ok": true}`. Do not set a flag after the await: a run cancel can drop the call future first, and that version was flaky (16 of 60 runs). Build the context with `common::run_context_with_cancel(token.clone())`. Spawn a task that waits until the tool has started (the tool sets an `AtomicBool` `started` after it stores the token, poll it with `tokio::task::yield_now` in a loop) and then calls `token.cancel()`.
 
 ```rust
-let _ = timeout(TEN_S, TokioRunner.run(&agent, ctx, AgentInput::from_user_text("go"), limit_one())).await
+let r = timeout(TEN_S, TokioRunner.run(&agent, ctx, AgentInput::from_user_text("go"), limit_one())).await
     .expect("the run did not hang");
-assert!(woke.load(Ordering::SeqCst), "the call token did not see the run cancel");
+canceller.abort();
+assert!(matches!(r, Err(RunError::Cancelled)), "{r:?}");
+assert!(call_token.lock().unwrap().as_ref().expect("the tool ran").is_cancelled(),
+    "the call token did not see the run cancel");
 ```
 
 - [ ] **Step 3: Write T2 in `crates/paigasus-helikon-core/tests/tool_cancel_scope.rs`**
@@ -77,7 +80,7 @@ assert_eq!(texts_for("p2"), "worker-output");                     // the discrim
 
 - [ ] **Step 4: Run the three tests and verify that T1 and T2 fail**
 
-Run: `cargo test -p paigasus-helikon-runtime-tokio --test cancel_boundaries sibling_does_not_see_a_tool_cancel run_cancel_reaches_a_running_call_token` and `cargo test -p paigasus-helikon-core --test tool_cancel_scope`
+Run: `cargo test -p paigasus-helikon-runtime-tokio --test cancel_boundaries sibling_does_not_see_a_tool_cancel`, `cargo test -p paigasus-helikon-runtime-tokio --test cancel_boundaries run_cancel_reaches_a_running_call_token` and `cargo test -p paigasus-helikon-core --test tool_cancel_scope`
 Expected: `sibling_does_not_see_a_tool_cancel` FAILS (`Some(true)`). `agent_as_tool_cancel_does_not_reach_sibling_sub_run` FAILS (p2 is "sub-agent run was cancelled"). `run_cancel_reaches_a_running_call_token` PASSES (the shared token is also a child of the run token; this test guards the fix, see Step 7).
 If T2 passes here, its trigger does not reach the sub-run token. Stop and fix the test.
 
@@ -133,11 +136,11 @@ This body is the release note: release-plz writes the changelog from the `fix` c
 
 Use the file's existing defer-then-resume helpers. Add a policy `DeferAll` that returns `Defer` for every tool (`DeferPay` in `cancel_boundaries.rs` defers only `pay`). Copy `SelfCancelTool`, `TokenProbe` and `WaitForCancel` from Task 1 into this file (test files do not share helpers outside `common/`; moving them to `tests/common/mod.rs` is also acceptable).
 - `resumed_sibling_does_not_see_a_tool_cancel`: first run defers `c0 self_cancel` and `c1 probe`. Approve both and resume with `limit_one()`. Assert `probe.seen == Some(false)` and the resumed run completes.
-- `run_cancel_reaches_a_resumed_call_token`: defer `c0 wait`, approve, resume with a context from `run_context_with_cancel(token)`, cancel after `started` as in Task 1 Step 2. Assert `woke`.
+- `run_cancel_reaches_a_resumed_call_token`: defer `c0 wait`, approve, resume with a context from `run_context_with_cancel(token)`, cancel after `started` as in Task 1 Step 2. Assert the run ends `Cancelled` and the stored call token is cancelled.
 
 - [ ] **Step 2: Run and verify that T4 fails**
 
-Run: `cargo test -p paigasus-helikon-runtime-tokio --test deferred resumed_sibling_does_not_see_a_tool_cancel run_cancel_reaches_a_resumed_call_token`
+Run: `cargo test -p paigasus-helikon-runtime-tokio --test deferred resumed_sibling_does_not_see_a_tool_cancel` and `cargo test -p paigasus-helikon-runtime-tokio --test deferred run_cancel_reaches_a_resumed_call_token`
 Expected: `resumed_sibling_does_not_see_a_tool_cancel` FAILS (`Some(true)`). The T3-resume test PASSES.
 
 - [ ] **Step 3: Commit the tests**
