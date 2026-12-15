@@ -15,6 +15,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 const REASONING: &str = include_str!("fixtures/responses_reasoning_then_text.txt");
 const LENGTH: &str = include_str!("fixtures/responses_incomplete_length.txt");
 const FILTER: &str = include_str!("fixtures/responses_incomplete_filter.txt");
+const UNKNOWN_REASON: &str = include_str!("fixtures/responses_incomplete_unknown_reason.txt");
 const FAILED: &str = include_str!("fixtures/responses_failed.txt");
 const TOOL_CALL: &str = include_str!("fixtures/responses_tool_call.txt");
 const ZERO_ARGS: &str = include_str!("fixtures/responses_tool_call_zero_args.txt");
@@ -53,6 +54,7 @@ fn no_responses_fixture_carries_a_done_sentinel() {
         ("responses_reasoning_then_text.txt", REASONING),
         ("responses_incomplete_length.txt", LENGTH),
         ("responses_incomplete_filter.txt", FILTER),
+        ("responses_incomplete_unknown_reason.txt", UNKNOWN_REASON),
         ("responses_failed.txt", FAILED),
         ("responses_tool_call.txt", TOOL_CALL),
         ("responses_tool_call_zero_args.txt", ZERO_ARGS),
@@ -202,6 +204,39 @@ async fn incomplete_max_output_tokens_maps_to_finish_length() {
         ),
         "expected Finish(Length) as last event, got {:?}",
         unwrapped.last()
+    );
+}
+
+/// SMA-880: a `response.incomplete` with a reason the SDK does not know ends
+/// with `Finish(Length)`, also when the turn carries a complete tool call.
+/// The fixture is HAND-AUTHORED; the reason `some_future_reason` is invented.
+#[tokio::test]
+async fn incomplete_unknown_reason_with_tool_call_maps_to_finish_length() {
+    let events: Vec<_> = run(UNKNOWN_REASON)
+        .await
+        .into_iter()
+        .map(|r| r.unwrap())
+        .collect();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ModelEvent::TokenDelta { text } if text == "checking")),
+        "{events:?}"
+    );
+    assert!(
+        events.iter().any(
+            |e| matches!(e, ModelEvent::ToolCallDelta { name: Some(n), .. } if n == "get_weather")
+        ),
+        "{events:?}"
+    );
+    assert!(
+        matches!(
+            events.last(),
+            Some(ModelEvent::Finish {
+                reason: FinishReason::Length
+            })
+        ),
+        "{events:?}"
     );
 }
 

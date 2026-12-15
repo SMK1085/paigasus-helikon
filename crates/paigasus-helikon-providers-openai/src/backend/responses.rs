@@ -2076,7 +2076,7 @@ mod tests {
     /// SMA-562 §3 — the shape the ticket literally reports, and the reason
     /// `output_item.done` alone is not the fix: `output_item.added` registers
     /// the call into `item_to_call`, no argument deltas stream, and NO
-    /// `output_item.done` arrives. a terminal step that read the
+    /// `output_item.done` arrives. A terminal step that read the
     /// non-empty `item_to_call` would report `ToolCalls` for a call that was
     /// never emitted. The completed arm now reads `emitted_items` instead.
     ///

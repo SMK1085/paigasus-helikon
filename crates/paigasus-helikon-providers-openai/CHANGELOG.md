@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- SMA-880 map every `response.incomplete` reason except `content_filter` to `FinishReason::Length`, so a turn that the model cut off never runs its partial tool calls.
+
+### Upgrade notes
+
+- SMA-880: `response.incomplete` with a reason other than `max_output_tokens` and `content_filter`, or with no reason, now gives `Finish(Length)`. Before, it gave `Other(..)`, or `ToolCalls` or `Stop` for a null reason with status `completed`.
+- SMA-880: such a turn with a tool call now fails with `AgentError::ToolCallsNotRun`. On the Temporal runtime it fails with `AgentError::Other` and the same text.
+- SMA-880: the raw reason is on the WARN target `paigasus::openai::responses`.
+
 ## [0.6.6](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.5...paigasus-helikon-providers-openai-v0.6.6) - 2026-12-14
 
 ### Fixed
