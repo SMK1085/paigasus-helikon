@@ -1,0 +1,7 @@
+<task-notification>
+<task-id>bmbr4jwjl</task-id>
+<tool-use-id>toolu_0181EXfqrSnvxsC4HsQ15qch</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-smaschek-dev-paigasus-paigasus-helikon/5307da5c-cb4a-444f-8fca-a2554a3a5ace/tasks/bmbr4jwjl.output</output-file>
+<status>completed</status>
+<summary>Background command "Run the baseline Linux tests in the container" completed (exit code 0)</summary>
+</task-notification>
