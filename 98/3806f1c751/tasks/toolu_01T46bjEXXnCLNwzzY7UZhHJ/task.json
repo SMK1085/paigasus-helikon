@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01T46bjEXXnCLNwzzY7UZhHJ",
+  "agent_id": "a8282a31194d9ee25",
+  "subagent_type": "general-purpose",
+  "task_description": "Final review of SMA-880 branch",
+  "token_usage": {
+    "input_tokens": 44,
+    "cache_creation_tokens": 113937,
+    "cache_read_tokens": 2052769,
+    "output_tokens": 12688,
+    "api_call_count": 22
+  },
+  "started_at": "2026-12-15T18:39:46.048595+01:00",
+  "completed_at": "2026-12-15T18:42:23.8656+01:00"
+}
