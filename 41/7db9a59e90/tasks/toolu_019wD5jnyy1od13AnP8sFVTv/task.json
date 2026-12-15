@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_019wD5jnyy1od13AnP8sFVTv",
+  "agent_id": "a37e5bf96c4e6d1a2",
+  "subagent_type": "general-purpose",
+  "task_description": "Run AC1 20-run series at 6 s",
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 79335,
+    "cache_read_tokens": 513674,
+    "output_tokens": 4009,
+    "api_call_count": 8
+  },
+  "started_at": "2026-12-15T20:30:01.086427+01:00",
+  "completed_at": "2026-12-15T20:35:22.426471+01:00"
+}
