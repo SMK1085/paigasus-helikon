@@ -128,6 +128,39 @@ pub fn exception_frame(exception_type: &str, payload: &[u8]) -> Vec<u8> {
     buf
 }
 
+/// Encode one eventstream error frame as a complete frame.
+///
+/// HAND-AUTHORED. No captured Bedrock stream holds an error frame. The header
+/// names come from botocore `eventstream.py` and `parsers.py`. The headers are
+/// `:message-type` (`error`), `:error-code` and `:error-message`, in this
+/// order. The payload is empty.
+///
+/// # Panics
+///
+/// Panics if the encoder rejects the message.
+pub fn error_frame(code: &str, message: &str) -> Vec<u8> {
+    let message = Message::new_from_parts(
+        vec![
+            Header::new(":message-type", HeaderValue::String("error".into())),
+            Header::new(
+                ":error-code",
+                // `StrBytes: From<&'static str>` only, so an ordinary `&str`
+                // has to go through `String`.
+                HeaderValue::String(code.to_owned().into()),
+            ),
+            Header::new(
+                ":error-message",
+                HeaderValue::String(message.to_owned().into()),
+            ),
+        ],
+        Vec::new(),
+    );
+
+    let mut buf = Vec::new();
+    write_message_to(&message, &mut buf).expect("eventstream message should encode");
+    buf
+}
+
 /// Decode concatenated eventstream frames into `(:event-type, payload)` pairs.
 ///
 /// The pairs come in wire order.
@@ -573,6 +606,159 @@ mod tests {
                 .iter()
                 .any(|i| matches!(i, Ok(ModelEvent::Finish { .. }))),
             "an exception must not be followed by a Finish, got {items:?}"
+        );
+    }
+
+    /// Pin the three error-frame headers by name, value and order.
+    #[test]
+    fn error_frame_headers_are_exactly_the_three_names() {
+        use aws_smithy_eventstream::frame::{DecodedFrame, MessageFrameDecoder};
+
+        let bytes = error_frame("ThrottlingException", "m");
+        let mut decoder = MessageFrameDecoder::new();
+        let decoded = match decoder
+            .decode_frame(bytes.as_slice())
+            .expect("a frame this module wrote must decode")
+        {
+            DecodedFrame::Complete(message) => message,
+            DecodedFrame::Incomplete => {
+                panic!("`error_frame` must emit one complete, self-contained frame")
+            }
+        };
+
+        let headers: Vec<(String, String)> = decoded
+            .headers()
+            .iter()
+            .map(|h| {
+                (
+                    h.name().as_str().to_owned(),
+                    h.value()
+                        .as_string()
+                        .expect("every eventstream header here is a string header")
+                        .as_str()
+                        .to_owned(),
+                )
+            })
+            .collect();
+
+        assert_eq!(
+            headers,
+            vec![
+                (":message-type".to_owned(), "error".to_owned()),
+                (":error-code".to_owned(), "ThrottlingException".to_owned()),
+                (":error-message".to_owned(), "m".to_owned()),
+            ],
+        );
+        assert!(decoded.payload().is_empty());
+    }
+
+    /// An error frame with a throttling code gives `RateLimited`.
+    #[tokio::test]
+    async fn error_frame_throttling_gives_rate_limited() {
+        let items = invoke_items(vec![error_frame("ThrottlingException", "slow")]).await;
+
+        assert_eq!(items.len(), 1, "expected exactly one item, got {items:?}");
+        assert!(
+            matches!(&items[0], Err(ModelError::RateLimited { .. })),
+            "expected RateLimited, got {:?}",
+            items[0]
+        );
+    }
+
+    /// An error frame after `messageStart` with the billing text gives
+    /// `QuotaExceeded` and no `Finish`.
+    ///
+    /// HAND-AUTHORED: the text pins the adapter rule only.
+    #[tokio::test]
+    async fn error_frame_after_message_start_gives_quota_exceeded() {
+        let items = invoke_items(vec![
+            frame("messageStart", &serde_json::json!({ "role": "assistant" })),
+            error_frame(
+                "AccessDeniedException",
+                "INVALID_PAYMENT_INSTRUMENT: the account has no valid payment method",
+            ),
+        ])
+        .await;
+
+        assert!(
+            matches!(items.last(), Some(Err(ModelError::QuotaExceeded { .. }))),
+            "expected the last item to be QuotaExceeded, got {items:?}"
+        );
+        assert!(
+            !items
+                .iter()
+                .any(|i| matches!(i, Ok(ModelEvent::Finish { .. }))),
+            "an error frame must not be followed by a Finish, got {items:?}"
+        );
+    }
+
+    /// An error frame with an unknown code stays `Transport`.
+    #[tokio::test]
+    async fn error_frame_unknown_code_gives_transport() {
+        let items = invoke_items(vec![error_frame("InternalFailure", "x")]).await;
+
+        assert_eq!(items.len(), 1, "expected exactly one item, got {items:?}");
+        assert!(
+            matches!(&items[0], Err(ModelError::Transport(_))),
+            "expected Transport, got {:?}",
+            items[0]
+        );
+    }
+
+    /// An undecodable `validationException` is classified by its header.
+    ///
+    /// The `message` field is an object, so the SDK cannot decode the body.
+    #[tokio::test]
+    async fn undecodable_validation_exception_gives_context_length() {
+        let items = invoke_items(vec![exception_frame(
+            "validationException",
+            br#"{"message":{"t":"Input is too long"}}"#,
+        )])
+        .await;
+
+        assert_eq!(items.len(), 1, "expected exactly one item, got {items:?}");
+        assert!(
+            matches!(&items[0], Err(ModelError::ContextLengthExceeded)),
+            "expected ContextLengthExceeded, got {:?}",
+            items[0]
+        );
+    }
+
+    /// An `accessDeniedException` with a non-string message still gives
+    /// `QuotaExceeded`, because the adapter reads the payload text.
+    #[tokio::test]
+    async fn access_denied_with_non_string_message_gives_quota_exceeded() {
+        let items = invoke_items(vec![exception_frame(
+            "accessDeniedException",
+            br#"{"message":{"x":"INVALID_PAYMENT_INSTRUMENT: the account has no valid payment method"}}"#,
+        )])
+        .await;
+
+        assert_eq!(items.len(), 1, "expected exactly one item, got {items:?}");
+        assert!(
+            matches!(&items[0], Err(ModelError::QuotaExceeded { .. })),
+            "expected QuotaExceeded, got {:?}",
+            items[0]
+        );
+    }
+
+    /// An undecodable event frame stays `Transport`.
+    ///
+    /// The index is a string where the model needs a number, so the SDK
+    /// rejects the payload.
+    #[tokio::test]
+    async fn undecodable_event_frame_stays_transport() {
+        let items = invoke_items(vec![frame_raw(
+            "contentBlockDelta",
+            br#"{"contentBlockIndex":"not a number"}"#,
+        )])
+        .await;
+
+        assert!(
+            items
+                .iter()
+                .any(|i| matches!(i, Err(ModelError::Transport(_)))),
+            "expected a Transport item, got {items:?}"
         );
     }
 
