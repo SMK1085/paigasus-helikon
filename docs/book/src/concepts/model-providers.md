@@ -421,7 +421,7 @@ alongside this crate; a second `CryptoProvider` panics.
 `from_env` uses the AWS SDK behavior version `v2026_12_14`. If a credential
 refresh fails temporarily, the SDK continues to use the cached credentials and
 tries the refresh again later. This applies to IMDS, the ECS/container endpoint,
-SSO, web identity, assume role and `aws login`. It does not apply to environment
+SSO, web identity and assume role. It does not apply to environment
 variables, static keys or `credential_process`. If Bedrock rejects credentials
 as expired, the SDK asks the credential source for new credentials and
 retries the request. The retry uses new credentials only if the source gives
@@ -433,8 +433,13 @@ in the AWS reference.
   credentials, and Bedrock can reject the expired ones. If the retries of the
   SDK also fail, the Bedrock model provider returns `ModelError::Other`, and
   `RetryingModel` does not retry it. With the older behavior version, this case
-  gave `ModelError::Transport`, which `RetryingModel` retries. The new error can
-  continue for up to about 90 seconds after the source is available again.
+  gave `ModelError::Transport`, which `RetryingModel` retries, for all of these
+  sources except IMDS. The new error can continue for up to about 90 seconds
+  after the source is available again.
+- The SDK starts a refresh up to 60 minutes before the credentials expire. If
+  the source refuses the refresh permanently, for example because of a denied
+  assume role, requests fail at once, also when the cached credentials are
+  still valid.
 - If static session keys expire, the source gives the same keys again. The SDK
   thus sends the rejected request up to 3 times.
 - If you build your own `SdkConfig` with `v2026_12_14`, do not set

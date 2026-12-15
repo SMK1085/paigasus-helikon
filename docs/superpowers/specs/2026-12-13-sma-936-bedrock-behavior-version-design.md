@@ -62,6 +62,8 @@ This text comes from the source and changelog of PR 5127.
 "Supported providers" are IMDS, the ECS/container endpoint, SSO, web identity,
 assume role and `aws login`. Environment variables, static keys,
 `credential_process` and custom providers are not supported providers.
+`aws login` needs the `credentials-login` feature of `aws-config`. This
+workspace does not enable it, so the public docs do not name `aws login`.
 
 | Topic | `v2026_11_17` (lazy cache) | `v2026_12_14` (static stability cache) |
 |---|---|---|
@@ -82,7 +84,8 @@ Three consequences need a place in the docs:
   reach Bedrock with expired credentials. Bedrock rejects it, and the provider
   returns `ModelError::Other`. `RetryingModel` does not retry `Other`. Because of
   the refresh backoff, this can continue for up to about 90 seconds after the
-  source is available again.
+  source is available again. This does not apply to IMDS: the old IMDS
+  protection already sent expired credentials.
 - **Expired static session tokens cause more requests.** The source gives the
   same keys again, so the SDK sends the rejected request up to 3 times (the
   default number of attempts).
@@ -92,6 +95,8 @@ Three consequences need a place in the docs:
 
 `from_env` and `from_env_with_region` change for all users. A user who passes
 `.sdk_config(..)` or `.client(..)` keeps the behavior version of that object.
+`BehaviorVersion::latest()` is `v2026_12_14`, so a user of `latest()` also gets
+the new cache.
 
 ## Approaches
 

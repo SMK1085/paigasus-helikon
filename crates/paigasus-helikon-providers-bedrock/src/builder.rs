@@ -529,8 +529,8 @@ impl crate::BedrockModel {
     /// It also applies a default read timeout to AWS SDK clients.
     /// If a credential refresh fails temporarily, the SDK continues to use the
     /// cached credentials. This applies to IMDS, the ECS/container endpoint,
-    /// SSO, web identity, assume role and `aws login`, but not to environment
-    /// variables, static keys or `credential_process`. If Bedrock rejects
+    /// SSO, web identity and assume role, but not to environment variables,
+    /// static keys or `credential_process`. If Bedrock rejects
     /// credentials as expired, the SDK asks the credential source for new
     /// credentials and retries the request. The retry uses new credentials
     /// only if the source gives them.
