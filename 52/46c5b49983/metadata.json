@@ -1,0 +1,34 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "5246c5b49983",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-946-bedrock-live-test",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-bedrock/README.md",
+    "docs/book/src/concepts/model-providers.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/52/46c5b49983/0/metadata.json",
+      "transcript": "/52/46c5b49983/0/full.jsonl",
+      "compact_transcript": "/52/46c5b49983/0/transcript.jsonl",
+      "content_hash": "/52/46c5b49983/0/content_hash.txt",
+      "prompt": "/52/46c5b49983/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 170,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 4,
+      "credentialed_uri": 0,
+      "entropy": 166,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
