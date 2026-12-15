@@ -333,13 +333,18 @@ fn mem_available_kib() -> Option<u64> {
 /// After a timeout, `run()` returns only when no process of the sandbox exists, also no zombie.
 pub fn e2e_timeout_returns_after_the_last_process(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
-    // An out-of-memory kill on a small runner must not look like a sandbox bug.
+    // An out-of-memory kill on a small runner must not look like a sandbox bug. Too little memory
+    // skips the test, or fails it with a clear message when the run requires namespaces.
     if let Some(available) = mem_available_kib() {
-        assert!(
-            available >= MEM_NEEDED_KIB,
-            "the test needs about 5 GiB of free memory; MemAvailable is {} MiB",
-            available / 1024
-        );
+        if available < MEM_NEEDED_KIB {
+            return skip_or_fail(
+                ctx,
+                &format!(
+                    "the test needs about 5 GiB of free memory; MemAvailable is {} MiB",
+                    available / 1024
+                ),
+            );
+        }
     }
     let (builder, _ws) = ns_backend(ctx);
     // The deadline counts from the spawn. The setup, 160 execs and 160 memory touches must end
