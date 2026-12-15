@@ -144,8 +144,8 @@ pub(crate) fn parse_retry_after_ms(headers: &Headers) -> Option<u64> {
 /// [`ModelError::Transport`].
 ///
 /// `DispatchFailure`, `TimeoutError` and `ConstructionFailure` map to
-/// [`ModelError::Transport`]. This function does not read HTTP headers. Use [`map_sdk_http_error`] for
-/// the initial `send()` call.
+/// [`ModelError::Transport`]. This function does not read HTTP headers. Use
+/// [`map_sdk_http_error`] for the initial `send()` call.
 pub(crate) fn map_stream_error<E>(err: SdkError<E, RawMessage>) -> ModelError
 where
     E: ProvideErrorMetadata + std::fmt::Debug,
@@ -1041,13 +1041,36 @@ mod tests {
     #[test]
     fn frame_message_cuts_at_char_boundary() {
         let m = frame_message(&"é".repeat(3000).into_bytes());
-        assert!(m.len() <= 4096);
+        assert_eq!(m.len(), 4096);
         assert!(m.chars().all(|c| c == 'é'));
         let mut p = vec![b'a'; 4095];
         p.push(0xFF);
         p.extend_from_slice(b"abc");
-        assert!(frame_message(&p).len() <= 4096);
+        assert_eq!(frame_message(&p).len(), 4095);
         assert_eq!(frame_message(b""), "");
+    }
+
+    #[test]
+    fn known_codes_match_classify() {
+        for c in [
+            "ThrottlingException",
+            "ServiceUnavailableException",
+            "ModelNotReadyException",
+            "InternalServerException",
+            "ModelStreamErrorException",
+            "ModelTimeoutException",
+            "AccessDeniedException",
+            "ValidationException",
+        ] {
+            assert!(is_known_code(c), "{c}");
+            // ValidationException with an empty message is `Other`, so skip it.
+            if c != "ValidationException" {
+                assert!(
+                    !matches!(classify(Some(c), None, "", None), ModelError::Other(_)),
+                    "{c}"
+                );
+            }
+        }
     }
 
     #[test]
