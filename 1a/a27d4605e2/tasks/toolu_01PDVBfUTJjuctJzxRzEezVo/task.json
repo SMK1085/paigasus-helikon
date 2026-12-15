@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01PDVBfUTJjuctJzxRzEezVo",
+  "agent_id": "a6a82d571be114252",
+  "subagent_type": "general-purpose",
+  "task_description": "Builder check of SMA-942 design",
+  "token_usage": {
+    "input_tokens": 10,
+    "cache_creation_tokens": 73914,
+    "cache_read_tokens": 305932,
+    "output_tokens": 6424,
+    "api_call_count": 5
+  },
+  "started_at": "2026-12-15T18:34:23.609395+01:00",
+  "completed_at": "2026-12-15T18:35:21.26896+01:00"
+}
