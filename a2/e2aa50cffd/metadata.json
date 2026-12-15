@@ -1,0 +1,40 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "a2e2aa50cffd",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-880-openai-responses-maps-an-unknown-incomplete",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "docs/superpowers/plans/2026-12-15-sma-880-responses-incomplete-refuses-tool-calls.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/a2/e2aa50cffd/0/metadata.json",
+      "transcript": "/a2/e2aa50cffd/0/full.jsonl",
+      "compact_transcript": "/a2/e2aa50cffd/0/transcript.jsonl",
+      "content_hash": "/a2/e2aa50cffd/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 18216,
+    "cache_read_tokens": 784501,
+    "output_tokens": 9905,
+    "api_call_count": 5
+  },
+  "redaction": {
+    "replacements": 24,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 24,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
