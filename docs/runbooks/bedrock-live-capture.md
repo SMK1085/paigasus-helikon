@@ -42,8 +42,9 @@ no more calls. An expired session therefore does not look like a provider
 result. Then the script makes `<count>` parallel calls.
 
 Each call writes `r<i>.raw` (the response bytes, for every HTTP status) and
-`r<i>.meta.json`. The meta file holds the time, the HTTP status and the
-`content-type` only.
+`r<i>.meta.json`. The meta file holds the time, the HTTP status, the
+`content-type` and the name of a transport or read error (or null) only. If
+the body ends early, the raw file keeps the bytes received before the error.
 
 ## How to read the output
 

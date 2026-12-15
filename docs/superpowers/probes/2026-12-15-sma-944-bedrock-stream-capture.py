@@ -20,7 +20,9 @@ Environment:
 Steps: one smoke call runs first. It must return HTTP 200 with a `messageStop`
 frame. If not, the script exits with code 2 and makes no more calls. Then
 `<count>` parallel calls run. Each call writes `r<i>.raw` and `r<i>.meta.json`.
-The meta file holds `time`, `code` and `content-type` only.
+The meta file holds `time`, `code`, `content-type` and `error` only. `error` is
+the name of a transport or read error, or null. If the body ends early, the
+raw file keeps the bytes received before the error.
 
 The record of the SMA-944 probe is in `docs/runbooks/bedrock-live-capture.md`.
 
@@ -34,6 +36,7 @@ prints the payload keys, never the payload values. The full frames stay in
 
 import collections
 import datetime
+import http.client
 import json
 import os
 import sys
@@ -112,24 +115,52 @@ def call(session_creds, region, url, model_body, out, name):
         url, data=model_body, headers=dict(request.headers), method="POST"
     )
     stamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    code, ctype, data, error = -1, None, b"", None
     try:
         with urllib.request.urlopen(sent, timeout=300) as resp:
-            code, ctype, data = resp.status, resp.headers.get("content-type"), resp.read()
+            code, ctype = resp.status, resp.headers.get("content-type")
+            data, error = read_body(resp)
     except urllib.error.HTTPError as err:
-        code, ctype, data = err.code, err.headers.get("content-type"), err.read()
+        code, ctype = err.code, err.headers.get("content-type")
+        data, error = read_body(err)
     except Exception as err:  # noqa: BLE001
-        code, ctype, data = -1, None, type(err).__name__.encode()
+        error = type(err).__name__
     with open(os.path.join(out, name + ".raw"), "wb") as fh:
         fh.write(data)
     with open(os.path.join(out, name + ".meta.json"), "w") as fh:
-        json.dump({"time": stamp, "code": code, "content-type": ctype}, fh, indent=1)
-    return {"code": code, "data": data}
+        meta = {"time": stamp, "code": code, "content-type": ctype, "error": error}
+        json.dump(meta, fh, indent=1)
+    return {"code": code, "data": data, "error": error}
+
+
+def read_body(resp):
+    """Read the body in blocks. On a read failure, keep the bytes received so far.
+
+    Return (bytes, error name or None). `read1` returns the data of each socket
+    read, so a timeout or a reset loses no block that arrived before it. A
+    body that ends early can raise `IncompleteRead`, which holds the bytes of
+    the current read in `partial`.
+    """
+    read = resp.read1 if hasattr(resp, "read1") else resp.read
+    blocks = []
+    try:
+        while True:
+            block = read(65536)
+            if not block:
+                return b"".join(blocks), None
+            blocks.append(block)
+    except http.client.IncompleteRead as err:
+        blocks.append(err.partial)
+        return b"".join(blocks), type(err).__name__
+    except Exception as err:  # noqa: BLE001
+        return b"".join(blocks), type(err).__name__
 
 
 def summarize(name, result):
     """Print one summary line and the non-delta frame headers. Return stop seen."""
     code, data = result["code"], result["data"]
-    print(f"{name}: {code} {len(data)} bytes", flush=True)
+    error = f" error {result['error']}" if result.get("error") else ""
+    print(f"{name}: {code} {len(data)} bytes{error}", flush=True)
     frames, ok, trailing = read_frames(data)
     if trailing:
         print(f"{name}: trailing {trailing} bytes after the last whole frame", flush=True)
@@ -170,8 +201,10 @@ def main():
     quoted = urllib.parse.quote(model, safe="")
     url = f"https://bedrock-runtime.{region}.amazonaws.com/model/{quoted}/converse-stream"
 
+    print(f"output directory: {out}", flush=True)
     smoke = call(creds, region, url, json.dumps(SMOKE_REQUEST).encode(), out, "smoke")
-    if smoke["code"] != 200 or not summarize("smoke", smoke):
+    smoke_stop = summarize("smoke", smoke)
+    if smoke["code"] != 200 or not smoke_stop:
         print("smoke call failed (no HTTP 200 with messageStop); no burst; stop")
         return 2
 
@@ -185,8 +218,11 @@ def main():
         t.start()
     for t in threads:
         t.join()
-    for i in sorted(results):
-        summarize(f"r{i}", results[i])
+    for i in range(1, count + 1):
+        if i in results:
+            summarize(f"r{i}", results[i])
+        else:
+            print(f"r{i}: no result (the worker thread failed)", flush=True)
     print(f"output directory: {out}")
     return 0
 
