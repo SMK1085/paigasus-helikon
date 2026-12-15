@@ -805,10 +805,10 @@ changed. File names are below `crates/paigasus-helikon-tools/`.
   the two signals, stage 1 stays stopped and does not end the sandbox. The stop is not necessary
   here: PID 1 dies with stage 1, and the kernel then ends the PID namespace. No test can show the
   window between the two signals. [`src/exec/mod.rs`]
-- **End of a run after a timeout (§2 A6).** `run()` waits for stage 1 and for the output pipes, not
+- **End of a run after a timeout (§2 A6). Changed by SMA-942, see the entry "Exact end after a timeout (SMA-942)" below.** `run()` waits for stage 1 and for the output pipes, not
   for the last process of the sandbox. The kernel kills these processes a short time later. The
   README lists this as a known limit.
-- **Limits for each uid (§12 R1).** The kernel counts file descriptors in flight on Unix sockets,
+- **Limits for each uid (§12 R1). Changed by SMA-942, see the entry "File descriptor limit (SMA-942)" below.** The kernel counts file descriptors in flight on Unix sockets,
   inotify instances and pipe pages for each uid. The command shares them with the worker. This is
   not measured. The README lists this as a known limit.
 - **Unix sockets with a path (§1, A1).** The claim of §1, "any socket of the worker", and A1 do not
@@ -871,6 +871,24 @@ changed. File names are below `crates/paigasus-helikon-tools/`.
   `fs_proc_mount_of_the_image_is_refused`. [`src/exec/ns/init/mounts.rs`]
 - **musl (§6 stage 2).** The request type of `ioctl` is `c_int` in musl, so the calls use `as _`. No
   CI job compiles this code for musl. [`src/exec/ns/init/stage2.rs`]
+
+- **Exact end after a timeout (SMA-942).** After a timeout, the worker closes the lifeline, and
+  stage 1 kills PID 1 and reaps it. The kernel frees PID 1 only after all other processes of the
+  namespace are gone, so `run()` returns after the last process. If stage 1 does not end within
+  `STOP_LIMIT` (2 s), the worker writes a `warn` and uses the group `SIGKILL`. A dropped run future
+  and a process in uninterruptible sleep stay as limits. When the worker dies, stage 1 waits until
+  the last process is gone. [`src/exec/mod.rs`, `src/exec/ns/mod.rs`, `src/exec/ns/init/`]
+- **File descriptor limit (SMA-942).** `NamespaceBuilder::max_open_files` (default 1024, minimum 16)
+  sets the soft and hard `RLIMIT_NOFILE` of the command. The init raises its soft limit to its hard
+  limit before `fd_handoff`. This is a breaking change of the default. The protection needs a hard
+  limit of the worker well above the value. Inotify instances, pipe pages, epoll watches, message
+  queue bytes, other host code that sends fds, commands that use `SCM_RIGHTS` and other backends
+  with the same uid are not covered. [`src/exec/ns/mod.rs`, `src/exec/ns/init/`]
+- **Warning rate limit (SMA-942).** All relay warnings share one limiter for each backend: a burst of
+  10, then 1 for each 60 s. Each written warning has the field `suppressed`. When a relay ends, one
+  summary `warn` gives the number of suppressed warnings. The task review found that a count that
+  arrives in a short window at the very end of a relay can be lost. So the sentence "a count is never
+  lost" in the SMA-942 design (§7.3) is too strong. [`src/exec/ns/relay.rs`]
 
 Corrections to §10.4:
 

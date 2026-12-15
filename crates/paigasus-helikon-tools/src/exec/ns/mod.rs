@@ -212,11 +212,22 @@ impl NamespaceBuilder {
     /// The most open files of the command, as `RLIMIT_NOFILE` (default 1024, minimum 16). If the
     /// worker has a lower hard limit, the command gets that one.
     ///
+    /// The command gets this value as its soft and its hard limit. The init raises its own soft
+    /// limit to its hard limit before `fd_handoff`. So the protection of other sandboxes with the
+    /// same uid needs a hard limit of the worker well above this value. For the default, use
+    /// 65536 or more.
+    ///
+    /// The count of fds in flight of an ended command can stay up for a short time. The kernel
+    /// frees socket cycles later. The limit does not cover inotify instances, pipe pages, epoll
+    /// watches, POSIX message queue bytes, other host code that sends fds, commands that use
+    /// `SCM_RIGHTS` themselves, and commands of other backends with the same uid. Run those under
+    /// another uid.
+    ///
     /// The sandbox itself and the shell of the command use some of the first fds. So a command
     /// that opens many files needs a value above its own count.
     ///
     /// Before this limit existed, a command had the `RLIMIT_NOFILE` of the worker. To keep a
-    /// larger number, set it here.
+    /// larger number, set it here. This is a breaking change of the default behavior.
     pub fn max_open_files(mut self, n: u64) -> Self {
         self.max_open_files = n;
         self

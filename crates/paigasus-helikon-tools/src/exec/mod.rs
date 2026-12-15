@@ -171,7 +171,12 @@ pub struct ExecOutput {
     /// the direct child. On unix the process group gets `SIGSTOP`, then
     /// `SIGKILL`, so that the death of one member cannot wake another member into
     /// user code before that member is also killed. The namespace mode of the OS
-    /// sandbox on Linux sends only `SIGKILL`, and the kernel ends the PID namespace.
+    /// sandbox on Linux works differently. The worker closes the lifeline, and stage 1
+    /// kills PID 1 and reaps it. The kernel frees PID 1 only after all other processes of
+    /// the namespace are gone, so `run()` returns after the last process. If stage 1 does
+    /// not end within two seconds, the run writes a `warn` and sends `SIGKILL` to the
+    /// process group. The remaining limits are a dropped run future (the group `SIGKILL`
+    /// only) and a process in uninterruptible sleep.
     /// On Windows the Job Object is terminated. On any other target no subtree
     /// mechanism is available and only the direct child is killed.
     ///
@@ -743,7 +748,12 @@ fn build_command(prefix: &[OsString], command: &str) -> tokio::process::Command 
 ///
 /// # `GroupMode::NewSession`
 ///
-/// Sends only `SIGKILL`. A stop would add a risk: if this process dies between the
+/// The stop path comes first. After a timeout, the run closes the lifeline of the
+/// sandbox, and stage 1 ends and reaps PID 1. The group `SIGKILL` of this function
+/// is the fallback, when stage 1 does not end within `STOP_LIMIT`. It is also the
+/// only action of the drop guard, when the run future is dropped.
+///
+/// The group gets only `SIGKILL`. A stop would add a risk: if this process dies between the
 /// two signals, the group leader stays stopped. That leader is stage 1 of the
 /// namespace sandbox. It kills the sandbox when this process is gone, and a stopped
 /// stage 1 cannot do that. The command is not in this group, so it would continue
