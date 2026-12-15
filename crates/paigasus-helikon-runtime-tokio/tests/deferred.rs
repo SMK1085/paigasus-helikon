@@ -1345,11 +1345,13 @@ impl Tool<()> for TokenProbe {
     }
 }
 
-/// Waits for its own token to be cancelled.
+/// Keeps its call open until its own token is cancelled. It hands a clone of
+/// the token to the test. A run cancel drops the call future, so the test
+/// reads the token after the run and does not rely on the call waking up.
 struct WaitForCancel {
     schema: serde_json::Value,
     started: Arc<AtomicBool>,
-    woke: Arc<AtomicBool>,
+    token: Arc<Mutex<Option<CancellationToken>>>,
 }
 
 #[async_trait]
@@ -1368,9 +1370,9 @@ impl Tool<()> for WaitForCancel {
         ctx: &ToolContext<()>,
         _args: serde_json::Value,
     ) -> Result<ToolOutput, ToolError> {
+        *self.token.lock().unwrap() = Some(ctx.cancel().clone());
         self.started.store(true, Ordering::SeqCst);
         ctx.cancel().cancelled().await;
-        self.woke.store(true, Ordering::SeqCst);
         Ok(ToolOutput::new(serde_json::json!({"ok": true})))
     }
 }
@@ -1469,11 +1471,11 @@ async fn resumed_sibling_does_not_see_a_tool_cancel() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn run_cancel_reaches_a_resumed_call_token() {
     let started = Arc::new(AtomicBool::new(false));
-    let woke = Arc::new(AtomicBool::new(false));
+    let token_slot = Arc::new(Mutex::new(None));
     let tools: Vec<Arc<dyn Tool<()>>> = vec![Arc::new(WaitForCancel {
         schema: serde_json::json!({"type": "object"}),
         started: started.clone(),
-        woke: woke.clone(),
+        token: token_slot.clone(),
     })];
     let session = defer_all_into_session(&[("c0", "wait")], &tools).await;
     let agent = LlmAgent::builder::<()>()
@@ -1504,8 +1506,9 @@ async fn run_cancel_reaches_a_resumed_call_token() {
         .expect("canceller did not hang")
         .unwrap();
     assert!(matches!(result, Err(RunError::Cancelled)), "{result:?}");
+    let call_token = token_slot.lock().unwrap().clone().expect("the call ran");
     assert!(
-        woke.load(Ordering::SeqCst),
+        call_token.is_cancelled(),
         "the resumed call token did not see the run cancel"
     );
 }
