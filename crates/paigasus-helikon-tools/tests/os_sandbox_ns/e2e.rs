@@ -269,6 +269,141 @@ pub fn e2e_timeout_kills_setsid_background(ctx: &Ctx) -> Outcome {
     Outcome::Pass
 }
 
+/// The number of background processes in `e2e_timeout_returns_after_the_last_process`. Each one
+/// touches `MARKER_MIB` MiB. More processes and more memory make the teardown slower, so the
+/// window without the exact end is wider. The values were found by measurement (SMA-942).
+const MARKERS: usize = 160;
+/// The memory of each background process, in MiB.
+const MARKER_MIB: usize = 32;
+
+/// The start time of a process (field 22 of `/proc/<pid>/stat`), or `None` when no such pid
+/// exists. A zombie also has a start time. The command name can contain `)`, so the parse starts
+/// after the last `)`.
+fn start_time(pid: i32) -> Option<String> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, fields) = stat.rsplit_once(')')?;
+    // The text after `)` starts with field 3.
+    fields.split_whitespace().nth(22 - 3).map(str::to_owned)
+}
+
+/// Wait until `count` sandbox processes have exactly the command line `marker`. Give each host pid
+/// with its start time.
+async fn record_markers(marker: &str, count: usize) -> Vec<(i32, String)> {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        let found: Vec<i32> = processes()
+            .into_iter()
+            .filter(|(pid, line)| line.trim_end() == marker && in_sandbox(*pid))
+            .map(|(pid, _)| pid)
+            .collect();
+        if found.len() >= count {
+            return found
+                .into_iter()
+                .map(|pid| {
+                    let time = start_time(pid)
+                        .unwrap_or_else(|| panic!("marker {pid} ended before the deadline"));
+                    (pid, time)
+                })
+                .collect();
+        }
+        assert!(
+            Instant::now() < end,
+            "only {} of {count} markers started",
+            found.len()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The fallback of the backend: after this time, the group kill runs. This is the `STOP_LIMIT` of
+/// the backend (2 s). The test checks that `run()` returns before the fallback.
+const STOP_LIMIT: Duration = Duration::from_secs(2);
+/// The memory that `e2e_timeout_returns_after_the_last_process` needs, in KiB. The markers touch
+/// about 5 GiB. The test asks for 5.25 GiB. The local container has 7.7 GiB in all and about
+/// 5.5 to 6 GiB available, so a higher value would refuse the test there.
+const MEM_NEEDED_KIB: u64 = 5376 * 1024;
+
+/// The `MemAvailable` value of `/proc/meminfo`, in KiB.
+fn mem_available_kib() -> Option<u64> {
+    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = info.lines().find(|l| l.starts_with("MemAvailable:"))?;
+    line.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// After a timeout, `run()` returns only when no process of the sandbox exists, also no zombie.
+pub fn e2e_timeout_returns_after_the_last_process(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    // An out-of-memory kill on a small runner must not look like a sandbox bug. Too little memory
+    // skips the test, or fails it with a clear message when the run requires namespaces.
+    if let Some(available) = mem_available_kib() {
+        if available < MEM_NEEDED_KIB {
+            return skip_or_fail(
+                ctx,
+                &format!(
+                    "the test needs about 5 GiB of free memory; MemAvailable is {} MiB",
+                    available / 1024
+                ),
+            );
+        }
+    }
+    let (builder, _ws) = ns_backend(ctx);
+    // The deadline counts from the spawn. The setup, 160 execs and 160 memory touches must end
+    // before it, also on a runner with 4 vCPUs. The window of the test opens after the deadline,
+    // so a longer timeout does not change what the test proves.
+    let timeout = Duration::from_secs(6);
+    let backend = build(builder.timeout(timeout));
+    // The pid of this process makes the command line unique.
+    let marker = hostile_cmd(
+        ctx,
+        &format!("hold-mem {MARKER_MIB} {}", std::process::id()),
+    );
+    // The markers do not hold the output pipes, so the end of the pipes does not wait for them.
+    let command = format!(
+        "i=0; while [ $i -lt {MARKERS} ]; do ({marker} >/dev/null 2>&1 &); i=$((i+1)); done; \
+         sleep 100"
+    );
+    let begin = Instant::now();
+    let (out, recorded) = ctx.rt.block_on(async {
+        tokio::join!(
+            async {
+                let out = backend.run(ExecRequest::new(command)).await;
+                (out, begin.elapsed())
+            },
+            async {
+                let recorded = record_markers(&marker, MARKERS).await;
+                println!(
+                    "all {MARKERS} markers found {:?} after the spawn",
+                    begin.elapsed()
+                );
+                recorded
+            }
+        )
+    });
+    let (out, elapsed) = out;
+    // One pass, with no retry and no sleep: each marker must be gone when `run()` returns.
+    let left: Vec<_> = recorded
+        .iter()
+        .filter(|(pid, time)| start_time(*pid).as_ref() == Some(time))
+        .collect();
+    let out = out.unwrap_or_else(|e| panic!("run: {e:?}"));
+    assert!(
+        left.is_empty(),
+        "{} of {} markers exist after run() returned: {left:?}",
+        left.len(),
+        recorded.len()
+    );
+    // The group kill after the stop limit also ends the sandbox. Only the time shows that the
+    // exact end did its work, and the fallback did not.
+    assert!(
+        elapsed < timeout + STOP_LIMIT,
+        "run() took {elapsed:?}; the 2 s fallback (stop limit) probably ran, not the exact end"
+    );
+    assert!(out.timed_out, "{out:?}");
+    assert_eq!(out.exit_code, None, "{out:?}");
+    assert_eq!(out.stderr, "", "{out:?}");
+    Outcome::Pass
+}
+
 pub fn e2e_future_drop_kills_sandbox(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
     let (builder, _ws) = ns_backend(ctx);
@@ -653,6 +788,7 @@ pub fn worker_main(rootfs: &str, key: &str) -> i32 {
         "shared-mounts" => return crate::fs::shared_mounts_worker(rootfs),
         "image-proc" => return crate::fs::image_proc_worker(rootfs),
         "nproc-limit" => return crate::harden::nproc_limit_worker(rootfs),
+        "fd-flood" => return crate::harden::fd_flood_worker(rootfs),
         "sleep" => sleep,
         "stop-group" => format!("setsid {sleep} & kill -STOP 0; {sleep}"),
         _ => panic!("unknown key `{key}`"),

@@ -141,7 +141,7 @@ The probe makes a scratch directory `helikon-probe-*` in the system directory fo
 
 ### Known limits
 
-- **No cgroup.** `max_processes` limits only the number of processes and threads of a command. Two processes of the sandbox itself and the shell share this limit, so the command can start its first child process only with a value of 4 or more. Memory and CPU time count against your pod. This includes the files in `/tmp`, so N commands at one time can use N times `tmp_size_bytes`. Set the limits of the pod for this.
+- **No cgroup.** `max_processes` limits only the number of processes and threads of a command. Two processes of the sandbox itself and the shell share this limit, so the command can start its first child process only with a value of 4 or more. `max_open_files` limits the open files of a command (see "Kernel limits for each uid" below). Memory and CPU time count against your pod. This includes the files in `/tmp`, so N commands at one time can use N times `tmp_size_bytes`. Set the limits of the pod for this.
 - **The process limit of the worker also applies.** On Linux 5.16 and later, and on older kernels with the backport, the soft `RLIMIT_NPROC` of the worker is a second limit. For each new process, the kernel compares it with the number of all processes and threads of the worker's uid. This includes other sandboxes, and other containers in the same user namespace. So a command can fail to start a process (`EAGAIN`) when it has fewer than `max_processes`, also with `nproc_scoped = true`. If the soft limit of the worker is `unlimited`, only `max_processes` applies. `ulimit -Su` in `bash` shows the limit.
 - **No default `ResourceLimits`, and no limit on the size of the workspace.** Without `rlimits`, the command has the limits of the worker. A command can fill the file system that holds the workspace. Set `rlimits`, and use a volume with a size limit.
 - **Often no `/proc`.** Container runtimes usually mask parts of `/proc`, and the kernel then refuses a new one. Tools that read `/proc` fail. `/dev/fd`, `/dev/stdin`, `/dev/stdout` and `/dev/stderr` are then symlinks to paths that do not exist.
@@ -151,11 +151,33 @@ The probe makes a scratch directory `helikon-probe-*` in the system directory fo
 - **Data that a command sends just before it ends.** When the command ends, the backend stops the relay and closes all its connections. Bytes that the relay did not forward yet are lost, also when the exit code is 0. A command must wait for the answer of its peer before it ends. HTTP clients do that. A background job also ends with the command.
 - **Device `ioctl` from Landlock ABI 5.** An `ioctl` on a device that the command opens itself, for example `/dev/null`, gives `EACCES`. Some tools expect `ENOTTY`.
 - **`ResourceLimits` above the hard limit of the worker.** The command cannot start, and the run gives exit code 127. `max_processes` is different: the command gets the lower value of `max_processes` and the hard `RLIMIT_NPROC` of the worker.
-- **The end of a run after a timeout.** After a timeout, or when you drop the run future, `run()` does not wait for the last process of the sandbox. The kernel kills these processes a short time later. Until then, they can still write to the workspace. So a delete of the workspace immediately after the run can fail, for example with `ENOTEMPTY`. Try the delete again. After a normal end, no process of the sandbox is left.
-- **Kernel limits for each uid.** The command has the kernel uid of the worker. The kernel counts some resources for each uid and not for each sandbox: file descriptors in flight on Unix sockets, inotify instances and pipe pages. A command can use up such a limit. Other sandboxes with the same uid can then fail, for example at the step `fd_handoff`. This is a denial of service and not a way out of the sandbox. It comes from the rules of the kernel, and we did not measure it. Use one uid for each tenant.
+- **The end of a run after a timeout.**
+  - After a timeout, the worker closes the lifeline. Stage 1 kills PID 1 and reaps it.
+  - The kernel frees PID 1 only after all other processes of the sandbox are gone. So `run()` returns after the last process.
+  - In the normal case, a delete of the workspace after the run is safe.
+  - Stage 1 can fail to end within 2 seconds. Then the worker writes a `warn` ("the sandbox did not end within the stop limit; processes of the sandbox may still run") and kills the process group.
+  - A deadline during the setup, before the command starts, uses only the group kill. No command of the user ran at that time.
+  - In the other cases, try the delete again. These are the 2 second fallback, a dropped run future, and a process in uninterruptible sleep.
+  - When you drop the run future, only a group `SIGKILL` runs. The kernel kills the last processes a short time later.
+  - When the worker dies, stage 1 waits until the last process of the sandbox is gone.
+- **Kernel limits for each uid, and `max_open_files`.**
+  - The command has the kernel uid of the worker. The kernel counts some resources for each uid and not for each sandbox.
+  - A command could fill the file descriptors in flight on Unix sockets. Other sandboxes with the same uid then fail at the step `fd_handoff`.
+  - `NamespaceBuilder::max_open_files(n)` gives each command a soft and a hard `RLIMIT_NOFILE` of `n`. The default is 1024 and the minimum is 16. A lower hard limit of the worker wins.
+  - The init raises its own soft limit to its hard limit before `fd_handoff`. So the protection needs a hard limit of the worker well above `max_open_files`. For the default, use 65536 or more.
+  - The count of fds in flight of an ended command can stay up for a short time, because the kernel frees socket cycles later.
+  - These resources are not covered:
+    - inotify instances
+    - pipe pages
+    - epoll watches
+    - POSIX message queue bytes
+    - other host code that sends fds
+    - commands that use `SCM_RIGHTS` themselves
+    - commands of other backends (Landlock-only mode, `HostBackend`) with the same uid. Run those under another uid.
+  - **Upgrade note:** before this release, a command had the `RLIMIT_NOFILE` of the worker. Now each command has at most 1024 open files by default. Use `NamespaceBuilder::max_open_files` to raise it.
 - **Host paths in `/proc`.** If the sandbox has `/proc`, `/proc/self/mountinfo` shows the host paths of the workspace, of `rootfs_dir` and of the `bind_ro_file` sources. Put no secret and no tenant name in these paths.
 - **A custom init program that removes its argument.** A host without the entry call gets an error and does not start copies of itself without end. This guard looks for `SANDBOX_INIT_ARG` in the first argument. An `init_program` that does not pass the argument on, for example a wrapper script, defeats the guard.
-- **Log volume.** Each failed connector call writes one `warn` to the log, without a rate limit. While your proxy is down, a command can fill the log of the worker. Limit the log size or the log rate in your host.
+- **Log volume.** All warnings of the relay share one limiter for each backend: a burst of 10, then 1 for each minute. Each written warning has a field `suppressed` with the number of warnings that the limiter held back before it. When a relay ends, one summary `warn` gives the number of warnings that are still suppressed. A count that arrives in a short window at the very end of a relay can be lost, so the summary is a good estimate and not an exact count. A command can still make the log of the worker grow at the rate of the limiter. The summary does not go through the limiter, so each run that ends with suppressed warnings adds one more line.
 
 ## microVM egress enforcement (`microvm` feature, SMA-437)
 

@@ -171,7 +171,12 @@ pub struct ExecOutput {
     /// the direct child. On unix the process group gets `SIGSTOP`, then
     /// `SIGKILL`, so that the death of one member cannot wake another member into
     /// user code before that member is also killed. The namespace mode of the OS
-    /// sandbox on Linux sends only `SIGKILL`, and the kernel ends the PID namespace.
+    /// sandbox on Linux works differently. The worker closes the lifeline, and stage 1
+    /// kills PID 1 and reaps it. The kernel frees PID 1 only after all other processes of
+    /// the namespace are gone, so `run()` returns after the last process. If stage 1 does
+    /// not end within two seconds, the run writes a `warn` and sends `SIGKILL` to the
+    /// process group. The remaining limits are a dropped run future (the group `SIGKILL`
+    /// only) and a process in uninterruptible sleep.
     /// On Windows the Job Object is terminated. On any other target no subtree
     /// mechanism is available and only the direct child is killed.
     ///
@@ -318,6 +323,21 @@ use tokio::io::AsyncReadExt;
 /// Grace period for reaping a killed process and draining its pipes.
 const GRACE: Duration = Duration::from_secs(5);
 
+/// How long the run waits for a child that `SpawnHooks::begin_stop` asked to end,
+/// before the group kill. The teardown of a sandbox normally takes milliseconds.
+/// A longer wait means a stuck process, and then the group kill is the right
+/// action. Raise this value only after a measurement.
+// Only the Linux namespace backend uses this constant.
+#[cfg_attr(
+    not(all(
+        feature = "os-sandbox",
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )),
+    allow(dead_code)
+)]
+pub(crate) const STOP_LIMIT: Duration = Duration::from_secs(2);
+
 /// How the child is separated from the process group of this process.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum GroupMode {
@@ -354,6 +374,13 @@ pub(crate) trait SpawnHooks: Send {
     /// Gives the error for a deadline that arrives while `after_spawn` runs. It
     /// runs before `after_wait`.
     fn setup_timed_out(&mut self) -> ToolError;
+
+    /// Called once on a deadline after a complete setup. `Some(limit)`: the hook
+    /// has asked the child to end. The run waits up to `limit` before the group
+    /// kill. `None`: the run does the group kill at once.
+    fn begin_stop(&mut self) -> Option<Duration> {
+        None
+    }
 
     /// Runs one time after the wait for the child, on each path that returns. It
     /// does not run when the spawn fails or when the caller drops the future.
@@ -560,59 +587,93 @@ pub(crate) async fn spawn_prepared(
         Ok(Ok(Err(e))) => Err(ToolError::Other(e.into())),
         // The deadline arrived, or `after_spawn` failed.
         Err(_) | Ok(Err(_)) => {
-            #[cfg(unix)]
-            {
-                if let Some(pid) = pgid {
-                    kill_process_group(pid, group);
+            // Only a deadline after a complete setup asks the hook to stop the
+            // child. A failed `after_spawn` never does.
+            let mut ended_in_time = false;
+            if setup_done && waited.is_err() {
+                if let Some(limit) = hooks.begin_stop() {
+                    match tokio::time::timeout(limit, child.wait()).await {
+                        Ok(Ok(_)) => {
+                            // The child is reaped, so its pid can belong to another
+                            // process now: the guard must not fire.
+                            #[cfg(unix)]
+                            guard.disarm();
+                            ended_in_time = true;
+                        }
+                        Ok(Err(e)) => {
+                            tracing::warn!(
+                                target: "paigasus::tools::exec",
+                                error = %e,
+                                "the wait for the end of the sandbox failed; processes of \
+                                 the sandbox may still run"
+                            );
+                        }
+                        Err(_) => {
+                            tracing::warn!(
+                                target: "paigasus::tools::exec",
+                                limit = ?limit,
+                                "the sandbox did not end within the stop limit; processes of \
+                                 the sandbox may still run"
+                            );
+                        }
+                    }
                 }
             }
-            #[cfg(windows)]
-            {
-                // Any Win32 failure — including a failed terminate — degrades to
-                // exactly today's behaviour. Without the `start_kill` fallback a
-                // failed terminate would kill *nothing*, not even `cmd.exe`,
-                // which is strictly worse than not having the job at all.
-                let cause: Option<String> = match job.as_ref() {
-                    Ok(j) => j.terminate().err().map(|e| e.to_string()),
-                    Err(e) => Some(e.to_string()),
-                };
-                if let Some(cause) = cause {
-                    // `start_kill()` can itself fail, and its error is not one the
-                    // caller ever sees: a timed-out run reports `timed_out: true`
-                    // and never returns `Err`, per the timeout contract. Record the
-                    // outcome instead of dropping it — otherwise the one case where
-                    // even the direct child survives is indistinguishable in the log
-                    // from the case where only its grandchildren did.
-                    let fallback = match child.start_kill() {
-                        Ok(()) => "direct child killed".to_owned(),
-                        Err(e) => format!("start_kill also failed: {e}"),
+            if !ended_in_time {
+                #[cfg(unix)]
+                {
+                    if let Some(pid) = pgid {
+                        kill_process_group(pid, group);
+                    }
+                }
+                #[cfg(windows)]
+                {
+                    // Any Win32 failure — including a failed terminate — degrades to
+                    // exactly today's behaviour. Without the `start_kill` fallback a
+                    // failed terminate would kill *nothing*, not even `cmd.exe`,
+                    // which is strictly worse than not having the job at all.
+                    let cause: Option<String> = match job.as_ref() {
+                        Ok(j) => j.terminate().err().map(|e| e.to_string()),
+                        Err(e) => Some(e.to_string()),
                     };
-                    tracing::warn!(
-                        target: "paigasus::tools::exec",
-                        cause = %cause,
-                        fallback = %fallback,
-                        "job object kill unavailable; processes the child spawned may \
-                         have survived the timeout"
-                    );
+                    if let Some(cause) = cause {
+                        // `start_kill()` can itself fail, and its error is not one the
+                        // caller ever sees: a timed-out run reports `timed_out: true`
+                        // and never returns `Err`, per the timeout contract. Record the
+                        // outcome instead of dropping it — otherwise the one case where
+                        // even the direct child survives is indistinguishable in the log
+                        // from the case where only its grandchildren did.
+                        let fallback = match child.start_kill() {
+                            Ok(()) => "direct child killed".to_owned(),
+                            Err(e) => format!("start_kill also failed: {e}"),
+                        };
+                        tracing::warn!(
+                            target: "paigasus::tools::exec",
+                            cause = %cause,
+                            fallback = %fallback,
+                            "job object kill unavailable; processes the child spawned may \
+                             have survived the timeout"
+                        );
+                    }
                 }
+                #[cfg(not(any(unix, windows)))]
+                {
+                    let _ = child.start_kill();
+                }
+                // Reap the child (bounded by GRACE) but ignore its status: a killed
+                // process has no meaningful exit code. On Windows, `TerminateJobObject`
+                // and its `start_kill()`/`TerminateProcess` fallback both assign a real
+                // exit code; on unix the child can still win the race to exit normally
+                // before the group `SIGSTOP`/`SIGKILL` lands. All of those would
+                // otherwise contradict the `ExecOutput::exit_code` contract.
+                let reaped = tokio::time::timeout(GRACE, child.wait()).await;
+                #[cfg(unix)]
+                if matches!(reaped, Ok(Ok(_))) {
+                    guard.disarm();
+                }
+                #[cfg(not(unix))]
+                let _ = reaped;
             }
-            #[cfg(not(any(unix, windows)))]
-            {
-                let _ = child.start_kill();
-            }
-            // Reap the child (bounded by GRACE) but ignore its status: a killed
-            // process has no meaningful exit code. On Windows, `TerminateJobObject`
-            // and its `start_kill()`/`TerminateProcess` fallback both assign a real
-            // exit code; on unix the child can still win the race to exit normally
-            // before the group `SIGSTOP`/`SIGKILL` lands. All of those would
-            // otherwise contradict the `ExecOutput::exit_code` contract.
-            let reaped = tokio::time::timeout(GRACE, child.wait()).await;
-            #[cfg(unix)]
-            if matches!(reaped, Ok(Ok(_))) {
-                guard.disarm();
-            }
-            #[cfg(not(unix))]
-            let _ = reaped;
 
             match waited {
                 Ok(Err(e)) => Err(e),
@@ -698,7 +759,12 @@ fn build_command(prefix: &[OsString], command: &str) -> tokio::process::Command 
 ///
 /// # `GroupMode::NewSession`
 ///
-/// Sends only `SIGKILL`. A stop would add a risk: if this process dies between the
+/// The stop path comes first. After a timeout, the run closes the lifeline of the
+/// sandbox, and stage 1 ends and reaps PID 1. The group `SIGKILL` of this function
+/// is the fallback, when stage 1 does not end within `STOP_LIMIT`. It is also the
+/// only action of the drop guard, when the run future is dropped.
+///
+/// The group gets only `SIGKILL`. A stop would add a risk: if this process dies between the
 /// two signals, the group leader stays stopped. That leader is stage 1 of the
 /// namespace sandbox. It kills the sandbox when this process is gone, and a stopped
 /// stage 1 cannot do that. The command is not in this group, so it would continue
@@ -1030,6 +1096,9 @@ mod spawn_tests {
         /// Gets the pid when `after_spawn` goes to its last state. No `.await`
         /// comes between the send and that state.
         reached: Option<tokio::sync::oneshot::Sender<i32>>,
+        /// The limit that `begin_stop` returns, and what it does first.
+        stop: Option<(Duration, Box<dyn FnMut() + Send>)>,
+        begin_stops: usize,
     }
 
     impl TestHooks {
@@ -1040,6 +1109,8 @@ mod spawn_tests {
                 pid: None,
                 after_waits: 0,
                 reached: None,
+                stop: None,
+                begin_stops: 0,
             }
         }
     }
@@ -1064,6 +1135,14 @@ mod spawn_tests {
             ToolError::Other(anyhow::anyhow!("setup timed out"))
         }
 
+        fn begin_stop(&mut self) -> Option<Duration> {
+            self.begin_stops += 1;
+            self.stop.as_mut().map(|(limit, action)| {
+                action();
+                *limit
+            })
+        }
+
         fn after_wait(&mut self) {
             self.after_waits += 1;
         }
@@ -1072,6 +1151,204 @@ mod spawn_tests {
     /// A shell with a child that does not stop without a signal. It writes the
     /// pid of that child to the file `pid`.
     const SLEEPER: &str = "sleep 1000 & echo $! > pid; wait";
+
+    /// The warning of the stop branch.
+    const STOP_WARNING: &str = "the sandbox did not end within the stop limit; processes of \
+                                the sandbox may still run";
+
+    thread_local! {
+        /// The messages of the events that this thread emitted on the target of the run.
+        static EVENTS: std::cell::RefCell<Vec<String>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Records each event on the target `paigasus::tools::exec` in `EVENTS`.
+    struct Capture;
+
+    struct Message(String);
+
+    impl tracing::field::Visit for Message {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message" {
+                self.0 = format!("{value:?}");
+            }
+        }
+    }
+
+    impl tracing::Subscriber for Capture {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            if event.metadata().target() == "paigasus::tools::exec" {
+                let mut message = Message(String::new());
+                event.record(&mut message);
+                EVENTS.with(|events| events.borrow_mut().push(message.0));
+            }
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// Starts the capture and clears the events of this thread.
+    ///
+    /// The capture is the global subscriber, so every thread has it as its default. A callsite
+    /// then cannot cache `never` when a sibling test reaches it first (see
+    /// `docs/runbooks/tracing-test-capture.md`). The rebuild repairs a `never` that a thread
+    /// cached before the install. The events go to the buffer of the calling thread, so the
+    /// test must use the current-thread runtime of `#[tokio::test]`.
+    fn start_capture() {
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        INSTALL.call_once(|| {
+            tracing::subscriber::set_global_default(Capture).expect("no other global subscriber");
+        });
+        tracing::callsite::rebuild_interest_cache();
+        assert!(
+            tracing::dispatcher::get_default(|d| d.is::<Capture>()),
+            "the capture must be the default of this thread"
+        );
+        EVENTS.with(|events| events.borrow_mut().clear());
+    }
+
+    /// How many events with the message of the stop warning this thread emitted.
+    fn stop_warnings() -> usize {
+        EVENTS.with(|events| {
+            events
+                .borrow()
+                .iter()
+                .filter(|m| *m == STOP_WARNING)
+                .count()
+        })
+    }
+
+    #[tokio::test]
+    async fn begin_stop_not_called_on_normal_exit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut hooks = TestHooks::new(tmp.path(), Then::Finish);
+        let out = spawn_prepared(
+            &config(tmp.path(), LONG),
+            build_command(&[], "echo $$ > pid"),
+            GroupMode::NewSession,
+            &mut hooks,
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.exit_code, Some(0));
+        assert_eq!(hooks.begin_stops, 0);
+    }
+
+    #[tokio::test]
+    async fn begin_stop_not_called_when_setup_times_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut hooks = TestHooks::new(tmp.path(), Then::Pend);
+        let err = spawn_prepared(
+            &config(tmp.path(), Duration::from_millis(300)),
+            build_command(&[], SLEEPER),
+            GroupMode::NewSession,
+            &mut hooks,
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("setup timed out"), "{err}");
+        assert_eq!(hooks.begin_stops, 0);
+        kill_pid(hooks.pid.expect("the hook read the pid"));
+    }
+
+    /// Kills a process on drop, so no test leaks it when an assertion fails.
+    struct KillOnDrop(Option<i32>);
+
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            if let Some(pid) = self.0 {
+                kill_pid(pid);
+            }
+        }
+    }
+
+    /// The hook ends only the shell. The background job is still in the group,
+    /// so a group kill would end it. It must stay alive.
+    #[tokio::test]
+    async fn begin_stop_child_that_ends_in_time_is_not_group_killed() {
+        start_capture();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut hooks = TestHooks::new(tmp.path(), Then::Finish);
+        let shell_file = tmp.path().join("shell");
+        hooks.stop = Some((
+            Duration::from_secs(5),
+            Box::new(move || {
+                let shell: i32 = std::fs::read_to_string(&shell_file)
+                    .unwrap()
+                    .trim()
+                    .parse()
+                    .unwrap();
+                kill_pid(shell);
+            }),
+        ));
+        let out = spawn_prepared(
+            &config(tmp.path(), Duration::from_millis(500)),
+            build_command(
+                &[],
+                "sleep 1000 >/dev/null 2>&1 & echo $$ > shell; echo $! > pid; wait",
+            ),
+            GroupMode::NewSession,
+            &mut hooks,
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let job = KillOnDrop(hooks.pid);
+        assert!(out.timed_out);
+        assert_eq!(hooks.begin_stops, 1);
+        let gone = gone_within(job.0.unwrap(), Duration::from_millis(500)).await;
+        assert!(!gone, "no group kill after the child ended in time");
+        assert_eq!(
+            stop_warnings(),
+            0,
+            "no warning when the child ended in time"
+        );
+    }
+
+    #[tokio::test]
+    async fn begin_stop_child_that_does_not_end_is_group_killed() {
+        start_capture();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut hooks = TestHooks::new(tmp.path(), Then::Finish);
+        hooks.stop = Some((Duration::from_millis(100), Box::new(|| {})));
+        let start = std::time::Instant::now();
+        let out = spawn_prepared(
+            &config(tmp.path(), Duration::from_millis(500)),
+            build_command(&[], SLEEPER),
+            GroupMode::NewSession,
+            &mut hooks,
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let _job = KillOnDrop(hooks.pid);
+        assert!(out.timed_out);
+        assert_eq!(hooks.begin_stops, 1);
+        let elapsed = start.elapsed();
+        assert!(elapsed >= Duration::from_millis(600));
+        // Without the group kill, the reap waits `GRACE` for a live child. The armed guard
+        // would kill the group later, so `gone_within` alone cannot tell the two apart.
+        assert!(
+            elapsed < GRACE,
+            "the run must kill the group at once: {elapsed:?}"
+        );
+        assert!(gone_within(hooks.pid.unwrap(), Duration::from_secs(2)).await);
+        assert_eq!(
+            stop_warnings(),
+            1,
+            "one warning when the child does not end"
+        );
+    }
 
     /// Drop the run future in `NewSession` mode when the command runs.
     async fn drop_new_session_run(then: Then) {

@@ -609,6 +609,7 @@ mod tests {
             listener_port: 3128,
             max_relay_connections: 64,
             max_processes: 512,
+            max_open_files: 1024,
             rlimits: RlimitsWire::default(),
             outer_uid: 1001,
             outer_gid: 1001,

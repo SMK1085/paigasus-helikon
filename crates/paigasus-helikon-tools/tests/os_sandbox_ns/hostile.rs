@@ -18,6 +18,8 @@ pub fn main(args: &[String]) -> i32 {
         "uname" => uname(),
         "shmget" => shmget(arg(1)),
         "relay" => relay(arg(1)),
+        "fd-flood" => fd_flood(arg(1)),
+        "hold-mem" => hold_mem(arg(1)),
         check => restriction(check, arg(1), arg(2))
             .map(|detail| format!("PASS {detail}"))
             .map_err(|why| format!("FAIL {why}")),
@@ -86,6 +88,17 @@ fn round_trip(port: u16) -> io::Result<String> {
         return Err(io::Error::other("the bytes are different"));
     }
     Ok("relay ok".into())
+}
+
+/// Touch a buffer of `mib` MiB, and then sleep for a long time. The memory makes the end of the
+/// process slower. The second argument is free: a test puts a marker there.
+fn hold_mem(mib: &str) -> Result<String, String> {
+    let mib: usize = mib.parse().map_err(|_| "bad size".to_owned())?;
+    // A value that is not zero makes the kernel give a page to each part of the buffer.
+    let buffer = std::hint::black_box(vec![1u8; mib << 20]);
+    std::thread::sleep(Duration::from_secs(1000));
+    drop(buffer);
+    Ok("slept".into())
 }
 
 /// The checks of the restrictions. `main` adds `PASS` or `FAIL` to the result.
@@ -413,4 +426,79 @@ fn int80_getpid() -> i32 {
         );
     }
     ret
+}
+
+/// The most fds that one `SCM_RIGHTS` message holds (`SCM_MAX_FD` in the kernel).
+const MOST_FDS_PER_MESSAGE: usize = 253;
+
+/// Fill the in-flight fd count of this uid, then keep it full until a signal kills this process.
+///
+/// The kernel refuses an `SCM_RIGHTS` message with `ETOOMANYREFS` when the sender of the message
+/// has more fds in flight than its soft `RLIMIT_NOFILE`. It counts the fds of the uid, so the limit
+/// of the sender is the only difference between two processes. The check prints `FLOOD <count>`,
+/// and then creates the file `ready_file`.
+fn fd_flood(ready_file: &str) -> Result<String, String> {
+    let null = File::open("/dev/null").map_err(|e| format!("FAIL open: {e}"))?;
+    let fds = [null.as_raw_fd(); MOST_FDS_PER_MESSAGE];
+    let payload = std::mem::size_of_val(&fds);
+    // SAFETY: `CMSG_SPACE` is a pure calculation.
+    let space = unsafe { libc::CMSG_SPACE(payload as u32) } as usize;
+    // A `u64` array has the alignment that a `cmsghdr` needs.
+    let mut control = vec![0u64; space.div_ceil(8)];
+    let mut data = 0u8;
+    let mut iov = libc::iovec {
+        iov_base: (&raw mut data).cast(),
+        iov_len: 1,
+    };
+    // SAFETY: all-zero bytes are a valid `msghdr`.
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = &raw mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control.as_mut_ptr().cast();
+    msg.msg_controllen = space as _;
+    // SAFETY: `msg_control` has room for one header and `payload` bytes, as `CMSG_SPACE` gives.
+    unsafe {
+        let header = libc::CMSG_FIRSTHDR(&raw const msg);
+        (*header).cmsg_level = libc::SOL_SOCKET;
+        (*header).cmsg_type = libc::SCM_RIGHTS;
+        (*header).cmsg_len = libc::CMSG_LEN(payload as u32) as _;
+        std::ptr::copy_nonoverlapping(fds.as_ptr().cast::<u8>(), libc::CMSG_DATA(header), payload);
+    }
+    // The pairs stay open, because a message that nobody reads keeps its fds in flight.
+    let mut pairs: Vec<OwnedFd> = Vec::new();
+    let mut sent = 0usize;
+    'pairs: loop {
+        let mut ends = [0; 2];
+        // SAFETY: `ends` has a place for two fds.
+        result(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, ends.as_mut_ptr()) })
+            .map_err(|e| format!("FAIL socketpair: {e}"))?;
+        // SAFETY: the call made both fds, and nothing else owns them.
+        let [ours, theirs] = ends.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
+        loop {
+            // SAFETY: `msg` and the buffers that it points to are valid for the call.
+            let rc = unsafe { libc::sendmsg(ours.as_raw_fd(), &raw const msg, libc::MSG_DONTWAIT) };
+            if rc >= 0 {
+                sent += MOST_FDS_PER_MESSAGE;
+                continue;
+            }
+            let e = io::Error::last_os_error();
+            let errno = e.raw_os_error();
+            if !matches!(errno, Some(libc::ETOOMANYREFS | libc::EAGAIN)) {
+                return Err(format!("FAIL {e}"));
+            }
+            // Keep the sockets: the fds stay in flight only while they are open.
+            pairs.push(ours);
+            pairs.push(theirs);
+            if errno == Some(libc::ETOOMANYREFS) {
+                break 'pairs;
+            }
+            // This socket is full. Use a new one.
+            continue 'pairs;
+        }
+    }
+    println!("FLOOD {sent}");
+    File::create(ready_file).map_err(|e| format!("FAIL ready file: {e}"))?;
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
 }

@@ -43,6 +43,11 @@ pub(super) fn run() -> ! {
         Err(e) => fail(&mut channel, e),
     };
 
+    // This process has one thread and no child yet. The command gets its own limit in stage 2.
+    if let Err(e) = raise_nofile() {
+        fail(&mut channel, e);
+    }
+
     // step 6
     let (status_r, status_w) = match status_pipe() {
         Ok(ends) => ends,
@@ -168,6 +173,28 @@ fn write_proc(path: &str, text: &str) -> Result<(), StepError> {
         .map_err(|e| os_error(SandboxStep::IdMap, path, &e))
 }
 
+/// Raise the soft `RLIMIT_NOFILE` to the hard limit, so the relay can hold many connections.
+fn raise_nofile() -> Result<(), StepError> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    let os_err = || {
+        let e = io::Error::last_os_error();
+        os_error(SandboxStep::UserNamespace, "raise RLIMIT_NOFILE", &e)
+    };
+    // SAFETY: `limit` is a valid buffer.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } != 0 {
+        return Err(os_err());
+    }
+    limit.rlim_cur = limit.rlim_max;
+    // SAFETY: the pointer is to a valid `rlimit`.
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) } != 0 {
+        return Err(os_err());
+    }
+    Ok(())
+}
+
 /// Make the pipe for the start byte and the status record. It gives the read end first.
 fn status_pipe() -> Result<(OwnedFd, OwnedFd), StepError> {
     // SAFETY: `fd_pair` gives a place for two fds.
@@ -176,19 +203,29 @@ fn status_pipe() -> Result<(OwnedFd, OwnedFd), StepError> {
 }
 
 /// Wait for the end of stage 2 or of the worker, and end in the same way as the command.
+///
+/// When the lifeline closes, stage 1 kills PID 1 and reaps it before it exits. The kernel frees
+/// the pid of each other process of the namespace before PID 1 becomes a zombie. So the exit of
+/// stage 1 tells the worker that no process of the sandbox exists. The lifeline branch writes no
+/// line: stage 1 shares the stderr pipe of the command, and a timeout is not a failure of the init.
 fn supervise(stage2: libc::pid_t, status_r: OwnedFd, lifeline: OwnedFd) -> ! {
     // Stage 2 is not reaped yet, so its pid cannot belong to another process.
-    let kill_and_exit = |why: &str| -> ! {
-        say(why);
+    let kill_and_exit = || -> ! {
         // SAFETY: `kill` has no memory-safety preconditions.
         unsafe { libc::kill(stage2, libc::SIGKILL) };
+        // An error here means that no child is left to wait for. The exit is correct then too.
+        let _ = wait_for(stage2);
         exit(FAILED)
+    };
+    let fail = |why: &str| -> ! {
+        say(why);
+        kill_and_exit()
     };
 
     // SAFETY: the call has only integer arguments.
     let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, stage2, 0) } as RawFd;
     if pidfd < 0 {
-        kill_and_exit("pidfd_open failed");
+        fail("pidfd_open failed");
     }
 
     // step 8
@@ -205,13 +242,14 @@ fn supervise(stage2: libc::pid_t, status_r: OwnedFd, lifeline: OwnedFd) -> ! {
             if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                 continue;
             }
-            kill_and_exit("poll failed");
+            fail("poll failed");
         }
         if fds[1].revents != 0 {
             break;
         }
         if fds[0].revents != 0 {
-            kill_and_exit("the worker is gone");
+            // The worker is gone, or it ends the sandbox after a timeout.
+            kill_and_exit();
         }
     }
 

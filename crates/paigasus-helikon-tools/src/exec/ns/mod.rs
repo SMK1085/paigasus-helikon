@@ -28,12 +28,12 @@ use super::sandbox_init::{started_as_init, SANDBOX_INIT_ARG};
 use super::{
     spawn_prepared, ExecConfig, ExecOutput, ExecRequest, ExecutionBackend, GroupMode, Isolation,
     OsSandboxError, ResourceLimits, SandboxGuarantees, SpawnHooks, DEFAULT_MAX_OUTPUT,
-    DEFAULT_TIMEOUT,
+    DEFAULT_TIMEOUT, STOP_LIMIT,
 };
 use crate::sandbox::Sandbox;
 use channel::{check_listener_fd, os_error, WorkerChannel};
 use protocol::{InitConfig, InitMsg, Ready, RlimitsWire, PROTOCOL};
-use relay::{start_relay, RelayHandle, RelaySettings};
+use relay::{start_relay, RelayHandle, RelaySettings, WarnLimiter};
 use step::StepError;
 
 pub use probe::{probe_namespace_mode, NamespaceProbeParams, NamespaceProbeReport, ProbeFailure};
@@ -68,6 +68,7 @@ pub(crate) struct NsSettings {
     pub(crate) max_relay_connections: usize,
     pub(crate) relay: RelaySettings,
     pub(crate) max_processes: u64,
+    pub(crate) max_open_files: u64,
     pub(crate) limits: ResourceLimits,
     /// [`SELF_EXE`] or a canonical path.
     pub(crate) init_program: PathBuf,
@@ -88,6 +89,7 @@ pub struct NamespaceBuilder {
     max_relay_connections: usize,
     relay_idle_timeout: Duration,
     max_processes: u64,
+    max_open_files: u64,
     timeout: Duration,
     max_output_bytes: usize,
     limits: ResourceLimits,
@@ -107,6 +109,7 @@ impl NamespaceBuilder {
             max_relay_connections: 64,
             relay_idle_timeout: RelaySettings::default().idle,
             max_processes: 512,
+            max_open_files: 1024,
             timeout: DEFAULT_TIMEOUT,
             max_output_bytes: DEFAULT_MAX_OUTPUT,
             limits: ResourceLimits::default(),
@@ -203,6 +206,30 @@ impl NamespaceBuilder {
     /// other sandboxes. So the command can fail to start a process below `max_processes`.
     pub fn max_processes(mut self, n: u64) -> Self {
         self.max_processes = n;
+        self
+    }
+
+    /// The most open files of the command, as `RLIMIT_NOFILE` (default 1024, minimum 16). If the
+    /// worker has a lower hard limit, the command gets that one.
+    ///
+    /// The command gets this value as its soft and its hard limit. The init raises its own soft
+    /// limit to its hard limit before `fd_handoff`. So the protection of other sandboxes with the
+    /// same uid needs a hard limit of the worker well above this value. For the default, use
+    /// 65536 or more.
+    ///
+    /// The count of fds in flight of an ended command can stay up for a short time. The kernel
+    /// frees socket cycles later. The limit does not cover inotify instances, pipe pages, epoll
+    /// watches, POSIX message queue bytes, other host code that sends fds, commands that use
+    /// `SCM_RIGHTS` themselves, and commands of other backends with the same uid. Run those under
+    /// another uid.
+    ///
+    /// The sandbox itself and the shell of the command use some of the first fds. So a command
+    /// that opens many files needs a value above its own count.
+    ///
+    /// Before this limit existed, a command had the `RLIMIT_NOFILE` of the worker. To keep a
+    /// larger number, set it here. This is a breaking change of the default behavior.
+    pub fn max_open_files(mut self, n: u64) -> Self {
+        self.max_open_files = n;
         self
     }
 
@@ -306,6 +333,9 @@ impl NamespaceBuilder {
         if self.max_processes == 0 {
             return refuse("max_processes must be more than 0");
         }
+        if self.max_open_files < 16 {
+            return refuse("max_open_files must be at least 16");
+        }
         check_fixed_env(&self.fixed_env)?;
 
         if !self.rootfs_dir.is_absolute() {
@@ -363,6 +393,7 @@ impl NamespaceBuilder {
                 max_output_bytes: self.max_output_bytes,
             },
             permits: Arc::new(Semaphore::new(self.max_relay_connections)),
+            warns: Arc::new(WarnLimiter::new()),
             connector,
             settings: NsSettings {
                 rootfs_dir,
@@ -377,6 +408,7 @@ impl NamespaceBuilder {
                     ..RelaySettings::default()
                 },
                 max_processes: self.max_processes,
+                max_open_files: self.max_open_files,
                 limits: self.limits,
                 init_program,
             },
@@ -601,6 +633,8 @@ pub(crate) struct NamespacedBackend {
     settings: NsSettings,
     /// One permit for each relayed connection, shared by all runs.
     permits: Arc<Semaphore>,
+    /// The rate limit of the relay warnings, shared by all runs.
+    warns: Arc<WarnLimiter>,
     connector: Arc<dyn RelayConnector>,
 }
 
@@ -714,6 +748,7 @@ impl NamespacedBackend {
             // `build()` limits the value to 1024.
             max_relay_connections: s.max_relay_connections as u32,
             max_processes: s.max_processes,
+            max_open_files: s.max_open_files,
             rlimits: RlimitsWire {
                 cpu_seconds: s.limits.cpu_seconds,
                 file_size_bytes: s.limits.file_size_bytes,
@@ -816,8 +851,10 @@ struct RunHooks<'a> {
     child_fds: Option<ChildFds>,
     /// The worker end of the control socket, until the setup starts.
     control: Option<OwnedFd>,
-    /// Nobody writes to the lifeline. Stage 1 ends the sandbox when it reads EOF.
-    _lifeline: OwnedFd,
+    /// The worker end of the lifeline. Nobody writes to it. When the last copy closes, stage 1
+    /// kills PID 1, waits until PID 1 is reaped, and exits. `begin_stop` closes it on a timeout.
+    /// A drop of these hooks closes it on all other paths.
+    lifeline: Option<OwnedFd>,
     relay: Option<RelayHandle>,
     /// The report of the init. It is set only when the whole setup is complete.
     ready: Option<Ready>,
@@ -845,7 +882,7 @@ impl<'a> RunHooks<'a> {
                 lifeline: init_lifeline,
             }),
             control: Some(control),
-            _lifeline: lifeline,
+            lifeline: Some(lifeline),
             relay: None,
             ready: None,
             reached: SandboxStep::InitHello,
@@ -884,6 +921,7 @@ impl<'a> RunHooks<'a> {
         let relay = start_relay(
             listener,
             self.backend.permits.clone(),
+            self.backend.warns.clone(),
             self.backend.connector.clone(),
             settings.relay,
         )
@@ -926,6 +964,13 @@ impl SpawnHooks for RunHooks<'_> {
             _ => "the deadline passed during the setup",
         };
         log_error(StepError::new(self.reached, detail))
+    }
+
+    fn begin_stop(&mut self) -> Option<Duration> {
+        // Stage 1 sees the closed lifeline. It exits only after the last process of the sandbox
+        // is gone.
+        self.lifeline = None;
+        Some(STOP_LIMIT)
     }
 
     fn after_wait(&mut self) {
@@ -1050,6 +1095,10 @@ mod tests {
         );
         refused(f.builder().listener_port(0), "listener_port");
         refused(f.builder().max_processes(0), "max_processes");
+        refused(
+            f.builder().max_open_files(15),
+            "max_open_files must be at least 16",
+        );
     }
 
     /// `execve` takes one string `name=value` for each variable.
@@ -1137,10 +1186,21 @@ mod tests {
                 .relay_idle_timeout(Duration::from_nanos(1))
                 .listener_port(1)
                 .max_processes(1)
+                .max_open_files(16)
                 .into_backend()
                 .unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(b.permits.available_permits(), n);
         }
+    }
+
+    #[test]
+    fn max_open_files_defaults_to_1024() {
+        if skip_as_root() {
+            return;
+        }
+        let f = Fixture::new();
+        let backend = f.builder().into_backend().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(backend.init_config("true").max_open_files, 1024);
     }
 
     #[test]

@@ -505,23 +505,51 @@ a probe, its scratch directory stays in the directory for temporary files.
   `max_processes`, the command gets the lower of the two values.
 - Two processes of the sandbox itself and the shell share the limit `max_processes`. The
   command can start its first child process only with a value of 4 or more.
+- `max_open_files` limits the open files of a command. See "Kernel limits for each uid" below.
 - The soft `RLIMIT_NPROC` of the worker is a second limit on Linux 5.16 and later. The kernel
   compares it with the number of all processes and threads of the worker's uid, also those of
   other sandboxes. So a command can fail to start a process below `max_processes`, also with
   `nproc_scoped = true`.
-- After a timeout or a dropped run future, the kernel kills the last processes of the sandbox a
-  short time after the run ends. Until then, they can still write to the workspace. A delete of
-  the workspace can fail, for example with `ENOTEMPTY`. Try it again.
-- The command has the kernel uid of the worker. The kernel counts some resources for each uid:
-  file descriptors in flight on Unix sockets, inotify instances and pipe pages. A command can
-  use up such a limit, and other sandboxes with the same uid can then fail, for example at the
-  step `fd_handoff`. We did not measure this. Use one uid for each tenant.
+- The end of a run after a timeout:
+  - The worker closes the lifeline. Stage 1 kills PID 1 and reaps it.
+  - The kernel frees PID 1 only after all other processes of the sandbox are gone. So `run()`
+    returns after the last process.
+  - In the normal case, a delete of the workspace after the run is safe.
+  - Stage 1 can fail to end within 2 seconds. Then the worker writes a `warn` and kills the
+    process group.
+  - A deadline during the setup, before the command starts, uses only the group kill. No command
+    of the user ran at that time.
+  - In the other cases, try the delete again. These are the 2 second fallback, a dropped run
+    future, and a process in uninterruptible sleep.
+  - When you drop the run future, only a group `SIGKILL` runs. The kernel kills the last
+    processes a short time later.
+- Kernel limits for each uid, and `max_open_files`:
+  - The command has the kernel uid of the worker. The kernel counts some resources for each uid:
+    file descriptors in flight on Unix sockets, inotify instances and pipe pages.
+  - `NamespaceBuilder::max_open_files(n)` gives each command a soft and a hard `RLIMIT_NOFILE`
+    of `n`. The default is 1024 and the minimum is 16. A lower hard limit of the worker wins.
+  - The init raises its soft limit to its hard limit before `fd_handoff`. So the protection needs
+    a hard limit of the worker well above `max_open_files`. For the default, use 65536 or more.
+  - The count of an ended command can stay up for a short time.
+  - These resources are not covered:
+    - inotify instances
+    - pipe pages
+    - epoll watches
+    - POSIX message queue bytes
+    - other host code that sends fds
+    - commands that use `SCM_RIGHTS` themselves
+    - commands of other backends (Landlock-only mode, `HostBackend`) with the same uid. Run
+      those under another uid.
+  - Upgrade note: each command now has at most 1024 open files by default. Use `max_open_files`
+    to raise it.
 - If the sandbox has `/proc`, `/proc/self/mountinfo` shows the host paths of the workspace, of
   `rootfs_dir` and of the `bind_ro_file` sources. Put no secret and no tenant name in them.
 - A custom `init_program` must pass `SANDBOX_INIT_ARG` on. If it removes the argument, a host
   without the entry call can start copies of itself without end.
-- Each failed connector call writes one `warn` to the log, without a rate limit. A command
-  can fill the log of the worker while the proxy is down.
+- All warnings of the relay share one limiter for each backend: a burst of 10, then 1 for each
+  minute. Each written warning has a field `suppressed`. When a relay ends, one summary `warn`
+  gives the number of suppressed warnings. A count that arrives in a short window at the very end
+  of a relay can be lost.
 
 The [README of `paigasus-helikon-tools`](https://github.com/SMK1085/paigasus-helikon/blob/main/crates/paigasus-helikon-tools/README.md)
 has the full list of requirements and limits.

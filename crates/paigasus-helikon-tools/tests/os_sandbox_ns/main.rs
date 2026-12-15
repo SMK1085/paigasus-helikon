@@ -155,6 +155,10 @@ mod runner {
             crate::e2e::e2e_timeout_kills_setsid_background,
         ),
         (
+            "e2e_timeout_returns_after_the_last_process",
+            crate::e2e::e2e_timeout_returns_after_the_last_process,
+        ),
+        (
             "e2e_future_drop_kills_sandbox",
             crate::e2e::e2e_future_drop_kills_sandbox,
         ),
@@ -299,6 +303,10 @@ mod runner {
         (
             "harden_lower_nproc_limit_of_the_worker",
             crate::harden::harden_lower_nproc_limit_of_the_worker,
+        ),
+        (
+            "harden_fd_flood_does_not_stop_another_start",
+            crate::harden::harden_fd_flood_does_not_stop_another_start,
         ),
         (
             "harden_pty_ioctl_and_tty",

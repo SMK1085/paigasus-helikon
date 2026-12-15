@@ -63,10 +63,127 @@ impl Default for RelaySettings {
     }
 }
 
+/// The most warnings that the relay writes in a burst.
+pub(crate) const WARN_BURST: u32 = 10;
+/// The time that gives back one warning after a burst.
+pub(crate) const WARN_REFILL: Duration = Duration::from_secs(60);
+
+/// The rate limit of the relay warnings: a token bucket.
+///
+/// A command can make a warning with each connection. So the relay writes at most
+/// [`WARN_BURST`] warnings at once, and then one warning for each [`WARN_REFILL`]. The limiter
+/// counts the warnings that it suppresses. One limiter serves all relays of a backend.
+pub(crate) struct WarnLimiter {
+    state: Mutex<WarnState>,
+    /// The number of warnings that `admit` allowed.
+    #[cfg(test)]
+    written: std::sync::atomic::AtomicU64,
+    /// The number of summaries that a dropped relay wrote.
+    #[cfg(test)]
+    summaries: std::sync::atomic::AtomicU64,
+}
+
+struct WarnState {
+    tokens: u32,
+    /// The time from which the next token refills.
+    refilled: tokio::time::Instant,
+    /// The warnings that the limiter suppressed since the last written warning or summary.
+    suppressed: u64,
+}
+
+impl WarnLimiter {
+    pub(crate) fn new() -> Self {
+        Self {
+            state: Mutex::new(WarnState {
+                tokens: WARN_BURST,
+                refilled: tokio::time::Instant::now(),
+                suppressed: 0,
+            }),
+            #[cfg(test)]
+            written: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            summaries: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// Ask to write one warning.
+    ///
+    /// `Some(n)` means: write it, and `n` warnings were suppressed before it. `None` means:
+    /// suppress it. The limiter counts it.
+    pub(crate) fn admit(&self) -> Option<u64> {
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = tokio::time::Instant::now();
+        let whole = (now.saturating_duration_since(s.refilled).as_secs() / WARN_REFILL.as_secs())
+            .min(u64::from(WARN_BURST)) as u32;
+        if whole > 0 {
+            s.tokens = (s.tokens + whole).min(WARN_BURST);
+            s.refilled = if s.tokens == WARN_BURST {
+                now
+            } else {
+                s.refilled + WARN_REFILL * whole
+            };
+        }
+        if s.tokens == WARN_BURST {
+            // A full bucket has nothing to refill. The next refill starts at the next use.
+            s.refilled = now;
+        }
+        if s.tokens == 0 {
+            s.suppressed += 1;
+            return None;
+        }
+        s.tokens -= 1;
+        #[cfg(test)]
+        self.written
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some(std::mem::take(&mut s.suppressed))
+    }
+
+    /// Give the number of suppressed warnings, and set it to zero.
+    pub(crate) fn take_suppressed(&self) -> u64 {
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut s.suppressed)
+    }
+
+    /// The number of warnings that `admit` allowed.
+    #[cfg(test)]
+    fn written(&self) -> u64 {
+        self.written.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The number of summaries that dropped relays wrote.
+    #[cfg(test)]
+    fn summaries(&self) -> u64 {
+        self.summaries.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The open count, and no reset.
+    #[cfg(test)]
+    fn suppressed(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .suppressed
+    }
+}
+
+/// Write a warning on `paigasus::tools::exec` if the limiter admits it.
+///
+/// This is the only place in the relay that writes a warning for a command, except the summary of
+/// [`RelayHandle`].
+macro_rules! relay_warn {
+    ($limiter:expr, $($rest:tt)+) => {
+        if let Some(suppressed) = $limiter.admit() {
+            tracing::warn!(target: "paigasus::tools::exec", suppressed, $($rest)+);
+        }
+    };
+}
+
 /// A relay that runs. A drop stops it.
 pub(crate) struct RelayHandle {
     /// This task owns the listener and the [`JoinSet`] with all connections.
     accept_task: JoinHandle<()>,
+    /// The limiter of the warnings. The drop writes the summary of the suppressed ones.
+    warns: Arc<WarnLimiter>,
 }
 
 impl RelayHandle {
@@ -81,6 +198,18 @@ impl RelayHandle {
 impl Drop for RelayHandle {
     fn drop(&mut self) {
         self.accept_task.abort();
+        let suppressed = self.warns.take_suppressed();
+        if suppressed > 0 {
+            #[cfg(test)]
+            self.warns
+                .summaries
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tracing::warn!(
+                target: "paigasus::tools::exec",
+                suppressed,
+                "relay warnings were suppressed by the rate limit"
+            );
+        }
     }
 }
 
@@ -94,10 +223,11 @@ impl Drop for RelayHandle {
 pub(crate) fn start_relay(
     listener: OwnedFd,
     permits: Arc<Semaphore>,
+    warns: Arc<WarnLimiter>,
     connector: Arc<dyn RelayConnector>,
     settings: RelaySettings,
 ) -> io::Result<RelayHandle> {
-    start_with(listener, permits, connector, settings, |l| {
+    start_with(listener, permits, warns, connector, settings, |l| {
         l.accept().map(|(stream, _)| stream)
     })
 }
@@ -106,6 +236,7 @@ pub(crate) fn start_relay(
 fn start_with(
     listener: OwnedFd,
     permits: Arc<Semaphore>,
+    warns: Arc<WarnLimiter>,
     connector: Arc<dyn RelayConnector>,
     settings: RelaySettings,
     accept: impl Fn(&TcpListener) -> io::Result<TcpStream> + Send + 'static,
@@ -117,8 +248,15 @@ fn start_with(
     // nothing replaces it.
     #[allow(deprecated)]
     let listener = AsyncFd::new(listener)?;
-    let accept_task = tokio::spawn(accept_loop(listener, permits, connector, settings, accept));
-    Ok(RelayHandle { accept_task })
+    let accept_task = tokio::spawn(accept_loop(
+        listener,
+        permits,
+        warns.clone(),
+        connector,
+        settings,
+        accept,
+    ));
+    Ok(RelayHandle { accept_task, warns })
 }
 
 /// Accept connections until the runtime or the semaphore closes.
@@ -127,6 +265,7 @@ fn start_with(
 async fn accept_loop(
     listener: AsyncFd<TcpListener>,
     permits: Arc<Semaphore>,
+    warns: Arc<WarnLimiter>,
     connector: Arc<dyn RelayConnector>,
     settings: RelaySettings,
     accept: impl Fn(&TcpListener) -> io::Result<TcpStream> + Send + 'static,
@@ -136,11 +275,7 @@ async fn accept_loop(
         // A `JoinSet` keeps finished tasks. Without this, a command could fill the memory.
         while let Some(ended) = tasks.try_join_next() {
             if let Err(e) = ended {
-                tracing::warn!(
-                    target: "paigasus::tools::exec",
-                    error = %e,
-                    "a relay connection task failed"
-                );
+                relay_warn!(warns, error = %e, "a relay connection task failed");
             }
         }
         // An idle relay holds no permit: other commands of the backend share the semaphore.
@@ -155,6 +290,7 @@ async fn accept_loop(
                 tasks.spawn(relay_connection(
                     permit,
                     stream,
+                    warns.clone(),
                     connector.clone(),
                     settings,
                 ));
@@ -169,11 +305,7 @@ async fn accept_loop(
                     // The process or the system has no free fd. The connection stays in the
                     // backlog, so the listener stays readable.
                     Some(libc::EMFILE | libc::ENFILE) => {}
-                    _ => tracing::warn!(
-                        target: "paigasus::tools::exec",
-                        error = %e,
-                        "the relay cannot accept a connection"
-                    ),
+                    _ => relay_warn!(warns, error = %e, "the relay cannot accept a connection"),
                 }
                 tokio::time::sleep(ACCEPT_BACK_OFF).await;
             }
@@ -189,6 +321,7 @@ async fn accept_loop(
 async fn relay_connection(
     _permit: OwnedSemaphorePermit,
     client: TcpStream,
+    warns: Arc<WarnLimiter>,
     connector: Arc<dyn RelayConnector>,
     settings: RelaySettings,
 ) {
@@ -199,27 +332,19 @@ async fn relay_connection(
     let client = match client {
         Ok(client) => client,
         Err(e) => {
-            tracing::warn!(
-                target: "paigasus::tools::exec",
-                error = %e,
-                "the relay cannot use an accepted connection"
-            );
+            relay_warn!(warns, error = %e, "the relay cannot use an accepted connection");
             return;
         }
     };
     let host = match tokio::time::timeout(settings.connect_timeout, connector.connect()).await {
         Ok(Ok(host)) => host,
         Ok(Err(e)) => {
-            tracing::warn!(
-                target: "paigasus::tools::exec",
-                error = %e,
-                "the relay connector failed; the connection closes"
-            );
+            relay_warn!(warns, error = %e, "the relay connector failed; the connection closes");
             return;
         }
         Err(_elapsed) => {
-            tracing::warn!(
-                target: "paigasus::tools::exec",
+            relay_warn!(
+                warns,
                 timeout = ?settings.connect_timeout,
                 "the relay connector took too long; the connection closes"
             );
@@ -460,7 +585,14 @@ mod tests {
         let (fd, addr) = listener();
         let (connector, mut peers) = handed();
         let permits = Arc::new(Semaphore::new(1));
-        let _relay = start_relay(fd, permits, connector, RelaySettings::default()).unwrap();
+        let _relay = start_relay(
+            fd,
+            permits,
+            Arc::new(WarnLimiter::new()),
+            connector,
+            RelaySettings::default(),
+        )
+        .unwrap();
         let mut c = client(addr).await;
         let mut peer = next_peer(&mut peers).await;
 
@@ -498,7 +630,14 @@ mod tests {
         let (ours, mut peer) = UnixStream::pair().unwrap();
         let connector = Arc::new(Fixed(Mutex::new(Some(ours))));
         let permits = Arc::new(Semaphore::new(1));
-        let _relay = start_relay(fd, permits, connector, RelaySettings::default()).unwrap();
+        let _relay = start_relay(
+            fd,
+            permits,
+            Arc::new(WarnLimiter::new()),
+            connector,
+            RelaySettings::default(),
+        )
+        .unwrap();
         client(addr).await.write_all(b"x").await.unwrap();
         assert_eq!(timeout(SEC, peer.read_u8()).await.unwrap().unwrap(), b'x');
     }
@@ -508,7 +647,14 @@ mod tests {
         let (fd, addr) = listener();
         let (connector, mut peers) = handed();
         let permits = Arc::new(Semaphore::new(2));
-        let _relay = start_relay(fd, permits.clone(), connector, RelaySettings::default()).unwrap();
+        let _relay = start_relay(
+            fd,
+            permits.clone(),
+            Arc::new(WarnLimiter::new()),
+            connector,
+            RelaySettings::default(),
+        )
+        .unwrap();
         timeout(5 * SEC, async {
             // The client closes its write side. The peer can still write.
             let mut c = client(addr).await;
@@ -545,7 +691,14 @@ mod tests {
         let (fd, addr) = listener();
         let (connector, calls) = echo();
         let permits = Arc::new(Semaphore::new(2));
-        let _relay = start_relay(fd, permits.clone(), connector, RelaySettings::default()).unwrap();
+        let _relay = start_relay(
+            fd,
+            permits.clone(),
+            Arc::new(WarnLimiter::new()),
+            connector,
+            RelaySettings::default(),
+        )
+        .unwrap();
         let mut first = client(addr).await;
         let mut second = client(addr).await;
         let mut third = client(addr).await;
@@ -568,8 +721,22 @@ mod tests {
         let (fd_b, addr_b) = listener();
         let (connector, _) = echo();
         let settings = RelaySettings::default();
-        let _a = start_relay(fd_a, permits.clone(), connector.clone(), settings).unwrap();
-        let _b = start_relay(fd_b, permits.clone(), connector, settings).unwrap();
+        let _a = start_relay(
+            fd_a,
+            permits.clone(),
+            Arc::new(WarnLimiter::new()),
+            connector.clone(),
+            settings,
+        )
+        .unwrap();
+        let _b = start_relay(
+            fd_b,
+            permits.clone(),
+            Arc::new(WarnLimiter::new()),
+            connector,
+            settings,
+        )
+        .unwrap();
         sleep(ms(100)).await;
         assert_eq!(permits.available_permits(), 1);
 
@@ -595,7 +762,14 @@ mod tests {
             idle,
             ..Default::default()
         };
-        let _relay = start_relay(fd, permits.clone(), connector, settings).unwrap();
+        let _relay = start_relay(
+            fd,
+            permits.clone(),
+            Arc::new(WarnLimiter::new()),
+            connector,
+            settings,
+        )
+        .unwrap();
         let mut c = client(addr).await;
         let mut peer = next_peer(&mut peers).await;
         // Traffic in only one direction keeps the connection open for longer than the limit.
@@ -628,7 +802,14 @@ mod tests {
         let (fd, addr) = listener();
         let (connector, mut peers) = handed();
         let permits = Arc::new(Semaphore::new(1));
-        let _relay = start_relay(fd, permits.clone(), connector, RelaySettings::default()).unwrap();
+        let _relay = start_relay(
+            fd,
+            permits.clone(),
+            Arc::new(WarnLimiter::new()),
+            connector,
+            RelaySettings::default(),
+        )
+        .unwrap();
         let upload = vec![1u8; 4 * 1024 * 1024];
         let mut sizes = Vec::new();
         for _ in 0..40 {
@@ -690,7 +871,14 @@ mod tests {
             idle: ms(300),
             ..Default::default()
         };
-        let _relay = start_relay(fd, permits.clone(), connector, settings).unwrap();
+        let _relay = start_relay(
+            fd,
+            permits.clone(),
+            Arc::new(WarnLimiter::new()),
+            connector,
+            settings,
+        )
+        .unwrap();
         let mut c = client(addr).await;
         let mut peer = next_peer(&mut peers).await;
         peer.write_all(b"no").await.unwrap();
@@ -710,7 +898,14 @@ mod tests {
         let (fd, addr) = listener();
         let (connector, mut peers) = handed();
         let permits = Arc::new(Semaphore::new(1));
-        let _relay = start_relay(fd, permits.clone(), connector, RelaySettings::default()).unwrap();
+        let _relay = start_relay(
+            fd,
+            permits.clone(),
+            Arc::new(WarnLimiter::new()),
+            connector,
+            RelaySettings::default(),
+        )
+        .unwrap();
         for case in [
             "large transfer",
             "large transfer, blocked upload",
@@ -757,7 +952,14 @@ mod tests {
             idle: ms(200),
             ..Default::default()
         };
-        let _relay = start_relay(fd, permits.clone(), connector, settings).unwrap();
+        let _relay = start_relay(
+            fd,
+            permits.clone(),
+            Arc::new(WarnLimiter::new()),
+            connector,
+            settings,
+        )
+        .unwrap();
         let mut c = client(addr).await;
         let _peer_that_never_reads = next_peer(&mut peers).await;
         let chunk = vec![0u8; 64 * 1024];
@@ -805,7 +1007,14 @@ mod tests {
         let (fd, addr) = listener();
         let permits = Arc::new(Semaphore::new(1));
         let connector = Arc::new(|| async { Err(io::Error::other("no sidecar")) });
-        let _relay = start_relay(fd, permits.clone(), connector, RelaySettings::default()).unwrap();
+        let _relay = start_relay(
+            fd,
+            permits.clone(),
+            Arc::new(WarnLimiter::new()),
+            connector,
+            RelaySettings::default(),
+        )
+        .unwrap();
         // The second client shows that the loop continues.
         for _ in 0..2 {
             assert_closes(&mut client(addr).await, SEC).await;
@@ -822,7 +1031,14 @@ mod tests {
             connect_timeout: ms(100),
             ..Default::default()
         };
-        let _relay = start_relay(fd, permits.clone(), connector, settings).unwrap();
+        let _relay = start_relay(
+            fd,
+            permits.clone(),
+            Arc::new(WarnLimiter::new()),
+            connector,
+            settings,
+        )
+        .unwrap();
         for _ in 0..2 {
             assert_closes(&mut client(addr).await, SEC).await;
             eventually("the permit returns", || permits.available_permits() == 1).await;
@@ -844,7 +1060,14 @@ mod tests {
         let (fd, addr) = listener();
         let permits = Arc::new(Semaphore::new(1));
         let connector = Arc::new(Bad(AtomicUsize::new(0), echo().0));
-        let _relay = start_relay(fd, permits.clone(), connector, RelaySettings::default()).unwrap();
+        let _relay = start_relay(
+            fd,
+            permits.clone(),
+            Arc::new(WarnLimiter::new()),
+            connector,
+            RelaySettings::default(),
+        )
+        .unwrap();
         for _ in 0..2 {
             assert_closes(&mut client(addr).await, SEC).await;
             eventually("the permit returns", || permits.available_permits() == 1).await;
@@ -862,15 +1085,22 @@ mod tests {
         let first_ok = Arc::new(AtomicUsize::new(0));
         let ok_at = first_ok.clone();
         let settings = RelaySettings::default();
-        let _relay = start_with(fd, permits.clone(), connector, settings, move |l| {
-            let call = count.fetch_add(1, Ordering::SeqCst) + 1;
-            if call <= 5 {
-                return Err(io::Error::from_raw_os_error(libc::EMFILE));
-            }
-            let (stream, _) = l.accept()?;
-            let _ = ok_at.compare_exchange(0, call, Ordering::SeqCst, Ordering::SeqCst);
-            Ok(stream)
-        })
+        let _relay = start_with(
+            fd,
+            permits.clone(),
+            Arc::new(WarnLimiter::new()),
+            connector,
+            settings,
+            move |l| {
+                let call = count.fetch_add(1, Ordering::SeqCst) + 1;
+                if call <= 5 {
+                    return Err(io::Error::from_raw_os_error(libc::EMFILE));
+                }
+                let (stream, _) = l.accept()?;
+                let _ = ok_at.compare_exchange(0, call, Ordering::SeqCst, Ordering::SeqCst);
+                Ok(stream)
+            },
+        )
         .unwrap();
         let mut c = client(addr).await;
         sleep(ms(300)).await;
@@ -889,7 +1119,14 @@ mod tests {
         let (connector, _) = echo();
         let weak = Arc::downgrade(&connector);
         let permits = Arc::new(Semaphore::new(2));
-        let relay = start_relay(fd, permits.clone(), connector, RelaySettings::default()).unwrap();
+        let relay = start_relay(
+            fd,
+            permits.clone(),
+            Arc::new(WarnLimiter::new()),
+            connector,
+            RelaySettings::default(),
+        )
+        .unwrap();
         // With both permits in use, the loop waits for a permit for the third client.
         let mut clients = [client(addr).await, client(addr).await];
         for c in &mut clients {
@@ -916,8 +1153,14 @@ mod tests {
                 Arc::new(std::future::pending::<io::Result<UnixStream>>);
             // A `fn` item has no state, but the `Arc` still counts its owners.
             let weak = Arc::downgrade(&connector);
-            let relay =
-                start_relay(fd, permits.clone(), connector, RelaySettings::default()).unwrap();
+            let relay = start_relay(
+                fd,
+                permits.clone(),
+                Arc::new(WarnLimiter::new()),
+                connector,
+                RelaySettings::default(),
+            )
+            .unwrap();
             let mut c = None;
             if with_client {
                 c = Some(client(addr).await);
@@ -943,10 +1186,17 @@ mod tests {
         let settings = RelaySettings::default();
         let calls = Arc::new(AtomicUsize::new(0));
         let count = calls.clone();
-        let relay = start_with(fd, permits.clone(), connector, settings, move |_| {
-            count.fetch_add(1, Ordering::SeqCst);
-            Err(io::Error::from_raw_os_error(libc::ENFILE))
-        })
+        let relay = start_with(
+            fd,
+            permits.clone(),
+            Arc::new(WarnLimiter::new()),
+            connector,
+            settings,
+            move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+                Err(io::Error::from_raw_os_error(libc::ENFILE))
+            },
+        )
         .unwrap();
         let mut c = client(addr).await;
         eventually("accept fails", || calls.load(Ordering::SeqCst) > 0).await;
@@ -963,12 +1213,154 @@ mod tests {
         let (fd, addr) = listener();
         let (connector, calls) = echo();
         let permits = Arc::new(Semaphore::new(CAP));
-        let _relay = start_relay(fd, permits, connector, RelaySettings::default()).unwrap();
+        let _relay = start_relay(
+            fd,
+            permits,
+            Arc::new(WarnLimiter::new()),
+            connector,
+            RelaySettings::default(),
+        )
+        .unwrap();
         for _ in 0..1000 {
             assert_echo(&mut client(addr).await).await;
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1000);
         let peak = PEAK_TASKS.get();
         assert!((1..=CAP + 1).contains(&peak), "{peak} tasks in the set");
+    }
+
+    // ---- The rate limit of the warnings ----
+
+    #[tokio::test(start_paused = true)]
+    async fn limiter_burst_then_suppress() {
+        let l = WarnLimiter::new();
+        for _ in 0..WARN_BURST {
+            assert_eq!(l.admit(), Some(0));
+        }
+        assert_eq!(l.admit(), None);
+        assert_eq!(l.admit(), None);
+        tokio::time::advance(WARN_REFILL).await;
+        assert_eq!(l.admit(), Some(2));
+        assert_eq!(l.admit(), None);
+        assert_eq!(l.take_suppressed(), 1);
+        assert_eq!(l.take_suppressed(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn limiter_take_suppressed_resets_the_next_report() {
+        let l = WarnLimiter::new();
+        for _ in 0..WARN_BURST {
+            assert_eq!(l.admit(), Some(0));
+        }
+        for _ in 0..3 {
+            assert_eq!(l.admit(), None);
+        }
+        assert_eq!(l.take_suppressed(), 3);
+        tokio::time::advance(WARN_REFILL).await;
+        assert_eq!(l.admit(), Some(0));
+    }
+
+    /// A connector that always fails.
+    fn failing() -> Arc<dyn RelayConnector> {
+        Arc::new(|| async { Err::<UnixStream, _>(io::Error::other("refused")) })
+    }
+
+    /// Open `n` clients, and wait until the relay closes each one.
+    async fn fail_clients(addr: SocketAddr, n: usize) {
+        for _ in 0..n {
+            let mut c = client(addr).await;
+            assert_closes(&mut c, 5 * SEC).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn many_connector_failures_write_a_limited_number() {
+        let (fd, addr) = listener();
+        let warns = Arc::new(WarnLimiter::new());
+        let started = std::time::Instant::now();
+        let _relay = start_relay(
+            fd,
+            Arc::new(Semaphore::new(8)),
+            warns.clone(),
+            failing(),
+            RelaySettings::default(),
+        )
+        .unwrap();
+        fail_clients(addr, 100).await;
+        eventually("all 100 failures are counted", || {
+            warns.written() + warns.suppressed() == 100
+        })
+        .await;
+        let limit = u64::from(WARN_BURST) + 1 + started.elapsed().as_secs() / 60;
+        assert!(
+            warns.written() <= limit,
+            "{} warnings, limit {limit}",
+            warns.written()
+        );
+        assert_eq!(warns.written() + warns.suppressed(), 100);
+    }
+
+    #[tokio::test]
+    async fn relay_drop_takes_the_suppressed_count() {
+        let (fd, addr) = listener();
+        let warns = Arc::new(WarnLimiter::new());
+        let relay = start_relay(
+            fd,
+            Arc::new(Semaphore::new(8)),
+            warns.clone(),
+            failing(),
+            RelaySettings::default(),
+        )
+        .unwrap();
+        fail_clients(addr, 20).await;
+        eventually("all 20 failures are counted", || {
+            warns.written() + warns.suppressed() == 20
+        })
+        .await;
+        assert!(warns.suppressed() > 0);
+        relay.stop();
+        assert_eq!(warns.suppressed(), 0);
+        assert_eq!(warns.summaries(), 1);
+    }
+
+    #[tokio::test]
+    async fn two_relays_share_one_limiter() {
+        let (fd_a, addr_a) = listener();
+        let (fd_b, addr_b) = listener();
+        let warns = Arc::new(WarnLimiter::new());
+        let permits = Arc::new(Semaphore::new(8));
+        let a = start_relay(
+            fd_a,
+            permits.clone(),
+            warns.clone(),
+            failing(),
+            RelaySettings::default(),
+        )
+        .unwrap();
+        let b = start_relay(
+            fd_b,
+            permits,
+            warns.clone(),
+            failing(),
+            RelaySettings::default(),
+        )
+        .unwrap();
+        fail_clients(addr_a, 15).await;
+        fail_clients(addr_b, 15).await;
+        eventually("all 30 failures are counted", || {
+            warns.written() + warns.suppressed() == 30
+        })
+        .await;
+        assert_eq!(warns.written() + 20, 30);
+        drop(a);
+        drop(b);
+        assert_eq!(warns.summaries(), 1);
+    }
+
+    #[test]
+    fn relay_warns_only_through_the_helper() {
+        let src = include_str!("relay.rs");
+        let code = src.split("\nmod tests {").next().unwrap();
+        assert_eq!(code.matches("tracing::warn!").count(), 2);
     }
 }

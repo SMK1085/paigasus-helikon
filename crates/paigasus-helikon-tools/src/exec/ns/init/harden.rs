@@ -235,7 +235,7 @@ fn has_scoped_nproc(release: &str) -> bool {
 /// Set the limits of the command, and close every fd from 3. A failure ends the process.
 ///
 /// The command child calls this directly before `execve`. Nothing may own an fd from 3.
-pub(super) fn apply_child_limits(rlimits: &RlimitsWire, max_processes: u64) {
+pub(super) fn apply_child_limits(rlimits: &RlimitsWire, max_processes: u64, max_open_files: u64) {
     const FIRST: RawFd = libc::STDERR_FILENO + 1;
     let mut nproc = libc::rlimit {
         rlim_cur: 0,
@@ -253,6 +253,22 @@ pub(super) fn apply_child_limits(rlimits: &RlimitsWire, max_processes: u64) {
     // SAFETY: the pointer is to a valid `rlimit`.
     if unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &raw const nproc) } != 0 {
         cannot_start("RLIMIT_NPROC", &io::Error::last_os_error());
+    }
+    let mut nofile = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `nofile` is a valid buffer.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut nofile) } != 0 {
+        cannot_start("read RLIMIT_NOFILE", &io::Error::last_os_error());
+    }
+    // The hard limit is a cap here too, as for `RLIMIT_NPROC`.
+    let lower = max_open_files.min(nofile.rlim_max);
+    nofile.rlim_cur = lower;
+    nofile.rlim_max = lower;
+    // SAFETY: the pointer is to a valid `rlimit`.
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const nofile) } != 0 {
+        cannot_start("RLIMIT_NOFILE", &io::Error::last_os_error());
     }
     let limits = ResourceLimits {
         cpu_seconds: rlimits.cpu_seconds,
@@ -445,7 +461,7 @@ mod tests {
                 file_size_bytes: Some(1 << 20),
                 address_space_bytes: Some(1 << 40),
             };
-            apply_child_limits(&limits, 64);
+            apply_child_limits(&limits, 64, 64);
             assert_eq!(limit_of(libc::RLIMIT_NPROC as _), (nproc, nproc));
             assert_eq!(limit_of(libc::RLIMIT_CPU as _), (77, 77));
             assert_eq!(limit_of(libc::RLIMIT_FSIZE as _), (1 << 20, 1 << 20));
@@ -476,7 +492,7 @@ mod tests {
                 0
             );
             for (max_processes, want) in [(512, max), (max, max), (64, max.min(64))] {
-                apply_child_limits(&RlimitsWire::default(), max_processes);
+                apply_child_limits(&RlimitsWire::default(), max_processes, 64);
                 assert_eq!(limit_of(libc::RLIMIT_NPROC as _), (want, want));
             }
             exit(7);
@@ -489,6 +505,40 @@ mod tests {
         assert_eq!(out.status.code(), Some(7), "{out:?}");
     }
 
+    #[test]
+    fn child_nofile_is_soft_and_hard() {
+        if std::env::var_os(CHILD).is_some() {
+            // The host can have a lower hard limit too.
+            let want = 64.min(limit_of(libc::RLIMIT_NOFILE as _).1);
+            apply_child_limits(&RlimitsWire::default(), 512, 64);
+            assert_eq!(limit_of(libc::RLIMIT_NOFILE as _), (want, want));
+            exit(7);
+        }
+        let out = run_again("child_nofile_is_soft_and_hard");
+        assert_eq!(out.status.code(), Some(7), "{out:?}");
+    }
+
+    /// A worker can have a hard limit below `max_open_files`, and nothing can raise it.
+    #[test]
+    fn child_nofile_is_capped_by_the_hard_limit() {
+        if std::env::var_os(CHILD).is_some() {
+            let hard = libc::rlimit {
+                rlim_cur: 200,
+                rlim_max: 200,
+            };
+            // SAFETY: the pointer is to a valid `rlimit`.
+            assert_eq!(
+                unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const hard) },
+                0
+            );
+            apply_child_limits(&RlimitsWire::default(), 512, 4096);
+            assert_eq!(limit_of(libc::RLIMIT_NOFILE as _), (200, 200));
+            exit(7);
+        }
+        let out = run_again("child_nofile_is_capped_by_the_hard_limit");
+        assert_eq!(out.status.code(), Some(7), "{out:?}");
+    }
+
     /// The address space limit of the command can stop every allocation.
     #[test]
     fn cannot_start_works_without_memory() {
@@ -497,7 +547,7 @@ mod tests {
                 address_space_bytes: Some(1),
                 ..RlimitsWire::default()
             };
-            apply_child_limits(&limits, 64);
+            apply_child_limits(&limits, 64, 64);
             for size in (3..=20).rev().map(|shift| 1 << shift) {
                 // SAFETY: `malloc` has no preconditions. The process ends soon, so it can leak.
                 while !std::hint::black_box(unsafe { libc::malloc(size) }).is_null() {}
@@ -520,9 +570,9 @@ mod tests {
                 file_size_bytes: Some(bytes),
                 ..RlimitsWire::default()
             };
-            apply_child_limits(&limits(1000), 64);
+            apply_child_limits(&limits(1000), 64, 64);
             // A process without a capability cannot raise a hard limit.
-            apply_child_limits(&limits(2000), 64);
+            apply_child_limits(&limits(2000), 64, 64);
             exit(0);
         }
         // SAFETY: `geteuid` has no preconditions.
