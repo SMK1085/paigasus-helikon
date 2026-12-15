@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "239199a2ef19",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-940-bedrock-stream-exceptions-with-a-message",
+  "checkpoints_count": 6,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-bedrock/src/error.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/23/9199a2ef19/0/metadata.json",
+      "transcript": "/23/9199a2ef19/0/full.jsonl",
+      "compact_transcript": "/23/9199a2ef19/0/transcript.jsonl",
+      "content_hash": "/23/9199a2ef19/0/content_hash.txt",
+      "prompt": "/23/9199a2ef19/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 82,
+    "cache_creation_tokens": 34682,
+    "cache_read_tokens": 9939727,
+    "output_tokens": 14115,
+    "api_call_count": 39,
+    "subagent_tokens": {
+      "input_tokens": 8,
+      "cache_creation_tokens": 63350,
+      "cache_read_tokens": 220239,
+      "output_tokens": 2761,
+      "api_call_count": 4
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 481,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 481,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

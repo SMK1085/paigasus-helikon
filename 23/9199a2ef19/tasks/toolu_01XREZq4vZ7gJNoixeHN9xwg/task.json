@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01XREZq4vZ7gJNoixeHN9xwg",
+  "agent_id": "a8873e97dc5c0d212",
+  "subagent_type": "general-purpose",
+  "task_description": "Final fix wave SMA-940 docs",
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 63421,
+    "cache_read_tokens": 506657,
+    "output_tokens": 4492,
+    "api_call_count": 8
+  },
+  "started_at": "2026-12-15T19:09:19.570718+01:00",
+  "completed_at": "2026-12-15T19:09:57.794045+01:00"
+}
