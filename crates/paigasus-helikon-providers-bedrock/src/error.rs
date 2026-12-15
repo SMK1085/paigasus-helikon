@@ -48,6 +48,9 @@ use paigasus_helikon_core::ModelError;
 /// | `ValidationException` + message contains "too long"/"maximum context" | `ContextLengthExceeded` |
 /// | `ValidationException` (other)| `Other`                            |
 /// | unknown / `None`             | `Other`                            |
+///
+/// A new code added to this match must also be added to `is_known_code`, or stream
+/// frames that carry it stay `Transport`.
 pub(crate) fn classify(
     code: Option<&str>,
     _status: Option<u16>,
@@ -1123,6 +1126,21 @@ mod tests {
             ModelError::Refused { reason } => assert_eq!(reason, "{}"),
             other => panic!("expected Refused, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn service_error_validation_without_message_reads_payload() {
+        // Documents the accepted option A change: the payload text feeds the validation rule.
+        let err = service_err_no_message(
+            vec![exception_type("validationException")],
+            br#"{"detail":"input too long"}"#,
+        );
+        assert!(matches!(
+            map_stream_error(err),
+            ModelError::ContextLengthExceeded
+        ));
+        let err = service_err_no_message(vec![exception_type("validationException")], b"{}");
+        assert!(matches!(map_stream_error(err), ModelError::Other(_)));
     }
 
     #[test]
