@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_013wdi38EWihJ2moh1HXmYpA",
+  "agent_id": "a10f84e7ab71bbef5",
+  "subagent_type": "general-purpose",
+  "task_description": "Implement Task 2: e2e exception frames",
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 77216,
+    "cache_read_tokens": 552687,
+    "output_tokens": 5481,
+    "api_call_count": 8
+  },
+  "started_at": "2026-12-15T19:04:02.964853+01:00",
+  "completed_at": "2026-12-15T19:04:57.719355+01:00"
+}
