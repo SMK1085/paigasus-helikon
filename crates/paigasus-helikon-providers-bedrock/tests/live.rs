@@ -1188,6 +1188,11 @@ async fn run_tool_loop(
         let turn = acc
             .finish()
             .unwrap_or_else(|e| panic!("{label} round {round}: turn does not assemble: {e}"));
+        // Print each turn before the check, so that a failed run shows every round.
+        eprintln!(
+            "[live] {label} round {round}: finish={:?} items={:?}",
+            turn.finish_reason, turn.items
+        );
         match classify_turn(label, round, max_rounds, allowed, &turn) {
             Step::Continue(calls) => {
                 log.push(calls.iter().map(|(_, n, a)| call_label(n, a)).collect());
