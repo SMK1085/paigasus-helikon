@@ -653,6 +653,7 @@ pub fn worker_main(rootfs: &str, key: &str) -> i32 {
         "shared-mounts" => return crate::fs::shared_mounts_worker(rootfs),
         "image-proc" => return crate::fs::image_proc_worker(rootfs),
         "nproc-limit" => return crate::harden::nproc_limit_worker(rootfs),
+        "fd-flood" => return crate::harden::fd_flood_worker(rootfs),
         "sleep" => sleep,
         "stop-group" => format!("setsid {sleep} & kill -STOP 0; {sleep}"),
         _ => panic!("unknown key `{key}`"),

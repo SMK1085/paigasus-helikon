@@ -4,8 +4,9 @@
 
 use std::os::fd::AsRawFd;
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
-use paigasus_helikon_tools::{ExecOutput, ResourceLimits};
+use paigasus_helikon_tools::{ExecOutput, ExecRequest, ResourceLimits};
 
 use crate::e2e::{build, hostile_cmd, need_rootfs, ns_backend, run, run_ok, Backend, PORT};
 use crate::fs::run_worker;
@@ -288,6 +289,68 @@ pub fn nproc_limit_worker(rootfs: &str) -> i32 {
     let out = run(&ctx, &build(builder), &command).unwrap_or_else(|e| panic!("{why}: {e:?}"));
     assert_eq!(out.exit_code, Some(0), "{why}: {out:?}");
     assert_eq!(out.stdout, format!("PASS {want}\ndone\n"), "{out:?}");
+    0
+}
+
+/// Sandbox A fills the in-flight fd count of the uid. The start of sandbox B must still work.
+///
+/// The kernel refuses to send an fd to a process when the uid has more fds in flight than the soft
+/// `RLIMIT_NOFILE` of the sender. The worker is the sender of the start of B. So the worker needs a
+/// soft limit that A can fill, and this is the reason for the sub-worker.
+pub fn harden_fd_flood_does_not_stop_another_start(ctx: &Ctx) -> Outcome {
+    need_rootfs!(ctx);
+    run_worker(ctx, "fd-flood")
+}
+
+/// The sub-worker of [`harden_fd_flood_does_not_stop_another_start`].
+pub fn fd_flood_worker(rootfs: &str) -> i32 {
+    /// The soft limit of the worker. It is also the default of `max_open_files`.
+    const SOFT: libc::rlim_t = 1024;
+    /// The hard limit that the test needs. The init of A raises its own soft limit to it.
+    const NEEDED_HARD: libc::rlim_t = 65536;
+    let ctx = Ctx::new(Some(rootfs.into()), true);
+    // SAFETY: all-zero bytes are a valid `rlimit`.
+    let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
+    // SAFETY: the pointer is to a valid `rlimit`.
+    let rc = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
+    assert_eq!(rc, 0, "getrlimit: {}", std::io::Error::last_os_error());
+    assert!(
+        limit.rlim_max >= NEEDED_HARD,
+        "the hard RLIMIT_NOFILE of the test is {}; the test needs {NEEDED_HARD} or more",
+        limit.rlim_max
+    );
+    // The container can give the uid a soft limit of one million. Then B would pass without the
+    // fix. So lower the soft limit before the backends exist, and keep the hard limit.
+    limit.rlim_cur = SOFT;
+    // SAFETY: the pointer is to a valid `rlimit`.
+    let rc = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) };
+    assert_eq!(rc, 0, "setrlimit: {}", std::io::Error::last_os_error());
+
+    let (builder_a, ws_a) = ns_backend(&ctx);
+    let a = build(builder_a.timeout(Duration::from_secs(8)));
+    let (builder_b, _ws_b) = ns_backend(&ctx);
+    let b = build(builder_b);
+    let ready = ws_a.path().join("ready");
+    let flood = hostile_cmd(&ctx, "fd-flood /workspace/ready");
+    let (a_out, b_out) = ctx.rt.block_on(async {
+        tokio::join!(a.run(ExecRequest::new(flood)), async {
+            let end = Instant::now() + Duration::from_secs(10);
+            while !ready.exists() {
+                assert!(Instant::now() < end, "sandbox A did not fill the fds");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            b.run(ExecRequest::new("true")).await
+        })
+    });
+    // A runs until its timeout. Its output shows how many fds it sent.
+    let a_out = a_out.unwrap_or_else(|e| panic!("sandbox A: {e:?}"));
+    assert!(a_out.timed_out, "sandbox A: {a_out:?}");
+    assert!(a_out.stdout.starts_with("FLOOD "), "sandbox A: {a_out:?}");
+    println!("sandbox A sent: {}", a_out.stdout.trim_end());
+    let b_out = b_out.unwrap_or_else(|e| {
+        panic!("sandbox B did not start while A holds the fds in flight (fd_handoff): {e:?}")
+    });
+    assert_eq!(b_out.exit_code, Some(0), "sandbox B: {b_out:?}");
     0
 }
 

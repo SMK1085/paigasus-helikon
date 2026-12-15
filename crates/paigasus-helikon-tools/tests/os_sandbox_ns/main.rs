@@ -301,6 +301,10 @@ mod runner {
             crate::harden::harden_lower_nproc_limit_of_the_worker,
         ),
         (
+            "harden_fd_flood_does_not_stop_another_start",
+            crate::harden::harden_fd_flood_does_not_stop_another_start,
+        ),
+        (
             "harden_pty_ioctl_and_tty",
             crate::harden::harden_pty_ioctl_and_tty,
         ),
