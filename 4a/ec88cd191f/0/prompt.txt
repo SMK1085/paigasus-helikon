@@ -1,0 +1,41 @@
+<agent-message from="a67eba65ccab383c8">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Tasks 1-4 are done: the script, runbook, CONTRIBUTING link and doc comments are committed, and all checks pass.
+  
+  **Commits** (on `feature/sma-944-capture-a-real-bedrock-conversestream`, Task 4 Step 3 was already committed as 103a9953):
+  - 0e7ab47a `docs(docs): SMA-944 add the bedrock stream capture script`
+  - 3ed5d80f `docs(docs): SMA-944 add the bedrock live capture runbook` (also holds the `CONTRIBUTING.md` link)
+  - 5a04588e `docs(providers): SMA-944 point the exception frame docs at the capture record`
+  
+  **Verification run** (one command, count 1, so one smoke call plus one call; Pixtral; exit 0). botocore version: 1.45.1, resolved by `uv`.
+  - Smoke: `smoke: 200 3721 bytes`, `message-types {'event': 20}`.
+  - Smoke frame headers shown: `messageStart`, `contentBlockStop`, `messageStop`, `metadata`.
+  - Call 1: `r1: 200 3590 bytes`, `message-types {'event': 20}`, the same four frame types.
+  - Headers shown were `:event-type`, `:content-type` and `:message-type`, plus the payload keys.
+  - No credentials were printed or written. No other live call was made.
+  
+  **Verification commands:**
+  
+  | Command | Result |
+  | --- | --- |
+  | `npx markdownlint-cli2 docs/runbooks/bedrock-live-capture.md CONTRIBUTING.md` | 0 issues |
+  | `cargo fmt --all -- --check` | exit 0 |
+  | `RUSTDOCFLAGS="-D warnings" cargo doc -p paigasus-helikon-provider-stream-conformance --no-deps` | exit 0 |
+  | `cargo test -p paigasus-helikon-provider-stream-conformance` | 107 passed and 39 passed, 0 failed |
+  | `git diff origin/main --name-only` filtered for `crates/` | 0 paths |
+  | Secret grep over `git diff origin/main` | 5 hits |
+  
+  - **Markdownlint file count:** the run printed "Linting: 57 files", not 2. The repo config adds `**/*.md` globs on top of the explicit paths. It did lint both named files. The first run found one MD032 issue, a line that began with "1)". I reworded it.
+  - **Secret grep hits:** all 5 are the grep command's own text, in the runbook and the plan. There is no account data.
+  - **`node_modules`:** it was missing, so `npm ci` ran. It stays untracked.
+  
+  **Not done:**
+  - The Linear comment on SMA-944 and the ping to the SMA-943 agent are not done. They were not in this task.
+  - Task 4 Step 3 was not repeated, as instructed.
+  - I left `origin/main` as fetched. I did not run `git checkout`, `reset`, `rebase`, `merge`, `stash` or `push`.
+  
+  **Runbook notes:**
+  - The runbook's "How to run" section states the botocore version.
+  - Its record section also notes one fact beyond the spec. That fact is the repo script's verification run: HTTP 200 for both calls, 20 `event` frames each.
+  - Under "How to read the output" I wrote that an exception frame has `:exception-type`, or `:error-code` for an error frame. This comes from general eventstream knowledge, not from the spec.
+</agent-message>
