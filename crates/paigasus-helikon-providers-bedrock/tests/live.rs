@@ -1207,7 +1207,21 @@ fn memory_result(_name: &str, _args: &serde_json::Value) -> String {
     "OK".to_owned()
 }
 
+/// The result text for a Nova round-trip call. `_x_tool` returns a record,
+/// `get_balance` returns the balance, and any other name returns `OK`.
+fn nova_result(name: &str, args: &serde_json::Value) -> String {
+    match name {
+        "_x_tool" => {
+            let id = args.get("_id").and_then(|v| v.as_str()).unwrap_or("?");
+            format!("Record {id}: balance 42 USD.")
+        }
+        "get_balance" => "Balance: 42 USD.".to_owned(),
+        _ => "OK".to_owned(),
+    }
+}
+
 /// Turn 1 (`Auto`) calls `memory`. Turn 2 answers in text.
+/// A later round can call a tool again, so turn 2 is a loop of at most 3 rounds (SMA-946).
 #[tokio::test]
 #[ignore]
 async fn live_typed_memory_two_turns() {
@@ -1226,7 +1240,17 @@ async fn live_typed_memory_two_turns() {
         "turn 1 names: {names:?}"
     );
 
-    let (text, _, _) = collect(&model_id, memory_request(memory_round())).await;
+    let mut req = memory_request(memory_round());
+    req.model_settings.max_output_tokens = Some(1024);
+    let (text, _rounds) = run_tool_loop(
+        "live_typed_memory_two_turns",
+        &model_id,
+        req,
+        &["memory"],
+        3,
+        memory_result,
+    )
+    .await;
     assert!(!text.trim().is_empty(), "turn 2 text must not be empty");
 }
 
@@ -1367,6 +1391,7 @@ async fn forced_tool_call_reports_tool_calls() {
 /// restore the declared name. Turn 2 replays the call and the result.
 /// Use a Nova 1 model ID for this test. On other models, the test passes
 /// without a restore.
+/// A later round can call a tool again, so turn 2 is a loop of at most 3 rounds (SMA-946).
 #[tokio::test]
 #[ignore]
 async fn nova_1_underscore_tool_round_trip() {
@@ -1458,29 +1483,23 @@ async fn nova_1_underscore_tool_round_trip() {
         Item::ToolCall {
             call_id: call_id.clone(),
             name,
-            args: parsed,
+            args: parsed.clone(),
         },
-        tool_result(&call_id, "Record abc-1: balance 42 USD."),
+        tool_result(&call_id, &nova_result("_x_tool", &parsed)),
     ];
     req.tools = tools;
     req.model_settings.tool_choice = Some(ToolChoice::Auto);
     req.model_settings.max_output_tokens = Some(1024);
-    let mut s = model
-        .invoke(req, CancellationToken::new())
-        .await
-        .expect("invoke should succeed");
-    let mut text = String::new();
-    let mut finish = None;
-    while let Some(ev) = s.next().await {
-        match ev.unwrap_or_else(|e| panic!("stream error: {e:?}")) {
-            ModelEvent::TokenDelta { text: t, .. } => text.push_str(&t),
-            ModelEvent::Finish { reason } => finish = Some(reason),
-            _ => {}
-        }
-    }
-    eprintln!("[live] turn 2: text={text:?} finish={finish:?}");
+    let (text, _rounds) = run_tool_loop(
+        "nova_1_underscore_tool_round_trip",
+        &model_id,
+        req,
+        &["_x_tool", "get_balance"],
+        3,
+        nova_result,
+    )
+    .await;
     assert!(!text.trim().is_empty(), "turn 2 text must not be empty");
-    assert_eq!(finish, Some(FinishReason::Stop));
 }
 
 // ── unit tests of the bounded tool loop (SMA-946) ─────────────────────────────
@@ -1634,5 +1653,17 @@ fn memory_call_name_shows_the_command() {
     assert_eq!(
         call_label("get_balance", &serde_json::json!({})),
         "get_balance"
+    );
+}
+
+#[test]
+fn nova_result_answers_each_declared_tool() {
+    assert_eq!(
+        nova_result("_x_tool", &serde_json::json!({"_id": "abc-1"})),
+        "Record abc-1: balance 42 USD."
+    );
+    assert_eq!(
+        nova_result("get_balance", &serde_json::json!({})),
+        "Balance: 42 USD."
     );
 }
