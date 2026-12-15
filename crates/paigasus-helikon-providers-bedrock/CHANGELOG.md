@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A stream exception whose payload has no error code now maps by its `:exception-type` header. Before, it gave `Other`.
-- For IMDS, `ExpiredToken` or `ExpiredTokenException` during a credential source outage changes from `Other` to `Transport`. `RetryingModel` retries it. For other refreshable sources, the result stays `Transport`, but Bedrock now gets the rejected requests (up to 9 with the default `RetryPolicy`).
+- For IMDS, `ExpiredToken` or `ExpiredTokenException` during a credential source outage changes from `Other` to `Transport`. `RetryingModel` retries it. For other refreshable sources, the result stays `Transport`. Bedrock now gets the rejected requests. This is up to 9 with the default `RetryPolicy`.
 
 ### Upgrade notes
 
