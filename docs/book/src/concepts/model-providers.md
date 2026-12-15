@@ -433,7 +433,7 @@ them. See
 [credential refresh](https://docs.aws.amazon.com/sdkref/latest/guide/feature-credential-refresh.html)
 in the AWS reference.
 
-- **Expired token:** the SDK can send refreshable credentials that are already expired. This happens after a failed refresh, or when the source gives expired credentials. Bedrock then rejects them with `ExpiredToken` or `ExpiredTokenException`. The provider returns `ModelError::Transport`, and `RetryingModel` retries it. This was also the result with the older behavior version. It now applies to IMDS too. The `Transport` error can continue for up to about 90 seconds after the source is available again.
+- **Expired token:** the SDK can send refreshable credentials that are already expired. This happens after a failed refresh, or when the source gives expired credentials. Bedrock then rejects them with `ExpiredToken` or `ExpiredTokenException`. The provider returns `ModelError::Transport`, and `RetryingModel` retries it. With the older behavior version, these sources except IMDS also gave `Transport`. Before, IMDS gave `Other`. The `Transport` error can continue for up to about 90 seconds after the source is available again.
 - Static keys, environment variables and `credential_process` still give `ModelError::Other` for this rejection. `RetryingModel` does not retry `Other`.
 - A client from `aws_sdk_bedrockruntime::Config::builder()` does not detect this case. A hand-built `SdkConfig` without an identity cache does not detect it either. For these clients the error stays `Other`. To fix this, set the identity cache on the config builder. This needs the `aws-runtime` crate. The cache is the same one that `aws-config` sets for `v2026_12_14`. Do not use `IdentityCache::lazy()` or `no_cache()`.
 
@@ -454,8 +454,8 @@ in the AWS reference.
   let model = RetryingModel::new(model, policy);
   ```
 
-  With jitter on, each wait is a random time up to 5, 10, 20, 40 and 60 seconds. The policy also applies to throttling, 5xx errors and other `Transport` errors.
-- With the default policy, one call can send up to 9 Bedrock requests during such an outage. This is 3 `RetryingModel` attempts times 3 SDK attempts. Bedrock does not bill tokens for a 403 response.
+  With jitter on, each wait is a random time up to 5, 10, 20, 40 and 60 seconds. The expected total wait is about 67 seconds. This can be shorter than the 60 to 90 second backoff of the cache. To bridge it for sure, use `.jitter(false)`, which gives a total of 135 seconds, or use more attempts. The policy also applies to throttling, 5xx errors and other `Transport` errors.
+- With the default policy, one call can send up to 9 Bedrock requests during such an outage. This is 3 `RetryingModel` attempts times 3 SDK attempts. With `max_attempts(6)`, one call can send up to 18 Bedrock requests during such an outage. This is 6 `RetryingModel` attempts times 3 SDK attempts.
 - The SDK starts a refresh up to 60 minutes before the credentials expire. If
   the source refuses the refresh permanently, for example because of a denied
   assume role, requests fail at once, also when the cached credentials are

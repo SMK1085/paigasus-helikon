@@ -216,6 +216,11 @@ impl BedrockModelBuilder {
     /// This takes highest precedence.  When a client is injected any
     /// `.region(…)` call is **ignored** (the client already has a region baked
     /// in) and `.sdk_config(…)` is not used to construct the client either.
+    ///
+    /// A client from `aws_sdk_bedrockruntime::Config::builder()` has no identity
+    /// cache in its config. The provider then cannot detect stale credentials,
+    /// and an `ExpiredToken*` error stays `Other`. Set `.identity_cache(..)` on
+    /// the config builder, as the crate README shows.
     pub fn client(mut self, c: Client) -> Self {
         self.client = Some(c);
         self
