@@ -122,9 +122,9 @@ pub(crate) fn parse_retry_after_ms(headers: &Headers) -> Option<u64> {
 /// `:exception-type` header. This function uses that header as a fallback.
 ///
 /// The payload code wins when it is present. It is the old behavior. Both
-/// sources name the same exception in every known case. Both values are
-/// trimmed. An empty value does not count. The first character is changed to
-/// uppercase, because the header uses lowerCamel names such as
+/// sources name the same exception in every known case. The function trims
+/// both values. An empty value does not count. The function changes the first
+/// character to uppercase, because the header uses lowerCamel names such as
 /// `throttlingException`. The result goes to [`classify`].
 ///
 /// Transport-level failures (`DispatchFailure`, `TimeoutError`,
@@ -184,8 +184,8 @@ fn exception_type_code(raw: &RawMessage) -> Option<String> {
     }
 }
 
-/// Change the first character to ASCII uppercase. Work on characters, not
-/// bytes, so a non-ASCII first character does not panic.
+/// Change the first character to ASCII uppercase. The function works on
+/// characters, not bytes, so a non-ASCII first character does not panic.
 fn normalize_code(code: &str) -> String {
     let mut chars = code.chars();
     match chars.next() {

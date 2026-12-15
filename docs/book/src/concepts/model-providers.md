@@ -408,7 +408,11 @@ Bedrock's validator without any manual schema adjustment.
 
 #### Throttling and quotas
 
-`ThrottlingException` gives `RateLimited`. `RetryingModel` retries it. `ServiceQuotaExceededException` is not mapped, so it gives `Other`. `RetryingModel` does not retry it. `AccessDeniedException` with the text `INVALID_PAYMENT_INSTRUMENT` gives `QuotaExceeded`. Each other `AccessDeniedException` gives `Refused`. `RetryingModel` retries neither. This mapping applies when the request is sent and in the stream. A stream exception uses its `:exception-type` header when the payload has no error code. `RetryingModel` retries a stream exception only when it comes before the first event. A stream exception has no `retry_after_ms`. A stream frame with `:message-type: error` gives `Transport`.
+`ThrottlingException` gives `RateLimited`. `RetryingModel` retries it. `ServiceQuotaExceededException` is not mapped, so it gives `Other`. `RetryingModel` does not retry it.
+
+`AccessDeniedException` with the text `INVALID_PAYMENT_INSTRUMENT` gives `QuotaExceeded`. Each other `AccessDeniedException` gives `Refused`. `RetryingModel` retries neither.
+
+This mapping applies when the request is sent and in the stream. A stream exception uses its `:exception-type` header when the payload has no error code. `RetryingModel` retries a stream exception only when it comes before the first `ModelEvent`, because Bedrock's `messageStart` gives none. A stream exception has no `retry_after_ms`. A stream frame with `:message-type: error` gives `Transport`. A modeled exception whose payload fails to decode also gives `Transport`, and `RetryingModel` retries `Transport`.
 
 #### Credentials and TLS
 
