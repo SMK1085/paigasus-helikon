@@ -24,9 +24,12 @@ The meta file holds `time`, `code` and `content-type` only.
 
 The record of the SMA-944 probe is in `docs/runbooks/bedrock-live-capture.md`.
 
-The script never prints credentials, response headers or error bodies. It
-prints the headers of the frames (the eventstream headers) and the payload
-keys, never the payload values.
+The script never prints credentials, response headers or error bodies. For
+each frame it prints all eventstream header names, but only the values of the
+four routing headers (`:message-type`, `:event-type`, `:exception-type` and
+`:content-type`). For another header it prints the value type and length. It
+prints the payload keys, never the payload values. The full frames stay in
+`r<i>.raw` for the redaction step.
 """
 
 import collections
@@ -51,22 +54,46 @@ SMOKE_REQUEST = {
 }
 
 
+ROUTING_HEADERS = (":message-type", ":event-type", ":exception-type", ":content-type")
+
+
+def safe_headers(headers):
+    """Keep the routing header values. Replace every other value with its type and length."""
+    shown = {}
+    for name, value in headers.items():
+        if name in ROUTING_HEADERS:
+            shown[name] = value
+        else:
+            shown[name] = f"<{type(value).__name__}, {len(str(value))} chars>"
+    return shown
+
+
 def read_frames(data):
-    """Return (frames, ok). A frame is (headers dict, payload keys list)."""
+    """Return (frames, ok, trailing).
+
+    A frame is (headers dict, payload keys list). `trailing` is the number of
+    bytes after the last whole frame. A value above 0 means a cut-off stream.
+    """
     frames = []
-    buf = EventStreamBuffer()
+    pos = 0
     try:
-        buf.add_data(data)
-        for event in buf:
-            try:
-                payload = json.loads(event.payload)
-                keys = sorted(payload) if isinstance(payload, dict) else ["<not an object>"]
-            except ValueError:
-                keys = ["<not json>"]
-            frames.append((dict(event.headers), keys))
+        while len(data) - pos >= 4:
+            total = int.from_bytes(data[pos:pos + 4], "big")
+            if total < 16 or pos + total > len(data):
+                break
+            buf = EventStreamBuffer()
+            buf.add_data(data[pos:pos + total])
+            for event in buf:
+                try:
+                    payload = json.loads(event.payload)
+                    keys = sorted(payload) if isinstance(payload, dict) else ["<not an object>"]
+                except ValueError:
+                    keys = ["<not json>"]
+                frames.append((dict(event.headers), keys))
+            pos += total
     except Exception:  # noqa: BLE001 - any decode error means "not eventstream"
-        return frames, False
-    return frames, bool(frames)
+        return frames, False, len(data) - pos
+    return frames, bool(frames), len(data) - pos
 
 
 def call(session_creds, region, url, model_body, out, name):
@@ -103,7 +130,9 @@ def summarize(name, result):
     """Print one summary line and the non-delta frame headers. Return stop seen."""
     code, data = result["code"], result["data"]
     print(f"{name}: {code} {len(data)} bytes", flush=True)
-    frames, ok = read_frames(data)
+    frames, ok, trailing = read_frames(data)
+    if trailing:
+        print(f"{name}: trailing {trailing} bytes after the last whole frame", flush=True)
     if not ok:
         print(f"{name}: not eventstream, {len(data)} bytes", flush=True)
         return False
@@ -115,7 +144,7 @@ def summarize(name, result):
             continue
         if headers.get(":event-type") == "messageStop":
             stop = True
-        print(f"{name}: headers {headers} payload-keys {keys}", flush=True)
+        print(f"{name}: headers {safe_headers(headers)} payload-keys {keys}", flush=True)
     return stop
 
 
@@ -128,6 +157,7 @@ def main():
     os.umask(0o077)
     out = os.environ.get("PROBE_OUT") or tempfile.mkdtemp(prefix="bedrock-probe-")
     os.makedirs(out, mode=0o700, exist_ok=True)
+    os.chmod(out, 0o700)
     profile = os.environ.get("AWS_PROFILE", "maip-dev-admin")
     region = os.environ.get("AWS_REGION", "eu-central-1")
     creds = botocore.session.Session(profile=profile).get_credentials()

@@ -15,7 +15,7 @@ show three facts:
 - the exact `:exception-type` value.
 
 No exception frame exists in the repo. Use this runbook to try again, or to
-capture a normal stream, without repeating the SMA-944 probe blind.
+capture a normal stream. Read the SMA-944 record below before you start.
 
 ## How to run
 
@@ -49,19 +49,24 @@ Each call writes `r<i>.raw` (the response bytes, for every HTTP status) and
 
 The script prints one summary line for each call. It also prints a count of the
 `:message-type` values, and the eventstream headers of every frame that is not
-a `contentBlockDelta` event. For these frames it prints the payload keys, not
-the values. If a body is not an eventstream, the script prints
-`not eventstream, <n> bytes` and no body.
+a `contentBlockDelta` event. For these frames it prints all header names, but
+only the values of `:message-type`, `:event-type`, `:exception-type` and
+`:content-type`. For another header it prints the value type and length. It
+prints the payload keys, not the values. The full frames stay in `r<i>.raw`.
+If a body is not an eventstream, the script prints `not eventstream, <n> bytes`
+and no body. If bytes remain after the last whole frame, the script prints
+`trailing <n> bytes`. This shows a cut-off stream.
 
-An exception frame has no `:event-type` header. The SDK decoder reads
-`:exception-type` for it (`parse_response_headers` in
+The SDK decoder does not read `:event-type` for an exception frame. It reads
+`:exception-type` (`parse_response_headers` in
 `aws-smithy-eventstream`). The headers of an `error` frame are not known,
 because no capture holds one. The script prints all headers, so you see
 which headers are present.
 
 `decode_frames` in `tests/provider-stream-conformance/src/eventstream.rs`
-panics on a frame without `:event-type`. Change it before an exception frame
-can become a fixture.
+panics on a frame without `:event-type`. A frame from `exception_frame` has
+none, and a real exception frame probably has none. Change `decode_frames`
+before an exception frame can become a fixture.
 
 ## Why not curl
 
@@ -77,7 +82,7 @@ Use botocore for a model ID that holds a colon (for example
 - botocore `SigV4Auth` got HTTP 200 for the same ID.
 - These 40 failed calls reached no model.
 
-curl is only history here. SMA-860 (2026-11-24) captured
+This runbook does not use curl. SMA-860 (2026-11-24) captured
 `zero_arg_tool_call.raw` with `curl --aws-sigv4` for a model ID with no colon.
 
 ## Before you commit a capture
@@ -85,7 +90,7 @@ curl is only history here. SMA-860 (2026-11-24) captured
 1. Search the body and every header file for account data. No hit is allowed:
 
    ```bash
-   grep -E -n 'arn:|[0-9]{12}|@|AKIA|ASIA|x-amzn-requestid' <files>
+   grep -E -i -a -n 'arn:|[0-9]{12}|@|AKIA|ASIA|x-amzn-requestid' <files>
    ```
 
 2. Never paste a 403 body or a header dump into the repo, into Linear or into

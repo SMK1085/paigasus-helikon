@@ -136,7 +136,7 @@ pub fn exception_frame(exception_type: &str, payload: &[u8]) -> Vec<u8> {
 ///
 /// Panics if a frame does not decode, if the input ends inside a frame, if
 /// bytes remain after the last whole frame, or if a frame has no `:event-type`
-/// header (an exception frame has none).
+/// header (a frame from [`exception_frame`] has none).
 pub fn decode_frames(raw: &[u8]) -> Vec<(String, Vec<u8>)> {
     use aws_smithy_eventstream::frame::{DecodedFrame, MessageFrameDecoder};
 

@@ -209,7 +209,7 @@ SMA-585 shows the risk. `responses_tool_call.txt` is a CAPTURED fixture, but the
 4. **No conformity edits.** Do not add, remove or reorder a line to make a fixture match a sibling fixture. If you must, record the edit under Changed.
 5. **Where the header goes.** An SSE fixture or other text fixture carries a `:` comment header. The header ends at the first `event:` or `data:` line, or at the first line that starts with `{` in a fixture with a JSON body. A format with no comment syntax records its provenance in the doc comment of the test that loads it. An inline wire helper in test code cites its source in the same way. A synthetic addition in a test script is allowed if its doc comment says that it is not captured, as the Gemini `done()` in `tests/provider-stream-conformance/tests/conformance.rs` does.
 
-Bedrock live captures, and the steps to remove account data before a capture is committed, are in `docs/runbooks/bedrock-live-capture.md`.
+Bedrock live captures, and the steps to remove account data before you commit a capture, are in `docs/runbooks/bedrock-live-capture.md`.
 
 ## Documentation site
 
