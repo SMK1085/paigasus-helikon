@@ -1,0 +1,43 @@
+<task-notification>
+<task-id>bscomz8by</task-id>
+<tool-use-id>toolu_01JgrfMb1DxZ2QCcnxsEfL8e</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-smaschek-dev-paigasus-paigasus-helikon/80b51b68-fceb-4454-b618-e9ae1b04aa8c/tasks/bscomz8by.output</output-file>
+<status>completed</status>
+<summary>Background command "Wait in the background for the CodeRabbit review" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>by8tsmzdi</task-id>
+<tool-use-id>toolu_013cz7HuaqDfimv8HxUE8p6U</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-smaschek-dev-paigasus-paigasus-helikon/80b51b68-fceb-4454-b618-e9ae1b04aa8c/tasks/by8tsmzdi.output</output-file>
+<status>completed</status>
+<summary>Background command "Wait in the background for all required CI checks" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+check if we have linear issues so we don't create duplicates
+
+---
+
+yes
+
+---
+
+okay start ab opus subagent for each that drives the ticket through the feature pipeline
+
+---
+
+merge the PR with --admin
+
+---
+
+<task-notification>
+<task-id>bhlhbyd9z</task-id>
+<tool-use-id>toolu_01TfYvefroGGPJkZvwf77dDQ</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-smaschek-dev-paigasus-paigasus-helikon/80b51b68-fceb-4454-b618-e9ae1b04aa8c/tasks/bhlhbyd9z.output</output-file>
+<status>completed</status>
+<summary>Background command "Wait in the background for the release-plz run on main" completed (exit code 0)</summary>
+</task-notification>

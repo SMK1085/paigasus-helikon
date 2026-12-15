@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01DxcpWakKAYQfMAwjwngbas",
+  "agent_id": "a0e7823f03a4cecfb",
+  "task_description": "Pipeline driver for SMA-946",
+  "token_usage": {
+    "input_tokens": 58,
+    "cache_creation_tokens": 121481,
+    "cache_read_tokens": 2715773,
+    "output_tokens": 19293,
+    "api_call_count": 28
+  },
+  "started_at": "2026-12-15T19:48:33.920864+01:00",
+  "completed_at": "2026-12-15T19:53:30.969102+01:00"
+}
