@@ -27,7 +27,6 @@ pub(crate) struct StaleIdentityProbe {
 
 impl StaleIdentityProbe {
     /// Wraps `inner`. The flag starts unset.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn new(inner: SharedIdentityCache) -> Self {
         Self {
             inner,
@@ -37,7 +36,6 @@ impl StaleIdentityProbe {
 
     /// Returns a handle to the flag. It is `true` after the cache served an
     /// expired identity with the `StaticStabilityEligible` marker.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn served_expired(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.served_expired)
     }

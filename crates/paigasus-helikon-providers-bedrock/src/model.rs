@@ -4,6 +4,7 @@
 //! and the `BoxStream` returned by `invoke` can be `'static + Send`.
 
 use std::future::Future;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use async_stream::stream;
@@ -18,6 +19,7 @@ use aws_sdk_bedrockruntime::Client;
 use aws_smithy_types::Document;
 
 use crate::builder::Config;
+use crate::credential_source::StaleIdentityProbe;
 use crate::document::value_to_document;
 use crate::error::{map_stream_error, send_failure, SendFailure};
 use crate::fallback::{send_with_fallback, Sent};
@@ -48,7 +50,8 @@ fn additional_fields(p: &PreparedConverse) -> Option<Document> {
 /// Send one `ConverseStream` request.
 ///
 /// The error keeps the flag that tells the fallback whether the service
-/// rejected a forced tool choice.
+/// rejected a forced tool choice. Each call has its own probe, so the
+/// fallback send does not share the stale identity flag of the first send.
 fn send_converse_stream(
     client: &Client,
     p: PreparedConverse,
@@ -67,9 +70,34 @@ fn send_converse_stream(
         .set_inference_config(p.inference_config)
         .set_output_config(p.output_config)
         .set_additional_model_request_fields(additional);
+    let probe = client
+        .config()
+        .identity_cache()
+        .map(StaleIdentityProbe::new);
+    let flag = probe.as_ref().map(StaleIdentityProbe::served_expired);
     // fluent.send() returns SdkError<_, HttpResponse>, so send_failure can
     // read the Retry-After header.
-    async move { fluent.send().await.map_err(|e| send_failure(e, false)) }
+    async move {
+        let result = match probe {
+            Some(probe) => {
+                fluent
+                    .customize()
+                    .config_override(
+                        aws_sdk_bedrockruntime::Config::builder().identity_cache(probe),
+                    )
+                    .send()
+                    .await
+            }
+            None => {
+                tracing::debug!(
+                    target: "paigasus::bedrock::credentials",
+                    "the client config has no identity cache; stale credential detection is off"
+                );
+                fluent.send().await
+            }
+        };
+        result.map_err(|e| send_failure(e, flag.is_some_and(|f| f.load(Ordering::SeqCst))))
+    }
 }
 
 // ── Model impl ────────────────────────────────────────────────────────────────
