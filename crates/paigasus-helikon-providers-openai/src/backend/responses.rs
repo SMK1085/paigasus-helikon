@@ -366,9 +366,12 @@ fn translate_tool_choice(tc: &ToolChoice) -> ToolChoiceParam {
 ///   `crates/paigasus-helikon-providers-openai/tests/fixtures/responses_tool_call.txt`),
 ///   so `status` alone cannot distinguish the two cases.
 /// - `response.incomplete` → `Usage` + `Finish` per `incomplete_details.reason`
-///   - `"max_output_tokens"` → `Finish { Length }`
 ///   - `"content_filter"` → `Finish { ContentFilter }`
-///   - other → `Finish { Other(reason) }`
+///   - every other reason (`"max_output_tokens"`, `"max_messages"`,
+///     `"steered"`, an unknown value) and a null reason, whatever the
+///     `status` → `Finish { Length }` (SMA-880). The event says the response
+///     did not end normally, so the arm fails closed and never reports
+///     `ToolCalls`, `Stop` or `Other`. See `incomplete_finish`.
 /// - `response.failed` → `Err(ModelError)` on the outer stream
 /// - `error` → `Err(ModelError)` on the outer stream
 ///
@@ -438,7 +441,8 @@ pub(crate) struct ResponsesTranslator {
     /// returns `None` for *before* registering. So this map is not guaranteed to
     /// hold every function call in `response.output`, and `response.completed`'s
     /// `has_tool_calls` reads `emitted_items` instead, evaluated after that sweep;
-    /// the `response.incomplete` arm still reads this map, unchanged by SMA-562.
+    /// the `response.incomplete` arm does not read this map: since SMA-880 it
+    /// resolves its finish reason from `incomplete_details.reason` alone.
     item_to_call: HashMap<String, (String, String)>,
     /// Buffered argument deltas that arrived (via `function_call_arguments.delta`)
     /// before `output_item.added` registered the corresponding `item_id` mapping.
@@ -1174,12 +1178,13 @@ impl ResponsesTranslator {
                     .incomplete_details
                     .as_ref()
                     .map(|d| d.reason.as_str());
+                let resolved = incomplete_finish(reason, &e.response.status);
                 self.warn_unresolved_pending();
                 Ok(terminal_events(
                     e.response.usage,
                     e.response.status,
-                    reason,
-                    !self.item_to_call.is_empty(),
+                    Some(resolved),
+                    false,
                 ))
             }
 
@@ -1245,14 +1250,41 @@ impl ResponsesTranslator {
     }
 }
 
+/// Resolve the finish reason of a `response.incomplete` event (SMA-880).
+///
+/// `content_filter` gives `ContentFilter`. Every other `reason` (including
+/// `max_output_tokens`, `max_messages`, `steered`, an unknown value and the
+/// empty string) gives `Length`. A null `reason` gives `Length` for every
+/// `status`. The event says the response did not end normally, so the
+/// mapping fails closed: core refuses tool calls under `Length`, and the
+/// result never depends on whether a tool call was seen.
+fn incomplete_finish(reason: Option<&str>, status: &Status) -> FinishReason {
+    match reason {
+        Some("content_filter") => return FinishReason::ContentFilter,
+        Some("max_output_tokens") => {}
+        Some(raw) => tracing::warn!(
+            target: "paigasus::openai::responses",
+            reason = %SafeType::new(raw),
+            "response.incomplete with an unexpected reason; reporting Length"
+        ),
+        None if !matches!(status, Status::Incomplete) => tracing::warn!(
+            target: "paigasus::openai::responses",
+            status = ?status,
+            "response.incomplete with an unexpected status; reporting Length"
+        ),
+        None => {}
+    }
+    FinishReason::Length
+}
+
 /// Build the terminal `[Usage, Finish]` event pair from a response's
-/// usage snapshot, status, optional `incomplete_details.reason` string, and
+/// usage snapshot, status, an optional already-resolved finish reason, and
 /// whether the response produced any tool calls.
 ///
-/// When `incomplete_reason` is `Some`, it overrides the status-based mapping:
-/// - `"max_output_tokens"` → `Finish { Length }`
-/// - `"content_filter"` → `Finish { ContentFilter }`
-/// - other string → `Finish { Other(reason) }`
+/// When `resolved` is `Some(r)`, the `Finish` reason is `r` and `status` and
+/// `has_tool_calls` are ignored. The `response.incomplete` arm passes
+/// `Some(incomplete_finish(..))`. When `resolved` is `None` (the
+/// `response.completed` arm), the status-based mapping applies.
 ///
 /// `has_tool_calls` only affects the `Status::Completed` arm of the
 /// status-based mapping: real traffic confirms a turn whose sole output is a
@@ -1260,13 +1292,12 @@ impl ResponsesTranslator {
 /// `incomplete_details: null` (see
 /// `crates/paigasus-helikon-providers-openai/tests/fixtures/responses_tool_call.txt`),
 /// so `status` alone cannot tell a tool-call turn from an ordinary text
-/// completion. The `ResponseIncomplete` caller passes `!item_to_call.is_empty()`
-/// to resolve that; the `ResponseCompleted` caller passes
-/// `!emitted_items.is_empty()` instead, evaluated after reconciling against
-/// `response.output` — the two differ because that reconciliation step can
-/// register a call into `item_to_call` (via `output_item.added`) that it never
-/// actually emits (e.g. an item later found to be `Incomplete`), so only
-/// `emitted_items` is guaranteed to track what was emitted (SMA-562).
+/// completion. The `ResponseCompleted` caller passes
+/// `!emitted_items.is_empty()`, evaluated after reconciling against
+/// `response.output`: that reconciliation step can register a call into
+/// `item_to_call` (via `output_item.added`) that it never actually emits
+/// (e.g. an item later found to be `Incomplete`), so only `emitted_items` is
+/// guaranteed to track what was emitted (SMA-562).
 /// Every other status arm ignores it, matching every other subject in the
 /// stream conformance suite, which distinguish `ToolCalls` from `Stop` only
 /// on the natural-completion path.
@@ -1279,7 +1310,7 @@ impl ResponsesTranslator {
 fn terminal_events(
     usage: Option<ResponseUsage>,
     status: Status,
-    incomplete_reason: Option<&str>,
+    resolved: Option<FinishReason>,
     has_tool_calls: bool,
 ) -> Vec<ModelEvent> {
     let mut out = Vec::new();
@@ -1297,12 +1328,8 @@ fn terminal_events(
         });
     }
 
-    let reason = if let Some(r) = incomplete_reason {
-        match r {
-            "max_output_tokens" => FinishReason::Length,
-            "content_filter" => FinishReason::ContentFilter,
-            other => FinishReason::Other(other.to_owned()),
-        }
+    let reason = if let Some(r) = resolved {
+        r
     } else {
         match status {
             Status::Completed if has_tool_calls => FinishReason::ToolCalls,
@@ -1635,6 +1662,130 @@ mod tests {
         }
     }
 
+    /// SMA-880: every reason except `content_filter` gives `Length`.
+    #[test]
+    fn incomplete_finish_maps_every_reason_per_spec() {
+        for (reason, want) in [
+            ("max_output_tokens", FinishReason::Length),
+            ("content_filter", FinishReason::ContentFilter),
+            ("max_messages", FinishReason::Length),
+            ("steered", FinishReason::Length),
+            ("some_future_reason", FinishReason::Length),
+            ("", FinishReason::Length),
+        ] {
+            assert_eq!(
+                incomplete_finish(Some(reason), &Status::Incomplete),
+                want,
+                "reason {reason:?}"
+            );
+        }
+    }
+
+    /// A null reason after an EMITTED tool call gives `Length` for every
+    /// status. Before SMA-880, `completed` gave `ToolCalls` and `failed`
+    /// gave `Other("failed")`.
+    #[test]
+    fn incomplete_with_null_reason_gives_length_for_every_status() {
+        let mut bad: Vec<String> = Vec::new();
+        for status in [
+            "completed",
+            "failed",
+            "in_progress",
+            "cancelled",
+            "queued",
+            "incomplete",
+        ] {
+            let mut t = ResponsesTranslator::new();
+            let first = t
+                .consume(done_event(
+                    "fc_1",
+                    "call_1",
+                    "get_weather",
+                    r#"{"city":"Berlin"}"#,
+                ))
+                .unwrap();
+            if !first
+                .iter()
+                .any(|e| matches!(e, ModelEvent::ToolCallDelta { .. }))
+            {
+                bad.push(format!("status {status}: tool call not emitted"));
+            }
+            let evs = t.consume(incomplete_event_with(status, "null")).unwrap();
+            if !matches!(
+                evs.as_slice(),
+                [
+                    ModelEvent::Usage { .. },
+                    ModelEvent::Finish {
+                        reason: FinishReason::Length
+                    }
+                ]
+            ) {
+                bad.push(format!("status {status}: got {evs:?}"));
+            }
+        }
+        assert!(
+            bad.is_empty(),
+            "{} status row(s) failed:\n{}",
+            bad.len(),
+            bad.join("\n")
+        );
+    }
+
+    #[test]
+    fn incomplete_with_unknown_reason_after_tool_call_gives_length() {
+        let mut t = ResponsesTranslator::new();
+        t.consume(done_event(
+            "fc_1",
+            "call_1",
+            "get_weather",
+            r#"{"city":"Berlin"}"#,
+        ))
+        .unwrap();
+        let evs = t
+            .consume(incomplete_event_with(
+                "incomplete",
+                r#"{"reason":"some_future_reason"}"#,
+            ))
+            .unwrap();
+        assert!(
+            matches!(
+                evs.last(),
+                Some(ModelEvent::Finish {
+                    reason: FinishReason::Length
+                })
+            ),
+            "got {evs:?}"
+        );
+    }
+
+    /// A call registered only by `output_item.added` is never emitted.
+    #[test]
+    fn incomplete_with_unknown_reason_after_added_only_gives_length_and_no_delta() {
+        let mut t = ResponsesTranslator::new();
+        let first = t
+            .consume(added_event("fc_1", "call_1", "get_weather"))
+            .unwrap();
+        let evs = t
+            .consume(incomplete_event_with(
+                "incomplete",
+                r#"{"reason":"some_future_reason"}"#,
+            ))
+            .unwrap();
+        assert!(!first
+            .iter()
+            .chain(evs.iter())
+            .any(|e| matches!(e, ModelEvent::ToolCallDelta { .. })));
+        assert!(
+            matches!(
+                evs.last(),
+                Some(ModelEvent::Finish {
+                    reason: FinishReason::Length
+                })
+            ),
+            "got {evs:?}"
+        );
+    }
+
     /// A nonzero `input_tokens_details.cache_write_tokens` must reach the
     /// emitted `Usage` as `cache_creation_input_tokens`; a negative value
     /// (outside the core field's range) maps to `None`.
@@ -1672,9 +1823,9 @@ mod tests {
     /// `status: "completed"` on the wire — confirmed against real traffic,
     /// see `tests/fixtures/responses_tool_call.txt` — so `Status::Completed`
     /// alone cannot distinguish an ordinary text stop from a tool-call turn;
-    /// `has_tool_calls` is what the caller threads in — from `item_to_call` for
-    /// the `response.incomplete` arm, or from `emitted_items` (evaluated after
-    /// reconciling against `response.output`) for `response.completed` (SMA-562).
+    /// `has_tool_calls` is what the `response.completed` arm threads in, from
+    /// `emitted_items` evaluated after reconciling against `response.output`
+    /// (SMA-562). The `response.incomplete` arm does not use it (SMA-880).
     #[test]
     fn terminal_events_completed_with_tool_calls_maps_to_tool_calls() {
         let events = terminal_events(Some(usage()), Status::Completed, None, true);
@@ -1707,17 +1858,16 @@ mod tests {
         );
     }
 
-    /// `has_tool_calls` must only steer the `Status::Completed` arm. The
-    /// `incomplete_details.reason` override path ignores it entirely — a
-    /// truncated-by-length turn stays `Length` even if it happened to carry a
-    /// tool call, matching the approved shape ("leaving every other arm
-    /// as-is").
+    /// `has_tool_calls` must only steer the `Status::Completed` arm of the
+    /// status-based mapping. A `resolved` reason (the `response.incomplete`
+    /// path) ignores it entirely: a `Length` turn stays `Length` even if it
+    /// carried a tool call (SMA-880).
     #[test]
     fn terminal_events_incomplete_reason_ignores_has_tool_calls() {
         let events = terminal_events(
             Some(usage()),
             Status::Incomplete,
-            Some("max_output_tokens"),
+            Some(FinishReason::Length),
             true,
         );
         assert!(
@@ -1731,8 +1881,9 @@ mod tests {
         );
     }
 
-    /// Same guard as above for the plain `Status`-based mapping's other arms:
-    /// `has_tool_calls` must not leak into `Failed`/`Cancelled`/etc.
+    /// Same guard for the status-based mapping (the `response.completed` arm
+    /// passes `None` for `resolved`): `has_tool_calls` must not leak into
+    /// `Failed`/`Cancelled`/etc.
     #[test]
     fn terminal_events_failed_status_ignores_has_tool_calls() {
         let events = terminal_events(Some(usage()), Status::Failed, None, true);
@@ -1872,9 +2023,9 @@ mod tests {
         );
         assert!(
             t.item_to_call.is_empty(),
-            "an incomplete item must not register into item_to_call, since the \
-             response.incomplete arm's has_tool_calls check still reads this map \
-             directly and would otherwise report ToolCalls with nothing emitted"
+            "an Incomplete item is never registered into item_to_call, so \
+             later deltas for it cannot be emitted; emitted_items, not \
+             item_to_call, tracks what was emitted"
         );
     }
 
@@ -1932,9 +2083,9 @@ mod tests {
     /// SMA-562 §3 — the shape the ticket literally reports, and the reason
     /// `output_item.done` alone is not the fix: `output_item.added` registers
     /// the call into `item_to_call`, no argument deltas stream, and NO
-    /// `output_item.done` arrives. `terminal_events` sees a non-empty
-    /// `item_to_call` and reports `ToolCalls` for a call that was never
-    /// emitted.
+    /// `output_item.done` arrives. A terminal step that read the
+    /// non-empty `item_to_call` would report `ToolCalls` for a call that was
+    /// never emitted. The completed arm now reads `emitted_items` instead.
     ///
     /// This sequence is SYNTHETIC. §2.1's captures could not produce it — a
     /// zero-argument tool streams one `"{}"` delta on every model tried — so
@@ -2511,6 +2662,64 @@ mod tests {
             .collect()
     }
 
+    /// The warns that `incomplete_finish` logged on this thread.
+    fn incomplete_warns() -> Vec<String> {
+        crate::test_tracing::captured()
+            .into_iter()
+            .filter(|(t, f)| {
+                t == "paigasus::openai::responses" && f.contains("response.incomplete")
+            })
+            .map(|(_, f)| f)
+            .collect()
+    }
+
+    #[test]
+    fn incomplete_unknown_reason_warns_with_the_reason() {
+        crate::test_tracing::start();
+        incomplete_finish(Some("some_future_reason"), &Status::Incomplete);
+        let w = incomplete_warns();
+        assert_eq!(w.len(), 1, "got {w:?}");
+        assert!(w[0].contains("some_future_reason"), "got {w:?}");
+    }
+
+    #[test]
+    fn incomplete_unsafe_reason_warns_invalid_not_the_text() {
+        let long_utf8 = "\u{fc}".repeat(40); // 80 bytes, multi-byte
+        for raw in ["SMA880_SENTINEL Not Safe", "", long_utf8.as_str()] {
+            crate::test_tracing::start();
+            incomplete_finish(Some(raw), &Status::Incomplete);
+            let w = incomplete_warns();
+            assert_eq!(w.len(), 1, "raw {raw:?}: got {w:?}");
+            assert!(w[0].contains("invalid"), "raw {raw:?}: got {w:?}");
+            assert!(
+                !w[0].contains("SMA880_SENTINEL") && !w[0].contains('\u{fc}'),
+                "raw {raw:?}: got {w:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn incomplete_null_reason_with_odd_status_warns_with_the_status() {
+        crate::test_tracing::start();
+        incomplete_finish(None, &Status::Failed);
+        let w = incomplete_warns();
+        assert_eq!(w.len(), 1, "got {w:?}");
+        assert!(w[0].to_lowercase().contains("failed"), "got {w:?}");
+    }
+
+    #[test]
+    fn incomplete_expected_values_do_not_warn() {
+        for reason in [Some("max_output_tokens"), Some("content_filter"), None] {
+            crate::test_tracing::start();
+            incomplete_finish(reason, &Status::Incomplete);
+            assert!(
+                incomplete_warns().is_empty(),
+                "{reason:?}: got {:?}",
+                incomplete_warns()
+            );
+        }
+    }
+
     #[test]
     fn completed_with_orphans_warns_once() {
         crate::test_tracing::start();
@@ -2687,6 +2896,14 @@ mod tests {
         event_from_json(
             r#"{"type":"error","sequence_number":3,"code":"server_error","message":"late error","param":null}"#,
         )
+    }
+
+    /// Like `incomplete_event`, with a chosen `status` and raw JSON for
+    /// `incomplete_details` (`"null"` or `{"reason":"x"}`).
+    fn incomplete_event_with(status: &str, details: &str) -> ResponseStreamEvent {
+        event_from_json(&format!(
+            r#"{{"type":"response.incomplete","sequence_number":2,"response":{{"id":"resp_02","object":"response","created_at":1,"model":"gpt-5","output":[],"status":"{status}","incomplete_details":{details},"usage":{{"input_tokens":10,"output_tokens":50,"input_tokens_details":{{"cached_tokens":0}},"output_tokens_details":{{"reasoning_tokens":0}},"total_tokens":60}}}}}}"#
+        ))
     }
 
     fn incomplete_event() -> ResponseStreamEvent {

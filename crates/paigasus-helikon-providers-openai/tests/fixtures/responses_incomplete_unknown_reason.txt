@@ -1,0 +1,23 @@
+: Provenance: HAND-AUTHORED under SMA-880, not captured from the wire.
+: The `function_call` events (`output_item.added`,
+: `function_call_arguments.delta`, `output_item.done`) take their shape from
+: `responses_tool_call.txt` (CAPTURED, 2026-08-20), without the `obfuscation`
+: field. The `response.incomplete` event takes its shape and its usage block
+: from `responses_incomplete_length.txt`.
+:
+: The reason `some_future_reason` is invented. It stands for a reason that
+: this SDK does not know. The stream carries one text delta and one complete
+: tool call before the terminal event.
+:
+: The stream ends on the terminal event, with no `data: [DONE]` sentinel.
+
+data: {"type":"response.output_text.delta","sequence_number":1,"item_id":"msg_01","output_index":0,"content_index":0,"delta":"checking"}
+
+data: {"type":"response.output_item.added","sequence_number":2,"output_index":1,"item":{"type":"function_call","id":"fc_01","status":"in_progress","arguments":"","call_id":"call_01","name":"get_weather"}}
+
+data: {"type":"response.function_call_arguments.delta","sequence_number":3,"item_id":"fc_01","output_index":1,"delta":"{\"city\":\"Berlin\"}"}
+
+data: {"type":"response.output_item.done","sequence_number":4,"output_index":1,"item":{"type":"function_call","id":"fc_01","status":"completed","arguments":"{\"city\":\"Berlin\"}","call_id":"call_01","name":"get_weather"}}
+
+data: {"type":"response.incomplete","sequence_number":5,"response":{"id":"resp_03","object":"response","created_at":1,"model":"gpt-5","output":[],"status":"incomplete","incomplete_details":{"reason":"some_future_reason"},"usage":{"input_tokens":10,"output_tokens":50,"input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":0},"total_tokens":60}}}
+
