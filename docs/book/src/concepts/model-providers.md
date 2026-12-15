@@ -453,7 +453,7 @@ in the AWS reference.
 > Model ids are illustrative — swap them for any model your account can reach
 > if the provider rejects the id.
 
-Bedrock uses provider tool types for Claude models. It sends the typed entry for a tool that declares a `memory_*` type for the `anthropic` provider. Other models and other types get the generic schema. Call `native_tool_types(false)` on the builder to send the generic schema for every tool. With the typed memory tool and a `JsonSchema` response format, a Claude model on the native output path (for example Claude Sonnet 5.5) can write a memory note before it answers. The turn then ends with a tool call and no JSON answer. The agent loop runs the call and gets the answer in the next turn. See [Provider tool types](./tools.md#provider-tool-types).
+Bedrock uses provider tool types for Claude models. It sends the typed entry for a tool that declares a `memory_*` type for the `anthropic` provider. Other models and other types get the generic schema. Call `native_tool_types(false)` on the builder to send the generic schema for every tool. With the typed memory tool and a `JsonSchema` response format, a Claude model on the native output path (for example Claude Sonnet 5.5) can write a memory note before it answers. The turn then ends with a tool call and no JSON answer. The agent loop runs the call and sends the next turn, until the model answers. See [Provider tool types](./tools.md#provider-tool-types).
 
 ### Gemini — `paigasus-helikon-providers-gemini`
 
