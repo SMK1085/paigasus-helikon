@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "5cda9612d531",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-947-bedrock-an-expired-token-during-a-credential",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-bedrock/src/credential_refresh.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/5c/da9612d531/0/metadata.json",
+      "transcript": "/5c/da9612d531/0/full.jsonl",
+      "compact_transcript": "/5c/da9612d531/0/transcript.jsonl",
+      "content_hash": "/5c/da9612d531/0/content_hash.txt",
+      "prompt": "/5c/da9612d531/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 0,
+    "api_call_count": 0,
+    "subagent_tokens": {
+      "input_tokens": 148,
+      "cache_creation_tokens": 324420,
+      "cache_read_tokens": 8637542,
+      "output_tokens": 46503,
+      "api_call_count": 71
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 226,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 4,
+      "credentialed_uri": 0,
+      "entropy": 222,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
