@@ -5,7 +5,7 @@
 mod common;
 
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -1269,6 +1269,245 @@ async fn chained_deferral_resumes_twice() {
     for r in model.requests() {
         assert_tool_calls_paired(&r.messages);
     }
+}
+
+// ── SMA-874: one `ToolContext` for each resumed call ────────────────────────
+
+const TEN_S: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Defers every call, whatever the tool.
+struct DeferAll;
+
+#[async_trait]
+impl PermissionPolicy<()> for DeferAll {
+    async fn check(
+        &self,
+        _ctx: &RunContext<()>,
+        _tool: &str,
+        _args: &serde_json::Value,
+    ) -> PermissionDecision {
+        PermissionDecision::Defer {
+            prompt: "approve?".to_owned(),
+        }
+    }
+}
+
+/// Cancels its own `ToolContext` token.
+struct SelfCancelTool {
+    schema: serde_json::Value,
+}
+
+#[async_trait]
+impl Tool<()> for SelfCancelTool {
+    fn name(&self) -> &str {
+        "self_cancel"
+    }
+    fn description(&self) -> &str {
+        "cancels its own token"
+    }
+    fn schema(&self) -> &serde_json::Value {
+        &self.schema
+    }
+    async fn invoke(
+        &self,
+        ctx: &ToolContext<()>,
+        _args: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        ctx.cancel().cancel();
+        Ok(ToolOutput::new(serde_json::json!({"ok": true})))
+    }
+}
+
+/// Records whether its own `ToolContext` token is cancelled when it runs.
+struct TokenProbe {
+    schema: serde_json::Value,
+    seen: Mutex<Option<bool>>,
+}
+
+#[async_trait]
+impl Tool<()> for TokenProbe {
+    fn name(&self) -> &str {
+        "probe"
+    }
+    fn description(&self) -> &str {
+        "records its token state"
+    }
+    fn schema(&self) -> &serde_json::Value {
+        &self.schema
+    }
+    async fn invoke(
+        &self,
+        ctx: &ToolContext<()>,
+        _args: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        *self.seen.lock().unwrap() = Some(ctx.cancel().is_cancelled());
+        Ok(ToolOutput::new(serde_json::json!({"ok": true})))
+    }
+}
+
+/// Waits for its own token to be cancelled.
+struct WaitForCancel {
+    schema: serde_json::Value,
+    started: Arc<AtomicBool>,
+    woke: Arc<AtomicBool>,
+}
+
+#[async_trait]
+impl Tool<()> for WaitForCancel {
+    fn name(&self) -> &str {
+        "wait"
+    }
+    fn description(&self) -> &str {
+        "waits for its token"
+    }
+    fn schema(&self) -> &serde_json::Value {
+        &self.schema
+    }
+    async fn invoke(
+        &self,
+        ctx: &ToolContext<()>,
+        _args: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        self.started.store(true, Ordering::SeqCst);
+        ctx.cancel().cancelled().await;
+        self.woke.store(true, Ordering::SeqCst);
+        Ok(ToolOutput::new(serde_json::json!({"ok": true})))
+    }
+}
+
+fn named_call_turn(calls: &[(&str, &str)]) -> Vec<ModelEvent> {
+    let mut turn: Vec<ModelEvent> = calls
+        .iter()
+        .map(|(id, name)| ModelEvent::ToolCallDelta {
+            call_id: (*id).to_owned(),
+            name: Some((*name).to_owned()),
+            args_delta: "{}".to_owned(),
+        })
+        .collect();
+    turn.push(ModelEvent::Finish {
+        reason: FinishReason::ToolCalls,
+    });
+    turn
+}
+
+/// Defer `calls` (all of them) into a new session with `tools`.
+async fn defer_all_into_session(
+    calls: &[(&str, &str)],
+    tools: &[Arc<dyn Tool<()>>],
+) -> Arc<MemorySession> {
+    let session = Arc::new(MemorySession::new());
+    let mut b = LlmAgent::builder::<()>()
+        .name("root")
+        .shared_model(RequestLog::with_scripts(vec![named_call_turn(calls)]));
+    for t in tools {
+        b = b.shared_tool(Arc::clone(t));
+    }
+    let agent = b.build();
+    let ctx = RunContext::ephemeral(())
+        .with_session(session.clone())
+        .with_permission_policy(Arc::new(DeferAll))
+        .with_deferred_tool_calls(true);
+    let result = tokio::time::timeout(TEN_S, run(&agent, ctx, user("go")))
+        .await
+        .expect("the deferring run did not hang")
+        .expect("the deferring run succeeds");
+    assert!(
+        matches!(&result.stop_reason, StopReason::Deferred { calls: c } if c.len() == calls.len()),
+        "{:?}",
+        result.stop_reason
+    );
+    session
+}
+
+/// SMA-874: a resumed call has its own token. A sibling does not see the
+/// cancel of an earlier call. A limit of 1 runs `c0` to its end before `c1`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resumed_sibling_does_not_see_a_tool_cancel() {
+    let probe = Arc::new(TokenProbe {
+        schema: serde_json::json!({"type": "object"}),
+        seen: Mutex::new(None),
+    });
+    let tools: Vec<Arc<dyn Tool<()>>> = vec![
+        Arc::new(SelfCancelTool {
+            schema: serde_json::json!({"type": "object"}),
+        }),
+        probe.clone(),
+    ];
+    let session = defer_all_into_session(&[("c0", "self_cancel"), ("c1", "probe")], &tools).await;
+    let mut b = LlmAgent::builder::<()>()
+        .name("root")
+        .shared_model(RequestLog::with_scripts(vec![text_turn("done")]));
+    for t in &tools {
+        b = b.shared_tool(Arc::clone(t));
+    }
+    let agent = b.build();
+    let input = resolve_all(&session, ToolResolution::Approved).await;
+    let ctx = RunContext::ephemeral(())
+        .with_session(session.clone())
+        .with_deferred_tool_calls(true);
+    let r = tokio::time::timeout(
+        TEN_S,
+        TokioRunner.run(
+            &agent,
+            ctx,
+            input,
+            RunConfig::new().with_parallel_tool_call_limit(NonZeroUsize::new(1).unwrap()),
+        ),
+    )
+    .await
+    .expect("the resume did not hang")
+    .expect("the resumed run completes");
+    assert_eq!(r.stop_reason, StopReason::Completed);
+    assert_eq!(
+        *probe.seen.lock().unwrap(),
+        Some(false),
+        "the resumed sibling saw the tool's cancel"
+    );
+}
+
+/// SMA-874: a run cancel still reaches the token of a resumed, running call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn run_cancel_reaches_a_resumed_call_token() {
+    let started = Arc::new(AtomicBool::new(false));
+    let woke = Arc::new(AtomicBool::new(false));
+    let tools: Vec<Arc<dyn Tool<()>>> = vec![Arc::new(WaitForCancel {
+        schema: serde_json::json!({"type": "object"}),
+        started: started.clone(),
+        woke: woke.clone(),
+    })];
+    let session = defer_all_into_session(&[("c0", "wait")], &tools).await;
+    let agent = LlmAgent::builder::<()>()
+        .name("root")
+        .shared_model(RequestLog::with_scripts(vec![text_turn("never")]))
+        .shared_tool(Arc::clone(&tools[0]))
+        .build();
+    let input = resolve_all(&session, ToolResolution::Approved).await;
+    let token = CancellationToken::new();
+    let ctx = RunContext::ephemeral(())
+        .with_session(session.clone())
+        .with_deferred_tool_calls(true)
+        .with_cancel(token.clone());
+    let canceller = {
+        let started = started.clone();
+        tokio::spawn(async move {
+            while !started.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+            token.cancel();
+        })
+    };
+    let result = tokio::time::timeout(TEN_S, run(&agent, ctx, input))
+        .await
+        .expect("the resume did not hang");
+    tokio::time::timeout(TEN_S, canceller)
+        .await
+        .expect("canceller did not hang")
+        .unwrap();
+    assert!(matches!(result, Err(RunError::Cancelled)), "{result:?}");
+    assert!(
+        woke.load(Ordering::SeqCst),
+        "the resumed call token did not see the run cancel"
+    );
 }
 
 #[tokio::test]
