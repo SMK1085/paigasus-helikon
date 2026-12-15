@@ -1,0 +1,1 @@
+I had the entire CLI update @.claude/settings.json, create a PR and merge it
