@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A stream exception whose payload has no error code now maps by its `:exception-type` header. Before, it gave `Other`.
+- `ExpiredToken` or `ExpiredTokenException` gives `Transport` again when the SDK sent refreshable credentials that were already expired. `RetryingModel` retries it.
 
 ### Upgrade notes
 
@@ -19,11 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `RetryingModel` now retries an in-stream `throttlingException`, `serviceUnavailableException`, `internalServerException` or `modelStreamErrorException`. It retries only when the error comes before the first `ModelEvent`. This can send more requests.
 - `from_env` and `from_env_with_region` now use AWS SDK behavior version `v2026_12_14`. This version turns on a new identity cache. An `SdkConfig` or client that you pass keeps its own behavior version. `BehaviorVersion::latest()` is now `v2026_12_14`, so users of `latest()` also get the new cache.
 - The new cache applies to IMDS, the ECS/container endpoint, SSO, web identity and assume role. It does not apply to environment variables, static keys or `credential_process`. For these sources, the cache refreshes the credentials 5, 15 or 60 minutes before they expire. Before, the refresh started about 10 seconds before expiry.
-- When a refresh fails for a temporary reason, the SDK continues to use the cached credentials, also after they expire. Bedrock can then reject them with `ExpiredToken` or `ExpiredTokenException`. The provider returns `ModelError::Other`, and `RetryingModel` does not retry it. Before, the provider returned `ModelError::Transport`, which `RetryingModel` retries. This does not apply to IMDS. The error can continue for up to about 90 seconds after the source is available again.
+- When a refresh fails for a temporary reason, the SDK continues to use the cached credentials, also after they expire. Bedrock can then reject them with `ExpiredToken` or `ExpiredTokenException`. The provider returns `ModelError::Transport`, and `RetryingModel` retries it. This includes IMDS. The error can continue for up to about 90 seconds after the source is available again.
 - When a refresh fails permanently, for example a denied assume role, the request fails at once, also when the cached credentials are still valid. Because the refresh now starts up to 60 minutes before expiry, this failure can come earlier than before.
 - When Bedrock returns `ExpiredToken` or `ExpiredTokenException`, the SDK now asks the source for new credentials and retries. Expired static session keys therefore cause up to 3 requests.
 - If you build an `SdkConfig` with `v2026_12_14` and also set `IdentityCache::lazy()` or `no_cache()`, the IMDS protection of earlier versions does not apply.
 - The minimum versions are now `aws-config` 1.15.0 and `aws-sdk-bedrockruntime` 1.161.0.
+- `ExpiredToken` and `ExpiredTokenException` change from `Other` to `Transport` when the SDK sent refreshable credentials that were already expired. Code that matched `Other` for this error must change.
+- `RetryingModel` now sends more requests in this case. With the default policy, one call can send up to 9 requests.
+- The default `RetryPolicy` is too short for the 60 to 90 second backoff of the cache. Use a longer `RetryPolicy` to bridge such an outage.
+- `aws-credential-types` is now a normal dependency. The minimum `aws-smithy-runtime-api` is now 1.23.0.
 
 ## [0.5.7](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-bedrock-v0.5.6...paigasus-helikon-providers-bedrock-v0.5.7) - 2026-12-13
 
