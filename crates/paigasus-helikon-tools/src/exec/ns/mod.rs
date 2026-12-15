@@ -33,7 +33,7 @@ use super::{
 use crate::sandbox::Sandbox;
 use channel::{check_listener_fd, os_error, WorkerChannel};
 use protocol::{InitConfig, InitMsg, Ready, RlimitsWire, PROTOCOL};
-use relay::{start_relay, RelayHandle, RelaySettings};
+use relay::{start_relay, RelayHandle, RelaySettings, WarnLimiter};
 use step::StepError;
 
 pub use probe::{probe_namespace_mode, NamespaceProbeParams, NamespaceProbeReport, ProbeFailure};
@@ -363,6 +363,7 @@ impl NamespaceBuilder {
                 max_output_bytes: self.max_output_bytes,
             },
             permits: Arc::new(Semaphore::new(self.max_relay_connections)),
+            warns: Arc::new(WarnLimiter::new()),
             connector,
             settings: NsSettings {
                 rootfs_dir,
@@ -601,6 +602,8 @@ pub(crate) struct NamespacedBackend {
     settings: NsSettings,
     /// One permit for each relayed connection, shared by all runs.
     permits: Arc<Semaphore>,
+    /// The rate limit of the relay warnings, shared by all runs.
+    warns: Arc<WarnLimiter>,
     connector: Arc<dyn RelayConnector>,
 }
 
@@ -884,6 +887,7 @@ impl<'a> RunHooks<'a> {
         let relay = start_relay(
             listener,
             self.backend.permits.clone(),
+            self.backend.warns.clone(),
             self.backend.connector.clone(),
             settings.relay,
         )
