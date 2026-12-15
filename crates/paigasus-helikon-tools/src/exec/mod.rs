@@ -592,19 +592,30 @@ pub(crate) async fn spawn_prepared(
             let mut ended_in_time = false;
             if setup_done && waited.is_err() {
                 if let Some(limit) = hooks.begin_stop() {
-                    if matches!(tokio::time::timeout(limit, child.wait()).await, Ok(Ok(_))) {
-                        // The child is reaped, so its pid can belong to another
-                        // process now: the guard must not fire.
-                        #[cfg(unix)]
-                        guard.disarm();
-                        ended_in_time = true;
-                    } else {
-                        tracing::warn!(
-                            target: "paigasus::tools::exec",
-                            limit = ?limit,
-                            "the sandbox did not end within the stop limit; processes of \
-                             the sandbox may still run"
-                        );
+                    match tokio::time::timeout(limit, child.wait()).await {
+                        Ok(Ok(_)) => {
+                            // The child is reaped, so its pid can belong to another
+                            // process now: the guard must not fire.
+                            #[cfg(unix)]
+                            guard.disarm();
+                            ended_in_time = true;
+                        }
+                        Ok(Err(e)) => {
+                            tracing::warn!(
+                                target: "paigasus::tools::exec",
+                                error = %e,
+                                "the wait for the end of the sandbox failed; processes of \
+                                 the sandbox may still run"
+                            );
+                        }
+                        Err(_) => {
+                            tracing::warn!(
+                                target: "paigasus::tools::exec",
+                                limit = ?limit,
+                                "the sandbox did not end within the stop limit; processes of \
+                                 the sandbox may still run"
+                            );
+                        }
                     }
                 }
             }
@@ -1282,7 +1293,10 @@ mod spawn_tests {
         ));
         let out = spawn_prepared(
             &config(tmp.path(), Duration::from_millis(500)),
-            build_command(&[], "sleep 1000 & echo $$ > shell; echo $! > pid; wait"),
+            build_command(
+                &[],
+                "sleep 1000 >/dev/null 2>&1 & echo $$ > shell; echo $! > pid; wait",
+            ),
             GroupMode::NewSession,
             &mut hooks,
             |_| {},
