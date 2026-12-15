@@ -1686,6 +1686,7 @@ mod tests {
     /// gave `Other("failed")`.
     #[test]
     fn incomplete_with_null_reason_gives_length_for_every_status() {
+        let mut bad: Vec<String> = Vec::new();
         for status in [
             "completed",
             "failed",
@@ -1703,26 +1704,31 @@ mod tests {
                     r#"{"city":"Berlin"}"#,
                 ))
                 .unwrap();
-            assert!(
-                first
-                    .iter()
-                    .any(|e| matches!(e, ModelEvent::ToolCallDelta { .. })),
-                "status {status}: tool call not emitted"
-            );
+            if !first
+                .iter()
+                .any(|e| matches!(e, ModelEvent::ToolCallDelta { .. }))
+            {
+                bad.push(format!("status {status}: tool call not emitted"));
+            }
             let evs = t.consume(incomplete_event_with(status, "null")).unwrap();
-            assert!(
-                matches!(
-                    evs.as_slice(),
-                    [
-                        ModelEvent::Usage { .. },
-                        ModelEvent::Finish {
-                            reason: FinishReason::Length
-                        }
-                    ]
-                ),
-                "status {status}: got {evs:?}"
-            );
+            if !matches!(
+                evs.as_slice(),
+                [
+                    ModelEvent::Usage { .. },
+                    ModelEvent::Finish {
+                        reason: FinishReason::Length
+                    }
+                ]
+            ) {
+                bad.push(format!("status {status}: got {evs:?}"));
+            }
         }
+        assert!(
+            bad.is_empty(),
+            "{} status row(s) failed:\n{}",
+            bad.len(),
+            bad.join("\n")
+        );
     }
 
     #[test]
@@ -2017,8 +2023,9 @@ mod tests {
         );
         assert!(
             t.item_to_call.is_empty(),
-            "an incomplete item must not register into item_to_call, since \
-             item_to_call is meant to track only calls that were emitted"
+            "an Incomplete item is never registered into item_to_call, so \
+             later deltas for it cannot be emitted; emitted_items, not \
+             item_to_call, tracks what was emitted"
         );
     }
 
