@@ -324,6 +324,8 @@ fn at(secs: u64) -> SystemTime {
 }
 
 const T0_SECS: u64 = 1_000_000;
+/// A time far after the real clock, for tests that use the system time source.
+const FAR_FUTURE_SECS: u64 = 4_000_000_000;
 const HOUR: Duration = Duration::from_secs(3600);
 
 const FORCED_TOOL_MODEL: &str = "global.anthropic.claude-sonnet-5";
@@ -554,4 +556,38 @@ async fn the_fallback_send_is_probed() {
         bodies[0], bodies[1],
         "the second send is the native request"
     );
+}
+
+#[tokio::test]
+async fn the_fallback_send_has_its_own_flag() {
+    // The first send gets an expired marked identity, so its flag is set. Bedrock
+    // answers it with the forced-choice rejection. The fallback send finds the
+    // expired identity in the cache, so the cache asks the source again. The
+    // source now gives a valid identity. The flag of the fallback send stays
+    // clear, so its `ExpiredTokenException` is `Other`.
+    let creds = Scripted::new(vec![
+        Some(marked("AKIDOLD", Some(at(1)))),
+        Some(marked("AKIDNEW", Some(at(FAR_FUTURE_SECS)))),
+    ]);
+    let http = Switchable::new(expired_token).first(validation_rejects_forced_choice());
+    let sdk = sdk_loader(creds.clone(), &http).load().await;
+    let model = model_with(&sdk, FORCED_TOOL_MODEL).await;
+
+    let mut req = hi();
+    req.tools = vec![ToolDef::new(
+        "lookup",
+        "a tool",
+        serde_json::json!({"type": "object"}),
+    )];
+    req.model_settings.tool_choice = Some(ToolChoice::Required);
+    let events = invoke_once(&model, req).await;
+
+    assert!(
+        matches!(events.as_slice(), [Err(ModelError::Other(e))] if e.to_string().contains("ExpiredTokenException")),
+        "{events:?}"
+    );
+    let auth = http.authorization_headers();
+    assert_eq!(auth.len(), 4, "1 + 3 requests: {auth:?}");
+    assert!(auth[0].contains("Credential=AKIDOLD/"), "{auth:?}");
+    assert!(auth[1].contains("Credential=AKIDNEW/"), "{auth:?}");
 }
