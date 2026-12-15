@@ -31,8 +31,9 @@ PROBE_OUT=<output-dir> AWS_PROFILE=<profile> AWS_REGION=<region> \
 ```
 
 The defaults are the profile `maip-dev-admin` and the region `eu-central-1`.
-`PROBE_OUT` defaults to a new private temporary directory. The script sets
-`umask 077`.
+Each run writes to a new private subdirectory of `PROBE_OUT`, or of the
+system temporary directory if `PROBE_OUT` is not set. A run never overwrites
+an earlier run. The script sets `umask 077`.
 
 The `uv` command resolved botocore 1.45.1 on 2026-12-15.
 
@@ -54,9 +55,12 @@ a `contentBlockDelta` event. For these frames it prints all header names, but
 only the values of `:message-type`, `:event-type`, `:exception-type` and
 `:content-type`. For another header it prints the value type and length. It
 prints the payload keys, not the values. The full frames stay in `r<i>.raw`.
-If a body is not an eventstream, the script prints `not eventstream, <n> bytes`
-and no body. If bytes remain after the last whole frame, the script prints
-`trailing <n> bytes`. This shows a cut-off stream.
+If no whole frame decodes, the script prints `not eventstream, <n> bytes` and
+no body. If a frame fails to decode (for example a bad CRC), the script prints
+`decode failed after <n> whole frames`, then the frames before it. If bytes
+remain after the last whole frame, the script prints `undecoded <n> bytes`.
+These bytes can come from a cut-off stream, a damaged frame or a body that is
+not an eventstream. They alone do not prove a cut-off stream.
 
 The SDK decoder does not read `:event-type` for an exception frame. It reads
 `:exception-type` (`parse_response_headers` in

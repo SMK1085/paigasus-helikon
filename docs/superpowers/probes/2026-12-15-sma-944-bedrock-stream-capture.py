@@ -15,7 +15,8 @@ Environment:
 
     AWS_PROFILE  profile for the credentials (default: maip-dev-admin)
     AWS_REGION   region (default: eu-central-1)
-    PROBE_OUT    output directory (default: a new private temporary directory)
+    PROBE_OUT    parent directory; each run makes a new private subdirectory
+                 in it (default: a new private temporary directory)
 
 Steps: one smoke call runs first. It must return HTTP 200 with a `messageStop`
 frame. If not, the script exits with code 2 and makes no more calls. Then
@@ -162,11 +163,13 @@ def summarize(name, result):
     error = f" error {result['error']}" if result.get("error") else ""
     print(f"{name}: {code} {len(data)} bytes{error}", flush=True)
     frames, ok, trailing = read_frames(data)
-    if trailing:
-        print(f"{name}: trailing {trailing} bytes after the last whole frame", flush=True)
-    if not ok:
+    if not frames:
         print(f"{name}: not eventstream, {len(data)} bytes", flush=True)
         return False
+    if not ok:
+        print(f"{name}: decode failed after {len(frames)} whole frames", flush=True)
+    if trailing:
+        print(f"{name}: undecoded {trailing} bytes after the last whole frame", flush=True)
     kinds = collections.Counter(h.get(":message-type") for h, _ in frames)
     print(f"{name}: message-types {dict(kinds)}", flush=True)
     stop = False
@@ -176,7 +179,8 @@ def summarize(name, result):
         if headers.get(":event-type") == "messageStop":
             stop = True
         print(f"{name}: headers {safe_headers(headers)} payload-keys {keys}", flush=True)
-    return stop
+    # A decode failure is never a stop, so the smoke gate fails on it.
+    return stop and ok
 
 
 def main():
@@ -186,9 +190,11 @@ def main():
         return 64
     model, request_path, count = sys.argv[1], sys.argv[2], int(sys.argv[3])
     os.umask(0o077)
-    out = os.environ.get("PROBE_OUT") or tempfile.mkdtemp(prefix="bedrock-probe-")
-    os.makedirs(out, mode=0o700, exist_ok=True)
-    os.chmod(out, 0o700)
+    parent = os.environ.get("PROBE_OUT")
+    if parent:
+        os.makedirs(parent, mode=0o700, exist_ok=True)
+    # A new subdirectory for each run, so a run never overwrites an earlier one.
+    out = tempfile.mkdtemp(prefix="bedrock-probe-", dir=parent or None)
     profile = os.environ.get("AWS_PROFILE", "maip-dev-admin")
     region = os.environ.get("AWS_REGION", "eu-central-1")
     creds = botocore.session.Session(profile=profile).get_credentials()
