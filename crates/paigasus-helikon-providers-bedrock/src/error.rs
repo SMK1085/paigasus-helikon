@@ -152,6 +152,7 @@ where
             };
             let message = svc.err().message().unwrap_or("");
             tracing::debug!(
+                target: "paigasus::bedrock::stream",
                 code = code.as_deref().unwrap_or(""),
                 source,
                 len = message.len(),
