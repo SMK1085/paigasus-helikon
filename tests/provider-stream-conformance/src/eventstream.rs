@@ -86,10 +86,12 @@ pub fn frame_raw(event_type: &str, payload: &[u8]) -> Vec<u8> {
 
 /// Encode one Bedrock exception as a complete `vnd.amazon.eventstream` frame.
 ///
-/// HAND-AUTHORED. No captured Bedrock stream holds an exception frame. The
+/// HAND-AUTHORED. A live attempt on 2026-12-15 (SMA-944) did not produce a
+/// Bedrock exception frame. See `docs/runbooks/bedrock-live-capture.md`. The
 /// member names (`throttlingException`, `serviceUnavailableException` and the
 /// others) come from the vendored
-/// `aws-sdk-bedrockruntime-1.160.0/src/event_stream_serde.rs`. The three
+/// `aws-sdk-bedrockruntime-1.160.0/src/event_stream_serde.rs` (1.160.0 is the
+/// version at SMA-940). The three
 /// required headers come from `parse_response_headers` in
 /// `aws-smithy-eventstream-0.61.6/src/smithy.rs`. The decoder reads
 /// `:message-type` first. For `exception` it then reads `:exception-type` and
@@ -132,8 +134,9 @@ pub fn exception_frame(exception_type: &str, payload: &[u8]) -> Vec<u8> {
 ///
 /// # Panics
 ///
-/// Panics if a frame does not decode, if the input ends inside a frame, or if
-/// bytes remain after the last whole frame.
+/// Panics if a frame does not decode, if the input ends inside a frame, if
+/// bytes remain after the last whole frame, or if a frame has no `:event-type`
+/// header (a frame from [`exception_frame`] has none).
 pub fn decode_frames(raw: &[u8]) -> Vec<(String, Vec<u8>)> {
     use aws_smithy_eventstream::frame::{DecodedFrame, MessageFrameDecoder};
 

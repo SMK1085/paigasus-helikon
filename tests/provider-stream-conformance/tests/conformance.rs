@@ -63,7 +63,8 @@ use serde_json::json;
 /// types and the translator's match arms. One captured stream now exists, for
 /// the zero-argument scenario only. It is
 /// `fixtures/bedrock/zero_arg_tool_call.raw` (see [`ZERO_ARG_EVENTS`]). No
-/// helper function below is a capture.
+/// helper function below is a capture. The method for a live Bedrock capture
+/// is in `docs/runbooks/bedrock-live-capture.md`.
 ///
 /// Bedrock is the one subject in this suite whose wire format is binary. The
 /// repo holds no captured Bedrock traffic for the other scenarios. So — as the
