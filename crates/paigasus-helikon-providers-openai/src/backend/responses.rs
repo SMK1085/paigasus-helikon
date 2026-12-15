@@ -1258,11 +1258,23 @@ impl ResponsesTranslator {
 /// `status`. The event says the response did not end normally, so the
 /// mapping fails closed: core refuses tool calls under `Length`, and the
 /// result never depends on whether a tool call was seen.
-fn incomplete_finish(reason: Option<&str>, _status: &Status) -> FinishReason {
+fn incomplete_finish(reason: Option<&str>, status: &Status) -> FinishReason {
     match reason {
-        Some("content_filter") => FinishReason::ContentFilter,
-        _ => FinishReason::Length,
+        Some("content_filter") => return FinishReason::ContentFilter,
+        Some("max_output_tokens") => {}
+        Some(raw) => tracing::warn!(
+            target: "paigasus::openai::responses",
+            reason = %SafeType::new(raw),
+            "response.incomplete with an unexpected reason; reporting Length"
+        ),
+        None if !matches!(status, Status::Incomplete) => tracing::warn!(
+            target: "paigasus::openai::responses",
+            status = ?status,
+            "response.incomplete with an unexpected status; reporting Length"
+        ),
+        None => {}
     }
+    FinishReason::Length
 }
 
 /// Build the terminal `[Usage, Finish]` event pair from a response's
@@ -2064,9 +2076,9 @@ mod tests {
     /// SMA-562 §3 — the shape the ticket literally reports, and the reason
     /// `output_item.done` alone is not the fix: `output_item.added` registers
     /// the call into `item_to_call`, no argument deltas stream, and NO
-    /// `output_item.done` arrives. `terminal_events` sees a non-empty
-    /// `item_to_call` and reports `ToolCalls` for a call that was never
-    /// emitted.
+    /// `output_item.done` arrives. a terminal step that read the
+    /// non-empty `item_to_call` would report `ToolCalls` for a call that was
+    /// never emitted. The completed arm now reads `emitted_items` instead.
     ///
     /// This sequence is SYNTHETIC. §2.1's captures could not produce it — a
     /// zero-argument tool streams one `"{}"` delta on every model tried — so
@@ -2641,6 +2653,64 @@ mod tests {
             .into_iter()
             .filter(|(target, _)| target == "paigasus::openai::responses")
             .collect()
+    }
+
+    /// The warns that `incomplete_finish` logged on this thread.
+    fn incomplete_warns() -> Vec<String> {
+        crate::test_tracing::captured()
+            .into_iter()
+            .filter(|(t, f)| {
+                t == "paigasus::openai::responses" && f.contains("response.incomplete")
+            })
+            .map(|(_, f)| f)
+            .collect()
+    }
+
+    #[test]
+    fn incomplete_unknown_reason_warns_with_the_reason() {
+        crate::test_tracing::start();
+        incomplete_finish(Some("some_future_reason"), &Status::Incomplete);
+        let w = incomplete_warns();
+        assert_eq!(w.len(), 1, "got {w:?}");
+        assert!(w[0].contains("some_future_reason"), "got {w:?}");
+    }
+
+    #[test]
+    fn incomplete_unsafe_reason_warns_invalid_not_the_text() {
+        let long_utf8 = "\u{fc}".repeat(40); // 80 bytes, multi-byte
+        for raw in ["SMA880_SENTINEL Not Safe", "", long_utf8.as_str()] {
+            crate::test_tracing::start();
+            incomplete_finish(Some(raw), &Status::Incomplete);
+            let w = incomplete_warns();
+            assert_eq!(w.len(), 1, "raw {raw:?}: got {w:?}");
+            assert!(w[0].contains("invalid"), "raw {raw:?}: got {w:?}");
+            assert!(
+                !w[0].contains("SMA880_SENTINEL") && !w[0].contains('\u{fc}'),
+                "raw {raw:?}: got {w:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn incomplete_null_reason_with_odd_status_warns_with_the_status() {
+        crate::test_tracing::start();
+        incomplete_finish(None, &Status::Failed);
+        let w = incomplete_warns();
+        assert_eq!(w.len(), 1, "got {w:?}");
+        assert!(w[0].to_lowercase().contains("failed"), "got {w:?}");
+    }
+
+    #[test]
+    fn incomplete_expected_values_do_not_warn() {
+        for reason in [Some("max_output_tokens"), Some("content_filter"), None] {
+            crate::test_tracing::start();
+            incomplete_finish(reason, &Status::Incomplete);
+            assert!(
+                incomplete_warns().is_empty(),
+                "{reason:?}: got {:?}",
+                incomplete_warns()
+            );
+        }
     }
 
     #[test]
