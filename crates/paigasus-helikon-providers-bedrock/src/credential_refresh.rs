@@ -426,6 +426,7 @@ async fn outage_after_the_clock_passes_the_expiry_gives_transport() {
         matches!(second.as_slice(), [Err(ModelError::Transport(_))]),
         "{second:?}"
     );
+    assert_eq!(http.authorization_headers().len(), 4, "1 + 3 requests");
 }
 
 #[tokio::test]
@@ -512,7 +513,7 @@ async fn the_cache_stays_shared_through_the_probe() {
 }
 
 #[tokio::test]
-async fn the_fallback_send_has_its_own_flag() {
+async fn the_fallback_send_is_probed() {
     let clock = ManualTimeSource::new(at(T0_SECS));
     let hook_clock = clock.clone();
     let creds = Scripted::new(vec![
@@ -546,7 +547,7 @@ async fn the_fallback_send_has_its_own_flag() {
         "{events:?}"
     );
     let auth = http.authorization_headers();
-    assert!(auth.len() >= 2, "{auth:?}");
+    assert_eq!(auth.len(), 4, "1 + 3 requests: {auth:?}");
     assert!(auth[0].contains("Credential=AKIDOK/"), "{auth:?}");
     let bodies = http.bodies.lock().unwrap();
     assert_ne!(
