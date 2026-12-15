@@ -1181,6 +1181,10 @@ async fn run_tool_loop(
             let ev = ev.unwrap_or_else(|e| panic!("{label} round {round}: stream error: {e:?}"));
             acc.observe(&ev);
         }
+        assert!(
+            acc.finish_seen(),
+            "{label} round {round}: the stream ended with no Finish event"
+        );
         let turn = acc
             .finish()
             .unwrap_or_else(|e| panic!("{label} round {round}: turn does not assemble: {e}"));
@@ -1212,7 +1216,10 @@ fn memory_result(_name: &str, _args: &serde_json::Value) -> String {
 fn nova_result(name: &str, args: &serde_json::Value) -> String {
     match name {
         "_x_tool" => {
-            let id = args.get("_id").and_then(|v| v.as_str()).unwrap_or("?");
+            let id = match args.get("_id").and_then(|v| v.as_str()) {
+                Some(id) if args.get("id").is_none() => id,
+                _ => panic!("the declared argument name `_id` must be restored, got args {args}"),
+            };
             format!("Record {id}: balance 42 USD.")
         }
         "get_balance" => "Balance: 42 USD.".to_owned(),
@@ -1635,6 +1642,25 @@ fn classify_text_with_length_panics() {
 }
 
 #[test]
+#[should_panic(expected = "a turn without a tool call must end with Stop")]
+fn classify_no_call_with_toolcalls_panics() {
+    let turn = turn_of(vec![assistant("hi")], FinishReason::ToolCalls);
+    classify_turn("t", 1, 3, &["memory"], &turn);
+}
+
+#[test]
+fn classify_call_in_round_2_of_3_continues() {
+    let turn = turn_of(
+        vec![call_item("c1", "memory", memory_create_args())],
+        FinishReason::ToolCalls,
+    );
+    match classify_turn("t", 2, 3, &["memory"], &turn) {
+        Step::Continue(calls) => assert_eq!(calls.len(), 1),
+        other => panic!("expected Continue, got {other:?}"),
+    }
+}
+
+#[test]
 #[should_panic(expected = "still holds a tool call after 3 rounds")]
 fn classify_call_in_last_round_panics() {
     let turn = turn_of(
@@ -1666,4 +1692,10 @@ fn nova_result_answers_each_declared_tool() {
         nova_result("get_balance", &serde_json::json!({})),
         "Balance: 42 USD."
     );
+}
+
+#[test]
+#[should_panic(expected = "the declared argument name `_id` must be restored")]
+fn nova_result_rejects_a_stripped_argument_name() {
+    nova_result("_x_tool", &serde_json::json!({"id": "abc-1"}));
 }
