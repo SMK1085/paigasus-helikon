@@ -1,0 +1,51 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "1b4c7e7b1eea",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-944-capture-a-real-bedrock-conversestream",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "CONTRIBUTING.md",
+    "docs/runbooks/bedrock-live-capture.md",
+    "docs/superpowers/probes/2026-12-15-sma-944-bedrock-stream-capture.py",
+    "tests/provider-stream-conformance/src/eventstream.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/1b/4c7e7b1eea/0/metadata.json",
+      "transcript": "/1b/4c7e7b1eea/0/full.jsonl",
+      "compact_transcript": "/1b/4c7e7b1eea/0/transcript.jsonl",
+      "content_hash": "/1b/4c7e7b1eea/0/content_hash.txt",
+      "prompt": "/1b/4c7e7b1eea/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 14897,
+    "cache_read_tokens": 1598359,
+    "output_tokens": 5923,
+    "api_call_count": 8,
+    "subagent_tokens": {
+      "input_tokens": 28,
+      "cache_creation_tokens": 101707,
+      "cache_read_tokens": 1148895,
+      "output_tokens": 12466,
+      "api_call_count": 14
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 57,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 57,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "tool_use_id": "toolu_012vxd5gGEfd9JdaStN25coD",
+  "agent_id": "a0a88f6db28ee6b70",
+  "subagent_type": "general-purpose",
+  "task_description": "Review the SMA-944 branch",
+  "files": [
+    "docs/superpowers/probes/__pycache__/2026-12-15-sma-944-bedrock-stream-capture.cpython-312.pyc",
+    "docs/superpowers/probes/__pycache__/2026-12-15-sma-944-bedrock-stream-capture.cpython-315.pyc"
+  ],
+  "token_usage": {
+    "input_tokens": 28,
+    "cache_creation_tokens": 101707,
+    "cache_read_tokens": 1148895,
+    "output_tokens": 12466,
+    "api_call_count": 14
+  },
+  "started_at": "2026-12-15T21:59:42.415661+01:00",
+  "completed_at": "2026-12-15T22:01:43.489459+01:00"
+}
