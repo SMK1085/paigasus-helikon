@@ -1,0 +1,42 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "eba1425c9155",
+  "strategy": "manual-commit",
+  "branch": "main",
+  "checkpoints_count": 5,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-gemini/src/error_body.rs",
+    "crates/paigasus-helikon-providers-gemini/tests/common/mod.rs",
+    "crates/paigasus-helikon-providers-gemini/tests/error_body_limit_wire.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/eb/a1425c9155/0/metadata.json",
+      "transcript": "/eb/a1425c9155/0/full.jsonl",
+      "compact_transcript": "/eb/a1425c9155/0/transcript.jsonl",
+      "content_hash": "/eb/a1425c9155/0/content_hash.txt",
+      "prompt": "/eb/a1425c9155/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 26,
+    "cache_creation_tokens": 15715,
+    "cache_read_tokens": 3378923,
+    "output_tokens": 6320,
+    "api_call_count": 11
+  },
+  "redaction": {
+    "replacements": 46,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 46,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
