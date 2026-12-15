@@ -1222,12 +1222,10 @@ where
                     }
                     return;
                 }
-                let tool_ctx = ctx.to_tool_context();
                 let (outcomes, denied) = crate::resume_exec::run_resolved_calls(
                     &tools,
                     plan.calls(),
                     &interceptors,
-                    &tool_ctx,
                     parallel_tool_call_limit,
                     &run_span,
                 )
