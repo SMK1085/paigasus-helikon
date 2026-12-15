@@ -1125,6 +1125,80 @@ mod spawn_tests {
     /// pid of that child to the file `pid`.
     const SLEEPER: &str = "sleep 1000 & echo $! > pid; wait";
 
+    /// The warning of the stop branch.
+    const STOP_WARNING: &str = "the sandbox did not end within the stop limit; processes of \
+                                the sandbox may still run";
+
+    thread_local! {
+        /// The messages of the events that this thread emitted on the target of the run.
+        static EVENTS: std::cell::RefCell<Vec<String>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Records each event on the target `paigasus::tools::exec` in `EVENTS`.
+    struct Capture;
+
+    struct Message(String);
+
+    impl tracing::field::Visit for Message {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message" {
+                self.0 = format!("{value:?}");
+            }
+        }
+    }
+
+    impl tracing::Subscriber for Capture {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            if event.metadata().target() == "paigasus::tools::exec" {
+                let mut message = Message(String::new());
+                event.record(&mut message);
+                EVENTS.with(|events| events.borrow_mut().push(message.0));
+            }
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// Starts the capture and clears the events of this thread.
+    ///
+    /// The capture is the global subscriber, so every thread has it as its default. A callsite
+    /// then cannot cache `never` when a sibling test reaches it first (see
+    /// `docs/runbooks/tracing-test-capture.md`). The rebuild repairs a `never` that a thread
+    /// cached before the install. The events go to the buffer of the calling thread, so the
+    /// test must use the current-thread runtime of `#[tokio::test]`.
+    fn start_capture() {
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        INSTALL.call_once(|| {
+            tracing::subscriber::set_global_default(Capture).expect("no other global subscriber");
+        });
+        tracing::callsite::rebuild_interest_cache();
+        assert!(
+            tracing::dispatcher::get_default(|d| d.is::<Capture>()),
+            "the capture must be the default of this thread"
+        );
+        EVENTS.with(|events| events.borrow_mut().clear());
+    }
+
+    /// How many events with the message of the stop warning this thread emitted.
+    fn stop_warnings() -> usize {
+        EVENTS.with(|events| {
+            events
+                .borrow()
+                .iter()
+                .filter(|m| *m == STOP_WARNING)
+                .count()
+        })
+    }
+
     #[tokio::test]
     async fn begin_stop_not_called_on_normal_exit() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1175,6 +1249,7 @@ mod spawn_tests {
     /// so a group kill would end it. It must stay alive.
     #[tokio::test]
     async fn begin_stop_child_that_ends_in_time_is_not_group_killed() {
+        start_capture();
         let tmp = tempfile::tempdir().unwrap();
         let mut hooks = TestHooks::new(tmp.path(), Then::Finish);
         let shell_file = tmp.path().join("shell");
@@ -1203,10 +1278,16 @@ mod spawn_tests {
         assert_eq!(hooks.begin_stops, 1);
         let gone = gone_within(job.0.unwrap(), Duration::from_millis(500)).await;
         assert!(!gone, "no group kill after the child ended in time");
+        assert_eq!(
+            stop_warnings(),
+            0,
+            "no warning when the child ended in time"
+        );
     }
 
     #[tokio::test]
     async fn begin_stop_child_that_does_not_end_is_group_killed() {
+        start_capture();
         let tmp = tempfile::tempdir().unwrap();
         let mut hooks = TestHooks::new(tmp.path(), Then::Finish);
         hooks.stop = Some((Duration::from_millis(100), Box::new(|| {})));
@@ -1223,8 +1304,20 @@ mod spawn_tests {
         let _job = KillOnDrop(hooks.pid);
         assert!(out.timed_out);
         assert_eq!(hooks.begin_stops, 1);
-        assert!(start.elapsed() >= Duration::from_millis(600));
+        let elapsed = start.elapsed();
+        assert!(elapsed >= Duration::from_millis(600));
+        // Without the group kill, the reap waits `GRACE` for a live child. The armed guard
+        // would kill the group later, so `gone_within` alone cannot tell the two apart.
+        assert!(
+            elapsed < GRACE,
+            "the run must kill the group at once: {elapsed:?}"
+        );
         assert!(gone_within(hooks.pid.unwrap(), Duration::from_secs(2)).await);
+        assert_eq!(
+            stop_warnings(),
+            1,
+            "one warning when the child does not end"
+        );
     }
 
     /// Drop the run future in `NewSession` mode when the command runs.
