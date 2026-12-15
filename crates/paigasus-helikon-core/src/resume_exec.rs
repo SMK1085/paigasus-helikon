@@ -12,9 +12,7 @@ use tracing::Instrument as _;
 use crate::context::{AskPoints, Authorization};
 use crate::control::Interceptors;
 use crate::deferral::PlannedCall;
-use crate::{
-    AgentEvent, ContentPart, Item, RunContext, Tool, ToolCallOutcome, ToolContext, ToolResolution,
-};
+use crate::{AgentEvent, ContentPart, Item, RunContext, Tool, ToolCallOutcome, ToolResolution};
 
 /// The synthetic result of a resolved call that did not run, because the
 /// run ended before the resume executed it.
@@ -51,7 +49,6 @@ pub(crate) async fn run_resolved_calls<Ctx: Send + Sync + 'static>(
     tools: &[Arc<dyn Tool<Ctx>>],
     calls: &[PlannedCall],
     interceptors: &Interceptors<'_, Ctx>,
-    tool_ctx: &ToolContext<Ctx>,
     limit: Option<NonZeroUsize>,
     parent: &tracing::Span,
 ) -> (Vec<ToolCallOutcome>, Vec<AgentEvent>) {
@@ -107,9 +104,12 @@ pub(crate) async fn run_resolved_calls<Ctx: Send + Sync + 'static>(
                 tracing::Span::current().record("paigasus.tool.not_run", true);
                 return not_run_outcome(call_id);
             }
+            // One `ToolContext` for each call: the call token is its own child
+            // of the run token, so a tool's `cancel()` stays inside its call.
+            let tool_ctx = interceptors.ctx.to_tool_context();
             let result = crate::agent::invoke_and_finalize(
                 &tool,
-                tool_ctx,
+                &tool_ctx,
                 args,
                 interceptors,
                 redact_output,
@@ -245,7 +245,7 @@ mod tests {
     use super::*;
     use crate::{
         AllowRule, ApprovalHandler, ApprovalOutcome, PermissionDecision, PermissionPolicy,
-        ToolError, ToolOutput,
+        ToolContext, ToolError, ToolOutput,
     };
     use async_trait::async_trait;
     use serde_json::json;

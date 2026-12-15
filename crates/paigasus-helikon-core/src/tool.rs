@@ -202,7 +202,10 @@ where
     pub fn tracer(&self) -> &TracerHandle {
         &self.tracer
     }
-    /// Borrow the cancellation token.
+    /// Borrow the cancellation token of this tool call.
+    ///
+    /// A cancel of the run reaches this token. A cancel of this token does
+    /// not reach the run or the other calls.
     pub fn cancel(&self) -> &CancellationToken {
         &self.cancel
     }

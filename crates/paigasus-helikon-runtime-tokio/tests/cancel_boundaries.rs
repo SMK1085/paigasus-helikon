@@ -1275,6 +1275,180 @@ async fn tool_cancelling_its_own_token_does_not_end_the_run() {
     assert_tool_calls_paired(&model.requests()[1].messages);
 }
 
+const TEN_S: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Records whether its own `ToolContext` token is cancelled when it runs.
+struct TokenProbe {
+    schema: serde_json::Value,
+    seen: std::sync::Mutex<Option<bool>>,
+}
+
+#[async_trait]
+impl Tool<()> for TokenProbe {
+    fn name(&self) -> &str {
+        "probe"
+    }
+    fn description(&self) -> &str {
+        "records its token state"
+    }
+    fn schema(&self) -> &serde_json::Value {
+        &self.schema
+    }
+    async fn invoke(
+        &self,
+        ctx: &ToolContext<()>,
+        _args: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        *self.seen.lock().unwrap() = Some(ctx.cancel().is_cancelled());
+        Ok(ToolOutput::new(serde_json::json!({"ok": true})))
+    }
+}
+
+/// SMA-874: each call has its own token. A sibling does not see the cancel of
+/// an earlier call. `limit_one()` runs `c0` to its end before `c1` starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sibling_does_not_see_a_tool_cancel() {
+    let call = |id: &str, name: &str| ModelEvent::ToolCallDelta {
+        call_id: id.into(),
+        name: Some(name.into()),
+        args_delta: "{}".into(),
+    };
+    let model = RequestLog::with_scripts(vec![
+        vec![
+            call("c0", "self_cancel"),
+            call("c1", "probe"),
+            ModelEvent::Finish {
+                reason: FinishReason::ToolCalls,
+            },
+        ],
+        vec![
+            ModelEvent::TokenDelta {
+                text: "done".into(),
+            },
+            ModelEvent::Finish {
+                reason: FinishReason::Stop,
+            },
+        ],
+    ]);
+    let probe = Arc::new(TokenProbe {
+        schema: serde_json::json!({"type": "object"}),
+        seen: std::sync::Mutex::new(None),
+    });
+    let agent = text_agent(
+        model.clone(),
+        vec![
+            Arc::new(SelfCancelTool {
+                schema: serde_json::json!({"type": "object"}),
+            }) as Arc<dyn Tool<()>>,
+            probe.clone() as Arc<dyn Tool<()>>,
+        ],
+    );
+    let r = tokio::time::timeout(
+        TEN_S,
+        TokioRunner.run(
+            &agent,
+            common::noop_run_context(),
+            AgentInput::from_user_text("go"),
+            limit_one(),
+        ),
+    )
+    .await
+    .unwrap()
+    .expect("run completes");
+    assert_eq!(r.stop_reason, StopReason::Completed);
+    assert_eq!(
+        *probe.seen.lock().unwrap(),
+        Some(false),
+        "the sibling saw the tool's cancel"
+    );
+}
+
+/// Waits for its own token to be cancelled.
+struct WaitForCancel {
+    schema: serde_json::Value,
+    started: Arc<std::sync::atomic::AtomicBool>,
+    token: Arc<std::sync::Mutex<Option<CancellationToken>>>,
+}
+
+#[async_trait]
+impl Tool<()> for WaitForCancel {
+    fn name(&self) -> &str {
+        "wait"
+    }
+    fn description(&self) -> &str {
+        "waits for its token"
+    }
+    fn schema(&self) -> &serde_json::Value {
+        &self.schema
+    }
+    async fn invoke(
+        &self,
+        ctx: &ToolContext<()>,
+        _args: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        // Keep a clone of the call token. A run cancel drops this future, so
+        // the test reads the token after the run ends.
+        *self.token.lock().unwrap() = Some(ctx.cancel().clone());
+        self.started.store(true, Ordering::SeqCst);
+        ctx.cancel().cancelled().await;
+        Ok(ToolOutput::new(serde_json::json!({"ok": true})))
+    }
+}
+
+/// SMA-874: a run cancel still reaches the token of a running call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn run_cancel_reaches_a_running_call_token() {
+    use std::sync::atomic::AtomicBool;
+    let model = RequestLog::with_scripts(vec![vec![
+        ModelEvent::ToolCallDelta {
+            call_id: "c0".into(),
+            name: Some("wait".into()),
+            args_delta: "{}".into(),
+        },
+        ModelEvent::Finish {
+            reason: FinishReason::ToolCalls,
+        },
+    ]]);
+    let started = Arc::new(AtomicBool::new(false));
+    let call_token: Arc<std::sync::Mutex<Option<CancellationToken>>> =
+        Arc::new(std::sync::Mutex::new(None));
+    let agent = text_agent(
+        model,
+        vec![Arc::new(WaitForCancel {
+            schema: serde_json::json!({"type": "object"}),
+            started: started.clone(),
+            token: call_token.clone(),
+        }) as Arc<dyn Tool<()>>],
+    );
+    let token = CancellationToken::new();
+    let ctx = common::run_context_with_cancel(token.clone());
+    let canceller = {
+        let started = started.clone();
+        tokio::spawn(async move {
+            while !started.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+            token.cancel();
+        })
+    };
+    let r = tokio::time::timeout(
+        TEN_S,
+        TokioRunner.run(&agent, ctx, AgentInput::from_user_text("go"), limit_one()),
+    )
+    .await
+    .expect("the run did not hang");
+    canceller.abort();
+    assert!(
+        matches!(r, Err(RunError::Cancelled)),
+        "the run did not end as cancelled: {r:?}"
+    );
+    let call_token = call_token.lock().unwrap().clone().expect("the tool ran");
+    assert!(
+        call_token.is_cancelled(),
+        "the call token did not see the run cancel"
+    );
+}
+
 /// A session whose reads never return, to model a hung store. It counts
 /// `append` calls.
 struct HangingSession {

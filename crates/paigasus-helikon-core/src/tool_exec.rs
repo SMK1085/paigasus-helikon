@@ -47,6 +47,9 @@ pub(crate) fn tool_output_to_content_parts(output: &crate::ToolOutput) -> Vec<cr
 ///
 /// An unknown tool name returns `unknown tool: {name}` at once. This path has
 /// no authorize step and no event, because no tool exists to authorize.
+///
+/// Pass one [`ToolContext`](crate::ToolContext) for each call. Make it with
+/// [`RunContext::to_tool_context`](crate::RunContext::to_tool_context).
 pub async fn execute_tool_call<Ctx>(
     tools: &[std::sync::Arc<dyn crate::Tool<Ctx>>],
     run_ctx: &crate::RunContext<Ctx>,

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- Each tool call now has its own cancel token. This token is a child of the run token. The call gets it in `ToolContext`. A tool's `cancel()` cancels only its own call and the tokens made from it, for example the run of an `AgentAsTool` sub-agent. Before, the cancel reached every call of the same batch.
+- The same applies to hooks, models and custom agents inside an `AgentAsTool` sub-run. It also applies to the `OnSubagentStop` hooks of the parent. These hooks get a context with the call token.
+- The visible effects: a sibling MCP call no longer stops, a sibling bash process is no longer killed, and a sibling `AgentAsTool` call no longer fails.
+- A run cancel still reaches every call. If your code depended on one tool's cancel stopping its sibling calls, cancel the run token instead.
+- The documented contract of `ToolContext::cancel` does not change. The Temporal runtime already used one context for each call, so it does not change.
+
 ## [0.9.5](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.4...paigasus-helikon-core-v0.9.5) - 2026-12-13
 
 ### Fixed
