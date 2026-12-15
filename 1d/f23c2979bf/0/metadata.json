@@ -241,6 +241,37 @@
         "label": "Skill: feature-factory:local-review",
         "default_collapsed": true
       }
+    },
+    {
+      "id": "claude-skill-toolu_01NwkoknfSJioswq7HJRt61E",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "feature-factory:coderabbit-loop"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "83ad3017190c",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 1895,
+        "end": 1896,
+        "entry_ids": [
+          "ef23625f-93be-4d6f-a33b-423462502abf"
+        ],
+        "tool_use_id": "toolu_01NwkoknfSJioswq7HJRt61E"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01NwkoknfSJioswq7HJRt61E"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: feature-factory:coderabbit-loop",
+        "default_collapsed": true
+      }
     }
   ],
   "session_metrics": {
