@@ -17,6 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Throttling gives `RateLimited`. Service unavailable, internal server and model stream error give `Unavailable`.
 - A validation error about the context length gives `ContextLengthExceeded`. Access denied gives `Refused` or `QuotaExceeded`.
 - `RetryingModel` now retries an in-stream `throttlingException`, `serviceUnavailableException`, `internalServerException` or `modelStreamErrorException`. It retries only when the error comes before the first `ModelEvent`. This can send more requests.
+- `from_env` and `from_env_with_region` now use AWS SDK behavior version `v2026_12_14`. This version turns on a new identity cache. An `SdkConfig` or client that you pass keeps its own behavior version. `BehaviorVersion::latest()` is now `v2026_12_14`, so users of `latest()` also get the new cache.
+- The new cache applies to IMDS, the ECS/container endpoint, SSO, web identity and assume role. It does not apply to environment variables, static keys or `credential_process`. For these sources, the cache refreshes the credentials 5, 15 or 60 minutes before they expire. Before, the refresh started about 10 seconds before expiry.
+- When a refresh fails for a temporary reason, the SDK continues to use the cached credentials, also after they expire. Bedrock can then reject them with `ExpiredToken` or `ExpiredTokenException`. The provider returns `ModelError::Other`, and `RetryingModel` does not retry it. Before, the provider returned `ModelError::Transport`, which `RetryingModel` retries. This does not apply to IMDS. The error can continue for up to about 90 seconds after the source is available again.
+- When a refresh fails permanently, for example a denied assume role, the request fails at once, also when the cached credentials are still valid. Because the refresh now starts up to 60 minutes before expiry, this failure can come earlier than before.
+- When Bedrock returns `ExpiredToken` or `ExpiredTokenException`, the SDK now asks the source for new credentials and retries. Expired static session keys therefore cause up to 3 requests.
+- If you build an `SdkConfig` with `v2026_12_14` and also set `IdentityCache::lazy()` or `no_cache()`, the IMDS protection of earlier versions does not apply.
+- The minimum versions are now `aws-config` 1.15.0 and `aws-sdk-bedrockruntime` 1.161.0.
 
 ## [0.5.7](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-bedrock-v0.5.6...paigasus-helikon-providers-bedrock-v0.5.7) - 2026-12-13
 
