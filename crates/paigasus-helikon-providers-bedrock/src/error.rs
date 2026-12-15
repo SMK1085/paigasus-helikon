@@ -20,7 +20,9 @@
 //! on string error codes and optional HTTP status codes, mirroring the style
 //! of the Anthropic provider's `map_error_type`. `map_sdk_http_error` and
 //! `map_stream_error` wrap it. They extract the code and status from the real
-//! [`SdkError`] variants. `map_stream_error` also reads the `:exception-type`
+//! [`SdkError`] variants. The `served_expired` input of `classify` tells it that
+//! the SDK sent cached credentials that expired after a failed refresh. It
+//! changes only the two expired-token codes. `map_stream_error` also reads the `:exception-type`
 //! header of a stream exception frame when the payload has no code.
 //!
 //! A stream frame that the SDK cannot decode into a modeled error arrives as
@@ -47,15 +49,20 @@ use paigasus_helikon_core::ModelError;
 /// | `AccessDeniedException`      | `Refused { reason: message }`      |
 /// | `ValidationException` + message contains "too long"/"maximum context" | `ContextLengthExceeded` |
 /// | `ValidationException` (other)| `Other`                            |
+/// | `ExpiredToken`, `ExpiredTokenException` + `served_expired` | `Transport` |
+/// | `ExpiredToken`, `ExpiredTokenException` (no `served_expired`) | `Other` |
 /// | unknown / `None`             | `Other`                            |
 ///
 /// A new code added to this match must also be added to `is_known_code`, or stream
-/// frames that carry it stay `Transport`.
+/// frames that carry it stay `Transport`. The exception is the expired-token arm. It
+/// applies only with `served_expired`, and the stream paths always pass `false`. In a
+/// stream frame these codes therefore stay unknown and keep the retried `Transport`.
 pub(crate) fn classify(
     code: Option<&str>,
     _status: Option<u16>,
     message: &str,
     retry_after_ms: Option<u64>,
+    served_expired: bool,
 ) -> ModelError {
     match code {
         Some("ThrottlingException") => ModelError::RateLimited { retry_after_ms },
@@ -82,6 +89,13 @@ pub(crate) fn classify(
             } else {
                 ModelError::Other(anyhow::anyhow!("bedrock ValidationException: {message}"))
             }
+        }
+        // The SDK sent cached credentials that expired after a failed refresh.
+        // The text carries the code only: no key, token or timing value.
+        Some(code @ ("ExpiredToken" | "ExpiredTokenException")) if served_expired => {
+            ModelError::Transport(format!(
+                "bedrock {code}: the SDK sent cached credentials that expired after a failed refresh of their source"
+            ))
         }
         _ => ModelError::Other(anyhow::anyhow!(
             "bedrock error {}: {message}",
@@ -180,7 +194,8 @@ where
                 len = message.len(),
                 "bedrock stream exception"
             );
-            classify(code.as_deref(), None, &message, None)
+            // The 403 for an expired token arrives before the stream starts.
+            classify(code.as_deref(), None, &message, None, false)
         }
         SdkError::ResponseError(resp) => {
             classify_frame(resp.raw()).unwrap_or_else(|| ModelError::Transport(format!("{err:?}")))
@@ -264,7 +279,8 @@ fn classify_frame(raw: &RawMessage) -> Option<ModelError> {
     if !is_known_code(&code) {
         return None;
     }
-    Some(classify(Some(&code), None, &message, None))
+    // A stream frame never follows a send that served stale credentials.
+    Some(classify(Some(&code), None, &message, None, false))
 }
 
 /// The most bytes that `frame_message` returns from a lossy payload.
@@ -316,6 +332,7 @@ fn normalize_code(code: &str) -> String {
 /// `SdkError<E, aws_smithy_runtime_api::client::orchestrator::HttpResponse>`.
 pub(crate) fn map_sdk_http_error<E>(
     err: SdkError<E, aws_smithy_runtime_api::http::Response>,
+    served_expired: bool,
 ) -> ModelError
 where
     E: ProvideErrorMetadata + std::fmt::Debug,
@@ -327,7 +344,15 @@ where
             let raw = svc.raw();
             let status = Some(raw.status().as_u16());
             let retry_after_ms = parse_retry_after_ms(raw.headers());
-            classify(code, status, message, retry_after_ms)
+            if matches!(code, Some("ExpiredToken" | "ExpiredTokenException")) {
+                tracing::debug!(
+                    target: "paigasus::bedrock::credentials",
+                    code = code.unwrap_or(""),
+                    served_expired,
+                    "bedrock expired token"
+                );
+            }
+            classify(code, status, message, retry_after_ms, served_expired)
         }
         SdkError::DispatchFailure(_)
         | SdkError::TimeoutError(_)
@@ -345,6 +370,7 @@ where
 /// of a forced tool choice.
 pub(crate) fn send_failure<E>(
     err: SdkError<E, aws_smithy_runtime_api::http::Response>,
+    served_expired: bool,
 ) -> SendFailure
 where
     E: ProvideErrorMetadata + std::fmt::Debug,
@@ -357,7 +383,7 @@ where
     };
     SendFailure {
         forced_choice_rejected,
-        error: map_sdk_http_error(err),
+        error: map_sdk_http_error(err, served_expired),
     }
 }
 
@@ -409,6 +435,7 @@ mod tests {
             Some(429),
             "slow down",
             Some(2000),
+            false,
         ) {
             ModelError::RateLimited { retry_after_ms } => {
                 assert_eq!(retry_after_ms, Some(2000));
@@ -420,7 +447,7 @@ mod tests {
     #[test]
     fn throttling_without_retry_after() {
         assert!(matches!(
-            classify(Some("ThrottlingException"), None, "slow", None),
+            classify(Some("ThrottlingException"), None, "slow", None, false),
             ModelError::RateLimited {
                 retry_after_ms: None
             }
@@ -430,7 +457,13 @@ mod tests {
     #[test]
     fn service_unavailable_maps_to_unavailable() {
         assert!(matches!(
-            classify(Some("ServiceUnavailableException"), Some(503), "down", None),
+            classify(
+                Some("ServiceUnavailableException"),
+                Some(503),
+                "down",
+                None,
+                false
+            ),
             ModelError::Unavailable
         ));
     }
@@ -438,7 +471,13 @@ mod tests {
     #[test]
     fn model_not_ready_maps_to_unavailable() {
         assert!(matches!(
-            classify(Some("ModelNotReadyException"), None, "not ready", None),
+            classify(
+                Some("ModelNotReadyException"),
+                None,
+                "not ready",
+                None,
+                false
+            ),
             ModelError::Unavailable
         ));
     }
@@ -446,7 +485,13 @@ mod tests {
     #[test]
     fn internal_server_exception_maps_to_unavailable() {
         assert!(matches!(
-            classify(Some("InternalServerException"), Some(500), "boom", None),
+            classify(
+                Some("InternalServerException"),
+                Some(500),
+                "boom",
+                None,
+                false
+            ),
             ModelError::Unavailable
         ));
     }
@@ -458,7 +503,8 @@ mod tests {
                 Some("ModelStreamErrorException"),
                 None,
                 "stream error",
-                None
+                None,
+                false
             ),
             ModelError::Unavailable
         ));
@@ -467,14 +513,20 @@ mod tests {
     #[test]
     fn model_timeout_maps_to_unavailable() {
         assert!(matches!(
-            classify(Some("ModelTimeoutException"), None, "timeout", None),
+            classify(Some("ModelTimeoutException"), None, "timeout", None, false),
             ModelError::Unavailable
         ));
     }
 
     #[test]
     fn access_denied_maps_to_refused() {
-        match classify(Some("AccessDeniedException"), Some(403), "no access", None) {
+        match classify(
+            Some("AccessDeniedException"),
+            Some(403),
+            "no access",
+            None,
+            false,
+        ) {
             ModelError::Refused { reason } => assert_eq!(reason, "no access"),
             other => panic!("expected Refused, got {other:?}"),
         }
@@ -487,7 +539,8 @@ mod tests {
                 Some("ValidationException"),
                 Some(400),
                 "prompt is too long: 200k tokens",
-                None
+                None,
+                false
             ),
             ModelError::ContextLengthExceeded
         ));
@@ -500,7 +553,8 @@ mod tests {
                 Some("ValidationException"),
                 Some(400),
                 "Input length exceeds maximum context length",
-                None
+                None,
+                false
             ),
             ModelError::ContextLengthExceeded
         ));
@@ -513,7 +567,8 @@ mod tests {
                 Some("ValidationException"),
                 Some(400),
                 "missing field",
-                None
+                None,
+                false
             ),
             ModelError::Other(_)
         ));
@@ -522,7 +577,7 @@ mod tests {
     #[test]
     fn unknown_code_maps_to_other() {
         assert!(matches!(
-            classify(Some("UnknownFutureException"), None, "idk", None),
+            classify(Some("UnknownFutureException"), None, "idk", None, false),
             ModelError::Other(_)
         ));
     }
@@ -530,7 +585,7 @@ mod tests {
     #[test]
     fn none_code_maps_to_other() {
         assert!(matches!(
-            classify(None, None, "no code", None),
+            classify(None, None, "no code", None, false),
             ModelError::Other(_)
         ));
     }
@@ -591,23 +646,83 @@ mod tests {
 
     #[test]
     fn send_failure_flags_a_forced_choice_rejection() {
-        let f = send_failure(service_error("ValidationException", BEDROCK_LAYER, 400));
+        let f = send_failure(
+            service_error("ValidationException", BEDROCK_LAYER, 400),
+            false,
+        );
         assert!(f.forced_choice_rejected);
         assert!(matches!(f.error, ModelError::Other(_)));
     }
 
     #[test]
     fn send_failure_keeps_other_errors_unflagged() {
-        let f = send_failure(service_error("ThrottlingException", "slow down", 429));
+        let f = send_failure(
+            service_error("ThrottlingException", "slow down", 429),
+            false,
+        );
         assert!(!f.forced_choice_rejected);
         assert!(matches!(f.error, ModelError::RateLimited { .. }));
-        let f = send_failure(service_error(
-            "ValidationException",
-            "Input is too long for requested model.",
-            400,
-        ));
+        let f = send_failure(
+            service_error(
+                "ValidationException",
+                "Input is too long for requested model.",
+                400,
+            ),
+            false,
+        );
         assert!(!f.forced_choice_rejected);
         assert!(matches!(f.error, ModelError::ContextLengthExceeded));
+    }
+
+    // ── expired token from a stale marked identity (SMA-947) ──────────────────
+
+    const EXPIRED_CODES: [&str; 2] = ["ExpiredToken", "ExpiredTokenException"];
+    const EXPIRED_MSG: &str = "The security token included in the request is expired";
+
+    #[test]
+    fn expired_token_with_a_served_expired_identity_is_transport() {
+        for code in EXPIRED_CODES {
+            match classify(Some(code), Some(403), EXPIRED_MSG, None, true) {
+                ModelError::Transport(t) => {
+                    assert!(t.contains(code), "{t}");
+                    assert!(t.contains("cached credentials"), "{t}");
+                }
+                other => panic!("expected Transport for {code}, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn expired_token_without_the_flag_stays_other() {
+        for code in EXPIRED_CODES {
+            match classify(Some(code), Some(403), EXPIRED_MSG, None, false) {
+                ModelError::Other(e) => assert!(e.to_string().contains(code)),
+                other => panic!("expected Other for {code}, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_flag_changes_no_other_code() {
+        assert!(matches!(
+            classify(Some("AccessDeniedException"), Some(403), "x", None, true),
+            ModelError::Refused { .. }
+        ));
+        assert!(matches!(
+            classify(None, None, "x", None, true),
+            ModelError::Other(_)
+        ));
+    }
+
+    #[test]
+    fn send_failure_passes_the_flag() {
+        let f = send_failure(service_error("ExpiredTokenException", "expired", 403), true);
+        assert!(matches!(f.error, ModelError::Transport(_)));
+        let f = send_failure(
+            service_error("ExpiredTokenException", "expired", 403),
+            false,
+        );
+        assert!(matches!(f.error, ModelError::Other(_)));
     }
 
     // ── billing errors (SMA-915) ──────────────────────────────────────────────
@@ -619,7 +734,13 @@ mod tests {
 
     #[test]
     fn invalid_payment_instrument_maps_to_quota_exceeded() {
-        match classify(Some("AccessDeniedException"), Some(403), BILLING_MSG, None) {
+        match classify(
+            Some("AccessDeniedException"),
+            Some(403),
+            BILLING_MSG,
+            None,
+            false,
+        ) {
             ModelError::QuotaExceeded { message } => assert_eq!(message, BILLING_MSG),
             other => panic!("expected QuotaExceeded, got {other:?}"),
         }
@@ -628,11 +749,17 @@ mod tests {
     #[test]
     fn invalid_payment_instrument_needs_the_access_denied_code() {
         assert!(matches!(
-            classify(Some("ValidationException"), Some(400), BILLING_MSG, None),
+            classify(
+                Some("ValidationException"),
+                Some(400),
+                BILLING_MSG,
+                None,
+                false
+            ),
             ModelError::Other(_)
         ));
         assert!(matches!(
-            classify(None, None, BILLING_MSG, None),
+            classify(None, None, BILLING_MSG, None, false),
             ModelError::Other(_)
         ));
     }
@@ -641,7 +768,7 @@ mod tests {
     fn send_error_invalid_payment_instrument_maps_to_quota_exceeded() {
         let err = service_error("AccessDeniedException", BILLING_MSG, 403);
         assert!(matches!(
-            map_sdk_http_error(err),
+            map_sdk_http_error(err, false),
             ModelError::QuotaExceeded { .. }
         ));
     }
@@ -1069,10 +1196,36 @@ mod tests {
             // ValidationException with an empty message is `Other`, so skip it.
             if c != "ValidationException" {
                 assert!(
-                    !matches!(classify(Some(c), None, "", None), ModelError::Other(_)),
+                    !matches!(
+                        classify(Some(c), None, "", None, false),
+                        ModelError::Other(_)
+                    ),
                     "{c}"
                 );
             }
+        }
+        // Without the flag, the expired-token codes give `Other`, so they are not
+        // known codes. A stream frame that carries one stays `Transport`.
+        for c in ["ExpiredToken", "ExpiredTokenException"] {
+            assert!(!is_known_code(c), "{c}");
+            assert!(
+                matches!(
+                    classify(Some(c), None, "", None, false),
+                    ModelError::Other(_)
+                ),
+                "{c}"
+            );
+        }
+    }
+
+    #[test]
+    fn error_frame_expired_token_stays_transport() {
+        for c in ["ExpiredToken", "ExpiredTokenException"] {
+            let err = response_err(error_frame(c, Some("expired")), b"");
+            assert!(
+                matches!(map_stream_error(err), ModelError::Transport(_)),
+                "{c}"
+            );
         }
     }
 

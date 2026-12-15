@@ -69,7 +69,7 @@ fn send_converse_stream(
         .set_additional_model_request_fields(additional);
     // fluent.send() returns SdkError<_, HttpResponse>, so send_failure can
     // read the Retry-After header.
-    async move { fluent.send().await.map_err(send_failure) }
+    async move { fluent.send().await.map_err(|e| send_failure(e, false)) }
 }
 
 // ── Model impl ────────────────────────────────────────────────────────────────
