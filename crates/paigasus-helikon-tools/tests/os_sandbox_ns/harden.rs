@@ -4,6 +4,7 @@
 
 use std::os::fd::AsRawFd;
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use paigasus_helikon_tools::{ExecOutput, ExecRequest, ResourceLimits};
@@ -332,15 +333,26 @@ pub fn fd_flood_worker(rootfs: &str) -> i32 {
     let b = build(builder_b);
     let ready = ws_a.path().join("ready");
     let flood = hostile_cmd(&ctx, "fd-flood /workspace/ready");
-    let (a_out, b_out) = ctx.rt.block_on(async {
-        tokio::join!(a.run(ExecRequest::new(flood)), async {
-            let end = Instant::now() + Duration::from_secs(10);
-            while !ready.exists() {
-                assert!(Instant::now() < end, "sandbox A did not fill the fds");
-                tokio::time::sleep(Duration::from_millis(20)).await;
+    // Set when A has returned. B must end before that: after A ends, the fds are free, and B
+    // would pass without the fix.
+    let a_done = AtomicBool::new(false);
+    let (a_out, (b_out, a_done_at_b_end)) = ctx.rt.block_on(async {
+        tokio::join!(
+            async {
+                let out = a.run(ExecRequest::new(flood)).await;
+                a_done.store(true, Ordering::SeqCst);
+                out
+            },
+            async {
+                let end = Instant::now() + Duration::from_secs(10);
+                while !ready.exists() {
+                    assert!(Instant::now() < end, "sandbox A did not fill the fds");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                let out = b.run(ExecRequest::new("true")).await;
+                (out, a_done.load(Ordering::SeqCst))
             }
-            b.run(ExecRequest::new("true")).await
-        })
+        )
     });
     // A runs until its timeout. Its output shows how many fds it sent.
     let a_out = a_out.unwrap_or_else(|e| panic!("sandbox A: {e:?}"));
@@ -351,6 +363,10 @@ pub fn fd_flood_worker(rootfs: &str) -> i32 {
         panic!("sandbox B did not start while A holds the fds in flight (fd_handoff): {e:?}")
     });
     assert_eq!(b_out.exit_code, Some(0), "sandbox B: {b_out:?}");
+    assert!(
+        !a_done_at_b_end,
+        "sandbox B ended after sandbox A: the test did not show B starting while A held the fds"
+    );
     0
 }
 

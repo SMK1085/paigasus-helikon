@@ -315,11 +315,38 @@ async fn record_markers(marker: &str, count: usize) -> Vec<(i32, String)> {
     }
 }
 
+/// The fallback of the backend: after this time, the group kill runs. This is the `STOP_LIMIT` of
+/// the backend (2 s). The test checks that `run()` returns before the fallback.
+const STOP_LIMIT: Duration = Duration::from_secs(2);
+/// The memory that `e2e_timeout_returns_after_the_last_process` needs, in KiB. The markers touch
+/// about 5 GiB. The test asks for 5.25 GiB. The local container has 7.7 GiB in all and about
+/// 5.5 to 6 GiB available, so a higher value would refuse the test there.
+const MEM_NEEDED_KIB: u64 = 5376 * 1024;
+
+/// The `MemAvailable` value of `/proc/meminfo`, in KiB.
+fn mem_available_kib() -> Option<u64> {
+    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = info.lines().find(|l| l.starts_with("MemAvailable:"))?;
+    line.split_whitespace().nth(1)?.parse().ok()
+}
+
 /// After a timeout, `run()` returns only when no process of the sandbox exists, also no zombie.
 pub fn e2e_timeout_returns_after_the_last_process(ctx: &Ctx) -> Outcome {
     need_rootfs!(ctx);
+    // An out-of-memory kill on a small runner must not look like a sandbox bug.
+    if let Some(available) = mem_available_kib() {
+        assert!(
+            available >= MEM_NEEDED_KIB,
+            "the test needs about 5 GiB of free memory; MemAvailable is {} MiB",
+            available / 1024
+        );
+    }
     let (builder, _ws) = ns_backend(ctx);
-    let backend = build(builder.timeout(Duration::from_secs(3)));
+    // The deadline counts from the spawn. The setup, 160 execs and 160 memory touches must end
+    // before it, also on a runner with 4 vCPUs. The window of the test opens after the deadline,
+    // so a longer timeout does not change what the test proves.
+    let timeout = Duration::from_secs(6);
+    let backend = build(builder.timeout(timeout));
     // The pid of this process makes the command line unique.
     let marker = hostile_cmd(
         ctx,
@@ -330,12 +357,24 @@ pub fn e2e_timeout_returns_after_the_last_process(ctx: &Ctx) -> Outcome {
         "i=0; while [ $i -lt {MARKERS} ]; do ({marker} >/dev/null 2>&1 &); i=$((i+1)); done; \
          sleep 100"
     );
+    let begin = Instant::now();
     let (out, recorded) = ctx.rt.block_on(async {
         tokio::join!(
-            backend.run(ExecRequest::new(command)),
-            record_markers(&marker, MARKERS)
+            async {
+                let out = backend.run(ExecRequest::new(command)).await;
+                (out, begin.elapsed())
+            },
+            async {
+                let recorded = record_markers(&marker, MARKERS).await;
+                println!(
+                    "all {MARKERS} markers found {:?} after the spawn",
+                    begin.elapsed()
+                );
+                recorded
+            }
         )
     });
+    let (out, elapsed) = out;
     // One pass, with no retry and no sleep: each marker must be gone when `run()` returns.
     let left: Vec<_> = recorded
         .iter()
@@ -347,6 +386,12 @@ pub fn e2e_timeout_returns_after_the_last_process(ctx: &Ctx) -> Outcome {
         "{} of {} markers exist after run() returned: {left:?}",
         left.len(),
         recorded.len()
+    );
+    // The group kill after the stop limit also ends the sandbox. Only the time shows that the
+    // exact end did its work, and the fallback did not.
+    assert!(
+        elapsed < timeout + STOP_LIMIT,
+        "run() took {elapsed:?}; the 2 s fallback (stop limit) probably ran, not the exact end"
     );
     assert!(out.timed_out, "{out:?}");
     assert_eq!(out.exit_code, None, "{out:?}");
