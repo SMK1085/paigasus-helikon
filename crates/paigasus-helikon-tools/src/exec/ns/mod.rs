@@ -28,7 +28,7 @@ use super::sandbox_init::{started_as_init, SANDBOX_INIT_ARG};
 use super::{
     spawn_prepared, ExecConfig, ExecOutput, ExecRequest, ExecutionBackend, GroupMode, Isolation,
     OsSandboxError, ResourceLimits, SandboxGuarantees, SpawnHooks, DEFAULT_MAX_OUTPUT,
-    DEFAULT_TIMEOUT,
+    DEFAULT_TIMEOUT, STOP_LIMIT,
 };
 use crate::sandbox::Sandbox;
 use channel::{check_listener_fd, os_error, WorkerChannel};
@@ -840,8 +840,10 @@ struct RunHooks<'a> {
     child_fds: Option<ChildFds>,
     /// The worker end of the control socket, until the setup starts.
     control: Option<OwnedFd>,
-    /// Nobody writes to the lifeline. Stage 1 ends the sandbox when it reads EOF.
-    _lifeline: OwnedFd,
+    /// The worker end of the lifeline. Nobody writes to it. When the last copy closes, stage 1
+    /// kills PID 1, waits until PID 1 is reaped, and exits. `begin_stop` closes it on a timeout.
+    /// A drop of these hooks closes it on all other paths.
+    lifeline: Option<OwnedFd>,
     relay: Option<RelayHandle>,
     /// The report of the init. It is set only when the whole setup is complete.
     ready: Option<Ready>,
@@ -869,7 +871,7 @@ impl<'a> RunHooks<'a> {
                 lifeline: init_lifeline,
             }),
             control: Some(control),
-            _lifeline: lifeline,
+            lifeline: Some(lifeline),
             relay: None,
             ready: None,
             reached: SandboxStep::InitHello,
@@ -951,6 +953,13 @@ impl SpawnHooks for RunHooks<'_> {
             _ => "the deadline passed during the setup",
         };
         log_error(StepError::new(self.reached, detail))
+    }
+
+    fn begin_stop(&mut self) -> Option<Duration> {
+        // Stage 1 sees the closed lifeline. It exits only after the last process of the sandbox
+        // is gone.
+        self.lifeline = None;
+        Some(STOP_LIMIT)
     }
 
     fn after_wait(&mut self) {

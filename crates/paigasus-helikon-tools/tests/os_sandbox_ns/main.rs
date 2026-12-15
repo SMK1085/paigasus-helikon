@@ -155,6 +155,10 @@ mod runner {
             crate::e2e::e2e_timeout_kills_setsid_background,
         ),
         (
+            "e2e_timeout_returns_after_the_last_process",
+            crate::e2e::e2e_timeout_returns_after_the_last_process,
+        ),
+        (
             "e2e_future_drop_kills_sandbox",
             crate::e2e::e2e_future_drop_kills_sandbox,
         ),

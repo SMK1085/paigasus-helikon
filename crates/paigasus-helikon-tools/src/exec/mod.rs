@@ -322,9 +322,15 @@ const GRACE: Duration = Duration::from_secs(5);
 /// before the group kill. The teardown of a sandbox normally takes milliseconds.
 /// A longer wait means a stuck process, and then the group kill is the right
 /// action. Raise this value only after a measurement.
-// No backend uses this constant yet. The namespace backend uses it in the next
-// change. That change removes this `allow` and gates it like `GroupMode::NewSession`.
-#[allow(dead_code)]
+// Only the Linux namespace backend uses this constant.
+#[cfg_attr(
+    not(all(
+        feature = "os-sandbox",
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )),
+    allow(dead_code)
+)]
 pub(crate) const STOP_LIMIT: Duration = Duration::from_secs(2);
 
 /// How the child is separated from the process group of this process.

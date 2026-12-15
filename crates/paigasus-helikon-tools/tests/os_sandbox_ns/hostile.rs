@@ -19,6 +19,7 @@ pub fn main(args: &[String]) -> i32 {
         "shmget" => shmget(arg(1)),
         "relay" => relay(arg(1)),
         "fd-flood" => fd_flood(arg(1)),
+        "hold-mem" => hold_mem(arg(1)),
         check => restriction(check, arg(1), arg(2))
             .map(|detail| format!("PASS {detail}"))
             .map_err(|why| format!("FAIL {why}")),
@@ -87,6 +88,17 @@ fn round_trip(port: u16) -> io::Result<String> {
         return Err(io::Error::other("the bytes are different"));
     }
     Ok("relay ok".into())
+}
+
+/// Touch a buffer of `mib` MiB, and then sleep for a long time. The memory makes the end of the
+/// process slower. The second argument is free: a test puts a marker there.
+fn hold_mem(mib: &str) -> Result<String, String> {
+    let mib: usize = mib.parse().map_err(|_| "bad size".to_owned())?;
+    // A value that is not zero makes the kernel give a page to each part of the buffer.
+    let buffer = std::hint::black_box(vec![1u8; mib << 20]);
+    std::thread::sleep(Duration::from_secs(1000));
+    drop(buffer);
+    Ok("slept".into())
 }
 
 /// The checks of the restrictions. `main` adds `PASS` or `FAIL` to the result.
