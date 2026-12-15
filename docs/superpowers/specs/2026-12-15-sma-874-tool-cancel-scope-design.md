@@ -130,7 +130,9 @@ every test that waits on a token.
 - T3 (G3, G4). A tool waits on `ctx.cancel().cancelled().await` and then sets an
   `AtomicBool`. The test cancels the run token and asserts the flag. The run ending as
   `Cancelled` is not sufficient: the runner's own cancel arm ends the run even when the
-  call token does not see the cancel. Run T3 on the normal path and on the resume path.
+  call token does not see the cancel. The tests read a clone of the call token after the
+  run instead of the flag, because a run cancel drops the call future and the flag version
+  was flaky (16 of 60 runs). Run T3 on the normal path and on the resume path.
 - T4 (G4, resume path). The same as T1 for a deferral that is approved and resumed. Use
   the resume helpers of `crates/paigasus-helikon-runtime-tokio/tests/deferred.rs` or
   `crates/paigasus-helikon-core/tests/deferred_resume.rs`. The policy must defer both
@@ -140,12 +142,14 @@ every test that waits on a token.
 
 - Commit type: `fix(core): SMA-874 …`. The documented contract does not change, so this
   is not a breaking change. release-plz makes a patch bump of `paigasus-helikon-core`.
-- The commit body lists what changes, because release-plz writes the changelog from it.
-  The cancel scope becomes narrower for these sources: tools; hooks, models and custom
-  agents inside an `AgentAsTool` sub-run; and the parent's `OnSubagentStop` hooks, which
-  get a context that carries the call token. The visible effects: a sibling MCP call no
-  longer stops, a sibling bash process is no longer killed, and a sibling `AgentAsTool`
-  call no longer fails.
+- PRs squash-merge, so a commit body does not reach the changelog. The upgrade note goes in
+  `crates/paigasus-helikon-core/CHANGELOG.md` under `[Unreleased]`. The cancel scope becomes
+  narrower for these sources: tools; hooks, models and custom agents inside an
+  `AgentAsTool` sub-run; and the parent's `OnSubagentStop` hooks, which get a context that
+  carries the call token. The visible effects: a sibling MCP call no longer stops, a
+  sibling bash process is no longer killed, and a sibling `AgentAsTool` call no longer
+  fails. The PR title `fix(core): SMA-874 give each tool call its own cancel token` gives
+  the `Fixed` line and a patch bump.
 - No crate README change: the public surface does not change.
 
 ## Left to the builder
