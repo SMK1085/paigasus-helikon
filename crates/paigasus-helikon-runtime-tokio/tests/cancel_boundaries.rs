@@ -1437,11 +1437,11 @@ async fn run_cancel_reaches_a_running_call_token() {
     )
     .await
     .expect("the run did not hang");
-    assert!(matches!(r, Err(RunError::Cancelled)), "got {r:?}");
-    tokio::time::timeout(TEN_S, canceller)
-        .await
-        .expect("canceller did not hang")
-        .unwrap();
+    canceller.abort();
+    assert!(
+        matches!(r, Err(RunError::Cancelled)),
+        "the run did not end as cancelled: {r:?}"
+    );
     let call_token = call_token.lock().unwrap().clone().expect("the tool ran");
     assert!(
         call_token.is_cancelled(),

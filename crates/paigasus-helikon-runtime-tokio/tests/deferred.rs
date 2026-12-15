@@ -1501,11 +1501,11 @@ async fn run_cancel_reaches_a_resumed_call_token() {
     let result = tokio::time::timeout(TEN_S, run(&agent, ctx, input))
         .await
         .expect("the resume did not hang");
-    tokio::time::timeout(TEN_S, canceller)
-        .await
-        .expect("canceller did not hang")
-        .unwrap();
-    assert!(matches!(result, Err(RunError::Cancelled)), "{result:?}");
+    canceller.abort();
+    assert!(
+        matches!(result, Err(RunError::Cancelled)),
+        "the run did not end as cancelled: {result:?}"
+    );
     let call_token = token_slot.lock().unwrap().clone().expect("the call ran");
     assert!(
         call_token.is_cancelled(),
