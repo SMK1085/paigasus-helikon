@@ -22,11 +22,16 @@
 //! `map_stream_error` wrap it. They extract the code and status from the real
 //! [`SdkError`] variants. `map_stream_error` also reads the `:exception-type`
 //! header of a stream exception frame when the payload has no code.
+//!
+//! A stream frame that the SDK cannot decode into a modeled error arrives as
+//! a `ResponseError`. `map_stream_error` classifies an `error` frame and an
+//! `exception` frame from their headers when the code is a known one. When a
+//! `ServiceError` has no message, the message comes from the frame payload.
 
 use aws_smithy_runtime_api::client::result::SdkError;
 use aws_smithy_runtime_api::http::Headers;
 use aws_smithy_types::error::metadata::ProvideErrorMetadata;
-use aws_smithy_types::event_stream::RawMessage;
+use aws_smithy_types::event_stream::{Message, RawMessage};
 use paigasus_helikon_core::ModelError;
 
 /// Classify a Bedrock error into a [`ModelError`] from raw components.
@@ -43,6 +48,9 @@ use paigasus_helikon_core::ModelError;
 /// | `ValidationException` + message contains "too long"/"maximum context" | `ContextLengthExceeded` |
 /// | `ValidationException` (other)| `Other`                            |
 /// | unknown / `None`             | `Other`                            |
+///
+/// A new code added to this match must also be added to `is_known_code`, or stream
+/// frames that carry it stay `Transport`.
 pub(crate) fn classify(
     code: Option<&str>,
     _status: Option<u16>,
@@ -127,10 +135,20 @@ pub(crate) fn parse_retry_after_ms(headers: &Headers) -> Option<u64> {
 /// character to uppercase, because the header uses lowerCamel names such as
 /// `throttlingException`. The result goes to [`classify`].
 ///
-/// Transport-level failures (`DispatchFailure`, `TimeoutError`,
-/// `ConstructionFailure`, `ResponseError`) map to [`ModelError::Transport`].
-/// This function does not read HTTP headers. Use [`map_sdk_http_error`] for
-/// the initial `send()` call.
+/// When the SDK gives no message for a `ServiceError`, the message comes from
+/// the frame payload (see `frame_message`).
+///
+/// A `ResponseError` is a frame that the SDK could not decode into a modeled
+/// error. The function classifies two frame kinds from their headers. An
+/// `error` frame (`:message-type`) uses `:error-code` and `:error-message`.
+/// An `exception` frame uses `:exception-type` and the payload text. The
+/// result is classified only when the code is one of the eight codes that
+/// [`classify`] knows. Every other `ResponseError` stays
+/// [`ModelError::Transport`].
+///
+/// `DispatchFailure`, `TimeoutError` and `ConstructionFailure` map to
+/// [`ModelError::Transport`]. This function does not read HTTP headers. Use
+/// [`map_sdk_http_error`] for the initial `send()` call.
 pub(crate) fn map_stream_error<E>(err: SdkError<E, RawMessage>) -> ModelError
 where
     E: ProvideErrorMetadata + std::fmt::Debug,
@@ -150,7 +168,11 @@ where
                     None => (None, "none"),
                 },
             };
-            let message = svc.err().message().unwrap_or("");
+            let message = match (svc.err().message(), svc.raw()) {
+                (Some(m), _) => m.to_owned(),
+                (None, RawMessage::Decoded(m)) => frame_message(m.payload()),
+                (None, _) => String::new(),
+            };
             tracing::debug!(
                 target: "paigasus::bedrock::stream",
                 code = code.as_deref().unwrap_or(""),
@@ -158,11 +180,28 @@ where
                 len = message.len(),
                 "bedrock stream exception"
             );
-            classify(code.as_deref(), None, message, None)
+            classify(code.as_deref(), None, &message, None)
+        }
+        SdkError::ResponseError(resp) => {
+            classify_frame(resp.raw()).unwrap_or_else(|| ModelError::Transport(format!("{err:?}")))
         }
         // Non-exhaustive: treat any other variant as transport.
         _ => ModelError::Transport(format!("{err:?}")),
     }
+}
+
+/// Read the last header with `name` as a trimmed string.
+///
+/// The result is `None` when the header is missing, is not a string, or is
+/// blank after trim. The last header wins, as in the SDK.
+fn last_string_header<'a>(m: &'a Message, name: &str) -> Option<&'a str> {
+    m.headers()
+        .iter()
+        .rev()
+        .find(|h| h.name().as_str() == name)
+        .and_then(|h| h.value().as_string().ok())
+        .map(|s| s.as_str().trim())
+        .filter(|s| !s.is_empty())
 }
 
 /// Read the `:exception-type` header of an exception frame.
@@ -172,17 +211,90 @@ where
 /// string, and for an empty or blank value.
 fn exception_type_code(raw: &RawMessage) -> Option<String> {
     match raw {
-        RawMessage::Decoded(m) => m
-            .headers()
-            .iter()
-            .rev()
-            .find(|h| h.name().as_str() == ":exception-type")
-            .and_then(|h| h.value().as_string().ok())
-            .map(|s| s.as_str().trim())
-            .filter(|s| !s.is_empty())
-            .map(normalize_code),
+        RawMessage::Decoded(m) => last_string_header(m, ":exception-type").map(normalize_code),
         _ => None,
     }
+}
+
+/// Returns `true` for the eight codes that [`classify`] maps to a specific
+/// [`ModelError`].
+fn is_known_code(code: &str) -> bool {
+    matches!(
+        code,
+        "ThrottlingException"
+            | "ServiceUnavailableException"
+            | "ModelNotReadyException"
+            | "InternalServerException"
+            | "ModelStreamErrorException"
+            | "ModelTimeoutException"
+            | "AccessDeniedException"
+            | "ValidationException"
+    )
+}
+
+/// Classify a frame that the SDK could not decode into a modeled error.
+///
+/// The `:message-type` header selects the frame kind. An `error` frame has
+/// `:error-code` and `:error-message`. An `exception` frame has
+/// `:exception-type`, and its message comes from the payload. The result is
+/// `None` for any other frame, for a missing or unknown code, and for an
+/// invalid frame.
+fn classify_frame(raw: &RawMessage) -> Option<ModelError> {
+    let RawMessage::Decoded(m) = raw else {
+        return None;
+    };
+    let message_type = last_string_header(m, ":message-type")?;
+    let (code, message) = match message_type {
+        "error" => (
+            last_string_header(m, ":error-code").map(normalize_code)?,
+            last_string_header(m, ":error-message")
+                .unwrap_or("")
+                .to_owned(),
+        ),
+        "exception" => (exception_type_code(raw)?, frame_message(m.payload())),
+        _ => return None,
+    };
+    tracing::debug!(
+        target: "paigasus::bedrock::stream",
+        message_type,
+        code = code.as_str(),
+        len = message.len(),
+        "bedrock stream frame error"
+    );
+    if !is_known_code(&code) {
+        return None;
+    }
+    Some(classify(Some(&code), None, &message, None))
+}
+
+/// The most bytes that `frame_message` returns from a lossy payload.
+const FRAME_MESSAGE_MAX: usize = 4096;
+
+/// Get the message text from the payload of an exception frame.
+///
+/// A JSON object gives the first of the string members `message`, `Message`
+/// and `errorMessage`. Any other payload gives its lossy UTF-8 text, cut at
+/// the last character boundary at or below 4096 bytes. The text can contain
+/// raw JSON. The function does not panic on any input.
+fn frame_message(payload: &[u8]) -> String {
+    if let Ok(serde_json::Value::Object(map)) = serde_json::from_slice::<serde_json::Value>(payload)
+    {
+        if let Some(s) = ["message", "Message", "errorMessage"]
+            .iter()
+            .find_map(|k| map.get(*k).and_then(|v| v.as_str()))
+        {
+            return s.to_owned();
+        }
+    }
+    let mut text = String::from_utf8_lossy(payload).into_owned();
+    if text.len() > FRAME_MESSAGE_MAX {
+        let mut cut = FRAME_MESSAGE_MAX;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+    }
+    text
 }
 
 /// Change the first character to ASCII uppercase. The function works on
@@ -536,7 +648,7 @@ mod tests {
 
     // ── stream exception codes (SMA-940) ──────────────────────────────────────
 
-    use aws_smithy_types::event_stream::{Header, HeaderValue, Message};
+    use aws_smithy_types::event_stream::{Header, HeaderValue};
 
     fn exception_type(v: &str) -> Header {
         Header::new(":exception-type", HeaderValue::String(v.to_owned().into()))
@@ -732,5 +844,324 @@ mod tests {
 
         let err = stream_err(None, BILLING_MSG, vec![]);
         assert!(matches!(map_stream_error(err), ModelError::Other(_)));
+    }
+
+    // ── error frames and undecodable exceptions (SMA-943) ─────────────────────
+
+    fn hdr(name: &'static str, v: &str) -> Header {
+        Header::new(name, HeaderValue::String(v.to_owned().into()))
+    }
+
+    fn response_err(
+        headers: Vec<Header>,
+        payload: &[u8],
+    ) -> SdkError<aws_smithy_types::error::ErrorMetadata, RawMessage> {
+        SdkError::response_error(
+            "decode failed",
+            RawMessage::Decoded(Message::new_from_parts(headers, payload.to_vec())),
+        )
+    }
+
+    fn error_frame(code: &str, message: Option<&str>) -> Vec<Header> {
+        let mut h = vec![hdr(":message-type", "error"), hdr(":error-code", code)];
+        if let Some(m) = message {
+            h.push(hdr(":error-message", m));
+        }
+        h
+    }
+
+    fn exception_frame(ty: &str) -> Vec<Header> {
+        vec![hdr(":message-type", "exception"), exception_type(ty)]
+    }
+
+    fn service_err_no_message(
+        headers: Vec<Header>,
+        payload: &[u8],
+    ) -> SdkError<aws_smithy_types::error::ErrorMetadata, RawMessage> {
+        let meta = aws_smithy_types::error::ErrorMetadata::builder().build();
+        let raw = RawMessage::Decoded(Message::new_from_parts(headers, payload.to_vec()));
+        SdkError::service_error(meta, raw)
+    }
+
+    #[test]
+    fn error_frame_throttling_gives_rate_limited() {
+        let err = response_err(error_frame("ThrottlingException", None), b"");
+        assert!(matches!(
+            map_stream_error(err),
+            ModelError::RateLimited {
+                retry_after_ms: None
+            }
+        ));
+    }
+
+    #[test]
+    fn error_frame_code_is_trimmed_and_normalized() {
+        let err = response_err(error_frame(" throttlingException ", None), b"");
+        assert!(matches!(
+            map_stream_error(err),
+            ModelError::RateLimited { .. }
+        ));
+    }
+
+    #[test]
+    fn error_frame_access_denied_gives_refused_or_quota() {
+        let err = response_err(error_frame("AccessDeniedException", Some("no access")), b"");
+        match map_stream_error(err) {
+            ModelError::Refused { reason } => assert_eq!(reason, "no access"),
+            other => panic!("expected Refused, got {other:?}"),
+        }
+        let err = response_err(error_frame("AccessDeniedException", Some(BILLING_MSG)), b"");
+        assert!(matches!(
+            map_stream_error(err),
+            ModelError::QuotaExceeded { .. }
+        ));
+    }
+
+    #[test]
+    fn error_frame_validation_too_long_gives_context_length() {
+        let err = response_err(
+            error_frame("ValidationException", Some("Input is too long")),
+            b"",
+        );
+        assert!(matches!(
+            map_stream_error(err),
+            ModelError::ContextLengthExceeded
+        ));
+    }
+
+    #[test]
+    fn error_frame_unknown_code_stays_transport() {
+        for code in ["InternalFailure", "FooException"] {
+            let err = response_err(error_frame(code, Some("x")), b"");
+            assert!(
+                matches!(map_stream_error(err), ModelError::Transport(_)),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn error_frame_without_usable_code_stays_transport() {
+        let cases: Vec<Vec<Header>> = vec![
+            vec![hdr(":message-type", "error")],
+            vec![hdr(":message-type", "error"), hdr(":error-code", "  ")],
+            vec![
+                hdr(":message-type", "error"),
+                Header::new(":error-code", HeaderValue::Int32(1)),
+            ],
+        ];
+        for h in cases {
+            let err = response_err(h, b"");
+            assert!(matches!(map_stream_error(err), ModelError::Transport(_)));
+        }
+    }
+
+    #[test]
+    fn error_frame_without_message_uses_empty() {
+        let err = response_err(error_frame("AccessDeniedException", None), b"");
+        match map_stream_error(err) {
+            ModelError::Refused { reason } => assert_eq!(reason, ""),
+            other => panic!("expected Refused, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn last_error_code_header_wins() {
+        let mut h = error_frame("ValidationException", None);
+        h.push(hdr(":error-code", "ThrottlingException"));
+        assert!(matches!(
+            map_stream_error(response_err(h, b"")),
+            ModelError::RateLimited { .. }
+        ));
+    }
+
+    #[test]
+    fn last_message_type_header_wins() {
+        let mut h = error_frame("ThrottlingException", None);
+        h.push(Header::new(":message-type", HeaderValue::Int32(1)));
+        assert!(matches!(
+            map_stream_error(response_err(h, b"")),
+            ModelError::Transport(_)
+        ));
+    }
+
+    #[test]
+    fn exception_frame_non_string_message_uses_payload_text() {
+        let err = response_err(
+            exception_frame("validationException"),
+            br#"{"message":{"t":"Input is too long"}}"#,
+        );
+        assert!(matches!(
+            map_stream_error(err),
+            ModelError::ContextLengthExceeded
+        ));
+    }
+
+    #[test]
+    fn exception_frame_string_message_keys() {
+        for payload in [
+            br#"{"message":"m"}"#.as_slice(),
+            br#"{"Message":"m"}"#.as_slice(),
+            br#"{"errorMessage":"m"}"#.as_slice(),
+        ] {
+            let err = response_err(exception_frame("validationException"), payload);
+            match map_stream_error(err) {
+                ModelError::Other(e) => {
+                    let t = e.to_string();
+                    assert!(t.contains(": m"), "{t}");
+                    assert!(!t.contains('{'), "{t}");
+                }
+                other => panic!("expected Other, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn exception_frame_header_wins_over_payload_type() {
+        let err = response_err(
+            exception_frame("throttlingException"),
+            br#"{"__type":"ValidationException","message":5}"#,
+        );
+        assert!(matches!(
+            map_stream_error(err),
+            ModelError::RateLimited { .. }
+        ));
+    }
+
+    // Unit-only unless the conformance suite proves the SDK routes these
+    // payloads to `ResponseError`.
+    #[test]
+    fn exception_frame_lossy_cases() {
+        let err = response_err(exception_frame("validationException"), br#""too long""#);
+        assert!(matches!(
+            map_stream_error(err),
+            ModelError::ContextLengthExceeded
+        ));
+        let err = response_err(exception_frame("validationException"), b"   ");
+        assert!(matches!(map_stream_error(err), ModelError::Other(_)));
+    }
+
+    #[test]
+    fn frame_message_cuts_at_char_boundary() {
+        let m = frame_message(&"é".repeat(3000).into_bytes());
+        assert_eq!(m.len(), 4096);
+        assert!(m.chars().all(|c| c == 'é'));
+        let mut p = vec![b'a'; 4095];
+        p.push(0xFF);
+        p.extend_from_slice(b"abc");
+        assert_eq!(frame_message(&p).len(), 4095);
+        assert_eq!(frame_message(b""), "");
+    }
+
+    #[test]
+    fn known_codes_match_classify() {
+        for c in [
+            "ThrottlingException",
+            "ServiceUnavailableException",
+            "ModelNotReadyException",
+            "InternalServerException",
+            "ModelStreamErrorException",
+            "ModelTimeoutException",
+            "AccessDeniedException",
+            "ValidationException",
+        ] {
+            assert!(is_known_code(c), "{c}");
+            // ValidationException with an empty message is `Other`, so skip it.
+            if c != "ValidationException" {
+                assert!(
+                    !matches!(classify(Some(c), None, "", None), ModelError::Other(_)),
+                    "{c}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn exception_frame_without_usable_type_stays_transport() {
+        let err = response_err(vec![hdr(":message-type", "exception")], b"{}");
+        assert!(matches!(map_stream_error(err), ModelError::Transport(_)));
+    }
+
+    #[test]
+    fn other_frames_stay_transport() {
+        let cases: Vec<Vec<Header>> = vec![
+            vec![
+                hdr(":message-type", "event"),
+                exception_type("throttlingException"),
+            ],
+            vec![exception_type("throttlingException")],
+            vec![
+                Header::new(":message-type", HeaderValue::Int32(1)),
+                exception_type("throttlingException"),
+            ],
+            vec![
+                hdr(":message-type", "bogus"),
+                exception_type("throttlingException"),
+            ],
+        ];
+        for h in cases {
+            assert!(matches!(
+                map_stream_error(response_err(h, b"{}")),
+                ModelError::Transport(_)
+            ));
+        }
+        let err: SdkError<aws_smithy_types::error::ErrorMetadata, RawMessage> =
+            SdkError::response_error("bad", RawMessage::Invalid(None));
+        assert!(matches!(map_stream_error(err), ModelError::Transport(_)));
+    }
+
+    #[test]
+    fn service_error_without_message_uses_payload() {
+        let payload = format!(r#"{{"message":{{"x":"{BILLING_MSG}"}}}}"#);
+        let err = service_err_no_message(
+            vec![exception_type("accessDeniedException")],
+            payload.as_bytes(),
+        );
+        assert!(matches!(
+            map_stream_error(err),
+            ModelError::QuotaExceeded { .. }
+        ));
+        let err = service_err_no_message(vec![exception_type("accessDeniedException")], b"{}");
+        match map_stream_error(err) {
+            ModelError::Refused { reason } => assert_eq!(reason, "{}"),
+            other => panic!("expected Refused, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn service_error_validation_without_message_reads_payload() {
+        // Documents the accepted option A change: the payload text feeds the validation rule.
+        let err = service_err_no_message(
+            vec![exception_type("validationException")],
+            br#"{"detail":"input too long"}"#,
+        );
+        assert!(matches!(
+            map_stream_error(err),
+            ModelError::ContextLengthExceeded
+        ));
+        let err = service_err_no_message(vec![exception_type("validationException")], b"{}");
+        assert!(matches!(map_stream_error(err), ModelError::Other(_)));
+    }
+
+    #[test]
+    fn service_error_empty_message_is_kept() {
+        let err = stream_err(None, "", vec![exception_type("accessDeniedException")]);
+        match map_stream_error(err) {
+            ModelError::Refused { reason } => assert_eq!(reason, ""),
+            other => panic!("expected Refused, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn service_error_invalid_raw_without_message_uses_empty() {
+        let meta = aws_smithy_types::error::ErrorMetadata::builder()
+            .code("AccessDeniedException")
+            .build();
+        let err: SdkError<aws_smithy_types::error::ErrorMetadata, RawMessage> =
+            SdkError::service_error(meta, RawMessage::Invalid(None));
+        match map_stream_error(err) {
+            ModelError::Refused { reason } => assert_eq!(reason, ""),
+            other => panic!("expected Refused, got {other:?}"),
+        }
     }
 }
