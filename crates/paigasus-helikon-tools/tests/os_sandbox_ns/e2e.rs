@@ -272,11 +272,17 @@ pub fn e2e_timeout_kills_setsid_background(ctx: &Ctx) -> Outcome {
 
 /// The number of background processes in `e2e_timeout_returns_after_the_last_process`. Each one
 /// touches `MARKER_MIB` MiB. More processes and more memory make the teardown slower, so the
-/// window without the exact end is wider. The values were found by measurement (SMA-942).
+/// window without the exact end is wider. The values were found by measurement (SMA-942, SMA-952).
+///
+/// The load must also stay small for a GitHub runner with 4 vCPUs. With 32 MiB each (5 GiB in
+/// all), the runner of the 1.94 leg was too slow: the scan waited seconds and `run()` took up to
+/// 10.7 s. With 16 MiB each, both negative controls still fail 20 of 20 (SMA-952). With 4 or
+/// 8 MiB, a control passed in some runs. More markers need more processes than `max_processes`
+/// (512) of the sandbox permits with some margin.
 const MARKERS: usize = 160;
 /// The memory of each background process, in MiB.
-const MARKER_MIB: usize = 32;
-/// The file in the workspace that gets the output and the exit status of the markers.
+const MARKER_MIB: usize = 16;
+/// The file in the workspace that gets the stderr of the markers.
 const MARKER_ERRORS_FILE: &str = "marker-errors";
 /// `MARKER_ERRORS_FILE` as the sandbox sees it.
 const MARKER_ERRORS: &str = "/workspace/marker-errors";
@@ -291,13 +297,28 @@ fn start_time(pid: i32) -> Option<String> {
     fields.split_whitespace().nth(22 - 3).map(str::to_owned)
 }
 
-/// Wait until `count` sandbox processes have exactly the command line `marker`. Give each host pid
-/// with its start time.
+/// The command name (field 2 of `/proc/<pid>/stat`) and the start time (field 22) of a process.
+///
+/// A read of `/proc/<pid>/stat` takes no lock on the memory of the process. A read of `cmdline`
+/// does, and on a busy runner it waited up to 2 s while the markers touched their memory (SMA-952).
+fn comm_and_start(pid: i32) -> Option<(String, String)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let open = stat.find('(')?;
+    // The command name can contain `)`, so it ends at the last `)`.
+    let (head, fields) = stat.rsplit_once(')')?;
+    let comm = head.get(open + 1..)?.to_owned();
+    // The text after `)` starts with field 3.
+    let start = fields.split_whitespace().nth(22 - 3)?.to_owned();
+    Some((comm, start))
+}
+
+/// Wait until `count` sandbox processes have the command name `comm`. Give each host pid with its
+/// start time.
 ///
 /// Stop with `Err` and a report when `run_done` is set or after 10 s. The caller then shows the
 /// result of `run()`, which the wait must not hide.
 async fn record_markers(
-    marker: &str,
+    comm: &str,
     count: usize,
     run_done: &AtomicBool,
 ) -> Result<Vec<(i32, String)>, String> {
@@ -305,54 +326,37 @@ async fn record_markers(
     let end = begin + Duration::from_secs(10);
     // When the scans happened, relative to `begin`. A gap shows that the wait got no time.
     let mut scans: Vec<Duration> = Vec::new();
-    // The sandbox processes of the scan with the most of them.
+    // The command names of the sandbox processes of the scan with the most of them.
     let mut most: Vec<String> = Vec::new();
-    // The longest scan, and the slowest read of one process in all scans.
     let mut longest_scan = Duration::ZERO;
-    let mut slowest_read = (Duration::ZERO, 0, String::new());
     loop {
         scans.push(begin.elapsed());
         let scan_begin = Instant::now();
         // Read the flag before the scan: a marker that the scan finds then started before the end
         // of `run()`.
         let done = run_done.load(Ordering::SeqCst);
-        let mut sandboxed: Vec<(i32, String)> = Vec::new();
+        let mut sandboxed: Vec<(i32, String, String)> = Vec::new();
         for entry in std::fs::read_dir("/proc").unwrap().flatten() {
             let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
                 continue;
             };
-            let read_begin = Instant::now();
-            let line = std::fs::read(entry.path().join("cmdline"))
-                .map(|raw| String::from_utf8_lossy(&raw).replace('\0', " "));
-            let sandbox = in_sandbox(pid);
-            let took = read_begin.elapsed();
-            if took > slowest_read.0 {
-                slowest_read = (took, pid, format!("{line:?}"));
-            }
-            if let Ok(line) = line {
-                if !line.is_empty() && sandbox {
-                    sandboxed.push((pid, line));
+            if let Some((name, start)) = comm_and_start(pid) {
+                if in_sandbox(pid) {
+                    sandboxed.push((pid, name, start));
                 }
             }
         }
         longest_scan = longest_scan.max(scan_begin.elapsed());
         if sandboxed.len() > most.len() {
-            most = sandboxed.iter().map(|(_, line)| line.clone()).collect();
+            most = sandboxed.iter().map(|(_, name, _)| name.clone()).collect();
         }
-        let found: Vec<i32> = sandboxed
-            .iter()
-            .filter(|(_, line)| line.trim_end() == marker)
-            .map(|(pid, _)| *pid)
+        let found: Vec<(i32, String)> = sandboxed
+            .into_iter()
+            .filter(|(_, name, _)| name == comm)
+            .map(|(pid, _, start)| (pid, start))
             .collect();
         if found.len() >= count {
-            return Ok(found
-                .into_iter()
-                .map(|pid| {
-                    let time = start_time(pid)
-                        .unwrap_or_else(|| panic!("marker {pid} ended before the deadline"));
-                    (pid, time)
-                })
-                .collect());
+            return Ok(found);
         }
         if done || Instant::now() >= end {
             let gap = scans
@@ -364,16 +368,11 @@ async fn record_markers(
             most.dedup();
             return Err(format!(
                 "only {} of {count} markers started; {} scans, the last at {:?}, the largest gap \
-                 {gap:?}, the longest scan {longest_scan:?}, the slowest read {:?} of pid {} \
-                 ({}); the most sandbox processes in one scan: {} kinds, first: {:?}",
+                 {gap:?}, the longest scan {longest_scan:?}; the command names in the scan with \
+                 the most sandbox processes: {most:?}",
                 found.len(),
                 scans.len(),
                 scans.last().copied().unwrap_or_default(),
-                slowest_read.0,
-                slowest_read.1,
-                slowest_read.2,
-                most.len(),
-                &most[..most.len().min(5)]
             ));
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -384,9 +383,8 @@ async fn record_markers(
 /// the backend (2 s). The test checks that `run()` returns before the fallback.
 const STOP_LIMIT: Duration = Duration::from_secs(2);
 /// The memory that `e2e_timeout_returns_after_the_last_process` needs, in KiB. The markers touch
-/// about 5 GiB. The test asks for 5.25 GiB. The local container has 7.7 GiB in all and about
-/// 5.5 to 6 GiB available, so a higher value would refuse the test there.
-const MEM_NEEDED_KIB: u64 = 5376 * 1024;
+/// 2.5 GiB (`MARKERS` x `MARKER_MIB`). The test asks for 1 GiB more.
+const MEM_NEEDED_KIB: u64 = (MARKERS * MARKER_MIB + 1024) as u64 * 1024;
 
 /// The load of the host: `/proc/loadavg`, the number of CPUs, and the five processes outside the
 /// sandbox with the most CPU time (user and system, in clock ticks) with their command lines.
@@ -432,29 +430,42 @@ pub fn e2e_timeout_returns_after_the_last_process(ctx: &Ctx) -> Outcome {
             return skip_or_fail(
                 ctx,
                 &format!(
-                    "the test needs about 5 GiB of free memory; MemAvailable is {} MiB",
+                    "the test needs {} MiB of free memory; MemAvailable is {} MiB",
+                    MEM_NEEDED_KIB / 1024,
                     available / 1024
                 ),
             );
         }
     }
     let (builder, ws) = ns_backend(ctx);
-    // The deadline counts from the spawn. The setup, 160 execs and 160 memory touches must end
+    // The deadline counts from the spawn. The setup, the execs and the memory touches must end
     // before it, also on a runner with 4 vCPUs. The window of the test opens after the deadline,
     // so a longer timeout does not change what the test proves.
     let timeout = Duration::from_secs(6);
     let backend = build(builder.timeout(timeout));
-    // The pid of this process makes the command line unique.
-    let marker = hostile_cmd(
-        ctx,
-        &format!("hold-mem {MARKER_MIB} {}", std::process::id()),
-    );
+    // The markers start through a symlink to the hostile helper. Its name is the command name of
+    // each marker, and the pid of this process makes it unique. The scan then needs only
+    // `/proc/<pid>/stat`.
+    hostile_cmd(ctx, "hold-mem");
+    let comm = format!("hm{}", std::process::id());
+    let link = ctx
+        .rootfs
+        .as_ref()
+        .expect("a rootfs")
+        .join("helper")
+        .join(&comm);
+    match std::os::unix::fs::symlink("hostile", &link) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+            panic!("make {}: {e}", link.display())
+        }
+        _ => {}
+    }
+    let marker = format!("/helper/{comm} __hostile hold-mem {MARKER_MIB}");
     // The markers do not hold the output pipes, so the end of the pipes does not wait for them.
-    // Their output and their exit status go to a file in the workspace, so a failure can show
-    // them (SMA-952). A live marker writes nothing there.
+    // Their errors go to a file in the workspace, so a failure can show them (SMA-952). Each
+    // marker is one process: the limit of the sandbox (`max_processes`, 512) must hold them all.
     let command = format!(
-        "i=0; while [ $i -lt {MARKERS} ]; do \
-         (({marker}; echo \"exit $?\") >>{MARKER_ERRORS} 2>&1 &); \
+        "i=0; while [ $i -lt {MARKERS} ]; do ({marker} >/dev/null 2>>{MARKER_ERRORS} &); \
          i=$((i+1)); done; sleep 100"
     );
     let run_done = AtomicBool::new(false);
@@ -467,7 +478,7 @@ pub fn e2e_timeout_returns_after_the_last_process(ctx: &Ctx) -> Outcome {
                 (out, begin.elapsed())
             },
             async {
-                let recorded = record_markers(&marker, MARKERS, &run_done).await;
+                let recorded = record_markers(&comm, MARKERS, &run_done).await;
                 if recorded.is_ok() {
                     println!(
                         "all {MARKERS} markers found {:?} after the spawn",
