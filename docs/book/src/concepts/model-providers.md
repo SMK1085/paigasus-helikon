@@ -433,13 +433,29 @@ them. See
 [credential refresh](https://docs.aws.amazon.com/sdkref/latest/guide/feature-credential-refresh.html)
 in the AWS reference.
 
-- During an outage of the credential source, the SDK cannot get new
-  credentials, and Bedrock can reject the expired ones. If the retries of the
-  SDK also fail, the Bedrock model provider returns `ModelError::Other`, and
-  `RetryingModel` does not retry it. With the older behavior version, this case
-  gave `ModelError::Transport`, which `RetryingModel` retries, for all of these
-  sources except IMDS. The new error can continue for up to about 90 seconds
-  after the source is available again.
+- **Expired token:** the SDK can send refreshable credentials that are already expired. This happens after a failed refresh, or when the source gives expired credentials. Bedrock then rejects them with `ExpiredToken` or `ExpiredTokenException`. The provider returns `ModelError::Transport`, and `RetryingModel` retries it. With the older behavior version, SSO, the ECS/container endpoint, assume role and web identity also gave `Transport`. Before, IMDS gave `Other`. The `Transport` error can continue for up to about 90 seconds after the source is available again.
+- Static keys, environment variables and `credential_process` still give `ModelError::Other` for this rejection. `RetryingModel` does not retry `Other`.
+- A client from `aws_sdk_bedrockruntime::Config::builder()` does not detect this case. A hand-built `SdkConfig` without an identity cache does not detect it either. For these clients the error stays `Other`. To fix this, set the identity cache on the config builder. This needs the `aws-runtime` crate. The cache is the same one that `aws-config` sets for `v2026_12_14`. Do not use `IdentityCache::lazy()` or `no_cache()`.
+
+  ```rust,ignore
+  let config = aws_sdk_bedrockruntime::Config::builder()
+      .identity_cache(aws_runtime::static_stability::StaticStabilityCache::builder().build())
+      // ... other settings
+      .build();
+  ```
+
+- The default `RetryPolicy` waits at most about 1.5 seconds in total. The cache does not call the source again for 60 to 90 seconds. To bridge such an outage, use a longer policy:
+
+  ```rust,ignore
+  let policy = RetryPolicy::new()
+      .max_attempts(6)
+      .base_delay(Duration::from_secs(5))
+      .max_delay(Duration::from_secs(60));
+  let model = RetryingModel::new(model, policy);
+  ```
+
+  With jitter on, each wait is a random time up to 5, 10, 20, 40 and 60 seconds. The expected total wait is about 67 seconds. This can be shorter than the 60 to 90 second backoff of the cache. To bridge it, use `.jitter(false)`. This gives a total of 135 seconds. You can also use more attempts. The policy also applies to throttling, 5xx errors and other `Transport` errors.
+- With the default policy, one call can send up to 9 Bedrock requests during such an outage. This is 3 `RetryingModel` attempts times 3 SDK attempts. With `max_attempts(6)`, one call can send up to 18 Bedrock requests during such an outage. This is 6 `RetryingModel` attempts times 3 SDK attempts. For an Anthropic model, a forced tool choice can add one request. Bedrock rejects the first send with `ValidationException`, and later attempts use the native path. The maximums are then 10 and 19.
 - The SDK starts a refresh up to 60 minutes before the credentials expire. If
   the source refuses the refresh permanently, for example because of a denied
   assume role, requests fail at once, also when the cached credentials are

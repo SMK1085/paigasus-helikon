@@ -74,6 +74,7 @@ mod builder;
 mod capabilities;
 #[cfg(test)]
 mod credential_refresh;
+mod credential_source;
 mod document;
 mod error;
 mod fallback;

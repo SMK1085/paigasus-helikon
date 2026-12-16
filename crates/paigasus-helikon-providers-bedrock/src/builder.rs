@@ -216,6 +216,11 @@ impl BedrockModelBuilder {
     /// This takes highest precedence.  When a client is injected any
     /// `.region(…)` call is **ignored** (the client already has a region baked
     /// in) and `.sdk_config(…)` is not used to construct the client either.
+    ///
+    /// A client from `aws_sdk_bedrockruntime::Config::builder()` has no identity
+    /// cache in its config. The provider then cannot detect stale credentials,
+    /// and an `ExpiredToken*` error stays `Other`. Set `.identity_cache(..)` on
+    /// the config builder, as the crate README shows.
     pub fn client(mut self, c: Client) -> Self {
         self.client = Some(c);
         self
@@ -534,6 +539,12 @@ impl crate::BedrockModel {
     /// credentials as expired, the SDK asks the credential source for new
     /// credentials and retries the request. The retry uses new credentials
     /// only if the source gives them.
+    /// If the SDK sends refreshable credentials that are already expired,
+    /// `ExpiredToken` gives `ModelError::Transport`, and `RetryingModel`
+    /// retries it. Static keys, environment variables and `credential_process`
+    /// still give `ModelError::Other`. The default `RetryPolicy` is too short
+    /// for a long outage of the source. See the crate README for a longer
+    /// policy.
     ///
     /// ## Region
     ///
