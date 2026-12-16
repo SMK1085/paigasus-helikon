@@ -388,6 +388,33 @@ const STOP_LIMIT: Duration = Duration::from_secs(2);
 /// 5.5 to 6 GiB available, so a higher value would refuse the test there.
 const MEM_NEEDED_KIB: u64 = 5376 * 1024;
 
+/// The load of the host: `/proc/loadavg`, the number of CPUs, and the five processes outside the
+/// sandbox with the most CPU time (user and system, in clock ticks) with their command lines.
+fn host_load() -> String {
+    let loadavg = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    let cpus = std::thread::available_parallelism().map_or(0, std::num::NonZero::get);
+    let mut busy: Vec<(u64, i32, String)> = processes()
+        .into_iter()
+        .filter(|(pid, _)| !in_sandbox(*pid))
+        .filter_map(|(pid, line)| {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            let (_, fields) = stat.rsplit_once(')')?;
+            // The text after `)` starts with field 3; utime is field 14 and stime is field 15.
+            let mut fields = fields.split_whitespace().skip(14 - 3);
+            let utime: u64 = fields.next()?.parse().ok()?;
+            let stime: u64 = fields.next()?.parse().ok()?;
+            let line: String = line.chars().take(120).collect();
+            Some((utime + stime, pid, line))
+        })
+        .collect();
+    busy.sort_unstable_by(|a, b| b.cmp(a));
+    busy.truncate(5);
+    format!(
+        "loadavg {}, {cpus} CPUs, the busiest processes: {busy:?}",
+        loadavg.trim()
+    )
+}
+
 /// The `MemAvailable` value of `/proc/meminfo`, in KiB.
 fn mem_available_kib() -> Option<u64> {
     let info = std::fs::read_to_string("/proc/meminfo").ok()?;
@@ -467,8 +494,9 @@ pub fn e2e_timeout_returns_after_the_last_process(ctx: &Ctx) -> Outcome {
         };
         panic!(
             "{report}; run() gave {out:?} after {elapsed:?}; \
-             MemAvailable is {:?} KiB; the marker errors: {errors}",
-            mem_available_kib()
+             MemAvailable is {:?} KiB; {}; the marker errors: {errors}",
+            mem_available_kib(),
+            host_load()
         )
     });
     // One pass, with no retry and no sleep: each marker must be gone when `run()` returns.
