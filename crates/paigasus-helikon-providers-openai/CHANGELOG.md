@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.7](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.6...paigasus-helikon-providers-openai-v0.6.7) - 2026-12-16
+
+### Fixed
+
+- *(providers-openai)* SMA-880 refuse the tool calls of every incomplete response ([#477](https://github.com/SMK1085/paigasus-helikon/pull/477))
+
 ### Fixed
 
 - SMA-880 map every `response.incomplete` reason except `content_filter` to `FinishReason::Length`, so a turn that the model cut off never runs its partial tool calls.

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-v0.13.7...paigasus-helikon-v0.14.0) - 2026-12-16
+
+### Added
+
+- *(tools)* [**breaking**] SMA-942 end the namespace sandbox exactly, limit open files and rate-limit relay warnings ([#482](https://github.com/SMK1085/paigasus-helikon/pull/482))
+
 ### Changed
 
 - Breaking: the namespace mode gives each command at most 1024 open files by default (soft and hard). Use `NamespaceBuilder::max_open_files` to raise it.

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-bedrock-v0.5.7...paigasus-helikon-providers-bedrock-v0.5.8) - 2026-12-16
+
+### Fixed
+
+- *(providers)* SMA-947 map an expired token from stale refreshable credentials to transport ([#486](https://github.com/SMK1085/paigasus-helikon/pull/486))
+- *(providers)* SMA-943 classify bedrock error frames and undecodable stream exceptions ([#484](https://github.com/SMK1085/paigasus-helikon/pull/484))
+- *(providers)* SMA-936 move bedrock to aws-config behavior version v2026_12_14 ([#476](https://github.com/SMK1085/paigasus-helikon/pull/476))
+- *(providers)* SMA-940 map bedrock stream exceptions by their exception-type header ([#479](https://github.com/SMK1085/paigasus-helikon/pull/479))
+
+### Other
+
+- *(providers)* SMA-946 loop the bedrock live tests over extra tool calls ([#483](https://github.com/SMK1085/paigasus-helikon/pull/483))
+- *(providers)* SMA-936 add the bedrock upgrade notes for v2026_12_14 ([#481](https://github.com/SMK1085/paigasus-helikon/pull/481))
+
 ### Fixed
 
 - A stream exception whose payload has no error code now maps by its `:exception-type` header. Before, it gave `Other`.

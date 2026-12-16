@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.6](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.5...paigasus-helikon-core-v0.9.6) - 2026-12-16
+
+### Fixed
+
+- *(core)* SMA-874 give each tool call its own cancel token ([#480](https://github.com/SMK1085/paigasus-helikon/pull/480))
+
 ### Upgrade notes
 
 - Each tool call now has its own cancel token. This token is a child of the run token. The call gets it in `ToolContext`. A tool's `cancel()` cancels only its own call and the tokens made from it, for example the run of an `AgentAsTool` sub-agent. Before, the cancel reached every call of the same batch.
