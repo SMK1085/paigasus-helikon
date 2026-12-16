@@ -7,6 +7,7 @@ use std::os::unix::net::UnixDatagram;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -275,6 +276,10 @@ pub fn e2e_timeout_kills_setsid_background(ctx: &Ctx) -> Outcome {
 const MARKERS: usize = 160;
 /// The memory of each background process, in MiB.
 const MARKER_MIB: usize = 32;
+/// The file in the workspace that gets the stderr of the markers.
+const MARKER_ERRORS_FILE: &str = "marker-errors";
+/// `MARKER_ERRORS_FILE` as the sandbox sees it.
+const MARKER_ERRORS: &str = "/workspace/marker-errors";
 
 /// The start time of a process (field 22 of `/proc/<pid>/stat`), or `None` when no such pid
 /// exists. A zombie also has a start time. The command name can contain `)`, so the parse starts
@@ -288,29 +293,37 @@ fn start_time(pid: i32) -> Option<String> {
 
 /// Wait until `count` sandbox processes have exactly the command line `marker`. Give each host pid
 /// with its start time.
-async fn record_markers(marker: &str, count: usize) -> Vec<(i32, String)> {
+///
+/// Stop with `Err` and the number of markers found when `run_done` is set or after 10 s. The caller
+/// then shows the result of `run()`, which the wait must not hide.
+async fn record_markers(
+    marker: &str,
+    count: usize,
+    run_done: &AtomicBool,
+) -> Result<Vec<(i32, String)>, usize> {
     let end = Instant::now() + Duration::from_secs(10);
     loop {
+        // Read the flag before the scan: a marker that the scan finds then started before the end
+        // of `run()`.
+        let done = run_done.load(Ordering::SeqCst);
         let found: Vec<i32> = processes()
             .into_iter()
             .filter(|(pid, line)| line.trim_end() == marker && in_sandbox(*pid))
             .map(|(pid, _)| pid)
             .collect();
         if found.len() >= count {
-            return found
+            return Ok(found
                 .into_iter()
                 .map(|pid| {
                     let time = start_time(pid)
                         .unwrap_or_else(|| panic!("marker {pid} ended before the deadline"));
                     (pid, time)
                 })
-                .collect();
+                .collect());
         }
-        assert!(
-            Instant::now() < end,
-            "only {} of {count} markers started",
-            found.len()
-        );
+        if done || Instant::now() >= end {
+            return Err(found.len());
+        }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -346,7 +359,7 @@ pub fn e2e_timeout_returns_after_the_last_process(ctx: &Ctx) -> Outcome {
             );
         }
     }
-    let (builder, _ws) = ns_backend(ctx);
+    let (builder, ws) = ns_backend(ctx);
     // The deadline counts from the spawn. The setup, 160 execs and 160 memory touches must end
     // before it, also on a runner with 4 vCPUs. The window of the test opens after the deadline,
     // so a longer timeout does not change what the test proves.
@@ -358,28 +371,52 @@ pub fn e2e_timeout_returns_after_the_last_process(ctx: &Ctx) -> Outcome {
         &format!("hold-mem {MARKER_MIB} {}", std::process::id()),
     );
     // The markers do not hold the output pipes, so the end of the pipes does not wait for them.
+    // Their errors go to a file in the workspace, so a failure can show them (SMA-952).
     let command = format!(
-        "i=0; while [ $i -lt {MARKERS} ]; do ({marker} >/dev/null 2>&1 &); i=$((i+1)); done; \
-         sleep 100"
+        "i=0; while [ $i -lt {MARKERS} ]; do ({marker} >/dev/null 2>>{MARKER_ERRORS} &); \
+         i=$((i+1)); done; sleep 100"
     );
+    let run_done = AtomicBool::new(false);
     let begin = Instant::now();
     let (out, recorded) = ctx.rt.block_on(async {
         tokio::join!(
             async {
                 let out = backend.run(ExecRequest::new(command)).await;
+                run_done.store(true, Ordering::SeqCst);
                 (out, begin.elapsed())
             },
             async {
-                let recorded = record_markers(&marker, MARKERS).await;
-                println!(
-                    "all {MARKERS} markers found {:?} after the spawn",
-                    begin.elapsed()
-                );
+                let recorded = record_markers(&marker, MARKERS, &run_done).await;
+                if recorded.is_ok() {
+                    println!(
+                        "all {MARKERS} markers found {:?} after the spawn",
+                        begin.elapsed()
+                    );
+                }
                 recorded
             }
         )
     });
     let (out, elapsed) = out;
+    let recorded = recorded.unwrap_or_else(|found| {
+        // All markers usually give the same error, so the first lines are enough.
+        let errors = match std::fs::read_to_string(ws.path().join(MARKER_ERRORS_FILE)) {
+            Ok(text) => {
+                let lines: Vec<&str> = text.lines().collect();
+                format!(
+                    "{} lines, first: {:?}",
+                    lines.len(),
+                    &lines[..lines.len().min(5)]
+                )
+            }
+            Err(e) => format!("no file: {e}"),
+        };
+        panic!(
+            "only {found} of {MARKERS} markers started; run() gave {out:?} after {elapsed:?}; \
+             MemAvailable is {:?} KiB; the marker errors: {errors}",
+            mem_available_kib()
+        )
+    });
     // One pass, with no retry and no sleep: each marker must be gone when `run()` returns.
     let left: Vec<_> = recorded
         .iter()
