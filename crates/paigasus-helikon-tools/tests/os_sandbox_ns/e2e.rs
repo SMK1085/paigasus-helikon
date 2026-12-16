@@ -294,22 +294,35 @@ fn start_time(pid: i32) -> Option<String> {
 /// Wait until `count` sandbox processes have exactly the command line `marker`. Give each host pid
 /// with its start time.
 ///
-/// Stop with `Err` and the number of markers found when `run_done` is set or after 10 s. The caller
-/// then shows the result of `run()`, which the wait must not hide.
+/// Stop with `Err` and a report when `run_done` is set or after 10 s. The caller then shows the
+/// result of `run()`, which the wait must not hide.
 async fn record_markers(
     marker: &str,
     count: usize,
     run_done: &AtomicBool,
-) -> Result<Vec<(i32, String)>, usize> {
-    let end = Instant::now() + Duration::from_secs(10);
+) -> Result<Vec<(i32, String)>, String> {
+    let begin = Instant::now();
+    let end = begin + Duration::from_secs(10);
+    // When the scans happened, relative to `begin`. A gap shows that the wait got no time.
+    let mut scans: Vec<Duration> = Vec::new();
+    // The sandbox processes of the scan with the most of them.
+    let mut most: Vec<String> = Vec::new();
     loop {
+        scans.push(begin.elapsed());
         // Read the flag before the scan: a marker that the scan finds then started before the end
         // of `run()`.
         let done = run_done.load(Ordering::SeqCst);
-        let found: Vec<i32> = processes()
+        let sandboxed: Vec<(i32, String)> = processes()
             .into_iter()
-            .filter(|(pid, line)| line.trim_end() == marker && in_sandbox(*pid))
-            .map(|(pid, _)| pid)
+            .filter(|(pid, _)| in_sandbox(*pid))
+            .collect();
+        if sandboxed.len() > most.len() {
+            most = sandboxed.iter().map(|(_, line)| line.clone()).collect();
+        }
+        let found: Vec<i32> = sandboxed
+            .iter()
+            .filter(|(_, line)| line.trim_end() == marker)
+            .map(|(pid, _)| *pid)
             .collect();
         if found.len() >= count {
             return Ok(found
@@ -322,7 +335,22 @@ async fn record_markers(
                 .collect());
         }
         if done || Instant::now() >= end {
-            return Err(found.len());
+            let gap = scans
+                .windows(2)
+                .map(|w| w[1] - w[0])
+                .max()
+                .unwrap_or_default();
+            most.sort();
+            most.dedup();
+            return Err(format!(
+                "only {} of {count} markers started; {} scans, the last at {:?}, the largest gap \
+                 {gap:?}; the most sandbox processes in one scan: {} kinds, first: {:?}",
+                found.len(),
+                scans.len(),
+                scans.last().copied().unwrap_or_default(),
+                most.len(),
+                &most[..most.len().min(5)]
+            ));
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -400,7 +428,7 @@ pub fn e2e_timeout_returns_after_the_last_process(ctx: &Ctx) -> Outcome {
         )
     });
     let (out, elapsed) = out;
-    let recorded = recorded.unwrap_or_else(|found| {
+    let recorded = recorded.unwrap_or_else(|report| {
         // All markers usually give the same error, so the first lines are enough.
         let errors = match std::fs::read_to_string(ws.path().join(MARKER_ERRORS_FILE)) {
             Ok(text) => {
@@ -414,7 +442,7 @@ pub fn e2e_timeout_returns_after_the_last_process(ctx: &Ctx) -> Outcome {
             Err(e) => format!("no file: {e}"),
         };
         panic!(
-            "only {found} of {MARKERS} markers started; run() gave {out:?} after {elapsed:?}; \
+            "{report}; run() gave {out:?} after {elapsed:?}; \
              MemAvailable is {:?} KiB; the marker errors: {errors}",
             mem_available_kib()
         )
