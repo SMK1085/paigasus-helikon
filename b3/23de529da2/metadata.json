@@ -1,0 +1,41 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "b323de529da2",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-952-the-exact-end-test-sees-0-markers-on-the-194",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "crates/paigasus-helikon-tools/tests/os_sandbox_ns/e2e.rs",
+    "docs/superpowers/plans/2026-12-16-sma-952-results.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/b3/23de529da2/0/metadata.json",
+      "transcript": "/b3/23de529da2/0/full.jsonl",
+      "compact_transcript": "/b3/23de529da2/0/transcript.jsonl",
+      "content_hash": "/b3/23de529da2/0/content_hash.txt",
+      "prompt": "/b3/23de529da2/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 11377,
+    "cache_read_tokens": 2203489,
+    "output_tokens": 7743,
+    "api_call_count": 8
+  },
+  "redaction": {
+    "replacements": 150,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 150,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
