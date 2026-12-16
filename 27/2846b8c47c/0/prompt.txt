@@ -1,0 +1,15 @@
+<task-notification>
+<task-id>by7h0t37a</task-id>
+<tool-use-id>toolu_014cfuna3whr62KhatgKvzfg</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-smaschek-dev-paigasus-paigasus-helikon/3ad74745-5e63-4750-8be8-32f13378906b/tasks/by7h0t37a.output</output-file>
+<status>completed</status>
+<summary>Background command "Wait for the required checks on the PR" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+merge with --admin
+
+---
+
+yes push them
