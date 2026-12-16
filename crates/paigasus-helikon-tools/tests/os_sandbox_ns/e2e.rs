@@ -315,7 +315,7 @@ fn comm_and_start(pid: i32) -> Option<(String, String)> {
 /// Wait until `count` sandbox processes have the command name `comm`. Give each host pid with its
 /// start time.
 ///
-/// Stop with `Err` and a report when `run_done` is set or after 10 s. The caller then shows the
+/// Stop with `Err` and a report when `run_done` is set or after 30 s. The caller then shows the
 /// result of `run()`, which the wait must not hide.
 async fn record_markers(
     comm: &str,
@@ -323,7 +323,9 @@ async fn record_markers(
     run_done: &AtomicBool,
 ) -> Result<Vec<(i32, String)>, String> {
     let begin = Instant::now();
-    let end = begin + Duration::from_secs(10);
+    let end = begin + Duration::from_secs(30);
+    // The most markers that one scan found.
+    let mut most_found = 0;
     // When the scans happened, relative to `begin`. A gap shows that the wait got no time.
     let mut scans: Vec<Duration> = Vec::new();
     // The command names of the sandbox processes of the scan with the most of them.
@@ -358,6 +360,7 @@ async fn record_markers(
         if found.len() >= count {
             return Ok(found);
         }
+        most_found = most_found.max(found.len());
         if done || Instant::now() >= end {
             let gap = scans
                 .windows(2)
@@ -367,7 +370,8 @@ async fn record_markers(
             most.sort();
             most.dedup();
             return Err(format!(
-                "only {} of {count} markers started; {} scans, the last at {:?}, the largest gap \
+                "only {most_found} of {count} markers were alive at one time, {} in the last scan; \
+                 {} scans, the last at {:?}, the largest gap \
                  {gap:?}, the longest scan {longest_scan:?}; the command names in the scan with \
                  the most sandbox processes: {most:?}",
                 found.len(),
@@ -440,8 +444,10 @@ pub fn e2e_timeout_returns_after_the_last_process(ctx: &Ctx) -> Outcome {
     let (builder, ws) = ns_backend(ctx);
     // The deadline counts from the spawn. The setup, the execs and the memory touches must end
     // before it, also on a runner with 4 vCPUs. The window of the test opens after the deadline,
-    // so a longer timeout does not change what the test proves.
-    let timeout = Duration::from_secs(6);
+    // so a longer timeout does not change what the test proves. On the GitHub runner of the 1.94
+    // leg, the start of all markers took from 0.95 s to more than 6 s (SMA-952), so the timeout
+    // is 20 s.
+    let timeout = Duration::from_secs(20);
     let backend = build(builder.timeout(timeout));
     // The markers start through a symlink to the hostile helper. Its name is the command name of
     // each marker, and the pid of this process makes it unique. The scan then needs only
