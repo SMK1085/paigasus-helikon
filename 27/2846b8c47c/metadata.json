@@ -3,7 +3,7 @@
   "checkpoint_id": "272846b8c47c",
   "strategy": "manual-commit",
   "branch": "feature/sma-951-track-the-entire-brain-agent-guide-and-pre",
-  "checkpoints_count": 3,
+  "checkpoints_count": 8,
   "files_touched": [
     ".markdownlint-cli2.jsonc",
     "AGENTS.md",
@@ -16,24 +16,31 @@
       "compact_transcript": "/27/2846b8c47c/0/transcript.jsonl",
       "content_hash": "/27/2846b8c47c/0/content_hash.txt",
       "prompt": "/27/2846b8c47c/0/prompt.txt"
+    },
+    {
+      "metadata": "/27/2846b8c47c/1/metadata.json",
+      "transcript": "/27/2846b8c47c/1/full.jsonl",
+      "compact_transcript": "/27/2846b8c47c/1/transcript.jsonl",
+      "content_hash": "/27/2846b8c47c/1/content_hash.txt",
+      "prompt": "/27/2846b8c47c/1/prompt.txt"
     }
   ],
   "token_usage": {
-    "input_tokens": 34,
-    "cache_creation_tokens": 93530,
-    "cache_read_tokens": 1597448,
-    "output_tokens": 6864,
-    "api_call_count": 17
+    "input_tokens": 80,
+    "cache_creation_tokens": 196618,
+    "cache_read_tokens": 7271582,
+    "output_tokens": 16421,
+    "api_call_count": 40
   },
   "redaction": {
-    "replacements": 11,
+    "replacements": 91,
     "layers": {
       "betterleaks": 0,
       "connection_string": 0,
       "credential_key": 0,
       "credential_value": 0,
       "credentialed_uri": 0,
-      "entropy": 11,
+      "entropy": 91,
       "key_context": 0,
       "provider_token": 0,
       "shell_stdin": 0
