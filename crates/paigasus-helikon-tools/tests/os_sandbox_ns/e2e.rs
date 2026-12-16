@@ -307,15 +307,35 @@ async fn record_markers(
     let mut scans: Vec<Duration> = Vec::new();
     // The sandbox processes of the scan with the most of them.
     let mut most: Vec<String> = Vec::new();
+    // The longest scan, and the slowest read of one process in all scans.
+    let mut longest_scan = Duration::ZERO;
+    let mut slowest_read = (Duration::ZERO, 0, String::new());
     loop {
         scans.push(begin.elapsed());
+        let scan_begin = Instant::now();
         // Read the flag before the scan: a marker that the scan finds then started before the end
         // of `run()`.
         let done = run_done.load(Ordering::SeqCst);
-        let sandboxed: Vec<(i32, String)> = processes()
-            .into_iter()
-            .filter(|(pid, _)| in_sandbox(*pid))
-            .collect();
+        let mut sandboxed: Vec<(i32, String)> = Vec::new();
+        for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+            let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
+                continue;
+            };
+            let read_begin = Instant::now();
+            let line = std::fs::read(entry.path().join("cmdline"))
+                .map(|raw| String::from_utf8_lossy(&raw).replace('\0', " "));
+            let sandbox = in_sandbox(pid);
+            let took = read_begin.elapsed();
+            if took > slowest_read.0 {
+                slowest_read = (took, pid, format!("{line:?}"));
+            }
+            if let Ok(line) = line {
+                if !line.is_empty() && sandbox {
+                    sandboxed.push((pid, line));
+                }
+            }
+        }
+        longest_scan = longest_scan.max(scan_begin.elapsed());
         if sandboxed.len() > most.len() {
             most = sandboxed.iter().map(|(_, line)| line.clone()).collect();
         }
@@ -344,10 +364,14 @@ async fn record_markers(
             most.dedup();
             return Err(format!(
                 "only {} of {count} markers started; {} scans, the last at {:?}, the largest gap \
-                 {gap:?}; the most sandbox processes in one scan: {} kinds, first: {:?}",
+                 {gap:?}, the longest scan {longest_scan:?}, the slowest read {:?} of pid {} \
+                 ({}); the most sandbox processes in one scan: {} kinds, first: {:?}",
                 found.len(),
                 scans.len(),
                 scans.last().copied().unwrap_or_default(),
+                slowest_read.0,
+                slowest_read.1,
+                slowest_read.2,
                 most.len(),
                 &most[..most.len().min(5)]
             ));
