@@ -276,7 +276,7 @@ pub fn e2e_timeout_kills_setsid_background(ctx: &Ctx) -> Outcome {
 const MARKERS: usize = 160;
 /// The memory of each background process, in MiB.
 const MARKER_MIB: usize = 32;
-/// The file in the workspace that gets the stderr of the markers.
+/// The file in the workspace that gets the output and the exit status of the markers.
 const MARKER_ERRORS_FILE: &str = "marker-errors";
 /// `MARKER_ERRORS_FILE` as the sandbox sees it.
 const MARKER_ERRORS: &str = "/workspace/marker-errors";
@@ -371,9 +371,11 @@ pub fn e2e_timeout_returns_after_the_last_process(ctx: &Ctx) -> Outcome {
         &format!("hold-mem {MARKER_MIB} {}", std::process::id()),
     );
     // The markers do not hold the output pipes, so the end of the pipes does not wait for them.
-    // Their errors go to a file in the workspace, so a failure can show them (SMA-952).
+    // Their output and their exit status go to a file in the workspace, so a failure can show
+    // them (SMA-952). A live marker writes nothing there.
     let command = format!(
-        "i=0; while [ $i -lt {MARKERS} ]; do ({marker} >/dev/null 2>>{MARKER_ERRORS} &); \
+        "i=0; while [ $i -lt {MARKERS} ]; do \
+         (({marker}; echo \"exit $?\") >>{MARKER_ERRORS} 2>&1 &); \
          i=$((i+1)); done; sleep 100"
     );
     let run_done = AtomicBool::new(false);
