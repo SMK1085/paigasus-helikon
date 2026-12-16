@@ -121,7 +121,7 @@ jobs:
       - if: steps.decide.outputs.run == 'true'
         # dtolnay/rust-toolchain: SHA-pinned to master; the `toolchain:` input
         # below is mandatory, not stylistic -- see CLAUDE.md.
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: stable
       # Swatinem/rust-cache: cache-on-failure because this job is expected
@@ -392,7 +392,7 @@ jobs:
       - if: steps.decide.outputs.run == 'true'
         # dtolnay/rust-toolchain: SHA-pinned to master; the `toolchain:` input
         # below is mandatory, not stylistic -- see CLAUDE.md.
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: stable
       - if: steps.decide.outputs.run == 'true'
