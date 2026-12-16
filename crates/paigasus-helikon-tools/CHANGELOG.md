@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-tools-v0.5.7...paigasus-helikon-tools-v0.6.0) - 2026-12-16
+
+### Added
+
+- *(tools)* [**breaking**] SMA-942 end the namespace sandbox exactly, limit open files and rate-limit relay warnings ([#482](https://github.com/SMK1085/paigasus-helikon/pull/482))
+
+### Other
+
+- *(tools)* SMA-952 make the exact-end test scan cheaply and use half the memory ([#489](https://github.com/SMK1085/paigasus-helikon/pull/489))
+
 ### Changed
 
 - Breaking: the namespace mode gives each command at most 1024 open files by default (soft and hard). Use `NamespaceBuilder::max_open_files` to raise it.

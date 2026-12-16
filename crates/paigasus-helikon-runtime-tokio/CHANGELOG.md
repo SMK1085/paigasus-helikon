@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.6](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-tokio-v0.4.5...paigasus-helikon-runtime-tokio-v0.4.6) - 2026-12-16
+
+### Fixed
+
+- *(core)* SMA-874 give each tool call its own cancel token ([#480](https://github.com/SMK1085/paigasus-helikon/pull/480))
+
 ## [0.4.5](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-tokio-v0.4.4...paigasus-helikon-runtime-tokio-v0.4.5) - 2026-12-13
 
 ### Fixed
