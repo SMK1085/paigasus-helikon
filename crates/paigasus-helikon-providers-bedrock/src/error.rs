@@ -234,7 +234,7 @@ fn exception_type_code(raw: &RawMessage) -> Option<String> {
 }
 
 /// Returns `true` for the eight codes that [`classify`] maps to a specific
-/// [`ModelError`].
+/// [`ModelError`] when `served_expired` is `false`, as on every stream path.
 fn is_known_code(code: &str) -> bool {
     matches!(
         code,
