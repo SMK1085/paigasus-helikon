@@ -30,6 +30,11 @@
     "!**/node_modules/**",
     "!**/.claude/**",
     "!**/.superpowers/**",
+    // The Entire CLI writes these two files again on each update, so an edit
+    // here does not last. Exclude them by exact path; "!*.md" would also drop
+    // the root README.md and CONTRIBUTING.md from the gate.
+    "!AGENTS.md",
+    "!.entire/**",
     // mdbook's build output. Ignored via a tracked docs/book/.gitignore, which
     // no longer protects it now that "gitignore" is off; it holds no .md today
     // but must not silently enter the gate if a future backend emits one.

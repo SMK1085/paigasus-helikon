@@ -150,3 +150,8 @@ Provenance headers for wire-format fixtures follow `CONTRIBUTING.md` → "Wire-f
 ## Cargo.lock
 
 Committed (workspace contains a binary).
+
+<!-- entire-agent:begin -->
+Read .entire/agent-guide.md for this repository's workflow, source inspection, and verification guidance.
+@.entire/agent-guide.md
+<!-- entire-agent:end -->
