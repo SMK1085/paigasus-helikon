@@ -297,7 +297,8 @@ fn start_time(pid: i32) -> Option<String> {
     fields.split_whitespace().nth(22 - 3).map(str::to_owned)
 }
 
-/// The command name (field 2 of `/proc/<pid>/stat`) and the start time (field 22) of a process.
+/// The command name (field 2 of `/proc/<pid>/stat`) and the start time (field 22) of a process,
+/// or `None` for a zombie (state `Z`, field 3). A zombie marker is not alive.
 ///
 /// A read of `/proc/<pid>/stat` takes no lock on the memory of the process. A read of `cmdline`
 /// does, and on a busy runner it waited up to 2 s while the markers touched their memory (SMA-952).
@@ -308,7 +309,11 @@ fn comm_and_start(pid: i32) -> Option<(String, String)> {
     let (head, fields) = stat.rsplit_once(')')?;
     let comm = head.get(open + 1..)?.to_owned();
     // The text after `)` starts with field 3.
-    let start = fields.split_whitespace().nth(22 - 3)?.to_owned();
+    let mut fields = fields.split_whitespace();
+    if fields.next()? == "Z" {
+        return None;
+    }
+    let start = fields.nth(22 - 4)?.to_owned();
     Some((comm, start))
 }
 
@@ -391,22 +396,27 @@ const STOP_LIMIT: Duration = Duration::from_secs(2);
 const MEM_NEEDED_KIB: u64 = (MARKERS * MARKER_MIB + 1024) as u64 * 1024;
 
 /// The load of the host: `/proc/loadavg`, the number of CPUs, and the five processes outside the
-/// sandbox with the most CPU time (user and system, in clock ticks) with their command lines.
+/// sandbox with the most CPU time (user and system, in clock ticks) with their command names.
+///
+/// Only `/proc/<pid>/stat` is read, so the report cannot block on the memory lock of a process.
 fn host_load() -> String {
     let loadavg = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
     let cpus = std::thread::available_parallelism().map_or(0, std::num::NonZero::get);
-    let mut busy: Vec<(u64, i32, String)> = processes()
-        .into_iter()
-        .filter(|(pid, _)| !in_sandbox(*pid))
-        .filter_map(|(pid, line)| {
+    let mut busy: Vec<(u64, i32, String)> = std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
+        .filter(|pid| !in_sandbox(*pid))
+        .filter_map(|pid| {
             let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-            let (_, fields) = stat.rsplit_once(')')?;
+            let open = stat.find('(')?;
+            let (head, fields) = stat.rsplit_once(')')?;
+            let comm = head.get(open + 1..)?.to_owned();
             // The text after `)` starts with field 3; utime is field 14 and stime is field 15.
             let mut fields = fields.split_whitespace().skip(14 - 3);
             let utime: u64 = fields.next()?.parse().ok()?;
             let stime: u64 = fields.next()?.parse().ok()?;
-            let line: String = line.chars().take(120).collect();
-            Some((utime + stime, pid, line))
+            Some((utime + stime, pid, comm))
         })
         .collect();
     busy.sort_unstable_by(|a, b| b.cmp(a));
