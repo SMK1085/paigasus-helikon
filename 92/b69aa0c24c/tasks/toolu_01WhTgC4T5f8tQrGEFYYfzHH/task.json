@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01WhTgC4T5f8tQrGEFYYfzHH",
+  "agent_id": "af6f4614bc56230a4",
+  "subagent_type": "general-purpose",
+  "task_description": "Implement Task 5: CI wiring and docs",
+  "token_usage": {
+    "input_tokens": 26,
+    "cache_creation_tokens": 76453,
+    "cache_read_tokens": 909608,
+    "output_tokens": 6065,
+    "api_call_count": 12
+  },
+  "started_at": "2026-12-17T19:04:16.415824+01:00",
+  "completed_at": "2026-12-17T19:05:19.783875+01:00"
+}
