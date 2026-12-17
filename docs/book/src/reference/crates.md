@@ -53,7 +53,7 @@ All four are intentional non-published members, not stubs: three test harnesses 
 
 ## Facade feature → re-export map
 
-Add the facade and turn on the features you need. Each feature gates one sibling crate behind a module on `paigasus_helikon::`:
+Add the facade and turn on the features you need. Most features gate one sibling crate behind a module on `paigasus_helikon::`. The features `tools-web`, `tools-os-sandbox` and `tools-microvm` add no module. They extend `paigasus-helikon-tools`:
 
 | Feature | Re-export | Crate pulled in |
 | --- | --- | --- |
@@ -67,6 +67,8 @@ Add the facade and turn on the features you need. Each feature gates one sibling
 | `mcp` | `paigasus_helikon::mcp` | `paigasus-helikon-mcp` |
 | `tools` | `paigasus_helikon::tools` | `paigasus-helikon-tools` |
 | `tools-web` | adds `WebFetch`/`WebSearch` | enables `paigasus-helikon-tools/web` |
+| `tools-os-sandbox` | adds `OsSandboxBackend` (Linux + macOS) | enables `paigasus-helikon-tools/os-sandbox` |
+| `tools-microvm` | adds `ForkdBackend`, `EgressProxy`, `EgressPolicy`, `Isolation::Proxied`. The `ForkdBackend` client is portable; only the forkd daemon needs Linux and `/dev/kvm`. | enables `paigasus-helikon-tools/microvm` |
 | `sessions-sqlite` | `paigasus_helikon::sessions_sqlite` | `paigasus-helikon-sessions-sqlite` |
 | `sessions-postgres` | `paigasus_helikon::sessions_postgres` | `paigasus-helikon-sessions-postgres` |
 | `sessions-redis` | `paigasus_helikon::sessions_redis` | `paigasus-helikon-sessions-redis` |

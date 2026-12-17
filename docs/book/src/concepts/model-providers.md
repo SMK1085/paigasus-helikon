@@ -531,10 +531,11 @@ let model = GeminiModel::vertex("gemini-3.8-flash", "my-project", "global")
 
 Enable the `vertex-adc` feature for Application Default Credentials via `gcp_auth`:
 
-```toml
-[dependencies]
-paigasus-helikon-providers-gemini = { version = "0.2", features = ["vertex-adc"] }
+```bash
+cargo add paigasus-helikon-providers-gemini --features vertex-adc
 ```
+
+The direct gemini dependency must resolve to the same version as the gemini crate that the facade uses. If the versions differ, Cargo builds two copies. Then the facade path `paigasus_helikon::gemini::GeminiModel` does not get the `vertex-adc` feature. Run `cargo tree -d` to see a duplicate.
 
 #### JSON-Schema sanitizer
 
@@ -675,17 +676,16 @@ loop will drive it.
 
 ## Enabling the providers
 
-```toml
-[dependencies]
-paigasus-helikon = { version = "0.10", features = ["openai", "macros"] }
+```bash
+cargo add paigasus-helikon --features openai,macros
 # or, for Anthropic:
-# paigasus-helikon = { version = "0.10", features = ["anthropic", "macros"] }
+# cargo add paigasus-helikon --features anthropic,macros
 # or, for Bedrock:
-# paigasus-helikon = { version = "0.10", features = ["bedrock", "macros"] }
+# cargo add paigasus-helikon --features bedrock,macros
 # or, for Gemini:
-# paigasus-helikon = { version = "0.10", features = ["gemini", "macros"] }
+# cargo add paigasus-helikon --features gemini,macros
 # or, for LiteLLM:
-# paigasus-helikon = { version = "0.10", features = ["litellm", "macros"] }
+# cargo add paigasus-helikon --features litellm,macros
 ```
 
 Feature names are kebab-case (`openai`, `anthropic`); the `pub use` aliases are

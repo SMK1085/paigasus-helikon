@@ -24,15 +24,22 @@ Feature names are kebab-case in `Cargo.toml`; the re-export module aliases are s
 | `macros` | `paigasus_helikon::macros`, plus `paigasus_helikon::tool` and `paigasus_helikon::tools` | `#[tool]` attribute + `tools!` macro |
 | `openai` *(alias `providers-openai`)* | `paigasus_helikon::openai` *(also `providers_openai`)* | `OpenAiModel` adapter |
 | `anthropic` | `paigasus_helikon::anthropic` | `AnthropicModel` adapter |
+| `bedrock` | `paigasus_helikon::bedrock` | `BedrockModel` adapter — Amazon Bedrock Converse API |
+| `gemini` | `paigasus_helikon::gemini` | `GeminiModel` adapter — Developer API and Vertex AI |
 | `litellm` | `paigasus_helikon::litellm` | `LiteLlmModel` adapter — LiteLLM proxy (OpenAI-compatible gateway) |
 | `mcp` | `paigasus_helikon::mcp` | rmcp-based MCP client/server |
 | `tools` | `paigasus_helikon::tools` | sandboxed Read/Write/Edit/Bash tools |
 | `tools-web` | *(extends `tools`)* | adds the WebFetch / WebSearch network tools |
 | `runtime-tokio` | `paigasus_helikon::runtime_tokio` | ephemeral Tokio runner |
 | `runtime-axum` | `paigasus_helikon::runtime_axum` | self-hosted HTTP/SSE/WebSocket agent server — see [Axum Server Runtime](../concepts/axum-server.md) |
+| `runtime-actix` | `paigasus_helikon::runtime_actix` | self-hosted actix-web HTTP/SSE/WebSocket agent server (same public surface as `runtime-axum`) |
 | `runtime-temporal` | `paigasus_helikon::runtime_temporal` | durable Temporal-backed runner — see [Runtimes](../concepts/runtimes.md) |
 | `runtime-agentcore` | `paigasus_helikon::runtime_agentcore` | AWS Bedrock AgentCore container shim — see [Runtimes](../concepts/runtimes.md) |
+| `tools-os-sandbox` | *(extends `tools`)* | adds `OsSandboxBackend` (Linux + macOS) |
+| `tools-microvm` | *(extends `tools`)* | adds `ForkdBackend` and the egress types. The `ForkdBackend` client is portable; only the forkd daemon needs Linux and `/dev/kvm`. |
 | `sessions-sqlite` | `paigasus_helikon::sessions_sqlite` | SQLite `Session` backend |
+| `sessions-postgres` | `paigasus_helikon::sessions_postgres` | PostgreSQL `Session` backend |
+| `sessions-redis` | `paigasus_helikon::sessions_redis` | Redis Streams `Session` backend |
 | `evals` | `paigasus_helikon::evals` | evaluation harness — datasets, evaluators, `MockModel`, SQLite/Parquet trace sinks |
 
 In addition, `paigasus_helikon::schema::strict` re-exports the JSON-Schema strict-mode normalizer
@@ -45,7 +52,7 @@ enabled: the `tools!` function-like macro (from `macros`) and the sandboxed-tool
 (from the `tools` crate). They live in separate namespaces, so Rust disambiguates by use site — a
 macro invocation `tools![...]` versus a path `tools::SomeTool`. Be explicit about which you mean.
 
-## Published vs stub crates
+## Published crates
 
 Twenty-one crates carry real implementations and are published on crates.io / docs.rs:
 
@@ -111,5 +118,5 @@ for the runner boundary.
 
 - [Quickstart](./quickstart.md) — a complete first agent.
 - [Core primitives](../concepts/core-primitives.md) — the seven traits `core` defines.
-- [Model providers](../concepts/model-providers.md) — `OpenAiModel` and `AnthropicModel`.
+- [Model providers](../concepts/model-providers.md) — every model provider adapter.
 - [Crates reference](../reference/crates.md) — per-crate ownership and dependency direction.

@@ -23,8 +23,8 @@ pub trait Session: Send + Sync {
 - `events` reads the log; `since` is **exclusive** — `Some(SequenceId(n))`
   returns events strictly after position `n`, `None` returns the whole log.
 - `snapshot` returns a `ConversationSnapshot` — the canonical
-  `messages: Vec<Item>` view that providers consume. Both shipped backends
-  implement it as `project` over `events(None)`.
+  `messages: Vec<Item>` view that providers consume. Every shipped backend
+  (`MemorySession`, SQLite, PostgreSQL and Redis) implements it as `project` over `events(None)`.
 
 A `SequenceId(pub u64)` is a monotonic position in one log. `SessionError` is a
 `#[non_exhaustive]` enum with `Unavailable`, a type-erased
@@ -348,10 +348,13 @@ history in the summarisation call), and choose a model that reliably produces
 summaries materially shorter than `threshold`.
 
 **Provider caveat.** The compaction summary projects to `Item::System` (see
-[Projection](#projection) above). Both shipped provider translators reshape
-system messages: Anthropic hoists them to the top-level `system` field; OpenAI
-concatenates them at the top of the conversation. The summary reaches the model
-as a top-level instruction, not as a positional cutover in the message stream.
+[Projection](#projection) above). Provider translators handle
+system messages in different ways. Anthropic joins them with newlines into the
+top-level `system` field. Bedrock moves each one into the `system` slot as a
+separate text block. Gemini collects their text parts into `systemInstruction`.
+With these three, the summary reaches the model as a top-level instruction, not
+as a positional cutover in the message stream. OpenAI and LiteLLM keep each
+system message as a `system` role message at its position in the history.
 
 **Concurrency.** `CompactingSession` assumes a **single logical writer per
 session** — the normal runner model where one run owns the session and appends

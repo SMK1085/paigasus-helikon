@@ -5,7 +5,7 @@ A *tool* is a function the model can call mid-run. Tools come in two layers:
 1. **Your own tools** — defined against the `Tool` trait, usually via the `#[tool]`
    attribute macro, and registered with the `tools!` macro.
 2. **Ready-made sandboxed tools** — filesystem and shell tools shipped in
-   `paigasus-helikon-tools` (feature `tools`), plus network tools behind `tools-web`.
+   `paigasus-helikon-tools` (feature `tools`), plus network tools behind `tools-web`. The facade features `tools-os-sandbox` and `tools-microvm` add the OS-sandbox and microVM containment backends.
 
 For a runnable end-to-end agent, see the [quickstart](../getting-started/quickstart.md).
 
