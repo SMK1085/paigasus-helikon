@@ -3879,10 +3879,11 @@ mod anthropic {
             // `fixtures/anthropic/structured_zero_props.raw`, CAPTURED from
             // the Anthropic Messages API (`https://api.anthropic.com/v1/messages`,
             // `anthropic-version: 2023-06-01`, `claude-haiku-5-5`) on
-            // 2026-12-17 at 22:29:10 UTC, with a native `json_schema` output
-            // format on an object with no properties. The wire sent a
-            // `tool_use` block for the structured output, with one
-            // `input_json_delta` of `partial_json: ""`. Seven events, in the
+            // 2026-12-17 at 22:29:10 UTC, with a forced `tool_choice` on the
+            // `__paigasus_structured_output__` tool, whose schema is an
+            // object with no properties. The wire sent a `tool_use` block
+            // for that tool, with one `input_json_delta` of
+            // `partial_json: ""`. Seven events, in the
             // same order as the zero-argument capture.
             //
             // Edits made here: none to any payload. This script sends the
