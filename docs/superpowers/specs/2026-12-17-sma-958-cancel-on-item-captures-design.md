@@ -61,7 +61,7 @@ table says otherwise.
 | openai/chat | Two parallel zero-argument tools | `gpt-5.5-2026-04-23` | No | Same as gpt-4.1-mini |
 | openai/chat | One forced zero-argument tool | `gpt-5.5-2026-04-23` | No | Name and `""`, then `{}` |
 | openai/chat | Three requests on `gpt-5-mini`, two on `gpt-5` (one of them text then a tool) | none | n/a | HTTP 404: the model is deprecated |
-| openai/chat | Round 4 (before Gate 1): text then a tool, and text only, on `gpt-5.4-mini` and `gpt-5.5` | see "Round 4" | see "Round 4" | see "Round 4" |
+| openai/chat | Round 4: text then a tool, and text only, on `gpt-5.4-mini` and `gpt-5.5` | both | No | One text part or one tool-call field per chunk; usage in its own chunk |
 | litellm (Gemini) | Two parallel zero-argument tools | `gemini/gemini-3.8-flash` | No | One chunk per call, name and `{}` together |
 | litellm (Gemini) | Time tool and weather tool, parallel | same | No | One chunk per call |
 | litellm (Gemini) | One forced zero-argument tool | same | No | One chunk |
@@ -76,10 +76,15 @@ In every OpenAI and LiteLLM probe, usage came in its own chunk, after the
 four models. All six were tool-call turns. The one text-then-tool request
 (`gpt-5`) got HTTP 404. So round 4 adds text turns on the two current models.
 
-**Round 4.** Results are filled in before Gate 1. If a round-4 response has a
-chunk that gives two or more items in the chat loop, `openai/chat` does not go
-to `DECLINED`: the builder serves it from that capture, or stops and reports to
-Sven.
+**Round 4** (2026-12-17, about 22:55 UTC, all HTTP 200). Four requests: text
+then a tool, and text only, on `gpt-5.4-mini-2026-03-17` and
+`gpt-5.5-2026-04-23`. No batch. Each text part came in its own chunk (13 to 15
+chunks for the text-then-tool turns). The tool call followed as a name chunk
+with `""` and then a `{}` chunk. Usage came in its own chunk after the
+`finish_reason` chunk. A scan found no chunk with two item-giving fields, and
+no chunk with content and usage. So the totals for `openai/chat` are six
+tool-call turns on four models and four text turns on two models, all with no
+batch.
 
 **The probe record.** The probe scripts (no keys) and a list of each probe
 (name, endpoint, model on the wire, UTC time, HTTP status, size, SHA-256) are
@@ -256,7 +261,7 @@ does not test it. That gap is accepted.
 
 Remove its `UNCAPTURED` row. Add a `DECLINED` row:
 
-This holds only if round 4 shows no batch (see "Round 4").
+Round 4 showed no batch, so this holds.
 
 ```rust
 // The OpenAI API sends one delta field per chunk: one text part or one
