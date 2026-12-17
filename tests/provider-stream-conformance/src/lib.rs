@@ -1833,6 +1833,8 @@ mod tests {
         Absent,
         /// `None` for `ErrorAfterTerminalEvent`: end-of-body termination.
         EndOfBody,
+        /// `Some(Stop)` for `CancelOnItem`, whose stream must withhold `Finish`.
+        WrongOnCancelOnItem,
     }
 
     /// A `StreamUnderTest` built from in-memory event vectors, so the harness
@@ -2227,14 +2229,18 @@ mod tests {
                     FinishDecl::Truthful
                     | FinishDecl::WrongOnCleanStop
                     | FinishDecl::WrongOnTruncation
-                    | FinishDecl::Absent => Some(FinishReason::Stop),
+                    | FinishDecl::Absent
+                    | FinishDecl::WrongOnCancelOnItem => Some(FinishReason::Stop),
+                },
+                Scenario::CancelOnItem => match self.finish_reason {
+                    FinishDecl::WrongOnCancelOnItem => Some(FinishReason::Stop),
+                    _ => None,
                 },
                 Scenario::TruncatedMidGeneration
                 | Scenario::ErrorMidGeneration
                 | Scenario::ErrorAfterStopReason
                 | Scenario::CancelMidGeneration
                 | Scenario::CancelAfterStopReason
-                | Scenario::CancelOnItem
                 | Scenario::FragmentedToolName => None,
             }
         }
@@ -3591,6 +3597,37 @@ mod tests {
             &[(
                 "bedrock",
                 Scenario::CleanStop,
+                KnownViolation::EventAfterCancel,
+                "SMA-1",
+            )],
+        )
+        .await;
+    }
+
+    /// A cancelled stream must withhold `Finish`, so a declared
+    /// `FinishReason` for `CancelOnItem` describes another fixture.
+    #[tokio::test]
+    #[should_panic(expected = "declares a FinishReason for CancelOnItem")]
+    async fn cancel_on_item_with_a_finish_reason_fails() {
+        let subject = Subject {
+            finish_reason: FinishDecl::WrongOnCancelOnItem,
+            ..on_item_subject(OnItemShape::conforming())
+        };
+        assert_conforms(&subject).await;
+    }
+
+    /// A row for a subject that reports `CancelOnItem` as uncaptured can
+    /// never match, so it is stale.
+    #[tokio::test]
+    #[should_panic(
+        expected = "has a row in KNOWN_GAPS (EventAfterCancel, SMA-1) but did not serve"
+    )]
+    async fn known_gap_for_an_unserved_pair_is_stale() {
+        conforms_with_gaps(
+            &Subject::conforming("openai/chat"),
+            &[(
+                "openai/chat",
+                Scenario::CancelOnItem,
                 KnownViolation::EventAfterCancel,
                 "SMA-1",
             )],
