@@ -124,13 +124,15 @@ pub enum SessionEvent {
     /// Older events were compacted into a summary.
     ///
     /// **Provider-translator caveat:** [`project`] renders this as
-    /// [`Item::System`]. Both shipped provider translators reshape
-    /// `Item::System`: Anthropic hoists every system block into the
-    /// top-level `system` field, and OpenAI concatenates multiple system
-    /// blocks into one at the top of the conversation. The "summary
-    /// replaces turns 1..N at this position" semantic is therefore
-    /// observation-only in the event log; the model sees the summary text
-    /// but as a top-level system instruction, not a positional cutover.
+    /// [`Item::System`]. Provider translators handle system messages in
+    /// different ways. The Anthropic translator joins the system text with
+    /// newlines into the top-level `system` field. The Bedrock translator
+    /// sends each system item as its own system content block. The Gemini
+    /// translator collects the text parts into `systemInstruction`. With
+    /// these three, the summary reaches the model as a top-level
+    /// instruction, not as a positional cutover. The OpenAI and LiteLLM
+    /// translators keep each system message at its position in the
+    /// conversation, so there the summary keeps its position.
     Compacted {
         /// LLM-produced summary.
         summary: String,
@@ -348,13 +350,14 @@ impl Session for MemorySession {
 /// — the canonical message-list view that providers consume.
 ///
 /// **Provider-translator caveat:** `Compacted` events render as
-/// [`Item::System`]. Both shipped provider translators (SMA-316 OpenAI,
-/// SMA-317 Anthropic) reshape system messages — Anthropic hoists every
-/// `Item::System` into the top-level `system` field; OpenAI concatenates
-/// multiple system blocks into one at the top of the conversation. The
-/// "summary replaces turns 1..N at this position" semantic is therefore
-/// observation-only in the event log; the model sees the summary text but
-/// as a top-level system instruction, not a positional cutover.
+/// [`Item::System`]. Provider translators handle system messages in
+/// different ways. The Anthropic translator joins the system text with
+/// newlines into the top-level `system` field. The Bedrock translator sends
+/// each system item as its own system content block. The Gemini translator
+/// collects the text parts into `systemInstruction`. With these three, the
+/// summary reaches the model as a top-level instruction, not as a positional
+/// cutover. The OpenAI and LiteLLM translators keep each system message at
+/// its position in the conversation, so there the summary keeps its position.
 ///
 /// **Repair of old handoff logs.** A session stored by core 0.6.0 or earlier
 /// (before SMA-810) has the result of each handoff transfer call at the end
