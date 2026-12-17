@@ -400,7 +400,7 @@ expect "feature-multiline-array-missing-row" "${fixture}" 1 B "${book}/getting-s
 
 # A second table in the same section does not read its header as an item.
 make_fixture "${fixture}"
-printf '\n| Name | Note |\n| --- | --- |\n| `alpha` | y |\n' > "${tmp}/t2.txt"
+printf '\n| `Name` | Note |\n| --- | --- |\n| `alpha` | y |\n' > "${tmp}/t2.txt"
 awk -v f="${tmp}/t2.txt" '{ print } /^\| `beta` \|/ { while ((getline l < f) > 0) print l }' "${wl}" > "${wl}.new" && mv "${wl}.new" "${wl}"
 expect "second-table-in-section" "${fixture}" 0
 
