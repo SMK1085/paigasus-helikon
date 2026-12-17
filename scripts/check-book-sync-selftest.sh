@@ -384,6 +384,26 @@ make_fixture "${fixture}"
 rep "${wl}" '## The facade' '## Facade'
 expect "missing-heading" "${fixture}" 1 B "${book}/getting-started/workspace-layout.md:0"
 
+# A multi-line array in [features] is one feature, not an alias of another.
+make_fixture "${fixture}"
+awk '{ print } END {
+  print "gamma = ["; print "  \"dep:paigasus-helikon-alpha\","; print "  \"x\","; print "]" }' "${ftoml}" > "${ftoml}.new" && mv "${ftoml}.new" "${ftoml}"
+awk '/^beta = / { print "beta = ["; print "  \"dep:paigasus-helikon-beta\","; print "]"; next } { print }' "${ftoml}" > "${ftoml}.new" && mv "${ftoml}.new" "${ftoml}"
+for f in "${wl}" "${cm}" "${frd}"; do
+  ins_after "${f}" '| `beta` |' '| `gamma` | `gamma` |'
+done
+rep "${intro}" '`beta`.' '`beta` and `gamma`.'
+rep "${readme}" '`beta`.' '`beta` and `gamma`.'
+expect "feature-multiline-array" "${fixture}" 0
+del_line "${wl}" '| `gamma` |'
+expect "feature-multiline-array-missing-row" "${fixture}" 1 B "${book}/getting-started/workspace-layout.md:0"
+
+# A second table in the same section does not read its header as an item.
+make_fixture "${fixture}"
+printf '\n| Name | Note |\n| --- | --- |\n| `alpha` | y |\n' > "${tmp}/t2.txt"
+awk -v f="${tmp}/t2.txt" '{ print } /^\| `beta` \|/ { while ((getline l < f) > 0) print l }' "${wl}" > "${wl}.new" && mv "${wl}.new" "${wl}"
+expect "second-table-in-section" "${fixture}" 0
+
 # --- Rule C -----------------------------------------------------------------
 
 make_fixture "${fixture}"

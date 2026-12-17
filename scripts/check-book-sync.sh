@@ -22,6 +22,7 @@
 #   - Rule A does not find an inline table that a line break splits.
 #   - Rule D does not find "both", "the other two" or "all four".
 #   - Rule D does not find a count that a line break splits.
+#   - Rules B and C check presence only: a duplicate list item is not flagged.
 #
 # Each finding is one line:  [<rule>] <file>:<line>: <problem> — <fix>
 # The check prints every finding before it exits.
@@ -213,16 +214,16 @@ done <<< "$scan_list"
 facade_toml=crates/paigasus-helikon/Cargo.toml
 
 # facade_table: "<key><TAB><value>" for each line of the [features] table. The
-# value has no white space. Comments and blank lines are dropped. A line
-# without "=" (the tail of a multi-line array) is ignored.
+# value has no white space. Comments and blank lines are dropped. A multi-line
+# array is joined up to its closing bracket.
 facade_table() {
   awk '
-    /^[[:space:]]*\[/ {
-      infeat = ($0 ~ /^[[:space:]]*\[features\][[:space:]]*(#.*)?$/)
-      next
+    function emit() {
+      gsub(/[[:space:]"]/, "", pkey); gsub(/[[:space:]]/, "", pval)
+      if (pkey != "") printf "%s\t%s\n", pkey, pval
+      pend = 0
     }
-    infeat {
-      line = $0
+    function strip(line,    out, q, i, c) {
       sub(/\r$/, "", line)
       out = ""; q = 0
       for (i = 1; i <= length(line); i++) {
@@ -231,12 +232,24 @@ facade_table() {
         if (c == "#" && !q) break
         out = out c
       }
+      return out
+    }
+    /^[[:space:]]*\[/ && !pend {
+      infeat = ($0 ~ /^[[:space:]]*\[features\][[:space:]]*(#.*)?$/)
+      next
+    }
+    infeat {
+      out = strip($0)
+      if (pend) {
+        pval = pval out
+        if (out ~ /\]/) emit()
+        next
+      }
       eq = index(out, "=")
       if (eq == 0) next
-      key = substr(out, 1, eq - 1); val = substr(out, eq + 1)
-      gsub(/[[:space:]"]/, "", key); gsub(/[[:space:]]/, "", val)
-      if (key == "") next
-      printf "%s\t%s\n", key, val
+      pkey = substr(out, 1, eq - 1); pval = substr(out, eq + 1)
+      if (pval ~ /\[/ && pval !~ /\]/) { pend = 1; next }
+      emit()
     }
   ' "$facade_toml"
 }
@@ -294,7 +307,7 @@ list_items() {
         if (mode == "bullet-link" && t ~ /^- \[`[^`]+`\]/) { s = substr(t, 5); sub(/`.*$/, "", s); printf "%s\t%s\n", n, s }
         next
       }
-      if (t !~ /^[[:space:]]*\|/) next
+      if (t !~ /^[[:space:]]*\|/) { sep = 0; next }
       if (!sep) {
         if (t ~ /^[[:space:]]*\|[[:space:]:|-]+$/ && t ~ /-/) sep = 1
         next
