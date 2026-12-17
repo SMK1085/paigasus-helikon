@@ -1277,6 +1277,43 @@ fn incomplete_finish(reason: Option<&str>, status: &Status) -> FinishReason {
     FinishReason::Length
 }
 
+/// Resolve the finish reason of a `response.completed` event (SMA-945).
+///
+/// Status `completed` gives `ToolCalls` when `has_tool_calls`, else `Stop`.
+/// Real traffic confirms that a turn whose sole output is a function call
+/// still reports `status: "completed"` with `incomplete_details: null` (see
+/// `crates/paigasus-helikon-providers-openai/tests/fixtures/responses_tool_call.txt`),
+/// so `status` alone cannot tell a tool-call turn from a text turn. The
+/// caller passes `!emitted_items.is_empty()`, evaluated after the
+/// `response.output` sweep (SMA-562).
+///
+/// Every other status says the response did not end normally, so the
+/// mapping fails closed and logs one WARN with the wire name of the status:
+/// `incomplete` resolves through `incomplete_finish` (so `content_filter`
+/// stays `ContentFilter`), and `failed`, `cancelled`, `queued` and
+/// `in_progress` give `Length`. Core refuses tool calls under both, and the
+/// result never depends on `has_tool_calls`.
+fn completed_finish(status: &Status, reason: Option<&str>, has_tool_calls: bool) -> FinishReason {
+    let wire = match status {
+        Status::Completed if has_tool_calls => return FinishReason::ToolCalls,
+        Status::Completed => return FinishReason::Stop,
+        Status::Failed => "failed",
+        Status::Cancelled => "cancelled",
+        Status::Queued => "queued",
+        Status::InProgress => "in_progress",
+        Status::Incomplete => "incomplete",
+    };
+    tracing::warn!(
+        target: "paigasus::openai::responses",
+        status = wire,
+        "response.completed with an unexpected status; refusing its tool calls"
+    );
+    match status {
+        Status::Incomplete => incomplete_finish(reason, status),
+        _ => FinishReason::Length,
+    }
+}
+
 /// Build the terminal `[Usage, Finish]` event pair from a response's
 /// usage snapshot, status, an optional already-resolved finish reason, and
 /// whether the response produced any tool calls.
@@ -2694,6 +2731,112 @@ mod tests {
             assert!(
                 !w[0].contains("SMA880_SENTINEL") && !w[0].contains('\u{fc}'),
                 "raw {raw:?}: got {w:?}"
+            );
+        }
+    }
+
+    /// The warns that `completed_finish` logged on this thread.
+    fn completed_warns() -> Vec<String> {
+        crate::test_tracing::captured()
+            .into_iter()
+            .filter(|(t, f)| t == "paigasus::openai::responses" && f.contains("response.completed"))
+            .map(|(_, f)| f)
+            .collect()
+    }
+
+    /// The five statuses other than `completed`, with their wire names.
+    fn odd_statuses() -> [(Status, &'static str); 5] {
+        [
+            (Status::Failed, "failed"),
+            (Status::Cancelled, "cancelled"),
+            (Status::Queued, "queued"),
+            (Status::InProgress, "in_progress"),
+            (Status::Incomplete, "incomplete"),
+        ]
+    }
+
+    /// SMA-945: status `completed` keeps the SMA-562 mapping. Real traffic
+    /// confirms that a turn whose sole output is a function call still
+    /// reports `status: "completed"` (see
+    /// `tests/fixtures/responses_tool_call.txt`), so `has_tool_calls` picks
+    /// `ToolCalls` over `Stop`.
+    #[test]
+    fn completed_finish_completed_status_keeps_tool_calls_and_stop() {
+        assert_eq!(
+            completed_finish(&Status::Completed, None, true),
+            FinishReason::ToolCalls
+        );
+        assert_eq!(
+            completed_finish(&Status::Completed, None, false),
+            FinishReason::Stop
+        );
+    }
+
+    /// SMA-945: a status other than `completed` gives `Length`, so the loop
+    /// refuses the tool calls. Before, `failed`, `cancelled`, `queued` and
+    /// `in_progress` gave `Other(status)`, and the tool calls ran.
+    #[test]
+    fn completed_finish_odd_status_with_tool_calls_gives_length() {
+        for (status, wire) in odd_statuses() {
+            assert_eq!(
+                completed_finish(&status, None, true),
+                FinishReason::Length,
+                "status {wire}"
+            );
+        }
+    }
+
+    /// SMA-945: the text-only half of the upgrade note. A turn with no tool
+    /// call also gives `Length`, not `Other(status)`.
+    #[test]
+    fn completed_finish_text_only_odd_status_gives_length() {
+        for (status, wire) in odd_statuses() {
+            assert_eq!(
+                completed_finish(&status, None, false),
+                FinishReason::Length,
+                "status {wire}"
+            );
+        }
+    }
+
+    /// SMA-945: status `incomplete` uses the `response.incomplete` rule
+    /// (SMA-880), so `content_filter` stays `ContentFilter`.
+    #[test]
+    fn completed_finish_incomplete_status_uses_incomplete_reason() {
+        assert_eq!(
+            completed_finish(&Status::Incomplete, Some("content_filter"), true),
+            FinishReason::ContentFilter
+        );
+        assert_eq!(
+            completed_finish(&Status::Incomplete, Some("max_output_tokens"), true),
+            FinishReason::Length
+        );
+        assert_eq!(
+            completed_finish(&Status::Incomplete, None, true),
+            FinishReason::Length
+        );
+    }
+
+    #[test]
+    fn completed_finish_odd_status_warns_with_the_wire_name() {
+        for (status, wire) in odd_statuses() {
+            crate::test_tracing::start();
+            completed_finish(&status, None, true);
+            let w = completed_warns();
+            assert_eq!(w.len(), 1, "status {wire}: got {w:?}");
+            assert!(w[0].contains(wire), "status {wire}: got {w:?}");
+        }
+    }
+
+    #[test]
+    fn completed_finish_completed_status_does_not_warn() {
+        for has_tool_calls in [true, false] {
+            crate::test_tracing::start();
+            completed_finish(&Status::Completed, None, has_tool_calls);
+            assert!(
+                completed_warns().is_empty(),
+                "has_tool_calls {has_tool_calls}: got {:?}",
+                completed_warns()
             );
         }
     }
