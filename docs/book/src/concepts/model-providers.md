@@ -529,10 +529,16 @@ let model = GeminiModel::vertex("gemini-3.8-flash", "my-project", "global")
     .build()?;
 ```
 
-Enable the `vertex-adc` feature for Application Default Credentials via `gcp_auth`:
+Enable the `vertex-adc` feature for Application Default Credentials via `gcp_auth`. First, find the gemini version that the facade resolves:
 
 ```bash
-cargo add paigasus-helikon-providers-gemini --features vertex-adc
+cargo tree -i paigasus-helikon-providers-gemini
+```
+
+Then add the direct dependency at that version:
+
+```bash
+cargo add paigasus-helikon-providers-gemini@<version> --features vertex-adc
 ```
 
 The direct gemini dependency must resolve to the same version as the gemini crate that the facade uses. If the versions differ, Cargo builds two copies. Then the facade path `paigasus_helikon::gemini::GeminiModel` does not get the `vertex-adc` feature. Run `cargo tree -d` to see a duplicate.
