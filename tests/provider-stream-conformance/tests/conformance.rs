@@ -21,6 +21,11 @@
 //! body is the terminator) declares `None` for the finish reason of this
 //! scenario. It needs a row in `END_OF_BODY_TERMINATION`.
 //!
+//! A subject that serves `CancelOnItem` also adds a gate guard test. The test
+//! asserts that the script sends the bytes of a captured script and that the
+//! gate is directly after the chunk that carries the trigger's event. A gate
+//! one chunk too late passes the scenario with no test value.
+//!
 //! Two rules apply to every subject, and both exist because breaking them makes
 //! a check pass without measuring anything:
 //!
@@ -49,7 +54,8 @@ use paigasus_helikon_core::{
 use paigasus_helikon_provider_stream_conformance::{
     assert_conforms,
     eventstream::{decode_frames, frame, frame_raw},
-    Channel, Ending, ExpectedCall, Outcome, PacedServer, Scenario, Script, StreamUnderTest,
+    CancelTrigger, Channel, Ending, ExpectedCall, Outcome, PacedServer, Scenario, Script,
+    StreamUnderTest,
 };
 use serde_json::json;
 
@@ -427,6 +433,21 @@ mod bedrock {
         };
 
         let (chunks, gate_after, ending) = match scenario {
+            // The captured zero-argument bytes with a gate after the `metadata`
+            // frame (chunk 5), so the gate index is 6. `metadata` is the only
+            // event with usage, and it gives the first `Usage` item. No
+            // earlier event on this wire gives a `Usage`. No frame follows the
+            // gate, so the stream parks at the end and the harness cancels
+            // there. `cancel_on_item_script_gates_after_the_trigger_chunk`
+            // checks the index.
+            Scenario::CancelOnItem => (
+                ZERO_ARG_EVENTS
+                    .iter()
+                    .map(|(event, payload)| frame_raw(event, payload.as_bytes()))
+                    .collect(),
+                Some(6),
+                Ending::Clean,
+            ),
             // Full stream: deltas, stop reason, then the usage-bearing metadata
             // event after it, then a clean end of body.
             Scenario::CleanStop => (clean_stop(), None, Ending::Clean),
@@ -531,7 +552,10 @@ mod bedrock {
                 text: "What is the weather in Berlin?".into(),
             }],
         }];
-        if scenario == Scenario::ZeroArgToolCallCleanStop {
+        if matches!(
+            scenario,
+            Scenario::ZeroArgToolCallCleanStop | Scenario::CancelOnItem
+        ) {
             // The tool and the forced choice of the capture.
             req.tools = vec![ToolDef::new(
                 "get_current_time",
@@ -661,6 +685,8 @@ mod bedrock {
             // the two cannot drift. A catch-all here would silently declare
             // `None` for the new scenario while the build failed elsewhere.
             match scenario {
+                // The harness does not check the finish reason of a cancelled run.
+                Scenario::CancelOnItem => None,
                 // `"end_turn"` maps to `StopReason::EndTurn` and then to
                 // `FinishReason::Stop` (`stream.rs`'s `finish_events`). Both of
                 // these scenarios reach a `Finish`: `CleanStop` through the
@@ -706,6 +732,10 @@ mod bedrock {
                 // No other scenario this subject serves declares calls.
                 _ => &[],
             }
+        }
+
+        fn cancel_trigger(&self) -> Option<CancelTrigger> {
+            Some(CancelTrigger::FirstUsage)
         }
 
         async fn stream(&self, scenario: Scenario, cancel: CancellationToken) -> Outcome {
@@ -804,6 +834,24 @@ mod bedrock {
                 "metadata before messageStop: metadata at {meta}, messageStop at {stop} in {types:?}"
             );
         }
+    }
+
+    /// `CancelOnItem` sends the captured zero-argument bytes with a gate directly
+    /// after the chunk that carries the trigger's event.
+    #[test]
+    fn cancel_on_item_script_gates_after_the_trigger_chunk() {
+        // The event of the first `Usage`.
+        const TRIGGER_EVENT: &[u8] = b"metadata";
+        let gated = script(Scenario::CancelOnItem).expect("served");
+        let base = script(Scenario::ZeroArgToolCallCleanStop).expect("served");
+        assert_eq!(gated.chunks, base.chunks);
+        assert_eq!(gated.ending, base.ending);
+        let trigger_chunk = gated
+            .chunks
+            .iter()
+            .position(|c| contains(c, TRIGGER_EVENT))
+            .expect("the trigger's event is in the script");
+        assert_eq!(gated.gate_after, Some(trigger_chunk + 1));
     }
 
     /// Whether `haystack` contains `needle` as a contiguous byte run.
@@ -1999,6 +2047,8 @@ mod openai_chat {
         };
 
         let (chunks, gate_after, ending) = match scenario {
+            // Not served: see the reason in `stream`.
+            Scenario::CancelOnItem => return None,
             // Full stream: deltas, stop reason, then usage AFTER it, then
             // [DONE] and a clean end of body. Usage-after-finish_reason is
             // the order the SMA-522 LiteLLM proxy capture shows
@@ -2200,6 +2250,8 @@ mod openai_chat {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
+                // Not served: see the reason in `stream`.
+                Scenario::CancelOnItem => None,
                 Scenario::CleanStop
                 | Scenario::TruncatedAfterStopReason
                 | Scenario::ErrorAfterTerminalEvent => Some(FinishReason::Stop),
@@ -2237,7 +2289,17 @@ mod openai_chat {
             }
         }
 
+        fn cancel_trigger(&self) -> Option<CancelTrigger> {
+            // The subject does not serve `CancelOnItem`.
+            None
+        }
+
         async fn stream(&self, scenario: Scenario, cancel: CancellationToken) -> Outcome {
+            // This loop can give two or more items from one upstream event, but
+            // no captured stream gives such a batch (SMA-958).
+            if scenario == Scenario::CancelOnItem {
+                return Outcome::Uncaptured("no captured stream gives two items from one event");
+            }
             if scenario == Scenario::ThinkingToolCallCleanStop {
                 return Outcome::Declined("the scenario serves an anthropic thinking block");
             }
@@ -2681,6 +2743,8 @@ mod litellm {
         };
 
         let (chunks, gate_after, ending) = match scenario {
+            // Not served: see the reason in `stream`.
+            Scenario::CancelOnItem => return None,
             // Full stream: deltas, stop reason, then usage AFTER it, then
             // [DONE] and a clean end of body — the order the
             // `text_then_trailing_usage.txt` capture shows (SMA-451 design,
@@ -2886,6 +2950,8 @@ mod litellm {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
+                // Not served: see the reason in `stream`.
+                Scenario::CancelOnItem => None,
                 Scenario::CleanStop
                 | Scenario::TruncatedAfterStopReason
                 | Scenario::ErrorAfterTerminalEvent => Some(FinishReason::Stop),
@@ -2921,7 +2987,17 @@ mod litellm {
             }
         }
 
+        fn cancel_trigger(&self) -> Option<CancelTrigger> {
+            // The subject does not serve `CancelOnItem`.
+            None
+        }
+
         async fn stream(&self, scenario: Scenario, cancel: CancellationToken) -> Outcome {
+            // This loop can give two or more items from one upstream event, but
+            // no captured stream gives such a batch (SMA-958).
+            if scenario == Scenario::CancelOnItem {
+                return Outcome::Uncaptured("no captured stream gives two items from one event");
+            }
             if scenario == Scenario::ThinkingToolCallCleanStop {
                 return Outcome::Declined("the scenario serves an anthropic thinking block");
             }
@@ -3763,6 +3839,8 @@ mod anthropic {
         };
 
         let (chunks, gate_after, ending) = match scenario {
+            // Not served: see the reason in `stream`.
+            Scenario::CancelOnItem => return None,
             // Full stream: deltas, then message_delta (stop reason + usage in
             // one event), then message_stop, then a clean end of body — every
             // event `text_only.txt` sends, not a prefix of it. `stop_reason`
@@ -4065,6 +4143,8 @@ mod anthropic {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
+                // Not served: see the reason in `stream`.
+                Scenario::CancelOnItem => None,
                 // `"end_turn"` maps to `FinishReason::Stop`
                 // (`stream.rs`'s `finish_or_error`). Both of these scenarios
                 // reach a `Finish`: `CleanStop` through `message_stop`,
@@ -4097,6 +4177,8 @@ mod anthropic {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
+                // Not served: see the reason in `stream`.
+                Scenario::CancelOnItem => None,
                 // Read from run C (`thinking_text_tool_use.txt`): the thinking
                 // block at index 0, the text block at index 1, the `tool_use`
                 // block at index 2.
@@ -4123,6 +4205,8 @@ mod anthropic {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
+                // Not served: see the reason in `stream`.
+                Scenario::CancelOnItem => &[],
                 // Run C's one call (`thinking_text_tool_use.txt`, lines
                 // 106-118).
                 Scenario::ReasoningCleanStop => RUN_C_CALLS,
@@ -4143,7 +4227,17 @@ mod anthropic {
             }
         }
 
+        fn cancel_trigger(&self) -> Option<CancelTrigger> {
+            // The subject does not serve `CancelOnItem`.
+            None
+        }
+
         async fn stream(&self, scenario: Scenario, cancel: CancellationToken) -> Outcome {
+            // This loop can give two or more items from one upstream event, but
+            // no captured stream gives such a batch (SMA-958).
+            if scenario == Scenario::CancelOnItem {
+                return Outcome::Uncaptured("no captured stream gives two items from one event");
+            }
             // The name is set once, whole, in the `content_block_start`
             // `tool_use` block. That is so in each committed fixture with a
             // `tool_use` block, including the three SMA-840 captures. No
@@ -4706,6 +4800,21 @@ mod gemini {
         };
 
         let (chunks, gate_after, ending) = match scenario {
+            // The captured zero-argument bytes with a gate after chunk 0, so
+            // the gate index is 1. Chunk 0 holds the `functionCall` part and
+            // gives `ToolCallDelta`, `ProviderData` and `Usage`. Chunk 1
+            // follows the gate. The gemini loop has no cancel check in its
+            // batch loop (SMA-899), so a known gap pins the result.
+            // `cancel_on_item_script_gates_after_the_trigger_chunk` checks
+            // the index.
+            Scenario::CancelOnItem => (
+                ZERO_ARG_CHUNKS
+                    .iter()
+                    .map(|p| captured_frame_crlf(p))
+                    .collect(),
+                Some(1),
+                Ending::Clean,
+            ),
             // Full stream: deltas, then the combined stop-reason/usage chunk,
             // then the `[DONE]` sentinel and a clean end of body. This is the
             // arm that exercises `model.rs`'s `[DONE]` terminal path
@@ -4900,7 +5009,10 @@ mod gemini {
                 }),
             )];
         }
-        if scenario == Scenario::ZeroArgToolCallCleanStop {
+        if matches!(
+            scenario,
+            Scenario::ZeroArgToolCallCleanStop | Scenario::CancelOnItem
+        ) {
             // The tool and the forced choice of the capture.
             req.tools = vec![ToolDef::new(
                 "get_current_time",
@@ -4974,6 +5086,8 @@ mod gemini {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
+                // The harness does not check the finish reason of a cancelled run.
+                Scenario::CancelOnItem => None,
                 // `"STOP"` maps to `FinishReason::Stop` when no `functionCall`
                 // has been seen (`stream.rs`'s `finish` method). Both of these
                 // scenarios reach a `Finish`: `CleanStop` through the
@@ -5024,6 +5138,7 @@ mod gemini {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
+                Scenario::CancelOnItem => &[],
                 // Capture 1's three calls, in wire order, with their captured
                 // arguments ([`PARALLEL_SIGNED`]).
                 Scenario::ParallelToolCallCleanStop => PARALLEL_CALLS,
@@ -5042,6 +5157,10 @@ mod gemini {
                 | Scenario::ThinkingToolCallCleanStop
                 | Scenario::ReasoningCleanStop => &[],
             }
+        }
+
+        fn cancel_trigger(&self) -> Option<CancelTrigger> {
+            Some(CancelTrigger::FirstNamedToolCall)
         }
 
         async fn stream(&self, scenario: Scenario, cancel: CancellationToken) -> Outcome {
@@ -5081,6 +5200,24 @@ mod gemini {
     /// Duplicated per subject module by design — see `bedrock::contains`.
     fn contains(haystack: &[u8], needle: &[u8]) -> bool {
         haystack.windows(needle.len()).any(|w| w == needle)
+    }
+
+    /// `CancelOnItem` sends the captured zero-argument bytes with a gate directly
+    /// after the chunk that carries the trigger's event.
+    #[test]
+    fn cancel_on_item_script_gates_after_the_trigger_chunk() {
+        // The event of the first named tool call.
+        const TRIGGER_EVENT: &[u8] = b"\"functionCall\"";
+        let gated = script(Scenario::CancelOnItem).expect("served");
+        let base = script(Scenario::ZeroArgToolCallCleanStop).expect("served");
+        assert_eq!(gated.chunks, base.chunks);
+        assert_eq!(gated.ending, base.ending);
+        let trigger_chunk = gated
+            .chunks
+            .iter()
+            .position(|c| contains(c, TRIGGER_EVENT))
+            .expect("the trigger's event is in the script");
+        assert_eq!(gated.gate_after, Some(trigger_chunk + 1));
     }
 
     /// The soundness claim behind [`Gemini::encodes_stop_reason`]'s substring
@@ -5534,6 +5671,21 @@ mod openai_responses {
         };
 
         let (chunks, gate_after, ending) = match scenario {
+            // The captured zero-argument bytes with a gate after the
+            // `response.completed` event (chunk 4), so the gate index is 5.
+            // That one event gives both `Usage` and `Finish`. No earlier event
+            // on this wire gives a `Usage`, so the first `Usage` is the
+            // intended item.
+            // `cancel_on_item_script_gates_after_the_trigger_chunk` checks the
+            // index.
+            Scenario::CancelOnItem => (
+                ZERO_ARG_EVENTS
+                    .iter()
+                    .map(|(event, payload)| captured_frame(event, payload))
+                    .collect(),
+                Some(5),
+                Ending::Clean,
+            ),
             // Full stream: deltas, then the one event that carries the stop
             // reason and usage, then a clean end of body. On this wire
             // `response.completed` is both the stop reason and the
@@ -5678,7 +5830,10 @@ mod openai_responses {
                 }),
             )];
         }
-        if scenario == Scenario::ZeroArgToolCallCleanStop {
+        if matches!(
+            scenario,
+            Scenario::ZeroArgToolCallCleanStop | Scenario::CancelOnItem
+        ) {
             // The tool of the capture: no arguments, as its schema says.
             req.tools = vec![ToolDef::new(
                 "get_current_time",
@@ -5737,6 +5892,8 @@ mod openai_responses {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
+                // The harness does not check the finish reason of a cancelled run.
+                Scenario::CancelOnItem => None,
                 Scenario::CleanStop | Scenario::ErrorAfterTerminalEvent => Some(FinishReason::Stop),
                 Scenario::ToolCallCleanStop | Scenario::ZeroArgToolCallCleanStop => {
                     Some(FinishReason::ToolCalls)
@@ -5765,6 +5922,7 @@ mod openai_responses {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
+                Scenario::CancelOnItem => &[],
                 // The one call of the zero-argument capture.
                 Scenario::ZeroArgToolCallCleanStop => ZERO_ARG_CALLS,
                 Scenario::CleanStop
@@ -5781,6 +5939,10 @@ mod openai_responses {
                 | Scenario::ReasoningCleanStop
                 | Scenario::ParallelToolCallCleanStop => &[],
             }
+        }
+
+        fn cancel_trigger(&self) -> Option<CancelTrigger> {
+            Some(CancelTrigger::FirstUsage)
         }
 
         async fn stream(&self, scenario: Scenario, cancel: CancellationToken) -> Outcome {
@@ -5835,6 +5997,24 @@ mod openai_responses {
     /// Duplicated per subject module by design — see `bedrock::contains`.
     fn contains(haystack: &[u8], needle: &[u8]) -> bool {
         haystack.windows(needle.len()).any(|w| w == needle)
+    }
+
+    /// `CancelOnItem` sends the captured zero-argument bytes with a gate directly
+    /// after the chunk that carries the trigger's event.
+    #[test]
+    fn cancel_on_item_script_gates_after_the_trigger_chunk() {
+        // The event of the first `Usage`.
+        const TRIGGER_EVENT: &[u8] = b"response.completed";
+        let gated = script(Scenario::CancelOnItem).expect("served");
+        let base = script(Scenario::ZeroArgToolCallCleanStop).expect("served");
+        assert_eq!(gated.chunks, base.chunks);
+        assert_eq!(gated.ending, base.ending);
+        let trigger_chunk = gated
+            .chunks
+            .iter()
+            .position(|c| contains(c, TRIGGER_EVENT))
+            .expect("the trigger's event is in the script");
+        assert_eq!(gated.gate_after, Some(trigger_chunk + 1));
     }
 
     /// The soundness claim behind

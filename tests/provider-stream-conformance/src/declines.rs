@@ -1,7 +1,8 @@
 //! The pinned decline set (`DECLINED`), the pinned uncaptured set
-//! (`UNCAPTURED`) and the pinned end-of-body set (`END_OF_BODY_TERMINATION`).
+//! (`UNCAPTURED`), the pinned end-of-body set (`END_OF_BODY_TERMINATION`) and
+//! the pinned known-gap set (`KNOWN_GAPS`).
 
-use crate::Scenario;
+use crate::{Scenario, Violation};
 
 /// Every (subject, scenario) pair that is expected to be declined, with its
 /// reason. Mirrors the table in the design spec, §6.2.
@@ -160,6 +161,27 @@ pub const UNCAPTURED: &[(&str, Scenario, &str, &str)] = &[
         "no captured parallel tool-call stream",
         "SMA-859",
     ),
+    // Each of these loops can give two or more items from one upstream event,
+    // but no captured stream gives such a batch. So `CancelOnItem` has no
+    // trigger with a follower to cancel on (SMA-900 design, "Subjects").
+    (
+        "anthropic",
+        Scenario::CancelOnItem,
+        "no captured stream gives two items from one event",
+        "SMA-958",
+    ),
+    (
+        "litellm",
+        Scenario::CancelOnItem,
+        "no captured stream gives two items from one event",
+        "SMA-958",
+    ),
+    (
+        "openai/chat",
+        Scenario::CancelOnItem,
+        "no captured stream gives two items from one event",
+        "SMA-958",
+    ),
 ];
 
 /// Every subject whose wire has no in-band terminal event, with its reason.
@@ -174,12 +196,56 @@ pub const END_OF_BODY_TERMINATION: &[(&str, &str)] = &[(
     "the wire has no in-band terminal event; the end of the body is the terminator",
 )];
 
+/// The contract violations that a [`KNOWN_GAPS`] row can name.
+///
+/// The set names contract violations only. So a row can never excuse missing
+/// evidence (`InsufficientEvidence`), a `Timeout` or a wrong declaration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KnownViolation {
+    /// [`Violation::EventAfterCancel`].
+    EventAfterCancel,
+    /// [`Violation::FinishOnCancel`].
+    FinishOnCancel,
+}
+
+impl KnownViolation {
+    /// Whether `violation` is the violation that this value names.
+    pub fn matches(self, violation: &Violation) -> bool {
+        matches!(
+            (self, violation),
+            (
+                KnownViolation::EventAfterCancel,
+                Violation::EventAfterCancel
+            ) | (KnownViolation::FinishOnCancel, Violation::FinishOnCancel)
+        )
+    }
+}
+
+/// Every (subject, scenario) pair that is expected to FAIL, with the exact
+/// violation and the Linear ticket that fixes it.
+///
+/// The suite checks it in both directions. A pair with a row must fail with
+/// exactly the named violation. A pair with a row that passes, or that fails
+/// with another violation, fails the suite. The table applies to
+/// `CancelOnItem` only, so it cannot become a general way to silence a
+/// failure. When the ticket lands, its PR removes the row.
+pub const KNOWN_GAPS: &[(&str, Scenario, KnownViolation, &str)] = &[
+    // The gemini loop yields the rest of the batch of chunk 0 after a cancel.
+    (
+        "gemini",
+        Scenario::CancelOnItem,
+        KnownViolation::EventAfterCancel,
+        "SMA-899",
+    ),
+];
+
 /// The scenarios that [`UNCAPTURED`] may name. Moving an older scenario into
 /// the table needs a reviewed edit to this list.
 #[cfg(test)]
 const UNCAPTURED_SCENARIOS: &[Scenario] = &[
     Scenario::ReasoningCleanStop,
     Scenario::ParallelToolCallCleanStop,
+    Scenario::CancelOnItem,
 ];
 
 /// The subject names registered in `tests/conformance.rs` — one `mod` per
@@ -299,6 +365,79 @@ mod tests {
                 UNCAPTURED_SCENARIOS.contains(scenario),
                 "UNCAPTURED names {scenario:?} for {subject:?}, which is not in \
                  UNCAPTURED_SCENARIOS"
+            );
+        }
+    }
+
+    /// A typo'd subject in `KNOWN_GAPS` would never be compared.
+    #[test]
+    fn every_known_gap_subject_is_registered() {
+        for (subject, scenario, violation, _) in KNOWN_GAPS {
+            assert!(
+                REGISTERED_SUBJECTS.contains(subject),
+                "KNOWN_GAPS names {subject:?} for {scenario:?} ({violation:?}), which is not a \
+                 registered subject name ({REGISTERED_SUBJECTS:?})"
+            );
+        }
+    }
+
+    /// Each ticket field is a Linear id, `SMA-` and digits.
+    #[test]
+    fn every_known_gap_ticket_is_a_linear_id() {
+        for (subject, scenario, _, ticket) in KNOWN_GAPS {
+            let ok = ticket
+                .strip_prefix("SMA-")
+                .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()));
+            assert!(
+                ok,
+                "{subject:?} / {scenario:?}: ticket {ticket:?} is not SMA-<digits>"
+            );
+        }
+    }
+
+    /// The table applies to `CancelOnItem` only.
+    #[test]
+    fn known_gaps_name_only_cancel_on_item() {
+        for (subject, scenario, _, _) in KNOWN_GAPS {
+            assert_eq!(
+                *scenario,
+                Scenario::CancelOnItem,
+                "KNOWN_GAPS names {scenario:?} for {subject:?}; the table applies to \
+                 CancelOnItem only"
+            );
+        }
+    }
+
+    /// A known gap is a served pair, so it cannot also be declined or
+    /// uncaptured.
+    #[test]
+    fn no_known_gap_is_declined_or_uncaptured() {
+        for (subject, scenario, _, _) in KNOWN_GAPS {
+            assert!(
+                !DECLINED
+                    .iter()
+                    .any(|(s, sc, _)| s == subject && sc == scenario),
+                "{subject:?} / {scenario:?} is in both KNOWN_GAPS and DECLINED"
+            );
+            assert!(
+                !UNCAPTURED
+                    .iter()
+                    .any(|(s, sc, _, _)| s == subject && sc == scenario),
+                "{subject:?} / {scenario:?} is in both KNOWN_GAPS and UNCAPTURED"
+            );
+        }
+    }
+
+    /// One (subject, scenario) pair has at most one row. A second row would
+    /// be dead: the harness reads the first match only.
+    #[test]
+    fn no_known_gap_pair_has_two_rows() {
+        for (at, (subject, scenario, _, _)) in KNOWN_GAPS.iter().enumerate() {
+            assert!(
+                !KNOWN_GAPS[at + 1..]
+                    .iter()
+                    .any(|(s, sc, _, _)| s == subject && sc == scenario),
+                "KNOWN_GAPS has two rows for {subject:?} / {scenario:?}"
             );
         }
     }
