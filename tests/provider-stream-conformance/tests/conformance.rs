@@ -4803,8 +4803,9 @@ mod gemini {
             // The captured zero-argument bytes with a gate after chunk 0, so
             // the gate index is 1. Chunk 0 holds the `functionCall` part and
             // gives `ToolCallDelta`, `ProviderData` and `Usage`. Chunk 1
-            // follows the gate. The gemini loop has no cancel check in its
-            // batch loop (SMA-899), so a known gap pins the result.
+            // follows the gate. The gemini loop checks the token before each
+            // batched yield (SMA-899), so the scenario must pass with no
+            // followers.
             // `cancel_on_item_script_gates_after_the_trigger_chunk` checks
             // the index.
             Scenario::CancelOnItem => (

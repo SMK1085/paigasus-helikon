@@ -229,15 +229,7 @@ impl KnownViolation {
 /// with another violation, fails the suite. The table applies to
 /// `CancelOnItem` only, so it cannot become a general way to silence a
 /// failure. When the ticket lands, its PR removes the row.
-pub const KNOWN_GAPS: &[(&str, Scenario, KnownViolation, &str)] = &[
-    // The gemini loop yields the rest of the batch of chunk 0 after a cancel.
-    (
-        "gemini",
-        Scenario::CancelOnItem,
-        KnownViolation::EventAfterCancel,
-        "SMA-899",
-    ),
-];
+pub const KNOWN_GAPS: &[(&str, Scenario, KnownViolation, &str)] = &[];
 
 /// The scenarios that [`UNCAPTURED`] may name. Moving an older scenario into
 /// the table needs a reviewed edit to this list.

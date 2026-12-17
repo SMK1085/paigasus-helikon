@@ -161,7 +161,13 @@ impl Model for LiteLlmModel {
                 };
                 match next {
                     None => {
-                        for ev in translator.finish() { yield Ok(ev); }
+                        for ev in translator.finish() {
+                            // No item after cancellation, also inside one batch (SMA-899).
+                            if cancel.is_cancelled() {
+                                return;
+                            }
+                            yield Ok(ev);
+                        }
                         return;
                     }
                     Some(Err(e)) => {
@@ -170,7 +176,13 @@ impl Model for LiteLlmModel {
                     }
                     Some(Ok(event)) => {
                         if event.data == "[DONE]" {
-                            for ev in translator.finish() { yield Ok(ev); }
+                            for ev in translator.finish() {
+                                // No item after cancellation, also inside one batch (SMA-899).
+                                if cancel.is_cancelled() {
+                                    return;
+                                }
+                                yield Ok(ev);
+                            }
                             return;
                         }
                         let chunk: StreamChunk = match serde_json::from_str(&event.data) {
@@ -206,6 +218,10 @@ impl Model for LiteLlmModel {
                             return;
                         }
                         for ev in translator.consume(chunk) {
+                            // No item after cancellation, also inside one batch (SMA-899).
+                            if cancel.is_cancelled() {
+                                return;
+                            }
                             yield Ok(ev);
                         }
                     }
