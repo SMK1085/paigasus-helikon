@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_019zc8mZ3wawo6eYqDu6rXvQ",
+  "agent_id": "a5d2ea9bbcd01c4db",
+  "subagent_type": "general-purpose",
+  "task_description": "Apply Stage 5 local review fixes",
+  "token_usage": {
+    "input_tokens": 42,
+    "cache_creation_tokens": 109978,
+    "cache_read_tokens": 1910591,
+    "output_tokens": 10813,
+    "api_call_count": 21
+  },
+  "started_at": "2026-12-15T22:55:02.494992+01:00",
+  "completed_at": "2026-12-15T22:57:03.440712+01:00"
+}

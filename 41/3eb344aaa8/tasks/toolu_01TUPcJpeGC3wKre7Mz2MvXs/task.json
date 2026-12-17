@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01TUPcJpeGC3wKre7Mz2MvXs",
+  "agent_id": "ae8949b8b4878f123",
+  "subagent_type": "general-purpose",
+  "task_description": "Opus review of rebase resolution",
+  "token_usage": {
+    "input_tokens": 10,
+    "cache_creation_tokens": 70432,
+    "cache_read_tokens": 306907,
+    "output_tokens": 4083,
+    "api_call_count": 5
+  },
+  "started_at": "2026-12-16T06:57:00.600229+01:00",
+  "completed_at": "2026-12-16T06:57:43.940017+01:00"
+}
