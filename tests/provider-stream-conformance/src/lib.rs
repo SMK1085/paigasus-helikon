@@ -15,6 +15,10 @@
 //! `docs/superpowers/specs/2026-12-05-sma-895-error-after-terminal-event-scenario-design.md`,
 //! records the `ErrorAfterTerminalEvent` scenario and the
 //! `END_OF_BODY_TERMINATION` table.
+//! The SMA-900 design,
+//! `docs/superpowers/specs/2026-12-17-sma-900-cancel-on-item-design.md`,
+//! records the `CancelOnItem` scenario, its control run and the `KNOWN_GAPS`
+//! table.
 #![forbid(unsafe_code)]
 
 mod check;
@@ -25,7 +29,7 @@ mod fakes;
 mod server;
 
 pub use check::classify;
-pub use declines::{DECLINED, END_OF_BODY_TERMINATION, UNCAPTURED};
+pub use declines::{KnownViolation, DECLINED, END_OF_BODY_TERMINATION, KNOWN_GAPS, UNCAPTURED};
 pub use server::{Ending, PacedServer, Script};
 
 use std::time::Duration;
@@ -59,6 +63,10 @@ pub enum Scenario {
     CancelMidGeneration,
     /// Stop reason observed, then cancelled before end-of-stream.
     CancelAfterStopReason,
+    /// Cancelled when the consumer receives the subject's trigger item
+    /// ([`StreamUnderTest::cancel_trigger`]). The trigger has a follower from
+    /// the same upstream event, and no item may come after the trigger.
+    CancelOnItem,
     /// A tool call whose name arrives split across two or more deltas.
     FragmentedToolName,
     /// One complete tool call followed by a tool-use stop reason.
@@ -87,6 +95,7 @@ impl Scenario {
         Scenario::ErrorAfterTerminalEvent,
         Scenario::CancelMidGeneration,
         Scenario::CancelAfterStopReason,
+        Scenario::CancelOnItem,
         Scenario::FragmentedToolName,
         Scenario::ToolCallCleanStop,
         Scenario::ThinkingToolCallCleanStop,
@@ -98,6 +107,10 @@ impl Scenario {
     /// Whether this scenario's script must let the translator observe a stop
     /// reason. Cross-checked against each subject's own declaration so a
     /// mis-transcribed fixture cannot make assertion 3 pass vacuously.
+    ///
+    /// `CancelOnItem` is `true`: each served wire is a complete turn that
+    /// encodes a stop reason. The run is cancelled, so the value does not
+    /// change the classification.
     pub fn expects_stop_reason(self) -> bool {
         matches!(
             self,
@@ -106,12 +119,39 @@ impl Scenario {
                 | Scenario::ErrorAfterStopReason
                 | Scenario::ErrorAfterTerminalEvent
                 | Scenario::CancelAfterStopReason
+                | Scenario::CancelOnItem
                 | Scenario::ToolCallCleanStop
                 | Scenario::ThinkingToolCallCleanStop
                 | Scenario::ReasoningCleanStop
                 | Scenario::ParallelToolCallCleanStop
                 | Scenario::ZeroArgToolCallCleanStop
         )
+    }
+}
+
+/// The item on whose receipt `CancelOnItem` fires the token.
+///
+/// The trigger matches the FIRST item of its kind in the stream. A subject must
+/// choose a trigger whose first match is the item it means. Anthropic shows
+/// the trap: its first `Usage` comes from `message_start`, not from a batch.
+/// Add a variant only when a subject needs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelTrigger {
+    /// The first `ModelEvent::Usage`.
+    FirstUsage,
+    /// The first `ModelEvent::ToolCallDelta` whose `name` is `Some`.
+    FirstNamedToolCall,
+}
+
+impl CancelTrigger {
+    /// Whether `event` is an item of this trigger's kind.
+    pub fn matches(self, event: &ModelEvent) -> bool {
+        match self {
+            CancelTrigger::FirstUsage => matches!(event, ModelEvent::Usage { .. }),
+            CancelTrigger::FirstNamedToolCall => {
+                matches!(event, ModelEvent::ToolCallDelta { name: Some(_), .. })
+            }
+        }
     }
 }
 
@@ -168,6 +208,15 @@ pub enum Violation {
     NoFinishAtTerminalEvent,
     /// An event other than `Usage` followed the first `Err` (assertion 9).
     EventAfterError,
+    /// An item came after the trigger item in `CancelOnItem`. A `Finish` among
+    /// the followers gives the more specific `FinishOnCancel` instead.
+    ///
+    /// The rule covers `Ok` and `Err` items. It is stricter than the core
+    /// contract text (`core/src/model.rs`, the `invoke` doc), which forbids
+    /// `Finish` on a cancel and says that the stream ends when the token
+    /// fires, but does not name other items. The rule follows the SMA-894
+    /// decision: no stream item after a cancel.
+    EventAfterCancel,
     /// A `call_id` carried a number of name-bearing deltas other than one, or
     /// the name did not match the fixture's declared tool name (assertion 7).
     ToolNameNotExactlyOnce {
@@ -336,6 +385,15 @@ pub trait StreamUnderTest {
     /// observed calls with it by name and by parsed arguments.
     fn fixture_calls(&self, scenario: Scenario) -> &'static [ExpectedCall];
 
+    /// The trigger for `CancelOnItem`. `None` when the subject does not serve
+    /// the scenario.
+    ///
+    /// A subject that serves `CancelOnItem` and returns `None` fails with
+    /// `InsufficientEvidence`. A subject that returns `Some(..)` but does not
+    /// serve the scenario (declined or uncaptured) fails, because the value is
+    /// stale.
+    fn cancel_trigger(&self) -> Option<CancelTrigger>;
+
     /// Serve `scenario` and return the subject's `Model::invoke` stream.
     async fn stream(&self, scenario: Scenario, cancel: CancellationToken) -> Outcome;
 }
@@ -382,6 +440,12 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 ///   failure, ahead of anything in the provider.
 ///
 /// The `server_was_parked` evidence below is unaffected in every case.
+///
+/// **`CancelOnItem` cancels on receipt, not on silence.** The wait for its
+/// trigger item uses `DRAIN_TIMEOUT`, so a slow machine cannot fire early
+/// there. Its control run still uses this window, but only to count the
+/// followers of the trigger. The followers of one batch arrive with no network
+/// wait between them, so the window cannot cut them off.
 const GATE_QUIESCENCE: Duration = Duration::from_millis(400);
 
 /// Run every [`Scenario`] against `subject` and panic on the first thing that
@@ -405,8 +469,20 @@ const GATE_QUIESCENCE: Duration = Duration::from_millis(400);
 /// the pinned [`DECLINED`] and [`UNCAPTURED`] tables in both directions. So is
 /// the end-of-body declaration for `ErrorAfterTerminalEvent`, against
 /// [`END_OF_BODY_TERMINATION`].
+///
+/// `CancelOnItem` has its own path (`run_cancel_on_item`): a control run that
+/// proves that the trigger has a follower, then a cancel run. A violation of
+/// that path is compared with [`KNOWN_GAPS`] before the suite fails. That
+/// table is checked in both directions too.
 pub async fn assert_conforms(subject: &impl StreamUnderTest) {
-    assert_conforms_with(subject, DECLINED, UNCAPTURED, END_OF_BODY_TERMINATION).await;
+    assert_conforms_with(
+        subject,
+        DECLINED,
+        UNCAPTURED,
+        END_OF_BODY_TERMINATION,
+        KNOWN_GAPS,
+    )
+    .await;
 }
 
 /// [`assert_conforms`] against explicit pinned tables, so the unit tests can
@@ -416,8 +492,13 @@ async fn assert_conforms_with(
     pinned_declined: &[(&str, Scenario, &str)],
     pinned_uncaptured: &[(&str, Scenario, &str, &str)],
     pinned_end_of_body: &[(&str, &str)],
+    pinned_known_gaps: &[(&str, Scenario, KnownViolation, &str)],
 ) {
     let name = subject.name();
+    // Set when the subject serves `CancelOnItem`.
+    let mut served_cancel_on_item = false;
+    // Problems with `KNOWN_GAPS` rows, reported after the loop.
+    let mut gap_problems: Vec<String> = Vec::new();
     // Set when the subject serves `ErrorAfterTerminalEvent`: whether it
     // declared end-of-body termination (no `FinishReason`).
     let mut end_of_body: Option<bool> = None;
@@ -450,17 +531,42 @@ async fn assert_conforms_with(
             );
         }
 
+        if scenario == Scenario::CancelOnItem {
+            served_cancel_on_item = true;
+            let gap = pinned_known_gaps
+                .iter()
+                .find(|(n, sc, _, _)| *n == name && *sc == scenario);
+            match run_cancel_on_item(subject, stream, gate).await {
+                Ok(()) => {
+                    if let Some((_, _, known, ticket)) = gap {
+                        gap_problems.push(format!(
+                            "  {name} passes {scenario:?}, but KNOWN_GAPS has a row for it \
+                             ({known:?}, {ticket}). The row is stale: remove it, so it cannot \
+                             excuse a future regression."
+                        ));
+                    }
+                }
+                Err((violation, detail)) => match gap {
+                    Some((_, _, known, ticket)) if known.matches(&violation) => {
+                        // A known gap. The row and its ticket are the record.
+                        eprintln!(
+                            "conformance: {name} / {scenario:?} — {violation:?} is a known gap \
+                             ({ticket})"
+                        );
+                    }
+                    _ => fail(name, scenario, &violation, &detail),
+                },
+            }
+            continue;
+        }
+
         let cancelled = is_cancel_scenario(scenario);
         if cancelled && gate.is_none() {
             fail(
                 name,
                 scenario,
-                &Violation::InsufficientEvidence(
-                    "a cancellation scenario was served without a gate, so the whole body was \
-                     already on its way and cancellation could not truncate anything",
-                ),
-                "give the script a `gate_after` and hand the `GateHandle` back in \
-                 `Outcome::Served`",
+                &Violation::InsufficientEvidence(NO_GATE),
+                NO_GATE_FIX,
             );
         }
 
@@ -568,20 +674,325 @@ async fn assert_conforms_with(
              so it cannot excuse a future regression."
         ));
     }
+    problems.extend(gap_problems);
+    for (_, scenario, known, ticket) in pinned_known_gaps.iter().filter(|(n, _, _, _)| *n == name) {
+        if *scenario != Scenario::CancelOnItem {
+            problems.push(format!(
+                "  KNOWN_GAPS has a row for {name} / {scenario:?} ({known:?}, {ticket}), but \
+                 the table applies to CancelOnItem only. Remove the row."
+            ));
+        } else if !served_cancel_on_item {
+            problems.push(format!(
+                "  {name} has a row in KNOWN_GAPS ({known:?}, {ticket}) but did not serve \
+                 CancelOnItem (declined or uncaptured). The row is stale: remove it, so it \
+                 cannot excuse a future regression."
+            ));
+        }
+    }
+    if !served_cancel_on_item {
+        if let Some(trigger) = subject.cancel_trigger() {
+            problems.push(format!(
+                "  {name} declares the trigger {trigger:?} but did not serve CancelOnItem \
+                 (declined or uncaptured). The trigger is stale: return None from \
+                 `cancel_trigger`."
+            ));
+        }
+    }
     assert!(
         problems.is_empty(),
-        "conformance: {name} — the observed decline, uncaptured or end-of-body set does not \
-         match the pinned DECLINED, UNCAPTURED or END_OF_BODY_TERMINATION table (SMA-533 \
-         design §6.2, SMA-567 design §6.4, SMA-895 design):\n{}",
+        "conformance: {name} — the observed decline, uncaptured, end-of-body or known-gap set \
+         does not match the pinned DECLINED, UNCAPTURED, END_OF_BODY_TERMINATION or KNOWN_GAPS \
+         table, or the CancelOnItem trigger does not match the outcome (SMA-533 design §6.2, \
+         SMA-567 design §6.4, SMA-895 design, SMA-900 design):\n{}",
         problems.join("\n")
     );
+}
+
+/// The `InsufficientEvidence` text for a cancellation scenario served with no
+/// gate.
+const NO_GATE: &str = "a cancellation scenario was served without a gate, so the whole body \
+                       was already on its way and cancellation could not truncate anything";
+
+/// What to do about [`NO_GATE`].
+const NO_GATE_FIX: &str =
+    "give the script a `gate_after` and hand the `GateHandle` back in `Outcome::Served`";
+
+/// One served item.
+type Item = Result<ModelEvent, ModelError>;
+
+/// Run `CancelOnItem` for `subject`, and return the first violation with its
+/// detail text. This function calls no `fail()`, so that the caller can compare
+/// the violation with [`KNOWN_GAPS`] first.
+///
+/// `control` and `control_gate` are the first call's stream and gate. The
+/// caller has already handled a `Declined` or `Uncaptured` outcome and the
+/// stop-reason declaration. This function calls `stream` one more time, with a
+/// new token, for the cancel run. `DRAIN_TIMEOUT` applies to each run
+/// separately.
+///
+/// The order of the checks (SMA-900 design, "The harness"):
+///
+/// 1. `cancel_trigger()` is `Some`.
+/// 2. `fixture_finish_reason(CancelOnItem)` is `None`.
+/// 3. The control run ([`control_run`]). It proves that the trigger has a
+///    follower while the server holds back every later chunk.
+/// 4. The cancel run ([`cancel_run`]), up to the release of the gate.
+/// 5. The new rule: no item after the trigger. A `Finish` among the followers
+///    is `FinishOnCancel`, any other item is `EventAfterCancel`.
+/// 6. `classify` on the full event list, with `cancelled = true`.
+async fn run_cancel_on_item(
+    subject: &impl StreamUnderTest,
+    control: BoxStream<'static, Item>,
+    control_gate: Option<GateHandle>,
+) -> Result<(), (Violation, String)> {
+    let scenario = Scenario::CancelOnItem;
+
+    let Some(trigger) = subject.cancel_trigger() else {
+        return Err((
+            Violation::InsufficientEvidence(
+                "the subject serves CancelOnItem but declares no trigger, so the harness does \
+                 not know where to cancel",
+            ),
+            "return Some(trigger) from `cancel_trigger`".to_owned(),
+        ));
+    };
+    if subject.fixture_finish_reason(scenario).is_some() {
+        return Err((
+            Violation::InsufficientEvidence(
+                "the subject declares a FinishReason for CancelOnItem, but a cancelled stream \
+                 must withhold Finish",
+            ),
+            "return None from `fixture_finish_reason` for CancelOnItem".to_owned(),
+        ));
+    }
+
+    let Some(control_gate) = control_gate else {
+        return Err((
+            Violation::InsufficientEvidence(NO_GATE),
+            NO_GATE_FIX.to_owned(),
+        ));
+    };
+    let Ok(control_prefix) =
+        tokio::time::timeout(DRAIN_TIMEOUT, control_run(control, control_gate, trigger)).await
+    else {
+        return Err((
+            Violation::Timeout,
+            format!(
+                "the control run never ended. Check that the trigger {trigger:?} arrives before \
+                 the gate, and that the script's ending closes the body"
+            ),
+        ));
+    };
+    let control_prefix = control_prefix?;
+
+    let cancel = CancellationToken::new();
+    let (stream, gate) = match subject.stream(scenario, cancel.clone()).await {
+        Outcome::Served { stream, gate } => (stream, gate),
+        Outcome::Declined(_) | Outcome::Uncaptured(_) => {
+            return Err((
+                Violation::InsufficientEvidence(
+                    "the second call did not serve CancelOnItem, so the two runs served \
+                     different streams",
+                ),
+                "serve the scenario on every call".to_owned(),
+            ));
+        }
+    };
+    let Some(gate) = gate else {
+        return Err((
+            Violation::InsufficientEvidence(NO_GATE),
+            NO_GATE_FIX.to_owned(),
+        ));
+    };
+    let Ok(events) = tokio::time::timeout(
+        DRAIN_TIMEOUT,
+        cancel_run(stream, gate, trigger, cancel, &control_prefix),
+    )
+    .await
+    else {
+        return Err((
+            Violation::Timeout,
+            "the cancel run never ended. Check that the driver selects on the cancellation \
+             token while it waits for the next chunk"
+                .to_owned(),
+        ));
+    };
+    let events = events?;
+
+    if let Some(violation) = classify(&events, scenario, true) {
+        return Err((violation, format!("observed: {}", summarise(&events))));
+    }
+    Ok(())
+}
+
+/// The control run of `CancelOnItem`. The harness does not cancel.
+///
+/// Read items until the trigger arrives. Then count the items that arrive
+/// before the stream falls quiet for `GATE_QUIESCENCE`, or ends. The gate still
+/// holds, so these followers come from the trigger's chunk. Then release the
+/// gate and drain the stream. The items after the release are not classified:
+/// this run only collects evidence.
+///
+/// A stream that ends by itself while the gate holds is not a failure. Some
+/// loops return at an in-band terminal event (for example litellm and gemini
+/// at `[DONE]`). The release still proves that the server was parked.
+///
+/// Returns the summary of the items before the trigger, for comparison with
+/// the cancel run.
+async fn control_run(
+    mut stream: BoxStream<'static, Item>,
+    gate: GateHandle,
+    trigger: CancelTrigger,
+) -> Result<String, (Violation, String)> {
+    let mut before = read_to_trigger(&mut stream, trigger).await?;
+    // Only the items before the trigger are compared with the cancel run.
+    before.pop();
+
+    let mut followers: Vec<Item> = Vec::new();
+    let mut ended = false;
+    loop {
+        match tokio::time::timeout(GATE_QUIESCENCE, stream.next()).await {
+            Ok(Some(item)) => followers.push(item),
+            Ok(None) => {
+                ended = true;
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+    if followers.is_empty() {
+        return Err((
+            Violation::InsufficientEvidence(
+                "the trigger item has no follower in its chunk, so a cancel on it withholds \
+                 nothing",
+            ),
+            format!(
+                "trigger {trigger:?}; before the trigger: {}. Choose a trigger whose first \
+                 match has a follower from the same upstream event, and put the gate directly \
+                 after the trigger's chunk",
+                summarise(&before)
+            ),
+        ));
+    }
+    if !gate.release() {
+        return Err((
+            Violation::InsufficientEvidence(
+                "the server was not parked on the gate in the control run, so the gate withheld \
+                 nothing",
+            ),
+            format!(
+                "trigger {trigger:?}; followers: {}. Put the gate directly after the trigger's \
+                 chunk",
+                summarise(&followers)
+            ),
+        ));
+    }
+    if !ended {
+        while stream.next().await.is_some() {}
+    }
+    Ok(summarise(&before))
+}
+
+/// The cancel run of `CancelOnItem`.
+///
+/// Read items until the trigger arrives, and fire the token directly, before
+/// the next poll. The items before the trigger must equal the ones of the
+/// control run. Then drain the stream while the gate still holds, and release
+/// the gate. Every item after the trigger breaks the new rule.
+///
+/// Returns the full event list for `classify`.
+async fn cancel_run(
+    mut stream: BoxStream<'static, Item>,
+    gate: GateHandle,
+    trigger: CancelTrigger,
+    cancel: CancellationToken,
+    control_prefix: &str,
+) -> Result<Vec<Item>, (Violation, String)> {
+    let mut events = read_to_trigger(&mut stream, trigger).await?;
+    let trigger_item = events
+        .pop()
+        .expect("read_to_trigger returns the trigger as the last item");
+    cancel.cancel();
+
+    let prefix = summarise(&events);
+    if prefix != control_prefix {
+        return Err((
+            Violation::InsufficientEvidence(
+                "the two runs served different streams before the trigger, so the control run \
+                 proves nothing about the cancel run",
+            ),
+            format!("control run: {control_prefix}; cancel run: {prefix}"),
+        ));
+    }
+    events.push(trigger_item);
+
+    let mut followers: Vec<Item> = Vec::new();
+    while let Some(item) = stream.next().await {
+        followers.push(item);
+    }
+
+    if !gate.release() {
+        return Err((
+            Violation::InsufficientEvidence(
+                "the server was not parked on the gate in the cancel run, so the cancel withheld \
+                 nothing",
+            ),
+            format!("observed: {}", summarise(&events)),
+        ));
+    }
+
+    if !followers.is_empty() {
+        let violation = if followers
+            .iter()
+            .any(|item| matches!(item, Ok(ModelEvent::Finish { .. })))
+        {
+            Violation::FinishOnCancel
+        } else {
+            Violation::EventAfterCancel
+        };
+        return Err((
+            violation,
+            format!(
+                "trigger {trigger:?}; observed before the cancel: {}; observed after the \
+                 cancel: {}. Check the cancellation token between the items that one upstream \
+                 event gives",
+                summarise(&events),
+                summarise(&followers)
+            ),
+        ));
+    }
+    Ok(events)
+}
+
+/// Read `stream` up to and including the first item that matches `trigger`.
+/// The returned list ends with the trigger.
+async fn read_to_trigger(
+    stream: &mut BoxStream<'static, Item>,
+    trigger: CancelTrigger,
+) -> Result<Vec<Item>, (Violation, String)> {
+    let mut items: Vec<Item> = Vec::new();
+    loop {
+        let Some(item) = stream.next().await else {
+            return Err((
+                Violation::InsufficientEvidence(
+                    "the trigger item never arrived, so the harness had nothing to cancel on",
+                ),
+                format!("trigger {trigger:?}; observed: {}", summarise(&items)),
+            ));
+        };
+        let is_trigger = matches!(&item, Ok(event) if trigger.matches(event));
+        items.push(item);
+        if is_trigger {
+            return Ok(items);
+        }
+    }
 }
 
 /// Whether `scenario` cancels the stream part-way through.
 fn is_cancel_scenario(scenario: Scenario) -> bool {
     matches!(
         scenario,
-        Scenario::CancelMidGeneration | Scenario::CancelAfterStopReason
+        Scenario::CancelMidGeneration | Scenario::CancelAfterStopReason | Scenario::CancelOnItem
     )
 }
 
@@ -643,6 +1054,9 @@ impl Drained {
 /// correct driver could emit `Finish` from an already-delivered terminator
 /// before it ever observed the cancellation, and the suite would report
 /// `FinishOnCancel` against provider code that did nothing wrong.
+///
+/// `CancelOnItem` does not use this function. It cancels on receipt of its
+/// trigger item, not on silence (`run_cancel_on_item`).
 async fn drain(
     mut stream: BoxStream<'static, Result<ModelEvent, ModelError>>,
     gate: Option<GateHandle>,
@@ -773,6 +1187,11 @@ fn floor_violation(
     calls: &[ExpectedCall],
 ) -> Option<Violation> {
     match scenario {
+        // `run_cancel_on_item` has its own evidence checks and does not call
+        // this function. The early return keeps a generic floor (for example
+        // "no Err") from reporting an `Err` after the trigger as
+        // `InsufficientEvidence` instead of `EventAfterCancel`.
+        Scenario::CancelOnItem => return None,
         Scenario::CleanStop
         | Scenario::TruncatedAfterStopReason
         | Scenario::TruncatedMidGeneration
@@ -1317,6 +1736,8 @@ fn summarise(events: &[Result<ModelEvent, ModelError>]) -> String {
 mod tests {
     use super::*;
     use crate::fakes::{conforming, TOOL_NAME};
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
     use tokio::sync::oneshot;
 
@@ -1346,6 +1767,7 @@ mod tests {
             Scenario::ErrorAfterTerminalEvent,
             Scenario::CancelMidGeneration,
             Scenario::CancelAfterStopReason,
+            Scenario::CancelOnItem,
             Scenario::FragmentedToolName,
             Scenario::ToolCallCleanStop,
             Scenario::ThinkingToolCallCleanStop,
@@ -1362,6 +1784,7 @@ mod tests {
                 | Scenario::ErrorAfterTerminalEvent
                 | Scenario::CancelMidGeneration
                 | Scenario::CancelAfterStopReason
+                | Scenario::CancelOnItem
                 | Scenario::FragmentedToolName
                 | Scenario::ToolCallCleanStop
                 | Scenario::ThinkingToolCallCleanStop
@@ -1438,7 +1861,148 @@ mod tests {
         lies_about_stop_reason: bool,
         /// What this subject claims its `CleanStop` fixture's `FinishReason` is.
         finish_reason: FinishDecl,
+        /// What `cancel_trigger` returns.
+        trigger: Option<CancelTrigger>,
+        /// The stream that this subject serves for `CancelOnItem`.
+        cancel_on_item: OnItemShape,
+        /// How many `CancelOnItem` streams this subject served.
+        on_item_calls: AtomicUsize,
         held: Mutex<Vec<oneshot::Receiver<()>>>,
+    }
+
+    /// The stream that the fake subject serves for `CancelOnItem`.
+    ///
+    /// The stream yields `before`, waits `trigger_delay`, and yields `trigger`
+    /// and then `followers`. When `late` is not empty, it waits for longer than
+    /// `GATE_QUIESCENCE` and yields `late`. These items are all before the gate.
+    /// Then the stream ends (`ends_at_gate`), or it waits for the gate and
+    /// yields `after_gate`.
+    ///
+    /// The stream stops at each item and at each wait when the token has
+    /// fired. The one exception: a stream that `leaks` yields its `followers`
+    /// with no check. This is the SMA-894 shape.
+    #[derive(Clone, Copy)]
+    struct OnItemShape {
+        /// The items before the trigger.
+        before: fn() -> Vec<Item>,
+        /// The silence before the trigger.
+        trigger_delay: Duration,
+        /// The trigger item.
+        trigger: fn() -> Item,
+        /// The items in the batch of the trigger.
+        followers: fn() -> Vec<Item>,
+        /// The items that come after a silence, still before the gate.
+        late: fn() -> Vec<Item>,
+        /// The stream ends where it would wait for the gate.
+        ends_at_gate: bool,
+        /// The items after the gate.
+        after_gate: fn() -> Vec<Item>,
+        /// The stream yields `followers` after a cancel.
+        leaks: bool,
+        /// The second call serves one more item before the trigger.
+        second_call_differs: bool,
+        /// The gate of both runs. Apart from `Subject::gate`, so that a test
+        /// of this scenario does not fail an earlier cancel scenario first.
+        gate: Gate,
+    }
+
+    /// No items.
+    fn nothing() -> Vec<Item> {
+        Vec::new()
+    }
+
+    /// One `TokenDelta`.
+    fn one_delta() -> Vec<Item> {
+        vec![delta()]
+    }
+
+    /// One `Finish` with the reason `Stop`.
+    fn one_finish() -> Vec<Item> {
+        vec![finish_event(FinishReason::Stop)]
+    }
+
+    impl OnItemShape {
+        /// The shape of a correct loop: a `Usage` and a `Finish` from one
+        /// event, as the bedrock `metadata` event gives them. The stream
+        /// stops at the cancel.
+        fn conforming() -> Self {
+            Self {
+                before: one_delta,
+                trigger_delay: Duration::ZERO,
+                trigger: usage_event,
+                followers: one_finish,
+                late: nothing,
+                ends_at_gate: false,
+                after_gate: nothing,
+                leaks: false,
+                second_call_differs: false,
+                gate: Gate::Parked,
+            }
+        }
+
+        /// The conforming shape, but the stream yields `followers` after a
+        /// cancel.
+        fn leaking(followers: fn() -> Vec<Item>) -> Self {
+            Self {
+                followers,
+                leaks: true,
+                ..Self::conforming()
+            }
+        }
+    }
+
+    /// One step of a fake `CancelOnItem` stream.
+    enum Step {
+        /// Yield the item. With `checked`, end the stream instead when the
+        /// token has fired.
+        Yield(Item, bool),
+        /// Wait, or end the stream when the token fires.
+        Wait(Duration),
+        /// Wait for the gate, or end the stream when the token fires.
+        Gate,
+    }
+
+    /// The fake `CancelOnItem` stream that `steps` describe. `released`
+    /// resolves when the gate is released. `None` means that nothing holds the
+    /// stream at the gate.
+    fn on_item_stream(
+        steps: VecDeque<Step>,
+        cancel: CancellationToken,
+        released: Option<oneshot::Receiver<()>>,
+    ) -> BoxStream<'static, Item> {
+        futures_util::stream::unfold(
+            (steps, cancel, released),
+            |(mut steps, cancel, mut released)| async move {
+                loop {
+                    match steps.pop_front()? {
+                        Step::Yield(item, checked) => {
+                            if checked && cancel.is_cancelled() {
+                                return None;
+                            }
+                            return Some((item, (steps, cancel, released)));
+                        }
+                        Step::Wait(duration) => {
+                            tokio::select! {
+                                biased;
+                                () = cancel.cancelled() => return None,
+                                () = tokio::time::sleep(duration) => {}
+                            }
+                        }
+                        Step::Gate => {
+                            let Some(rx) = released.take() else {
+                                continue;
+                            };
+                            tokio::select! {
+                                biased;
+                                () = cancel.cancelled() => return None,
+                                _ = rx => {}
+                            }
+                        }
+                    }
+                }
+            },
+        )
+        .boxed()
     }
 
     /// The pinned decline every subject but `anthropic` has for the thinking
@@ -1480,6 +2044,13 @@ mod tests {
         PARALLEL_UNCAPTURED,
     ];
 
+    /// The pinned uncaptured pair that `openai/chat`, `anthropic` and
+    /// `litellm` have for `CancelOnItem`.
+    const ON_ITEM_UNCAPTURED: (Scenario, &str) = (
+        Scenario::CancelOnItem,
+        "no captured stream gives two items from one event",
+    );
+
     /// The pinned (scenario, reason) pairs of one subject in one table.
     type Pinned = &'static [(Scenario, &'static str)];
 
@@ -1491,18 +2062,21 @@ mod tests {
             let (declines, uncaptured): (Pinned, Pinned) = match name {
                 "openai/chat" => (
                     &[THINKING_DECLINE, CHAT_REASONING_DECLINE],
-                    &[PARALLEL_UNCAPTURED],
+                    &[PARALLEL_UNCAPTURED, ON_ITEM_UNCAPTURED],
                 ),
                 "anthropic" => (
                     &[(
                         Scenario::FragmentedToolName,
                         "name arrives whole in content_block_start",
                     )],
-                    &[PARALLEL_UNCAPTURED],
+                    &[PARALLEL_UNCAPTURED, ON_ITEM_UNCAPTURED],
                 ),
                 "bedrock" => (BEDROCK_DECLINES, BEDROCK_UNCAPTURED),
                 other => panic!("the mock subject has no pinned rows for {other:?}"),
             };
+            // Only the subjects that serve `CancelOnItem` declare a trigger.
+            let trigger = (!uncaptured.iter().any(|(s, _)| *s == Scenario::CancelOnItem))
+                .then_some(CancelTrigger::FirstUsage);
             Self {
                 name,
                 declines,
@@ -1514,7 +2088,75 @@ mod tests {
                 stalls_on: None,
                 lies_about_stop_reason: false,
                 finish_reason: FinishDecl::Truthful,
+                trigger,
+                cancel_on_item: OnItemShape::conforming(),
+                on_item_calls: AtomicUsize::new(0),
                 held: Mutex::new(Vec::new()),
+            }
+        }
+
+        /// Serve the `CancelOnItem` stream of [`OnItemShape`].
+        ///
+        /// The gate is modelled on `PacedServer`: a spawned task owns the
+        /// receiver of the gate and lives on after the stream is dropped. When
+        /// the gate is released, the task signals the stream through a second
+        /// channel. So `release()` returns `true` after a cancel too, as with
+        /// the real server.
+        fn serve_on_item(&self, cancel: CancellationToken) -> Outcome {
+            let shape = self.cancel_on_item;
+            let call = self.on_item_calls.fetch_add(1, Ordering::SeqCst);
+
+            let mut steps: VecDeque<Step> = VecDeque::new();
+            if shape.second_call_differs && call == 1 {
+                steps.push_back(Step::Yield(delta(), true));
+            }
+            steps.extend((shape.before)().into_iter().map(|i| Step::Yield(i, true)));
+            if !shape.trigger_delay.is_zero() {
+                steps.push_back(Step::Wait(shape.trigger_delay));
+            }
+            steps.push_back(Step::Yield((shape.trigger)(), true));
+            steps.extend(
+                (shape.followers)()
+                    .into_iter()
+                    .map(|i| Step::Yield(i, !shape.leaks)),
+            );
+            let late = (shape.late)();
+            if !late.is_empty() {
+                steps.push_back(Step::Wait(GATE_QUIESCENCE + Duration::from_millis(200)));
+                steps.extend(late.into_iter().map(|i| Step::Yield(i, true)));
+            }
+            if !shape.ends_at_gate {
+                steps.push_back(Step::Gate);
+                steps.extend(
+                    (shape.after_gate)()
+                        .into_iter()
+                        .map(|i| Step::Yield(i, true)),
+                );
+            }
+
+            let (gate, released) = match shape.gate {
+                Gate::Absent => (None, None),
+                Gate::Parked => {
+                    let (tx, rx) = oneshot::channel::<()>();
+                    let (signal_tx, signal_rx) = oneshot::channel();
+                    tokio::spawn(async move {
+                        // A dropped handle releases the gate too, as in the
+                        // real server.
+                        let _ = rx.await;
+                        let _ = signal_tx.send(());
+                    });
+                    (Some(GateHandle { tx }), Some(signal_rx))
+                }
+                // The server already ran to the end: nothing holds the
+                // stream, and the receiver is gone.
+                Gate::Finished => {
+                    let (tx, _rx) = oneshot::channel();
+                    (Some(GateHandle { tx }), None)
+                }
+            };
+            Outcome::Served {
+                stream: on_item_stream(steps, cancel, released),
+                gate,
             }
         }
 
@@ -1592,6 +2234,7 @@ mod tests {
                 | Scenario::ErrorAfterStopReason
                 | Scenario::CancelMidGeneration
                 | Scenario::CancelAfterStopReason
+                | Scenario::CancelOnItem
                 | Scenario::FragmentedToolName => None,
             }
         }
@@ -1610,10 +2253,15 @@ mod tests {
                 | Scenario::ErrorAfterTerminalEvent
                 | Scenario::CancelMidGeneration
                 | Scenario::CancelAfterStopReason
+                | Scenario::CancelOnItem
                 | Scenario::FragmentedToolName
                 | Scenario::ToolCallCleanStop
                 | Scenario::ThinkingToolCallCleanStop => &[],
             }
+        }
+
+        fn cancel_trigger(&self) -> Option<CancelTrigger> {
+            self.trigger
         }
 
         fn fixture_channel_order(&self, scenario: Scenario) -> Option<&'static [Channel]> {
@@ -1631,6 +2279,10 @@ mod tests {
             }
             if let Some((_, reason)) = self.uncaptured.iter().find(|(s, _)| *s == scenario) {
                 return Outcome::Uncaptured(reason);
+            }
+
+            if scenario == Scenario::CancelOnItem {
+                return self.serve_on_item(cancel);
             }
 
             let events = self.events(scenario);
@@ -1947,7 +2599,14 @@ mod tests {
             .iter()
             .map(|(sc, r)| (subject.name, *sc, *r, "SMA-1"))
             .collect();
-        assert_conforms_with(subject, DECLINED, &rows, END_OF_BODY_TERMINATION).await;
+        assert_conforms_with(
+            subject,
+            DECLINED,
+            &rows,
+            END_OF_BODY_TERMINATION,
+            KNOWN_GAPS,
+        )
+        .await;
     }
 
     /// An uncaptured pair that no row pins is an escape hatch.
@@ -1955,7 +2614,7 @@ mod tests {
     #[should_panic(expected = "unexpected uncaptured")]
     async fn an_unpinned_uncaptured_pair_fails() {
         let subject = Subject {
-            uncaptured: &[(Scenario::CleanStop, "no capture yet")],
+            uncaptured: &[(Scenario::CleanStop, "no capture yet"), ON_ITEM_UNCAPTURED],
             ..Subject::conforming("openai/chat")
         };
         conforms_with_pinned(&subject).await;
@@ -1966,7 +2625,11 @@ mod tests {
     #[should_panic(expected = "is pinned as uncaptured")]
     async fn a_pinned_uncaptured_pair_that_stopped_happening_fails() {
         let subject = Subject {
-            pinned_uncaptured: &[(Scenario::CleanStop, "no capture yet"), PARALLEL_UNCAPTURED],
+            pinned_uncaptured: &[
+                (Scenario::CleanStop, "no capture yet"),
+                PARALLEL_UNCAPTURED,
+                ON_ITEM_UNCAPTURED,
+            ],
             ..Subject::conforming("openai/chat")
         };
         conforms_with_pinned(&subject).await;
@@ -1977,8 +2640,8 @@ mod tests {
     #[should_panic(expected = "drifted")]
     async fn a_drifted_uncaptured_reason_fails() {
         let subject = Subject {
-            uncaptured: &[(Scenario::CleanStop, "another reason")],
-            pinned_uncaptured: &[(Scenario::CleanStop, "no capture yet")],
+            uncaptured: &[(Scenario::CleanStop, "another reason"), ON_ITEM_UNCAPTURED],
+            pinned_uncaptured: &[(Scenario::CleanStop, "no capture yet"), ON_ITEM_UNCAPTURED],
             ..Subject::conforming("openai/chat")
         };
         conforms_with_pinned(&subject).await;
@@ -1997,6 +2660,7 @@ mod tests {
                     "the scenario serves an anthropic thinking block",
                 ),
                 PARALLEL_UNCAPTURED,
+                ON_ITEM_UNCAPTURED,
             ],
             ..Subject::conforming("openai/chat")
         };
@@ -2263,7 +2927,7 @@ mod tests {
             substitute: Some((Scenario::ErrorAfterTerminalEvent, Box::new(cut))),
             ..Subject::conforming("openai/chat")
         };
-        assert_conforms_with(&subject, DECLINED, &[], &[]).await;
+        assert_conforms_with(&subject, DECLINED, &[], &[], KNOWN_GAPS).await;
     }
 
     /// A pinned row for a subject that has in-band termination is stale.
@@ -2276,6 +2940,7 @@ mod tests {
             DECLINED,
             &[],
             &[("openai/chat", "the end of the body is the terminator")],
+            KNOWN_GAPS,
         )
         .await;
     }
@@ -2305,6 +2970,7 @@ mod tests {
             &declined,
             &[],
             &[("openai/chat", "the end of the body is the terminator")],
+            KNOWN_GAPS,
         )
         .await;
     }
@@ -2320,7 +2986,7 @@ mod tests {
             substitute: Some((Scenario::ErrorAfterTerminalEvent, Box::new(in_band))),
             ..Subject::conforming("openai/chat")
         };
-        assert_conforms_with(&subject, DECLINED, &[], &[]).await;
+        assert_conforms_with(&subject, DECLINED, &[], &[], KNOWN_GAPS).await;
     }
 
     /// The call that the conforming reasoning sequence carries.
@@ -2688,5 +3354,247 @@ mod tests {
             message.contains("ReasoningCleanStop is pinned as uncaptured"),
             "{message}"
         );
+    }
+
+    /// A `bedrock` subject that serves `shape` for `CancelOnItem`.
+    fn on_item_subject(shape: OnItemShape) -> Subject {
+        Subject {
+            cancel_on_item: shape,
+            ..Subject::conforming("bedrock")
+        }
+    }
+
+    /// One `Usage` and one `Finish`.
+    fn usage_then_finish() -> Vec<Item> {
+        vec![usage_event(), finish_event(FinishReason::Stop)]
+    }
+
+    /// One `Err`.
+    fn one_err() -> Vec<Item> {
+        vec![Err(ModelError::Unavailable)]
+    }
+
+    /// A trigger with a follower, and a stream that stops at the cancel.
+    #[tokio::test]
+    async fn cancel_on_item_conforming_passes() {
+        assert_conforms(&on_item_subject(OnItemShape::conforming())).await;
+    }
+
+    /// The SMA-894 shape: the `Finish` of the trigger's batch after a cancel.
+    #[tokio::test]
+    #[should_panic(expected = "CancelOnItem — FinishOnCancel")]
+    async fn cancel_on_item_finish_after_the_trigger_fails() {
+        assert_conforms(&on_item_subject(OnItemShape::leaking(one_finish))).await;
+    }
+
+    /// A `Finish` behind another follower is still `FinishOnCancel`.
+    #[tokio::test]
+    #[should_panic(expected = "CancelOnItem — FinishOnCancel")]
+    async fn cancel_on_item_finish_behind_a_usage_fails() {
+        assert_conforms(&on_item_subject(OnItemShape::leaking(usage_then_finish))).await;
+    }
+
+    /// Any other item after the trigger is `EventAfterCancel`.
+    #[tokio::test]
+    #[should_panic(expected = "CancelOnItem — EventAfterCancel")]
+    async fn cancel_on_item_other_item_after_the_trigger_fails() {
+        assert_conforms(&on_item_subject(OnItemShape::leaking(one_delta))).await;
+    }
+
+    /// An `Err` after the trigger is `EventAfterCancel`, not a floor result.
+    #[tokio::test]
+    #[should_panic(expected = "CancelOnItem — EventAfterCancel")]
+    async fn cancel_on_item_err_after_the_trigger_fails() {
+        assert_conforms(&on_item_subject(OnItemShape::leaking(one_err))).await;
+    }
+
+    /// A trigger that is the last item before the gate withholds nothing on
+    /// a cancel, so the scenario would pass with no test value.
+    #[tokio::test]
+    #[should_panic(expected = "no follower")]
+    async fn cancel_on_item_trigger_with_no_follower_fails() {
+        let shape = OnItemShape {
+            followers: nothing,
+            ..OnItemShape::conforming()
+        };
+        assert_conforms(&on_item_subject(shape)).await;
+    }
+
+    /// The trigger is the first match. Here the first `Usage` has no
+    /// follower. A second `Usage` with a follower comes after a silence,
+    /// before the gate. A harness that chose the second one would pass.
+    #[tokio::test]
+    #[should_panic(expected = "no follower")]
+    async fn cancel_on_item_matches_the_first_trigger_only() {
+        let shape = OnItemShape {
+            followers: nothing,
+            late: usage_then_finish,
+            ..OnItemShape::conforming()
+        };
+        assert_conforms(&on_item_subject(shape)).await;
+    }
+
+    /// No item matches the trigger, and the stream ends. (A stream that
+    /// waits at the gate instead gives a `Timeout`.)
+    #[tokio::test]
+    #[should_panic(expected = "never arrived")]
+    async fn cancel_on_item_trigger_that_never_arrives_fails() {
+        let shape = OnItemShape {
+            ends_at_gate: true,
+            ..OnItemShape::conforming()
+        };
+        let subject = Subject {
+            trigger: Some(CancelTrigger::FirstNamedToolCall),
+            ..on_item_subject(shape)
+        };
+        assert_conforms(&subject).await;
+    }
+
+    /// The wait for the trigger does not use the quiescence window, so a
+    /// slow machine cannot fail the scenario.
+    #[tokio::test]
+    async fn cancel_on_item_slow_trigger_passes() {
+        let shape = OnItemShape {
+            trigger_delay: GATE_QUIESCENCE + Duration::from_millis(200),
+            ..OnItemShape::conforming()
+        };
+        assert_conforms(&on_item_subject(shape)).await;
+    }
+
+    /// Some loops end at an in-band terminal event while the gate holds.
+    /// That is not a failure.
+    #[tokio::test]
+    async fn cancel_on_item_stream_that_ends_at_the_gate_passes() {
+        let shape = OnItemShape {
+            ends_at_gate: true,
+            ..OnItemShape::conforming()
+        };
+        assert_conforms(&on_item_subject(shape)).await;
+    }
+
+    /// A server that is not parked on the gate withheld nothing.
+    #[tokio::test]
+    #[should_panic(expected = "not parked")]
+    async fn cancel_on_item_unparked_server_fails() {
+        let shape = OnItemShape {
+            gate: Gate::Finished,
+            ..OnItemShape::conforming()
+        };
+        assert_conforms(&on_item_subject(shape)).await;
+    }
+
+    /// A stream with no gate withholds nothing.
+    #[tokio::test]
+    #[should_panic(
+        expected = "CancelOnItem — InsufficientEvidence(\"a cancellation scenario was served without a gate"
+    )]
+    async fn cancel_on_item_without_a_gate_fails() {
+        let shape = OnItemShape {
+            gate: Gate::Absent,
+            ..OnItemShape::conforming()
+        };
+        assert_conforms(&on_item_subject(shape)).await;
+    }
+
+    /// The control run proves nothing about a cancel run that serves
+    /// another stream.
+    #[tokio::test]
+    #[should_panic(expected = "different streams")]
+    async fn cancel_on_item_runs_that_differ_fail() {
+        let shape = OnItemShape {
+            second_call_differs: true,
+            ..OnItemShape::conforming()
+        };
+        assert_conforms(&on_item_subject(shape)).await;
+    }
+
+    /// A subject that serves the scenario must declare its trigger.
+    #[tokio::test]
+    #[should_panic(expected = "no trigger")]
+    async fn cancel_on_item_without_a_trigger_fails() {
+        let subject = Subject {
+            trigger: None,
+            ..on_item_subject(OnItemShape::conforming())
+        };
+        assert_conforms(&subject).await;
+    }
+
+    /// A trigger on a subject that does not serve the scenario is stale.
+    #[tokio::test]
+    #[should_panic(expected = "stale")]
+    async fn cancel_on_item_trigger_without_the_scenario_fails() {
+        let subject = Subject {
+            trigger: Some(CancelTrigger::FirstUsage),
+            ..Subject::conforming("openai/chat")
+        };
+        assert_conforms(&subject).await;
+    }
+
+    /// Run `assert_conforms_with` against the real tables and the test-only
+    /// `KNOWN_GAPS` table `gaps`.
+    async fn conforms_with_gaps(
+        subject: &Subject,
+        gaps: &[(&str, Scenario, KnownViolation, &str)],
+    ) {
+        assert_conforms_with(subject, DECLINED, UNCAPTURED, END_OF_BODY_TERMINATION, gaps).await;
+    }
+
+    /// A `bedrock` row for `CancelOnItem` that names `EventAfterCancel`.
+    const BEDROCK_EVENT_AFTER_CANCEL: &[(&str, Scenario, KnownViolation, &str)] = &[(
+        "bedrock",
+        Scenario::CancelOnItem,
+        KnownViolation::EventAfterCancel,
+        "SMA-1",
+    )];
+
+    /// A row that names the violation of the pair excuses it.
+    #[tokio::test]
+    async fn known_gap_that_matches_passes() {
+        let subject = on_item_subject(OnItemShape::leaking(one_delta));
+        conforms_with_gaps(&subject, BEDROCK_EVENT_AFTER_CANCEL).await;
+    }
+
+    /// A row whose pair passes is stale.
+    #[tokio::test]
+    #[should_panic(expected = "stale")]
+    async fn known_gap_whose_pair_passes_fails() {
+        let subject = on_item_subject(OnItemShape::conforming());
+        conforms_with_gaps(&subject, BEDROCK_EVENT_AFTER_CANCEL).await;
+    }
+
+    /// A row excuses only the violation that it names.
+    #[tokio::test]
+    #[should_panic(expected = "CancelOnItem — FinishOnCancel")]
+    async fn known_gap_with_another_violation_fails() {
+        let subject = on_item_subject(OnItemShape::leaking(one_finish));
+        conforms_with_gaps(&subject, BEDROCK_EVENT_AFTER_CANCEL).await;
+    }
+
+    /// A row never excuses missing evidence.
+    #[tokio::test]
+    #[should_panic(expected = "no follower")]
+    async fn known_gap_does_not_excuse_missing_evidence() {
+        let shape = OnItemShape {
+            followers: nothing,
+            ..OnItemShape::conforming()
+        };
+        conforms_with_gaps(&on_item_subject(shape), BEDROCK_EVENT_AFTER_CANCEL).await;
+    }
+
+    /// The table applies to `CancelOnItem` only.
+    #[tokio::test]
+    #[should_panic(expected = "CancelOnItem only")]
+    async fn known_gap_for_another_scenario_fails() {
+        let subject = on_item_subject(OnItemShape::conforming());
+        conforms_with_gaps(
+            &subject,
+            &[(
+                "bedrock",
+                Scenario::CleanStop,
+                KnownViolation::EventAfterCancel,
+                "SMA-1",
+            )],
+        )
+        .await;
     }
 }

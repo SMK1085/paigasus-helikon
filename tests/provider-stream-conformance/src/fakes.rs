@@ -199,7 +199,7 @@ pub(crate) fn conforming(scenario: Scenario) -> Vec<Result<ModelEvent, ModelErro
     );
     let cancelled = matches!(
         scenario,
-        Scenario::CancelMidGeneration | Scenario::CancelAfterStopReason
+        Scenario::CancelMidGeneration | Scenario::CancelAfterStopReason | Scenario::CancelOnItem
     );
     if scenario.expects_stop_reason() && !errored {
         // `CancelAfterStopReason` gets the `Usage` but not the `Finish`. That
@@ -418,6 +418,7 @@ mod tests {
             | Scenario::ErrorAfterStopReason
             | Scenario::CancelMidGeneration
             | Scenario::CancelAfterStopReason
+            | Scenario::CancelOnItem
             | Scenario::FragmentedToolName => None,
         }
     }
@@ -438,6 +439,7 @@ mod tests {
             | Scenario::ErrorAfterTerminalEvent
             | Scenario::CancelMidGeneration
             | Scenario::CancelAfterStopReason
+            | Scenario::CancelOnItem
             | Scenario::FragmentedToolName
             | Scenario::ToolCallCleanStop
             | Scenario::ThinkingToolCallCleanStop
@@ -477,6 +479,7 @@ mod tests {
             | Scenario::ErrorAfterTerminalEvent
             | Scenario::CancelMidGeneration
             | Scenario::CancelAfterStopReason
+            | Scenario::CancelOnItem
             | Scenario::FragmentedToolName
             | Scenario::ToolCallCleanStop
             | Scenario::ThinkingToolCallCleanStop => &[],

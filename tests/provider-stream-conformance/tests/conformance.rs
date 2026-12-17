@@ -49,7 +49,8 @@ use paigasus_helikon_core::{
 use paigasus_helikon_provider_stream_conformance::{
     assert_conforms,
     eventstream::{decode_frames, frame, frame_raw},
-    Channel, Ending, ExpectedCall, Outcome, PacedServer, Scenario, Script, StreamUnderTest,
+    CancelTrigger, Channel, Ending, ExpectedCall, Outcome, PacedServer, Scenario, Script,
+    StreamUnderTest,
 };
 use serde_json::json;
 
@@ -427,6 +428,8 @@ mod bedrock {
         };
 
         let (chunks, gate_after, ending) = match scenario {
+            // SMA-900 Task 2/3 wires this subject.
+            Scenario::CancelOnItem => return None,
             // Full stream: deltas, stop reason, then the usage-bearing metadata
             // event after it, then a clean end of body.
             Scenario::CleanStop => (clean_stop(), None, Ending::Clean),
@@ -661,6 +664,8 @@ mod bedrock {
             // the two cannot drift. A catch-all here would silently declare
             // `None` for the new scenario while the build failed elsewhere.
             match scenario {
+                // SMA-900 Task 2/3 wires this subject.
+                Scenario::CancelOnItem => None,
                 // `"end_turn"` maps to `StopReason::EndTurn` and then to
                 // `FinishReason::Stop` (`stream.rs`'s `finish_events`). Both of
                 // these scenarios reach a `Finish`: `CleanStop` through the
@@ -708,7 +713,16 @@ mod bedrock {
             }
         }
 
+        fn cancel_trigger(&self) -> Option<CancelTrigger> {
+            // SMA-900 Task 2/3 wires this subject.
+            None
+        }
+
         async fn stream(&self, scenario: Scenario, cancel: CancellationToken) -> Outcome {
+            // SMA-900 Task 2/3 wires this subject.
+            if scenario == Scenario::CancelOnItem {
+                return Outcome::Uncaptured("no captured stream gives two items from one event");
+            }
             match scenario {
                 // The name is set once, whole, in the `contentBlockStart`
                 // toolUse block; there is no second event it could be split
@@ -1999,6 +2013,8 @@ mod openai_chat {
         };
 
         let (chunks, gate_after, ending) = match scenario {
+            // Not served: see the reason in `stream`.
+            Scenario::CancelOnItem => return None,
             // Full stream: deltas, stop reason, then usage AFTER it, then
             // [DONE] and a clean end of body. Usage-after-finish_reason is
             // the order the SMA-522 LiteLLM proxy capture shows
@@ -2200,6 +2216,8 @@ mod openai_chat {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
+                // Not served: see the reason in `stream`.
+                Scenario::CancelOnItem => None,
                 Scenario::CleanStop
                 | Scenario::TruncatedAfterStopReason
                 | Scenario::ErrorAfterTerminalEvent => Some(FinishReason::Stop),
@@ -2237,7 +2255,17 @@ mod openai_chat {
             }
         }
 
+        fn cancel_trigger(&self) -> Option<CancelTrigger> {
+            // The subject does not serve `CancelOnItem`.
+            None
+        }
+
         async fn stream(&self, scenario: Scenario, cancel: CancellationToken) -> Outcome {
+            // This loop can give two or more items from one upstream event, but
+            // no captured stream gives such a batch (SMA-958).
+            if scenario == Scenario::CancelOnItem {
+                return Outcome::Uncaptured("no captured stream gives two items from one event");
+            }
             if scenario == Scenario::ThinkingToolCallCleanStop {
                 return Outcome::Declined("the scenario serves an anthropic thinking block");
             }
@@ -2681,6 +2709,8 @@ mod litellm {
         };
 
         let (chunks, gate_after, ending) = match scenario {
+            // Not served: see the reason in `stream`.
+            Scenario::CancelOnItem => return None,
             // Full stream: deltas, stop reason, then usage AFTER it, then
             // [DONE] and a clean end of body — the order the
             // `text_then_trailing_usage.txt` capture shows (SMA-451 design,
@@ -2886,6 +2916,8 @@ mod litellm {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
+                // Not served: see the reason in `stream`.
+                Scenario::CancelOnItem => None,
                 Scenario::CleanStop
                 | Scenario::TruncatedAfterStopReason
                 | Scenario::ErrorAfterTerminalEvent => Some(FinishReason::Stop),
@@ -2921,7 +2953,17 @@ mod litellm {
             }
         }
 
+        fn cancel_trigger(&self) -> Option<CancelTrigger> {
+            // The subject does not serve `CancelOnItem`.
+            None
+        }
+
         async fn stream(&self, scenario: Scenario, cancel: CancellationToken) -> Outcome {
+            // This loop can give two or more items from one upstream event, but
+            // no captured stream gives such a batch (SMA-958).
+            if scenario == Scenario::CancelOnItem {
+                return Outcome::Uncaptured("no captured stream gives two items from one event");
+            }
             if scenario == Scenario::ThinkingToolCallCleanStop {
                 return Outcome::Declined("the scenario serves an anthropic thinking block");
             }
@@ -3763,6 +3805,8 @@ mod anthropic {
         };
 
         let (chunks, gate_after, ending) = match scenario {
+            // Not served: see the reason in `stream`.
+            Scenario::CancelOnItem => return None,
             // Full stream: deltas, then message_delta (stop reason + usage in
             // one event), then message_stop, then a clean end of body — every
             // event `text_only.txt` sends, not a prefix of it. `stop_reason`
@@ -4065,6 +4109,8 @@ mod anthropic {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
+                // Not served: see the reason in `stream`.
+                Scenario::CancelOnItem => None,
                 // `"end_turn"` maps to `FinishReason::Stop`
                 // (`stream.rs`'s `finish_or_error`). Both of these scenarios
                 // reach a `Finish`: `CleanStop` through `message_stop`,
@@ -4097,6 +4143,8 @@ mod anthropic {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
+                // Not served: see the reason in `stream`.
+                Scenario::CancelOnItem => None,
                 // Read from run C (`thinking_text_tool_use.txt`): the thinking
                 // block at index 0, the text block at index 1, the `tool_use`
                 // block at index 2.
@@ -4123,6 +4171,8 @@ mod anthropic {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
+                // Not served: see the reason in `stream`.
+                Scenario::CancelOnItem => &[],
                 // Run C's one call (`thinking_text_tool_use.txt`, lines
                 // 106-118).
                 Scenario::ReasoningCleanStop => RUN_C_CALLS,
@@ -4143,7 +4193,17 @@ mod anthropic {
             }
         }
 
+        fn cancel_trigger(&self) -> Option<CancelTrigger> {
+            // The subject does not serve `CancelOnItem`.
+            None
+        }
+
         async fn stream(&self, scenario: Scenario, cancel: CancellationToken) -> Outcome {
+            // This loop can give two or more items from one upstream event, but
+            // no captured stream gives such a batch (SMA-958).
+            if scenario == Scenario::CancelOnItem {
+                return Outcome::Uncaptured("no captured stream gives two items from one event");
+            }
             // The name is set once, whole, in the `content_block_start`
             // `tool_use` block. That is so in each committed fixture with a
             // `tool_use` block, including the three SMA-840 captures. No
@@ -4706,6 +4766,8 @@ mod gemini {
         };
 
         let (chunks, gate_after, ending) = match scenario {
+            // SMA-900 Task 2/3 wires this subject.
+            Scenario::CancelOnItem => return None,
             // Full stream: deltas, then the combined stop-reason/usage chunk,
             // then the `[DONE]` sentinel and a clean end of body. This is the
             // arm that exercises `model.rs`'s `[DONE]` terminal path
@@ -4974,6 +5036,8 @@ mod gemini {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
+                // SMA-900 Task 2/3 wires this subject.
+                Scenario::CancelOnItem => None,
                 // `"STOP"` maps to `FinishReason::Stop` when no `functionCall`
                 // has been seen (`stream.rs`'s `finish` method). Both of these
                 // scenarios reach a `Finish`: `CleanStop` through the
@@ -5024,6 +5088,8 @@ mod gemini {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
+                // SMA-900 Task 2/3 wires this subject.
+                Scenario::CancelOnItem => &[],
                 // Capture 1's three calls, in wire order, with their captured
                 // arguments ([`PARALLEL_SIGNED`]).
                 Scenario::ParallelToolCallCleanStop => PARALLEL_CALLS,
@@ -5044,7 +5110,16 @@ mod gemini {
             }
         }
 
+        fn cancel_trigger(&self) -> Option<CancelTrigger> {
+            // SMA-900 Task 2/3 wires this subject.
+            None
+        }
+
         async fn stream(&self, scenario: Scenario, cancel: CancellationToken) -> Outcome {
+            // SMA-900 Task 2/3 wires this subject.
+            if scenario == Scenario::CancelOnItem {
+                return Outcome::Uncaptured("no captured stream gives two items from one event");
+            }
             // The name and full argument JSON are set once, whole, in the one
             // `functionCall` part; there is no second event either could be
             // split across.
@@ -5534,6 +5609,8 @@ mod openai_responses {
         };
 
         let (chunks, gate_after, ending) = match scenario {
+            // SMA-900 Task 2/3 wires this subject.
+            Scenario::CancelOnItem => return None,
             // Full stream: deltas, then the one event that carries the stop
             // reason and usage, then a clean end of body. On this wire
             // `response.completed` is both the stop reason and the
@@ -5737,6 +5814,8 @@ mod openai_responses {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
+                // SMA-900 Task 2/3 wires this subject.
+                Scenario::CancelOnItem => None,
                 Scenario::CleanStop | Scenario::ErrorAfterTerminalEvent => Some(FinishReason::Stop),
                 Scenario::ToolCallCleanStop | Scenario::ZeroArgToolCallCleanStop => {
                     Some(FinishReason::ToolCalls)
@@ -5765,6 +5844,8 @@ mod openai_responses {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
+                // SMA-900 Task 2/3 wires this subject.
+                Scenario::CancelOnItem => &[],
                 // The one call of the zero-argument capture.
                 Scenario::ZeroArgToolCallCleanStop => ZERO_ARG_CALLS,
                 Scenario::CleanStop
@@ -5783,7 +5864,16 @@ mod openai_responses {
             }
         }
 
+        fn cancel_trigger(&self) -> Option<CancelTrigger> {
+            // SMA-900 Task 2/3 wires this subject.
+            None
+        }
+
         async fn stream(&self, scenario: Scenario, cancel: CancellationToken) -> Outcome {
+            // SMA-900 Task 2/3 wires this subject.
+            if scenario == Scenario::CancelOnItem {
+                return Outcome::Uncaptured("no captured stream gives two items from one event");
+            }
             match scenario {
                 // `Usage`/`Finish` are built from one upstream event with no
                 // earlier point at which a stop reason is buffered but
