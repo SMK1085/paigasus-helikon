@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- SMA-945 map `response.completed` with a status other than `completed` to `FinishReason::Length` (or `ContentFilter` for status `incomplete` with reason `content_filter`), so a response that did not end normally never runs its tool calls.
+
+### Upgrade notes
+
+- SMA-945: `response.completed` with status `failed`, `cancelled`, `queued` or `in_progress` now gives `Finish(Length)`. Before, it gave `Other(status)`. With status `incomplete`, it now uses the `response.incomplete` rule: `ContentFilter` for reason `content_filter`, else `Length`.
+- SMA-945: such a turn with a tool call now fails with `AgentError::ToolCallsNotRun`. On the Temporal runtime it fails with `AgentError::Other` and the same text, when the tool call arguments parse. An agent with `ToolChoice::None` or with no tools now gets `ToolCallsNotRun` for such a turn, not `ToolCallsForbidden` or `ToolCallsWithoutTools`.
+- SMA-945: an OpenAI-compatible server (`base_url`) that sends `response.completed` with a status other than `completed` now fails each turn that has a tool call.
+- SMA-945: the raw status is on the WARN target `paigasus::openai::responses`.
+
 ## [0.6.7](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.6...paigasus-helikon-providers-openai-v0.6.7) - 2026-12-16
 
 ### Fixed
