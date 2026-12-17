@@ -26,9 +26,6 @@
 #   - Rule D also flags a number before a listed noun that is not a count
 #     (for example "edition 2024 crates"). Reword the sentence.
 #   - Rules B and C check presence only: a duplicate list item is not flagged.
-#   - A closing fence line with an info string closes a fence.
-#   - A four-backtick fence around a three-backtick example is not supported
-#     (the fence length is ignored).
 #
 # Each finding is one line:  [<rule>] <file>:<line>: <problem> — <fix>
 # The check prints every finding before it exits.
@@ -75,8 +72,12 @@ strip_fences() {
         m = substr(line, RSTART, RLENGTH)
         sub(/^[[:space:]]*/, "", m)
         c = substr(m, 1, 1)
-        if (!infence) { infence = 1; fch = c; opened = NR }
-        else if (c == fch) { infence = 0 }
+        rest = substr(line, RSTART + RLENGTH - 3)
+        n = 0
+        while (substr(rest, n + 1, 1) == c) n++
+        rest = substr(rest, n + 1)
+        if (!infence) { infence = 1; fch = c; flen = n; opened = NR }
+        else if (c == fch && n >= flen && rest ~ /^[[:space:]]*$/) { infence = 0 }
         next
       }
       if (infence) next
@@ -230,6 +231,7 @@ facade_table() {
   awk '
     function emit() {
       gsub(/[[:space:]"]/, "", pkey); gsub(/[[:space:]]/, "", pval)
+      gsub(/,\]/, "]", pval)
       if (pkey != "") printf "%s\t%s\n", pkey, pval
       pend = 0
     }

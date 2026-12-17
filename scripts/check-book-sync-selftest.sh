@@ -344,6 +344,16 @@ make_fixture "${fixture}"
 app "${p3}" '```'
 expect "unclosed-fence" "${fixture}" 1 D "${book}/concepts/p3.md:${LAST_LINE}"
 
+# A four-backtick fence wraps a three-backtick example and a count.
+make_fixture "${fixture}"
+printf '````\n```\n21 crates\n```\n````\n' >> "${p2}"
+expect "four-backtick-fence-wraps-three" "${fixture}" 0
+
+# A fence line with an info string is content, not a closing fence.
+make_fixture "${fixture}"
+printf '```\n```rust\n21 crates\n```\n' >> "${p2}"
+expect "fence-close-with-info-string-is-content" "${fixture}" 0
+
 # --- Rule B -----------------------------------------------------------------
 
 wl="${fixture}/${book}/getting-started/workspace-layout.md"
@@ -409,6 +419,12 @@ rep "${readme}" '`beta`.' '`beta` and `gamma`.'
 expect "feature-multiline-array" "${fixture}" 0
 del_line "${wl}" '| `gamma` |'
 expect "feature-multiline-array-missing-row" "${fixture}" 1 B "${book}/getting-started/workspace-layout.md:0"
+
+# The alias target is a multi-line array with a trailing comma. The alias is
+# single-line and has no row. The two lists are equal, so the alias is found.
+make_fixture "${fixture}"
+awk '/^alpha = / { print "alpha = ["; print "  \"dep:paigasus-helikon-alpha\","; print "]"; next } { print }' "${ftoml}" > "${ftoml}.new" && mv "${ftoml}.new" "${ftoml}"
+expect "feature-multiline-trailing-comma-alias" "${fixture}" 0
 
 # Two features with an empty list are not aliases of each other. `m2` is
 # missing from one prose list only, so there is exactly one finding.
