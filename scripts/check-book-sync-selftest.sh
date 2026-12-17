@@ -170,6 +170,23 @@ app_fenced() {
   printf '```\n' >> "$1"
 }
 
+# del_line <file> <text>: delete the first line that contains the text.
+del_line() {
+  awk -v s="$2" '!d && index($0, s) { d = 1; next } { print }' "$1" > "$1.new" && mv "$1.new" "$1"
+}
+
+# rep <file> <old> <new>: replace the first occurrence of the text on each line.
+rep() {
+  awk -v a="$2" -v b="$3" '{ i = index($0, a); if (i) $0 = substr($0, 1, i - 1) b substr($0, i + length(a)); print }' "$1" > "$1.new" && mv "$1.new" "$1"
+}
+
+# ins_after <file> <text> <new-line>: insert a line after the first line that
+# contains the text. LAST_LINE is the number of the new line.
+ins_after() {
+  awk -v s="$2" -v b="$3" '{ print } !d && index($0, s) { d = 1; print b }' "$1" > "$1.new" && mv "$1.new" "$1"
+  LAST_LINE="$(grep -nF -- "$3" "$1" | head -1 | cut -d: -f1)"
+}
+
 # expect <name> <dir> <want-exit> [<want-tag> <want-file:line>]
 expect() {
   local name="$1" dir="$2" want="$3" tag="${4:-}" where="${5:-}" got=0 count first ok=1
@@ -267,7 +284,11 @@ expect "prose-version-ok" "${fixture}" 0
 
 make_fixture "${fixture}"
 rm "${fixture}/${book}/introduction.md"
-expect "no-introduction" "${fixture}" 1 A "${book}/introduction.md"
+expect "no-introduction" "${fixture}" 1 A "${book}/introduction.md:0"
+
+make_fixture "${fixture}"
+rm -rf "${fixture}/docs/book"
+expect "no-book-dir" "${fixture}" 1 A "${book}/introduction.md:0"
 
 # --- Rule D -----------------------------------------------------------------
 
@@ -311,10 +332,91 @@ make_fixture "${fixture}"
 app "${p3}" '```'
 expect "unclosed-fence" "${fixture}" 1 D "${book}/concepts/p3.md:${LAST_LINE}"
 
+# --- Rule B -----------------------------------------------------------------
+
+wl="${fixture}/${book}/getting-started/workspace-layout.md"
+cm="${fixture}/${book}/reference/crates.md"
+ad="${fixture}/${book}/reference/api-docs.md"
+intro="${fixture}/${book}/introduction.md"
+frd="${fixture}/crates/paigasus-helikon/README.md"
+ftoml="${fixture}/crates/paigasus-helikon/Cargo.toml"
+
+make_fixture "${fixture}"
+del_line "${wl}" '| `beta` |'
+expect "missing-row-workspace-layout" "${fixture}" 1 B "${book}/getting-started/workspace-layout.md:0"
+
+make_fixture "${fixture}"
+del_line "${cm}" '| `beta` |'
+expect "missing-row-crates-map" "${fixture}" 1 B "${book}/reference/crates.md:0"
+
+make_fixture "${fixture}"
+del_line "${frd}" '| `beta` |'
+expect "missing-row-facade-readme" "${fixture}" 1 B "crates/paigasus-helikon/README.md:0"
+
+make_fixture "${fixture}"
+rep "${intro}" '`beta`' 'beta'
+expect "missing-prose-introduction" "${fixture}" 1 B "${book}/introduction.md:0"
+
+make_fixture "${fixture}"
+rep "${readme}" '`beta`' 'beta'
+expect "missing-prose-readme" "${fixture}" 1 B "README.md:0"
+
+make_fixture "${fixture}"
+ins_after "${wl}" '| `beta` |' '| `gamma` | `gamma` |'
+expect "extra-feature-row" "${fixture}" 1 B "${book}/getting-started/workspace-layout.md:${LAST_LINE}"
+
+# The base fixture has an alias in a feature cell, a `_hidden` feature with no
+# row, and a [[bin]] name that is in no list.
+make_fixture "${fixture}"
+expect "alias-in-cell-ok" "${fixture}" 0
+expect "hidden-feature-ok" "${fixture}" 0
+expect "bin-name-ok" "${fixture}" 0
+
+make_fixture "${fixture}"
+rep "${ftoml}" 'beta = ["dep:paigasus-helikon-beta"]' 'beta   =   ["dep:paigasus-helikon-beta"]  # note'
+expect "feature-line-with-comment" "${fixture}" 0
+
+make_fixture "${fixture}"
+awk '/^\[features\]/ { print; skip = 1; next } !skip { print }' "${ftoml}" > "${ftoml}.new" && mv "${ftoml}.new" "${ftoml}"
+expect "no-features-fails" "${fixture}" 1 B "crates/paigasus-helikon/Cargo.toml:0"
+
+make_fixture "${fixture}"
+rep "${wl}" '## The facade' '## Facade'
+expect "missing-heading" "${fixture}" 1 B "${book}/getting-started/workspace-layout.md:0"
+
+# --- Rule C -----------------------------------------------------------------
+
+make_fixture "${fixture}"
+del_line "${cm}" '[`paigasus-helikon-alpha`]'
+expect "missing-crate-crates-table" "${fixture}" 1 C "${book}/reference/crates.md:0"
+
+make_fixture "${fixture}"
+del_line "${wl}" '- `paigasus-helikon-alpha`'
+expect "missing-crate-published-list" "${fixture}" 1 C "${book}/getting-started/workspace-layout.md:0"
+
+make_fixture "${fixture}"
+del_line "${ad}" '[`paigasus-helikon-alpha`]'
+expect "missing-crate-api-docs" "${fixture}" 1 C "${book}/reference/api-docs.md:0"
+
+make_fixture "${fixture}"
+ins_after "${wl}" '- `paigasus-helikon-alpha`' '- `paigasus-helikon-ghost` — no such crate.'
+expect "extra-crate-item" "${fixture}" 1 C "${book}/getting-started/workspace-layout.md:${LAST_LINE}"
+
+make_fixture "${fixture}"
+awk '{ printf "%s\r\n", $0 }' "${wl}" > "${wl}.new" && mv "${wl}.new" "${wl}"
+expect "crlf-page-passes" "${fixture}" 0
+
 # The base fixture holds a `# comment` line and `#[tokio::main]` inside fences
-# in guarded sections. They must not end a section (matters once Rule B exists).
+# in guarded sections. They must not end a section.
 make_fixture "${fixture}"
 expect "hash-line-in-fence-keeps-section" "${fixture}" 0
+
+# The `beta` row comes after the fenced `# or, for Beta:` line. If the fence
+# line ended the section, the check would not see the table and would report
+# every feature as missing. Exactly one finding proves it did not.
+make_fixture "${fixture}"
+del_line "${wl}" '| `beta` |'
+expect "hash-line-in-fence-section-continues" "${fixture}" 1 B "${book}/getting-started/workspace-layout.md:0"
 
 if [[ "${failures}" -ne 0 ]]; then
   echo "${failures} self-test case(s) failed" >&2

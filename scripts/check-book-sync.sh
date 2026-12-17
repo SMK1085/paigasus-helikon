@@ -15,7 +15,7 @@
 #   D  No prose gives a count of crates, adapters, providers, backends,
 #      runtimes or members. Rule D reads only lines outside code fences.
 #
-# Rules A and D are in this file. Rules B and C use the same helpers (`finding`,
+# All four rules are in this file and use the same helpers (`finding`,
 # `strip_fences`, `section_lines`, `book_files`).
 #
 # Known gaps (see docs/runbooks/ci-architecture.md):
@@ -34,6 +34,8 @@ set -euo pipefail
 root="${BOOK_SYNC_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 cd "$root"
 
+section_missing=0
+vacuous=0
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 : > "$tmp/findings"
@@ -47,6 +49,7 @@ finding() {
 
 # book_files: the book pages, one path per line, in a fixed order.
 book_files() {
+  [[ -d docs/book/src ]] || return 0
   find docs/book/src -type f -name '*.md' | LC_ALL=C sort
 }
 
@@ -86,9 +89,11 @@ strip_fences() {
 # section_lines <file> <heading-text> [<tag>]: print "<line-number><TAB><text>"
 # for the lines under the exact heading line, up to the next heading of the same
 # or a higher level. Fences are respected. A missing heading is a finding with
-# the tag (default B).
+# the tag (default B), and it sets section_missing=1 (call this function outside
+# a pipeline or a command substitution, so the caller sees the variable).
 section_lines() {
   local file="$1" heading="$2" tag="${3:-B}" rc=0
+  section_missing=0
   strip_fences "$file" | awk -v want="$heading" '
     {
       i = index($0, "\t")
@@ -105,6 +110,7 @@ section_lines() {
     END { if (!found) exit 3 }
   ' || rc=$?
   if [[ "$rc" -eq 3 ]]; then
+    section_missing=1
     finding "$tag" "$file" 0 "missing heading '$heading'" \
       "restore the heading or update scripts/check-book-sync.sh"
   elif [[ "$rc" -ne 0 ]]; then
@@ -121,10 +127,12 @@ if [[ -n "$book_list" ]]; then
 fi
 
 if [[ ! -f docs/book/src/introduction.md ]]; then
+  vacuous=1
   finding A docs/book/src/introduction.md 0 \
     "the book has no introduction.md, so the check would read nothing" \
     "run the check from the repository root or restore the page"
 elif [[ "$book_count" -lt 10 ]]; then
+  vacuous=1
   finding A docs/book/src/introduction.md 0 \
     "the book has only $book_count pages (fewer than 10)" \
     "run the check from the repository root or restore the pages"
@@ -199,6 +207,184 @@ while IFS= read -r f; do
   rule_a "$f"
   rule_d "$f"
 done <<< "$scan_list"
+
+# --- Rules B and C: the feature lists and the crate lists -------------------
+
+facade_toml=crates/paigasus-helikon/Cargo.toml
+
+# facade_table: "<key><TAB><value>" for each line of the [features] table. The
+# value has no white space. Comments and blank lines are dropped. A line
+# without "=" (the tail of a multi-line array) is ignored.
+facade_table() {
+  awk '
+    /^[[:space:]]*\[/ {
+      infeat = ($0 ~ /^[[:space:]]*\[features\][[:space:]]*(#.*)?$/)
+      next
+    }
+    infeat {
+      line = $0
+      sub(/\r$/, "", line)
+      out = ""; q = 0
+      for (i = 1; i <= length(line); i++) {
+        c = substr(line, i, 1)
+        if (c == "\"") q = !q
+        if (c == "#" && !q) break
+        out = out c
+      }
+      eq = index(out, "=")
+      if (eq == 0) next
+      key = substr(out, 1, eq - 1); val = substr(out, eq + 1)
+      gsub(/[[:space:]"]/, "", key); gsub(/[[:space:]]/, "", val)
+      if (key == "") next
+      printf "%s\t%s\n", key, val
+    }
+  ' "$facade_toml"
+}
+
+# facade_features: the public keys (`default` and `_*` removed), sorted.
+facade_features() {
+  facade_table | awk -F'\t' '$1 != "default" && $1 !~ /^_/ { print $1 }' | LC_ALL=C sort -u
+}
+
+# facade_aliases: "<alias> <target>" for a public key whose value list equals
+# the list of an earlier public key.
+facade_aliases() {
+  facade_table | awk -F'\t' '
+    $1 == "default" || $1 ~ /^_/ { next }
+    { if ($2 in first) print $1, first[$2]; else first[$2] = $1 }
+  '
+}
+
+# crate_names: the [package] name of each crates/*/Cargo.toml, sorted.
+crate_names() {
+  local f
+  for f in crates/*/Cargo.toml; do
+    [[ -f "$f" ]] || continue
+    awk '
+      /^[[:space:]]*\[/ { inpkg = ($0 ~ /^[[:space:]]*\[package\]/); next }
+      inpkg && /^[[:space:]]*name[[:space:]]*=/ {
+        s = $0
+        sub(/^[^=]*=[[:space:]]*"/, "", s)
+        sub(/".*$/, "", s)
+        print s
+        exit
+      }
+    ' "$f"
+  done | LC_ALL=C sort -u
+}
+
+# list_items <mode>: read "<line><TAB><text>" on stdin (a section), print
+# "<line><TAB><token>". Modes: table (every backticked token of the first cell
+# of each row after the separator), prose (every backticked token), crate-table
+# (a first cell that starts with [`name`]), bullet (a line "- `name`"),
+# bullet-link (a line "- [`name`]").
+list_items() {
+  awk -v mode="$1" '
+    function tokens(s, n,    k, parts, i) {
+      k = split(s, parts, "`")
+      for (i = 2; i < k; i += 2) printf "%s\t%s\n", n, parts[i]
+    }
+    {
+      i = index($0, "\t")
+      n = substr($0, 1, i - 1)
+      t = substr($0, i + 1)
+      if (mode == "prose") { tokens(t, n); next }
+      if (mode == "bullet" || mode == "bullet-link") {
+        if (mode == "bullet" && t ~ /^- `[^`]+`/) { s = substr(t, 4); sub(/`.*$/, "", s); printf "%s\t%s\n", n, s }
+        if (mode == "bullet-link" && t ~ /^- \[`[^`]+`\]/) { s = substr(t, 5); sub(/`.*$/, "", s); printf "%s\t%s\n", n, s }
+        next
+      }
+      if (t !~ /^[[:space:]]*\|/) next
+      if (!sep) {
+        if (t ~ /^[[:space:]]*\|[[:space:]:|-]+$/ && t ~ /-/) sep = 1
+        next
+      }
+      s = t
+      sub(/^[[:space:]]*\|/, "", s)
+      p = index(s, "|")
+      cell = (p ? substr(s, 1, p - 1) : s)
+      sub(/^[[:space:]]+/, "", cell)
+      if (mode == "table") { tokens(cell, n); next }
+      if (mode == "crate-table" && cell ~ /^\[`[^`]+`\]/) {
+        s = substr(cell, 3); sub(/`.*$/, "", s); printf "%s\t%s\n", n, s
+      }
+    }
+  '
+}
+
+# check_list <tag> <file> <heading> <mode> <required-file> <known-file> <extras>
+# <noun> <fix-form>: compare the items of one guarded list. A missing item is a
+# finding at line 0. With extras=1, a line with no token in the known set is a
+# finding at its own line. Both files are sorted with LC_ALL=C.
+check_list() {
+  local tag="$1" file="$2" heading="$3" mode="$4" required="$5" known="$6"
+  local extras="$7" noun="$8" form="$9" name n
+  if [[ ! -f "$file" ]]; then
+    [[ "$vacuous" -eq 1 ]] || finding "$tag" "$file" 0 "the guarded file is missing" \
+      "restore the file or update scripts/check-book-sync.sh"
+    return 0
+  fi
+  section_lines "$file" "$heading" "$tag" > "$tmp/sec"
+  [[ "$section_missing" -eq 0 ]] || return 0
+  list_items "$mode" < "$tmp/sec" > "$tmp/items"
+  cut -f2 "$tmp/items" | LC_ALL=C sort -u > "$tmp/tokens"
+  LC_ALL=C comm -23 "$required" "$tmp/tokens" > "$tmp/missing"
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    finding "$tag" "$file" 0 "$noun '$name' is missing from the section '$heading'" \
+      "add a $form for '$name'"
+  done < "$tmp/missing"
+  if [[ "$extras" -eq 1 ]]; then
+    awk -F'\t' '
+      NR == FNR { known[$1] = 1; next }
+      { if (!($1 in firsttok)) { firsttok[$1] = $2; order[++cnt] = $1 }
+        if ($2 in known) good[$1] = 1 }
+      END { for (i = 1; i <= cnt; i++) if (!(order[i] in good)) printf "%s\t%s\n", order[i], firsttok[order[i]] }
+    ' "$known" "$tmp/items" | LC_ALL=C sort -n | while IFS="$(printf '\t')" read -r n name; do
+      finding "$tag" "$file" "$n" "'$name' in the section '$heading' is not a $noun of the workspace" \
+        "remove it, or add '$name' to the workspace"
+    done
+  fi
+}
+
+# Rule B
+facade_features > "$tmp/pub_features"
+facade_aliases > "$tmp/aliases"
+cut -d' ' -f1 "$tmp/aliases" | LC_ALL=C sort -u > "$tmp/alias_names"
+LC_ALL=C comm -23 "$tmp/pub_features" "$tmp/alias_names" > "$tmp/req_features"
+
+if [[ ! -f "$facade_toml" ]]; then
+  finding B "$facade_toml" 0 "the facade Cargo.toml is missing, so no feature list can be checked" \
+    "run the check from the repository root"
+elif [[ ! -s "$tmp/pub_features" ]]; then
+  finding B "$facade_toml" 0 "the [features] table has no public feature" \
+    "restore the table or update scripts/check-book-sync.sh"
+else
+  check_list B docs/book/src/getting-started/workspace-layout.md "## The facade" \
+    table "$tmp/req_features" "$tmp/pub_features" 1 feature "row"
+  check_list B docs/book/src/reference/crates.md "## Facade feature → re-export map" \
+    table "$tmp/req_features" "$tmp/pub_features" 1 feature "row"
+  check_list B crates/paigasus-helikon/README.md "## Install" \
+    table "$tmp/req_features" "$tmp/pub_features" 1 feature "row"
+  check_list B docs/book/src/introduction.md "## What's here" \
+    prose "$tmp/req_features" "$tmp/pub_features" 0 feature "mention (in backticks)"
+  check_list B README.md "## Install" \
+    prose "$tmp/req_features" "$tmp/pub_features" 0 feature "mention (in backticks)"
+fi
+
+# Rule C
+crate_names > "$tmp/crates"
+if [[ ! -s "$tmp/crates" ]]; then
+  finding C crates 0 "no crate found under crates/" \
+    "run the check from the repository root"
+else
+  check_list C docs/book/src/reference/crates.md "## Crate table" \
+    crate-table "$tmp/crates" "$tmp/crates" 1 crate "row"
+  check_list C docs/book/src/getting-started/workspace-layout.md "## Published crates" \
+    bullet "$tmp/crates" "$tmp/crates" 1 crate "bullet"
+  check_list C docs/book/src/reference/api-docs.md "## Published crates" \
+    bullet-link "$tmp/crates" "$tmp/crates" 1 crate "bullet"
+fi
 
 # --- result -----------------------------------------------------------------
 
