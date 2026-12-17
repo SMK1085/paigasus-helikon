@@ -440,9 +440,24 @@ fn native_none_with_json_schema_after_round_sends_no_typed_tools() {
     req.model_settings.tool_choice = Some(ToolChoice::None);
     req.model_settings.response_format = Some(schema_format());
     let w = to_wire_json(&native(&cfg(NATIVE_ID), &req).unwrap());
-    assert!(w.get("additionalModelRequestFields").is_none());
+    assert_eq!(
+        w["additionalModelRequestFields"],
+        json!({"tool_choice": {"type": "none"}})
+    );
     assert_eq!(tool_names(&w), vec![SYNTHESIZED_TOOL_NAME.to_owned()]);
-    assert_eq!(w["synthesizing"], json!(true));
+    assert_eq!(w["synthesizing"], json!(false));
+}
+
+#[test]
+fn native_typed_placeholder_branch_has_no_anchor_rule() {
+    let mut req = round(vec![memory_tool()]);
+    req.model_settings.response_format = Some(schema_format());
+    let p = native(&cfg(NATIVE_ID), &req).unwrap();
+    assert!(!p.anchor_tool_choice_none());
+    assert_ne!(
+        to_wire_json(&p)["additionalModelRequestFields"]["tool_choice"],
+        json!({"type": "none"})
+    );
 }
 
 #[test]

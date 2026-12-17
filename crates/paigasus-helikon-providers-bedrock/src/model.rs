@@ -154,6 +154,7 @@ impl Model for BedrockModel {
                 synthesizing,
                 native,
                 tool_names,
+                ..
             } = match sent {
                 Ok(sent) => sent,
                 Err(e) => {
