@@ -1688,9 +1688,6 @@ mod tests {
         }
     }
 
-    /// A null reason after an EMITTED tool call gives `Length` for every
-    /// status. Before SMA-880, `completed` gave `ToolCalls` and `failed`
-    /// gave `Other("failed")`.
     /// SMA-945: a tool call emitted by `output_item.done`, then a
     /// `response.completed` with a status other than `completed`, gives
     /// `[Usage, Finish(Length)]`. Before, `failed`, `cancelled`, `queued` and
@@ -1774,6 +1771,38 @@ mod tests {
         );
     }
 
+    /// SMA-945: the `response.completed` arm passes
+    /// `incomplete_details.reason` to `completed_finish`. With status
+    /// `incomplete` and reason `content_filter`, a turn with a swept tool
+    /// call gives `ContentFilter`, as on `response.incomplete` (SMA-880).
+    #[test]
+    fn completed_with_incomplete_status_passes_the_reason_through() {
+        let raw = r#"{"type":"response.completed","sequence_number":9,"response":{"id":"resp_test","object":"response","created_at":1787416935,"model":"gpt-4o-mini","status":"incomplete","incomplete_details":{"reason":"content_filter"},"output":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"get_weather","arguments":"{}","status":"completed"}],"usage":{"input_tokens":57,"input_tokens_details":{"cached_tokens":0},"output_tokens":2,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":59}}}"#;
+        let mut t = ResponsesTranslator::new();
+        let evs = t.consume(event_from_json(raw)).unwrap();
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, ModelEvent::ToolCallDelta { .. })),
+            "tool call not emitted: {evs:?}"
+        );
+        assert!(
+            matches!(
+                evs.as_slice(),
+                [
+                    ..,
+                    ModelEvent::Usage { .. },
+                    ModelEvent::Finish {
+                        reason: FinishReason::ContentFilter
+                    }
+                ]
+            ),
+            "got {evs:?}"
+        );
+    }
+
+    /// A null reason after an EMITTED tool call gives `Length` for every
+    /// status. Before SMA-880, `completed` gave `ToolCalls` and `failed`
+    /// gave `Other("failed")`.
     #[test]
     fn incomplete_with_null_reason_gives_length_for_every_status() {
         let mut bad: Vec<String> = Vec::new();
