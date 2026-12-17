@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01HTDEFt81qxzsJUk1nhJmbh",
+  "agent_id": "a5d3dd8654cfc63ae",
+  "subagent_type": "general-purpose",
+  "task_description": "Implement Task 2: responses and bedrock",
+  "token_usage": {
+    "input_tokens": 20,
+    "cache_creation_tokens": 86509,
+    "cache_read_tokens": 788454,
+    "output_tokens": 8366,
+    "api_call_count": 10
+  },
+  "started_at": "2026-12-17T21:02:16.357244+01:00",
+  "completed_at": "2026-12-17T21:03:19.451446+01:00"
+}

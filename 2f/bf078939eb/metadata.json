@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "2fbf078939eb",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-900-add-a-consumer-side-cancel-mode-to-the",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "tests/provider-stream-conformance/tests/conformance.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/2f/bf078939eb/0/metadata.json",
+      "transcript": "/2f/bf078939eb/0/full.jsonl",
+      "compact_transcript": "/2f/bf078939eb/0/transcript.jsonl",
+      "content_hash": "/2f/bf078939eb/0/content_hash.txt",
+      "prompt": "/2f/bf078939eb/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 9929,
+    "cache_read_tokens": 1641818,
+    "output_tokens": 4074,
+    "api_call_count": 6,
+    "subagent_tokens": {
+      "input_tokens": 38,
+      "cache_creation_tokens": 146446,
+      "cache_read_tokens": 1396590,
+      "output_tokens": 7625,
+      "api_call_count": 19
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 63,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 63,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
