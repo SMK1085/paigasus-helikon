@@ -1,6 +1,6 @@
 # SMA-899: LiteLLM and Gemini stream loops stop inside a batch on cancel
 
-Status: draft (2026-12-17)
+Status: approved at Gate 1 (2026-12-17)
 Linear: [SMA-899](https://linear.app/smaschek/issue/SMA-899)
 Related: SMA-894 (the same fix in the OpenAI loops), SMA-900 (the
 `CancelOnItem` conformance mode and the `KNOWN_GAPS` table), SMA-958 (the
@@ -45,7 +45,7 @@ This change brings the last two providers into line.
 - No new litellm conformance capture. No LiteLLM capture gives a multi-item
   batch; SMA-958 tracks that. The litellm proof is crate-level tests.
 - No change to the other providers. The core contract text is an open
-  question (see "Open question").
+  question, decided at Gate 1 (see "Core contract text").
 - No public API change, so no mdBook or README edit. This is a conscious call:
   the fix changes behaviour only after a cancel, which the contract already
   describes.
@@ -224,7 +224,7 @@ violation, the builder stops and reports. The builder does not add a new
 - Whether the LiteLLM tests share a `serve` helper with the existing test in
   `cancellation.rs`.
 
-## Open question (for Gate 1)
+## Core contract text (decided at Gate 1)
 
 SMA-900 left this question to SMA-899. The `Model::invoke` doc in
 `crates/paigasus-helikon-core/src/model.rs` forbids `Finish` on a cancel and
@@ -233,7 +233,7 @@ after a cancel". After this change, all six provider loops and the conformance
 rule `EventAfterCancel` enforce the stricter rule.
 
 - **A. Keep the core text in this PR as it is; file a follow-up in Linear
-  (recommended).** A doc edit in `core/src` makes release-plz re-release core
+  (chosen by Sven at Gate 1, 2026-12-17; follow-up SMA-959).** A doc edit in `core/src` makes release-plz re-release core
   and cascade a patch bump to every dependent crate. A separate small docs PR
   makes that cost visible and keeps this PR to the two provider crates.
 - **B. Change the core doc in this PR.** One PR closes the question, but this
@@ -264,4 +264,5 @@ Folded in:
 - QUESTION: the PR body records the gemini conformance result before and after
   the fix.
 
-Open: the core contract text (above).
+Decided at Gate 1: option A. Sven chose to keep the core text in this PR
+as it is. The follow-up is SMA-959.
