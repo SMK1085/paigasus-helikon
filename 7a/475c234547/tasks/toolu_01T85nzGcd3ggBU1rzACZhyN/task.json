@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01T85nzGcd3ggBU1rzACZhyN",
+  "agent_id": "aebda113525f380e8",
+  "subagent_type": "Explore",
+  "task_description": "Map openai chat loop batches",
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 67689,
+    "cache_read_tokens": 316257,
+    "output_tokens": 7280,
+    "api_call_count": 7
+  },
+  "started_at": "2026-12-17T23:09:32.73127+01:00",
+  "completed_at": "2026-12-17T23:10:35.012501+01:00"
+}

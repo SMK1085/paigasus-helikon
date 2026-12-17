@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01XZ7Jx8mS8BiiprtoWy8byz",
+  "agent_id": "a15bb3def666637bb",
+  "subagent_type": "Explore",
+  "task_description": "Map litellm loop batches",
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 59309,
+    "cache_read_tokens": 229273,
+    "output_tokens": 5950,
+    "api_call_count": 6
+  },
+  "started_at": "2026-12-17T23:09:32.817145+01:00",
+  "completed_at": "2026-12-17T23:10:21.585014+01:00"
+}

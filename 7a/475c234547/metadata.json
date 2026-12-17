@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "7a475c234547",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-958-capture-a-stream-with-a-multi-item-batch-for",
+  "checkpoints_count": 11,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-17-sma-958-cancel-on-item-captures-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/7a/475c234547/0/metadata.json",
+      "transcript": "/7a/475c234547/0/full.jsonl",
+      "compact_transcript": "/7a/475c234547/0/transcript.jsonl",
+      "content_hash": "/7a/475c234547/0/content_hash.txt",
+      "prompt": "/7a/475c234547/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 126,
+    "cache_creation_tokens": 235997,
+    "cache_read_tokens": 10823224,
+    "output_tokens": 57202,
+    "api_call_count": 60,
+    "subagent_tokens": {
+      "input_tokens": 146,
+      "cache_creation_tokens": 590530,
+      "cache_read_tokens": 10975270,
+      "output_tokens": 88167,
+      "api_call_count": 73
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 90,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 226,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

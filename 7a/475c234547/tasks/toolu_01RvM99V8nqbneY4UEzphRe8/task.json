@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01RvM99V8nqbneY4UEzphRe8",
+  "agent_id": "add83ed224ba9886b",
+  "subagent_type": "Explore",
+  "task_description": "Map anthropic loop batches",
+  "token_usage": {
+    "input_tokens": 22,
+    "cache_creation_tokens": 65744,
+    "cache_read_tokens": 550059,
+    "output_tokens": 7200,
+    "api_call_count": 11
+  },
+  "started_at": "2026-12-17T23:09:32.727294+01:00",
+  "completed_at": "2026-12-17T23:10:39.811737+01:00"
+}

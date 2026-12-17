@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01CYWyUFKKPX85ueSXf5WXax",
+  "agent_id": "a9e1c22a85e645806",
+  "subagent_type": "general-purpose",
+  "task_description": "Builder check on SMA-958 design",
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 88376,
+    "cache_read_tokens": 473574,
+    "output_tokens": 2601,
+    "api_call_count": 7
+  },
+  "started_at": "2026-12-17T23:44:32.115404+01:00",
+  "completed_at": "2026-12-17T23:45:00.402809+01:00"
+}
