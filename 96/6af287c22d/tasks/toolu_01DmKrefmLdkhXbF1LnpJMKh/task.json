@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01DmKrefmLdkhXbF1LnpJMKh",
+  "agent_id": "aa457b852a4625dc2",
+  "subagent_type": "Explore",
+  "task_description": "Survey multi-item batches per provider",
+  "token_usage": {
+    "input_tokens": 60,
+    "cache_creation_tokens": 123369,
+    "cache_read_tokens": 2372289,
+    "output_tokens": 16634,
+    "api_call_count": 30
+  },
+  "started_at": "2026-12-17T18:24:01.315782+01:00",
+  "completed_at": "2026-12-17T18:26:23.594076+01:00"
+}
