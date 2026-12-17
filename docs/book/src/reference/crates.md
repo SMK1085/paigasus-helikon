@@ -1,6 +1,6 @@
 # Crate overview
 
-The workspace has the crates under `crates/`, all named `paigasus-helikon-*` (plus the `paigasus-helikon` facade itself), plus further internal, non-published Cargo workspace members outside `crates/` (see below). This page is the ownership map: one row per crate, what it owns, whether it is published, and how the crates depend on each other.
+The crates live under `crates/`, all named `paigasus-helikon-*` (plus the `paigasus-helikon` facade itself), plus further internal, non-published Cargo workspace members outside `crates/` (see below). This page is the ownership map: one row per crate, what it owns, whether it is published, and how the crates depend on each other.
 
 For orientation — how to pick crates and add them to your `Cargo.toml` — see [workspace layout](../getting-started/workspace-layout.md). For the rendered rustdoc, see [API docs](./api-docs.md).
 
@@ -40,7 +40,7 @@ This table deliberately carries no version numbers. Each published crate's name 
 | [`paigasus-helikon-cli`](https://docs.rs/paigasus-helikon-cli) | `helikon` / `paigasus-helikon` CLI binaries; lib target is internal, no stability guarantee | published (binary crate) |
 | [`paigasus-helikon-sessions-testkit`](https://docs.rs/paigasus-helikon-sessions-testkit) | Shared `Session` conformance suite — run it against your own backend | published |
 
-Every crate under `crates/` publishes to crates.io — the last two stubs (`-evals`, `-cli`) ascended to real implementations in SMA-332/SMA-333, following the ascend of the other remaining crates before them (`-runtime-axum`, `-runtime-temporal`, `-runtime-agentcore`).
+Every crate under `crates/` publishes to crates.io — the last two stubs (`-evals`, `-cli`) ascended to real implementations in SMA-332/SMA-333, following the ascend of the remaining crates before them before them (`-runtime-axum`, `-runtime-temporal`, `-runtime-agentcore`).
 
 The workspace has further members outside `crates/`:
 

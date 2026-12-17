@@ -42,7 +42,7 @@ The full list lives in `CONTRIBUTING.md` (single source of truth for contributor
 
 ## Workspace layout
 
-The crates are under `crates/`. The facade `paigasus-helikon` re-exports `paigasus-helikon-core` unconditionally and the other sibling crates behind Cargo features.
+The crates live under `crates/`. The facade `paigasus-helikon` re-exports `paigasus-helikon-core` unconditionally and the other sibling crates behind Cargo features.
 
 Every crate carries a real implementation and publishes to crates.io; zero name-claim stubs remain (first published in SMA-385, last ascends in SMA-333). One standing exception: `paigasus-helikon-cli` publishes as a **binary** crate — its lib target is internal (`missing_docs` opted out), carries no stability guarantee, and exists only so `cargo install paigasus-helikon-cli` resolves. `paigasus-helikon-sessions-testkit` publishes as a normal library crate (SMA-805); the three session backends keep a path-only dev-dependency on it. Exact versions move every release — read each crate's `Cargo.toml`, don't trust numbers written here.
 
