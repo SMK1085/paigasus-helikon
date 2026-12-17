@@ -298,8 +298,11 @@ Do not edit the SMA-839 spec. This spec replaces its anchor row for
 ## 8. Accepted risk
 
 If the model calls the anchor in spite of `tool_choice: none`, the turn ends as
-`MalformedOutput`. In an agent run, core then sends one repair turn. The probe
-saw such a call 0 times in 330 VN runs. For a direct caller of the model, the
+`MalformedOutput`. On a finalizing turn, core then sends one repair turn. If the
+model calls a tool on the repair turn, the run fails. On a turn that is not a
+finalizing turn, the run fails. On `main`, the anchor text went out as text, and
+it could pass the repair validation. With this change, an anchor call on the
+repair turn fails the run. The probe saw such a call 0 times in 330 VN runs. For a direct caller of the model, the
 turn ends with a finish reason that says what happened, and no text from the
 call.
 

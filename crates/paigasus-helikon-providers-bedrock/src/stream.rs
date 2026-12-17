@@ -125,8 +125,8 @@ pub(crate) struct TranslatorRules {
 /// forced-tool call (`paigasus_structured_output`).  In that mode the
 /// synthesized tool's input deltas are re-emitted as `TokenDelta`s and the
 /// terminal `tool_use` stop reason is rewritten to `Stop`.  In this mode
-/// `end_turn` also stays `Stop`, and a real tool call then reaches the core,
-/// which sends the repair turn.  If a *real* tool fires alongside the
+/// `end_turn` also stays `Stop`, and a real tool call then reaches the core.
+/// On a finalizing turn, the core sends one repair turn.  If a *real* tool fires alongside the
 /// synthesized one, `ModelError::Other` is returned (protocol violation).
 /// A closed synthesized block with blank input, in a turn with no other text
 /// and no real tool call, gives the text `{}` directly before `Finish(Stop)`.

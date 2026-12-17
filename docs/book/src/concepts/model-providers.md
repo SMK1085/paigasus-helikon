@@ -288,8 +288,10 @@ tool, because Bedrock needs a tool configuration for that history. For
 `additionalModelRequestFields`, so the model must not call the anchor. If the
 model calls a tool in spite of this, the turn ends with
 `FinishReason::MalformedOutput`, and the stream gives no text from that call.
-An agent loop then sends one repair turn. For `JsonObject`, the anchor has no
-tool choice, and its text is not constrained.
+On a finalizing turn, an agent loop then sends one repair turn. If the model
+calls a tool on the repair turn, the run fails. On a turn that is not a
+finalizing turn, the run fails. For `JsonObject`, the anchor has no tool
+choice, and its text is not constrained.
 
 The provider rewrites the schema first, because Bedrock rejects an open object.
 It closes every object with `additionalProperties: false` and gives it `type:

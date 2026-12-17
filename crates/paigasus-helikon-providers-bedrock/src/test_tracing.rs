@@ -32,8 +32,8 @@
 //! reaches the same safety-net `warn!` as the capture test
 //! `safety_net_warn_is_captured_after_another_thread_registers_it`. This
 //! failed one time on the `test (windows-latest, stable)` leg (CI run
-//! 47665282683). It happened with the `warn!` of the anchor, which SMA-847 removed.
-//! The captured log was empty.
+//! 47665282683), with the anchor `warn!` that SMA-847 removed. The captured
+//! log was empty.
 //!
 //! The fix is to install the capture as the process-wide default before any
 //! assertion runs, and to never remove it. Then every callsite registers
