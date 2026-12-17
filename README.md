@@ -30,7 +30,7 @@ Turn on the features you need — `openai`, `anthropic`, `bedrock`, `gemini`, `l
 
 ## Workspace at a glance
 
-Twenty-one crates under `crates/`. All twenty-one are published to crates.io; one of them (the CLI) is binary-only, publishing a lib target with no stability guarantees purely so `cargo install` resolves.
+The workspace crates are under `crates/`. All of them are published to crates.io; one of them (the CLI) is binary-only, publishing a lib target with no stability guarantees purely so `cargo install` resolves.
 
 - **`paigasus-helikon`** — facade re-exporting `core` plus opt-in sibling crates by feature flag.
 - **`paigasus-helikon-core`** — type system, traits, the agent loop, runtime-agnostic primitives.

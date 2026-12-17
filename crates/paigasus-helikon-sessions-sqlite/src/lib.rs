@@ -51,10 +51,13 @@
 //! ## Provider-translator caveat
 //!
 //! The [`project`] function in `paigasus-helikon-core` renders [`Compacted`]
-//! events as `Item::System`. Both shipped provider translators reshape
-//! system messages — Anthropic hoists them to the top-level `system` field,
-//! OpenAI concatenates them. Compaction summaries reach the model but as
-//! top-level instructions, not positional cutovers.
+//! events as `Item::System`. Provider translators handle system messages in
+//! different ways. Anthropic joins them with newlines into the top-level
+//! `system` field. Bedrock sends each one as its own system content block.
+//! Gemini collects their text parts into `systemInstruction`. With these
+//! three, the compaction summary reaches the model as a top-level
+//! instruction, not as a positional cutover. OpenAI and LiteLLM keep each
+//! system message at its position in the conversation.
 //!
 //! [`Session`]: paigasus_helikon_core::Session
 //! [`SessionError::Backend`]: paigasus_helikon_core::SessionError::Backend

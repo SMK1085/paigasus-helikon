@@ -110,7 +110,7 @@ under `crates/*/src` stops doing so.
 | --- | --- |
 | `paigasus` | Raw prefix. Also matches any *non-Helikon* target beginning `paigasus` — a consuming application's own, say. See below. |
 | `paigasus::` | The whole namespace. |
-| `paigasus::runtime` | Includes every runtime adapter. A prefix of five components rather than a component, so it is not promised to match *only* them. |
+| `paigasus::runtime` | Includes every runtime adapter. A prefix of the runtime components rather than a component, so it is not promised to match *only* them. |
 | `paigasus::core` | One component. |
 | `paigasus::core::agent` | One subsystem. Debugging only; the leaf may change in any release. |
 
@@ -141,7 +141,7 @@ fixed set — see the stability rules below.
 
 Before this change, `paigasus-helikon-core` and the runtime crates emitted on
 ordinary Rust module paths (the `tracing` default) rather than hand-chosen
-targets, and only the five model providers plus one call site in
+targets, and only the model providers plus one call site in
 `paigasus-helikon-runtime-temporal` used the `paigasus::` namespace. That is
 gone: every crate now emits exclusively on `paigasus::<component>::<subsystem>`,
 so a directive built against the old module paths **stops matching** — it does
@@ -196,8 +196,8 @@ one exception to the rule itself rather than to its output: stripping the
 `paigasus-helikon-` prefix leaves nothing to work with (there is no trailing
 `-<name>`), so its component is `facade` by fiat, not by the derivation.
 
-Nine crates have a name under this rule (eight derived, plus the facade's
-`facade`) with no call site emitting on it yet, because those crates carry no
+These crates have a name under this rule (derived from the crate name, plus the
+facade's `facade`) with no call site emitting on it yet, because those crates carry no
 `tracing` instrumentation today: `facade`, `macros`, `mcp`, `evals`,
 `cli`, `sessions_sqlite`, `sessions_postgres`, `sessions_redis`,
 `sessions_testkit`. They are not in the table above — a row for a component

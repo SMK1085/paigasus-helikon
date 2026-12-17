@@ -3,9 +3,9 @@
 Every LLM in Helikon sits behind one trait: `Model`, from `paigasus-helikon-core`.
 There are no per-provider traits. Capability differences (streaming, tool calling,
 structured output, vision, prompt caching, …) are surfaced through a flag struct,
-`ModelCapabilities`, rather than split interfaces. Five adapters ship today —
+`ModelCapabilities`, rather than split interfaces. The adapters that ship today are
 `OpenAiModel`, `AnthropicModel`, `BedrockModel`, `GeminiModel`, and
-`LiteLlmModel` — and switching between them is a single line.
+`LiteLlmModel`. Switching between them is a single line.
 
 ## The `Model` trait
 
@@ -110,7 +110,7 @@ let caps = ModelCapabilities::empty()
 
 ## The shipped adapters
 
-Five provider adapters ship today. All are published on crates.io and reached
+The provider adapters below ship today. All are published on crates.io and reached
 through the facade behind a feature flag. Each exposes a `Model` implementation
 plus a builder.
 
@@ -529,12 +529,19 @@ let model = GeminiModel::vertex("gemini-3.8-flash", "my-project", "global")
     .build()?;
 ```
 
-Enable the `vertex-adc` feature for Application Default Credentials via `gcp_auth`:
+Enable the `vertex-adc` feature for Application Default Credentials via `gcp_auth`. First, find the gemini version that the facade resolves:
 
-```toml
-[dependencies]
-paigasus-helikon-providers-gemini = { version = "0.2", features = ["vertex-adc"] }
+```bash
+cargo tree -i paigasus-helikon-providers-gemini
 ```
+
+Then add the direct dependency at that version:
+
+```bash
+cargo add paigasus-helikon-providers-gemini@<version> --features vertex-adc
+```
+
+The direct gemini dependency must resolve to the same version as the gemini crate that the facade uses. If the versions differ, Cargo builds two copies. Then the facade path `paigasus_helikon::gemini::GeminiModel` does not get the `vertex-adc` feature. Run `cargo tree -d` to see a duplicate.
 
 #### JSON-Schema sanitizer
 
@@ -675,17 +682,16 @@ loop will drive it.
 
 ## Enabling the providers
 
-```toml
-[dependencies]
-paigasus-helikon = { version = "0.10", features = ["openai", "macros"] }
+```bash
+cargo add paigasus-helikon --features openai,macros
 # or, for Anthropic:
-# paigasus-helikon = { version = "0.10", features = ["anthropic", "macros"] }
+# cargo add paigasus-helikon --features anthropic,macros
 # or, for Bedrock:
-# paigasus-helikon = { version = "0.10", features = ["bedrock", "macros"] }
+# cargo add paigasus-helikon --features bedrock,macros
 # or, for Gemini:
-# paigasus-helikon = { version = "0.10", features = ["gemini", "macros"] }
+# cargo add paigasus-helikon --features gemini,macros
 # or, for LiteLLM:
-# paigasus-helikon = { version = "0.10", features = ["litellm", "macros"] }
+# cargo add paigasus-helikon --features litellm,macros
 ```
 
 Feature names are kebab-case (`openai`, `anthropic`); the `pub use` aliases are
