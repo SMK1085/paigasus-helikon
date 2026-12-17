@@ -3647,8 +3647,8 @@ mod tests {
         assert_conforms(&subject).await;
     }
 
-    /// A row for a subject that declines `CancelOnItem` can
-    /// never match, so it is stale.
+    /// A row for a subject that declines `CancelOnItem` can never match, so it
+    /// is stale.
     #[tokio::test]
     #[should_panic(
         expected = "has a row in KNOWN_GAPS (EventAfterCancel, SMA-1) but did not serve"

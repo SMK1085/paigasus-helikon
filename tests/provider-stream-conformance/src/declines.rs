@@ -98,10 +98,12 @@ pub const DECLINED: &[(&str, Scenario, &str)] = &[
         Scenario::ReasoningCleanStop,
         "the Chat Completions wire carries no reasoning text",
     ),
-    // The OpenAI API sends one delta field per chunk and usage in its own
-    // chunk, so no chunk gives two items. Probes (SMA-958 design, "The
-    // probes"): six tool-call turns on four models and four text turns on two
-    // models showed no chunk with two delta fields.
+    // The OpenAI API sends one delta field per chunk: one text part or one
+    // tool-call entry, and usage in its own chunk. Six tool-call turns on four
+    // models and four text turns on two models showed this (SMA-958 design,
+    // "The probes"). The chat loop can still batch for a chunk with content and
+    // usage, or at `[DONE]` for a tool name with no arguments. Those shapes come
+    // from OpenAI-compatible servers, not from the OpenAI API.
     (
         "openai/chat",
         Scenario::CancelOnItem,
