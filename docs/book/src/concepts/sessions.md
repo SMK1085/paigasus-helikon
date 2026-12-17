@@ -73,11 +73,11 @@ removed the transfer call, the result stays where it is and keeps its text.
 The stored log does not change. Every built-in session
 backend builds its snapshot with `project()`, so its snapshot has the repair.
 
-**Provider caveat:** a `Compacted` summary renders as `Item::System`, and both
-shipped provider translators reshape system messages — Anthropic hoists them to
-the top-level `system` field, OpenAI concatenates them at the top of the
-conversation. The summary text reaches the model, but as a top-level
-instruction, not a positional cutover.
+**Provider caveat:** a `Compacted` summary renders as `Item::System`. Some
+provider translators move system messages to a top-level field. For Anthropic,
+Bedrock and Gemini, the summary reaches the model as a top-level instruction,
+not as a positional cutover. OpenAI and LiteLLM keep each system message at its
+position. See [Compaction](#compaction) below for the details.
 
 ### Open deferrals
 

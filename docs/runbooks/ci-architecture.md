@@ -157,8 +157,6 @@ To fix a finding, add or remove the item. A renamed heading is also a finding. R
 - Rule D: a count in inline code, for example `` `21` crates ``.
 - Rule D also flags a number before a listed noun that is not a count, for example "edition 2024 crates". Reword the sentence.
 - Rules B and C check presence only. A duplicate item is not a finding.
-- A closing fence line with an info string closes a fence. CommonMark does not allow this.
-- A four-backtick fence that wraps a three-backtick example is not supported. The check ignores the fence length.
 
 Some lists have no guard. The root `README.md` crate list uses bold short forms that no exact rule matches. The per-provider sections of `model-providers.md` and the runtime table in `runtimes.md` stay unguarded. A new provider or runtime needs its own section, which a reviewer sees.
 
