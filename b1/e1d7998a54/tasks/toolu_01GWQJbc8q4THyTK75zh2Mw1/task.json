@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01GWQJbc8q4THyTK75zh2Mw1",
+  "agent_id": "a73749cacca55ccdf",
+  "subagent_type": "general-purpose",
+  "task_description": "Builder check on SMA-545 spec",
+  "token_usage": {
+    "input_tokens": 10,
+    "cache_creation_tokens": 86706,
+    "cache_read_tokens": 300013,
+    "output_tokens": 4058,
+    "api_call_count": 5
+  },
+  "started_at": "2026-12-17T18:21:22.733811+01:00",
+  "completed_at": "2026-12-17T18:21:59.491752+01:00"
+}
