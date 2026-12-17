@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_0175XTmWXctMfLUvB1oN9skG",
+  "agent_id": "a89ce7917b4febe25",
+  "subagent_type": "general-purpose",
+  "task_description": "Final review of SMA-945 branch",
+  "token_usage": {
+    "input_tokens": 22,
+    "cache_creation_tokens": 106602,
+    "cache_read_tokens": 938824,
+    "output_tokens": 8673,
+    "api_call_count": 11
+  },
+  "started_at": "2026-12-17T20:29:36.101943+01:00",
+  "completed_at": "2026-12-17T20:31:19.011321+01:00"
+}
