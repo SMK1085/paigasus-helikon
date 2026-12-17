@@ -36,8 +36,9 @@ pub(crate) struct Sent<T> {
     pub(crate) output: T,
     /// `synthesizing` of the request that was sent.
     pub(crate) synthesizing: bool,
-    /// `true` when the request that was sent used native structured output.
-    pub(crate) native: bool,
+    /// `true` when the sent request is the native `JsonSchema` anchor request
+    /// with `tool_choice: none`.
+    pub(crate) anchor_tool_choice_none: bool,
     /// The tool-name map of the request that was sent.
     pub(crate) tool_names: NameRestore,
 }
@@ -66,7 +67,7 @@ where
 {
     policy.note_all(&first.notices, &first.schema_pointers, model_id);
     let synthesizing = first.synthesizing;
-    let native = first.output_config.is_some();
+    let anchor_tool_choice_none = first.anchor_tool_choice_none();
     let first_was_forced = first.has_forced_tool_choice();
     let tool_names = std::mem::take(&mut first.tool_names);
 
@@ -75,7 +76,7 @@ where
             return Ok(Sent {
                 output,
                 synthesizing,
-                native,
+                anchor_tool_choice_none,
                 tool_names,
             })
         }
@@ -100,13 +101,13 @@ where
     let mut second = rebuild(OutputPath::Native)?;
     policy.note_all(&second.notices, &second.schema_pointers, model_id);
     let synthesizing = second.synthesizing;
-    let native = second.output_config.is_some();
+    let anchor_tool_choice_none = second.anchor_tool_choice_none();
     let tool_names = std::mem::take(&mut second.tool_names);
     match send(second).await {
         Ok(output) => Ok(Sent {
             output,
             synthesizing,
-            native,
+            anchor_tool_choice_none,
             tool_names,
         }),
         Err(f) => Err(f.error),
@@ -366,6 +367,68 @@ mod tests {
         assert_eq!(wires[0]["synthesizing"], json!(true));
         let sent = res.expect("the fallback send succeeds");
         assert!(!sent.synthesizing);
+    }
+
+    /// A tool round (call and result), the Transaction schema, no tools.
+    fn tool_round_transaction_request() -> ModelRequest {
+        let mut req = transaction_request();
+        req.messages = vec![
+            Item::UserMessage {
+                content: vec![ContentPart::Text {
+                    text: "What is my balance?".to_owned(),
+                }],
+            },
+            Item::AssistantMessage {
+                content: vec![ContentPart::ToolUse {
+                    call_id: "tu_1".to_owned(),
+                    name: "get_balance".to_owned(),
+                    args: json!({}),
+                }],
+                agent: None,
+            },
+            Item::ToolResult {
+                call_id: "tu_1".to_owned(),
+                content: vec![ContentPart::Text {
+                    text: "1234.56 USD".to_owned(),
+                }],
+            },
+        ];
+        req
+    }
+
+    #[test]
+    fn fallback_sent_carries_the_anchor_rule_of_the_native_request() {
+        let cfg = offline_config(CLAUDE);
+        let policy = ForcedChoicePolicy::without_static_rule(ModelFamily::Anthropic);
+        let (res, wires) = drive(
+            &policy,
+            &cfg,
+            &tool_round_transaction_request(),
+            vec![Err(rejected()), Ok(())],
+        );
+        assert_forced(&wires[0]);
+        assert_eq!(
+            wires[1]["additionalModelRequestFields"]["tool_choice"],
+            json!({"type": "none"})
+        );
+        let sent = res.expect("the fallback send succeeds");
+        assert!(sent.anchor_tool_choice_none);
+        assert!(!sent.synthesizing);
+    }
+
+    #[test]
+    fn forced_sent_has_no_anchor_rule() {
+        let cfg = offline_config(CLAUDE);
+        let policy = ForcedChoicePolicy::without_static_rule(ModelFamily::Anthropic);
+        let (res, _) = drive(
+            &policy,
+            &cfg,
+            &tool_round_transaction_request(),
+            vec![Ok(())],
+        );
+        let sent = res.unwrap();
+        assert!(!sent.anchor_tool_choice_none);
+        assert!(sent.synthesizing);
     }
 
     /// A request whose schema has no closed form (a map).

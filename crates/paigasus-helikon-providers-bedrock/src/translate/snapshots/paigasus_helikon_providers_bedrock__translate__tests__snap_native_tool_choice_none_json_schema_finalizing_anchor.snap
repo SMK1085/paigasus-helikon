@@ -3,6 +3,11 @@ source: crates/paigasus-helikon-providers-bedrock/src/translate/mod.rs
 expression: w
 ---
 {
+  "additionalModelRequestFields": {
+    "tool_choice": {
+      "type": "none"
+    }
+  },
   "inferenceConfig": null,
   "messages": [
     {
@@ -67,7 +72,7 @@ expression: w
       "type": "json_schema"
     }
   },
-  "synthesizing": true,
+  "synthesizing": false,
   "system": [],
   "toolConfig": {
     "toolChoice": null,

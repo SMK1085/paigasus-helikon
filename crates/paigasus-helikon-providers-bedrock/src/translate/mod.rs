@@ -78,6 +78,15 @@ impl PreparedConverse {
             Some(BedrockToolChoice::Any(_) | BedrockToolChoice::Tool(_))
         ) || self.additional.is_forced()
     }
+
+    /// Returns `true` when the request is the native `JsonSchema` anchor
+    /// request with `tool_choice: none`.
+    ///
+    /// Only the native `JsonSchema` anchor branch makes this pair.
+    pub(crate) fn anchor_tool_choice_none(&self) -> bool {
+        self.output_config.is_some()
+            && self.additional.tool_choice == Some(AdditionalToolChoice::None)
+    }
 }
 
 /// The error for `ToolChoice::Required` when the tool list is empty.
@@ -1739,6 +1748,102 @@ mod tests {
     }
 
     #[test]
+    fn native_json_schema_anchor_sends_tool_choice_none_for_every_caller_choice() {
+        for choice in [
+            None,
+            Some(ToolChoice::None),
+            Some(ToolChoice::Auto),
+            Some(ToolChoice::Required),
+        ] {
+            let mut req = ModelRequest::new();
+            req.messages = tool_round_history();
+            req.model_settings.response_format = Some(transaction_format());
+            req.model_settings.tool_choice = choice.clone();
+            let p = build(&sonnet55_cfg(), &req).unwrap();
+            let w = to_wire_json(&p);
+            assert_eq!(
+                tool_names(&w),
+                vec![SYNTHESIZED_TOOL_NAME.to_owned()],
+                "{choice:?}"
+            );
+            assert!(w["toolConfig"]["toolChoice"].is_null(), "{choice:?}");
+            assert_eq!(
+                w["additionalModelRequestFields"]["tool_choice"],
+                json!({"type": "none"}),
+                "{choice:?}"
+            );
+            assert!(!p.synthesizing, "{choice:?}");
+            assert!(p.anchor_tool_choice_none(), "{choice:?}");
+            if choice == Some(ToolChoice::Required) {
+                assert_eq!(p.notices, vec![NativeNotice::RequiredOmitted]);
+            }
+        }
+    }
+
+    #[test]
+    fn native_anchor_keeps_tool_choice_none_with_thinking() {
+        use crate::settings::ExtendedThinking;
+        for (id, t) in [
+            (
+                "global.anthropic.claude-sonnet-5-5",
+                ExtendedThinking::Adaptive,
+            ),
+            (
+                "anthropic.claude-haiku-4-5-20251001-v1:0",
+                ExtendedThinking::Enabled {
+                    budget_tokens: 1024,
+                },
+            ),
+        ] {
+            let mut cfg = make_cfg(id);
+            cfg.reasoning.thinking = t;
+            let mut req = ModelRequest::new();
+            req.messages = tool_round_history();
+            req.model_settings.response_format = Some(transaction_format());
+            let w = to_wire_json(&build(&cfg, &req).unwrap());
+            let f = &w["additionalModelRequestFields"];
+            assert_eq!(f["tool_choice"], json!({"type": "none"}), "{id}");
+            assert!(f["thinking"].is_object(), "{id}");
+        }
+    }
+
+    #[test]
+    fn native_anchor_sends_tool_choice_none_with_a_family_override() {
+        let mut cfg = sonnet55_cfg();
+        cfg.family = ModelFamily::Mistral;
+        let mut req = ModelRequest::new();
+        req.messages = tool_round_history();
+        req.model_settings.response_format = Some(transaction_format());
+        let p = build_request(&cfg, &req, crate::policy::OutputPath::Native).unwrap();
+        assert!(none_choice_of(&p));
+        assert!(p.anchor_tool_choice_none());
+    }
+
+    #[test]
+    fn native_json_schema_none_without_round_has_no_anchor_rule() {
+        let mut req = ModelRequest::new();
+        req.messages = vec![user_text("hi")];
+        req.tools = vec![get_balance_tool()];
+        req.model_settings.tool_choice = Some(ToolChoice::None);
+        req.model_settings.response_format = Some(transaction_format());
+        let p = build(&sonnet55_cfg(), &req).unwrap();
+        assert!(p.tool_config.is_none());
+        assert!(!none_choice_of(&p));
+        assert!(!p.anchor_tool_choice_none());
+    }
+
+    #[test]
+    fn json_object_anchor_has_no_anchor_rule() {
+        let mut req = ModelRequest::new();
+        req.messages = tool_round_history();
+        req.model_settings.response_format = Some(ResponseFormat::JsonObject);
+        let p = build(&sonnet55_cfg(), &req).unwrap();
+        assert!(p.synthesizing);
+        assert!(!none_choice_of(&p));
+        assert!(!p.anchor_tool_choice_none());
+    }
+
+    #[test]
     fn json_schema_on_global_sonnet_5_5_uses_native_output() {
         let mut req = ModelRequest::new();
         req.messages = vec![user_text("make a person")];
@@ -1789,7 +1894,8 @@ mod tests {
         req.model_settings.response_format = Some(transaction_format());
         let p = build(&sonnet55_cfg(), &req).unwrap();
         assert_no_forced_choice(&p);
-        assert!(p.synthesizing);
+        assert!(!p.synthesizing);
+        assert!(none_choice_of(&p));
         let w = to_wire_json(&p);
         assert_eq!(tool_names(&w), vec![SYNTHESIZED_TOOL_NAME.to_owned()]);
         assert!(w["toolConfig"]["toolChoice"].is_null());
@@ -1898,8 +2004,8 @@ mod tests {
         req.model_settings.response_format = Some(transaction_format());
         let p = build(&sonnet55_cfg(), &req).unwrap();
         assert_no_forced_choice(&p);
-        assert!(p.synthesizing);
-        assert!(!none_choice_of(&p));
+        assert!(!p.synthesizing);
+        assert!(none_choice_of(&p));
         let w = to_wire_json(&p);
         assert_eq!(tool_names(&w), vec![SYNTHESIZED_TOOL_NAME.to_owned()]);
         assert!(w["toolConfig"]["toolChoice"].is_null());
@@ -2305,7 +2411,13 @@ mod tests {
         )];
         req.model_settings.response_format = Some(transaction_format());
         let p = build(&sonnet55_cfg(), &req).unwrap();
-        assert_eq!(p.additional, AdditionalFields::default());
+        assert_eq!(
+            p.additional,
+            AdditionalFields {
+                tool_choice: Some(AdditionalToolChoice::None),
+                ..Default::default()
+            }
+        );
         let w = to_wire_json(&p);
         // Only the anchor goes out. The user tool is not sent.
         assert_eq!(tool_names(&w), vec![SYNTHESIZED_TOOL_NAME.to_owned()]);

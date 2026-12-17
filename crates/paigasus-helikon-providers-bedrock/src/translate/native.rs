@@ -13,7 +13,7 @@ use paigasus_helikon_core::{ModelError, ModelRequest, ResponseFormat, ToolChoice
 
 use crate::builder::Config;
 use crate::policy::{NativeNotice, SchemaPointers};
-use crate::translate::additional::AdditionalFields;
+use crate::translate::additional::{AdditionalFields, AdditionalToolChoice};
 use crate::translate::native_schema::native_output_schema;
 use crate::translate::response_format::synthesize;
 use crate::translate::schema::Ruleset;
@@ -35,9 +35,11 @@ use crate::translate::{
 /// - `ToolChoice::None` without a structured format, after a tool round: the
 ///   family strategy of `apply_tool_choice_none` decides the tools and the
 ///   history.
-/// - After a tool round with no user tools, the synthesized tool is sent as a
-///   `toolConfig` anchor without a `toolChoice`, because Bedrock needs a
-///   `toolConfig` when the history holds a tool call or a tool result.
+/// - After a tool round with no user tools, the synthesized tool goes in
+///   `toolConfig` as an anchor, because Bedrock needs a `toolConfig` when the
+///   history holds a tool call or a tool result. For `JsonSchema` the request
+///   also sends `tool_choice: none` in `additionalModelRequestFields` and no
+///   `toolChoice`. For `JsonObject` the request sends no tool choice.
 ///
 /// # Errors
 /// - A `JsonSchema` schema that has no closed form: `ModelError::Other` that
@@ -128,15 +130,23 @@ pub(crate) fn build_native(
 
     // Anchor: a structured format, no user tool of any kind and a tool round in
     // the history. With a typed tool the placeholder fills `toolConfig`
-    // instead, and the request does not synthesize.
+    // instead, and the request does not synthesize. For `JsonSchema` the
+    // anchor only keeps `toolConfig` valid, so the request forbids a call with
+    // `tool_choice: none`. For `JsonObject` the call is the output.
     let mut synthesizing = false;
+    let mut anchor_none = false;
     if all_tools.is_empty() && has_tool_round(&translated.messages) {
         if sent_typed {
             all_tools.push(Tool::ToolSpec(placeholder_spec()?));
         } else if structured {
             if let Some(anchor) = synthesize(rf, family, ruleset)?.tool {
                 all_tools.push(Tool::ToolSpec(anchor));
-                synthesizing = true;
+                if matches!(rf, Some(ResponseFormat::JsonSchema { .. })) {
+                    additional.tool_choice = Some(AdditionalToolChoice::None);
+                    anchor_none = true;
+                } else {
+                    synthesizing = true;
+                }
             }
         }
     }
@@ -144,7 +154,7 @@ pub(crate) fn build_native(
     // Tool choice. The native path never forces a tool call.
     let choice = match tool_choice {
         None | Some(ToolChoice::None) => None,
-        Some(ToolChoice::Auto) if sent_typed => None,
+        Some(ToolChoice::Auto) if sent_typed || anchor_none => None,
         Some(ToolChoice::Auto) => Some(BedrockToolChoice::Auto(AutoToolChoice::builder().build())),
         Some(ToolChoice::Required) => {
             if all_tools.is_empty() && !set.has_any() && !structured {

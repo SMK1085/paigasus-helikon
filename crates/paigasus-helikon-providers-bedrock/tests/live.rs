@@ -71,11 +71,28 @@
 //!
 //! The debug line from `paigasus::bedrock::stream` shows the raw stop value.
 //!
+//! ## Anchor with tool_choice none (SMA-847)
+//!
+//! On the native path, the anchor request sends `tool_choice: none`. A model
+//! that calls a tool anyway ends as `MalformedOutput`. These tests report that
+//! as a failure. Set `BEDROCK_THINKING` to `enabled` or `adaptive` to run them
+//! with extended thinking. An empty value counts as unset.
+//!
+//! ```sh
+//! AWS_PROFILE=maip-dev-admin AWS_DEFAULT_REGION=eu-central-1 \
+//! BEDROCK_MODEL_ID=eu.anthropic.claude-sonnet-5-5 BEDROCK_THINKING=adaptive \
+//! cargo test -p paigasus-helikon-providers-bedrock --test live \
+//!   -- --ignored --nocapture \
+//!   structured_output_finalizing_turn_after_tool_round \
+//!   structured_output_repair_turn_after_tool_round
+//! ```
+//!
 //! ## Required environment variables
 //!
 //! | Variable | Description |
 //! |---|---|
 //! | `BEDROCK_MODEL_ID` | Bedrock model id to test against |
+//! | `BEDROCK_THINKING` | Optional. `enabled` or `adaptive`. Unset or empty means off |
 //! | `AWS_DEFAULT_REGION` | (or `AWS_REGION`) — AWS region |
 //! | AWS credentials | Any standard AWS credential chain value |
 //!
@@ -87,7 +104,7 @@ use paigasus_helikon_core::{
     CancellationToken, ContentPart, FinishReason, Item, Model, ModelEvent, ModelRequest, ModelTurn,
     ModelTurnAccumulator, ProviderToolType, ResponseFormat, TokenUsage, ToolChoice, ToolDef,
 };
-use paigasus_helikon_providers_bedrock::BedrockModel;
+use paigasus_helikon_providers_bedrock::{BedrockModel, ExtendedThinking};
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -739,25 +756,42 @@ async fn native_output_adjacently_and_externally_tagged() {
     }
 }
 
-/// A finalizing turn after a tool round, with no tools in the request, must
-/// return JSON that matches the schema.
-#[tokio::test]
-#[ignore]
-async fn structured_output_finalizing_turn_after_tool_round() {
-    let Some(model_id) = skip_if_missing_env() else {
-        return;
-    };
-    if !is_anthropic(&model_id) {
-        eprintln!("[live] {model_id} is not an Anthropic model — skipping");
-        return;
+/// The extended thinking setting from `BEDROCK_THINKING`.
+///
+/// Unset or empty gives `Disabled`. `enabled` gives a budget of 1024 tokens.
+/// `adaptive` gives `Adaptive`. Any other value panics.
+fn thinking_from_env() -> ExtendedThinking {
+    match std::env::var("BEDROCK_THINKING").as_deref() {
+        Err(_) | Ok("") => ExtendedThinking::Disabled,
+        Ok("enabled") => ExtendedThinking::Enabled {
+            budget_tokens: 1024,
+        },
+        Ok("adaptive") => ExtendedThinking::Adaptive,
+        Ok(other) => panic!("BEDROCK_THINKING must be enabled or adaptive, got {other:?}"),
     }
+}
+
+/// Build a model with the SDK config from the environment and the thinking
+/// setting from `BEDROCK_THINKING`.
+///
+/// This does what `BedrockModel::from_env` does, plus `extended_thinking`.
+async fn live_model(model_id: &str) -> BedrockModel {
+    let cfg = aws_config::defaults(aws_config::BehaviorVersion::v2026_12_14())
+        .load()
+        .await;
+    BedrockModel::converse(model_id)
+        .sdk_config(&cfg)
+        .extended_thinking(thinking_from_env())
+        .build()
+        .expect("build should succeed")
+}
+
+/// Send `messages` with the `Balance` schema and no tools. Assert that the
+/// stream has no error and that the last finish reason is `Stop`. Return the
+/// text as JSON.
+async fn collect_balance(model_id: &str, messages: Vec<Item>) -> serde_json::Value {
     let mut req = ModelRequest::new();
-    req.messages = vec![
-        user("What is my balance?"),
-        tool_call("tu_1", "get_balance"),
-        tool_result("tu_1", "1234.56 USD"),
-        user("Report the balance."),
-    ];
+    req.messages = messages;
     req.model_settings.response_format = Some(ResponseFormat::JsonSchema {
         name: "Balance".to_owned(),
         schema: serde_json::json!({
@@ -770,8 +804,103 @@ async fn structured_output_finalizing_turn_after_tool_round() {
         }),
         strict: false,
     });
-    let v = collect_json(&model_id, req).await;
-    assert!(v["amount"].is_number(), "amount: {v}");
+    let max_tokens = if thinking_from_env() == ExtendedThinking::Disabled {
+        512
+    } else {
+        4096
+    };
+    req.model_settings.max_output_tokens = Some(max_tokens);
+    let model = live_model(model_id).await;
+    let mut s = model
+        .invoke(req, CancellationToken::new())
+        .await
+        .expect("invoke should succeed");
+    let mut text = String::new();
+    let mut had_error = false;
+    let mut finish = None;
+    while let Some(ev) = s.next().await {
+        match ev {
+            Ok(ModelEvent::TokenDelta { text: t }) => text.push_str(&t),
+            Ok(ModelEvent::Finish { reason, .. }) => finish = Some(reason),
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("[live] stream error: {e:?}");
+                had_error = true;
+            }
+        }
+    }
+    assert!(!had_error, "stream must complete without error");
+    assert!(
+        matches!(finish, Some(FinishReason::Stop)),
+        "an anchor call ends as MalformedOutput: {finish:?}"
+    );
+    serde_json::from_str(&text)
+        .unwrap_or_else(|e| panic!("output must be valid JSON ({e}); got: {text}"))
+}
+
+/// Assert the balance is 1234.56 USD.
+fn assert_balance(v: &serde_json::Value) {
+    let amount = v["amount"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("amount must be a number: {v}"));
+    assert!((amount - 1234.56).abs() < 1e-9, "amount: {v}");
+    assert_eq!(v["currency"], "USD", "currency: {v}");
+}
+
+/// A finalizing turn after a tool round, with no tools in the request, must
+/// return JSON that matches the schema. On the native path the request sends
+/// `tool_choice: none`. An anchor call ends as `MalformedOutput`, and this test
+/// reports that as a failure.
+#[tokio::test]
+#[ignore]
+async fn structured_output_finalizing_turn_after_tool_round() {
+    let Some(model_id) = skip_if_missing_env() else {
+        return;
+    };
+    if !is_anthropic(&model_id) {
+        eprintln!("[live] {model_id} is not an Anthropic model — skipping");
+        return;
+    }
+    let v = collect_balance(
+        &model_id,
+        vec![
+            user("What is my balance?"),
+            tool_call("tu_1", "get_balance"),
+            tool_result("tu_1", "1234.56 USD"),
+            user("Report the balance."),
+        ],
+    )
+    .await;
+    assert_balance(&v);
+}
+
+/// A repair turn after a tool round must return JSON that matches the schema.
+/// The last user message reports a schema error and asks for a corrected value.
+#[tokio::test]
+#[ignore]
+async fn structured_output_repair_turn_after_tool_round() {
+    let Some(model_id) = skip_if_missing_env() else {
+        return;
+    };
+    if !(uses_native_path_without_thinking(&model_id)
+        || (is_anthropic(&model_id) && thinking_from_env() != ExtendedThinking::Disabled))
+    {
+        eprintln!("[live] {model_id} does not take the native path — skipping");
+        return;
+    }
+    const REPAIR: &str = "Your previous response did not match the required `Balance` schema. Errors: \"amount\" is a required property. Reply with ONLY a JSON value matching the schema — no prose, no code fences.";
+    let v = collect_balance(
+        &model_id,
+        vec![
+            user("What is my balance?"),
+            tool_call("tu_1", "get_balance"),
+            tool_result("tu_1", "1234.56 USD"),
+            assistant("Your balance is 1234.56 USD."),
+            user(REPAIR),
+        ],
+    )
+    .await;
+    assert_balance(&v);
 }
 
 /// Spec case (a): a blank user turn after a tool result must be dropped, not

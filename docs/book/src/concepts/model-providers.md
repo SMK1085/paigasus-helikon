@@ -282,9 +282,16 @@ that sent a forced choice, changes the handle. A request that fails locally does
 not reach Bedrock and does not change the handle. For example, `JsonSchema`
 together with `ToolChoice::Tool` fails locally on a forced-choice handle.
 
-On a finalizing turn, the provider can add a hidden anchor tool with no
-`toolChoice`. If the model calls this anchor, the provider logs a warning.
-`outputConfig` does not constrain the text of that call.
+On a finalizing turn after a tool round, the provider adds a hidden anchor
+tool, because Bedrock needs a tool configuration for that history. For
+`JsonSchema`, the request also sends `tool_choice: none` in
+`additionalModelRequestFields`, so the model must not call the anchor. If the
+model calls a tool in spite of this, the turn ends with
+`FinishReason::MalformedOutput`, and the stream gives no text from that call.
+On a finalizing turn, an agent loop then sends one repair turn. If the model
+calls a tool on the repair turn, the run fails. On a turn that is not a
+finalizing turn, the run fails. For `JsonObject`, the anchor has no tool
+choice, and its text is not constrained.
 
 The provider rewrites the schema first, because Bedrock rejects an open object.
 It closes every object with `additionalProperties: false` and gives it `type:

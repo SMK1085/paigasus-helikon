@@ -28,10 +28,11 @@
 //!   for the first time. The sibling caches `never`, and the capture test
 //!   then skips its own `warn!`.
 //!
-//! In this crate the sibling is
-//! `native_text_then_blank_anchor_gives_no_braces`. It reaches the same
-//! anchor `warn!` as the capture tests. This failed one time on the
-//! `test (windows-latest, stable)` leg (CI run 47665282683). The captured
+//! In this crate the sibling is `net_names_unclosed_block_on_finish`. It
+//! reaches the same safety-net `warn!` as the capture test
+//! `safety_net_warn_is_captured_after_another_thread_registers_it`. This
+//! failed one time on the `test (windows-latest, stable)` leg (CI run
+//! 47665282683), with the anchor `warn!` that SMA-847 removed. The captured
 //! log was empty.
 //!
 //! The fix is to install the capture as the process-wide default before any
