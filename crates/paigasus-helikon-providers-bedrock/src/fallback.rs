@@ -40,8 +40,6 @@ pub(crate) struct Sent<T> {
     pub(crate) native: bool,
     /// `true` when the sent request is the native `JsonSchema` anchor request
     /// with `tool_choice: none`.
-    // The stream translator reads it from the next task on.
-    #[allow(dead_code)]
     pub(crate) anchor_tool_choice_none: bool,
     /// The tool-name map of the request that was sent.
     pub(crate) tool_names: NameRestore,

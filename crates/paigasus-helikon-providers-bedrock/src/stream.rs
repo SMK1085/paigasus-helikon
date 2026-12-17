@@ -98,6 +98,20 @@ struct ReasoningState {
 
 // ── public translator ─────────────────────────────────────────────────────────
 
+/// The rules of a translator, for the wiring test in `model.rs`.
+#[cfg(test)]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct TranslatorRules {
+    /// The `synthesizing` rule.
+    pub(crate) synthesizing: bool,
+    /// The `anchor_tool_choice_none` rule.
+    pub(crate) anchor_tool_choice_none: bool,
+    /// The `forbid_tool_calls` rule.
+    pub(crate) forbid_tool_calls: bool,
+    /// The `keep_reasoning` rule.
+    pub(crate) keep_reasoning: bool,
+}
+
 /// State machine that maps Bedrock `ConverseStreamOutput` events to
 /// `paigasus_helikon_core::ModelEvent`s.
 ///
@@ -118,6 +132,15 @@ struct ReasoningState {
 /// and no real tool call, gives the text `{}` directly before `Finish(Stop)`.
 /// This applies only when the stop reason is `ToolUse` or `EndTurn`. A
 /// `StopSequence` gives no `{}` (SMA-865).
+///
+/// ## Anchor with tool_choice none
+///
+/// The native `JsonSchema` anchor request sets `tool_choice: none`, so a tool
+/// call from the model is a protocol violation (SMA-847). The translator then
+/// emits no `ToolCallDelta` and no text from the call, and drops text that
+/// comes after the call. The turn ends with
+/// `Finish(MalformedOutput("tool_use of '<name>' under tool_choice none"))`
+/// after `Usage`, and this rule wins over the `forbid_tool_calls` rule.
 ///
 /// ## After the terminal event
 ///
@@ -142,6 +165,12 @@ pub struct StreamTranslator {
     native: bool,
     /// Whether the request set `tool_choice` to `None`. A tool call is then an error.
     forbid_tool_calls: bool,
+    /// Whether the request was the native `JsonSchema` anchor request with
+    /// `tool_choice: none`. A tool call then ends the turn as `MalformedOutput`.
+    anchor_tool_choice_none: bool,
+    /// The name of the first tool that the model called under the
+    /// `anchor_tool_choice_none` rule.
+    anchor_violation: Option<String>,
     /// Maps a returned tool name back to the declared name.
     tool_names: NameRestore,
     /// `true` once a refused tool call produced its error.
@@ -207,6 +236,25 @@ impl StreamTranslator {
     pub(crate) fn forbid_tool_calls(mut self, forbid: bool) -> Self {
         self.forbid_tool_calls = forbid;
         self
+    }
+
+    /// Tell the translator that the request was the native `JsonSchema`
+    /// anchor request with `tool_choice: none`. A tool call is then a
+    /// protocol violation, and the turn ends with `MalformedOutput`.
+    pub(crate) fn anchor_tool_choice_none(mut self, on: bool) -> Self {
+        self.anchor_tool_choice_none = on;
+        self
+    }
+
+    /// Return the rules that the builder methods set.
+    #[cfg(test)]
+    pub(crate) fn rules(&self) -> TranslatorRules {
+        TranslatorRules {
+            synthesizing: self.synthesizing,
+            anchor_tool_choice_none: self.anchor_tool_choice_none,
+            forbid_tool_calls: self.forbid_tool_calls,
+            keep_reasoning: self.keep_reasoning,
+        }
     }
 
     /// Tell the translator to keep the reasoning blocks of the response as
@@ -324,6 +372,20 @@ impl StreamTranslator {
                         let call_id = tu.tool_use_id().to_owned();
                         let mut name = tu.name().to_owned();
 
+                        if self.anchor_tool_choice_none {
+                            // Record no block: its deltas and its block stop
+                            // then emit nothing. `finish_events` ends the turn.
+                            if self.anchor_violation.is_none() {
+                                tracing::debug!(
+                                    target: "paigasus::bedrock::stream",
+                                    tool = %name,
+                                    "tool call under tool_choice none on the native anchor request; the turn ends as MalformedOutput",
+                                );
+                                self.anchor_violation = Some(name);
+                            }
+                            return out;
+                        }
+
                         let synthesized = self.synthesizing && name == SYNTHESIZED_TOOL_NAME;
                         if !synthesized {
                             if let Some(declared) = self.tool_names.restore_tool(&name) {
@@ -404,6 +466,14 @@ impl StreamTranslator {
                 let idx = e.content_block_index();
                 match e.delta() {
                     Some(ContentBlockDelta::Text(text)) => {
+                        if self.anchor_violation.is_some() {
+                            tracing::debug!(
+                                target: "paigasus::bedrock::stream",
+                                index = idx,
+                                "text after a tool call under tool_choice none; dropped",
+                            );
+                            return out;
+                        }
                         if !text.trim().is_empty() {
                             self.text_sent = true;
                         }
@@ -832,7 +902,8 @@ impl StreamTranslator {
     /// input, in a turn with no other text and no real tool call, and a
     /// `Finish(Stop)` from
     /// `tool_use` or `end_turn`, gives `TokenDelta("{}")` directly before
-    /// `Finish` (SMA-865).
+    /// `Finish` (SMA-865). A tool call under the anchor rule gives only
+    /// `Finish(MalformedOutput)`, for every stop reason (SMA-847).
     fn finish_events(&mut self, reason: StopReason) -> Vec<Result<ModelEvent, ModelError>> {
         // A refused tool call already ended the stream with an error. As on the
         // both-tools-fired path, the error replaces the terminal `Finish`.
@@ -840,6 +911,17 @@ impl StreamTranslator {
         // Kept as defence in depth (SMA-866).
         if self.refused_tool_call {
             return Vec::new();
+        }
+        // A tool call under the anchor rule ends the turn as `MalformedOutput`
+        // for every stop reason. No safety net and no `{}` (SMA-847).
+        if let Some(name) = &self.anchor_violation {
+            let finish = ModelEvent::Finish {
+                reason: FinishReason::MalformedOutput(format!(
+                    "tool_use of '{name}' under tool_choice none"
+                )),
+            };
+            self.mark_terminal(true);
+            return vec![Ok(finish)];
         }
         let raw_reason = reason.as_str().to_owned();
         let braces_reason = matches!(reason, StopReason::ToolUse | StopReason::EndTurn);
@@ -2147,6 +2229,8 @@ mod tests {
             .any(|r| matches!(r, Ok(ModelEvent::ToolCallDelta { .. }))));
     }
 
+    /// After SMA-847, `synthesizing` and the caller's `None` are set together
+    /// only for the `JsonObject` anchor.
     #[test]
     fn forbid_tool_calls_allows_the_synthesized_anchor() {
         let mut t = StreamTranslator::new(true).forbid_tool_calls(true);
@@ -3550,12 +3634,13 @@ mod tests {
         for len in 1..=4usize {
             let mut idx = vec![0usize; len];
             loop {
-                for mode in 0..3 {
+                for mode in 0..4 {
                     for gated in [false, true] {
                         let mut t = match mode {
                             0 => StreamTranslator::new(false),
                             1 => StreamTranslator::new(false).forbid_tool_calls(true),
-                            _ => StreamTranslator::new(true),
+                            2 => StreamTranslator::new(true),
+                            _ => StreamTranslator::new(false).anchor_tool_choice_none(true),
                         };
                         let mut out = Vec::new();
                         for &i in &idx {
@@ -3582,6 +3667,21 @@ mod tests {
                             result.is_ok(),
                             "contract broken in mode {mode} (gated {gated}) for sequence {idx:?}: {out:?}"
                         );
+                        if mode == 3 {
+                            assert!(
+                                !out.iter()
+                                    .any(|r| matches!(r, Ok(ModelEvent::ToolCallDelta { .. }))),
+                                "tool call delta under the anchor rule for sequence {idx:?}: {out:?}"
+                            );
+                            assert!(
+                                out.iter().all(|r| match r {
+                                    Err(ModelError::Transport(m)) => m == "reset",
+                                    Err(_) => false,
+                                    Ok(_) => true,
+                                }),
+                                "error other than the gate error under the anchor rule for sequence {idx:?}: {out:?}"
+                            );
+                        }
                         total += 1;
                     }
                 }
@@ -3604,7 +3704,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(total, 2 * 3 * (9 + 81 + 729 + 6561));
+        assert_eq!(total, 2 * 4 * (9 + 81 + 729 + 6561));
     }
 
     // ── SMA-881: hold and restore of Nova 1 argument names ────────────────────
@@ -4023,12 +4123,14 @@ mod tests {
         assert_last_finish(&out, FinishReason::Stop);
     }
 
-    /// HAND-AUTHORED: a native text block, then a blank anchor. Derived from
+    /// HAND-AUTHORED: a text block, then a blank anchor. Derived from
     /// `tests/provider-stream-conformance/fixtures/bedrock/zero_arg_tool_call.raw`
-    /// with the tool renamed to the synthesized anchor.
+    /// with the tool renamed to the synthesized anchor. The forced path keeps
+    /// this shape. The native anchor shape is
+    /// `anchor_rule_text_then_blank_anchor_is_malformed`.
     #[test]
-    fn native_text_then_blank_anchor_gives_no_braces() {
-        let mut t = StreamTranslator::new(true).native(true);
+    fn synthesizing_text_then_blank_anchor_gives_no_braces() {
+        let mut t = StreamTranslator::new(true);
         let mut out = Vec::new();
         for ev in [
             message_start(),
@@ -4044,6 +4146,179 @@ mod tests {
         }
         assert_eq!(token_texts(&out).concat(), "{\"a\":1}");
         assert!(!has_braces(&out), "{out:?}");
+    }
+
+    // ── SMA-847: native anchor request with tool_choice none ─────────────────
+
+    /// Drive a translator for the native anchor request with `tool_choice:
+    /// none`. Feed every event, then call `finish()`.
+    fn run_anchor_rule(
+        forbid: bool,
+        events: Vec<ConverseStreamOutput>,
+    ) -> Vec<Result<ModelEvent, ModelError>> {
+        let mut t = StreamTranslator::new(false)
+            .anchor_tool_choice_none(true)
+            .forbid_tool_calls(forbid);
+        let mut out: Vec<_> = events.into_iter().flat_map(|e| t.consume(e)).collect();
+        out.extend(t.finish());
+        out
+    }
+
+    /// The finish reason of a tool call to `name` under the anchor rule.
+    fn malformed(name: &str) -> FinishReason {
+        FinishReason::MalformedOutput(format!("tool_use of '{name}' under tool_choice none"))
+    }
+
+    /// Whether the run has a `ToolCallDelta`.
+    fn has_tool_call_delta(out: &[Result<ModelEvent, ModelError>]) -> bool {
+        out.iter()
+            .any(|r| matches!(r, Ok(ModelEvent::ToolCallDelta { .. })))
+    }
+
+    #[test]
+    fn anchor_rule_call_to_the_anchor_is_malformed_output() {
+        let out = run_anchor_rule(
+            false,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_s", SYNTHESIZED_TOOL_NAME),
+                tool_delta(0, "{\"amount\":1234.56,"),
+                tool_delta(0, "\"currency\":\"USD\"}"),
+                content_block_stop(0),
+                message_stop(StopReason::ToolUse),
+                metadata(10, 5, None),
+            ],
+        );
+        assert!(out.iter().all(Result::is_ok), "{out:?}");
+        assert!(token_texts(&out).is_empty(), "{out:?}");
+        assert!(tool_call_names(&out).is_empty(), "{out:?}");
+        assert!(!has_tool_call_delta(&out), "{out:?}");
+        assert!(
+            matches!(out[out.len() - 2], Ok(ModelEvent::Usage { .. })),
+            "{out:?}"
+        );
+        assert_last_finish(&out, malformed(SYNTHESIZED_TOOL_NAME));
+    }
+
+    #[test]
+    fn anchor_rule_call_to_another_tool_names_that_tool() {
+        let out = run_anchor_rule(
+            false,
+            vec![
+                tool_use_start(0, "tu_1", "get_balance"),
+                tool_delta(0, "{}"),
+                content_block_stop(0),
+                message_stop(StopReason::ToolUse),
+                metadata(10, 5, None),
+            ],
+        );
+        assert!(out.iter().all(Result::is_ok), "{out:?}");
+        assert!(!has_tool_call_delta(&out), "{out:?}");
+        assert!(token_texts(&out).is_empty(), "{out:?}");
+        assert_last_finish(&out, malformed("get_balance"));
+    }
+
+    #[test]
+    fn anchor_rule_metadata_first_keeps_usage_before_finish() {
+        let out = run_anchor_rule(
+            false,
+            vec![
+                tool_use_start(0, "tu_s", SYNTHESIZED_TOOL_NAME),
+                tool_delta(0, "{}"),
+                metadata(10, 5, None),
+                message_stop(StopReason::ToolUse),
+            ],
+        );
+        assert!(
+            matches!(out[out.len() - 2], Ok(ModelEvent::Usage { .. })),
+            "{out:?}"
+        );
+        assert_last_finish(&out, malformed(SYNTHESIZED_TOOL_NAME));
+    }
+
+    /// The SMA-865 shape on the native anchor request.
+    #[test]
+    fn anchor_rule_text_then_blank_anchor_is_malformed() {
+        let out = run_anchor_rule(
+            false,
+            vec![
+                message_start(),
+                text_delta(0, "{\"a\":1}"),
+                content_block_stop(0),
+                tool_use_start(1, "tu_s", SYNTHESIZED_TOOL_NAME),
+                tool_delta(1, ""),
+                content_block_stop(1),
+                message_stop(StopReason::EndTurn),
+                metadata(10, 5, None),
+            ],
+        );
+        assert_eq!(token_texts(&out).concat(), "{\"a\":1}");
+        assert!(!has_braces(&out), "{out:?}");
+        assert_last_finish(&out, malformed(SYNTHESIZED_TOOL_NAME));
+    }
+
+    #[test]
+    fn anchor_rule_drops_text_after_the_call() {
+        let out = run_anchor_rule(
+            false,
+            vec![
+                tool_use_start(0, "tu_s", SYNTHESIZED_TOOL_NAME),
+                content_block_stop(0),
+                text_delta(1, "late"),
+                message_stop(StopReason::EndTurn),
+                metadata(10, 5, None),
+            ],
+        );
+        assert!(token_texts(&out).is_empty(), "{out:?}");
+        assert_last_finish(&out, malformed(SYNTHESIZED_TOOL_NAME));
+    }
+
+    #[test]
+    fn anchor_rule_text_only_ends_with_stop() {
+        let out = run_anchor_rule(
+            false,
+            vec![
+                text_delta(0, "{\"amount\":1}"),
+                content_block_stop(0),
+                message_stop(StopReason::EndTurn),
+                metadata(10, 5, None),
+            ],
+        );
+        assert_eq!(token_texts(&out).concat(), "{\"amount\":1}");
+        assert_last_finish(&out, FinishReason::Stop);
+    }
+
+    #[test]
+    fn anchor_rule_wins_over_forbid_tool_calls() {
+        let out = run_anchor_rule(
+            true,
+            vec![
+                tool_use_start(0, "tu_1", "get_balance"),
+                tool_delta(0, "{}"),
+                message_stop(StopReason::ToolUse),
+                metadata(10, 5, None),
+            ],
+        );
+        assert!(out.iter().all(Result::is_ok), "{out:?}");
+        assert_last_finish(&out, malformed("get_balance"));
+    }
+
+    #[test]
+    fn anchor_rule_eof_without_message_stop_gives_no_finish() {
+        let out = run_anchor_rule(
+            false,
+            vec![
+                tool_use_start(0, "tu_s", SYNTHESIZED_TOOL_NAME),
+                tool_delta(0, "{}"),
+            ],
+        );
+        assert!(
+            !out.iter()
+                .any(|r| matches!(r, Ok(ModelEvent::Finish { .. }))),
+            "{out:?}"
+        );
+        assert!(!has_tool_call_delta(&out), "{out:?}");
+        assert!(token_texts(&out).is_empty(), "{out:?}");
     }
 
     /// HAND-AUTHORED: no capture splits a key across deltas. Built from the

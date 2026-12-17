@@ -120,7 +120,7 @@ impl Model for BedrockModel {
         // translation failure — before we open any network connection).
         let first = build_request(&self.config, &request, self.policy.path())?;
 
-        let forbid = matches!(request.model_settings.tool_choice, Some(ToolChoice::None));
+        let caller_choice = request.model_settings.tool_choice.clone();
         let config = Arc::clone(&self.config);
         let policy = Arc::clone(&self.policy);
         let client = self.config.client.clone();
@@ -149,26 +149,17 @@ impl Model for BedrockModel {
                     |p| send_converse_stream(&client, p),
                 ) => result,
             };
-            let Sent {
-                output,
-                synthesizing,
-                native,
-                tool_names,
-                ..
-            } = match sent {
+            let sent = match sent {
                 Ok(sent) => sent,
                 Err(e) => {
                     yield Err(e);
                     return;
                 }
             };
+            let (output, mut translator) =
+                translator_for(sent, caller_choice.as_ref(), config.family);
 
             let mut receiver = output.stream;
-            let mut translator = StreamTranslator::new(synthesizing)
-                .native(native)
-                .forbid_tool_calls(forbid)
-                .keep_reasoning(config.family == crate::ModelFamily::Anthropic)
-                .tool_names(tool_names);
 
             loop {
                 let next = tokio::select! {
@@ -230,6 +221,33 @@ impl Model for BedrockModel {
     }
 }
 
+/// Build the stream translator for the request that was sent, and return the
+/// send output with it.
+///
+/// The function sets each translator rule from the sent request, the caller's
+/// tool choice and the model family. It is a separate function so that a unit
+/// test can check the wiring.
+fn translator_for<T>(
+    sent: Sent<T>,
+    caller_choice: Option<&ToolChoice>,
+    family: crate::ModelFamily,
+) -> (T, StreamTranslator) {
+    let Sent {
+        output,
+        synthesizing,
+        native,
+        anchor_tool_choice_none,
+        tool_names,
+    } = sent;
+    let translator = StreamTranslator::new(synthesizing)
+        .native(native)
+        .anchor_tool_choice_none(anchor_tool_choice_none)
+        .forbid_tool_calls(matches!(caller_choice, Some(ToolChoice::None)))
+        .keep_reasoning(family == crate::ModelFamily::Anthropic)
+        .tool_names(tool_names);
+    (output, translator)
+}
+
 // ── Unit tests (descriptor + capability + cancellation contract) ──────────────
 
 #[cfg(test)]
@@ -286,6 +304,53 @@ mod tests {
                 .build()
                 .expect("build offline model")
         })
+    }
+
+    fn sent(synthesizing: bool, anchor: bool) -> Sent<()> {
+        Sent {
+            output: (),
+            synthesizing,
+            native: anchor,
+            anchor_tool_choice_none: anchor,
+            tool_names: crate::translate::tool_names::NameRestore::default(),
+        }
+    }
+
+    #[test]
+    fn translator_for_sets_the_rules_of_the_sent_request() {
+        use crate::stream::TranslatorRules;
+        use crate::ModelFamily;
+
+        let (_, t) = translator_for(
+            sent(false, true),
+            Some(&ToolChoice::None),
+            ModelFamily::Anthropic,
+        );
+        assert_eq!(
+            t.rules(),
+            TranslatorRules {
+                synthesizing: false,
+                anchor_tool_choice_none: true,
+                forbid_tool_calls: true,
+                keep_reasoning: true,
+            }
+        );
+        let (_, t) = translator_for(sent(true, false), None, ModelFamily::Mistral);
+        assert_eq!(
+            t.rules(),
+            TranslatorRules {
+                synthesizing: true,
+                anchor_tool_choice_none: false,
+                forbid_tool_calls: false,
+                keep_reasoning: false,
+            }
+        );
+        let (_, t) = translator_for(
+            sent(false, false),
+            Some(&ToolChoice::Auto),
+            ModelFamily::Anthropic,
+        );
+        assert!(!t.rules().forbid_tool_calls);
     }
 
     #[test]
