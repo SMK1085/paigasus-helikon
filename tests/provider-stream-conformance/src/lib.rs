@@ -19,6 +19,10 @@
 //! `docs/superpowers/specs/2026-12-17-sma-900-cancel-on-item-design.md`,
 //! records the `CancelOnItem` scenario, its control run and the `KNOWN_GAPS`
 //! table.
+//! The SMA-958 design,
+//! `docs/superpowers/specs/2026-12-17-sma-958-cancel-on-item-captures-design.md`,
+//! records the probes that serve or decline `CancelOnItem` for `anthropic`,
+//! `openai/chat` and `litellm`.
 #![forbid(unsafe_code)]
 
 mod check;

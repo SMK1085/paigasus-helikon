@@ -1,0 +1,4 @@
+{"model":"claude-haiku-5-5","max_tokens":256,"stream":true,
+ "tools":[{"name":"__paigasus_structured_output__","description":"Return data matching the empty_result schema.","input_schema":{"type":"object","properties":{}}}],
+ "tool_choice":{"type":"tool","name":"__paigasus_structured_output__"},
+ "messages":[{"role":"user","content":"Acknowledge this message."}]}

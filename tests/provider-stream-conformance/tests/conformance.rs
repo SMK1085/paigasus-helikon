@@ -2997,9 +2997,10 @@ mod litellm {
 
         async fn stream(&self, scenario: Scenario, cancel: CancellationToken) -> Outcome {
             // This loop can give two or more items from one upstream event, but
-            // no captured stream gives such a batch (SMA-958).
+            // no probed backend gave such a batch through LiteLLM 1.98.0
+            // (SMA-958, SMA-961).
             if scenario == Scenario::CancelOnItem {
-                return Outcome::Uncaptured("no captured stream gives two items from one event");
+                return Outcome::Uncaptured("no probed backend gave two items from one chunk");
             }
             if scenario == Scenario::ThinkingToolCallCleanStop {
                 return Outcome::Declined("the scenario serves an anthropic thinking block");

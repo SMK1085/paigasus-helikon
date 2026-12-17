@@ -1,0 +1,1 @@
+{"model":"gpt-5","stream":true,"stream_options":{"include_usage":true},"tools":[{"type":"function","function":{"name":"get_current_time","description":"Return the current server time. Takes no arguments.","parameters":{"type":"object","properties":{}}}}],"messages":[{"role":"user","content":"First tell me in one short sentence what you will do. Then call get_current_time."}]}

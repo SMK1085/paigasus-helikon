@@ -1,0 +1,1 @@
+{"model":"batch-anthropic","stream":true,"stream_options":{"include_usage":true},"max_tokens":2048,"thinking":{"type":"enabled","budget_tokens":1024},"messages":[{"role":"user","content":"Is 391 a prime number? Answer in one sentence."}]}
