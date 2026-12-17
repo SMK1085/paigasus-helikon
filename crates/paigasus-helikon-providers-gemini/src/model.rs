@@ -146,13 +146,25 @@ impl Model for GeminiModel {
                 };
                 match next {
                     None => {
-                        for ev in end_of_stream(&mut translator) { yield Ok(ev); }
+                        for ev in end_of_stream(&mut translator) {
+                            // No item after cancellation, also inside one batch (SMA-899).
+                            if cancel.is_cancelled() {
+                                return;
+                            }
+                            yield Ok(ev);
+                        }
                         return;
                     }
                     Some(Err(e)) => { yield Err(ModelError::Transport(e.to_string())); return; }
                     Some(Ok(event)) => {
                         if event.data == "[DONE]" {
-                            for ev in end_of_stream(&mut translator) { yield Ok(ev); }
+                            for ev in end_of_stream(&mut translator) {
+                                // No item after cancellation, also inside one batch (SMA-899).
+                                if cancel.is_cancelled() {
+                                    return;
+                                }
+                                yield Ok(ev);
+                            }
                             return;
                         }
                         let chunk: GeminiChunk = match serde_json::from_str(&event.data) {
@@ -175,6 +187,10 @@ impl Model for GeminiModel {
                             }
                         };
                         for ev in translator.consume(chunk) {
+                            // No item after cancellation, also inside one batch (SMA-899).
+                            if cancel.is_cancelled() {
+                                return;
+                            }
                             let is_err = ev.is_err();
                             yield ev;
                             if is_err { return; }
