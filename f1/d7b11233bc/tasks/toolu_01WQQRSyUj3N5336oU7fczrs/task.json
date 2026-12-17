@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01WQQRSyUj3N5336oU7fczrs",
+  "agent_id": "aa97e89baf5034db5",
+  "subagent_type": "feature-factory:spec-challenger",
+  "task_description": "Challenge the SMA-847 spec",
+  "token_usage": {
+    "input_tokens": 98,
+    "cache_creation_tokens": 266929,
+    "cache_read_tokens": 8471247,
+    "output_tokens": 59732,
+    "api_call_count": 49
+  },
+  "started_at": "2026-12-17T18:43:54.310359+01:00",
+  "completed_at": "2026-12-17T18:53:31.395799+01:00"
+}

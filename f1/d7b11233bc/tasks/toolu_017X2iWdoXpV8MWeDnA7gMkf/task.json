@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_017X2iWdoXpV8MWeDnA7gMkf",
+  "agent_id": "a37a47683b36bcb7c",
+  "subagent_type": "general-purpose",
+  "task_description": "Write SMA-847 implementation plan",
+  "token_usage": {
+    "input_tokens": 76,
+    "cache_creation_tokens": 198999,
+    "cache_read_tokens": 5056324,
+    "output_tokens": 45304,
+    "api_call_count": 38
+  },
+  "started_at": "2026-12-17T20:25:51.362763+01:00",
+  "completed_at": "2026-12-17T20:32:23.536309+01:00"
+}
