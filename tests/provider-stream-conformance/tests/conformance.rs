@@ -4800,8 +4800,21 @@ mod gemini {
         };
 
         let (chunks, gate_after, ending) = match scenario {
-            // SMA-900 Task 2/3 wires this subject.
-            Scenario::CancelOnItem => return None,
+            // The captured zero-argument bytes with a gate after chunk 0, so
+            // the gate index is 1. Chunk 0 holds the `functionCall` part and
+            // gives `ToolCallDelta`, `ProviderData` and `Usage`. Chunk 1
+            // follows the gate. The gemini loop has no cancel check in its
+            // batch loop (SMA-899), so a known gap pins the result.
+            // `cancel_on_item_script_gates_after_the_trigger_chunk` checks
+            // the index.
+            Scenario::CancelOnItem => (
+                ZERO_ARG_CHUNKS
+                    .iter()
+                    .map(|p| captured_frame_crlf(p))
+                    .collect(),
+                Some(1),
+                Ending::Clean,
+            ),
             // Full stream: deltas, then the combined stop-reason/usage chunk,
             // then the `[DONE]` sentinel and a clean end of body. This is the
             // arm that exercises `model.rs`'s `[DONE]` terminal path
@@ -4996,7 +5009,10 @@ mod gemini {
                 }),
             )];
         }
-        if scenario == Scenario::ZeroArgToolCallCleanStop {
+        if matches!(
+            scenario,
+            Scenario::ZeroArgToolCallCleanStop | Scenario::CancelOnItem
+        ) {
             // The tool and the forced choice of the capture.
             req.tools = vec![ToolDef::new(
                 "get_current_time",
@@ -5070,7 +5086,7 @@ mod gemini {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
-                // SMA-900 Task 2/3 wires this subject.
+                // The harness does not check the finish reason of a cancelled run.
                 Scenario::CancelOnItem => None,
                 // `"STOP"` maps to `FinishReason::Stop` when no `functionCall`
                 // has been seen (`stream.rs`'s `finish` method). Both of these
@@ -5122,7 +5138,6 @@ mod gemini {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
-                // SMA-900 Task 2/3 wires this subject.
                 Scenario::CancelOnItem => &[],
                 // Capture 1's three calls, in wire order, with their captured
                 // arguments ([`PARALLEL_SIGNED`]).
@@ -5145,15 +5160,10 @@ mod gemini {
         }
 
         fn cancel_trigger(&self) -> Option<CancelTrigger> {
-            // SMA-900 Task 2/3 wires this subject.
-            None
+            Some(CancelTrigger::FirstNamedToolCall)
         }
 
         async fn stream(&self, scenario: Scenario, cancel: CancellationToken) -> Outcome {
-            // SMA-900 Task 2/3 wires this subject.
-            if scenario == Scenario::CancelOnItem {
-                return Outcome::Uncaptured("no captured stream gives two items from one event");
-            }
             // The name and full argument JSON are set once, whole, in the one
             // `functionCall` part; there is no second event either could be
             // split across.
@@ -5190,6 +5200,24 @@ mod gemini {
     /// Duplicated per subject module by design — see `bedrock::contains`.
     fn contains(haystack: &[u8], needle: &[u8]) -> bool {
         haystack.windows(needle.len()).any(|w| w == needle)
+    }
+
+    /// `CancelOnItem` sends the captured zero-argument bytes with a gate directly
+    /// after the chunk that carries the trigger's event.
+    #[test]
+    fn cancel_on_item_script_gates_after_the_trigger_chunk() {
+        // The event of the first named tool call.
+        const TRIGGER_EVENT: &[u8] = b"\"functionCall\"";
+        let gated = script(Scenario::CancelOnItem).expect("served");
+        let base = script(Scenario::ZeroArgToolCallCleanStop).expect("served");
+        assert_eq!(gated.chunks, base.chunks);
+        assert_eq!(gated.ending, base.ending);
+        let trigger_chunk = gated
+            .chunks
+            .iter()
+            .position(|c| contains(c, TRIGGER_EVENT))
+            .expect("the trigger's event is in the script");
+        assert_eq!(gated.gate_after, Some(trigger_chunk + 1));
     }
 
     /// The soundness claim behind [`Gemini::encodes_stop_reason`]'s substring
