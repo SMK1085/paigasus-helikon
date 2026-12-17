@@ -141,6 +141,8 @@ pub(crate) struct TranslatorRules {
 /// comes after the call. The turn ends with
 /// `Finish(MalformedOutput("tool_use of '<name>' under tool_choice none"))`
 /// after `Usage`, and this rule wins over the `forbid_tool_calls` rule.
+/// Reasoning deltas after the call still go out, because they are
+/// display-only.
 ///
 /// ## After the terminal event
 ///
@@ -161,8 +163,6 @@ pub struct StreamTranslator {
     blocks: HashMap<i32, BlockState>,
     /// Whether we are in structured-output synthesis mode.
     synthesizing: bool,
-    /// Whether the request used native structured output (`outputConfig`).
-    native: bool,
     /// Whether the request set `tool_choice` to `None`. A tool call is then an error.
     forbid_tool_calls: bool,
     /// Whether the request was the native `JsonSchema` anchor request with
@@ -171,6 +171,9 @@ pub struct StreamTranslator {
     /// The name of the first tool that the model called under the
     /// `anchor_tool_choice_none` rule.
     anchor_violation: Option<String>,
+    /// Whether the translator logged the first text delta that it dropped
+    /// after an anchor violation.
+    anchor_text_drop_logged: bool,
     /// Maps a returned tool name back to the declared name.
     tool_names: NameRestore,
     /// `true` once a refused tool call produced its error.
@@ -221,14 +224,6 @@ impl StreamTranslator {
             synthesizing,
             ..Default::default()
         }
-    }
-
-    /// Tell the translator that the request used native structured output.
-    /// An anchor call then logs one warning, because `outputConfig` did not
-    /// constrain the text that the anchor carries.
-    pub(crate) fn native(mut self, native: bool) -> Self {
-        self.native = native;
-        self
     }
 
     /// Tell the translator that the request set `tool_choice` to `None`.
@@ -399,12 +394,6 @@ impl StreamTranslator {
                             }
                         }
                         if synthesized {
-                            if self.native && self.synthesized_block_index.is_none() {
-                                tracing::warn!(
-                                    target: "paigasus::bedrock::stream",
-                                    "the model called the structured-output anchor on the native path; outputConfig did not constrain this text"
-                                );
-                            }
                             self.synthesized_block_index = Some(idx);
                             self.synthesized_closed = false;
                         } else if self.forbid_tool_calls {
@@ -467,11 +456,14 @@ impl StreamTranslator {
                 match e.delta() {
                     Some(ContentBlockDelta::Text(text)) => {
                         if self.anchor_violation.is_some() {
-                            tracing::debug!(
-                                target: "paigasus::bedrock::stream",
-                                index = idx,
-                                "text after a tool call under tool_choice none; dropped",
-                            );
+                            if !self.anchor_text_drop_logged {
+                                self.anchor_text_drop_logged = true;
+                                tracing::debug!(
+                                    target: "paigasus::bedrock::stream",
+                                    index = idx,
+                                    "text after a tool call under tool_choice none; dropped",
+                                );
+                            }
                             return out;
                         }
                         if !text.trim().is_empty() {
@@ -2070,84 +2062,42 @@ mod tests {
         ));
     }
 
-    /// Run the anchor events through a translator and return the text deltas.
-    /// It does no capture; see [`run_anchor_captured`].
-    fn drive_anchor(native: bool) -> Vec<String> {
-        let mut t = StreamTranslator::new(true);
-        if native {
-            t = t.native(true);
-        }
+    /// Run a tool block with no block stop and a `tool_use` stop. This reaches
+    /// the safety-net `warn!` in `finish_events`. It does no capture.
+    fn drive_safety_net() -> Vec<String> {
+        let mut t = StreamTranslator::new(false);
         let mut out = Vec::new();
         for ev in [
-            tool_use_start(0, "tu_synth", SYNTHESIZED_TOOL_NAME),
-            tool_delta(0, "{\"answer\":"),
-            tool_delta(0, "42}"),
-            content_block_stop(0),
+            tool_use_start(0, "tu_1", "get_balance"),
             message_stop(StopReason::ToolUse),
             metadata(10, 5, None),
         ] {
             out.extend(t.consume(ev));
         }
-        out.into_iter()
-            .filter_map(|r| match r {
-                Ok(ModelEvent::TokenDelta { text }) => Some(text),
-                _ => None,
-            })
-            .collect()
+        tool_call_names(&out)
     }
 
-    /// Run the anchor events and return the text deltas and the WARN-or-above
-    /// events that the test thread emitted.
-    fn run_anchor_captured(native: bool) -> (Vec<String>, Vec<(String, String)>) {
-        test_tracing::start();
-        let texts = drive_anchor(native);
-        (texts, test_tracing::captured())
-    }
-
-    /// SMA-904: another thread reaches the anchor `warn!` first. With a scoped
-    /// `with_default` capture this cached `Interest::never()` and the test
-    /// thread captured nothing. Run alone with `--exact` to force that order.
+    /// SMA-904: another thread reaches the safety-net `warn!` first. With a
+    /// scoped `with_default` capture this cached `Interest::never()` and the
+    /// test thread captured nothing. Run alone with `--exact` to force that
+    /// order.
     #[test]
-    fn anchor_warn_is_captured_after_another_thread_registers_it() {
+    fn safety_net_warn_is_captured_after_another_thread_registers_it() {
         test_tracing::start();
-        let other = std::thread::spawn(|| drive_anchor(true)).join().unwrap();
-        assert_eq!(other, vec!["{\"answer\":", "42}"]);
-        let texts = drive_anchor(true);
+        let other = std::thread::spawn(drive_safety_net).join().unwrap();
+        assert_eq!(other, vec!["get_balance".to_owned()]);
+        let names = drive_safety_net();
         let events = test_tracing::captured();
-        assert_eq!(texts, vec!["{\"answer\":", "42}"]);
+        assert_eq!(names, vec!["get_balance".to_owned()]);
         assert_eq!(events.len(), 1, "captured: {events:?}");
         assert_eq!(
             events[0].0, "paigasus::bedrock::stream",
             "captured: {events:?}"
         );
         assert!(
-            events[0].1.contains("structured-output anchor"),
+            events[0].1.contains("unclosed tool block"),
             "captured: {events:?}"
         );
-    }
-
-    /// Native path: the anchor call logs one warning and still emits the text.
-    #[test]
-    fn native_anchor_call_warns_once_and_still_emits_text() {
-        let (texts, events) = run_anchor_captured(true);
-        assert_eq!(texts, vec!["{\"answer\":", "42}"]);
-        assert_eq!(events.len(), 1, "captured: {events:?}");
-        assert_eq!(
-            events[0].0, "paigasus::bedrock::stream",
-            "captured: {events:?}"
-        );
-        assert!(
-            events[0].1.contains("structured-output anchor"),
-            "captured: {events:?}"
-        );
-    }
-
-    /// Forced path: the same events log no warning.
-    #[test]
-    fn forced_anchor_call_does_not_warn() {
-        let (texts, events) = run_anchor_captured(false);
-        assert_eq!(texts, vec!["{\"answer\":", "42}"]);
-        assert!(events.is_empty(), "captured: {events:?}");
     }
 
     #[test]
@@ -2902,7 +2852,7 @@ mod tests {
     /// call. The stream translator needs no special case for it.
     #[test]
     fn typed_memory_call_with_structured_native_request_finishes_with_tool_calls() {
-        let mut t = StreamTranslator::new(false).native(true);
+        let mut t = StreamTranslator::new(false);
         let mut out = Vec::new();
         for ev in [
             tool_use_start(0, "tu_1", "memory"),
@@ -4229,6 +4179,8 @@ mod tests {
                 message_stop(StopReason::ToolUse),
             ],
         );
+        assert!(out.iter().all(Result::is_ok), "{out:?}");
+        assert!(!has_tool_call_delta(&out), "{out:?}");
         assert!(
             matches!(out[out.len() - 2], Ok(ModelEvent::Usage { .. })),
             "{out:?}"

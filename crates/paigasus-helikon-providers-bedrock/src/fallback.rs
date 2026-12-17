@@ -36,8 +36,6 @@ pub(crate) struct Sent<T> {
     pub(crate) output: T,
     /// `synthesizing` of the request that was sent.
     pub(crate) synthesizing: bool,
-    /// `true` when the request that was sent used native structured output.
-    pub(crate) native: bool,
     /// `true` when the sent request is the native `JsonSchema` anchor request
     /// with `tool_choice: none`.
     pub(crate) anchor_tool_choice_none: bool,
@@ -69,7 +67,6 @@ where
 {
     policy.note_all(&first.notices, &first.schema_pointers, model_id);
     let synthesizing = first.synthesizing;
-    let native = first.output_config.is_some();
     let anchor_tool_choice_none = first.anchor_tool_choice_none();
     let first_was_forced = first.has_forced_tool_choice();
     let tool_names = std::mem::take(&mut first.tool_names);
@@ -79,7 +76,6 @@ where
             return Ok(Sent {
                 output,
                 synthesizing,
-                native,
                 anchor_tool_choice_none,
                 tool_names,
             })
@@ -105,14 +101,12 @@ where
     let mut second = rebuild(OutputPath::Native)?;
     policy.note_all(&second.notices, &second.schema_pointers, model_id);
     let synthesizing = second.synthesizing;
-    let native = second.output_config.is_some();
     let anchor_tool_choice_none = second.anchor_tool_choice_none();
     let tool_names = std::mem::take(&mut second.tool_names);
     match send(second).await {
         Ok(output) => Ok(Sent {
             output,
             synthesizing,
-            native,
             anchor_tool_choice_none,
             tool_names,
         }),

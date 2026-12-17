@@ -235,12 +235,10 @@ fn translator_for<T>(
     let Sent {
         output,
         synthesizing,
-        native,
         anchor_tool_choice_none,
         tool_names,
     } = sent;
     let translator = StreamTranslator::new(synthesizing)
-        .native(native)
         .anchor_tool_choice_none(anchor_tool_choice_none)
         .forbid_tool_calls(matches!(caller_choice, Some(ToolChoice::None)))
         .keep_reasoning(family == crate::ModelFamily::Anthropic)
@@ -310,7 +308,6 @@ mod tests {
         Sent {
             output: (),
             synthesizing,
-            native: anchor,
             anchor_tool_choice_none: anchor,
             tool_names: crate::translate::tool_names::NameRestore::default(),
         }
