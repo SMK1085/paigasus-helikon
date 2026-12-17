@@ -134,13 +134,18 @@ impl Scenario {
 /// The trigger matches the FIRST item of its kind in the stream. A subject must
 /// choose a trigger whose first match is the item it means. Anthropic shows
 /// the trap: its first `Usage` comes from `message_start`, not from a batch.
-/// Add a variant only when a subject needs it.
+/// Add a variant only when a subject needs it. Anthropic uses
+/// `FirstNonBlankToken`, because its synthesized-output stream first gives a
+/// blank `TokenDelta("")`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelTrigger {
     /// The first `ModelEvent::Usage`.
     FirstUsage,
     /// The first `ModelEvent::ToolCallDelta` whose `name` is `Some`.
     FirstNamedToolCall,
+    /// The first `ModelEvent::TokenDelta` whose text is not empty after trimming
+    /// whitespace.
+    FirstNonBlankToken,
 }
 
 impl CancelTrigger {
@@ -150,6 +155,9 @@ impl CancelTrigger {
             CancelTrigger::FirstUsage => matches!(event, ModelEvent::Usage { .. }),
             CancelTrigger::FirstNamedToolCall => {
                 matches!(event, ModelEvent::ToolCallDelta { name: Some(_), .. })
+            }
+            CancelTrigger::FirstNonBlankToken => {
+                matches!(event, ModelEvent::TokenDelta { text } if !text.trim().is_empty())
             }
         }
     }
@@ -3675,5 +3683,20 @@ mod tests {
             ..OnItemShape::conforming()
         };
         assert_conforms(&on_item_subject(shape)).await;
+    }
+
+    #[test]
+    fn first_non_blank_token_skips_blank_deltas() {
+        let t = CancelTrigger::FirstNonBlankToken;
+        assert!(!t.matches(&ModelEvent::TokenDelta {
+            text: String::new()
+        }));
+        assert!(!t.matches(&ModelEvent::TokenDelta { text: " \n".into() }));
+        assert!(t.matches(&ModelEvent::TokenDelta { text: "{}".into() }));
+        assert!(!t.matches(&ModelEvent::ToolCallDelta {
+            call_id: "c".into(),
+            name: Some("n".into()),
+            args_delta: String::new(),
+        }));
     }
 }
