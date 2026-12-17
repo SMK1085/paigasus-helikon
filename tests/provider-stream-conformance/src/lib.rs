@@ -800,7 +800,10 @@ async fn run_cancel_on_item(
     };
     let Some(gate) = gate else {
         return Err((
-            Violation::InsufficientEvidence(NO_GATE),
+            Violation::InsufficientEvidence(
+                "the cancel run was served without a gate, so the whole body was already on its \
+                 way and the cancel could not withhold anything",
+            ),
             NO_GATE_FIX.to_owned(),
         ));
     };
@@ -837,8 +840,9 @@ async fn run_cancel_on_item(
 /// loops return at an in-band terminal event (for example litellm and gemini
 /// at `[DONE]`). The release still proves that the server was parked.
 ///
-/// Returns the summary of the items before the trigger, for comparison with
-/// the cancel run.
+/// Returns the `Debug` text of the items before the trigger, for comparison
+/// with the cancel run. The `Debug` text and not `summarise`: a different
+/// `TokenDelta` text or `Usage` value is a different stream.
 async fn control_run(
     mut stream: BoxStream<'static, Item>,
     gate: GateHandle,
@@ -890,7 +894,7 @@ async fn control_run(
     if !ended {
         while stream.next().await.is_some() {}
     }
-    Ok(summarise(&before))
+    Ok(format!("{before:?}"))
 }
 
 /// The cancel run of `CancelOnItem`.
@@ -914,7 +918,7 @@ async fn cancel_run(
         .expect("read_to_trigger returns the trigger as the last item");
     cancel.cancel();
 
-    let prefix = summarise(&events);
+    let prefix = format!("{events:?}");
     if prefix != control_prefix {
         return Err((
             Violation::InsufficientEvidence(
@@ -1901,8 +1905,13 @@ mod tests {
         after_gate: fn() -> Vec<Item>,
         /// The stream yields `followers` after a cancel.
         leaks: bool,
-        /// The second call serves one more item before the trigger.
+        /// The second call serves a `TokenDelta` with another text in place
+        /// of `before`. `summarise` gives the same text for both runs, so only
+        /// a comparison of the full items sees the difference.
         second_call_differs: bool,
+        /// The gate of the second call (the cancel run) when it differs from
+        /// `gate`.
+        cancel_gate: Option<Gate>,
         /// The gate of both runs. Apart from `Subject::gate`, so that a test
         /// of this scenario does not fail an earlier cancel scenario first.
         gate: Gate,
@@ -1938,6 +1947,7 @@ mod tests {
                 after_gate: nothing,
                 leaks: false,
                 second_call_differs: false,
+                cancel_gate: None,
                 gate: Gate::Parked,
             }
         }
@@ -2109,10 +2119,14 @@ mod tests {
             let call = self.on_item_calls.fetch_add(1, Ordering::SeqCst);
 
             let mut steps: VecDeque<Step> = VecDeque::new();
-            if shape.second_call_differs && call == 1 {
-                steps.push_back(Step::Yield(delta(), true));
-            }
-            steps.extend((shape.before)().into_iter().map(|i| Step::Yield(i, true)));
+            let before = if shape.second_call_differs && call == 1 {
+                vec![Ok(ModelEvent::TokenDelta {
+                    text: "other".into(),
+                })]
+            } else {
+                (shape.before)()
+            };
+            steps.extend(before.into_iter().map(|i| Step::Yield(i, true)));
             if !shape.trigger_delay.is_zero() {
                 steps.push_back(Step::Wait(shape.trigger_delay));
             }
@@ -2136,7 +2150,11 @@ mod tests {
                 );
             }
 
-            let (gate, released) = match shape.gate {
+            let gate_setting = match shape.cancel_gate {
+                Some(cancel_gate) if call == 1 => cancel_gate,
+                _ => shape.gate,
+            };
+            let (gate, released) = match gate_setting {
                 Gate::Absent => (None, None),
                 Gate::Parked => {
                     let (tx, rx) = oneshot::channel::<()>();
@@ -3527,7 +3545,7 @@ mod tests {
 
     /// A trigger on a subject that does not serve the scenario is stale.
     #[tokio::test]
-    #[should_panic(expected = "stale")]
+    #[should_panic(expected = "declares the trigger FirstUsage but did not serve CancelOnItem")]
     async fn cancel_on_item_trigger_without_the_scenario_fails() {
         let subject = Subject {
             trigger: Some(CancelTrigger::FirstUsage),
@@ -3633,5 +3651,28 @@ mod tests {
             )],
         )
         .await;
+    }
+
+    /// The cancel run needs a parked server too: a cancel that withheld
+    /// nothing proves nothing.
+    #[tokio::test]
+    #[should_panic(expected = "not parked on the gate in the cancel run")]
+    async fn cancel_on_item_unparked_server_in_the_cancel_run_fails() {
+        let shape = OnItemShape {
+            cancel_gate: Some(Gate::Finished),
+            ..OnItemShape::conforming()
+        };
+        assert_conforms(&on_item_subject(shape)).await;
+    }
+
+    /// The cancel run needs a gate too.
+    #[tokio::test]
+    #[should_panic(expected = "the cancel run was served without a gate")]
+    async fn cancel_on_item_without_a_gate_in_the_cancel_run_fails() {
+        let shape = OnItemShape {
+            cancel_gate: Some(Gate::Absent),
+            ..OnItemShape::conforming()
+        };
+        assert_conforms(&on_item_subject(shape)).await;
     }
 }

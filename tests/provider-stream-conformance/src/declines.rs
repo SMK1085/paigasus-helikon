@@ -427,4 +427,18 @@ mod tests {
             );
         }
     }
+
+    /// One (subject, scenario) pair has at most one row. A second row would
+    /// be dead: the harness reads the first match only.
+    #[test]
+    fn no_known_gap_pair_has_two_rows() {
+        for (at, (subject, scenario, _, _)) in KNOWN_GAPS.iter().enumerate() {
+            assert!(
+                !KNOWN_GAPS[at + 1..]
+                    .iter()
+                    .any(|(s, sc, _, _)| s == subject && sc == scenario),
+                "KNOWN_GAPS has two rows for {subject:?} / {scenario:?}"
+            );
+        }
+    }
 }
