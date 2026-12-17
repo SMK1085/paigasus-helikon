@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# SMA-958 capture probes. Run from anywhere: bash capture.sh
+# SMA-958 capture probes. Run from the probe folder: bash capture.sh
 # Loads the repo .env in this process only. Prints no key. Saves bodies only
 # (no response headers), so no account data lands in the output.
 set -u
-REPO=/Users/smaschek/dev/paigasus/paigasus-helikon
-OUT=/private/tmp/claude-501/s/304554438821/scratchpad/sma958/out
-HERE=/private/tmp/claude-501/s/304554438821/scratchpad/sma958
+REPO=$(git rev-parse --show-toplevel)
+HERE=$(cd "$(dirname "$0")" && pwd)
+OUT=$HERE/out
 mkdir -p "$OUT"
 set -a; . "$REPO/.env"; set +a
 for v in ANTHROPIC_API_KEY OPENAI_API_KEY GEMINI_API_KEY; do
@@ -33,13 +33,13 @@ capture() {
 # ---- anthropic: the structured-output path (synthesized forced tool) ----
 EXTRA_HEADER="anthropic-version: 2023-06-01"
 for r in anthropic_structured_zero_props anthropic_structured_json_object; do
-  capture "$r" https://api.anthropic.com/v1/messages x-api-key "$ANTHROPIC_API_KEY" "$HERE/req/$r.json"
+  capture "$r" https://api.anthropic.com/v1/messages x-api-key "$ANTHROPIC_API_KEY" "$HERE/requests/$r.json"
 done
 unset EXTRA_HEADER
 
 # ---- openai/chat: probes for any batch shape ----
 for r in openai_chat_parallel_two_tools openai_chat_parallel_two_zero_arg openai_chat_zero_arg_auto openai_chat_41mini_parallel_two_zero_arg; do
-  capture "$r" https://api.openai.com/v1/chat/completions authorization "Bearer $OPENAI_API_KEY" "$HERE/req/$r.json"
+  capture "$r" https://api.openai.com/v1/chat/completions authorization "Bearer $OPENAI_API_KEY" "$HERE/requests/$r.json"
 done
 
 # ---- litellm: proxy with a Gemini backend ----
@@ -53,7 +53,7 @@ for i in $(seq 1 90); do
 done
 cp "$HERE/litellm_config.yaml" "$OUT/litellm_gemini.litellm_config.yaml"
 for r in litellm_gemini_parallel_two_zero_arg litellm_gemini_parallel_two_tools litellm_gemini_zero_arg_forced; do
-  capture "$r" http://localhost:4000/v1/chat/completions authorization "Bearer sk-1234" "$HERE/req/$r.json"
+  capture "$r" http://localhost:4000/v1/chat/completions authorization "Bearer sk-1234" "$HERE/requests/$r.json"
 done
 docker logs "$cid" 2>&1 | grep -iE "LiteLLM: Proxy|version" | head -3 > "$OUT/litellm_version.txt"
 docker stop "$cid" >/dev/null

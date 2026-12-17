@@ -3693,6 +3693,7 @@ mod tests {
         assert_conforms(&on_item_subject(shape)).await;
     }
 
+    /// The first-non-blank-token trigger skips blank text deltas.
     #[test]
     fn first_non_blank_token_skips_blank_deltas() {
         let t = CancelTrigger::FirstNonBlankToken;

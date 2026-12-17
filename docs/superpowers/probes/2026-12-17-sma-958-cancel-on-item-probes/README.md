@@ -20,9 +20,8 @@ proxy models. The proxy alias is the model name on the wire.
 - `summ.py`: prints the fields of each chunk of a raw body.
 - `requests/`: the request body of each probe.
 
-The scripts use absolute paths in the scratchpad of the session that ran them,
-and the request files were in a `req/` folder there. Change those paths to run
-the scripts again.
+The scripts run from the probe folder. They read the request files in
+`requests/` and write the results to `out/`. The `out/` folder is not committed.
 
 ## Raw bodies
 
@@ -76,4 +75,4 @@ the same result. The `r3_litellm_anthropic_thinking_text` probe used manual
 extended thinking. LiteLLM answered HTTP 400 because the model needs
 `thinking.type: adaptive`.
 
-Usage came in its own chunk in every OpenAI and LiteLLM probe.
+Usage came in its own chunk in every OpenAI and LiteLLM probe that gave a stream (HTTP 200).

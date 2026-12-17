@@ -2297,7 +2297,7 @@ mod openai_chat {
 
         async fn stream(&self, scenario: Scenario, cancel: CancellationToken) -> Outcome {
             // The API sends one delta field per chunk and usage in its own
-            // chunk, so no chunk gives two items (SMA-958 design, "The probes").
+            // chunk, so no chunk from the OpenAI API gives two items (SMA-958 design, "The probes").
             if scenario == Scenario::CancelOnItem {
                 return Outcome::Declined(
                     "the API sends one delta field per chunk and usage in its own chunk",
@@ -3760,8 +3760,8 @@ mod anthropic {
     }
 
     /// The seven events of `fixtures/anthropic/zero_arg_tool_call.raw`, as
-    /// `(event name, data payload)` pairs, byte for byte, in file order. Each
-    /// payload keeps the spaces before its closing `}`. See the
+    /// `(event name, data payload)` pairs, byte for byte, in file order.
+    /// Payloads keep any spaces before their closing `}`. See the
     /// `ZeroArgToolCallCleanStop` arm of [`script`] for the provenance.
     const ZERO_ARG_EVENTS: [(&str, &str); 7] = [
         (
@@ -3800,8 +3800,8 @@ mod anthropic {
     const ZERO_ARG_RAW: &[u8] = include_bytes!("../fixtures/anthropic/zero_arg_tool_call.raw");
 
     /// The seven events of `fixtures/anthropic/structured_zero_props.raw`, as
-    /// `(event name, data payload)` pairs, byte for byte, in file order. Each
-    /// payload keeps the spaces before its closing `}`. See the
+    /// `(event name, data payload)` pairs, byte for byte, in file order.
+    /// Payloads keep any spaces before their closing `}`. See the
     /// `CancelOnItem` arm of [`script`] for the provenance.
     const STRUCTURED_EVENTS: [(&str, &str); 7] = [
         (

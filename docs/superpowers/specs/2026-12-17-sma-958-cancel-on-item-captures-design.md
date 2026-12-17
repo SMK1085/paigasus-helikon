@@ -71,7 +71,7 @@ table says otherwise.
 | litellm (Anthropic) | Structured output, zero-property schema | `anthropic/claude-haiku-5-5` | No | One `content: "{}"` chunk |
 | litellm (Anthropic) | Manual extended thinking | none | n/a | HTTP 400: the model needs `thinking.type: adaptive` |
 
-In every OpenAI and LiteLLM probe, usage came in its own chunk, after the
+In every OpenAI and LiteLLM probe that gave a stream (HTTP 200), usage came in its own chunk, after the
 `finish_reason` chunk. Rounds 1 to 3 ran six OpenAI requests with HTTP 200, on
 four models. All six were tool-call turns. The one text-then-tool request
 (`gpt-5`) got HTTP 404. So round 4 adds text turns on the two current models.
