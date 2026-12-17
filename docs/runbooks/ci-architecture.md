@@ -121,9 +121,9 @@ the cached path list is part of the cache version.
 
 `scripts/check-book-sync.sh` compares the public mdBook and the root `README.md` with the workspace. The `fmt` job runs it after `scripts/check-book-sync-selftest.sh`. The self-test builds a fixture tree and proves that the check fails on each form of drift. The check scans every `docs/book/src/**/*.md` page and `README.md`. It prints one line for each finding, in the form `[<rule>] <file>:<line>: <problem> — <fix>`. It exits 1 when it finds anything. It has four rules.
 
-**Rule A: no Helikon version pin.** No line may give a version for a `paigasus-helikon*` crate. The rule finds a TOML pin (`paigasus-helikon = "0.14"`), a commented pin, a `[dependencies.paigasus-helikon]` table header, `cargo add paigasus-helikon@0.14`, and `--version` on a `cargo install` line. It reads every line, inside and outside code fences. To fix a finding, use `cargo add <crate>` and write no version.
+**Rule A: no Helikon version pin.** No line may give a version for a `paigasus-helikon*` crate. The rule finds a TOML pin (`paigasus-helikon = "0.14"`), a commented pin, a `[dependencies.paigasus-helikon]` table header, `cargo add paigasus-helikon@0.14`, and `--version` on a `cargo install` or `cargo add` line that names a `paigasus-helikon*` crate, and the dotted key `paigasus-helikon.version = "0.14"`. A pin such as `@=0.14`, `@^0.14` or `@~0.14` is also a finding. A `--version` flag for a third-party crate is not a finding. It reads every line, inside and outside code fences. To fix a finding, use `cargo add <crate>` and write no version.
 
-**Rule B: feature lists are complete.** Each public facade feature must appear in each guarded list. A feature is public when its name does not start with `_`. An alias is not required, but its target must appear. The script finds an alias in this way: a public feature whose value list equals the value list of an earlier public feature in `[features]`. The guarded lists are:
+**Rule B: feature lists are complete.** Each public facade feature must appear in each guarded list. A feature is public when its name does not start with `_`. An alias is not required, but its target must appear. The script finds an alias in this way: a public feature whose value list equals the value list of an earlier public feature in `[features]`. An empty list `[]` is never an alias. The guarded lists are:
 
 - `docs/book/src/getting-started/workspace-layout.md`, heading `## The facade` (table).
 - `docs/book/src/reference/crates.md`, heading `## Facade feature → re-export map` (table).
@@ -131,7 +131,7 @@ the cached path list is part of the cache version.
 - `docs/book/src/introduction.md`, heading `## What's here` (prose).
 - `README.md`, heading `## Install` (prose).
 
-The extra-row check applies only to the three table lists, not to the two prose sections. A row is extra when none of its backticked tokens is a required feature. A row that names only `default` or a feature that starts with `_` is extra. To fix a finding, add the missing row, or remove the extra row.
+The extra-row check applies only to the three table lists, not to the two prose sections. A row is extra when none of its backticked tokens is a public feature (aliases included). A row that names only `default` or a feature that starts with `_` is extra. To fix a finding, add the missing row, or remove the extra row.
 
 **Rule C: crate lists are complete.** Each crate under `crates/` must appear in each guarded list, and each item must name an existing crate. The check reads the `name` key of the `[package]` table only. The guarded lists are:
 
@@ -151,12 +151,14 @@ To fix a finding, add or remove the item. A renamed heading is also a finding. R
 
 **Known gaps.** The check does not find these forms:
 
-- Rule A: an inline table that a line break splits.
+- Rule A: a multi-line inline TOML table.
 - Rule D: "both", "the other two" and "all four".
 - Rule D: a count that a line break splits.
 - Rule D: a count in inline code, for example `` `21` crates ``.
+- Rule D also flags a number before a listed noun that is not a count, for example "edition 2024 crates". Reword the sentence.
 - Rules B and C check presence only. A duplicate item is not a finding.
 - A closing fence line with an info string closes a fence. CommonMark does not allow this.
+- A four-backtick fence that wraps a three-backtick example is not supported. The check ignores the fence length.
 
 Some lists have no guard. The root `README.md` crate list uses bold short forms that no exact rule matches. The per-provider sections of `model-providers.md` and the runtime table in `runtimes.md` stay unguarded. A new provider or runtime needs its own section, which a reviewer sees.
 

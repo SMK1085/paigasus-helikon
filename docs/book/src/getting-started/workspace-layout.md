@@ -36,7 +36,7 @@ Feature names are kebab-case in `Cargo.toml`; the re-export module aliases are s
 | `runtime-temporal` | `paigasus_helikon::runtime_temporal` | durable Temporal-backed runner — see [Runtimes](../concepts/runtimes.md) |
 | `runtime-agentcore` | `paigasus_helikon::runtime_agentcore` | AWS Bedrock AgentCore container shim — see [Runtimes](../concepts/runtimes.md) |
 | `tools-os-sandbox` | *(extends `tools`)* | adds `OsSandboxBackend` (Linux + macOS) |
-| `tools-microvm` | *(extends `tools`)* | adds `ForkdBackend` and the egress types. The `ForkdBackend` client is portable; only the forkd daemon needs Linux and `/dev/kvm`. |
+| `tools-microvm` | *(extends `tools`)* | adds `ForkdBackend` and the egress types. This feature is experimental. The `ForkdBackend` client is portable; only the forkd daemon needs Linux and `/dev/kvm`. |
 | `sessions-sqlite` | `paigasus_helikon::sessions_sqlite` | SQLite `Session` backend |
 | `sessions-postgres` | `paigasus_helikon::sessions_postgres` | PostgreSQL `Session` backend |
 | `sessions-redis` | `paigasus_helikon::sessions_redis` | Redis Streams `Session` backend |
