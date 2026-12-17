@@ -23,6 +23,8 @@ proxy models. The proxy alias is the model name on the wire.
 The scripts run from the probe folder. They read the request files in
 `requests/` and write the results to `out/`. The `out/` folder is not committed.
 
+After the run, the scripts also bind the LiteLLM proxy to 127.0.0.1 only. The probes ran with the port open on all interfaces.
+
 ## Raw bodies
 
 The raw bodies are not committed. The only exception is

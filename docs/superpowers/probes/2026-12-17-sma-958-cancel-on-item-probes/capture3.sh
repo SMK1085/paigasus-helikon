@@ -10,7 +10,7 @@ for r in r3_openai_gpt_54_mini_parallel_two_zero_arg r3_openai_gpt_54_mini_zero_
 done
 IMG='ghcr.io/berriai/litellm@sha256:3a1980074ff2ac13883e0ffee1bebec345d8addd004be251079cee173b0e8305'
 cp "$HERE/litellm_config_r3.yaml" "$OUT/litellm_anthropic.litellm_config.yaml"
-cid=$(docker run -d --rm -p 4000:4000 -e ANTHROPIC_API_KEY \
+cid=$(docker run -d --rm -p 127.0.0.1:4000:4000 -e ANTHROPIC_API_KEY \
   -v "$HERE/litellm_config_r3.yaml:/app/config.yaml:ro" "$IMG" --config /app/config.yaml --port 4000)
 for i in $(seq 1 90); do curl -sf http://localhost:4000/health/liveliness >/dev/null 2>&1 && break; sleep 2; done
 for r in r3_litellm_anthropic_thinking_text r3_litellm_anthropic_structured_zero_props; do

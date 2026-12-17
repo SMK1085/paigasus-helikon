@@ -44,7 +44,7 @@ done
 
 # ---- litellm: proxy with a Gemini backend ----
 IMG='ghcr.io/berriai/litellm@sha256:3a1980074ff2ac13883e0ffee1bebec345d8addd004be251079cee173b0e8305'
-cid=$(docker run -d --rm -p 4000:4000 -e GEMINI_API_KEY \
+cid=$(docker run -d --rm -p 127.0.0.1:4000:4000 -e GEMINI_API_KEY \
   -v "$HERE/litellm_config.yaml:/app/config.yaml:ro" "$IMG" --config /app/config.yaml --port 4000)
 echo "litellm container started"
 for i in $(seq 1 90); do

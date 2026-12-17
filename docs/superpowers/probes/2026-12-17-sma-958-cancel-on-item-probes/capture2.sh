@@ -13,7 +13,7 @@ for r in r2_openai_gpt5_parallel_two_zero_arg r2_openai_gpt5_text_then_tool r2_o
   capture "$r" https://api.openai.com/v1/chat/completions authorization "Bearer $OPENAI_API_KEY" "$HERE/requests/$r.json"
 done
 IMG='ghcr.io/berriai/litellm@sha256:3a1980074ff2ac13883e0ffee1bebec345d8addd004be251079cee173b0e8305'
-cid=$(docker run -d --rm -p 4000:4000 -e GEMINI_API_KEY \
+cid=$(docker run -d --rm -p 127.0.0.1:4000:4000 -e GEMINI_API_KEY \
   -v "$HERE/litellm_config.yaml:/app/config.yaml:ro" "$IMG" --config /app/config.yaml --port 4000)
 for i in $(seq 1 90); do curl -sf http://localhost:4000/health/liveliness >/dev/null 2>&1 && break; sleep 2; done
 for r in r2_litellm_gemini_text_then_tool r2_litellm_gemini_reasoning_text r2_litellm_gemini_reasoning_tool; do
