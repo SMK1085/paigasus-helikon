@@ -165,12 +165,6 @@ pub const UNCAPTURED: &[(&str, Scenario, &str, &str)] = &[
     // but no captured stream gives such a batch. So `CancelOnItem` has no
     // trigger with a follower to cancel on (SMA-900 design, "Subjects").
     (
-        "anthropic",
-        Scenario::CancelOnItem,
-        "no captured stream gives two items from one event",
-        "SMA-958",
-    ),
-    (
         "litellm",
         Scenario::CancelOnItem,
         "no captured stream gives two items from one event",

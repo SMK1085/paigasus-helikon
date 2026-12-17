@@ -2065,8 +2065,8 @@ mod tests {
         PARALLEL_UNCAPTURED,
     ];
 
-    /// The pinned uncaptured pair that `openai/chat`, `anthropic` and
-    /// `litellm` have for `CancelOnItem`.
+    /// The pinned uncaptured pair that `openai/chat` and `litellm` have for
+    /// `CancelOnItem`.
     const ON_ITEM_UNCAPTURED: (Scenario, &str) = (
         Scenario::CancelOnItem,
         "no captured stream gives two items from one event",
@@ -2090,7 +2090,7 @@ mod tests {
                         Scenario::FragmentedToolName,
                         "name arrives whole in content_block_start",
                     )],
-                    &[PARALLEL_UNCAPTURED, ON_ITEM_UNCAPTURED],
+                    &[PARALLEL_UNCAPTURED],
                 ),
                 "bedrock" => (BEDROCK_DECLINES, BEDROCK_UNCAPTURED),
                 other => panic!("the mock subject has no pinned rows for {other:?}"),
