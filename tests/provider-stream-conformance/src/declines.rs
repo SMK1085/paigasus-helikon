@@ -98,6 +98,15 @@ pub const DECLINED: &[(&str, Scenario, &str)] = &[
         Scenario::ReasoningCleanStop,
         "the Chat Completions wire carries no reasoning text",
     ),
+    // The OpenAI API sends one delta field per chunk and usage in its own
+    // chunk, so no chunk gives two items. Probes (SMA-958 design, "The
+    // probes"): six tool-call turns on four models and four text turns on two
+    // models showed no chunk with two delta fields.
+    (
+        "openai/chat",
+        Scenario::CancelOnItem,
+        "the API sends one delta field per chunk and usage in its own chunk",
+    ),
 ];
 
 /// Every (subject, scenario) pair whose wire shape can occur for the provider
@@ -166,12 +175,6 @@ pub const UNCAPTURED: &[(&str, Scenario, &str, &str)] = &[
     // trigger with a follower to cancel on (SMA-900 design, "Subjects").
     (
         "litellm",
-        Scenario::CancelOnItem,
-        "no captured stream gives two items from one event",
-        "SMA-958",
-    ),
-    (
-        "openai/chat",
         Scenario::CancelOnItem,
         "no captured stream gives two items from one event",
         "SMA-958",

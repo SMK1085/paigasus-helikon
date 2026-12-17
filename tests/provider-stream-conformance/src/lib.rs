@@ -2065,11 +2065,10 @@ mod tests {
         PARALLEL_UNCAPTURED,
     ];
 
-    /// The pinned uncaptured pair that `openai/chat` and `litellm` have for
-    /// `CancelOnItem`.
-    const ON_ITEM_UNCAPTURED: (Scenario, &str) = (
+    /// The pinned decline `openai/chat` has for `CancelOnItem`.
+    const ON_ITEM_CHAT_DECLINE: (Scenario, &str) = (
         Scenario::CancelOnItem,
-        "no captured stream gives two items from one event",
+        "the API sends one delta field per chunk and usage in its own chunk",
     );
 
     /// The pinned (scenario, reason) pairs of one subject in one table.
@@ -2082,8 +2081,12 @@ mod tests {
         fn conforming(name: &'static str) -> Self {
             let (declines, uncaptured): (Pinned, Pinned) = match name {
                 "openai/chat" => (
-                    &[THINKING_DECLINE, CHAT_REASONING_DECLINE],
-                    &[PARALLEL_UNCAPTURED, ON_ITEM_UNCAPTURED],
+                    &[
+                        THINKING_DECLINE,
+                        CHAT_REASONING_DECLINE,
+                        ON_ITEM_CHAT_DECLINE,
+                    ],
+                    &[PARALLEL_UNCAPTURED],
                 ),
                 "anthropic" => (
                     &[(
@@ -2095,9 +2098,13 @@ mod tests {
                 "bedrock" => (BEDROCK_DECLINES, BEDROCK_UNCAPTURED),
                 other => panic!("the mock subject has no pinned rows for {other:?}"),
             };
-            // Only the subjects that serve `CancelOnItem` declare a trigger.
-            let trigger = (!uncaptured.iter().any(|(s, _)| *s == Scenario::CancelOnItem))
-                .then_some(CancelTrigger::FirstUsage);
+            // Only the subjects that serve `CancelOnItem` declare a trigger:
+            // one that declines or reports it uncaptured does not.
+            let unserved = declines
+                .iter()
+                .chain(uncaptured.iter())
+                .any(|(s, _)| *s == Scenario::CancelOnItem);
+            let trigger = (!unserved).then_some(CancelTrigger::FirstUsage);
             Self {
                 name,
                 declines,
@@ -2579,6 +2586,7 @@ mod tests {
                 (Scenario::CleanStop, "did not feel like it"),
                 THINKING_DECLINE,
                 CHAT_REASONING_DECLINE,
+                ON_ITEM_CHAT_DECLINE,
             ],
             ..Subject::conforming("openai/chat")
         };
@@ -2647,7 +2655,7 @@ mod tests {
     #[should_panic(expected = "unexpected uncaptured")]
     async fn an_unpinned_uncaptured_pair_fails() {
         let subject = Subject {
-            uncaptured: &[(Scenario::CleanStop, "no capture yet"), ON_ITEM_UNCAPTURED],
+            uncaptured: &[(Scenario::CleanStop, "no capture yet")],
             ..Subject::conforming("openai/chat")
         };
         conforms_with_pinned(&subject).await;
@@ -2658,11 +2666,7 @@ mod tests {
     #[should_panic(expected = "is pinned as uncaptured")]
     async fn a_pinned_uncaptured_pair_that_stopped_happening_fails() {
         let subject = Subject {
-            pinned_uncaptured: &[
-                (Scenario::CleanStop, "no capture yet"),
-                PARALLEL_UNCAPTURED,
-                ON_ITEM_UNCAPTURED,
-            ],
+            pinned_uncaptured: &[(Scenario::CleanStop, "no capture yet"), PARALLEL_UNCAPTURED],
             ..Subject::conforming("openai/chat")
         };
         conforms_with_pinned(&subject).await;
@@ -2673,8 +2677,8 @@ mod tests {
     #[should_panic(expected = "drifted")]
     async fn a_drifted_uncaptured_reason_fails() {
         let subject = Subject {
-            uncaptured: &[(Scenario::CleanStop, "another reason"), ON_ITEM_UNCAPTURED],
-            pinned_uncaptured: &[(Scenario::CleanStop, "no capture yet"), ON_ITEM_UNCAPTURED],
+            uncaptured: &[(Scenario::CleanStop, "another reason")],
+            pinned_uncaptured: &[(Scenario::CleanStop, "no capture yet")],
             ..Subject::conforming("openai/chat")
         };
         conforms_with_pinned(&subject).await;
@@ -2686,14 +2690,13 @@ mod tests {
     #[should_panic(expected = "unexpected uncaptured")]
     async fn an_uncaptured_outcome_for_a_declined_pair_fails() {
         let subject = Subject {
-            declines: &[CHAT_REASONING_DECLINE],
+            declines: &[CHAT_REASONING_DECLINE, ON_ITEM_CHAT_DECLINE],
             uncaptured: &[
                 (
                     Scenario::ThinkingToolCallCleanStop,
                     "the scenario serves an anthropic thinking block",
                 ),
                 PARALLEL_UNCAPTURED,
-                ON_ITEM_UNCAPTURED,
             ],
             ..Subject::conforming("openai/chat")
         };
@@ -2988,6 +2991,7 @@ mod tests {
             declines: &[
                 THINKING_DECLINE,
                 CHAT_REASONING_DECLINE,
+                ON_ITEM_CHAT_DECLINE,
                 (Scenario::ErrorAfterTerminalEvent, DECLINE_REASON),
             ],
             ..Subject::conforming("openai/chat")
@@ -3643,7 +3647,7 @@ mod tests {
         assert_conforms(&subject).await;
     }
 
-    /// A row for a subject that reports `CancelOnItem` as uncaptured can
+    /// A row for a subject that declines `CancelOnItem` can
     /// never match, so it is stale.
     #[tokio::test]
     #[should_panic(

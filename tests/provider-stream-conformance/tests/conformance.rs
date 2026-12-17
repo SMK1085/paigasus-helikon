@@ -2296,10 +2296,12 @@ mod openai_chat {
         }
 
         async fn stream(&self, scenario: Scenario, cancel: CancellationToken) -> Outcome {
-            // This loop can give two or more items from one upstream event, but
-            // no captured stream gives such a batch (SMA-958).
+            // The API sends one delta field per chunk and usage in its own
+            // chunk, so no chunk gives two items (SMA-958 design, "The probes").
             if scenario == Scenario::CancelOnItem {
-                return Outcome::Uncaptured("no captured stream gives two items from one event");
+                return Outcome::Declined(
+                    "the API sends one delta field per chunk and usage in its own chunk",
+                );
             }
             if scenario == Scenario::ThinkingToolCallCleanStop {
                 return Outcome::Declined("the scenario serves an anthropic thinking block");
