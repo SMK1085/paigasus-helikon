@@ -1,0 +1,144 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "ee5a7fcac3f1",
+  "session_id": "909e3fd3-4007-421b-ab74-cd778c17868c",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-17T19:44:30.301253Z",
+  "branch": "feature/sma-900-add-a-consumer-side-cancel-mode-to-the",
+  "checkpoints_count": 6,
+  "files_touched": [
+    "docs/superpowers/plans/2026-12-17-sma-900-cancel-on-item.md"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-5",
+  "turn_id": "24c71a9239c4",
+  "checkpoint_transcript_start": 581,
+  "transcript_lines_at_start": 581,
+  "compact_transcript_start": 56,
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 30910,
+    "cache_read_tokens": 1459383,
+    "output_tokens": 14804,
+    "api_call_count": 7
+  },
+  "session_token_usage": {
+    "input_tokens": 90,
+    "cache_creation_tokens": 323442,
+    "cache_read_tokens": 5876588,
+    "output_tokens": 53430,
+    "api_call_count": 41,
+    "subagent_tokens": {
+      "input_tokens": 158,
+      "cache_creation_tokens": 542411,
+      "cache_read_tokens": 12344124,
+      "output_tokens": 90201,
+      "api_call_count": 79
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 27,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 27,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "prompt-skill-claude-code-feature-pipeline-2026-12-17T17:22:28.616877Z",
+      "event_type": "prompt_invocation",
+      "skill": {
+        "name": "feature-pipeline"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "prompt_slash_command",
+        "confidence": "explicit"
+      },
+      "turn_id": "d8419422200b",
+      "timestamp": "2026-12-17T17:22:28.616877Z",
+      "native": {
+        "command": "/feature-pipeline"
+      },
+      "collapse": {
+        "target": "user_message",
+        "label": "/feature-pipeline",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01MJN5m7CJgGogbNTKD7jGFb",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:brainstorming"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "24c71a9239c4",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 224,
+        "end": 225,
+        "entry_ids": [
+          "f0c84c02-f4bd-423a-8215-7e0954e4a4d7"
+        ],
+        "tool_use_id": "toolu_01MJN5m7CJgGogbNTKD7jGFb"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01MJN5m7CJgGogbNTKD7jGFb"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:brainstorming",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01H4moMLgCXhaxdQCnSrrN9a",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:writing-plans"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "24c71a9239c4",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 599,
+        "end": 600,
+        "entry_ids": [
+          "ff5f5e96-85ff-4177-8a9c-c0bdac5de084"
+        ],
+        "tool_use_id": "toolu_01H4moMLgCXhaxdQCnSrrN9a"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01H4moMLgCXhaxdQCnSrrN9a"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:writing-plans",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 6
+  }
+}
