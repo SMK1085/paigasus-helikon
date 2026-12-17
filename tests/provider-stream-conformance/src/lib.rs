@@ -841,8 +841,9 @@ async fn run_cancel_on_item(
 /// at `[DONE]`). The release still proves that the server was parked.
 ///
 /// Returns the `Debug` text of the items before the trigger, for comparison
-/// with the cancel run. The `Debug` text and not `summarise`: a different
-/// `TokenDelta` text or `Usage` value is a different stream.
+/// with the cancel run. The function compares the `Debug` text, not the
+/// `summarise` text. A different `TokenDelta` text or `Usage` value makes a
+/// different stream.
 async fn control_run(
     mut stream: BoxStream<'static, Item>,
     gate: GateHandle,
@@ -1880,7 +1881,7 @@ mod tests {
     ///
     /// The stream yields `before`, waits `trigger_delay`, and yields `trigger`
     /// and then `followers`. When `late` is not empty, it waits for longer than
-    /// `GATE_QUIESCENCE` and yields `late`. These items are all before the gate.
+    /// ten times `GATE_QUIESCENCE` and yields `late`. These items are all before the gate.
     /// Then the stream ends (`ends_at_gate`), or it waits for the gate and
     /// yields `after_gate`.
     ///
@@ -2138,7 +2139,7 @@ mod tests {
             );
             let late = (shape.late)();
             if !late.is_empty() {
-                steps.push_back(Step::Wait(GATE_QUIESCENCE + Duration::from_millis(200)));
+                steps.push_back(Step::Wait(GATE_QUIESCENCE * 10));
                 steps.extend(late.into_iter().map(|i| Step::Yield(i, true)));
             }
             if !shape.ends_at_gate {
