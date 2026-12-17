@@ -30,7 +30,7 @@ Most users depend only on the `paigasus-helikon` facade and enable the features 
 
 ## Publish status
 
-All 21 crates under `crates/` publish to crates.io — the last two stubs (`paigasus-helikon-evals`, `paigasus-helikon-cli`) ascended to real implementations in SMA-332/SMA-333, following `-runtime-axum`, `-runtime-temporal`, and `-runtime-agentcore` before them.
+Every crate under `crates/` publishes to crates.io — the last two stubs (`paigasus-helikon-evals`, `paigasus-helikon-cli`) ascended to real implementations in SMA-332/SMA-333, following `-runtime-axum`, `-runtime-temporal`, and `-runtime-agentcore` before them.
 
 ## Building locally
 

@@ -1,6 +1,6 @@
 # Crate overview
 
-The workspace is **21 crates** under `crates/`, all named `paigasus-helikon-*` (plus the `paigasus-helikon` facade itself), plus four further internal, non-published Cargo workspace members outside `crates/` (see below). This page is the ownership map: one row per crate, what it owns, whether it is published, and how the crates depend on each other.
+The workspace has the crates under `crates/`, all named `paigasus-helikon-*` (plus the `paigasus-helikon` facade itself), plus further internal, non-published Cargo workspace members outside `crates/` (see below). This page is the ownership map: one row per crate, what it owns, whether it is published, and how the crates depend on each other.
 
 For orientation — how to pick crates and add them to your `Cargo.toml` — see [workspace layout](../getting-started/workspace-layout.md). For the rendered rustdoc, see [API docs](./api-docs.md).
 
@@ -40,16 +40,16 @@ This table deliberately carries no version numbers. Each published crate's name 
 | [`paigasus-helikon-cli`](https://docs.rs/paigasus-helikon-cli) | `helikon` / `paigasus-helikon` CLI binaries; lib target is internal, no stability guarantee | published (binary crate) |
 | [`paigasus-helikon-sessions-testkit`](https://docs.rs/paigasus-helikon-sessions-testkit) | Shared `Session` conformance suite — run it against your own backend | published |
 
-Every crate under `crates/` publishes to crates.io — the last two stubs (`-evals`, `-cli`) ascended to real implementations in SMA-332/SMA-333, following the four-remaining-crates ascend before them (`-runtime-axum`, `-runtime-temporal`, `-runtime-agentcore`).
+Every crate under `crates/` publishes to crates.io — the last two stubs (`-evals`, `-cli`) ascended to real implementations in SMA-332/SMA-333, following the ascend of the other remaining crates before them (`-runtime-axum`, `-runtime-temporal`, `-runtime-agentcore`).
 
-The workspace has four further members outside `crates/`:
+The workspace has further members outside `crates/`:
 
 - `paigasus-helikon-runtime-http-conformance` (under `tests/runtime-http-conformance/`, `version = "0.0.0"`, `publish = false`) — an internal axum⇔actix wire-format conformance suite exercising both HTTP runtimes against the same test cases.
 - `paigasus-helikon-workspace-lints` (under `tests/workspace-lints/`, `version = "0.0.0"`, `publish = false`) — an internal workspace-wide source-lint suite; its current lint asserts that no `tracing` macro passes `target`/`parent` with `=` instead of `:` (which would silently record a field and leave the event on its module-path target).
 - `paigasus-helikon-provider-stream-conformance` (under `tests/provider-stream-conformance/`, `version = "0.0.0"`, `publish = false`) — the cross-provider `Model::invoke` stream event-ordering conformance suite, driving every provider translator over a paced HTTP server.
 - `paigasus-helikon-deferral-testkit` (under `tests/deferral-testkit/`, `version = "0.0.0"`, `publish = false`) — the test helpers (the tool-pairing oracle, a request-recording model, the legacy-layout session rewrite) that the core and runtime-tokio integration tests share.
 
-All four are intentional non-published members, not stubs: three test harnesses and one shared test-helper library.
+All of these are intentional non-published members, not stubs. Most are test harnesses. One is a shared test-helper library (`paigasus-helikon-deferral-testkit`).
 
 ## Facade feature → re-export map
 

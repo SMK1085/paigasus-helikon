@@ -1,6 +1,6 @@
 # Workspace layout
 
-Paigasus Helikon is a Cargo workspace of **21 crates** under `crates/`, all in the
+Paigasus Helikon is a Cargo workspace of crates under `crates/`, all in the
 `paigasus-helikon-*` namespace. As a consumer you rarely depend on more than two of them directly: the
 `paigasus-helikon-core` trait crate, or — more commonly — the `paigasus-helikon` **facade**,
 which re-exports `core` plus the optional sibling crates behind Cargo features.
@@ -54,7 +54,7 @@ macro invocation `tools![...]` versus a path `tools::SomeTool`. Be explicit abou
 
 ## Published crates
 
-Twenty-one crates carry real implementations and are published on crates.io / docs.rs:
+Every crate under `crates/` carries a real implementation and is published on crates.io / docs.rs:
 
 - `paigasus-helikon-core` — the dependency root (traits, agent loop, carrier types)
 - `paigasus-helikon` — the facade
@@ -78,7 +78,7 @@ Twenty-one crates carry real implementations and are published on crates.io / do
 - `paigasus-helikon-evals` — evaluation harness: datasets, evaluators, `MockModel`, SQLite/Parquet trace sinks
 - `paigasus-helikon-cli` — published binary crate (`helikon` / `paigasus-helikon` binaries); its lib target is internal and carries no stability guarantee, publishing only so `cargo install paigasus-helikon-cli` resolves
 
-Zero name-claim stubs remain in the workspace. All 21 crates under `crates/` publish to crates.io.
+Zero name-claim stubs remain in the workspace. Every crate under `crates/` publishes to crates.io.
 
 ## Picking your surface
 

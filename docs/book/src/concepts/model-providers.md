@@ -3,9 +3,9 @@
 Every LLM in Helikon sits behind one trait: `Model`, from `paigasus-helikon-core`.
 There are no per-provider traits. Capability differences (streaming, tool calling,
 structured output, vision, prompt caching, …) are surfaced through a flag struct,
-`ModelCapabilities`, rather than split interfaces. Five adapters ship today —
+`ModelCapabilities`, rather than split interfaces. The adapters that ship today are
 `OpenAiModel`, `AnthropicModel`, `BedrockModel`, `GeminiModel`, and
-`LiteLlmModel` — and switching between them is a single line.
+`LiteLlmModel`. Switching between them is a single line.
 
 ## The `Model` trait
 
@@ -110,7 +110,7 @@ let caps = ModelCapabilities::empty()
 
 ## The shipped adapters
 
-Five provider adapters ship today. All are published on crates.io and reached
+The provider adapters below ship today. All are published on crates.io and reached
 through the facade behind a feature flag. Each exposes a `Model` implementation
 plus a builder.
 

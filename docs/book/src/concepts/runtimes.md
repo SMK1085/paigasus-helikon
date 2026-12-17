@@ -1,6 +1,6 @@
 # Runtimes
 
-`paigasus-helikon-core`'s `Runner` trait is the seam between the agent-loop state machine (`core::transition`, driven inline by `LlmAgent::run`) and *where a run actually executes*. Five crates implement or host that seam today, each trading off differently on durability, deployment shape, and operational complexity:
+`paigasus-helikon-core`'s `Runner` trait is the seam between the agent-loop state machine (`core::transition`, driven inline by `LlmAgent::run`) and *where a run actually executes*. These crates implement or host that seam today, each trading off differently on durability, deployment shape, and operational complexity:
 
 | Crate | Feature | What it is | When to use it |
 | --- | --- | --- | --- |
@@ -10,7 +10,7 @@
 | `paigasus-helikon-runtime-temporal` | `runtime-temporal` | Durable runner backed by the [Temporal](https://temporal.io) Rust SDK | A run must survive a worker crash or restart — long-running, multi-tool-call agents where losing progress is expensive |
 | `paigasus-helikon-runtime-agentcore` | `runtime-agentcore` | AWS Bedrock AgentCore container shim | You want a managed, serverless-ish deployment target on AWS and are fine with AgentCore's container/microVM contract |
 
-The first three are covered in their own chapters — see [Axum Server Runtime](./axum-server.md) for the self-hosted HTTP/SSE/WebSocket server and its actix-web variant (`paigasus-helikon-runtime-actix`). This page covers the other two, both first shipped in the same release (SMA-332); the AgentCore section below also covers its A2A and AG-UI protocol modes, added in SMA-461.
+The `runtime-tokio`, `runtime-axum` and `runtime-actix` crates are covered in their own chapters — see [Axum Server Runtime](./axum-server.md) for the self-hosted HTTP/SSE/WebSocket server and its actix-web variant (`paigasus-helikon-runtime-actix`). This page covers `paigasus-helikon-runtime-temporal` and `paigasus-helikon-runtime-agentcore`, both first shipped in the same release (SMA-332); the AgentCore section below also covers its A2A and AG-UI protocol modes, added in SMA-461.
 
 ## `paigasus-helikon-runtime-temporal` — durable runner
 
