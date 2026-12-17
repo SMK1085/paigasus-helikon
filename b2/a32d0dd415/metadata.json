@@ -1,0 +1,56 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "b2a32d0dd415",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-545-sweep-remaining-stale-facade-version-pins",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "CLAUDE.md",
+    "README.md",
+    "docs/book/src/concepts/model-providers.md",
+    "docs/book/src/concepts/observability-evaluation.md",
+    "docs/book/src/concepts/runtimes.md",
+    "docs/book/src/getting-started/workspace-layout.md",
+    "docs/book/src/introduction.md",
+    "docs/book/src/reference/api-docs.md",
+    "docs/book/src/reference/crates.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/b2/a32d0dd415/0/metadata.json",
+      "transcript": "/b2/a32d0dd415/0/full.jsonl",
+      "compact_transcript": "/b2/a32d0dd415/0/transcript.jsonl",
+      "content_hash": "/b2/a32d0dd415/0/content_hash.txt",
+      "prompt": "/b2/a32d0dd415/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 10101,
+    "cache_read_tokens": 1522016,
+    "output_tokens": 3987,
+    "api_call_count": 6,
+    "subagent_tokens": {
+      "input_tokens": 26,
+      "cache_creation_tokens": 153963,
+      "cache_read_tokens": 945827,
+      "output_tokens": 8931,
+      "api_call_count": 13
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 41,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 41,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
