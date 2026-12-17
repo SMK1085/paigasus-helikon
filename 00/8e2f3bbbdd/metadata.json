@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "008e2f3bbbdd",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-545-sweep-remaining-stale-facade-version-pins",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "scripts/check-book-sync-selftest.sh",
+    "scripts/check-book-sync.sh"
+  ],
+  "sessions": [
+    {
+      "metadata": "/00/8e2f3bbbdd/0/metadata.json",
+      "transcript": "/00/8e2f3bbbdd/0/full.jsonl",
+      "compact_transcript": "/00/8e2f3bbbdd/0/transcript.jsonl",
+      "content_hash": "/00/8e2f3bbbdd/0/content_hash.txt",
+      "prompt": "/00/8e2f3bbbdd/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 16265,
+    "cache_read_tokens": 1248476,
+    "output_tokens": 4441,
+    "api_call_count": 6,
+    "subagent_tokens": {
+      "input_tokens": 12,
+      "cache_creation_tokens": 107567,
+      "cache_read_tokens": 460475,
+      "output_tokens": 19199,
+      "api_call_count": 6
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 20,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 20,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
