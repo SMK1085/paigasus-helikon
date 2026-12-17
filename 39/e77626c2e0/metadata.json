@@ -1,0 +1,40 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "39e77626c2e0",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-899-litellm-and-gemini-stream-loops-yield-items",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-17-sma-899-litellm-gemini-cancel-in-batch-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/39/e77626c2e0/0/metadata.json",
+      "transcript": "/39/e77626c2e0/0/full.jsonl",
+      "compact_transcript": "/39/e77626c2e0/0/transcript.jsonl",
+      "content_hash": "/39/e77626c2e0/0/content_hash.txt",
+      "prompt": "/39/e77626c2e0/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 8719,
+    "cache_read_tokens": 1044182,
+    "output_tokens": 3642,
+    "api_call_count": 6
+  },
+  "redaction": {
+    "replacements": 10,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 10,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
