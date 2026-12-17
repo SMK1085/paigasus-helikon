@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01PwjikQpWuyjPWk8hGT5hFh",
+  "agent_id": "a041fbd4ae70a962e",
+  "subagent_type": "general-purpose",
+  "task_description": "Scoped re-review of doc fix",
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 71600,
+    "cache_read_tokens": 237568,
+    "output_tokens": 2599,
+    "api_call_count": 4
+  },
+  "started_at": "2026-12-17T20:58:32.16618+01:00",
+  "completed_at": "2026-12-17T20:58:54.697085+01:00"
+}

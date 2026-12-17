@@ -1,0 +1,51 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "deb54ccfdeb0",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-847-bedrock-native-path-the-model-can-call-the",
+  "checkpoints_count": 5,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-bedrock/src/stream.rs",
+    "crates/paigasus-helikon-providers-bedrock/tests/live.rs",
+    "docs/superpowers/probes/2026-12-17-sma-847-bedrock-anchor-probe.rs",
+    "docs/superpowers/specs/2026-12-17-sma-847-bedrock-native-anchor-tool-choice-none-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/de/b54ccfdeb0/0/metadata.json",
+      "transcript": "/de/b54ccfdeb0/0/full.jsonl",
+      "compact_transcript": "/de/b54ccfdeb0/0/transcript.jsonl",
+      "content_hash": "/de/b54ccfdeb0/0/content_hash.txt",
+      "prompt": "/de/b54ccfdeb0/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 46,
+    "cache_creation_tokens": 25392,
+    "cache_read_tokens": 5132403,
+    "output_tokens": 8872,
+    "api_call_count": 21,
+    "subagent_tokens": {
+      "input_tokens": 20,
+      "cache_creation_tokens": 139888,
+      "cache_read_tokens": 620915,
+      "output_tokens": 7155,
+      "api_call_count": 10
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 79,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 79,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
