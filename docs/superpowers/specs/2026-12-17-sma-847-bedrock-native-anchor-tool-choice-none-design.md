@@ -182,14 +182,14 @@ request sent `tool_choice: none`.
   call's arguments. The raw string names the called tool, for example
   `tool_use of 'paigasus_structured_output' under tool_choice none`. Core
   documents `MalformedOutput` for "a tool call the request did not permit"
-  (`core/src/model.rs`), and it then sends one repair turn
+  (`core/src/model.rs`). On a finalizing turn, core then sends one repair turn
   (`malformed_error` in `core/src/loop_state.rs`). A stream `Err` would fail
   the run at once.
 - **Text before the call.** Text that came before the call is already out as
   `TokenDelta`. The turn still ends with `MalformedOutput`. This is the SMA-865
   shape (valid text, then a blank anchor call). This is a deliberate
-  decision: the request forbade the call, and a repair turn costs one more
-  turn, not the run.
+  decision: the request forbade the call. On a finalizing turn, a repair turn
+  costs one more turn, not the run.
 - **Which rule applies.** The translator gets the rule from the request that
   was sent, not from the caller's tool choice. `send_with_fallback` can send a
   forced-path request first and then rebuild it on the native path. So the
@@ -302,9 +302,9 @@ If the model calls the anchor in spite of `tool_choice: none`, the turn ends as
 model calls a tool on the repair turn, the run fails. On a turn that is not a
 finalizing turn, the run fails. On `main`, the anchor text went out as text, and
 it could pass the repair validation. With this change, an anchor call on the
-repair turn fails the run. The probe saw such a call 0 times in 330 VN runs. For a direct caller of the model, the
-turn ends with a finish reason that says what happened, and no text from the
-call.
+repair turn fails the run. The probe saw such a call 0 times in 330 VN runs.
+For a direct caller of the model, the turn ends with a finish reason that says
+what happened, and no text from the call.
 
 ## 9. Out of scope
 

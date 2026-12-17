@@ -10,6 +10,10 @@
 //! cargo test -p paigasus-helikon-providers-bedrock --test probe_sma847 -- --ignored --nocapture
 //!
 //! Delete the copy afterwards.
+//!
+//! The first version counted a response with a tool call before text as
+//! `anchor_only`. The anchor totals that the spec cites add both counters, so
+//! they do not change.
 #![allow(missing_docs)]
 
 use aws_sdk_bedrockruntime::types::{
@@ -177,10 +181,16 @@ async fn one(
     let resp = req.send().await.map_err(|e| format!("{:?}", aws_sdk_bedrockruntime::error::DisplayErrorContext(&e)))?;
     let mut text = String::new();
     let mut anchor = false;
+    let mut saw_text = false;
     if let Some(aws_sdk_bedrockruntime::types::ConverseOutput::Message(m)) = resp.output() {
         for c in m.content() {
             match c {
-                ContentBlock::Text(t) => text.push_str(t),
+                ContentBlock::Text(t) => {
+                    if !t.trim().is_empty() {
+                        saw_text = true;
+                    }
+                    text.push_str(t);
+                }
                 ContentBlock::ToolUse(tu) => {
                     anchor = true;
                     text.push_str(&format!("<TOOL {} {:?}>", tu.name(), tu.input()));
@@ -189,7 +199,7 @@ async fn one(
             }
         }
     }
-    let has_text = !text.trim().is_empty() && !text.starts_with("<TOOL");
+    let has_text = saw_text;
     Ok((anchor, has_text, text, Some(resp.stop_reason().clone())))
 }
 

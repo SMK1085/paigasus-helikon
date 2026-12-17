@@ -77,12 +77,14 @@
 //! that calls a tool anyway ends as `MalformedOutput`. These tests report that
 //! as a failure. Set `BEDROCK_THINKING` to `enabled` or `adaptive` to run them
 //! with extended thinking. An empty value counts as unset.
+//!
 //! ```sh
 //! AWS_PROFILE=maip-dev-admin AWS_DEFAULT_REGION=eu-central-1 \
 //! BEDROCK_MODEL_ID=eu.anthropic.claude-sonnet-5-5 BEDROCK_THINKING=adaptive \
 //! cargo test -p paigasus-helikon-providers-bedrock --test live \
+//!   -- --ignored --nocapture \
 //!   structured_output_finalizing_turn_after_tool_round \
-//!   structured_output_repair_turn_after_tool_round -- --ignored --nocapture
+//!   structured_output_repair_turn_after_tool_round
 //! ```
 //!
 //! ## Required environment variables
