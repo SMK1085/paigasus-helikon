@@ -40,7 +40,7 @@ This table deliberately carries no version numbers. Each published crate's name 
 | [`paigasus-helikon-cli`](https://docs.rs/paigasus-helikon-cli) | `helikon` / `paigasus-helikon` CLI binaries; lib target is internal, no stability guarantee | published (binary crate) |
 | [`paigasus-helikon-sessions-testkit`](https://docs.rs/paigasus-helikon-sessions-testkit) | Shared `Session` conformance suite — run it against your own backend | published |
 
-Every crate under `crates/` publishes to crates.io — the last two stubs (`-evals`, `-cli`) ascended to real implementations in SMA-332/SMA-333, following the ascend of the remaining crates before them before them (`-runtime-axum`, `-runtime-temporal`, `-runtime-agentcore`).
+Every crate under `crates/` publishes to crates.io — the last two stubs (`-evals`, `-cli`) ascended to real implementations in SMA-332/SMA-333, following the ascend of the remaining crates before them (`-runtime-axum`, `-runtime-temporal`, `-runtime-agentcore`).
 
 The workspace has further members outside `crates/`:
 
