@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "e9675ee167ee",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-847-bedrock-native-path-the-model-can-call-the",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-bedrock/tests/live.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/e9/675ee167ee/0/metadata.json",
+      "transcript": "/e9/675ee167ee/0/full.jsonl",
+      "compact_transcript": "/e9/675ee167ee/0/transcript.jsonl",
+      "content_hash": "/e9/675ee167ee/0/content_hash.txt",
+      "prompt": "/e9/675ee167ee/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 10239,
+    "cache_read_tokens": 1117023,
+    "output_tokens": 4027,
+    "api_call_count": 6,
+    "subagent_tokens": {
+      "input_tokens": 22,
+      "cache_creation_tokens": 145172,
+      "cache_read_tokens": 723534,
+      "output_tokens": 9600,
+      "api_call_count": 11
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 53,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 53,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
