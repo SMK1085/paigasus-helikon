@@ -84,7 +84,8 @@ fn model(server: &MockServer) -> LiteLlmModel {
 /// `CreateChatCompletionStreamResponse` (async-openai 0.43). LiteLLM passes
 /// the chunks of an OpenAI-compatible server through without change (SMA-547).
 /// The `data:` framing and the `[DONE]` terminator follow the capture
-/// `tests/provider-stream-conformance/fixtures/litellm/zero_arg_tool_call.raw`.
+/// `tests/provider-stream-conformance/fixtures/litellm/zero_arg_tool_call.raw`
+/// and the fixture `tests/fixtures/text_then_trailing_usage.txt` of this crate.
 /// No LiteLLM capture sends content and usage in one chunk. In that capture
 /// the usage chunk carries `"choices":[{"index":0,"delta":{}}]`. The shape
 /// here comes from an OpenAI-compatible server. The envelope values (`id`

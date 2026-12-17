@@ -162,7 +162,7 @@ impl Model for LiteLlmModel {
                 match next {
                     None => {
                         for ev in translator.finish() {
-                            // The consumer may cancel between two items of one batch.
+                            // No item after cancellation, also inside one batch (SMA-899).
                             if cancel.is_cancelled() {
                                 return;
                             }
@@ -177,7 +177,7 @@ impl Model for LiteLlmModel {
                     Some(Ok(event)) => {
                         if event.data == "[DONE]" {
                             for ev in translator.finish() {
-                                // The consumer may cancel between two items of one batch.
+                                // No item after cancellation, also inside one batch (SMA-899).
                                 if cancel.is_cancelled() {
                                     return;
                                 }
@@ -218,7 +218,7 @@ impl Model for LiteLlmModel {
                             return;
                         }
                         for ev in translator.consume(chunk) {
-                            // The consumer may cancel between two items of one batch.
+                            // No item after cancellation, also inside one batch (SMA-899).
                             if cancel.is_cancelled() {
                                 return;
                             }
