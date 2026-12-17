@@ -1,0 +1,18 @@
+{
+  "tool_use_id": "toolu_017AU2WJjfAyCDQoz54nTDY1",
+  "agent_id": "af5e4db865a813691",
+  "subagent_type": "general-purpose",
+  "task_description": "Bind probe proxy to loopback",
+  "files": [
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/README.md"
+  ],
+  "token_usage": {
+    "input_tokens": 10,
+    "cache_creation_tokens": 74174,
+    "cache_read_tokens": 278621,
+    "output_tokens": 2320,
+    "api_call_count": 5
+  },
+  "started_at": "2026-12-18T00:24:52.017353+01:00",
+  "completed_at": "2026-12-18T00:25:07.021694+01:00"
+}
