@@ -270,6 +270,18 @@ app_fenced "${p1}" bash 'cargo install paigasus-helikon-cli --version 0.3.0'
 expect "cargo-install-version" "${fixture}" 1 A "${book}/concepts/p1.md:${LAST_LINE}"
 
 make_fixture "${fixture}"
+app_fenced "${p1}" toml 'paigasus-helikon.version = "0.14"'
+expect "toml-pin-dotted-key" "${fixture}" 1 A "${book}/concepts/p1.md:${LAST_LINE}"
+
+make_fixture "${fixture}"
+app_fenced "${p1}" bash 'cargo add paigasus-helikon@=0.14'
+expect "cargo-add-at-operator" "${fixture}" 1 A "${book}/concepts/p1.md:${LAST_LINE}"
+
+make_fixture "${fixture}"
+app_fenced "${p1}" bash 'cargo install mdbook --version 0.4.40'
+expect "third-party-install-version-ok" "${fixture}" 0
+
+make_fixture "${fixture}"
 app_fenced "${readme}" bash 'cargo add paigasus-helikon@0.14'
 expect "readme-pin" "${fixture}" 1 A "README.md:${LAST_LINE}"
 
@@ -397,6 +409,18 @@ rep "${readme}" '`beta`.' '`beta` and `gamma`.'
 expect "feature-multiline-array" "${fixture}" 0
 del_line "${wl}" '| `gamma` |'
 expect "feature-multiline-array-missing-row" "${fixture}" 1 B "${book}/getting-started/workspace-layout.md:0"
+
+# Two features with an empty list are not aliases of each other. `m2` is
+# missing from one prose list only, so there is exactly one finding.
+make_fixture "${fixture}"
+printf 'm1 = []\nm2 = []\n' >> "${ftoml}"
+for f in "${wl}" "${cm}" "${frd}"; do
+  ins_after "${f}" '| `beta` |' '| `m1` | `m1` |'
+  ins_after "${f}" '| `m1` |' '| `m2` | `m2` |'
+done
+rep "${intro}" '`beta`.' '`beta`, `m1` and `m2`.'
+rep "${readme}" '`beta`.' '`beta` and `m1`.'
+expect "empty-list-features-not-aliases" "${fixture}" 1 B "README.md:0"
 
 # A second table in the same section does not read its header as an item.
 make_fixture "${fixture}"

@@ -19,10 +19,16 @@
 # `strip_fences`, `section_lines`, `book_files`).
 #
 # Known gaps (see docs/runbooks/ci-architecture.md):
-#   - Rule A does not find an inline table that a line break splits.
+#   - Rule A does not find a multi-line inline TOML table.
 #   - Rule D does not find "both", "the other two" or "all four".
 #   - Rule D does not find a count that a line break splits.
+#   - Rule D does not find a count in inline code, for example `21` crates.
+#   - Rule D also flags a number before a listed noun that is not a count
+#     (for example "edition 2024 crates"). Reword the sentence.
 #   - Rules B and C check presence only: a duplicate list item is not flagged.
+#   - A closing fence line with an info string closes a fence.
+#   - A four-backtick fence around a three-backtick example is not supported
+#     (the fence length is ignored).
 #
 # Each finding is one line:  [<rule>] <file>:<line>: <problem> — <fix>
 # The check prints every finding before it exits.
@@ -147,9 +153,10 @@ fi
 
 # --- Rule A: no Helikon version pins -----------------------------------------
 
-re_a_toml='(^|[^[:alnum:]_-])paigasus-helikon[-a-z]*[[:space:]]*=[[:space:]]*("|\{[^}]*version)'
+re_a_toml='(^|[^[:alnum:]_-])paigasus-helikon[-a-z]*[[:space:]]*(\.version)?[[:space:]]*=[[:space:]]*("|\{[^}]*version)'
 re_a_header='\[(dev-|build-)?dependencies\.paigasus-helikon[-a-z]*\]'
-re_a_cargo='paigasus-helikon[-a-z]*@[0-9]|--vers(ion)?'
+re_a_cargo='paigasus-helikon[-a-z]*@[=^~]?[0-9]'
+re_a_flag='--vers(ion)?'
 
 rule_a() {
   local file="$1" n
@@ -157,6 +164,9 @@ rule_a() {
     grep -nE "$re_a_toml" "$file" || true
     grep -nE "$re_a_header" "$file" || true
     grep -nE 'cargo (add|install)' "$file" | grep -E "$re_a_cargo" || true
+    # A version flag is a pin only when the line names a Helikon crate.
+    grep -nE 'cargo (add|install)' "$file" | grep -E 'paigasus-helikon' \
+      | grep -E -e "$re_a_flag" || true
   } | cut -d: -f1 | LC_ALL=C sort -un | while IFS= read -r n; do
     finding A "$file" "$n" "hardcoded Helikon version" \
       "use 'cargo add <crate>' with no version (the reader gets the current release)"
@@ -260,10 +270,11 @@ facade_features() {
 }
 
 # facade_aliases: "<alias> <target>" for a public key whose value list equals
-# the list of an earlier public key.
+# the list of an earlier public key. An empty list `[]` is never an alias.
 facade_aliases() {
   facade_table | awk -F'\t' '
     $1 == "default" || $1 ~ /^_/ { next }
+    $2 == "[]" { next }
     { if ($2 in first) print $1, first[$2]; else first[$2] = $1 }
   '
 }
@@ -345,7 +356,7 @@ check_list() {
   while IFS= read -r name; do
     [[ -n "$name" ]] || continue
     finding "$tag" "$file" 0 "$noun '$name' is missing from the section '$heading'" \
-      "add a $form for '$name'"
+      "add ${form//NAME/$name}"
   done < "$tmp/missing"
   if [[ "$extras" -eq 1 ]]; then
     awk -F'\t' '
@@ -374,15 +385,15 @@ elif [[ ! -s "$tmp/pub_features" ]]; then
     "restore the table or update scripts/check-book-sync.sh"
 else
   check_list B docs/book/src/getting-started/workspace-layout.md "## The facade" \
-    table "$tmp/req_features" "$tmp/pub_features" 1 feature "row"
+    table "$tmp/req_features" "$tmp/pub_features" 1 feature "a row that has \`NAME\` in its first cell"
   check_list B docs/book/src/reference/crates.md "## Facade feature → re-export map" \
-    table "$tmp/req_features" "$tmp/pub_features" 1 feature "row"
+    table "$tmp/req_features" "$tmp/pub_features" 1 feature "a row that has \`NAME\` in its first cell"
   check_list B crates/paigasus-helikon/README.md "## Install" \
-    table "$tmp/req_features" "$tmp/pub_features" 1 feature "row"
+    table "$tmp/req_features" "$tmp/pub_features" 1 feature "a row that has \`NAME\` in its first cell"
   check_list B docs/book/src/introduction.md "## What's here" \
-    prose "$tmp/req_features" "$tmp/pub_features" 0 feature "mention (in backticks)"
+    prose "$tmp/req_features" "$tmp/pub_features" 0 feature "a mention of \`NAME\` in backticks"
   check_list B README.md "## Install" \
-    prose "$tmp/req_features" "$tmp/pub_features" 0 feature "mention (in backticks)"
+    prose "$tmp/req_features" "$tmp/pub_features" 0 feature "a mention of \`NAME\` in backticks"
 fi
 
 # Rule C
@@ -392,11 +403,11 @@ if [[ ! -s "$tmp/crates" ]]; then
     "run the check from the repository root"
 else
   check_list C docs/book/src/reference/crates.md "## Crate table" \
-    crate-table "$tmp/crates" "$tmp/crates" 1 crate "row"
+    crate-table "$tmp/crates" "$tmp/crates" 1 crate "a row whose first cell starts with [\`NAME\`](…)"
   check_list C docs/book/src/getting-started/workspace-layout.md "## Published crates" \
-    bullet "$tmp/crates" "$tmp/crates" 1 crate "bullet"
+    bullet "$tmp/crates" "$tmp/crates" 1 crate "a bullet that starts with - \`NAME\`"
   check_list C docs/book/src/reference/api-docs.md "## Published crates" \
-    bullet-link "$tmp/crates" "$tmp/crates" 1 crate "bullet"
+    bullet-link "$tmp/crates" "$tmp/crates" 1 crate "a bullet that starts with - [\`NAME\`](…)"
 fi
 
 # --- result -----------------------------------------------------------------
