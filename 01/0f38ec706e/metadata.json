@@ -1,0 +1,55 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "010f38ec706e",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-958-capture-a-stream-with-a-multi-item-batch-for",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/README.md",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/capture.sh",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/capture2.sh",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/capture3.sh",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/capture4.sh",
+    "docs/superpowers/specs/2026-12-17-sma-958-cancel-on-item-captures-design.md",
+    "tests/provider-stream-conformance/src/lib.rs",
+    "tests/provider-stream-conformance/tests/conformance.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/01/0f38ec706e/0/metadata.json",
+      "transcript": "/01/0f38ec706e/0/full.jsonl",
+      "compact_transcript": "/01/0f38ec706e/0/transcript.jsonl",
+      "content_hash": "/01/0f38ec706e/0/content_hash.txt",
+      "prompt": "/01/0f38ec706e/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 24,
+    "cache_creation_tokens": 151833,
+    "cache_read_tokens": 3373988,
+    "output_tokens": 6874,
+    "api_call_count": 12,
+    "subagent_tokens": {
+      "input_tokens": 96,
+      "cache_creation_tokens": 371629,
+      "cache_read_tokens": 4536011,
+      "output_tokens": 28064,
+      "api_call_count": 48
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 123,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 259,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
