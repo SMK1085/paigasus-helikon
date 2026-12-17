@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "a398da499a77",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-958-capture-a-stream-with-a-multi-item-batch-for",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "tests/provider-stream-conformance/src/lib.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/a3/98da499a77/0/metadata.json",
+      "transcript": "/a3/98da499a77/0/full.jsonl",
+      "compact_transcript": "/a3/98da499a77/0/transcript.jsonl",
+      "content_hash": "/a3/98da499a77/0/content_hash.txt",
+      "prompt": "/a3/98da499a77/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 17094,
+    "cache_read_tokens": 2404649,
+    "output_tokens": 4083,
+    "api_call_count": 8,
+    "subagent_tokens": {
+      "input_tokens": 22,
+      "cache_creation_tokens": 84515,
+      "cache_read_tokens": 774617,
+      "output_tokens": 4869,
+      "api_call_count": 11
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 95,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 231,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
