@@ -6,8 +6,11 @@
 //!
 //! eval "$(aws configure export-credentials --profile maip-dev-admin --format env)"
 //! AWS_REGION=eu-central-1 PROBE_MODEL=eu.anthropic.claude-sonnet-5-5 PROBE_N=30 \
-//! PROBE_SHAPES=AR PROBE_VARIANTS=V0,VN [PROBE_THINKING=1|adaptive] \
+//! PROBE_SHAPES=AR PROBE_VARIANTS=V0,VN \
 //! cargo test -p paigasus-helikon-providers-bedrock --test probe_sma847 -- --ignored --nocapture
+//!
+//! To turn on extended thinking, also set `PROBE_THINKING=1` (enabled) or
+//! `PROBE_THINKING=adaptive` (adaptive) in the same command.
 //!
 //! Delete the copy afterwards.
 //!
