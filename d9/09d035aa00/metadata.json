@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "d909d035aa00",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-945-openai-responses-maps-responsecompleted-with",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-openai/src/backend/responses.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/d9/09d035aa00/0/metadata.json",
+      "transcript": "/d9/09d035aa00/0/full.jsonl",
+      "compact_transcript": "/d9/09d035aa00/0/transcript.jsonl",
+      "content_hash": "/d9/09d035aa00/0/content_hash.txt",
+      "prompt": "/d9/09d035aa00/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 74,
+    "cache_creation_tokens": 328408,
+    "cache_read_tokens": 4507660,
+    "output_tokens": 30244,
+    "api_call_count": 32,
+    "subagent_tokens": {
+      "input_tokens": 120,
+      "cache_creation_tokens": 224507,
+      "cache_read_tokens": 6410822,
+      "output_tokens": 59855,
+      "api_call_count": 59
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 12,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 12,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
