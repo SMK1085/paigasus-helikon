@@ -1,0 +1,219 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "f95bca4d7098",
+  "session_id": "e180e2cc-d581-4afc-88c8-2c7ad7fff098",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-17T23:11:12.727745Z",
+  "branch": "feature/sma-958-capture-a-stream-with-a-multi-item-batch-for",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/README.md",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/capture.sh",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/capture2.sh",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/capture3.sh",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/capture4.sh",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/lib.sh",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/litellm_config.yaml",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/litellm_config_r3.yaml",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/requests/anthropic_structured_json_object.json",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/requests/anthropic_structured_zero_props.json",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/requests/litellm_gemini_parallel_two_tools.json",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/requests/litellm_gemini_parallel_two_zero_arg.json",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/requests/litellm_gemini_zero_arg_forced.json",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/requests/openai_chat_41mini_parallel_two_zero_arg.json",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/requests/openai_chat_parallel_two_tools.json",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/requests/openai_chat_parallel_two_zero_arg.json",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/requests/openai_chat_zero_arg_auto.json",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/requests/r2_litellm_gemini_reasoning_text.json",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/requests/r2_litellm_gemini_reasoning_tool.json",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/requests/r2_litellm_gemini_text_then_tool.json",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/requests/r2_openai_4omini_parallel_two_tools.json",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/requests/r2_openai_gpt5_parallel_two_zero_arg.json",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/requests/r2_openai_gpt5_text_then_tool.json",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/requests/r3_litellm_anthropic_structured_zero_props.json",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/requests/r3_litellm_anthropic_thinking_text.json",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/requests/r3_openai_gpt_54_mini_parallel_two_zero_arg.json",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/requests/r3_openai_gpt_54_mini_zero_arg_forced.json",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/requests/r3_openai_gpt_55_parallel_two_zero_arg.json",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/requests/r3_openai_gpt_55_zero_arg_forced.json",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/requests/r4_openai_gpt_54_mini_text_only.json",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/requests/r4_openai_gpt_54_mini_text_then_tool.json",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/requests/r4_openai_gpt_55_text_only.json",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/requests/r4_openai_gpt_55_text_then_tool.json",
+    "docs/superpowers/probes/2026-12-17-sma-958-cancel-on-item-probes/summ.py",
+    "tests/provider-stream-conformance/src/declines.rs",
+    "tests/provider-stream-conformance/src/lib.rs",
+    "tests/provider-stream-conformance/tests/conformance.rs"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-5",
+  "turn_id": "3b9fffaad118",
+  "checkpoint_transcript_start": 1528,
+  "transcript_lines_at_start": 1528,
+  "compact_transcript_start": 165,
+  "token_usage": {
+    "input_tokens": 22,
+    "cache_creation_tokens": 15686,
+    "cache_read_tokens": 3786056,
+    "output_tokens": 5641,
+    "api_call_count": 11,
+    "subagent_tokens": {
+      "input_tokens": 38,
+      "cache_creation_tokens": 222885,
+      "cache_read_tokens": 1259328,
+      "output_tokens": 16473,
+      "api_call_count": 18
+    },
+    "subagent_tokens_complete": true
+  },
+  "session_token_usage": {
+    "input_tokens": 232,
+    "cache_creation_tokens": 330349,
+    "cache_read_tokens": 26353736,
+    "output_tokens": 92692,
+    "api_call_count": 110,
+    "subagent_tokens": {
+      "input_tokens": 314,
+      "cache_creation_tokens": 1299478,
+      "cache_read_tokens": 17346991,
+      "output_tokens": 140619,
+      "api_call_count": 154
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 115,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 251,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "prompt-skill-claude-code-feature-pipeline-2026-12-17T22:07:33.044818Z",
+      "event_type": "prompt_invocation",
+      "skill": {
+        "name": "feature-pipeline"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "prompt_slash_command",
+        "confidence": "explicit"
+      },
+      "turn_id": "6f4b25d2ee30",
+      "timestamp": "2026-12-17T22:07:33.044818Z",
+      "native": {
+        "command": "/feature-pipeline"
+      },
+      "collapse": {
+        "target": "user_message",
+        "label": "/feature-pipeline",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01Qaa8NzDVWYMUeycAdDhPbN",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:brainstorming"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "5b8111492b08",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 342,
+        "end": 343,
+        "entry_ids": [
+          "60c53e89-e7ee-488c-879a-02b80afeebd9"
+        ],
+        "tool_use_id": "toolu_01Qaa8NzDVWYMUeycAdDhPbN"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01Qaa8NzDVWYMUeycAdDhPbN"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:brainstorming",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01DFGCjHr1h1U5YL2gEdbgEb",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:writing-plans"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "d5a0849877d8",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 1090,
+        "end": 1091,
+        "entry_ids": [
+          "07454258-620c-4b8b-8fbc-ddb30f708e14"
+        ],
+        "tool_use_id": "toolu_01DFGCjHr1h1U5YL2gEdbgEb"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01DFGCjHr1h1U5YL2gEdbgEb"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:writing-plans",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01PsVMABpXNdB3x2sm5Hh3Re",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:subagent-driven-development"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "cd2d67b9d4eb",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 1172,
+        "end": 1173,
+        "entry_ids": [
+          "db070fdb-c75a-40b9-a58a-28c2007937ce"
+        ],
+        "tool_use_id": "toolu_01PsVMABpXNdB3x2sm5Hh3Re"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01PsVMABpXNdB3x2sm5Hh3Re"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:subagent-driven-development",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 25
+  }
+}
