@@ -1,0 +1,1 @@
+{"stream":true,"stream_options":{"include_usage":true},"model":"batch-ollama","messages":[{"role":"user","content":"What is 2+2? Answer with one word."}]}

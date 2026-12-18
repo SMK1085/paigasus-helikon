@@ -2428,8 +2428,8 @@ mod openai_chat {
 ///
 /// Every envelope shape below is transcribed from a fixture committed in
 /// `crates/paigasus-helikon-providers-litellm/tests/fixtures/`, cited on the
-/// helper that builds it. The one exception is the last bullet. It names a
-/// capture that this test crate owns:
+/// helper that builds it. The exceptions are the last two bullets. They name
+/// captures that this test crate owns:
 ///
 /// - `text_then_trailing_usage.txt` — CAPTURED with named reconstructed
 ///   parts, from LiteLLM 1.97.0 with a keyless `mock_response` (SMA-451,
@@ -2461,6 +2461,13 @@ mod openai_chat {
 ///   — CAPTURED (LiteLLM 1.98.0 proxy, 2026-11-24). `ZeroArgToolCallCleanStop`
 ///   sends all six `data:` values byte for byte ([`ZERO_ARG_CHUNKS`]). The
 ///   request and the proxy config sit next to it.
+/// - `tests/provider-stream-conformance/fixtures/litellm/reasoning_parallel_tools.raw`
+///   — CAPTURED (LiteLLM 1.98.0 proxy over Ollama 0.40.24, 2026-12-18).
+///   `ReasoningCleanStop`, `ParallelToolCallCleanStop` and `CancelOnItem` send
+///   all 137 frames byte for byte ([`REASONING_PARALLEL_RAW`]). The capture has
+///   133 reasoning chunks and then one chunk with two tool calls. It has no
+///   text, so this subject covers no text run after reasoning. The request and
+///   the proxy config sit next to it.
 ///
 /// `unknown_finish_reason.txt` (HAND-AUTHORED) was read but contributes no
 /// shape this module needs: this subject serves only `Stop` and `ToolCalls`
@@ -2488,9 +2495,9 @@ mod openai_chat {
 /// continues on to a `"tool_calls"` finish chunk and trailing usage, but this
 /// subject's script stops right after the three tool-call deltas — see
 /// `openai_chat`'s module doc for the full reasoning (same shape, same fix,
-/// same file). As in every other scenario in this module, `id`/`created`/
-/// `model` are this module's fixed constants rather than the capture's
-/// literal values, and `TOOL_CALL_ID` stands in for the capture's literal
+/// same file). As in every scenario that does not send a capture,
+/// `id`/`created`/`model` are this module's fixed constants rather than the
+/// capture's literal values, and `TOOL_CALL_ID` stands in for the capture's literal
 /// tool-call id; unlike `openai_chat`'s version of this same scenario,
 /// this module's `tool_call_start` keeps the capture's `"role":"assistant"`
 /// key.
@@ -2504,7 +2511,8 @@ mod openai_chat {
 /// delta for one call to the same `call_id` via
 /// `self.tool_calls.get(&Key::Index(0))` alone — the `Key::Index`/`Key::Id`
 /// boundary that `ChatTranslator::canonicalize` exists to unify never arises
-/// from these specific bytes.
+/// from these specific bytes. The same holds for `reasoning_parallel_tools.raw`:
+/// each call comes whole in one chunk, with its `id` and its `index`.
 ///
 /// Confirmed by mutation while registering this subject: temporarily
 /// stubbing `canonicalize` into an identity function left `litellm::conforms`
@@ -2513,7 +2521,7 @@ mod openai_chat {
 /// module — most directly
 /// `stream::tests::dual_key_call_emits_at_most_one_name_mid_stream`, which
 /// observes exactly the pre-SMA-550 shape (two name-carrying deltas for one
-/// `call_id`) that neither of this subject's tool scenarios can reproduce.
+/// `call_id`) that none of this subject's tool scenarios can reproduce.
 ///
 /// So: read this subject's `conforms` test as confirming the translator
 /// behaves correctly on the wire shapes this module scripts from the sources
@@ -2527,19 +2535,19 @@ mod litellm {
     use super::*;
     use paigasus_helikon_providers_litellm::LiteLlmModel;
 
-    /// `id` on every scripted chunk. Not claimed to match any real LiteLLM id
+    /// `id` on every chunk that this module builds. Not claimed to match any real LiteLLM id
     /// format — nothing under test inspects it — fixed purely so failure
     /// output is stable and greppable.
     const RESPONSE_ID: &str = "chatcmpl-conformance";
 
-    /// `model` on every scripted chunk, and the model alias `build_model_against`
+    /// `model` on every chunk that this module builds, and the model alias `build_model_against`
     /// requests. Matches the alias the task brief specifies.
     const MODEL_ID: &str = "prod-fast";
 
-    /// The tool name every tool-call fixture declares.
+    /// The tool name of every tool-call fixture except the zero-argument capture.
     const TOOL_NAME: &str = "get_weather";
 
-    /// `id` for the single tool call in the tool fixtures. Fixed for the same
+    /// `id` for the single tool call in the chunks that this module builds. Fixed for the same
     /// reason as [`RESPONSE_ID`].
     const TOOL_CALL_ID: &str = "call_conformance_0";
 
@@ -2721,10 +2729,44 @@ mod litellm {
         format!("data: {payload}\n\n").into_bytes()
     }
 
+    /// The whole reasoning and parallel-calls capture, to serve and to check
+    /// the script against. See `reasoning_parallel_script_is_the_capture` for
+    /// the provenance.
+    const REASONING_PARALLEL_RAW: &[u8] =
+        include_bytes!("../fixtures/litellm/reasoning_parallel_tools.raw");
+
+    /// The two calls of [`REASONING_PARALLEL_RAW`], in wire order. The model
+    /// writes the arguments as `{"city": "Berlin"}`, with a space after the colon.
+    const REASONING_PARALLEL_CALLS: &[ExpectedCall] = &[
+        ExpectedCall {
+            name: "get_weather",
+            args: r#"{"city": "Berlin"}"#,
+        },
+        ExpectedCall {
+            name: "get_weather",
+            args: r#"{"city": "Paris"}"#,
+        },
+    ];
+
+    /// The frames of a captured body. Each frame ends after its `\n\n`, and
+    /// keeps the delimiter, so the frames join back to the same bytes.
+    fn captured_frames(raw: &[u8]) -> Vec<Vec<u8>> {
+        let mut frames = Vec::new();
+        let mut start = 0;
+        for end in 2..=raw.len() {
+            if &raw[end - 2..end] == b"\n\n" {
+                frames.push(raw[start..end].to_vec());
+                start = end;
+            }
+        }
+        assert_eq!(start, raw.len(), "the capture ends with a blank line");
+        frames
+    }
+
     /// The scripted response for one scenario.
     ///
     /// Returns `None` for `ThinkingToolCallCleanStop`, which this subject
-    /// declines, and for the scenarios that it has no capture for (uncaptured).
+    /// declines.
     fn script(scenario: Scenario) -> Option<Script> {
         // The two-delta opening every text scenario shares, matching
         // `text_then_trailing_usage.txt`'s two content chunks (the second
@@ -2746,8 +2788,17 @@ mod litellm {
         };
 
         let (chunks, gate_after, ending) = match scenario {
-            // Not served: see the reason in `stream`.
-            Scenario::CancelOnItem => return None,
+            // The capture of `fixtures/litellm/reasoning_parallel_tools.raw`
+            // (see `reasoning_parallel_script_is_the_capture`). The chunk at
+            // index 133 gives both calls in one event. The gate holds back
+            // every chunk after it, so the stop reason (chunk 134) is behind
+            // the gate. `gate_after` is the literal 134, and a guard test finds
+            // the chunk by its bytes.
+            Scenario::CancelOnItem => (
+                captured_frames(REASONING_PARALLEL_RAW),
+                Some(134),
+                Ending::Clean,
+            ),
             // Full stream: deltas, stop reason, then usage AFTER it, then
             // [DONE] and a clean end of body — the order the
             // `text_then_trailing_usage.txt` capture shows (SMA-451 design,
@@ -2837,10 +2888,16 @@ mod litellm {
             }
             // Declined — the scenario serves an anthropic thinking block.
             Scenario::ThinkingToolCallCleanStop => return None,
-            // Not served — see the reason in `stream`.
-            Scenario::ReasoningCleanStop => return None,
-            // Not served — see the reason in `stream`.
-            Scenario::ParallelToolCallCleanStop => return None,
+            // The same capture, sent whole. It has 133 reasoning chunks, then
+            // the two calls (SMA-858). No chunk has text.
+            Scenario::ReasoningCleanStop => {
+                (captured_frames(REASONING_PARALLEL_RAW), None, Ending::Clean)
+            }
+            // The same capture, sent whole. The two calls come in one chunk,
+            // each with its own id, name and arguments (SMA-859).
+            Scenario::ParallelToolCallCleanStop => {
+                (captured_frames(REASONING_PARALLEL_RAW), None, Ending::Clean)
+            }
             // `fixtures/litellm/zero_arg_tool_call.raw`, CAPTURED from a
             // LiteLLM 1.98.0 proxy (`ghcr.io/berriai/litellm@sha256:3a1980074ff2ac13883e0ffee1bebec345d8addd004be251079cee173b0e8305`)
             // on `/v1/chat/completions`, 2026-11-24 20:59:06 UTC. The wire
@@ -2874,9 +2931,9 @@ mod litellm {
 
     /// The request driven through `Model::invoke`.
     ///
-    /// Carries a tool definition for both tool scenarios so the exchange is
-    /// coherent — a response returning `tool_calls` for a request that
-    /// offered no tools would not be a coherent exchange.
+    /// Carries a tool definition for each scenario that serves tool calls, so
+    /// the exchange is coherent — a response returning `tool_calls` for a
+    /// request that offered no tools would not be a coherent exchange.
     fn request(scenario: Scenario) -> ModelRequest {
         let mut req = ModelRequest::new();
         req.messages = vec![Item::UserMessage {
@@ -2891,6 +2948,29 @@ mod litellm {
             req.tools = vec![ToolDef::new(
                 TOOL_NAME,
                 "Look up the current weather for a city.",
+                json!({
+                    "type": "object",
+                    "properties": { "city": { "type": "string" } },
+                    "required": ["city"]
+                }),
+            )];
+        }
+        if matches!(
+            scenario,
+            Scenario::CancelOnItem
+                | Scenario::ReasoningCleanStop
+                | Scenario::ParallelToolCallCleanStop
+        ) {
+            // The tool and the user message of the capture's request, with no
+            // `tool_choice`.
+            req.messages = vec![Item::UserMessage {
+                content: vec![ContentPart::Text {
+                    text: "Get the weather in Berlin and the weather in Paris.".into(),
+                }],
+            }];
+            req.tools = vec![ToolDef::new(
+                TOOL_NAME,
+                "Get the current weather for a city.",
                 json!({
                     "type": "object",
                     "properties": { "city": { "type": "string" } },
@@ -2953,11 +3033,17 @@ mod litellm {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
-                // Not served: see the reason in `stream`.
+                // A cancelled stream must withhold `Finish`, so the harness
+                // requires `None` here.
                 Scenario::CancelOnItem => None,
+                // The wire sends `stop` after the calls, not `tool_calls`. Core
+                // permits tool calls with `Stop` (`FinishReason::Stop` in
+                // `crates/paigasus-helikon-core/src/model.rs`).
                 Scenario::CleanStop
                 | Scenario::TruncatedAfterStopReason
-                | Scenario::ErrorAfterTerminalEvent => Some(FinishReason::Stop),
+                | Scenario::ErrorAfterTerminalEvent
+                | Scenario::ReasoningCleanStop
+                | Scenario::ParallelToolCallCleanStop => Some(FinishReason::Stop),
                 Scenario::ToolCallCleanStop | Scenario::ZeroArgToolCallCleanStop => {
                     Some(FinishReason::ToolCalls)
                 }
@@ -2970,50 +3056,43 @@ mod litellm {
                 | Scenario::CancelMidGeneration
                 | Scenario::CancelAfterStopReason
                 | Scenario::FragmentedToolName
-                | Scenario::ThinkingToolCallCleanStop
-                | Scenario::ReasoningCleanStop
-                | Scenario::ParallelToolCallCleanStop => None,
+                | Scenario::ThinkingToolCallCleanStop => None,
             }
         }
 
-        fn fixture_channel_order(&self, _scenario: Scenario) -> Option<&'static [Channel]> {
-            // This subject serves no scenario whose channel order the harness
-            // checks, so it makes no claim.
-            None
+        fn fixture_channel_order(&self, scenario: Scenario) -> Option<&'static [Channel]> {
+            match scenario {
+                // The capture has reasoning and then tool calls. It has no
+                // text, so this subject covers no text run after reasoning
+                // (SMA-858).
+                Scenario::ReasoningCleanStop => Some(&[Channel::Reasoning, Channel::Tool]),
+                // No other scenario has a channel order that the harness checks.
+                _ => None,
+            }
         }
 
         fn fixture_calls(&self, scenario: Scenario) -> &'static [ExpectedCall] {
             match scenario {
                 // The one call of the zero-argument capture.
                 Scenario::ZeroArgToolCallCleanStop => ZERO_ARG_CALLS,
+                // The two calls of the reasoning capture.
+                Scenario::ReasoningCleanStop | Scenario::ParallelToolCallCleanStop => {
+                    REASONING_PARALLEL_CALLS
+                }
                 _ => &[],
             }
         }
 
         fn cancel_trigger(&self) -> Option<CancelTrigger> {
-            // The subject does not serve `CancelOnItem`.
-            None
+            // The trigger is the Berlin call, the first named call. The follower
+            // is the Paris call. Both come in the same chunk, so the loop gives
+            // two items from one upstream event (SMA-899).
+            Some(CancelTrigger::FirstNamedToolCall)
         }
 
         async fn stream(&self, scenario: Scenario, cancel: CancellationToken) -> Outcome {
-            // This loop can give two or more items from one upstream event, but
-            // no probed backend gave such a batch through LiteLLM 1.98.0
-            // (SMA-958, SMA-961).
-            if scenario == Scenario::CancelOnItem {
-                return Outcome::Uncaptured("no probed backend gave two items from one chunk");
-            }
             if scenario == Scenario::ThinkingToolCallCleanStop {
                 return Outcome::Declined("the scenario serves an anthropic thinking block");
-            }
-            // A reasoning stream can occur on this wire, but no capture of one
-            // exists (SMA-858).
-            if scenario == Scenario::ReasoningCleanStop {
-                return Outcome::Uncaptured("no captured reasoning stream");
-            }
-            // Parallel tool calls can occur on this wire, but no capture of
-            // them exists (SMA-859).
-            if scenario == Scenario::ParallelToolCallCleanStop {
-                return Outcome::Uncaptured("no captured parallel tool-call stream");
             }
 
             let script =
@@ -3119,6 +3198,82 @@ mod litellm {
         let script = script(Scenario::ZeroArgToolCallCleanStop).expect("served");
         assert_eq!(script.chunks.len(), 6);
         assert_eq!(script.chunks.concat(), ZERO_ARG_RAW);
+    }
+
+    /// The script is the capture, byte for byte.
+    ///
+    /// Provenance: CAPTURED from the LiteLLM 1.98.0 proxy
+    /// `ghcr.io/berriai/litellm@sha256:3a1980074ff2ac13883e0ffee1bebec345d8addd004be251079cee173b0e8305`
+    /// at `/v1/chat/completions`. The wire `model` is the proxy alias
+    /// `batch-ollama`. The upstream is `ollama_chat/lfm2.5-thinking:1.2b`
+    /// (model id `95bd9d45385f`) on Ollama 0.40.24, image digest
+    /// `sha256:f9a92abdf334d4b28a0f4549ba42b155382ed8cfb154e9a88411daa61fad8c60`.
+    /// The capture ran on 2026-12-18 at 21:34:32 UTC. The file is 26452 bytes
+    /// and has 137 frames. Its SHA-256 is
+    /// `55472fb3e3d211069bde327b3975bae58bb82f006879616731c3c17a27bcf6a0`.
+    /// The request is
+    /// `tests/provider-stream-conformance/fixtures/litellm/reasoning_parallel_tools.request.json`.
+    /// The proxy config is
+    /// `tests/provider-stream-conformance/fixtures/litellm/reasoning_parallel_tools.litellm_config.yaml`.
+    /// Finding: 133 chunks carry `reasoning_content` only. One chunk carries
+    /// both calls. Then come a chunk with `finish_reason: "stop"`, a usage
+    /// chunk and `[DONE]`. No chunk carries text.
+    ///
+    /// The subject requests the model `prod-fast` and sends no `seed`. The
+    /// suite does not read the request body. The SHA-256 is a record, and no
+    /// test checks it.
+    ///
+    /// Removed: nothing. Added: nothing. Changed: nothing.
+    #[test]
+    fn reasoning_parallel_script_is_the_capture() {
+        assert_eq!(REASONING_PARALLEL_RAW.len(), 26452);
+        for scenario in [
+            Scenario::CancelOnItem,
+            Scenario::ReasoningCleanStop,
+            Scenario::ParallelToolCallCleanStop,
+        ] {
+            let script = script(scenario).expect("served");
+            assert_eq!(script.ending, Ending::Clean);
+            assert_eq!(script.chunks.concat(), REASONING_PARALLEL_RAW);
+            assert_eq!(script.chunks.len(), 137);
+            for chunk in &script.chunks {
+                assert!(chunk.starts_with(b"data: "));
+                let first_blank = chunk.windows(2).position(|w| w == b"\n\n");
+                assert_eq!(first_blank, Some(chunk.len() - 2));
+            }
+            for chunk in &script.chunks[..133] {
+                assert!(contains(chunk, b"\"reasoning_content\":\""));
+            }
+            assert_eq!(script.chunks[136], b"data: [DONE]\n\n");
+        }
+    }
+
+    /// The gate of `CancelOnItem` sits right after the chunk with both calls.
+    #[test]
+    fn cancel_on_item_script_gates_after_the_trigger_chunk() {
+        let gated = script(Scenario::CancelOnItem).expect("served");
+        let i = gated
+            .chunks
+            .iter()
+            .position(|c| contains(c, b"\"tool_calls\""))
+            .expect("the trigger's chunk is in the script");
+        assert_eq!(gated.gate_after, Some(i + 1));
+        assert!(contains(&gated.chunks[i], b"Berlin"));
+        assert!(contains(&gated.chunks[i], b"Paris"));
+    }
+
+    /// The captured stop reason is behind the gate, in chunk 134.
+    #[test]
+    fn captured_stop_reason_is_behind_the_gate() {
+        let gated = script(Scenario::CancelOnItem).expect("served");
+        let at: Vec<usize> = gated
+            .chunks
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| contains(c, FINISH_REASON_MARKER))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(at, [134]);
     }
 
     /// `ErrorAfterTerminalEvent` sends the `CleanStop` bytes and then aborts.
