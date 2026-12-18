@@ -1,0 +1,40 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "6b85194a57b0",
+  "session_id": "23649e21-708c-4536-93b6-3d6db70ccafc",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-18T23:38:13.695012Z",
+  "branch": "feature/sma-964-the-command-guard-reads-2devnull-inside-as-a",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-19-sma-964-redirect-target-closer-design.md"
+  ],
+  "agent": "Claude Code",
+  "model": "",
+  "turn_id": "fc9061168da5",
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "prompt-skill-claude-code-feature-pipeline-2026-12-18T23:35:55.942653Z",
+      "event_type": "prompt_invocation",
+      "skill": {
+        "name": "feature-pipeline"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "prompt_slash_command",
+        "confidence": "explicit"
+      },
+      "turn_id": "fc9061168da5",
+      "timestamp": "2026-12-18T23:35:55.942653Z",
+      "native": {
+        "command": "/feature-pipeline"
+      },
+      "collapse": {
+        "target": "user_message",
+        "label": "/feature-pipeline",
+        "default_collapsed": true
+      }
+    }
+  ]
+}

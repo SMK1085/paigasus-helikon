@@ -1,0 +1,16 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "6b85194a57b0",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-964-the-command-guard-reads-2devnull-inside-as-a",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-19-sma-964-redirect-target-closer-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/6b/85194a57b0/0/metadata.json",
+      "prompt": "/6b/85194a57b0/0/prompt.txt"
+    }
+  ]
+}
