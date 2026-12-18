@@ -23,6 +23,10 @@
 //! `docs/superpowers/specs/2026-12-17-sma-958-cancel-on-item-captures-design.md`,
 //! records the probes that serve or decline `CancelOnItem` for `anthropic`,
 //! `openai/chat` and `litellm`.
+//! The SMA-961 design,
+//! `docs/superpowers/specs/2026-12-18-sma-961-litellm-batch-capture-design.md`,
+//! records the capture that serves `CancelOnItem`, `ReasoningCleanStop` and
+//! `ParallelToolCallCleanStop` for `litellm`.
 #![forbid(unsafe_code)]
 
 mod check;
@@ -78,10 +82,13 @@ pub enum Scenario {
     /// A signed thinking block, then one complete tool call, then a tool-use
     /// stop reason.
     ThinkingToolCallCleanStop,
-    /// Reasoning, then text, then one complete tool call, then a tool-use
-    /// stop reason. Provider-neutral: any reasoning channel serves it.
+    /// Reasoning, then optional text, then one or more complete tool calls,
+    /// then a stop reason. The stop reason can be a natural stop.
+    /// `fixture_channel_order` declares the runs. Provider-neutral: any
+    /// reasoning channel serves it.
     ReasoningCleanStop,
-    /// Two or more complete tool calls, then a tool-use stop reason.
+    /// Two or more complete tool calls, then a stop reason. The stop reason
+    /// can be a natural stop.
     ParallelToolCallCleanStop,
     /// One complete tool call with empty arguments (blank or `{}`), then a
     /// tool-use stop reason.
@@ -2043,8 +2050,8 @@ mod tests {
         "the Chat Completions wire carries no reasoning text",
     );
 
-    /// The pinned uncaptured pair every subject but `gemini` has for the
-    /// parallel scenario.
+    /// The pinned uncaptured pair every subject but `gemini` and `litellm` has
+    /// for the parallel scenario.
     const PARALLEL_UNCAPTURED: (Scenario, &str) = (
         Scenario::ParallelToolCallCleanStop,
         "no captured parallel tool-call stream",
