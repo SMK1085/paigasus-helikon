@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.7...paigasus-helikon-providers-openai-v0.6.8) - 2026-12-18
+
+### Fixed
+
+- *(providers-openai)* SMA-945 refuse the tool calls of a completed response with an odd status ([#491](https://github.com/SMK1085/paigasus-helikon/pull/491))
+
 ### Fixed
 
 - SMA-945 map `response.completed` with a status other than `completed` to `FinishReason::Length` (or `ContentFilter` for status `incomplete` with reason `content_filter`), so a response that did not end normally never runs its tool calls.
