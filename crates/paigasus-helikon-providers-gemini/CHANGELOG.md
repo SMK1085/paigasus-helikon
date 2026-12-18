@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.9](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-gemini-v0.4.8...paigasus-helikon-providers-gemini-v0.4.9) - 2026-12-18
+
+### Fixed
+
+- *(providers)* SMA-899 give no stream item after a cancel inside one batch in litellm and gemini ([#495](https://github.com/SMK1085/paigasus-helikon/pull/495))
+
 ## [0.4.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-gemini-v0.4.7...paigasus-helikon-providers-gemini-v0.4.8) - 2026-12-16
 
 ### Other

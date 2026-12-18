@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.7](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-sessions-sqlite-v0.4.6...paigasus-helikon-sessions-sqlite-v0.4.7) - 2026-12-18
+
+### Other
+
+- *(docs)* SMA-545 sweep the mdbook and add a drift check ([#490](https://github.com/SMK1085/paigasus-helikon/pull/490))
+
 ## [0.4.6](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-sessions-sqlite-v0.4.5...paigasus-helikon-sessions-sqlite-v0.4.6) - 2026-12-16
 
 ### Other
