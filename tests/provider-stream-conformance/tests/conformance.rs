@@ -2790,10 +2790,10 @@ mod litellm {
         let (chunks, gate_after, ending) = match scenario {
             // The capture of `fixtures/litellm/reasoning_parallel_tools.raw`
             // (see `reasoning_parallel_script_is_the_capture`). The chunk at
-            // index 133 gives both calls in one event. The gate opens right
-            // after it, so the stop reason (chunk 134) is behind the gate.
-            // `gate_after` is the literal 134, and a guard test finds the chunk
-            // by its bytes (SMA-899).
+            // index 133 gives both calls in one event. The gate holds back
+            // every chunk after it, so the stop reason (chunk 134) is behind
+            // the gate. `gate_after` is the literal 134, and a guard test finds
+            // the chunk by its bytes.
             Scenario::CancelOnItem => (
                 captured_frames(REASONING_PARALLEL_RAW),
                 Some(134),
@@ -3033,7 +3033,8 @@ mod litellm {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
-                // The harness does not check the finish reason of a cancelled run.
+                // A cancelled stream must withhold `Finish`, so the harness
+                // requires `None` here.
                 Scenario::CancelOnItem => None,
                 // The wire sends `stop` after the calls, not `tool_calls`. Core
                 // permits tool calls with `Stop` (`FinishReason::Stop` in
