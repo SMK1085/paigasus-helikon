@@ -13,10 +13,17 @@ cleanup() {
   docker rm -f sma961-litellm sma961-ollama >/dev/null 2>&1 || true
   docker network rm sma961 >/dev/null 2>&1 || true
 }
-trap cleanup EXIT
+# The network name is the lock. A second run fails here, before the trap, so it
+# does not remove the containers of the first run.
 docker network create sma961 >/dev/null
+trap cleanup EXIT
 docker run -d --name sma961-ollama --network sma961 "$OLLAMA" >/dev/null
-until docker exec sma961-ollama ollama list >/dev/null 2>&1; do sleep 1; done
+ready=0
+for _ in $(seq 1 60); do
+  if docker exec sma961-ollama ollama list >/dev/null 2>&1; then ready=1; break; fi
+  sleep 1
+done
+[ "$ready" -eq 1 ] || { docker logs sma961-ollama >&2; echo "Ollama did not become ready" >&2; exit 1; }
 docker exec sma961-ollama ollama pull lfm2.5-thinking:1.2b
 # The tag can move. The fixture came from the model id below.
 docker exec sma961-ollama ollama list

@@ -15,10 +15,10 @@ LiteLLM master key `sk-1234` is not a secret.
 ## Files
 
 - `capture.sh`: makes the fixture capture again. It was written after the
-  fixture capture, which ran the same commands by hand. One run of the script on
-  2026-12-18 at 21:44:51 UTC gave the same size (26452 bytes) and the same
-  two calls (names and arguments) in one chunk. It writes to `out/`, which git
-  ignores. The model id check was added after that run.
+  fixture capture, which ran the same commands by hand. Two runs of the script
+  on 2026-12-18 (21:44:51 and 22:15:40 UTC) gave the same size (26452 bytes) and
+  the same two calls (names and arguments) in one chunk. It writes to `out/`,
+  which git ignores.
 - `scan.py`: finds the chunks with two or more items in `out/*.raw`.
 - `sweep.py`: the search for a short stream. It calls the proxy.
 - `ollama_direct.py`: calls Ollama without LiteLLM.
