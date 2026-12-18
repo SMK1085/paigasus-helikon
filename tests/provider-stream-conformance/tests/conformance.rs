@@ -2495,9 +2495,9 @@ mod openai_chat {
 /// continues on to a `"tool_calls"` finish chunk and trailing usage, but this
 /// subject's script stops right after the three tool-call deltas — see
 /// `openai_chat`'s module doc for the full reasoning (same shape, same fix,
-/// same file). As in every other scenario in this module, `id`/`created`/
-/// `model` are this module's fixed constants rather than the capture's
-/// literal values, and `TOOL_CALL_ID` stands in for the capture's literal
+/// same file). As in every scenario that does not send a capture,
+/// `id`/`created`/`model` are this module's fixed constants rather than the
+/// capture's literal values, and `TOOL_CALL_ID` stands in for the capture's literal
 /// tool-call id; unlike `openai_chat`'s version of this same scenario,
 /// this module's `tool_call_start` keeps the capture's `"role":"assistant"`
 /// key.
@@ -2521,7 +2521,7 @@ mod openai_chat {
 /// module — most directly
 /// `stream::tests::dual_key_call_emits_at_most_one_name_mid_stream`, which
 /// observes exactly the pre-SMA-550 shape (two name-carrying deltas for one
-/// `call_id`) that neither of this subject's tool scenarios can reproduce.
+/// `call_id`) that none of this subject's tool scenarios can reproduce.
 ///
 /// So: read this subject's `conforms` test as confirming the translator
 /// behaves correctly on the wire shapes this module scripts from the sources
@@ -2535,19 +2535,19 @@ mod litellm {
     use super::*;
     use paigasus_helikon_providers_litellm::LiteLlmModel;
 
-    /// `id` on every scripted chunk. Not claimed to match any real LiteLLM id
+    /// `id` on every chunk that this module builds. Not claimed to match any real LiteLLM id
     /// format — nothing under test inspects it — fixed purely so failure
     /// output is stable and greppable.
     const RESPONSE_ID: &str = "chatcmpl-conformance";
 
-    /// `model` on every scripted chunk, and the model alias `build_model_against`
+    /// `model` on every chunk that this module builds, and the model alias `build_model_against`
     /// requests. Matches the alias the task brief specifies.
     const MODEL_ID: &str = "prod-fast";
 
-    /// The tool name every tool-call fixture declares.
+    /// The tool name of every tool-call fixture except the zero-argument capture.
     const TOOL_NAME: &str = "get_weather";
 
-    /// `id` for the single tool call in the tool fixtures. Fixed for the same
+    /// `id` for the single tool call in the chunks that this module builds. Fixed for the same
     /// reason as [`RESPONSE_ID`].
     const TOOL_CALL_ID: &str = "call_conformance_0";
 

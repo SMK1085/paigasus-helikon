@@ -40,8 +40,9 @@ The tags can move. `ollama list` showed these ids on 2026-12-18.
 
 ## How to run the other probes
 
-No script runs them. They ran by hand on the containers that `capture.sh`
-starts, after `ollama pull` of each model:
+No script runs them. They ran by hand. `capture.sh` removes its containers when
+it ends, so run its `docker` commands by hand first, and then `ollama pull` for
+each model:
 
 - Send each file in `requests/` with the `curl` command of `capture.sh`. For the
   `ollama*` files, start the proxy with `litellm_config_qwen3.yaml`.

@@ -20,7 +20,7 @@ until docker exec sma961-ollama ollama list >/dev/null 2>&1; do sleep 1; done
 docker exec sma961-ollama ollama pull lfm2.5-thinking:1.2b
 # The tag can move. The fixture came from the model id below.
 docker exec sma961-ollama ollama list
-docker exec sma961-ollama ollama list | grep -q 95bd9d45385f \
+docker exec sma961-ollama ollama list | grep 95bd9d45385f >/dev/null \
   || echo "WARNING: the model id is not 95bd9d45385f, the id of the fixture" >&2
 docker run -d --name sma961-litellm --network sma961 -p 127.0.0.1:4961:4000 \
   -v "$FIX.litellm_config.yaml:/app/config.yaml:ro" "$LITELLM" \
