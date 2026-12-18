@@ -127,12 +127,6 @@ pub const UNCAPTURED: &[(&str, Scenario, &str, &str)] = &[
         "SMA-858",
     ),
     (
-        "litellm",
-        Scenario::ReasoningCleanStop,
-        "no captured reasoning stream",
-        "SMA-858",
-    ),
-    (
         "openai/responses",
         Scenario::ReasoningCleanStop,
         "no captured reasoning stream",
@@ -155,12 +149,6 @@ pub const UNCAPTURED: &[(&str, Scenario, &str, &str)] = &[
         "SMA-859",
     ),
     (
-        "litellm",
-        Scenario::ParallelToolCallCleanStop,
-        "no captured parallel tool-call stream",
-        "SMA-859",
-    ),
-    (
         "openai/chat",
         Scenario::ParallelToolCallCleanStop,
         "no captured parallel tool-call stream",
@@ -171,16 +159,6 @@ pub const UNCAPTURED: &[(&str, Scenario, &str, &str)] = &[
         Scenario::ParallelToolCallCleanStop,
         "no captured parallel tool-call stream",
         "SMA-859",
-    ),
-    // The litellm loop can give two or more items from one upstream event. No
-    // probed backend gave such a batch through LiteLLM 1.98.0: not Gemini and
-    // not Anthropic (2026-12-17). So `CancelOnItem` has no trigger with a
-    // follower to cancel on. SMA-961 tracks a backend that gives a batch.
-    (
-        "litellm",
-        Scenario::CancelOnItem,
-        "no probed backend gave two items from one chunk",
-        "SMA-961",
     ),
 ];
 
@@ -237,7 +215,6 @@ pub const KNOWN_GAPS: &[(&str, Scenario, KnownViolation, &str)] = &[];
 const UNCAPTURED_SCENARIOS: &[Scenario] = &[
     Scenario::ReasoningCleanStop,
     Scenario::ParallelToolCallCleanStop,
-    Scenario::CancelOnItem,
 ];
 
 /// The subject names registered in `tests/conformance.rs` — one `mod` per
