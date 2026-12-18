@@ -1,0 +1,71 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "b004377f6dbd",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-961-capture-a-litellm-stream-with-a-multi-item",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "docs/superpowers/probes/2026-12-18-sma-961-litellm-batch-probes/.gitignore",
+    "docs/superpowers/probes/2026-12-18-sma-961-litellm-batch-probes/README.md",
+    "docs/superpowers/probes/2026-12-18-sma-961-litellm-batch-probes/capture.sh",
+    "docs/superpowers/probes/2026-12-18-sma-961-litellm-batch-probes/litellm_config_qwen3.yaml",
+    "docs/superpowers/probes/2026-12-18-sma-961-litellm-batch-probes/ollama_direct.py",
+    "docs/superpowers/probes/2026-12-18-sma-961-litellm-batch-probes/requests/lfm_short.json",
+    "docs/superpowers/probes/2026-12-18-sma-961-litellm-batch-probes/requests/lfm_two_cities.json",
+    "docs/superpowers/probes/2026-12-18-sma-961-litellm-batch-probes/requests/lfm_two_cities_nothink.json",
+    "docs/superpowers/probes/2026-12-18-sma-961-litellm-batch-probes/requests/lfm_two_tools.json",
+    "docs/superpowers/probes/2026-12-18-sma-961-litellm-batch-probes/requests/lfm_two_tools_nothink.json",
+    "docs/superpowers/probes/2026-12-18-sma-961-litellm-batch-probes/requests/ollama06_text.json",
+    "docs/superpowers/probes/2026-12-18-sma-961-litellm-batch-probes/requests/ollama06_think_text.json",
+    "docs/superpowers/probes/2026-12-18-sma-961-litellm-batch-probes/requests/ollama06_think_two_tools.json",
+    "docs/superpowers/probes/2026-12-18-sma-961-litellm-batch-probes/requests/ollama06_two_tools.json",
+    "docs/superpowers/probes/2026-12-18-sma-961-litellm-batch-probes/requests/ollama17_text.json",
+    "docs/superpowers/probes/2026-12-18-sma-961-litellm-batch-probes/requests/ollama17_think_text.json",
+    "docs/superpowers/probes/2026-12-18-sma-961-litellm-batch-probes/requests/ollama17_think_two_tools.json",
+    "docs/superpowers/probes/2026-12-18-sma-961-litellm-batch-probes/requests/ollama17_two_tools.json",
+    "docs/superpowers/probes/2026-12-18-sma-961-litellm-batch-probes/scan.py",
+    "docs/superpowers/probes/2026-12-18-sma-961-litellm-batch-probes/sweep.py",
+    "docs/superpowers/specs/2026-12-18-sma-961-litellm-batch-capture-design.md",
+    "tests/provider-stream-conformance/fixtures/litellm/reasoning_parallel_tools.litellm_config.yaml",
+    "tests/provider-stream-conformance/fixtures/litellm/reasoning_parallel_tools.raw",
+    "tests/provider-stream-conformance/fixtures/litellm/reasoning_parallel_tools.request.json"
+  ],
+  "sessions": [
+    {
+      "metadata": "/b0/04377f6dbd/0/metadata.json",
+      "transcript": "/b0/04377f6dbd/0/full.jsonl",
+      "compact_transcript": "/b0/04377f6dbd/0/transcript.jsonl",
+      "content_hash": "/b0/04377f6dbd/0/content_hash.txt",
+      "prompt": "/b0/04377f6dbd/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 46,
+    "cache_creation_tokens": 225568,
+    "cache_read_tokens": 3898204,
+    "output_tokens": 29353,
+    "api_call_count": 22,
+    "subagent_tokens": {
+      "input_tokens": 18,
+      "cache_creation_tokens": 358099,
+      "cache_read_tokens": 1759283,
+      "output_tokens": 30362,
+      "api_call_count": 9
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 17,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 4,
+      "credentialed_uri": 0,
+      "entropy": 13,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
