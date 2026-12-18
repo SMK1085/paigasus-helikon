@@ -15,14 +15,14 @@ match `echo $(cat x > /etc)`, because `/etc)` is not `/etc`.
   backticks with `2>/dev/null`).
 - The guard matches `echo $(cat x > /etc)` and `$(echo x > /etc/passwd)`.
 - A quoted or escaped `)` or backtick stays part of the target.
-- Each command that the dot-path rule matches today still matches.
+- No real protected write that the guard matches today stops matching.
 
 ## Non-goals
 
 - Full parsing of command substitution.
-- Arguments. `$(echo x | tee /dev/null)` has the same defect through the `tee`
-  argument `/dev/null)`. The ticket limits the fix to redirect targets. This
-  needs a separate issue.
+- Arguments of `tee` and `dd`. They have the same defect in both directions:
+  `$(echo x | tee /dev/null)` asks, and `(echo x | tee .env)` does not. The ticket
+  limits the fix to redirect targets. This needs a separate issue.
 - The path form of `>&` (`cmd >&/etc/x`) and `>|`. These are older gaps.
 
 ## Anti-goals
@@ -35,75 +35,118 @@ match `echo $(cat x > /etc)`, because `/etc)` is not `/etc`.
 ## Design
 
 All parser changes are in `crates/paigasus-helikon-core/src/command_match.rs`.
+They apply to `Out` and `Append` redirects only. `FdDup` and `<` do not change.
 
-1. **The word reader records markers.** It records the offset of each `(`, `)`
-   and backtick that has no quote and no escape. `read_word` gives the same word
-   and the same end index as today.
-2. **The redirect reader finds the first closer in the word.**
-   - `)` is a closer when no `(` before it in the same word is open. So the `)`
-     in `> $(mktemp)` and in `> $(pwd)/.git/config` stays in the target.
-   - A backtick is a closer when the word has an odd number of unquoted
-     backticks. The first one is then the closer. With an even number, the
-     backticks are pairs, as in `` > `pwd`/.git/config ``, and all stay.
-   - The first closer of the two kinds applies.
-3. **The target is the text before the closer.** An empty target gives no
-   redirect, as today.
-4. **The text from the closer to the end of the word is the tail.** When the tail
-   has a character other than `)` and backtick, the parser gives a second
-   `Redirect` with the same `op`. Its target is the tail, with the closer as the
-   first character: `)/.git/config`.
+1. **The word reader records markers.** A marker is a `(`, `)` or backtick with no
+   quote and no escape. Its offset is the length of the output text before the
+   character goes in. A source offset is wrong, because the reader removes quotes.
+   `read_word` gives the same word and the same end index as today.
+2. **A closer is an unpaired marker.**
+   - `)` is a closer when no `(` before it in the same word is open. So the `)` in
+     `> $(mktemp)` and in `> $(pwd)/.git/config` is not a closer.
+   - Backticks have no closer when their number in the word is even, as in
+     `` > `pwd`/.git/config ``. When the number is odd, the last backtick is the
+     closer if it is at the end of the word. If not, the first one is the closer.
+3. **Trim.** Remove closers from the end of the word until the last character is
+   not a closer. The result is the trimmed word. Count the markers again after
+   each step.
+4. **Report.**
+   - No closer in the trimmed word: one redirect, with the trimmed word.
+   - A closer in the trimmed word: one redirect with the text before the first
+     closer, then one with the full trimmed word. Both have the same `op`.
+   - An empty text gives no redirect. An empty text before the closer does not
+     remove the second redirect.
 5. **The parse continues at the end of the word, as today.**
 
-The doc comment of `Redirect::target` states rules 3 and 4.
+| Word | Reported targets |
+| -- | -- |
+| `/dev/null)` | `/dev/null` |
+| `/etc)` | `/etc` |
+| `$(mktemp)` | `$(mktemp)` |
+| `/dev/null)/.git/config` | `/dev/null`, `/dev/null)/.git/config` |
+| `/dev/null)/.env)` | `/dev/null`, `/dev/null)/.env` |
+| `` /dev/tty`printf `` | `/dev/tty`, `` /dev/tty`printf `` |
 
-### Why the tail stays
+The doc comments of `Redirect::target` and `ResolvedCommand::redirects` state that
+one redirection can give two entries. The second is a conservative candidate, not
+a parsed target.
 
-Today the guard matches these commands only because the closer does not stop the
-target:
+### Why the full word stays
+
+Today the guard matches these real writes only because the closer does not stop
+the target:
 
 - `echo x | tee $(git rev-parse --show-toplevel 2>/dev/null)/.git/config`
-- `echo x > $(git rev-parse --show-toplevel 2>/dev/null)/.git/config`
+- `echo x > $(git rev-parse --show-cdup 2>/dev/null).git/hooks/pre-commit`
+- `echo x > $(true 2>/dev/null)/etc/passwd`
 
-Both are real writes to `.git`. If the parser drops the tail, the guard misses
-them. The tail starts with a closer, so it cannot match the prefix rule:
-`ls $(brew --prefix 2>/dev/null)/bin` does not match. The dot-path rule compares
-path components, so it still finds `.git`.
+If the parser reports only `/dev/null`, the guard misses all of them. With the full
+word, a match of today is lost only when nothing but closers follow a safe device.
+That is the false report of the ticket.
 
-The cost: a read such as
-`cat $(git rev-parse --show-toplevel 2>/dev/null)/.git/config` still asks, as it
-does today.
+The cost: text that is joined to the closer still asks, as today. Examples are
+`ls $(brew --prefix 2>/dev/null)/bin` and
+`cd $(git rev-parse --show-toplevel 2>/dev/null)/src`.
 
 ### Known remaining limits
 
-- A closing backtick and an opening backtick in one word look like a pair:
+- Text that is joined to the closer still asks (see above).
+- A closing and an opening backtick in one word look like a pair:
   `` `x 2>/dev/null`/`date +%s` `` still asks, as today.
-- Control operators in a substitution still split the command.
+- An escaped closer of a nested backtick substitution stays in the target:
+  `` `echo \`find . 2>/dev/null\`` `` still asks, as today.
+- A substitution in double quotes is one word. Its redirects are not inspected.
 
 ## Approaches
 
-- **A. Cut the target, keep the tail (picked).** Small and local. No catch is
-  lost. The public result can contain a second entry that is not a real target.
-- **B. Cut the target, drop the tail.** This is the fix in the ticket notes. It is
-  simpler, but the guard loses the two commands above.
-- **C. Trim a trailing `)` in `permission.rs`.** The quotes are gone there, so
-  `> "/etc)"` is not distinct from `> /etc)`. This breaks an acceptance criterion.
-- **D. Parse substitutions.** Correct, but out of scope.
+- **A. Report the cut target and the full word (picked).** Small, local and
+  conservative. One redirection can give two entries.
+- **B. Report only the cut target.** This is the fix in the ticket notes. The
+  `brew` and `cd` commands stop asking, but the guard loses the three writes above.
+- **C. Report the cut target and a tail that cannot match the prefix rule.** The
+  first version of this spec. The `brew` and `cd` commands stop asking. The guard
+  loses `$(true 2>/dev/null)/etc/passwd`, and the tail needs more special rules.
+- **D. Trim a trailing `)` in `permission.rs`.** The quotes are gone there, so
+  `> "/etc)"` is not distinct from `> /etc)`.
+- **E. Parse substitutions.** Correct, but out of scope.
 
 ## Tests
 
-- `command_match.rs`: the exact redirects for each row of the ticket table, the
-  quoted and escaped closers, `$(mktemp)`, paired backticks, nested closers
-  (`$(a $(b 2>/dev/null))`), and the tail. One test asserts that program names and
-  arguments do not change for a command with glued text after the closer.
-- `permission.rs`: the match result for each row, `$(echo x > /etc/passwd)`, the
-  `brew --prefix` command, the two `.git` commands, and `(echo x > .env)`.
+Parser tests in `command_match.rs`:
+
+- The exact redirects for each row of the ticket table and of the table above.
+- Quoted and escaped closers, for `)` and backtick.
+- `$(echo x > "/etc"/passwd)` (offsets after quote removal) and a non-ASCII target.
+- `2>>/dev/null)` and `&>/dev/null)`. `2>&1)` stays a `FdDup` with no target.
+- Nested closers: `$(a $(b 2>/dev/null))`.
+- Program names and arguments stay the same with text joined to the closer.
+
+Guard tests in `permission.rs`:
+
+- **Must not match:** rows 1 to 3, 5 and 6 of the ticket table, `> "/etc)"`,
+  `diff <(sort a 2>/dev/null) <(sort b 2>/dev/null)`, and
+  `bash -c 'ls $(find . 2>/dev/null)'`.
+- **Must match, and is missed today:** `echo $(cat x > /etc)` and
+  `(echo x > .env)`.
+- **Must match as today:** `$(echo x > /etc/passwd)`, the three writes above,
+  `(echo x > $(git rev-parse --show-toplevel 2>/dev/null)/.env)`,
+  `echo x > $(echo /etc 2>/dev/null)/passwd`,
+  `` echo x > /dev/tty`printf S0` ``, `` echo x > `pwd`/.git/`date +%s` `` and
+  `echo x > /dev/null\)`. Run this table on the old parser also, to prove the
+  baseline.
 
 ## Documentation
 
-Update the limit in `docs/book/src/concepts/permissions-guardrails-hooks.md`. It
-says that tokens in a substitution are not inspected. State that the guard checks
-redirect targets there, and that a target stops at the closer. The crate READMEs
-do not describe this parser, so they need no change.
+Update the limit in `docs/book/src/concepts/permissions-guardrails-hooks.md`. State
+these facts:
+
+- The guard checks redirect targets in an unquoted substitution or subshell.
+- It does not inspect a substitution in double quotes.
+- Program names and arguments in a substitution are not resolved, for example
+  `$(rm -rf /)`.
+- Text that is joined to a substitution with a `/dev/null` redirect can ask.
+
+The crate READMEs do not describe this parser, so they need no change.
 
 ## Release
 
