@@ -98,6 +98,17 @@ pub const DECLINED: &[(&str, Scenario, &str)] = &[
         Scenario::ReasoningCleanStop,
         "the Chat Completions wire carries no reasoning text",
     ),
+    // The OpenAI API sends one delta field per chunk: one text part or one
+    // tool-call entry, and usage in its own chunk. Six tool-call turns on four
+    // models and four text turns on two models showed this (SMA-958 design,
+    // "The probes"). The chat loop can still batch for a chunk with content and
+    // usage, or at `[DONE]` for a tool name with no arguments. Those shapes come
+    // from OpenAI-compatible servers, not from the OpenAI API.
+    (
+        "openai/chat",
+        Scenario::CancelOnItem,
+        "the API sends one delta field per chunk and usage in its own chunk",
+    ),
 ];
 
 /// Every (subject, scenario) pair whose wire shape can occur for the provider
@@ -161,26 +172,15 @@ pub const UNCAPTURED: &[(&str, Scenario, &str, &str)] = &[
         "no captured parallel tool-call stream",
         "SMA-859",
     ),
-    // Each of these loops can give two or more items from one upstream event,
-    // but no captured stream gives such a batch. So `CancelOnItem` has no
-    // trigger with a follower to cancel on (SMA-900 design, "Subjects").
-    (
-        "anthropic",
-        Scenario::CancelOnItem,
-        "no captured stream gives two items from one event",
-        "SMA-958",
-    ),
+    // The litellm loop can give two or more items from one upstream event. No
+    // probed backend gave such a batch through LiteLLM 1.98.0: not Gemini and
+    // not Anthropic (2026-12-17). So `CancelOnItem` has no trigger with a
+    // follower to cancel on. SMA-961 tracks a backend that gives a batch.
     (
         "litellm",
         Scenario::CancelOnItem,
-        "no captured stream gives two items from one event",
-        "SMA-958",
-    ),
-    (
-        "openai/chat",
-        Scenario::CancelOnItem,
-        "no captured stream gives two items from one event",
-        "SMA-958",
+        "no probed backend gave two items from one chunk",
+        "SMA-961",
     ),
 ];
 

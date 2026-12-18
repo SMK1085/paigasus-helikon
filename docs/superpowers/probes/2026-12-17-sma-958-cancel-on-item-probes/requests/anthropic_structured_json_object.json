@@ -1,0 +1,4 @@
+{"model":"claude-haiku-5-5","max_tokens":256,"stream":true,
+ "tools":[{"name":"__paigasus_structured_output__","description":"Return a JSON object.","input_schema":{"type":"object"}}],
+ "tool_choice":{"type":"tool","name":"__paigasus_structured_output__"},
+ "messages":[{"role":"user","content":"Acknowledge this message."}]}

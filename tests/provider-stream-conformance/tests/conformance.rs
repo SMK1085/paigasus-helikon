@@ -49,7 +49,8 @@
 //! decodes the payload as a JSON object.
 
 use paigasus_helikon_core::{
-    CancellationToken, ContentPart, FinishReason, Item, Model, ModelRequest, ToolChoice, ToolDef,
+    CancellationToken, ContentPart, FinishReason, Item, Model, ModelRequest, ResponseFormat,
+    ToolChoice, ToolDef,
 };
 use paigasus_helikon_provider_stream_conformance::{
     assert_conforms,
@@ -2295,10 +2296,12 @@ mod openai_chat {
         }
 
         async fn stream(&self, scenario: Scenario, cancel: CancellationToken) -> Outcome {
-            // This loop can give two or more items from one upstream event, but
-            // no captured stream gives such a batch (SMA-958).
+            // The API sends one delta field per chunk and usage in its own
+            // chunk, so no chunk from the OpenAI API gives two items (SMA-958 design, "The probes").
             if scenario == Scenario::CancelOnItem {
-                return Outcome::Uncaptured("no captured stream gives two items from one event");
+                return Outcome::Declined(
+                    "the API sends one delta field per chunk and usage in its own chunk",
+                );
             }
             if scenario == Scenario::ThinkingToolCallCleanStop {
                 return Outcome::Declined("the scenario serves an anthropic thinking block");
@@ -2994,9 +2997,10 @@ mod litellm {
 
         async fn stream(&self, scenario: Scenario, cancel: CancellationToken) -> Outcome {
             // This loop can give two or more items from one upstream event, but
-            // no captured stream gives such a batch (SMA-958).
+            // no probed backend gave such a batch through LiteLLM 1.98.0
+            // (SMA-958, SMA-961).
             if scenario == Scenario::CancelOnItem {
-                return Outcome::Uncaptured("no captured stream gives two items from one event");
+                return Outcome::Uncaptured("no probed backend gave two items from one chunk");
             }
             if scenario == Scenario::ThinkingToolCallCleanStop {
                 return Outcome::Declined("the scenario serves an anthropic thinking block");
@@ -3344,7 +3348,11 @@ mod anthropic {
 
     /// Uses a current id from `KNOWN_MODELS`. The suite reads neither the
     /// model capabilities nor the request body, so this id only has to be
-    /// one the crate accepts.
+    /// one the crate accepts, and one that selects the `ForcedTool` path for
+    /// structured output. That means it must not be on the reject list in
+    /// `crates/paigasus-helikon-providers-anthropic/src/policy.rs`. For a
+    /// model on that list, `CancelOnItem` fails with a `Timeout` whose text
+    /// points at the trigger.
     const MODEL_ID: &str = "claude-sonnet-4-6";
 
     /// The tool name that `tool_use_then_continuation.txt` declares. The
@@ -3752,8 +3760,8 @@ mod anthropic {
     }
 
     /// The seven events of `fixtures/anthropic/zero_arg_tool_call.raw`, as
-    /// `(event name, data payload)` pairs, byte for byte, in file order. Each
-    /// payload keeps the spaces before its closing `}`. See the
+    /// `(event name, data payload)` pairs, byte for byte, in file order.
+    /// Payloads keep any spaces before their closing `}`. See the
     /// `ZeroArgToolCallCleanStop` arm of [`script`] for the provenance.
     const ZERO_ARG_EVENTS: [(&str, &str); 7] = [
         (
@@ -3790,6 +3798,38 @@ mod anthropic {
 
     /// The whole capture file, to check the script against.
     const ZERO_ARG_RAW: &[u8] = include_bytes!("../fixtures/anthropic/zero_arg_tool_call.raw");
+
+    /// The seven events of `fixtures/anthropic/structured_zero_props.raw`, as
+    /// `(event name, data payload)` pairs, byte for byte, in file order.
+    /// Payloads keep any spaces before their closing `}`. See the
+    /// `CancelOnItem` arm of [`script`] for the provenance.
+    const STRUCTURED_EVENTS: [(&str, &str); 7] = [
+        (
+            "message_start",
+            r##"{"type":"message_start","message":{"model":"claude-haiku-5-5","id":"msg_011Ci863rnNNKycjyKXfyucS","type":"message","role":"assistant","content":[],"container":null,"stop_reason":null,"stop_sequence":null,"stop_details":null,"usage":{"input_tokens":499,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":11,"service_tier":"standard","inference_geo":"global","speed":"standard"},"diagnostics":null}      }"##,
+        ),
+        (
+            "content_block_start",
+            r##"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_01JTp1EYD9rG4soiCLSHu3ZH","name":"__paigasus_structured_output__","input":{},"caller":{"type":"direct"}}               }"##,
+        ),
+        ("ping", r##"{"type": "ping"}"##),
+        (
+            "content_block_delta",
+            r##"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":""}    }"##,
+        ),
+        (
+            "content_block_stop",
+            r##"{"type":"content_block_stop","index":0       }"##,
+        ),
+        (
+            "message_delta",
+            r##"{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null,"stop_details":null,"container":null},"usage":{"input_tokens":499,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":11,"output_tokens_details":{"thinking_tokens":0}}              }"##,
+        ),
+        ("message_stop", r##"{"type":"message_stop"             }"##),
+    ];
+
+    /// The whole capture file, to check the script against.
+    const STRUCTURED_RAW: &[u8] = include_bytes!("../fixtures/anthropic/structured_zero_props.raw");
 
     /// One captured SSE frame: `event: {event}\ndata: {payload}\n\n`. The
     /// `event:` line is kept, as in the file.
@@ -3839,8 +3879,32 @@ mod anthropic {
         };
 
         let (chunks, gate_after, ending) = match scenario {
-            // Not served: see the reason in `stream`.
-            Scenario::CancelOnItem => return None,
+            // `fixtures/anthropic/structured_zero_props.raw`, CAPTURED from
+            // the Anthropic Messages API (`https://api.anthropic.com/v1/messages`,
+            // `anthropic-version: 2023-06-01`, `claude-haiku-5-5`) on
+            // 2026-12-17 at 22:29:10 UTC, with a forced `tool_choice` on the
+            // `__paigasus_structured_output__` tool, whose schema is an
+            // object with no properties. The wire sent a `tool_use` block
+            // for that tool, with one `input_json_delta` of
+            // `partial_json: ""`. Seven events, in the
+            // same order as the zero-argument capture.
+            //
+            // Edits made here: none to any payload. This script sends the
+            // seven `event:` and `data:` payloads byte for byte
+            // ([`STRUCTURED_EVENTS`]).
+            //
+            // The `{}` text and the `Finish` come from one
+            // `consume(MessageStop)` call (`terminal_events` in
+            // `crates/paigasus-helikon-providers-anthropic/src/stream.rs`).
+            // The gate after the last chunk holds only the end of the body.
+            Scenario::CancelOnItem => (
+                STRUCTURED_EVENTS
+                    .iter()
+                    .map(|(event, payload)| captured_frame(event, payload))
+                    .collect(),
+                Some(7),
+                Ending::Clean,
+            ),
             // Full stream: deltas, then message_delta (stop reason + usage in
             // one event), then message_stop, then a clean end of body — every
             // event `text_only.txt` sends, not a prefix of it. `stop_reason`
@@ -4097,6 +4161,15 @@ mod anthropic {
                 name: "get_current_time".into(),
             });
         }
+        if scenario == Scenario::CancelOnItem {
+            // The structured output of the capture: an object with no
+            // properties. No tools and no `tool_choice`.
+            req.model_settings.response_format = Some(ResponseFormat::JsonSchema {
+                name: "empty_result".into(),
+                schema: json!({ "type": "object", "properties": {} }),
+                strict: false,
+            });
+        }
         req
     }
 
@@ -4143,7 +4216,8 @@ mod anthropic {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
-                // Not served: see the reason in `stream`.
+                // The one `Finish` of the structured-output stream is not
+                // read from a fixture field here.
                 Scenario::CancelOnItem => None,
                 // `"end_turn"` maps to `FinishReason::Stop`
                 // (`stream.rs`'s `finish_or_error`). Both of these scenarios
@@ -4177,7 +4251,7 @@ mod anthropic {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
-                // Not served: see the reason in `stream`.
+                // The stream has no text block before the synthesized `{}`.
                 Scenario::CancelOnItem => None,
                 // Read from run C (`thinking_text_tool_use.txt`): the thinking
                 // block at index 0, the text block at index 1, the `tool_use`
@@ -4205,7 +4279,7 @@ mod anthropic {
             // Exhaustive on purpose, with no `_` arm — see
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
-                // Not served: see the reason in `stream`.
+                // The `tool_use` block is the structured output, not a call.
                 Scenario::CancelOnItem => &[],
                 // Run C's one call (`thinking_text_tool_use.txt`, lines
                 // 106-118).
@@ -4228,16 +4302,12 @@ mod anthropic {
         }
 
         fn cancel_trigger(&self) -> Option<CancelTrigger> {
-            // The subject does not serve `CancelOnItem`.
-            None
+            // The `{}` text of the synthesized structured output is the
+            // first non-blank token, and a `Finish` follows it.
+            Some(CancelTrigger::FirstNonBlankToken)
         }
 
         async fn stream(&self, scenario: Scenario, cancel: CancellationToken) -> Outcome {
-            // This loop can give two or more items from one upstream event, but
-            // no captured stream gives such a batch (SMA-958).
-            if scenario == Scenario::CancelOnItem {
-                return Outcome::Uncaptured("no captured stream gives two items from one event");
-            }
             // The name is set once, whole, in the `content_block_start`
             // `tool_use` block. That is so in each committed fixture with a
             // `tool_use` block, including the three SMA-840 captures. No
@@ -4335,6 +4405,51 @@ mod anthropic {
                  stop reason for scripts that encode none. In particular, message_start carries \
                  a literal \"stop_reason\":null, and the marker must not match that null value."
             );
+        }
+    }
+
+    /// The `CancelOnItem` script is the capture, byte for byte.
+    ///
+    /// Provenance: CAPTURED from the Anthropic Messages API at
+    /// `https://api.anthropic.com/v1/messages` with the header
+    /// `anthropic-version: 2023-06-01`. The model is `claude-haiku-5-5`. The
+    /// capture ran on 2026-12-17 at 22:29:10 UTC. The request is
+    /// `tests/provider-stream-conformance/fixtures/anthropic/structured_zero_props.request.json`.
+    /// The file is `fixtures/anthropic/structured_zero_props.raw`. It is 1405
+    /// bytes. Its SHA-256 is
+    /// `e47697ea25958199803071cb7e863d181a70e27b462dfd2350bacb16e5162b0e`.
+    /// The file has no header, as in the SMA-860 `.raw` convention (see
+    /// `.gitattributes`). The user message of this subject's request differs
+    /// from the user message of the capture. The suite does not read the
+    /// request body.
+    ///
+    /// Removed: nothing. Added: nothing. Changed: nothing.
+    #[test]
+    fn structured_zero_props_script_is_the_capture_byte_for_byte() {
+        let script = script(Scenario::CancelOnItem).expect("served");
+        assert_eq!(script.chunks.len(), 7);
+        assert_eq!(script.chunks.concat(), STRUCTURED_RAW);
+    }
+
+    /// `CancelOnItem` gates directly after the chunk that carries
+    /// `message_stop`. Before that chunk, no chunk carries a `text_delta`,
+    /// and each `input_json_delta` has an empty `partial_json`. So the first
+    /// non-blank token is the `{}` text of the synthesized output.
+    #[test]
+    fn cancel_on_item_script_gates_after_the_trigger_chunk() {
+        let gated = script(Scenario::CancelOnItem).expect("served");
+        assert_eq!(gated.ending, Ending::Clean);
+        let i = gated
+            .chunks
+            .iter()
+            .position(|c| contains(c, b"\"type\":\"message_stop\""))
+            .expect("the trigger's event is in the script");
+        assert_eq!(gated.gate_after, Some(i + 1));
+        for chunk in &gated.chunks[..i] {
+            assert!(!contains(chunk, b"text_delta"));
+            if contains(chunk, b"partial_json") {
+                assert!(contains(chunk, b"\"partial_json\":\"\""));
+            }
         }
     }
 

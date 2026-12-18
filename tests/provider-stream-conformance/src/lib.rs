@@ -19,6 +19,10 @@
 //! `docs/superpowers/specs/2026-12-17-sma-900-cancel-on-item-design.md`,
 //! records the `CancelOnItem` scenario, its control run and the `KNOWN_GAPS`
 //! table.
+//! The SMA-958 design,
+//! `docs/superpowers/specs/2026-12-17-sma-958-cancel-on-item-captures-design.md`,
+//! records the probes that serve or decline `CancelOnItem` for `anthropic`,
+//! `openai/chat` and `litellm`.
 #![forbid(unsafe_code)]
 
 mod check;
@@ -134,13 +138,18 @@ impl Scenario {
 /// The trigger matches the FIRST item of its kind in the stream. A subject must
 /// choose a trigger whose first match is the item it means. Anthropic shows
 /// the trap: its first `Usage` comes from `message_start`, not from a batch.
-/// Add a variant only when a subject needs it.
+/// Add a variant only when a subject needs it. Anthropic uses
+/// `FirstNonBlankToken`, because its synthesized-output stream first gives a
+/// blank `TokenDelta("")`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelTrigger {
     /// The first `ModelEvent::Usage`.
     FirstUsage,
     /// The first `ModelEvent::ToolCallDelta` whose `name` is `Some`.
     FirstNamedToolCall,
+    /// The first `ModelEvent::TokenDelta` whose text is not empty after trimming
+    /// whitespace.
+    FirstNonBlankToken,
 }
 
 impl CancelTrigger {
@@ -150,6 +159,9 @@ impl CancelTrigger {
             CancelTrigger::FirstUsage => matches!(event, ModelEvent::Usage { .. }),
             CancelTrigger::FirstNamedToolCall => {
                 matches!(event, ModelEvent::ToolCallDelta { name: Some(_), .. })
+            }
+            CancelTrigger::FirstNonBlankToken => {
+                matches!(event, ModelEvent::TokenDelta { text } if !text.trim().is_empty())
             }
         }
     }
@@ -2057,11 +2069,10 @@ mod tests {
         PARALLEL_UNCAPTURED,
     ];
 
-    /// The pinned uncaptured pair that `openai/chat`, `anthropic` and
-    /// `litellm` have for `CancelOnItem`.
-    const ON_ITEM_UNCAPTURED: (Scenario, &str) = (
+    /// The pinned decline `openai/chat` has for `CancelOnItem`.
+    const ON_ITEM_CHAT_DECLINE: (Scenario, &str) = (
         Scenario::CancelOnItem,
-        "no captured stream gives two items from one event",
+        "the API sends one delta field per chunk and usage in its own chunk",
     );
 
     /// The pinned (scenario, reason) pairs of one subject in one table.
@@ -2074,22 +2085,30 @@ mod tests {
         fn conforming(name: &'static str) -> Self {
             let (declines, uncaptured): (Pinned, Pinned) = match name {
                 "openai/chat" => (
-                    &[THINKING_DECLINE, CHAT_REASONING_DECLINE],
-                    &[PARALLEL_UNCAPTURED, ON_ITEM_UNCAPTURED],
+                    &[
+                        THINKING_DECLINE,
+                        CHAT_REASONING_DECLINE,
+                        ON_ITEM_CHAT_DECLINE,
+                    ],
+                    &[PARALLEL_UNCAPTURED],
                 ),
                 "anthropic" => (
                     &[(
                         Scenario::FragmentedToolName,
                         "name arrives whole in content_block_start",
                     )],
-                    &[PARALLEL_UNCAPTURED, ON_ITEM_UNCAPTURED],
+                    &[PARALLEL_UNCAPTURED],
                 ),
                 "bedrock" => (BEDROCK_DECLINES, BEDROCK_UNCAPTURED),
                 other => panic!("the mock subject has no pinned rows for {other:?}"),
             };
-            // Only the subjects that serve `CancelOnItem` declare a trigger.
-            let trigger = (!uncaptured.iter().any(|(s, _)| *s == Scenario::CancelOnItem))
-                .then_some(CancelTrigger::FirstUsage);
+            // Only the subjects that serve `CancelOnItem` declare a trigger:
+            // one that declines or reports it uncaptured does not.
+            let unserved = declines
+                .iter()
+                .chain(uncaptured.iter())
+                .any(|(s, _)| *s == Scenario::CancelOnItem);
+            let trigger = (!unserved).then_some(CancelTrigger::FirstUsage);
             Self {
                 name,
                 declines,
@@ -2571,6 +2590,7 @@ mod tests {
                 (Scenario::CleanStop, "did not feel like it"),
                 THINKING_DECLINE,
                 CHAT_REASONING_DECLINE,
+                ON_ITEM_CHAT_DECLINE,
             ],
             ..Subject::conforming("openai/chat")
         };
@@ -2639,7 +2659,7 @@ mod tests {
     #[should_panic(expected = "unexpected uncaptured")]
     async fn an_unpinned_uncaptured_pair_fails() {
         let subject = Subject {
-            uncaptured: &[(Scenario::CleanStop, "no capture yet"), ON_ITEM_UNCAPTURED],
+            uncaptured: &[(Scenario::CleanStop, "no capture yet")],
             ..Subject::conforming("openai/chat")
         };
         conforms_with_pinned(&subject).await;
@@ -2650,11 +2670,7 @@ mod tests {
     #[should_panic(expected = "is pinned as uncaptured")]
     async fn a_pinned_uncaptured_pair_that_stopped_happening_fails() {
         let subject = Subject {
-            pinned_uncaptured: &[
-                (Scenario::CleanStop, "no capture yet"),
-                PARALLEL_UNCAPTURED,
-                ON_ITEM_UNCAPTURED,
-            ],
+            pinned_uncaptured: &[(Scenario::CleanStop, "no capture yet"), PARALLEL_UNCAPTURED],
             ..Subject::conforming("openai/chat")
         };
         conforms_with_pinned(&subject).await;
@@ -2665,8 +2681,8 @@ mod tests {
     #[should_panic(expected = "drifted")]
     async fn a_drifted_uncaptured_reason_fails() {
         let subject = Subject {
-            uncaptured: &[(Scenario::CleanStop, "another reason"), ON_ITEM_UNCAPTURED],
-            pinned_uncaptured: &[(Scenario::CleanStop, "no capture yet"), ON_ITEM_UNCAPTURED],
+            uncaptured: &[(Scenario::CleanStop, "another reason")],
+            pinned_uncaptured: &[(Scenario::CleanStop, "no capture yet")],
             ..Subject::conforming("openai/chat")
         };
         conforms_with_pinned(&subject).await;
@@ -2678,14 +2694,13 @@ mod tests {
     #[should_panic(expected = "unexpected uncaptured")]
     async fn an_uncaptured_outcome_for_a_declined_pair_fails() {
         let subject = Subject {
-            declines: &[CHAT_REASONING_DECLINE],
+            declines: &[CHAT_REASONING_DECLINE, ON_ITEM_CHAT_DECLINE],
             uncaptured: &[
                 (
                     Scenario::ThinkingToolCallCleanStop,
                     "the scenario serves an anthropic thinking block",
                 ),
                 PARALLEL_UNCAPTURED,
-                ON_ITEM_UNCAPTURED,
             ],
             ..Subject::conforming("openai/chat")
         };
@@ -2980,6 +2995,7 @@ mod tests {
             declines: &[
                 THINKING_DECLINE,
                 CHAT_REASONING_DECLINE,
+                ON_ITEM_CHAT_DECLINE,
                 (Scenario::ErrorAfterTerminalEvent, DECLINE_REASON),
             ],
             ..Subject::conforming("openai/chat")
@@ -3635,8 +3651,8 @@ mod tests {
         assert_conforms(&subject).await;
     }
 
-    /// A row for a subject that reports `CancelOnItem` as uncaptured can
-    /// never match, so it is stale.
+    /// A row for a subject that declines `CancelOnItem` can never match, so it
+    /// is stale.
     #[tokio::test]
     #[should_panic(
         expected = "has a row in KNOWN_GAPS (EventAfterCancel, SMA-1) but did not serve"
@@ -3675,5 +3691,21 @@ mod tests {
             ..OnItemShape::conforming()
         };
         assert_conforms(&on_item_subject(shape)).await;
+    }
+
+    /// The first-non-blank-token trigger skips blank text deltas.
+    #[test]
+    fn first_non_blank_token_skips_blank_deltas() {
+        let t = CancelTrigger::FirstNonBlankToken;
+        assert!(!t.matches(&ModelEvent::TokenDelta {
+            text: String::new()
+        }));
+        assert!(!t.matches(&ModelEvent::TokenDelta { text: " \n".into() }));
+        assert!(t.matches(&ModelEvent::TokenDelta { text: "{}".into() }));
+        assert!(!t.matches(&ModelEvent::ToolCallDelta {
+            call_id: "c".into(),
+            name: Some("n".into()),
+            args_delta: String::new(),
+        }));
     }
 }
