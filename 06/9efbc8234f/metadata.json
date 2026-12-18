@@ -1,0 +1,50 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "069efbc8234f",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-961-capture-a-litellm-stream-with-a-multi-item",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/probes/2026-12-18-sma-961-litellm-batch-probes/README.md",
+    "docs/superpowers/probes/2026-12-18-sma-961-litellm-batch-probes/capture.sh",
+    "tests/provider-stream-conformance/tests/conformance.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/06/9efbc8234f/0/metadata.json",
+      "transcript": "/06/9efbc8234f/0/full.jsonl",
+      "compact_transcript": "/06/9efbc8234f/0/transcript.jsonl",
+      "content_hash": "/06/9efbc8234f/0/content_hash.txt",
+      "prompt": "/06/9efbc8234f/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 15824,
+    "cache_read_tokens": 1233934,
+    "output_tokens": 3982,
+    "api_call_count": 4,
+    "subagent_tokens": {
+      "input_tokens": 12,
+      "cache_creation_tokens": 176194,
+      "cache_read_tokens": 568855,
+      "output_tokens": 10595,
+      "api_call_count": 6
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 39,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 4,
+      "credentialed_uri": 0,
+      "entropy": 35,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
