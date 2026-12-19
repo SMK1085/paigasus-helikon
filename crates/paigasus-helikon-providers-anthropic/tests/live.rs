@@ -6,9 +6,10 @@
 
 use futures_util::StreamExt;
 use paigasus_helikon_core::{
-    CacheBreakpoints, CacheHint, CacheTtl, CancellationToken, ContentPart, FinishReason, Item,
-    Model, ModelEvent, ModelRequest, ModelTurnAccumulator, ProviderToolType, ResponseFormat,
-    ToolDef,
+    Agent, AgentEvent, AgentInput, CacheBreakpoints, CacheHint, CacheTtl, CancellationToken,
+    ContentPart, FinishReason, Item, LlmAgent, Model, ModelEvent, ModelRequest, ModelSettings,
+    ModelTurnAccumulator, ProviderToolType, ResponseFormat, RunContext, Tool, ToolContext, ToolDef,
+    ToolError, ToolOutput,
 };
 use paigasus_helikon_providers_anthropic::{
     AnthropicModel, CacheStrategy, Effort, ExtendedThinking, PROVIDER_ID,
@@ -589,4 +590,122 @@ async fn live_cache_hint_reads_across_runs_with_tool_calls_and_thinking() {
         c1.cached < b1.cached + b1.created,
         "run C first call read the last_message entry of run B: C={c1:?} B={b1:?}"
     );
+}
+
+/// The typed final output of the agent test (SMA-956).
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct AccountBalance {
+    amount: f64,
+    currency: String,
+}
+
+/// A tool that always returns the same balance.
+struct BalanceTool {
+    schema: serde_json::Value,
+}
+
+#[async_trait::async_trait]
+impl Tool<()> for BalanceTool {
+    fn name(&self) -> &str {
+        "get_balance"
+    }
+    fn description(&self) -> &str {
+        "Get the current balance of the user's checking account"
+    }
+    fn schema(&self) -> &serde_json::Value {
+        &self.schema
+    }
+    async fn invoke(
+        &self,
+        _ctx: &ToolContext<()>,
+        _args: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        Ok(ToolOutput::new(serde_json::json!("1234.56 USD")))
+    }
+}
+
+/// SMA-956: a full agent run with an output type works on models that reject
+/// an assistant message prefill. The finalizing turn must end with a user
+/// message. `claude-haiku-4-5` accepts a prefill and is the control.
+#[tokio::test]
+#[ignore]
+async fn agent_with_output_type_finalizes() {
+    if skip_if_no_key() {
+        return;
+    }
+    const WITH_TOOL: &str = "What is my checking account balance?";
+    const WITHOUT_TOOL: &str = "My statement shows a balance of 1234.56 USD. \
+         Do not call a tool. State the balance in one sentence.";
+    let mut failures: Vec<String> = Vec::new();
+    for model_id in [
+        "claude-haiku-4-5",
+        "claude-sonnet-4-6",
+        "claude-sonnet-5-5",
+        "claude-opus-5-5",
+    ] {
+        for (prompt, wants_tool) in [(WITH_TOOL, true), (WITHOUT_TOOL, false)] {
+            let mut settings = ModelSettings::new();
+            settings.max_output_tokens = Some(1024);
+            let agent = LlmAgent::builder::<()>()
+                .name("balance")
+                .model(AnthropicModel::messages(model_id).build().unwrap())
+                .instructions("You answer questions about a bank account.")
+                .model_settings(settings)
+                .tool(BalanceTool {
+                    schema: serde_json::json!({"type": "object", "properties": {}}),
+                })
+                .output_type::<AccountBalance>()
+                .build();
+            let events: Vec<AgentEvent> = agent
+                .run(
+                    RunContext::ephemeral(()),
+                    AgentInput::from_user_text(prompt),
+                )
+                .await
+                .expect("run starts")
+                .collect()
+                .await;
+            let mut turns = 0;
+            let mut tool_results = 0;
+            let mut last = String::new();
+            let mut problem: Option<String> = None;
+            for ev in &events {
+                match ev {
+                    AgentEvent::RunFailed { error } => problem = Some(error.clone()),
+                    AgentEvent::RepairStarted { .. } => problem = Some(format!("repair: {last}")),
+                    AgentEvent::TurnStarted { .. } => turns += 1,
+                    AgentEvent::ToolOutputItem { .. } => tool_results += 1,
+                    AgentEvent::MessageOutput {
+                        item: Item::AssistantMessage { content, .. },
+                    } => {
+                        last = content
+                            .iter()
+                            .filter_map(|p| match p {
+                                ContentPart::Text { text } => Some(text.as_str()),
+                                _ => None,
+                            })
+                            .collect();
+                    }
+                    _ => {}
+                }
+            }
+            let problem = problem.or_else(|| match serde_json::from_str::<AccountBalance>(&last) {
+                Ok(b) if (b.amount - 1234.56).abs() < 1e-9 && b.currency == "USD" => None,
+                other => Some(format!("wrong output {other:?} from {last:?}")),
+            });
+            let problem = problem.or_else(|| {
+                (turns < 2 || (tool_results > 0) != wants_tool)
+                    .then(|| format!("wrong path: turns={turns} tool_results={tool_results}"))
+            });
+            println!(
+                "[live] SMA-956 {model_id} wants_tool={wants_tool} turns={turns} \
+                 tool_results={tool_results}: {}",
+                problem.as_deref().unwrap_or("ok")
+            );
+            if let Some(p) = problem {
+                failures.push(format!("{model_id} wants_tool={wants_tool}: {p}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }
