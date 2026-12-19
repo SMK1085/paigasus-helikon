@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- SMA-968: `OpenAiModel::responses` now accepts a history that holds an assistant text. Before, each such request failed with `data did not match any variant of untagged enum InputItem` and did not reach OpenAI. This stopped the second turn of a session and the finalizing turn of an agent with an output type.
+- SMA-968: the Responses backend sends an assistant text as one string. It joins more than one text part with a newline, as the Chat backend does. It sends no message for an empty text.
+
 ## [0.6.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.7...paigasus-helikon-providers-openai-v0.6.8) - 2026-12-18
 
 ### Fixed

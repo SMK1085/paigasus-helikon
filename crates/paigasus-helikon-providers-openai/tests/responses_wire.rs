@@ -236,3 +236,51 @@ async fn request_sets_stream_true() {
     let stream = model.invoke(req, CancellationToken::new()).await.unwrap();
     let _: Vec<_> = stream.collect().await;
 }
+
+/// SMA-968: an assistant text in the history reaches the wire as a string.
+///
+/// `async-openai` rejects `output_text` parts in a message without `id` and
+/// `status`.
+/// The request must send the text as a plain string and the stream must work.
+#[tokio::test]
+async fn assistant_text_in_history_reaches_the_wire() {
+    let server = MockServer::start().await;
+    let body = sse(&[text_delta_event(1, "ok"), completed_event(2, 5, 1)]);
+
+    Mock::given(method("POST"))
+        .and(path("/responses"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(body.as_bytes(), "text/event-stream"))
+        .mount(&server)
+        .await;
+
+    let model = OpenAiModel::responses("gpt-5")
+        .api_key("sk-test")
+        .base_url(server.uri())
+        .build()
+        .unwrap();
+
+    let mut req = ModelRequest::new();
+    req.messages = vec![
+        user("What is my balance?"),
+        Item::AssistantMessage {
+            content: vec![ContentPart::Text {
+                text: "Your balance is 1234.56 USD.".to_owned(),
+            }],
+            agent: None,
+        },
+        user("And in EUR?"),
+    ];
+
+    let stream = model.invoke(req, CancellationToken::new()).await.unwrap();
+    let events: Vec<_> = stream.collect().await;
+    assert!(events.iter().all(Result::is_ok), "{events:?}");
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let sent: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(sent["input"].as_array().map(Vec::len), Some(3));
+    assert_eq!(
+        sent["input"][1],
+        json!({"type": "message", "role": "assistant", "content": "Your balance is 1234.56 USD."})
+    );
+}

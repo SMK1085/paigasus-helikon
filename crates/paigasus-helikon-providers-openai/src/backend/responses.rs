@@ -3958,4 +3958,164 @@ mod tests {
         let body = build_request(&model, &ModelRequest::new()).unwrap();
         assert_eq!(body.stream, Some(true));
     }
+
+    /// Build the request for `messages` and return the `input` array as JSON.
+    fn request_input(messages: Vec<paigasus_helikon_core::Item>) -> serde_json::Value {
+        let model = OpenAiModel::responses("gpt-5")
+            .api_key("sk-test")
+            .build()
+            .unwrap();
+        let mut req = ModelRequest::new();
+        req.messages = messages;
+        let body = build_request(&model, &req).unwrap();
+        serde_json::to_value(body).unwrap()["input"].clone()
+    }
+
+    fn msg_text(t: &str) -> paigasus_helikon_core::ContentPart {
+        paigasus_helikon_core::ContentPart::Text { text: t.to_owned() }
+    }
+
+    fn user_msg(t: &str) -> paigasus_helikon_core::Item {
+        paigasus_helikon_core::Item::UserMessage {
+            content: vec![msg_text(t)],
+        }
+    }
+
+    fn assistant_with_tool_use() -> paigasus_helikon_core::Item {
+        paigasus_helikon_core::Item::AssistantMessage {
+            content: vec![
+                msg_text("I check the balance."),
+                paigasus_helikon_core::ContentPart::ToolUse {
+                    call_id: "c1".to_owned(),
+                    name: "get_balance".to_owned(),
+                    args: serde_json::json!({}),
+                },
+            ],
+            agent: None,
+        }
+    }
+
+    fn balance_result() -> paigasus_helikon_core::Item {
+        paigasus_helikon_core::Item::ToolResult {
+            call_id: "c1".to_owned(),
+            content: vec![msg_text("1234.56 USD")],
+        }
+    }
+
+    /// SMA-968: `async-openai` rejects `output_text` parts in a message without
+    /// `id` and `status`. The request must accept an assistant text between user
+    /// messages.
+    #[test]
+    fn build_request_accepts_assistant_text_between_user_messages() {
+        let input = request_input(vec![
+            user_msg("What is my balance?"),
+            paigasus_helikon_core::Item::AssistantMessage {
+                content: vec![msg_text("Your balance is 1234.56 USD.")],
+                agent: None,
+            },
+            user_msg("And in EUR?"),
+        ]);
+        assert_eq!(
+            input,
+            serde_json::json!([
+                {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "What is my balance?"}]},
+                {"type": "message", "role": "assistant", "content": "Your balance is 1234.56 USD."},
+                {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "And in EUR?"}]},
+            ])
+        );
+    }
+
+    #[test]
+    fn build_request_accepts_assistant_text_with_nested_tool_use() {
+        let input = request_input(vec![assistant_with_tool_use(), balance_result()]);
+        assert_eq!(
+            input,
+            serde_json::json!([
+                {"type": "message", "role": "assistant", "content": "I check the balance."},
+                {"type": "function_call", "call_id": "c1", "name": "get_balance", "arguments": "{}"},
+                {"type": "function_call_output", "call_id": "c1", "output": "1234.56 USD"},
+            ])
+        );
+    }
+
+    #[test]
+    fn build_request_accepts_assistant_text_then_tool_call_item() {
+        let nested = request_input(vec![assistant_with_tool_use(), balance_result()]);
+        let separate = request_input(vec![
+            paigasus_helikon_core::Item::AssistantMessage {
+                content: vec![msg_text("I check the balance.")],
+                agent: None,
+            },
+            paigasus_helikon_core::Item::ToolCall {
+                call_id: "c1".to_owned(),
+                name: "get_balance".to_owned(),
+                args: serde_json::json!({}),
+            },
+            balance_result(),
+        ]);
+        assert_eq!(separate, nested);
+    }
+
+    #[test]
+    fn build_request_accepts_every_item_form() {
+        let input = request_input(vec![
+            paigasus_helikon_core::Item::System {
+                content: vec![msg_text("You are a budget helper.")],
+            },
+            paigasus_helikon_core::Item::UserMessage {
+                content: vec![
+                    msg_text("Check this receipt."),
+                    paigasus_helikon_core::ContentPart::Image {
+                        source: paigasus_helikon_core::MediaSource::Url {
+                            url: "https://example.com/receipt.png".to_owned(),
+                        },
+                    },
+                ],
+            },
+            paigasus_helikon_core::Item::AssistantMessage {
+                content: vec![msg_text("I check the balance.")],
+                agent: None,
+            },
+            paigasus_helikon_core::Item::ToolCall {
+                call_id: "c1".to_owned(),
+                name: "get_balance".to_owned(),
+                args: serde_json::json!({}),
+            },
+            balance_result(),
+            user_msg("Thanks."),
+        ]);
+        assert_eq!(
+            input,
+            serde_json::json!([
+                {"type": "message", "role": "system", "content": [{"type": "input_text", "text": "You are a budget helper."}]},
+                {"type": "message", "role": "user", "content": [
+                    {"type": "input_text", "text": "Check this receipt."},
+                    {"type": "input_image", "image_url": "https://example.com/receipt.png", "detail": "auto"},
+                ]},
+                {"type": "message", "role": "assistant", "content": "I check the balance."},
+                {"type": "function_call", "call_id": "c1", "name": "get_balance", "arguments": "{}"},
+                {"type": "function_call_output", "call_id": "c1", "output": "1234.56 USD"},
+                {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Thanks."}]},
+            ])
+        );
+    }
+
+    #[test]
+    fn build_request_accepts_an_empty_assistant_text() {
+        let input = request_input(vec![
+            user_msg("Hello."),
+            paigasus_helikon_core::Item::AssistantMessage {
+                content: vec![msg_text("")],
+                agent: None,
+            },
+            user_msg("Are you there?"),
+        ]);
+        assert_eq!(
+            input,
+            serde_json::json!([
+                {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Hello."}]},
+                {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Are you there?"}]},
+            ])
+        );
+    }
 }
