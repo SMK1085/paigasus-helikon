@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "26d17f73a916",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-965-the-command-guard-reads-tee-and-dd-targets",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "crates/paigasus-helikon-core/src/permission.rs",
+    "docs/book/src/concepts/permissions-guardrails-hooks.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/26/d17f73a916/0/metadata.json",
+      "transcript": "/26/d17f73a916/0/full.jsonl",
+      "compact_transcript": "/26/d17f73a916/0/transcript.jsonl",
+      "content_hash": "/26/d17f73a916/0/content_hash.txt",
+      "prompt": "/26/d17f73a916/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 0,
+    "api_call_count": 0,
+    "subagent_tokens": {
+      "input_tokens": 12,
+      "cache_creation_tokens": 6276,
+      "cache_read_tokens": 515296,
+      "output_tokens": 3132,
+      "api_call_count": 6
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 15,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 15,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
