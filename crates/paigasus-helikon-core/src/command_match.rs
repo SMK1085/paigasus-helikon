@@ -118,7 +118,8 @@ pub struct Redirect {
 /// A single sub-command after wrapper-stripping and quote removal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedCommand {
-    /// The effective program token (unquoted/unescaped, wrappers removed).
+    /// The effective program token (unquoted/unescaped, wrappers removed). If
+    /// only wrappers remain, it is the last wrapper.
     pub program: String,
     /// Remaining argument tokens (unquoted), redirections excluded.
     pub args: Vec<String>,
@@ -154,7 +155,8 @@ pub fn shell_c_payload(cmd: &ResolvedCommand) -> Option<&str> {
 }
 
 /// Split a compound command and resolve every sub-command, following
-/// `bash -c` / `sh -c` re-entry up to [`MAX_REENTRY_DEPTH`].
+/// `bash -c` / `sh -c` re-entry up to [`MAX_REENTRY_DEPTH`]. For a deny check,
+/// use [`command_names`], which also gives the removed wrappers.
 pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
     resolve_all_for_guard(command)
         .into_iter()
@@ -179,6 +181,21 @@ pub(crate) struct GuardCommand {
     /// closer. It is usually an argument, but it can come before the program.
     /// See [`text_before_enclosing_closer`].
     pub(crate) enclosed_arg: Option<String>,
+    /// The wrappers that the parser removed before the program, in source order.
+    pub(crate) wrappers: Vec<String>,
+}
+
+/// The program names that a deny rule must check: for each sub-command, the
+/// wrappers that the parser removed and then the program. It contains every
+/// program of [`resolve_all`], and it can contain a name more than once. Use it
+/// for deny checks only. For an allow check, use [`resolve_all`].
+pub fn command_names(command: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for mut g in resolve_all_for_guard(command) {
+        names.append(&mut g.wrappers);
+        names.extend(g.into_public().map(|c| c.program));
+    }
+    names
 }
 
 impl GuardCommand {
@@ -217,15 +234,21 @@ fn resolve_into(command: &str, depth: usize, out: &mut Vec<GuardCommand>) {
 }
 
 /// Wrappers stripped from the front of a sub-command before resolving the
-/// program. After the wrapper we skip a leading run of option tokens (`-x`) and
+/// program. If only wrappers remain, the last wrapper is the program. After the wrapper we skip a leading run of option tokens (`-x`) and
 /// bare numeric "value"/duration tokens (e.g. `timeout 5`, `nice -n 10`).
 const WRAPPERS: &[&str] = &[
     "timeout", "nice", "nohup", "stdbuf", "env", "command", "sudo", "doas",
 ];
 
+/// Whether `program` is a wrapper name.
+pub(crate) fn is_wrapper(program: &str) -> bool {
+    WRAPPERS.contains(&program)
+}
+
 /// Resolve one segment (already split by [`split_operators`]) into its effective
 /// program, args, and redirections. Returns `None` for an empty segment and for
-/// a segment without a program, such as `>out.txt`.
+/// a segment with only assignments or redirects, such as `>out.txt`. A segment
+/// with only wrappers gives the last wrapper.
 pub fn resolve_command(segment: &str) -> Option<ResolvedCommand> {
     resolve_segment(segment).and_then(GuardCommand::into_public)
 }
@@ -235,13 +258,19 @@ fn resolve_segment(segment: &str) -> Option<GuardCommand> {
     let enclosed_arg = text_before_enclosing_closer(&words);
     let is_markup = looks_like_markup(segment, &words);
     words.retain(|w| !w.is_redirect_target);
-    while let Some(first) = words.first().map(|w| &w.text) {
+    // `idx` moves over `words`. No word is removed, so the work stays linear.
+    let mut idx = 0;
+    let mut wrappers: Vec<String> = Vec::new();
+    let mut last_wrapper: Option<usize> = None;
+    while let Some(first) = words.get(idx).map(|w| &w.text) {
         if is_env_assignment(first) {
-            words.remove(0);
+            idx += 1;
             continue;
         }
-        if WRAPPERS.contains(&first.as_str()) {
-            let wrapper = words.remove(0).text;
+        if is_wrapper(first) {
+            let wrapper = first.clone();
+            last_wrapper = Some(idx);
+            idx += 1;
             // Short options that take a SEPARATE argument, per wrapper. After
             // such an option we also skip the following non-option token, so the
             // wrapper's option-value is never mistaken for the program.
@@ -253,20 +282,21 @@ fn resolve_segment(segment: &str) -> Option<GuardCommand> {
                 "env" => &["-u", "-C", "-S"],
                 _ => &[],
             };
-            while let Some(w) = words.first().map(|w| &w.text) {
+            wrappers.push(wrapper);
+            while let Some(w) = words.get(idx).map(|w| &w.text) {
                 let numeric = !w.is_empty() && w.chars().all(|c| c.is_ascii_digit() || c == '.');
                 if w.starts_with('-') {
                     let takes_arg = arg_opts.contains(&w.as_str());
-                    words.remove(0);
+                    idx += 1;
                     if takes_arg {
-                        if let Some(v) = words.first().map(|w| &w.text) {
+                        if let Some(v) = words.get(idx).map(|w| &w.text) {
                             if !v.starts_with('-') {
-                                words.remove(0);
+                                idx += 1;
                             }
                         }
                     }
                 } else if numeric {
-                    words.remove(0);
+                    idx += 1;
                 } else {
                     break;
                 }
@@ -275,20 +305,29 @@ fn resolve_segment(segment: &str) -> Option<GuardCommand> {
         }
         break;
     }
-    if words.is_empty() {
-        if redirects.is_empty() || is_markup {
-            return None;
-        }
-        return Some(GuardCommand {
-            command: ResolvedCommand {
-                program: String::new(),
-                args: Vec::new(),
-                redirects,
-            },
-            arg_candidates: Vec::new(),
-            enclosed_arg: None,
-        });
+    if idx >= words.len() {
+        // No program is left. The last wrapper is the program, and the words
+        // after it are its arguments. Without a wrapper, only redirects can
+        // give an entry.
+        let Some(last) = last_wrapper else {
+            if redirects.is_empty() || is_markup {
+                return None;
+            }
+            return Some(GuardCommand {
+                command: ResolvedCommand {
+                    program: String::new(),
+                    args: Vec::new(),
+                    redirects,
+                },
+                arg_candidates: Vec::new(),
+                enclosed_arg: None,
+                wrappers: Vec::new(),
+            });
+        };
+        idx = last;
+        wrappers.pop();
     }
+    let mut words = words.split_off(idx);
     let program = words.remove(0).text;
     let arg_candidates = words
         .iter()
@@ -302,6 +341,7 @@ fn resolve_segment(segment: &str) -> Option<GuardCommand> {
         },
         arg_candidates,
         enclosed_arg,
+        wrappers,
     })
 }
 
@@ -631,7 +671,7 @@ mod resolve_tests {
 
     #[test]
     fn segment_without_a_program_is_not_in_the_public_result() {
-        for seg in [">/etc/passwd", "FOO=1 >/etc/passwd", "sudo >/etc/passwd"] {
+        for seg in [">/etc/passwd", "FOO=1 >/etc/passwd"] {
             assert!(resolve_command(seg).is_none(), "segment: {seg}");
             assert!(resolve_all(seg).is_empty(), "segment: {seg}");
         }
@@ -779,6 +819,8 @@ mod resolve_tests {
             "A=1 tee /etc)",
             "bash -c 'echo x | tee .env)'",
             "$(ls a);rm x)",
+            "sudo -s)",
+            "env FOO=1)",
         ] {
             let guard = resolve_all_for_guard(cmd);
             let plain: Vec<ResolvedCommand> = guard.iter().map(|g| g.command.clone()).collect();
@@ -792,6 +834,35 @@ mod resolve_tests {
             }
         }
         assert_eq!(resolve_all("tee .env)")[0].args, [".env)"]);
+    }
+
+    #[test]
+    fn wrapper_without_a_program_is_the_program() {
+        let cases: &[(&str, &str, &[&str])] = &[
+            ("sudo -s", "sudo", &["-s"]),
+            ("sudo -u root", "sudo", &["-u", "root"]),
+            ("env FOO=1", "env", &["FOO=1"]),
+            ("FOO=1 env", "env", &[]),
+            ("nohup sudo -s", "sudo", &["-s"]),
+            ("sudo env", "env", &[]),
+            ("sudo rm x", "rm", &["x"]),
+            ("sudo >out.txt", "sudo", &[]),
+        ];
+        for (seg, program, args) in cases {
+            let r = resolve_command(seg).unwrap();
+            assert_eq!(r.program, *program, "segment: {seg}");
+            assert_eq!(r.args, *args, "segment: {seg}");
+        }
+        for seg in [">out.txt", "FOO=1", "FOO=1 >out.txt"] {
+            assert!(resolve_command(seg).is_none(), "segment: {seg}");
+        }
+    }
+
+    #[test]
+    fn many_wrappers_finish_in_linear_time() {
+        let r = resolve_command(&"env ".repeat(100_000)).unwrap();
+        assert_eq!(r.program, "env");
+        assert!(r.args.is_empty());
     }
 
     #[test]
@@ -979,6 +1050,25 @@ mod resolve_all_tests {
     fn recurses_into_shell_c() {
         assert!(programs("bash -c 'rm -rf /'").contains(&"rm".to_string()));
         assert!(programs("sh -c \"echo hi && rm x\"").contains(&"rm".to_string()));
+    }
+
+    #[test]
+    fn command_names_include_the_removed_wrappers() {
+        let cases: &[(&str, &[&str])] = &[
+            ("sudo -s", &["sudo"]),
+            ("nohup sudo -s", &["nohup", "sudo"]),
+            ("sudo sudo -s", &["sudo", "sudo"]),
+            ("sudo rm x; ls", &["sudo", "rm", "ls"]),
+            ("bash -c 'sudo -s'", &["bash", "sudo"]),
+            (">out.txt; FOO=1", &[]),
+        ];
+        for (cmd, want) in cases {
+            let names = command_names(cmd);
+            assert_eq!(names, *want, "command: {cmd}");
+            for program in programs(cmd) {
+                assert!(names.contains(&program), "command: {cmd}");
+            }
+        }
     }
 
     #[test]
