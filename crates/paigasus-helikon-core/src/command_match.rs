@@ -3,10 +3,110 @@
 //! not a full POSIX shell grammar. See the crate's permissions concept page for
 //! the enumerated coverage and known bypasses.
 
+use std::borrow::Cow;
+
+/// How `join_continued_lines` reads a `#`.
+#[derive(Clone, Copy, PartialEq)]
+enum Comments {
+    /// A `#` at the start of a word starts a comment.
+    Read,
+    /// A `#` is an ordinary character.
+    Ignore,
+}
+
+/// Remove each line continuation (a backslash and a newline) as the shells do.
+///
+/// It borrows the input when there is nothing to remove. Single quotes keep a
+/// continuation. In a comment, only the backslash goes, so that the newline
+/// still ends the comment. The time is linear in the length of the input.
+fn join_continued_lines(command: &str, comments: Comments) -> Cow<'_, str> {
+    let bytes = command.as_bytes();
+    let n = bytes.len();
+    let mut out: Option<String> = None;
+    let mut copied = 0; // bytes before this index are already in `out`
+    let mut i = 0;
+    let (mut in_single, mut in_double, mut in_comment) = (false, false, false);
+    let mut word_start = true;
+
+    // Drop `bytes[from..to]` from the result.
+    let remove = |out: &mut Option<String>, copied: &mut usize, from: usize, to: usize| {
+        out.get_or_insert_with(String::new)
+            .push_str(&command[*copied..from]);
+        *copied = to;
+    };
+
+    while i < n {
+        let c = bytes[i];
+        if in_single {
+            in_single = c != b'\'';
+            i += 1;
+            continue;
+        }
+        if c == b'\\' && i + 1 < n {
+            let next = bytes[i + 1];
+            if next == b'\n' {
+                if in_comment {
+                    remove(&mut out, &mut copied, i, i + 1);
+                    in_comment = false;
+                    word_start = true;
+                    i += 2;
+                } else {
+                    remove(&mut out, &mut copied, i, i + 2);
+                    i += 2;
+                }
+            } else {
+                word_start = false;
+                i += 2;
+            }
+            continue;
+        }
+        if in_comment {
+            if c == b'\n' {
+                in_comment = false;
+                word_start = true;
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            in_double = c != b'"';
+            word_start = false;
+            i += 1;
+            continue;
+        }
+        match c {
+            b'\'' => {
+                in_single = true;
+                word_start = false;
+            }
+            b'"' => {
+                in_double = true;
+                word_start = false;
+            }
+            b'#' if word_start && comments == Comments::Read => in_comment = true,
+            b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b'(' | b')' | b'<' | b'>' => {
+                word_start = true;
+            }
+            _ => word_start = false,
+        }
+        i += 1;
+    }
+    match out {
+        Some(mut joined) => {
+            joined.push_str(&command[copied..]);
+            Cow::Owned(joined)
+        }
+        None => Cow::Borrowed(command),
+    }
+}
+
 /// Split a compound command on shell control operators (`&&`, `||`, `;`, `|`,
 /// `|&`, `&`, newlines), quote- and redirection-aware. The `&` of a redirection
 /// (`2>&1`, `>&2`, `&>file`) is never treated as a control operator, and
 /// operators inside `'…'` / `"…"` are ignored. Empty segments are dropped.
+///
+/// It does not join continued lines, because it returns parts of its input.
+/// [`resolve_command`] and [`resolve_all`] join them first.
 pub fn split_operators(command: &str) -> Vec<&str> {
     let bytes = command.as_bytes();
     let n = bytes.len();
@@ -218,6 +318,16 @@ pub(crate) fn resolve_all_for_guard(command: &str) -> Vec<GuardCommand> {
 }
 
 fn resolve_into(command: &str, depth: usize, out: &mut Vec<GuardCommand>) {
+    // The comment rule is a guess, so read the text both ways when they differ.
+    let read = join_continued_lines(command, Comments::Read);
+    let ignore = join_continued_lines(command, Comments::Ignore);
+    resolve_joined(&read, depth, out);
+    if ignore != read {
+        resolve_joined(&ignore, depth, out);
+    }
+}
+
+fn resolve_joined(command: &str, depth: usize, out: &mut Vec<GuardCommand>) {
     for seg in split_operators(command) {
         if let Some(cmd) = resolve_segment(seg) {
             if depth < MAX_REENTRY_DEPTH {
@@ -251,7 +361,8 @@ pub(crate) fn is_wrapper(program: &str) -> bool {
 /// a segment with only assignments or redirects, such as `>out.txt`. A segment
 /// with only wrappers gives the last wrapper.
 pub fn resolve_command(segment: &str) -> Option<ResolvedCommand> {
-    resolve_segment(segment).and_then(GuardCommand::into_public)
+    resolve_segment(&join_continued_lines(segment, Comments::Ignore))
+        .and_then(GuardCommand::into_public)
 }
 
 fn resolve_segment(segment: &str) -> Option<GuardCommand> {
@@ -747,6 +858,13 @@ mod resolve_tests {
     }
 
     #[test]
+    fn resolve_command_joins_a_continued_line() {
+        let c = resolve_command("sudo \\\n  rm x").unwrap();
+        assert_eq!(c.program, "rm");
+        assert_eq!(c.args, ["x"]);
+    }
+
+    #[test]
     fn empty_segment_is_none() {
         assert!(resolve_command("   ").is_none());
     }
@@ -1079,5 +1197,72 @@ mod resolve_all_tests {
         // Deeply nested -c beyond MAX_REENTRY_DEPTH must terminate (not loop).
         let nested = "bash -c 'bash -c \"bash -c \\\"bash -c rm\\\"\"'";
         let _ = resolve_all(nested);
+    }
+}
+
+#[cfg(test)]
+mod join_tests {
+    use super::*;
+
+    #[test]
+    fn joins_lines_as_the_shells_do() {
+        let cases = [
+            ("true && \\\necho x", "true && echo x"),
+            ("ec\\\nho x", "echo x"),
+            ("echo a\\\n#b", "echo a#b"),
+            ("echo a\\\n#b\\\nc", "echo a#bc"),
+            ("echo \"a\\\nb\"", "echo \"ab\""),
+            ("echo 'a\\\nb'", "echo 'a\\\nb'"),
+            ("echo a\\\\\necho b", "echo a\\\\\necho b"),
+            ("echo a\\\\\\\nb", "echo a\\\\b"),
+            ("echo a # c\\\necho b", "echo a # c\necho b"),
+            ("echo a \\\n# c\\\necho b", "echo a # c\necho b"),
+            ("echo a # c\\\\\necho b", "echo a # c\\\\\necho b"),
+            ("# it's \"x\\\necho \\\nb", "# it's \"x\necho b"),
+            ("echo \\ #b\\\nc", "echo \\ #bc"),
+            ("echo \"#\"\\\nb", "echo \"#\"b"),
+            ("echo a \\\r\necho b", "echo a \\\r\necho b"),
+            ("echo x >\\\n|f", "echo x >|f"),
+            ("echo \"ä\\\nö\" \\\n&& ls", "echo \"äö\" && ls"),
+            ("echo a \\", "echo a \\"),
+        ];
+        for (input, want) in cases {
+            assert_eq!(
+                join_continued_lines(input, Comments::Read),
+                want,
+                "input: {input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ignored_comments_do_not_stop_the_join() {
+        for (input, want) in [
+            ("v=${l%% #*}; a \\\n b", "v=${l%% #*}; a  b"),
+            ("echo a # c\\\nb", "echo a # cb"),
+            ("echo a # c\\\\\nb", "echo a # c\\\\\nb"),
+        ] {
+            assert_eq!(
+                join_continued_lines(input, Comments::Ignore),
+                want,
+                "input: {input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_without_a_continuation_is_borrowed() {
+        for text in ["echo a\necho b", "echo \\a", ""] {
+            assert!(matches!(
+                join_continued_lines(text, Comments::Read),
+                Cow::Borrowed(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn many_continuations_finish_in_linear_time() {
+        let text = format!("echo {}x", "\\\n".repeat(100_000));
+        assert_eq!(join_continued_lines(&text, Comments::Read), "echo x");
     }
 }

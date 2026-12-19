@@ -534,6 +534,64 @@ mod guard_tests {
     }
 
     #[test]
+    fn continued_line_is_read_as_one_line() {
+        for cmd in [
+            "cd /x && \\\nrm -rf /",
+            "echo x | \\\ntee /etc/passwd",
+            "rm \\\n-rf /",
+            "r\\\nm -rf /",
+            "sudo \\\n  rm -rf /",
+            "rm -rf \"/\\\n\"",
+            "echo x >\\\n/etc/passwd",
+            "bash -c 'cd x && \\\nrm -rf /'",
+            "bash -c \"rm \\\n-rf /\"",
+            "bash -c \"cd x && \\\\\nrm -rf /\"",
+            "echo a # c\\\nrm -rf /",
+            "# c\\\nrm -rf /",
+            "rm -rf \\\n/",
+            "cd x && \\\r\nrm -rf /",
+            "echo a\\\\\nrm -rf /",
+            "true &\\\n& rm -rf /",
+            "echo a\\\n#b; rm -rf /",
+            "bash -c \"cd x && \\\nrm -rf /\"",
+            "rm -rf build \\\n  /",
+            "echo a # c\\\\\nrm -rf /",
+            "echo $(id -u)#1; echo x | tee \\\n  /etc/hosts",
+            "v=${l%% #*}; rm -rf build \\\n  /",
+            "git commit -m \"$(echo \"fix #12\")\"; rm -rf build \\\n  /",
+        ] {
+            assert!(matched(cmd), "should match: {cmd:?}");
+        }
+    }
+
+    #[test]
+    fn continued_line_without_a_dangerous_command_does_not_match() {
+        for cmd in [
+            "echo rm \\\n-rf /",
+            "echo 'a\\\nrm -rf /'",
+            "echo a \\\nrm -rf /",
+            "bash -c \"echo a \\\nrm -rf /\"",
+            "bash -c \"echo a # c\\\nrm -rf /\"",
+            "make >/dev/null\\\n  2>&1",
+            "cat <<'EOF' >x.sh\ncargo build \\\n  --release\nEOF",
+        ] {
+            assert!(!matched(cmd), "should not match: {cmd:?}");
+        }
+    }
+
+    #[test]
+    fn continued_line_known_limits() {
+        // Here-document text is read as commands, so this matches without need.
+        assert!(matched(
+            "cat <<'EOF'\nRUN a \\\n  | \\\n  tee /etc/apt/x.list\nEOF"
+        ));
+        // A comment inside a substitution is not found, so the guard misses this.
+        assert!(!matched(
+            "bash -c \"$(cat <<'EOF'\n# c\\\nrm -rf /\nEOF\n)\""
+        ));
+    }
+
+    #[test]
     fn redirect_without_a_command_word_is_a_write() {
         for cmd in [
             ">/etc/passwd",
@@ -913,6 +971,19 @@ mod tests {
 
     fn cmd(c: &str) -> serde_json::Value {
         json!({ "command": c })
+    }
+
+    #[test]
+    fn program_rules_read_a_continued_line() {
+        let echo = AllowRule::bash_command("echo");
+        assert!(echo.matches("Bash", &cmd("echo a && \\\necho b")));
+        assert!(!echo.matches("Bash", &cmd("echo a # c\\\nrm x")));
+        assert!(!echo.matches("Bash", &cmd("echo a # c\\\\\nrm x")));
+        let docker = AllowRule::bash_command("docker");
+        assert!(docker.matches("Bash", &cmd("docker run \\\n  -v a:b \\\n  img")));
+        let rm = DenyRule::bash_command("rm");
+        assert!(rm.matches("Bash", &cmd("cd x && \\\nrm y")));
+        assert!(rm.matches("Bash", &cmd("echo a # c\\\nrm y")));
     }
 
     #[test]
