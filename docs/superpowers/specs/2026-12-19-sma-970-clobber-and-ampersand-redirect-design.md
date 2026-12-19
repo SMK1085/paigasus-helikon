@@ -286,6 +286,9 @@ Update `split_operators`, `resolve_all`, `RedirectOp::Out`, `RedirectOp::Append`
     The form with `>f` is missed today.
   - `zsh -c 'ls <->|tee /etc/passwd'`. See "Non-goals".
   - `bash -c "$(cat <<'EOF'⏎# c\⏎rm -rf /⏎EOF⏎)"`. The shell keeps the `\⏎` there.
+  - `echo x >|>( tee /etc/passwd)`. The form with `> >( tee …)` is missed today.
+  - `</dev/null >/etc/passwd >|b A=${x%</x>;*}`. The form without `>|b` is missed today,
+    because the line ends with a closing tag.
   - `echo ^>|rm -rf x` in `cmd.exe`, for the deny rules and the allow lists. This is
     not tested on Windows. `echo ^>& rm -rf x` has this gap today.
 - **New without need, in here-document text.** The result is a question, which is a
