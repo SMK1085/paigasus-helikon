@@ -153,6 +153,35 @@ async fn bash_allow_ignores_a_redirect_without_a_program() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn bash_allow_reads_the_command_after_an_ampersand_redirect() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tool: BashTool =
+        BashTool::builder(HostBackend::builder(Sandbox::open(tmp.path()).unwrap()).build())
+            .allow_commands(["echo"])
+            .build();
+    let out = tool
+        .invoke(
+            &tool_ctx(),
+            serde_json::json!({ "command": "echo x >|out.txt" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.content["exit_code"], 0);
+    let written = std::fs::read_to_string(tmp.path().join("out.txt")).unwrap();
+    assert_eq!(written, "x\n");
+    // dash runs `rm y` here, so the allow list must refuse the line.
+    let err = tool
+        .invoke(
+            &tool_ctx(),
+            serde_json::json!({ "command": "echo x &>f rm y" }),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ToolError::Denied { .. }));
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn bash_deny_matches_compound_subcommand() {
     let tmp = tempfile::tempdir().unwrap();
     let tool: BashTool =
