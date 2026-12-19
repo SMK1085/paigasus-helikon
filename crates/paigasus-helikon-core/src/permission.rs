@@ -559,6 +559,48 @@ mod guard_tests {
         assert!(!matched("cmd 2> /dev/null"));
     }
 
+    /// Real writes that the guard matched before SMA-964. They must stay matched.
+    #[test]
+    fn redirect_closer_keeps_existing_matches() {
+        for cmd in [
+            "$(echo x > /etc/passwd)",
+            "echo x | tee $(git rev-parse --show-toplevel 2>/dev/null)/.git/config",
+            "echo x > $(git rev-parse --show-cdup 2>/dev/null).git/hooks/pre-commit",
+            "echo x > $(true 2>/dev/null)/etc/passwd",
+            "(echo x > $(git rev-parse --show-toplevel 2>/dev/null)/.env)",
+            "echo x > $(echo /etc 2>/dev/null)/passwd",
+            "echo x > /dev/tty`printf S0`",
+            "echo x > `pwd`/.git/`date +%s`",
+            r"echo x > /dev/null\)",
+            "(echo x > /etc/ü)",
+        ] {
+            assert!(matched(cmd), "must match: {cmd}");
+        }
+    }
+
+    #[test]
+    fn redirect_closer_finds_hidden_protected_target() {
+        for cmd in ["echo $(cat x > /etc)", "(echo x > .env)"] {
+            assert!(matched(cmd), "must match: {cmd}");
+        }
+    }
+
+    #[test]
+    fn redirect_to_dev_null_in_substitution_is_not_a_protected_write() {
+        for cmd in [
+            "ls $(find . 2>/dev/null)",
+            "(find . 2>/dev/null)",
+            "ls `find . 2>/dev/null`",
+            "ls $(find . 2>/dev/null )",
+            "find . 2>/dev/null",
+            "diff <(sort a 2>/dev/null) <(sort b 2>/dev/null)",
+            "bash -c 'ls $(find . 2>/dev/null)'",
+            "echo x > \"/etc)\"",
+        ] {
+            assert!(!matched(cmd), "must not match: {cmd}");
+        }
+    }
+
     #[test]
     fn protected_path_write_matches_write_tool_path_arg() {
         let g = GuardRule::destructive_defaults();
