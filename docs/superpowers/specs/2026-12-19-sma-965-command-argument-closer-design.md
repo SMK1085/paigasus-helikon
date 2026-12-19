@@ -19,14 +19,16 @@ results for `dd of=`, and the same miss for `rm` (see "Proposed addition").
 
 ## Non-goals
 
-- Full parsing of command substitution. A program name that is joined to an opener
-  stays unresolved: `$(tee .env)`, `(dd of=/etc)` and `(rm -rf /)` are not matched.
+- Full parsing of command substitution. The first command in a substitution or
+  subshell stays unresolved, because the opener is part of the program name or is
+  the program name: `$(tee .env)`, `( tee .env )` and `(rm -rf /)` are not matched.
 
 ## Anti-goals
 
 - A change to program names, `resolve_all`, `resolve_command`, `ResolvedCommand`
   or `Redirect`. The allow and deny rules and `BashTool` use them.
-- A lost match for a real write that the guard matches today.
+- A lost match for a real write that the guard matches today. The one accepted
+  exception is the `/dev/tty` backtick case below, as in SMA-964.
 
 ## Approaches
 
@@ -46,22 +48,26 @@ results for `dd of=`, and the same miss for `rm` (see "Proposed addition").
    `read_word_marked`. The text is the same as today.
 2. The wrapper and assignment code of `resolve_command` reads the text only. It
    removes the words with their marks, so the two cannot get out of step.
-3. A crate-private type holds a `ResolvedCommand` and `arg_candidates`, a flat
-   `Vec<String>`. For each argument it holds the result of `redirect_targets`, in
-   order. That is the trimmed word, with the text before the first closer in front
-   of it when a closer stays in the word. Rename `redirect_targets` to a name that
-   fits both uses. Its rules do not change.
+3. A crate-private type holds a `ResolvedCommand` and `arg_candidates`, with one
+   `Vec<String>` for each argument. It holds the result of `redirect_targets`. The
+   last entry is the trimmed word. When a closer stays in the word, the text before
+   the first closer comes in front of it. A word with only closers gives an empty
+   list. Rename `redirect_targets` to fit both uses. Its rules do not change.
 4. A crate-private `resolve_all` variant gives these values, with the same
    `bash -c` re-entry. The public functions call the same code and return only the
-   `ResolvedCommand`. There is one parse path, not two copies.
+   `ResolvedCommand`. There is one parse path, not two copies. The re-entry reads
+   the payload from `args`, as today.
+5. `read_word` has no caller after this. Remove it, and correct the doc comment of
+   `read_word_marked`.
 
 ### Guard (`permission.rs`)
 
 1. `protected_path_write` and `protected_dotpath_write` read `arg_candidates` in
    place of `args` for `tee` and `dd`. The redirect checks do not change.
 2. For `dd`, the guard checks each candidate that starts with `of=`. Today it
-   checks only the first `of=` argument, but `dd` uses the last one. So
-   `dd of=/tmp/a of=/etc/passwd` starts to match.
+   checks only the first `of=` argument, but GNU `dd` uses the last one. So
+   `dd of=/tmp/a of=/etc/passwd` starts to match. **This is a small addition to the
+   ticket.** It only adds matches.
 3. The allow rules, the deny rules and `BashTool` keep the public `resolve_all`.
 
 | Argument | Candidates |
@@ -77,33 +83,47 @@ results for `dd of=`, and the same miss for `rm` (see "Proposed addition").
 
 **This is not in the ticket. Sven decides at Gate 1.** The `rm` guard misses
 `(cd x; rm -rf /)`, `$(true; rm -rf /)` and `` `true; rm -rf ~` ``, because it
-reads `/)`. `is_rm_rf_root_or_home` reads `arg_candidates` in place of `args`,
-for flags and targets. This costs a few lines in the same code.
+reads `/)`. `is_rm_rf_root_or_home` reads the trimmed word (the last candidate) of
+each argument in place of `args`, for flags and targets.
+
+It does not read the text before a closer. The `rm` check is an exact comparison,
+so that text never keeps a match of today. It would only add false reports, such as
+`rm -rf $(realpath ~)/.cache/x` and `` rm -rf ~/`basename $PWD` ``. The cost is
+that `rm -rf $(echo /)*` is still missed, as today.
 
 ### Which matches change
 
-- **Lost:** an argument that is a safe device (`/dev/null`) or that leaves the
-  protected path with `..` (`/x/.git/..`) when the closers at its end are removed.
-  The first is the false report of the ticket. The second is not a write to the
-  protected path.
-- **New and correct:** the rows of the ticket, and `echo x | tee $(echo .env)`.
+- **Lost, and correct:** an argument that is a safe device (`/dev/null`) or that
+  leaves the protected path with `..` (`/x/.git/..`) after the closers at its end
+  are removed. The first is the false report of the ticket. The second is not a
+  write to the protected path.
+- **Lost, and accepted:** `` echo x | tee /dev/tty` printf S0` ``, as in SMA-964.
+- **New and correct:** the rows of the ticket, `echo x | tee $(echo .env)` and
+  `echo x | tee $(echo /etc)/passwd`.
 - **New without need:** an argument of a command inside the target, for example
   `echo x | tee $(cat .env)`. The same happens today for
   `echo x | tee $(cat /etc/hosts)`.
 - **New without need:** text before an odd backtick, for example
-  `` echo x | tee .env`date +%s` `` and `` rm -rf /`echo tmp/x` ``. An opening
-  backtick with a space after its command looks like a closer. This is the known
-  limit of SMA-964. An extra question is the safe result.
+  `` echo x | tee .env`date +%s` ``. The opening backtick looks like a closer.
+
+An extra question is the safe result. Note that `Ask` becomes a deny when no
+`ApprovalHandler` is set.
 
 ### Known remaining limits
 
-- `echo x | tee $(echo /dev/null /etc)` and similar output is not known.
-- `` echo x | tee /dev/tty` printf S0` `` stops matching, as in SMA-964.
+- The output of a substitution is not known: `echo x | tee $(cat target.txt)`.
+- An operator in the substitution of a target hides the target, because the
+  operator split comes first: `echo x | tee $(cmd || echo /dev/null)/.git/config`.
+  This is the same today.
+- Text joined to a closer still asks: `(echo x | tee /dev/null)2>&1`.
+- The backtick limits of SMA-964 apply: a closing and an opening backtick in one
+  word look like a pair, and an escaped nested closer stays in the word.
 - A substitution in double quotes is one word and is not inspected.
 
 ## Tests
 
-Write each guard test first and see it fail.
+Write the guard tests of the first two lists first and see them fail. The other
+lists are regression tests. They must pass on the base commit also.
 
 Parser tests in `command_match.rs`:
 
@@ -117,15 +137,22 @@ Parser tests in `command_match.rs`:
 
 Guard tests in `permission.rs`:
 
-- **Must match, and is missed today:** the two ticket rows, the backtick form, both
-  `dd of=` forms, and `dd of=/tmp/a of=/etc/passwd`. With the addition: the three
-  `rm` commands.
-- **Must not match:** `tee /dev/null` and `dd of=/dev/null` in `$( )`, `( )` and
-  backticks, `tee "/etc)"`, `tee /etc\)`, and `(cd x; rm -rf ./build)`.
+- **Must match, and is missed today:** `(echo x | tee .env)`,
+  `$(echo x | tee /etc)`, `` `echo x | tee .env` ``, `(echo x | dd of=.env)`,
+  `$(echo x | dd of=/etc)`, `echo x | dd of=/tmp/a of=/etc/passwd`,
+  `bash -c '(echo x | tee .env)'`, and `echo x | tee $(echo /etc)/passwd` (needs the
+  text before the closer). With the addition: `(cd x; rm -rf /)`,
+  `$(true; rm -rf /)`, `` `true; rm -rf ~` `` and `(cd x; rm / -r --force)`.
+- **Must not match, and matches today:** `echo x | tee /dev/null` and
+  `echo x | dd of=/dev/null`, each in `$( )`, `( )` and backticks.
+- **Must not match, as today:** `echo x | tee "/etc)"`, `echo x | tee /etc\)`,
+  `echo x | dd of="/etc)"`, `(cd x; rm -rf ./build)`, `rm -rf "/)"`,
+  `rm -rf $(realpath ~)/.cache/x` and `` rm -rf ~/`basename $PWD` ``.
 - **Must match as today:** `echo x | tee $(echo /etc/passwd)`,
   `echo x | tee $(dirname /etc/x)/passwd`,
-  `(echo x | tee $(cmd || echo /dev/null)/.git/config)`, `tee "/dev/null)"` and
-  `dd of=/etc/x`. Run this list on the base commit also.
+  `(echo x | tee $(echo /dev/null)/.git/config)` (needs the full word),
+  `echo x | tee "/dev/null)"`, `echo x | dd of="/dev/null)"` and
+  `echo x | dd of=/etc/x`.
 
 The existing allow, deny and `BashTool` tests must pass without a change. Add one
 allow-rule test: `AllowRule` for `tee` gives the same result with and without `)`.
@@ -135,13 +162,16 @@ allow-rule test: `AllowRule` for `tee` gives the same result with and without `)
 Update the "Command substitution is not parsed" limit in
 `docs/book/src/concepts/permissions-guardrails-hooks.md`:
 
-- The guard also checks `tee`, `dd of=` (and `rm`) arguments in a substitution or
-  subshell, when the program name is not joined to the opener.
-- `$(rm -rf /)` is still not matched.
+- The guard also checks the arguments of `tee`, `dd of=` (and `rm`) in a
+  substitution or subshell, on two conditions. The command is not the first one in
+  it, and the substitution is not in double quotes.
+- `$(rm -rf /)` and `( rm -rf / )` are still not matched.
 
 The crate READMEs do not describe this parser, so they need no change.
 
 ## Release and order
 
 Type `fix(core)`. No manual version bump. No public API change. The branch starts at
-the head of PR #498. After that PR merges, rebase onto `main` before this PR opens.
+the head of PR #498. The repository squash-merges, so move only the commits of this ticket after that PR
+merges: `git rebase --onto origin/main <last SMA-964 commit in this branch>`. Do
+this before this PR opens.
