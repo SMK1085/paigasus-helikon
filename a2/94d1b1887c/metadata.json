@@ -1,0 +1,52 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "a294d1b1887c",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-956-bedrock-the-finalizing-turn-ends-with-an",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "Cargo.lock",
+    "crates/paigasus-helikon-providers-anthropic/tests/live.rs",
+    "crates/paigasus-helikon-providers-bedrock/tests/live.rs",
+    "crates/paigasus-helikon-providers-openai/Cargo.toml",
+    "crates/paigasus-helikon-providers-openai/tests/live.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/a2/94d1b1887c/0/metadata.json",
+      "transcript": "/a2/94d1b1887c/0/full.jsonl",
+      "compact_transcript": "/a2/94d1b1887c/0/transcript.jsonl",
+      "content_hash": "/a2/94d1b1887c/0/content_hash.txt",
+      "prompt": "/a2/94d1b1887c/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 6,
+    "cache_creation_tokens": 9327,
+    "cache_read_tokens": 920739,
+    "output_tokens": 1943,
+    "api_call_count": 3,
+    "subagent_tokens": {
+      "input_tokens": 30,
+      "cache_creation_tokens": 159797,
+      "cache_read_tokens": 1138459,
+      "output_tokens": 13591,
+      "api_call_count": 15
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 40,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 6,
+      "credentialed_uri": 0,
+      "entropy": 34,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
