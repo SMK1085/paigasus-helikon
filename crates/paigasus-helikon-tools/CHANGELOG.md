@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- The `BashTool` deny list now matches a wrapper such as `sudo` or `env`. An entry `sudo` blocks `sudo rm x`.
+- A wrapper alone, such as `env`, is now a program for the allow list. An allow list without `env` now denies `env | grep PATH`.
+
 ## [0.6.1](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-tools-v0.6.0...paigasus-helikon-tools-v0.6.1) - 2026-12-18
 
 ### Other

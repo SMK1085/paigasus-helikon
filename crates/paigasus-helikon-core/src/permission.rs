@@ -110,7 +110,9 @@ impl DenyRule {
 
     /// Deny a Bash call whose compound command contains a sub-command whose
     /// resolved program equals `program` (operator-, wrapper-, and
-    /// `bash -c`-aware). Only matches the `Bash` tool.
+    /// `bash -c`-aware). The rule also matches a wrapper that the parser removed,
+    /// so a rule for `env` blocks `env FOO=1 make`. A segment with only a wrapper
+    /// has the wrapper as its program. Only matches the `Bash` tool.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {
             matcher: Matcher::BashProgram(program.into()),
@@ -145,9 +147,9 @@ impl DenyRule {
                 let Some(command) = args.get("command").and_then(|v| v.as_str()) else {
                     return false;
                 };
-                crate::command_match::resolve_all(command)
+                crate::command_match::command_names(command)
                     .iter()
-                    .any(|c| &c.program == program)
+                    .any(|name| name == program)
             }
             Matcher::ReadPath(glob) => path_arg_matches(tool, args, PathKind::Read, glob),
             Matcher::EditPath(glob) => path_arg_matches(tool, args, PathKind::Edit, glob),
@@ -220,7 +222,8 @@ impl AllowRule {
     /// equals `program` (operator-, wrapper-, `bash -c`-aware). A compound
     /// command with any other program does not match (fail-closed). Only the
     /// `Bash` tool. v1 does not compose multiple `bash_command` allows across a
-    /// single compound command.
+    /// single compound command. A rule for a wrapper name, such as `sudo`, matches
+    /// nothing. A rule for `rm` also allows `sudo rm x`.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {
             matcher: AllowMatcher::BashProgram(program.into()),
@@ -254,6 +257,11 @@ impl AllowRule {
                 let Some(command) = args.get("command").and_then(|v| v.as_str()) else {
                     return false;
                 };
+                // A rule for a wrapper matches nothing. Else a rule for `sudo`
+                // would allow `sudo -s`, a root shell, in every mode.
+                if crate::command_match::is_wrapper(program) {
+                    return false;
+                }
                 let subs = crate::command_match::resolve_all(command);
                 !subs.is_empty() && subs.iter().all(|c| &c.program == program)
             }
@@ -596,6 +604,14 @@ mod guard_tests {
     }
 
     #[test]
+    fn wrapper_without_a_program_is_checked_for_writes() {
+        assert!(matched("sudo >/etc/passwd"));
+        assert!(matched("env >.env"));
+        assert!(!matched("env >/dev/null"));
+        assert!(!matched("sudo -s"));
+    }
+
+    #[test]
     fn matches_rm_rf_root_and_home() {
         assert!(matched("rm -rf /"));
         assert!(matched("rm -rf ~"));
@@ -893,6 +909,47 @@ mod tests {
         assert!(rule.matches("rm", &json!({})));
         assert!(!rule.matches("ls", &json!({})));
         assert!(rule.matches("rm", &json!({"path": "/etc/passwd"})));
+    }
+
+    fn cmd(c: &str) -> serde_json::Value {
+        json!({ "command": c })
+    }
+
+    #[test]
+    fn allow_rule_does_not_skip_a_wrapper_without_a_program() {
+        let echo = AllowRule::bash_command("echo");
+        assert!(!echo.matches("Bash", &cmd("echo 'id' | sudo -s")));
+        assert!(!echo.matches("Bash", &cmd("echo a; env")));
+        assert!(echo.matches("Bash", &cmd("echo a; FOO=1")));
+        assert!(echo.matches("Bash", &cmd("echo a; >out.txt")));
+        assert!(AllowRule::bash_command("rm").matches("Bash", &cmd("sudo rm x")));
+    }
+
+    #[test]
+    fn allow_rule_for_a_wrapper_matches_nothing() {
+        assert!(!AllowRule::bash_command("sudo").matches("Bash", &cmd("sudo -s")));
+        assert!(!AllowRule::bash_command("env").matches("Bash", &cmd("env")));
+    }
+
+    #[test]
+    fn deny_rule_matches_a_wrapper() {
+        let sudo = DenyRule::bash_command("sudo");
+        for c in [
+            "sudo -s",
+            "sudo rm x",
+            "nohup sudo -s",
+            "sudo sudo -s",
+            "sudo env",
+            "bash -c 'sudo -s'",
+        ] {
+            assert!(sudo.matches("Bash", &cmd(c)), "command: {c}");
+        }
+        for c in ["echo sudo", "echo 'sudo -s'", ">out.txt"] {
+            assert!(!sudo.matches("Bash", &cmd(c)), "command: {c}");
+        }
+        assert!(!sudo.matches("Other", &cmd("sudo -s")));
+        assert!(DenyRule::bash_command("rm").matches("Bash", &cmd("sudo rm x")));
+        assert!(DenyRule::bash_command("env").matches("Bash", &cmd("env FOO=1 make")));
     }
 
     #[test]

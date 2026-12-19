@@ -148,10 +148,12 @@ The default action for a matched rule is `Ask`, which **resolves to Deny when no
 
 As a result, `echo ok && rm -rf .`, `sudo rm -rf /`, and `bash -c 'rm -rf /'` are all caught by a single `DenyRule::bash_command("rm")`.
 
+A deny rule also matches each wrapper that the matcher removes. `DenyRule::bash_command("sudo")` matches `sudo -s` and `sudo rm x`. A rule for `env` or `timeout` also blocks `env FOO=1 make` or `timeout 5 make`. A segment with only a wrapper, such as `sudo -s`, has the last wrapper as its program. A host with its own deny check can call `command_match::command_names`. It returns the removed wrappers and the programs of each sub-command.
+
 `BashTool`'s own `deny_commands`/`allow_commands` lists use the same matcher, with a defined composition rule:
 
-- **deny list** — the command is denied if **any** sub-command's program is denied.
-- **allow list** — the command is permitted only if **every** sub-command's program is in the list.
+- **deny list** — the command is denied if **any** sub-command's program is denied. A deny entry also matches a removed wrapper, as for `DenyRule`.
+- **allow list** — the command is permitted only if **every** sub-command's program is in the list. A wrapper alone, such as `sudo -s` or `env`, must be in the list. An entry for `rm` also permits `sudo rm x`.
 
 ### Allow rules & filesystem path rules
 
@@ -165,6 +167,9 @@ mode — in *every* mode — and `canUseTool` is not consulted for it. It is a
   sub-command's program is `git` (fail-closed on a mixed compound command).
 - `AllowRule::read("src/**")` / `AllowRule::edit("src/**")` — allow `Read` /
   `Edit`+`Write` whose `path` matches a gitignore-style glob.
+
+An `AllowRule::bash_command` for a wrapper name, such as `sudo` or `env`,
+matches nothing. A rule for `rm` also allows `sudo rm x`.
 
 `DenyRule` gains the same path forms: `DenyRule::read(".env")` blocks reads of
 `.env` at any depth; `DenyRule::edit("dist/**")` blocks writes under `dist`.
@@ -328,6 +333,8 @@ let ctx = RunContext::ephemeral(())
 The v1 Bash guard and deny-matching are pragmatic, not based on a full POSIX shell parser. Known limitations:
 
 - **Command substitution is not parsed.** Program names and arguments inside `$(…)`, backticks or a subshell are not reliably resolved, so `$(rm -rf /)` is not matched. The guard checks redirect targets there only when the substitution is not in double quotes: `$(echo x > /etc/passwd)` is matched, `"$(echo x > /etc/passwd)"` is not. The guard also checks the arguments of `tee`, `dd of=` and `rm` in a substitution or subshell, on two conditions: the command is not the first one in it, and the substitution is not in double quotes. `(cd x; rm -rf /)` is matched. `$(rm -rf /)` and `( rm -rf / )` are not matched. The output of a substitution is not known, so `> $(echo /etc/passwd)` is not matched. Text joined to a substitution that has a redirect can ask for approval without need, for example `cd $(git rev-parse --show-toplevel 2>/dev/null)/src`.
+- **Names with a path** are not matched by a rule for the plain name. A rule for `sudo` does not match `/usr/bin/sudo`.
+- **Some wrapper option values are read as the program.** Examples are `sudo -sp echo`, `sudo --user root rm x` and `timeout 5s rm -rf /`. An allow rule for `echo` can allow `sudo -sp echo`. A deny rule or guard for `rm` can miss the other two. The program in `env -S '…'` is not read, so an allow rule for `echo` also allows `env -S 'sh -c id' echo`.
 - **`find -exec`/`find -delete`, `xargs`, and `eval`** are not followed into their arguments; only the top-level program name is matched.
 - **Variable-indirect command strings** (`eval "$VAR"`, `$CMD arg`) are not resolved — the matcher sees literal pre-expansion tokens.
 - **Shell-expanded globs and variables** in the command string are not expanded before matching.

@@ -105,6 +105,72 @@ async fn bashtool_delegates_to_any_backend_unchanged() {
     assert!(tool.description().contains("mock"));
 }
 
+/// Run one command through a `BashTool` over a mock backend.
+///
+/// Returns the result and the commands that the backend saw.
+async fn run_with_lists(
+    allow: Option<&[&str]>,
+    deny: &[&str],
+    command: &str,
+) -> (Result<(), ToolError>, Vec<String>) {
+    let backend = Arc::new(MockBackend {
+        seen: Default::default(),
+    });
+    let mut builder = BashTool::builder(backend.clone()).deny_commands(deny.iter().copied());
+    if let Some(allow) = allow {
+        builder = builder.allow_commands(allow.iter().copied());
+    }
+    let tool: BashTool = builder.build();
+    let result = tool
+        .invoke(&tool_ctx(), serde_json::json!({ "command": command }))
+        .await
+        .map(|_| ());
+    let seen = backend.seen.lock().unwrap().clone();
+    (result, seen)
+}
+
+#[tokio::test]
+async fn bash_lists_apply_to_wrappers() {
+    // (allow list, deny list, line, program named in the denial; None = permitted)
+    type Case<'a> = (
+        Option<&'a [&'a str]>,
+        &'a [&'a str],
+        &'a str,
+        Option<&'a str>,
+    );
+    let cases: &[Case] = &[
+        (Some(&["echo"]), &[], "echo 'id' | sudo -s", Some("sudo")),
+        (Some(&["echo"]), &[], "echo a; env", Some("env")),
+        (Some(&["grep"]), &[], "env | grep X", Some("env")),
+        (Some(&["echo"]), &[], "echo ok; FOO=1", None),
+        (Some(&["echo"]), &[], "echo ok; >out.txt", None),
+        (Some(&["rm"]), &[], "sudo rm x", None),
+        (Some(&["env"]), &[], "env", None),
+        (None, &["sudo"], "sudo -s", Some("sudo")),
+        (None, &["sudo"], "sudo rm x", Some("sudo")),
+        (None, &["env"], "env FOO=1 make", Some("env")),
+    ];
+    for (allow, deny, line, denied) in cases {
+        let (result, seen) = run_with_lists(*allow, deny, line).await;
+        match denied {
+            Some(program) => {
+                let Err(ToolError::Denied { reason }) = result else {
+                    panic!("`{line}` must be denied, got {result:?}");
+                };
+                assert!(
+                    reason.contains(&format!("`{program}`")),
+                    "`{line}`: reason `{reason}` must name `{program}`"
+                );
+                assert!(seen.is_empty(), "`{line}`: the backend must see nothing");
+            }
+            None => {
+                assert!(result.is_ok(), "`{line}` must be permitted, got {result:?}");
+                assert_eq!(seen, [line.to_string()], "`{line}`: backend input");
+            }
+        }
+    }
+}
+
 #[test]
 fn isolation_has_virtualized_variant() {
     // Virtualized is a distinct, stronger tier than OsKernel.

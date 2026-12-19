@@ -32,7 +32,8 @@ impl BashToolBuilder {
     ///
     /// Compound commands are split operator-aware: a deny rule blocks the call
     /// if ANY sub-command's program matches (so `echo ok && rm -rf .` is refused
-    /// under `deny=["rm"]`).
+    /// under `deny=["rm"]`). A deny entry also matches a wrapper such as `sudo`
+    /// or `env` (so `sudo rm x` is refused under `deny=["sudo"]`).
     pub fn deny_commands<I, S>(mut self, names: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -46,7 +47,8 @@ impl BashToolBuilder {
     ///
     /// Compound commands are split operator-aware: an allow list permits the call
     /// only if EVERY sub-command's program is listed (so `git status && rm -rf .`
-    /// is refused under `allow=["git"]`).
+    /// is refused under `allow=["git"]`). A wrapper alone, such as `sudo -s` or
+    /// `env`, must be in the list. The entry `rm` also permits `sudo rm x`.
     pub fn allow_commands<I, S>(mut self, names: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -81,8 +83,9 @@ impl BashToolBuilder {
 ///
 /// Command allow/deny lists are evaluated operator-aware: compound commands
 /// (e.g. `echo ok && rm -rf .`) are split into sub-commands before matching.
-/// A deny rule blocks the call if ANY sub-command's resolved program is denied;
-/// an allow list permits the call only if EVERY sub-command's program is listed.
+/// A deny rule blocks the call if ANY sub-command's resolved program is denied.
+/// A deny entry also matches a wrapper such as `sudo` or `env`.
+/// An allow list permits the call only if EVERY sub-command's program is listed.
 pub struct BashTool<Ctx = ()> {
     backend: Arc<dyn ExecutionBackend>,
     deny_commands: Vec<String>,
@@ -113,10 +116,11 @@ impl<Ctx> BashTool<Ctx> {
         let resolved = paigasus_helikon_core::command_match::resolve_all(command);
         let programs: Vec<&str> = resolved.iter().map(|c| c.program.as_str()).collect();
 
-        // Deny if ANY sub-command's program is denied.
-        if let Some(bad) = programs
+        // Deny if ANY wrapper or program of ANY sub-command is denied.
+        let names = paigasus_helikon_core::command_match::command_names(command);
+        if let Some(bad) = names
             .iter()
-            .find(|p| self.deny_commands.iter().any(|d| d == *p))
+            .find(|n| self.deny_commands.iter().any(|d| d == *n))
         {
             return Err(ToolError::Denied {
                 reason: format!("command `{bad}` is blocked by the deny list"),
