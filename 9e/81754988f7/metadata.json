@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "9e81754988f7",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-964-the-command-guard-reads-2devnull-inside-as-a",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-19-sma-964-redirect-target-closer-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/9e/81754988f7/0/metadata.json",
+      "transcript": "/9e/81754988f7/0/full.jsonl",
+      "compact_transcript": "/9e/81754988f7/0/transcript.jsonl",
+      "content_hash": "/9e/81754988f7/0/content_hash.txt",
+      "prompt": "/9e/81754988f7/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 14858,
+    "cache_read_tokens": 785941,
+    "output_tokens": 4241,
+    "api_call_count": 4,
+    "subagent_tokens": {
+      "input_tokens": 14,
+      "cache_creation_tokens": 125933,
+      "cache_read_tokens": 616695,
+      "output_tokens": 16021,
+      "api_call_count": 7
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 16,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 16,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
