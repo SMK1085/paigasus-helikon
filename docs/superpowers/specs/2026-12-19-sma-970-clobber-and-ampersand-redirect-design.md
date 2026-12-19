@@ -1,4 +1,4 @@
-# SMA-970: match the redirect forms `>|` and `>&file`
+# SMA-970: match the redirect forms `>|`, `>&file` and `&>file cmd`
 
 Linear: SMA-970. Depends on: SMA-966 (PR #502).
 
@@ -9,6 +9,15 @@ destructive-command guard misses both:
 
 - `split_operators` cuts the line at the `|` of `>|`.
 - `parse_redirect` reads each `>&` as a descriptor copy and drops the target.
+
+Sven added a third gap to the scope on 2026-12-19. dash has no `&>`. It reads
+`echo x &>f rm -rf /` as `echo x &` and `>f rm -rf /`, and it runs `rm`. The guard,
+the deny rules and the allow rules see only `echo`. `BashTool` starts `sh`, which is
+dash on Debian and Ubuntu. bash and zsh read the same text as one command.
+
+A probe of this gap found a fourth one. The tokenizer does not end a word at `&>`. So
+`rm -rf /&>/dev/null` has the argument `/&`, and the guard misses it. This applies to
+all three shells.
 
 ## Shell facts
 
@@ -22,6 +31,9 @@ Each form was run in bash, dash and zsh on macOS.
 | `>>\|f` | error | error | writes `f` |
 | `&>\|f cmd` | error | runs `echo x &`, then `>\|f cmd` | writes `f` |
 | `>&\|f` | error | error | writes `f` |
+| `echo x &>f cmd`, `echo x&>f cmd` | one command | runs `echo x &`, then `>f cmd` | one command |
+| `echo x &>>f cmd` | error in bash 3.2 | runs `echo x &`, then `>>f cmd` | one command |
+| `echo $(a &>f) cmd` | `cmd` is an argument | `cmd` is an argument | `cmd` is an argument |
 | `>&1-` | moves the descriptor | error | writes `1-` |
 | `echo \>\|cat` | a pipe | a pipe | a pipe |
 | `echo \>& echo f` | two commands | two commands | two commands |
@@ -31,6 +43,9 @@ Each form was run in bash, dash and zsh on macOS.
 - The guard matches both forms, for protected system paths and protected dot paths,
   with and without a command word, and in `bash -c`.
 - `2>&1`, `>&2`, `>&-`, `>|/dev/null` and `>&/dev/null` do not match.
+- The guard, the deny rules and the allow rules see the command after `&>f` as dash
+  runs it, and they keep the bash reading. The stricter result applies.
+- `&>` ends a word.
 - A real pipe still splits, also after an escaped or quoted `>`.
 
 ## Non-goals
@@ -39,7 +54,6 @@ Each form was run in bash, dash and zsh on macOS.
 - The zsh numeric glob before a pipe, as in `ls <->|tee f`. The parser cannot know
   which shell runs the line. In bash and dash, the same text is `<-` and `>|tee`.
 - The escape character `^` of `cmd.exe`. The parser reads POSIX shell text.
-- `&>f cmd` in dash, which runs `cmd`. See "Proposed follow-up".
 - `tee $(cmd 2>&1)/.git/config`. The guard misses this write today also.
 - Here-document text, which the split reads as commands.
 
@@ -60,6 +74,17 @@ Each form was run in bash, dash and zsh on macOS.
 - **C. Add a `Clobber` variant to `RedirectOp`.** This is more exact, but it is a
   breaking change, and the guard treats the variant the same as `Out`.
 
+For `&>`, there are three ways:
+
+- **D. Read the line both ways (proposed).** A line gives the commands of the bash
+  reading, as today, and also the commands that only dash runs. No match is lost. An
+  allow rule can refuse a rare line, such as `ls &>f dir`.
+- **E. Always split at `&>`.** This is simpler, but it loses matches for bash:
+  `rm &>f -rf /` gives `rm` and `>f -rf /`. It also changes `split_operators` for the
+  tested line `cmd &>file`.
+- **F. Find which shell runs the line.** The matcher is a pure function of the text,
+  and `sh` can be each of the three shells.
+
 ## Design
 
 All code changes are in `crates/paigasus-helikon-core/src/command_match.rs`.
@@ -73,12 +98,33 @@ All code changes are in `crates/paigasus-helikon-core/src/command_match.rs`.
 3. The `&` branch uses the same index in place of `bytes[i - 1] == b'>'`. So
    `echo \>& rm -rf /` now splits. Today the guard misses that `rm`. This is a small
    addition to the ticket, because both branches need the same test.
-4. `&>` is a redirect only when no `|` follows it. `&>|` splits at the `&`, as dash
-   reads it. The second part is then `>|f cmd`. bash refuses `&>|`, and the zsh write
-   still matches. Without this rule, `echo x &>|f rm -rf y` has only the program
-   `echo`, so an allow rule accepts a line that runs `rm`.
-5. `>||` gives the redirect `>|` and then a pipe. `>|&` gives `>|` and then `&`. Both
+4. `>||` gives the redirect `>|` and then a pipe. `>|&` gives `>|` and then `&`. Both
    are syntax errors in the shell.
+
+### `&>`: read the line both ways
+
+1. `split_operators` keeps its result: `cmd &>file` is one segment.
+2. The loop of `split_operators` moves to a private function with a parameter for the
+   meaning of `&>`: a redirect, or the operator `&` before a `>`. So there is one
+   scanner for quotes and escapes. `split_operators` calls it with "redirect".
+3. `resolve_into` resolves each segment, as today. It then splits the same segment
+   again with "operator". For each part after the first one:
+   - Cut the part at its first unpaired closer. After that closer, the text belongs to
+     the outer command. So `x` in `echo $(a &>/dev/null) x` is not a command.
+   - If a program stays, resolve the part as a command, with the `bash -c` re-entry.
+   - If no program stays, drop the part. The bash reading already has its redirects.
+4. The first part needs no second check. In the bash reading, it has the same program
+   and at least the same arguments.
+5. Each part is read once, so the time stays linear in the length of the line.
+6. The added commands are in the result of `resolve_all`. The deny rules, the allow
+   rules and `BashTool` then need no change. `resolve_command` reads one segment in
+   the bash way, as today.
+7. `&>|f cmd` and `&>>f cmd` use the same rule.
+
+### `read_word_marked`
+
+A word also ends at an unquoted, unescaped `&` with a `>` directly after it. So
+`rm -rf /&>/dev/null` has the arguments `-rf` and `/`.
 
 ### `parse_redirect`
 
@@ -121,6 +167,14 @@ Update `split_operators`, `RedirectOp::Out`, `RedirectOp::Append`,
   still asks.
 - **Deny rules.** A `DenyRule` for `rm` matches `echo x >|rm` today. It stops to
   match. The shell writes a file with the name `rm` and does not run it.
+- **A command after `&>f`.** `echo x &>f rm -rf /` matches. A `DenyRule` for `rm`
+  matches `echo x &>f rm y`, and an `AllowRule` for `echo` stops to match it.
+- **Allow rules, without need in bash.** `ls &>f dir` gives the programs `ls` and
+  `dir`. An `AllowRule` for `ls` stops to match, and the `BashTool` allow list refuses
+  the line. The usual order `ls dir &>f` does not change. A refusal is the safe
+  result.
+- **A word joined to `&>`.** `rm -rf /&>/dev/null` matches. `rm&>f x` has the program
+  `rm`, not `rm&`, so the deny rules match.
 - **`rm` guard.** `echo x >|rm -rf /` stops to match. The shell runs only `echo`.
 - **New and correct.** `tee >|log /etc/passwd`, `rm >|log -rf /` and
   `>|log rm -rf /` match. Today `log` is the program of the second part. A `DenyRule`
@@ -157,10 +211,16 @@ Guard tests in `permission.rs`:
   `echo x >&"/etc/passwd"`, `echo x >&.env`, `>&/etc/passwd`, `>&.env`,
   `bash -c 'echo x >|/etc/passwd'`, `bash -c 'echo x >&/etc/passwd'`,
   `(echo x >&/etc/passwd)`, `$(echo x >|.env)`, `echo \>& rm -rf /`,
-  `echo x &>|f rm -rf /`, `tee >|log /etc/passwd`, `rm >|log -rf /`,
+  `echo x &>|f rm -rf /`, `echo x &>f rm -rf /`, `echo x &>>f rm -rf /`,
+  `echo x&>f rm -rf /`, `echo x &>f bash -c 'rm -rf /'`,
+  `bash -c 'echo x &>f rm -rf /'`, `echo a &>f echo b &>g rm -rf /`,
+  `echo $(a &>f rm -rf /)`, `echo x &>f tee /etc/passwd`, `rm -rf /&>/dev/null`,
+  `rm&>f -rf /`, `echo x | tee .env&>f`, `tee >|log /etc/passwd`, `rm >|log -rf /`,
   `>|log rm -rf /`, `</dev/null >/etc/passwd </x>|b`.
 - **Must match as today:** `echo x >|/dev/null | tee /etc/passwd`,
-  `echo \>|tee /etc/passwd`, `echo ">"|tee /etc/passwd`, `|tee /etc/passwd`.
+  `echo \>|tee /etc/passwd`, `echo ">"|tee /etc/passwd`, `|tee /etc/passwd`,
+  `rm &>f -rf /`, `rm -rf / &>/dev/null`, `tee &>f /etc/passwd`,
+  `echo x &>/etc/passwd`.
 - **Known limit, matches without need:** here-documents with the lines
   `A -->|.env| B` and `<br>|/etc/x`, and `cat $(cmd >&/dev/null)/x`.
 - **Known limit, missed:** ``rm -rf ~/`ls >|f` `` and
@@ -168,7 +228,10 @@ Guard tests in `permission.rs`:
 - **Must not match:** `cmd 2>&1`, `cmd >&2`, `cmd >&-`, `cmd 2>&1-`, `>&2`,
   `(cmd >&2)`, `` `cmd >&2` ``, `cat $(cmd 2>&1)/.git/config`, `echo x >|/dev/null`,
   `>|/dev/null`, `echo x >&/dev/null`, `>&/dev/null`, `(cmd >&/dev/null)`,
-  `echo x >|out.txt`, `echo x >&out.txt`, `echo x >&$fd`, `echo x >|rm -rf /`.
+  `echo x >|out.txt`, `echo x >&out.txt`, `echo x >&$fd`, `echo x >|rm -rf /`,
+  `make &>/dev/null`, `echo $(a &>/dev/null) rm -rf /`,
+  `` echo `a &>/dev/null` rm -rf / ``, `echo "x &>f rm -rf /"`,
+  `echo \&\>f rm -rf /`.
 
 Split tests in `command_match.rs`:
 
@@ -176,20 +239,26 @@ Split tests in `command_match.rs`:
   `echo ">"|cat` and `echo \>& cat` also give two.
 - `echo x >|f`, `echo x 2>|f` and `echo x >&f` give one segment.
 - `echo x >|f|cat` gives `echo x >|f` and `cat`.
-- `echo x &>|f` gives `echo x` and `>|f`. `|a` gives `a`.
+- `echo x &>|f` and `cmd &>file` give one segment. `|a` gives `a`.
 
 Parser tests in `command_match.rs`:
 
 - The operation and the target for each form, and `FdDup` with an empty target for
   each descriptor form and for `>&` with no word.
 
+- `resolve_all("echo x &>f rm y")` gives the programs `echo` and `rm`.
+  `resolve_all("echo $(a &>/dev/null) x")` gives only `echo`, and so does
+  `resolve_all("echo x &>f")`.
+- A line with 100,000 times `&>f ` finishes, as the linear-time tests of SMA-964.
+
 Rule tests:
 
 - `permission.rs`: an `AllowRule` for `echo` matches `echo x >|out.txt`. It does not
-  match `echo x &>|f rm y` or `echo \>& cat`. A `DenyRule` for `rm` does not match
-  `echo x >|rm`, and it matches `>|log rm x`.
+  match `echo x &>|f rm y`, `echo x &>f rm y` or `echo \>& cat`. A `DenyRule` for `rm` does not match
+  `echo x >|rm`, and it matches `>|log rm x`, `echo x &>f rm y` and `rm&>f x`. An
+  `AllowRule` for `echo` matches `echo x &>/dev/null`.
 - `paigasus-helikon-tools/tests/bash.rs`: a `BashTool` with the allow list `echo`
-  permits `echo x >|out.txt`. Add `#[cfg(unix)]`.
+  permits `echo x >|out.txt` and refuses `echo x &>f rm y`. Add `#[cfg(unix)]`.
 
 All tests of SMA-964, SMA-965 and SMA-966 must pass without a change.
 
@@ -202,15 +271,10 @@ All tests of SMA-964, SMA-965 and SMA-966 must pass without a change.
 - Say that the parser does not read the syntax of `cmd.exe`, such as `^`.
 - Add the Mermaid line to the item about here-document text.
 
+- Say that the text after `&>file` is also read as a command, because dash runs it.
+  So an allow rule for `ls` does not match `ls &>f dir`. Write `ls dir &>f`.
+
 The crate READMEs do not describe this parser, so they need no change.
-
-## Proposed follow-up
-
-dash has no `&>`. It reads `echo x &>f rm -rf /` as `echo x &` and `>f rm -rf /`, and
-it runs `rm`. A test with a harmless command in dash confirmed this. The guard, the
-deny rules and the allow rules see only `echo`. `BashTool` starts `sh`, which is dash
-on Debian and Ubuntu. This gap is older and needs its own ticket, because bash reads
-the same text as a redirect.
 
 ## Release
 
