@@ -1,0 +1,40 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "550de3bb3b6f",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-969-the-bash-allow-and-deny-rules-ignore-a-line",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "crates/paigasus-helikon-tools/README.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/55/0de3bb3b6f/0/metadata.json",
+      "transcript": "/55/0de3bb3b6f/0/full.jsonl",
+      "compact_transcript": "/55/0de3bb3b6f/0/transcript.jsonl",
+      "content_hash": "/55/0de3bb3b6f/0/content_hash.txt",
+      "prompt": "/55/0de3bb3b6f/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 34,
+    "cache_creation_tokens": 22561,
+    "cache_read_tokens": 4201549,
+    "output_tokens": 7462,
+    "api_call_count": 15
+  },
+  "redaction": {
+    "replacements": 22,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 22,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
