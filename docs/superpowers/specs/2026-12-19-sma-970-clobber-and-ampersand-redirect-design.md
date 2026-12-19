@@ -190,9 +190,12 @@ All code changes are in `crates/paigasus-helikon-core/src/command_match.rs`.
    - If a program stays, resolve the part as a command, with the re-entry. A part with
      only a wrapper has the wrapper as its program (SMA-969).
    - If no program stays, drop the part. The bash reading already has its redirects.
-5. The first part needs no second check. In the bash reading, it has the same program
-   and at least the same arguments and redirects. `enclosed_arg` can differ when the
-   backticks are odd. This is a known limit, and it is missed today also.
+5. The first part needs a second check only when it has only a wrapper. dash runs
+   `sudo -s &>f echo x` as `sudo -s &` and `>f echo x`, but the bash reading has only the
+   program `echo`. So add the first part when its program is a wrapper. In all other
+   cases, the bash reading has the same program and at least the same arguments and
+   redirects. `enclosed_arg` can differ when the backticks are odd. This is a known
+   limit, and it is missed today also.
 6. The time stays linear in the length of the line. Each nested `bash -c` payload can be
    read two times here and two times in the join, so with `MAX_REENTRY_DEPTH` the deepest
    text is read at most a constant number of times (4^3 = 64). The result can have the same command two times.
@@ -271,6 +274,10 @@ Update `split_operators`, `resolve_all`, `RedirectOp::Out`, `RedirectOp::Append`
   to match it, the same as it matches the text without a continued line today. A
   `| \⏎  tee /etc/apt/sources.list.d/x.list` starts to ask. This is the known limit of
   here-document text, and it is the most usual new cost.
+- **A wrapper alone before `&>f`.** `sudo -s &>f echo x` gives the programs `echo` and
+  `sudo`. An `AllowRule` for `echo` stops to match it. `sudo &>f rm x` gives `rm` and
+  `sudo`, so an `AllowRule` for `rm` stops to match it also, without need in bash.
+- **A `&>` in a comment, without need.** `echo x # c &>f rm y` gives also `rm`.
 - **A word joined to `&>`.** `rm -rf /&>/dev/null` matches. `rm&>f x` has the program
   `rm`, not `rm&`, so the deny rules match.
   `tee /dev/null&>f` asks today and stops to ask.
