@@ -200,4 +200,4 @@ Expected: no errors, and the linter reports at least one file ("Linting: N files
 
 - [ ] **Step 3: Commit**
 
-`docs(book): SMA-966 describe redirects without a command word`
+`docs(docs): SMA-966 describe redirects without a command word`
