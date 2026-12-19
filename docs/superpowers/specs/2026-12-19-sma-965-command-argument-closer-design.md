@@ -27,8 +27,8 @@ results for `dd of=`, and the same miss for `rm` (see "Proposed addition").
 
 - A change to program names, `resolve_all`, `resolve_command`, `ResolvedCommand`
   or `Redirect`. The allow and deny rules and `BashTool` use them.
-- A lost match for a real write that the guard matches today. The one accepted
-  exception is the `/dev/tty` backtick case below, as in SMA-964.
+- A lost match for a real write that the guard matches today. The only accepted
+  exceptions are the two `/dev/tty` cases below.
 
 ## Approaches
 
@@ -98,6 +98,10 @@ that `rm -rf $(echo /)*` is still missed, as today.
   are removed. The first is the false report of the ticket. The second is not a
   write to the protected path.
 - **Lost, and accepted:** `` echo x | tee /dev/tty` printf S0` ``, as in SMA-964.
+- **Lost, and accepted:** `echo x | tee $(printf %sS0 /dev/tty)`, and the same form
+  for `dd`. It writes `/dev/ttyS0`, but the output of a substitution is not known.
+  It matches today by accident: with a space before the `)` it does not match. The
+  Task 1 review found this case.
 - **New and correct:** the rows of the ticket, `echo x | tee $(echo .env)` and
   `echo x | tee $(echo /etc)/passwd`.
 - **New without need:** an argument of a command inside the target, for example
