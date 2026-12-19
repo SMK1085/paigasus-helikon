@@ -87,6 +87,18 @@
 //!   structured_output_repair_turn_after_tool_round
 //! ```
 //!
+//! ## Full agent run with an output type (SMA-956)
+//!
+//! An agent that answers in text gets one more, constrained model call. These
+//! tests run the whole agent loop. Run them on a model that rejects a prefill:
+//!
+//! ```sh
+//! AWS_PROFILE=maip-dev-admin AWS_DEFAULT_REGION=eu-central-1 \
+//! BEDROCK_MODEL_ID=eu.anthropic.claude-sonnet-5-5 \
+//! cargo test -p paigasus-helikon-providers-bedrock --test live agent_with_output_type_ \
+//!   -- --ignored --nocapture
+//! ```
+//!
 //! ## Required environment variables
 //!
 //! | Variable | Description |
@@ -101,8 +113,10 @@
 
 use futures_util::StreamExt;
 use paigasus_helikon_core::{
-    CancellationToken, ContentPart, FinishReason, Item, Model, ModelEvent, ModelRequest, ModelTurn,
-    ModelTurnAccumulator, ProviderToolType, ResponseFormat, TokenUsage, ToolChoice, ToolDef,
+    Agent, AgentEvent, AgentInput, CancellationToken, ContentPart, FinishReason, Item, LlmAgent,
+    Model, ModelEvent, ModelRequest, ModelSettings, ModelTurn, ModelTurnAccumulator,
+    ProviderToolType, ResponseFormat, RunContext, TokenUsage, Tool, ToolChoice, ToolContext,
+    ToolDef, ToolError, ToolOutput,
 };
 use paigasus_helikon_providers_bedrock::{BedrockModel, ExtendedThinking};
 
@@ -901,6 +915,150 @@ async fn structured_output_repair_turn_after_tool_round() {
     )
     .await;
     assert_balance(&v);
+}
+
+/// The typed final output of the agent tests (SMA-956).
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct AccountBalance {
+    amount: f64,
+    currency: String,
+}
+
+/// A tool that always returns the same balance.
+struct BalanceTool {
+    schema: serde_json::Value,
+}
+
+#[async_trait::async_trait]
+impl Tool<()> for BalanceTool {
+    fn name(&self) -> &str {
+        "get_balance"
+    }
+    fn description(&self) -> &str {
+        "Get the current balance of the user's checking account"
+    }
+    fn schema(&self) -> &serde_json::Value {
+        &self.schema
+    }
+    async fn invoke(
+        &self,
+        _ctx: &ToolContext<()>,
+        _args: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        Ok(ToolOutput::new(serde_json::json!("1234.56 USD")))
+    }
+}
+
+/// Run an agent with a tool and an output type. Assert that the finalizing
+/// turn ran, that no repair was necessary, and that the output is 1234.56 USD.
+/// Return the number of tool results.
+async fn run_balance_agent(model_id: &str, prompt: &str) -> usize {
+    let max_tokens = if thinking_from_env() == ExtendedThinking::Disabled {
+        512
+    } else {
+        4096
+    };
+    let mut settings = ModelSettings::new();
+    settings.max_output_tokens = Some(max_tokens);
+    let agent = LlmAgent::builder::<()>()
+        .name("balance")
+        .model(live_model(model_id).await)
+        .instructions("You answer questions about a bank account.")
+        .model_settings(settings)
+        .tool(BalanceTool {
+            schema: serde_json::json!({"type": "object", "properties": {}}),
+        })
+        .output_type::<AccountBalance>()
+        .build();
+    let events: Vec<AgentEvent> = agent
+        .run(
+            RunContext::ephemeral(()),
+            AgentInput::from_user_text(prompt),
+        )
+        .await
+        .expect("run starts")
+        .collect()
+        .await;
+    let mut tool_results = 0;
+    let mut turns = 0;
+    let mut texts: Vec<String> = Vec::new();
+    // The parts of every text answer, in order.
+    let mut answers: Vec<Vec<ContentPart>> = Vec::new();
+    for ev in &events {
+        match ev {
+            AgentEvent::RunFailed { error } => panic!("{model_id}: the run failed: {error}"),
+            AgentEvent::RepairStarted { .. } => {
+                panic!("{model_id}: the finalizing turn needed a repair: {texts:?}")
+            }
+            AgentEvent::TurnStarted { .. } => turns += 1,
+            AgentEvent::ToolOutputItem { .. } => tool_results += 1,
+            AgentEvent::MessageOutput {
+                item: Item::AssistantMessage { content, .. },
+            } => {
+                answers.push(content.clone());
+                texts.push(
+                    content
+                        .iter()
+                        .filter_map(|p| match p {
+                            ContentPart::Text { text } => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .collect(),
+                );
+            }
+            _ => {}
+        }
+    }
+    // The text answer is the message before the finalizing output.
+    let reasoning = answers.len() >= 2
+        && answers[answers.len() - 2].iter().any(|p| {
+            matches!(
+                p,
+                ContentPart::ProviderData { .. } | ContentPart::Reasoning { .. }
+            )
+        });
+    eprintln!(
+        "[live] SMA-956 {model_id}: turns={turns} tool_results={tool_results} \
+         reasoning={reasoning} {texts:?}"
+    );
+    assert!(turns >= 2, "the finalizing turn must run after a text turn");
+    let last = texts.last().expect("a final message");
+    let balance: AccountBalance = serde_json::from_str(last)
+        .unwrap_or_else(|e| panic!("output must be valid JSON ({e}); got: {last}"));
+    assert!((balance.amount - 1234.56).abs() < 1e-9, "{balance:?}");
+    assert_eq!(balance.currency, "USD");
+    tool_results
+}
+
+/// SMA-956: the finalizing turn of a full agent run works after a tool round.
+#[tokio::test]
+#[ignore]
+async fn agent_with_output_type_after_tool_round() {
+    let Some(model_id) = skip_if_missing_env() else {
+        return;
+    };
+    let results = run_balance_agent(&model_id, "What is my checking account balance?").await;
+    assert!(results >= 1, "the model must call get_balance");
+}
+
+/// SMA-956: the finalizing turn of a full agent run works when the model
+/// answers with no tool round.
+#[tokio::test]
+#[ignore]
+async fn agent_with_output_type_without_tool_round() {
+    let Some(model_id) = skip_if_missing_env() else {
+        return;
+    };
+    let prompt = if thinking_from_env() == ExtendedThinking::Disabled {
+        "My statement shows a balance of 1234.56 USD. Do not call a tool. \
+         State the balance in one sentence."
+    } else {
+        "My account opened with 1000.00 USD. Then these bookings came in: \
+         +410.10, -87.54, -88.00. Do not call a tool. What is the balance now? \
+         Think step by step, then answer in one sentence."
+    };
+    let results = run_balance_agent(&model_id, prompt).await;
+    assert_eq!(results, 0, "the model must not call a tool");
 }
 
 /// Spec case (a): a blank user turn after a tool result must be dropped, not

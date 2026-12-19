@@ -222,8 +222,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use paigasus_helikon_core::{
-    Agent, AgentInput, LlmAgent, RunContext, RunResultStreaming, StopReason, Tool, ToolContext,
-    ToolError, ToolOutput,
+    Agent, AgentEvent, AgentInput, LlmAgent, RunContext, RunResultStreaming, StopReason, Tool,
+    ToolContext, ToolError, ToolOutput,
 };
 
 /// A tool that counts its calls and returns the step it got.
@@ -345,17 +345,36 @@ async fn live_agent_structured_output_with_tool() {
         .tool(tool)
         .output_type::<Answer>()
         .build();
-    let stream = agent
+    let mut stream = agent
         .run(
             RunContext::ephemeral(()),
             AgentInput::from_user_text("Start."),
         )
         .await
         .unwrap();
-    let result = RunResultStreaming::new(stream)
-        .collect_typed::<Answer>()
-        .await
-        .unwrap();
+    let mut last = String::new();
+    while let Some(ev) = stream.next().await {
+        match ev {
+            AgentEvent::RunFailed { error } => panic!("the run failed: {error}"),
+            AgentEvent::RepairStarted { .. } => {
+                panic!("the finalizing turn needed a repair: {last}")
+            }
+            AgentEvent::MessageOutput {
+                item: Item::AssistantMessage { content, .. },
+            } => {
+                last = content
+                    .iter()
+                    .filter_map(|p| match p {
+                        ContentPart::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+            }
+            _ => {}
+        }
+    }
+    let answer: Answer =
+        serde_json::from_str(&last).unwrap_or_else(|e| panic!("not valid JSON ({e}): {last}"));
     assert!(calls.load(Ordering::SeqCst) >= 1, "the tool must run");
-    assert_eq!(result.final_output.step, 7);
+    assert_eq!(answer.step, 7);
 }

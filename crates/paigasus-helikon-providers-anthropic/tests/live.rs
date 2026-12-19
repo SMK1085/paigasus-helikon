@@ -3,12 +3,17 @@
 //! All `#[ignore]` so they don't run in CI. Activate locally with
 //! `cargo test -p paigasus-helikon-providers-anthropic -- --ignored`.
 //! Each test no-ops without an API key.
+//!
+//! `ANTHROPIC_THINKING` turns on extended thinking in `agent_with_output_type_finalizes`.
+//! Set it to `enabled` or `adaptive`. Unset or empty means off. With `adaptive`, the test
+//! runs `claude-sonnet-5-5` and `claude-opus-5-5`. With `enabled`, it runs `claude-haiku-4-5`.
 
 use futures_util::StreamExt;
 use paigasus_helikon_core::{
-    CacheBreakpoints, CacheHint, CacheTtl, CancellationToken, ContentPart, FinishReason, Item,
-    Model, ModelEvent, ModelRequest, ModelTurnAccumulator, ProviderToolType, ResponseFormat,
-    ToolDef,
+    Agent, AgentEvent, AgentInput, CacheBreakpoints, CacheHint, CacheTtl, CancellationToken,
+    ContentPart, FinishReason, Item, LlmAgent, Model, ModelEvent, ModelRequest, ModelSettings,
+    ModelTurnAccumulator, ProviderToolType, ResponseFormat, RunContext, Tool, ToolContext, ToolDef,
+    ToolError, ToolOutput,
 };
 use paigasus_helikon_providers_anthropic::{
     AnthropicModel, CacheStrategy, Effort, ExtendedThinking, PROVIDER_ID,
@@ -589,4 +594,170 @@ async fn live_cache_hint_reads_across_runs_with_tool_calls_and_thinking() {
         c1.cached < b1.cached + b1.created,
         "run C first call read the last_message entry of run B: C={c1:?} B={b1:?}"
     );
+}
+
+/// The typed final output of the agent test (SMA-956).
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct AccountBalance {
+    amount: f64,
+    currency: String,
+}
+
+/// A tool that always returns the same balance.
+struct BalanceTool {
+    schema: serde_json::Value,
+}
+
+#[async_trait::async_trait]
+impl Tool<()> for BalanceTool {
+    fn name(&self) -> &str {
+        "get_balance"
+    }
+    fn description(&self) -> &str {
+        "Get the current balance of the user's checking account"
+    }
+    fn schema(&self) -> &serde_json::Value {
+        &self.schema
+    }
+    async fn invoke(
+        &self,
+        _ctx: &ToolContext<()>,
+        _args: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        Ok(ToolOutput::new(serde_json::json!("1234.56 USD")))
+    }
+}
+
+/// The extended thinking setting from `ANTHROPIC_THINKING`.
+///
+/// Unset or empty gives `Disabled`. `enabled` gives a budget of 1024 tokens.
+/// `adaptive` gives `Adaptive`. Any other value panics.
+fn thinking_from_env() -> ExtendedThinking {
+    match std::env::var("ANTHROPIC_THINKING").as_deref() {
+        Err(_) | Ok("") => ExtendedThinking::Disabled,
+        Ok("enabled") => ExtendedThinking::Enabled {
+            budget_tokens: 1024,
+        },
+        Ok("adaptive") => ExtendedThinking::Adaptive,
+        Ok(other) => panic!("ANTHROPIC_THINKING must be enabled or adaptive, got {other:?}"),
+    }
+}
+
+/// SMA-956: a full agent run with an output type works on models that reject
+/// an assistant message prefill. The finalizing turn must end with a user
+/// message. `claude-haiku-4-5` accepts a prefill and is the control.
+/// `ANTHROPIC_THINKING` changes the model list and the prompt without a tool.
+#[tokio::test]
+#[ignore]
+async fn agent_with_output_type_finalizes() {
+    if skip_if_no_key() {
+        return;
+    }
+    const WITH_TOOL: &str = "What is my checking account balance?";
+    const WITHOUT_TOOL: &str = "My statement shows a balance of 1234.56 USD. \
+         Do not call a tool. State the balance in one sentence.";
+    const WITHOUT_TOOL_THINKING: &str = "My account opened with 1000.00 USD. \
+         Then these bookings came in: +410.10, -87.54, -88.00. Do not call a tool. \
+         What is the balance now? Think step by step, then answer in one sentence.";
+    let thinking = thinking_from_env();
+    let thinking_on = thinking != ExtendedThinking::Disabled;
+    let models: &[&str] = match thinking {
+        ExtendedThinking::Disabled => &[
+            "claude-haiku-4-5",
+            "claude-sonnet-4-6",
+            "claude-sonnet-5-5",
+            "claude-opus-5-5",
+        ],
+        ExtendedThinking::Adaptive => &["claude-sonnet-5-5", "claude-opus-5-5"],
+        ExtendedThinking::Enabled { .. } => &["claude-haiku-4-5"],
+        other => panic!("no model list for {other:?}"),
+    };
+    let without_tool = if thinking_on {
+        WITHOUT_TOOL_THINKING
+    } else {
+        WITHOUT_TOOL
+    };
+    let mut failures: Vec<String> = Vec::new();
+    for &model_id in models {
+        for (prompt, wants_tool) in [(WITH_TOOL, true), (without_tool, false)] {
+            let mut settings = ModelSettings::new();
+            settings.max_output_tokens = Some(if thinking_on { 4096 } else { 1024 });
+            let agent = LlmAgent::builder::<()>()
+                .name("balance")
+                .model(
+                    AnthropicModel::messages(model_id)
+                        .extended_thinking(thinking)
+                        .build()
+                        .unwrap(),
+                )
+                .instructions("You answer questions about a bank account.")
+                .model_settings(settings)
+                .tool(BalanceTool {
+                    schema: serde_json::json!({"type": "object", "properties": {}}),
+                })
+                .output_type::<AccountBalance>()
+                .build();
+            let events: Vec<AgentEvent> = agent
+                .run(
+                    RunContext::ephemeral(()),
+                    AgentInput::from_user_text(prompt),
+                )
+                .await
+                .expect("run starts")
+                .collect()
+                .await;
+            let mut turns = 0;
+            let mut tool_results = 0;
+            let mut last = String::new();
+            // The parts of every text answer, in order.
+            let mut answers: Vec<Vec<ContentPart>> = Vec::new();
+            let mut problem: Option<String> = None;
+            for ev in &events {
+                match ev {
+                    AgentEvent::RunFailed { error } => problem = Some(error.clone()),
+                    AgentEvent::RepairStarted { .. } => problem = Some(format!("repair: {last}")),
+                    AgentEvent::TurnStarted { .. } => turns += 1,
+                    AgentEvent::ToolOutputItem { .. } => tool_results += 1,
+                    AgentEvent::MessageOutput {
+                        item: Item::AssistantMessage { content, .. },
+                    } => {
+                        answers.push(content.clone());
+                        last = content
+                            .iter()
+                            .filter_map(|p| match p {
+                                ContentPart::Text { text } => Some(text.as_str()),
+                                _ => None,
+                            })
+                            .collect();
+                    }
+                    _ => {}
+                }
+            }
+            // The text answer is the message before the finalizing output.
+            let reasoning = answers.len() >= 2
+                && answers[answers.len() - 2].iter().any(|p| {
+                    matches!(
+                        p,
+                        ContentPart::ProviderData { .. } | ContentPart::Reasoning { .. }
+                    )
+                });
+            let problem = problem.or_else(|| match serde_json::from_str::<AccountBalance>(&last) {
+                Ok(b) if (b.amount - 1234.56).abs() < 1e-9 && b.currency == "USD" => None,
+                other => Some(format!("wrong output {other:?} from {last:?}")),
+            });
+            let problem = problem.or_else(|| {
+                (turns < 2 || (tool_results > 0) != wants_tool)
+                    .then(|| format!("wrong path: turns={turns} tool_results={tool_results}"))
+            });
+            println!(
+                "[live] SMA-956 {model_id} wants_tool={wants_tool} turns={turns} \
+                 tool_results={tool_results} reasoning={reasoning}: {}",
+                problem.as_deref().unwrap_or("ok")
+            );
+            if let Some(p) = problem {
+                failures.push(format!("{model_id} wants_tool={wants_tool}: {p}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }

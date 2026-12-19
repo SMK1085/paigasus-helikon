@@ -393,9 +393,10 @@ fn order_responses(parts: &mut [Part], ids: &[String]) {
 
 /// Text of the `user` turn that follows a trailing `model` turn.
 ///
-/// Gemini rejects a request whose last turn is a model turn. The core
-/// structured-output finalizing request ends with the model's own answer, so
-/// the translator appends this turn.
+/// Gemini rejects a request whose last turn is a model turn. A caller history
+/// can end with a model turn, for example a resumed run, so the translator
+/// appends this turn. The core finalizing request ends with a user message
+/// and does not need it.
 pub(crate) const TRAILING_MODEL_TURN_PROMPT: &str = "Continue.";
 
 /// Put [`DUMMY_THOUGHT_SIGNATURE`] on each `functionCall` part of a `model`
@@ -1681,7 +1682,7 @@ mod tests {
     }
 
     #[test]
-    fn finalizing_shape_ends_with_user_turn_and_keeps_signature() {
+    fn caller_history_ending_with_model_turn_keeps_signature() {
         let items = vec![
             user("q"),
             assistant(vec![signed("call_1", 0, "SIG_A")]),
@@ -1698,6 +1699,30 @@ mod tests {
                 {"role": "user", "parts": [fr("call_1", "search", json!({}))]},
                 {"role": "model", "parts": [{"text": "answer"}]},
                 continue_turn(),
+            ])
+        );
+    }
+
+    #[test]
+    fn finalizing_shape_gets_no_continue_turn() {
+        let finalizing = "Give your final answer as a JSON value that matches the `Answer` schema. Reply with ONLY the JSON value — no prose, no code fences.";
+        let items = vec![
+            user("q"),
+            assistant(vec![signed("call_1", 0, "SIG_A")]),
+            call("call_1", "search"),
+            result("call_1", "{}"),
+            assistant_text("answer"),
+            user(finalizing),
+        ];
+        let t = items_to_contents(&items, M, A).unwrap();
+        assert_eq!(
+            Value::Array(t.contents),
+            json!([
+                {"role": "user", "parts": [{"text": "q"}]},
+                {"role": "model", "parts": [fc_sig("call_1", "search", "SIG_A")]},
+                {"role": "user", "parts": [fr("call_1", "search", json!({}))]},
+                {"role": "model", "parts": [{"text": "answer"}]},
+                {"role": "user", "parts": [{"text": finalizing}]},
             ])
         );
     }

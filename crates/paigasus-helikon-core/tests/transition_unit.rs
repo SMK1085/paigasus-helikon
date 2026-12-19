@@ -2320,3 +2320,162 @@ fn unknown_turns_beats_max_turns_three() {
     );
     assert_repeated(&outcome, &["x"]);
 }
+
+const FINALIZING: &str = "Give your final answer as a JSON value that matches the `Answer` schema. Reply with ONLY the JSON value — no prose, no code fences.";
+
+fn text_msg(role: &str, text: &str) -> Item {
+    let content = vec![ContentPart::Text { text: text.into() }];
+    match role {
+        "user" => Item::UserMessage { content },
+        _ => Item::AssistantMessage {
+            content,
+            agent: None,
+        },
+    }
+}
+
+fn finalizing_item() -> Item {
+    text_msg("user", FINALIZING)
+}
+
+/// Compare item lists through their JSON form (`Item` has no `PartialEq`).
+fn json_of(items: &[Item]) -> serde_json::Value {
+    serde_json::to_value(items).unwrap()
+}
+
+fn tool_round() -> Vec<Item> {
+    vec![
+        text_msg("user", "q"),
+        Item::ToolCall {
+            call_id: "c1".into(),
+            name: "search".into(),
+            args: serde_json::json!({}),
+        },
+        Item::ToolResult {
+            call_id: "c1".into(),
+            content: vec![ContentPart::Text { text: "1".into() }],
+        },
+    ]
+}
+
+fn finalizing_outcome(
+    conversation: &[Item],
+    response: Vec<Item>,
+) -> paigasus_helikon_core::TransitionOutcome {
+    let output_type = OutputType::from_schema::<Answer>();
+    let settings = ModelSettings::new();
+    let ctx = TransitionCtx {
+        tools: one_tool(),
+        model_settings: &settings,
+        max_turns: 16,
+        conversation,
+        output: Some(&output_type),
+        handoffs: &[],
+    };
+    let state = LoopState::CallingModel {
+        turn: 1,
+        usage: TokenUsage::default(),
+    };
+    transition(
+        &state,
+        TransitionInput::ModelResponse {
+            items: response,
+            usage: TokenUsage::default(),
+            finish_reason: FinishReason::Stop,
+        },
+        &ctx,
+    )
+}
+
+fn assert_ends_with_finalizing(outcome: paigasus_helikon_core::TransitionOutcome, base: &[Item]) {
+    assert_matches!(outcome.next_state, LoopState::Finalizing { .. });
+    let mut expected = base.to_vec();
+    expected.push(finalizing_item());
+    match outcome.next_action {
+        NextAction::CallModel { request } => {
+            assert_eq!(json_of(&request.messages), json_of(&expected));
+        }
+        other => panic!("expected CallModel, got {other:?}"),
+    }
+    assert_eq!(
+        json_of(&outcome.conversation_appends),
+        json_of(&[finalizing_item()])
+    );
+}
+
+/// SMA-956: after a text answer, the finalizing request ends with a user message.
+#[test]
+fn finalizing_request_after_text_answer_ends_with_user_message() {
+    let answer = text_msg("assistant", "It is 1.");
+    let mut conversation = tool_round();
+    conversation.push(answer.clone());
+    let outcome = finalizing_outcome(&conversation, vec![answer]);
+    assert_ends_with_finalizing(outcome, &conversation);
+}
+
+/// SMA-956: an empty answer after a tool result still gets the message.
+#[test]
+fn finalizing_request_after_empty_answer_ends_with_user_message() {
+    let conversation = tool_round();
+    let outcome = finalizing_outcome(&conversation, vec![]);
+    assert_ends_with_finalizing(outcome, &conversation);
+}
+
+/// SMA-956: the `Start` to `Finalizing` arm appends nothing.
+#[test]
+fn start_to_finalizing_appends_nothing() {
+    let output_type = OutputType::from_schema::<Answer>();
+    let settings = ModelSettings::new();
+    let conversation = vec![text_msg("user", "q")];
+    let ctx = TransitionCtx {
+        tools: &[],
+        model_settings: &settings,
+        max_turns: 16,
+        conversation: &conversation,
+        output: Some(&output_type),
+        handoffs: &[],
+    };
+    let state = LoopState::CallingModel {
+        turn: 0,
+        usage: TokenUsage::default(),
+    };
+    let outcome = transition(
+        &state,
+        TransitionInput::Start {
+            messages: conversation.clone(),
+        },
+        &ctx,
+    );
+    assert!(outcome.conversation_appends.is_empty());
+    match outcome.next_action {
+        NextAction::CallModel { request } => {
+            assert_eq!(json_of(&request.messages), json_of(&conversation));
+        }
+        other => panic!("expected CallModel, got {other:?}"),
+    }
+}
+
+/// SMA-956: without an output type, a text answer appends nothing.
+#[test]
+fn text_answer_without_output_type_appends_nothing() {
+    let answer = text_msg("assistant", "It is 1.");
+    let mut conversation = tool_round();
+    conversation.push(answer.clone());
+    let settings = ModelSettings::new();
+    let ctx = ctx_with(16, &conversation, &settings);
+    let state = LoopState::CallingModel {
+        turn: 1,
+        usage: TokenUsage::default(),
+    };
+    let outcome = transition(
+        &state,
+        TransitionInput::ModelResponse {
+            items: vec![answer],
+            usage: TokenUsage::default(),
+            finish_reason: FinishReason::Stop,
+        },
+        &ctx,
+    );
+    assert_matches!(outcome.next_state, LoopState::Done(_));
+    assert!(outcome.conversation_appends.is_empty());
+}

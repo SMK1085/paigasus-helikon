@@ -538,6 +538,30 @@ fn last_assistant_message_keeps_no_reasoning() {
     assert_eq!(replay(&items), main_of(&items));
 }
 
+/// SMA-956: the finalizing request ends with a user message, so the answer
+/// is not the last message and keeps its reasoning block.
+#[test]
+fn finalizing_shape_sends_the_reasoning_of_the_answer() {
+    let finalizing = "Give your final answer as a JSON value that matches the `Answer` schema. Reply with ONLY the JSON value — no prose, no code fences.";
+    let items = vec![
+        user(vec![text("q")]),
+        call_item("t1"),
+        res("t1"),
+        assistant(vec![text("a"), block(0, "S1"), text_pos(1, 1)]),
+        user(vec![text(finalizing)]),
+    ];
+    assert_eq!(
+        replay(&items),
+        Ok(json!([
+            msg("user", vec![tx("q")]),
+            msg("assistant", vec![tu("t1")]),
+            msg("user", vec![tr("t1")]),
+            msg("assistant", vec![rs("S1"), tx("a")]),
+            msg("user", vec![tx(finalizing)]),
+        ]))
+    );
+}
+
 #[test]
 fn dropped_assistant_between_result_and_user_keeps_one_user_turn_with_reasoning() {
     let items = vec![

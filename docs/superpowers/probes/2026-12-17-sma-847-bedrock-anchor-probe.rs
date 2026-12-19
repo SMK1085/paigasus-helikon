@@ -59,7 +59,8 @@ fn msg(role: ConversationRole, blocks: Vec<ContentBlock>) -> Message {
 }
 
 /// Shape A: the live test (user, call, result, user).
-/// Shape B: the core finalizing turn (user, call, result, assistant prose).
+/// Shape B: the core finalizing turn before SMA-956 (user, call, result, assistant prose).
+/// Shape F: the core finalizing turn after SMA-956 (shape B, then the finalizing message).
 fn history(shape: char) -> Vec<Message> {
     let mut m = vec![
         msg(ConversationRole::User, vec![ContentBlock::Text("What is my balance?".into())]),
@@ -96,6 +97,19 @@ fn history(shape: char) -> Vec<Message> {
                 ConversationRole::User,
                 vec![ContentBlock::Text(
                     "Your previous response did not match the required `Balance` schema. Errors: \"amount\" is a required property. Reply with ONLY a JSON value matching the schema — no prose, no code fences."
+                        .into(),
+                )],
+            ));
+        }
+        'F' => {
+            m.push(msg(
+                ConversationRole::Assistant,
+                vec![ContentBlock::Text("Your balance is 1234.56 USD.".into())],
+            ));
+            m.push(msg(
+                ConversationRole::User,
+                vec![ContentBlock::Text(
+                    "Give your final answer as a JSON value that matches the `Balance` schema. Reply with ONLY the JSON value — no prose, no code fences."
                         .into(),
                 )],
             ));

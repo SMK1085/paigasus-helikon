@@ -241,7 +241,7 @@ pub struct TransitionOutcome {
     /// Side effect the driver must run before the next step.
     pub next_action: NextAction,
     /// Items the driver must append to its owned conversation before the
-    /// next step (e.g. a synthesized repair message). Empty in most arms.
+    /// next step (e.g. a finalizing or repair message). Empty in most arms.
     pub conversation_appends: Vec<Item>,
 }
 
@@ -502,9 +502,16 @@ fn transition_inner(
                     // The finalizing call is a distinct model invocation, so it
                     // gets its own turn number (the unconstrained turn already
                     // emitted `TurnStarted { turn }`).
+                    // The request ends with a user message, because some models
+                    // reject a request that ends with an assistant message. The
+                    // driver also appends the message to its conversation, so a
+                    // repair request does not hold two assistant messages in a row.
                     let finalizing_turn = *turn + 1;
+                    let msg = finalizing_message(&out.name);
+                    let mut messages = ctx.conversation.to_vec();
+                    messages.push(msg.clone());
                     let request = ModelRequest {
-                        messages: ctx.conversation.to_vec(),
+                        messages,
                         tools: Vec::new(),
                         model_settings: constrained_settings(ctx.model_settings, out),
                     };
@@ -518,7 +525,7 @@ fn transition_inner(
                         },
                         events,
                         next_action: NextAction::CallModel { request },
-                        conversation_appends: Vec::new(),
+                        conversation_appends: vec![msg],
                     }
                 }
                 None => {
@@ -1015,6 +1022,18 @@ fn validate_terminal(
         Err(e) => return Err(vec![format!("response was not valid JSON: {e}")]),
     };
     output.validate(&value)
+}
+
+/// The user message that asks for the final answer as JSON. It names the
+/// schema only. The schema itself goes in `response_format`.
+fn finalizing_message(name: &str) -> Item {
+    let text = format!(
+        "Give your final answer as a JSON value that matches the `{name}` schema. \
+         Reply with ONLY the JSON value — no prose, no code fences."
+    );
+    Item::UserMessage {
+        content: vec![ContentPart::Text { text }],
+    }
 }
 
 /// Synthesize the one repair instruction sent back to the model.
