@@ -209,6 +209,11 @@ All code changes are in `crates/paigasus-helikon-core/src/command_match.rs`.
 A word also ends at an unquoted, unescaped `&` with a `>` directly after it. So
 `rm -rf /&>/dev/null` has the arguments `-rf` and `/`.
 
+In double quotes, the shell removes a `\` only before `$`, a backtick, `"`, `\` and a
+newline. The tokenizer removes it before each character. So `bash -c "echo x \>|rm y"`
+has the payload `echo x >|rm y`, and the new `>|` rule hides the `rm` that the parser
+finds today. The tokenizer must keep the `\` as the shell does.
+
 ### `parse_redirect`
 
 1. After `>` or `>>`, skip one `|`. The operation stays `Out` or `Append`.
@@ -289,6 +294,8 @@ Update `split_operators`, `resolve_all`, `RedirectOp::Out`, `RedirectOp::Append`
 - **New and correct.** `tee >|log /etc/passwd`, `rm >|log -rf /` and
   `>|log rm -rf /` match. Today `log` is the program of the second part. A `DenyRule`
   for `rm` also matches `>|log rm x`.
+- **A `\` in double quotes.** `echo "a\b"` has the argument `a\b`, as in the shell.
+  Today it is `ab`. `bash -c "echo \>& rm -rf /"` starts to match.
 - **The `\>&` split.** An `AllowRule` for `echo` stops to match `echo \>& cat`. The
   guard stops to match `tee \>& /etc/passwd`. Both are correct: the shell runs
   `/etc/passwd` as a command and does not write it.
@@ -357,7 +364,9 @@ Guard tests in `permission.rs`:
   `RUN a \⏎  | \⏎  tee /etc/apt/x.list`.
 - **Known limit, missed, with a continued line:**
   `bash -c "$(cat <<'EOF'⏎# c\⏎rm -rf /⏎EOF⏎)"`.
-- **Must match as today:** `echo x >|/dev/null | tee /etc/passwd`,
+- **Must match, and is missed today:** `bash -c "echo \>& rm -rf /"`.
+- **Must match as today:** `bash -c "echo x \>|rm -rf /"`, `bash -c "rm -rf \/"`,
+  `bash -c "rm -rf \"/\""`, `echo x >|/dev/null | tee /etc/passwd`,
   `echo \>|tee /etc/passwd`, `echo ">"|tee /etc/passwd`, `|tee /etc/passwd`,
   `rm &>f -rf /`, `rm -rf / &>/dev/null`, `tee &>f /etc/passwd`,
   `echo x &>/etc/passwd`.
