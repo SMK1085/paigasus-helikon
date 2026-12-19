@@ -54,8 +54,14 @@ Each form was run in bash, dash and zsh on macOS.
 - The zsh numeric glob before a pipe, as in `ls <->|tee f`. The parser cannot know
   which shell runs the line. In bash and dash, the same text is `<-` and `>|tee`.
 - The escape character `^` of `cmd.exe`. The parser reads POSIX shell text.
+- A `&>` in a substitution that comes after another `&>`, such as
+  `echo x &>f A=$(b &>/dev/null) rm -rf /`. A correct result needs a stack of open
+  substitutions. The guard misses this line today also.
 - `tee $(cmd 2>&1)/.git/config`. The guard misses this write today also.
 - Here-document text, which the split reads as commands.
+- A line continuation, such as `cd /x && \` with `rm -rf /` on the next line. The
+  parser keeps the newline in the next word, so the guard misses this line today also.
+  It is proposed as a separate ticket.
 
 ## Anti-goals
 
@@ -107,19 +113,32 @@ All code changes are in `crates/paigasus-helikon-core/src/command_match.rs`.
 2. The loop of `split_operators` moves to a private function with a parameter for the
    meaning of `&>`: a redirect, or the operator `&` before a `>`. So there is one
    scanner for quotes and escapes. `split_operators` calls it with "redirect".
-3. `resolve_into` resolves each segment, as today. It then splits the same segment
-   again with "operator". For each part after the first one:
-   - Cut the part at its first unpaired closer. After that closer, the text belongs to
-     the outer command. So `x` in `echo $(a &>/dev/null) x` is not a command.
-   - If a program stays, resolve the part as a command, with the `bash -c` re-entry.
+3. `resolve_into` resolves each segment, as today, with the `bash -c` re-entry. It then
+   splits the same segment again with "operator". This second step must also run for a
+   segment that had a `bash -c` payload.
+4. For each part after the first one, read the words and the redirect targets in source
+   order, and find the program:
+   - **Closer.** Cut the part at the first closer of a substitution that opened before
+     the part. This is a `)` with no opener in the part. For backticks, count the
+     unquoted ones in the segment before the part. If the count is odd, the first
+     backtick of the part is the closer. If it is even, that backtick is an opener. The
+     closer can be in a redirect target, as in `echo $(a &>/dev/null) x`.
+   - **Target with a space.** If the redirect target opens a `(` or a backtick that it
+     does not close, skip the words up to its closer. So `+%s).log` in
+     `make &> build_$(date +%s).log` is not a program.
+   - **Comment.** If the first command word starts with `#`, drop the part.
+   - If a program stays, resolve the part as a command, with the re-entry.
    - If no program stays, drop the part. The bash reading already has its redirects.
-4. The first part needs no second check. In the bash reading, it has the same program
-   and at least the same arguments.
-5. Each part is read once, so the time stays linear in the length of the line.
-6. The added commands are in the result of `resolve_all`. The deny rules, the allow
+5. The first part needs no second check. In the bash reading, it has the same program
+   and at least the same arguments and redirects. `enclosed_arg` can differ when the
+   backticks are odd. This is a known limit, and it is missed today also.
+6. The time stays linear in the length of the line. Each nested `bash -c` payload can be
+   read two times, so with `MAX_REENTRY_DEPTH` the deepest text is read at most 8
+   times. The result can have the same command two times.
+7. The added commands are in the result of `resolve_all`. The deny rules, the allow
    rules and `BashTool` then need no change. `resolve_command` reads one segment in
    the bash way, as today.
-7. `&>|f cmd` and `&>>f cmd` use the same rule.
+8. `&>|f cmd` and `&>>f cmd` use the same rule.
 
 ### `read_word_marked`
 
@@ -154,8 +173,9 @@ necessary. `>|` no longer cuts a line, but other causes stay: `</dev/null >/etc/
 
 ### Doc comments
 
-Update `split_operators`, `RedirectOp::Out`, `RedirectOp::Append`,
-`RedirectOp::FdDup` and `Redirect::target`.
+Update `split_operators`, `resolve_all`, `RedirectOp::Out`, `RedirectOp::Append`,
+`RedirectOp::FdDup` and `Redirect::target`. Add one sentence about `&>` to
+`AllowRule::bash_command` and `DenyRule::bash_command`.
 
 ### Which results change
 
@@ -168,12 +188,17 @@ Update `split_operators`, `RedirectOp::Out`, `RedirectOp::Append`,
   match. The shell writes a file with the name `rm` and does not run it.
 - **A command after `&>f`.** `echo x &>f rm -rf /` matches. A `DenyRule` for `rm`
   matches `echo x &>f rm y`, and an `AllowRule` for `echo` stops to match it.
-- **Allow rules, without need in bash.** `ls &>f dir` gives the programs `ls` and
+- **Rules, without need in bash.** `ls &>f dir` gives the programs `ls` and
   `dir`. An `AllowRule` for `ls` stops to match, and the `BashTool` allow list refuses
-  the line. The usual order `ls dir &>f` does not change. A refusal is the safe
-  result.
+  the line. A `DenyRule` for `rm` matches `which &>f rm`. The usual order `ls dir &>f`
+  does not change. A refusal is the safe result.
+- **Accepted, with only a wrapper after the redirect.** An `AllowRule` for `echo`
+  accepts `echo x &>|f sudo -s` and `echo&>f sudo -s`. Today it refuses them, because
+  the split gives the programs `f` and `echo&`. `echo x; sudo -s` is accepted today for
+  the same reason. SMA-969 covers all lines with only a wrapper.
 - **A word joined to `&>`.** `rm -rf /&>/dev/null` matches. `rm&>f x` has the program
   `rm`, not `rm&`, so the deny rules match.
+  `tee /dev/null&>f` asks today and stops to ask.
 - **`rm` guard.** `echo x >|rm -rf /` stops to match. The shell runs only `echo`.
 - **New and correct.** `tee >|log /etc/passwd`, `rm >|log -rf /` and
   `>|log rm -rf /` match. Today `log` is the program of the second part. A `DenyRule`
@@ -213,7 +238,9 @@ Guard tests in `permission.rs`:
   `echo x &>|f rm -rf /`, `echo x &>f rm -rf /`, `echo x &>>f rm -rf /`,
   `echo x&>f rm -rf /`, `echo x &>f bash -c 'rm -rf /'`,
   `bash -c 'echo x &>f rm -rf /'`, `echo a &>f echo b &>g rm -rf /`,
-  `echo $(a &>f rm -rf /)`, `echo x &>f tee /etc/passwd`, `rm -rf /&>/dev/null`,
+  `echo $(a &>f rm -rf /)`,
+  `bash -c 'echo x' &>f rm -rf /`, `echo x &>log_$(date +%s) rm -rf /`,
+  `echo x &>f tee /etc/passwd`, `rm -rf /&>/dev/null`,
   `rm&>f -rf /`, `echo x | tee .env&>f`, `tee >|log /etc/passwd`, `rm >|log -rf /`,
   `>|log rm -rf /`, `</dev/null >/etc/passwd </x>|b`.
 - **Must match as today:** `echo x >|/dev/null | tee /etc/passwd`,
@@ -247,7 +274,9 @@ Parser tests in `command_match.rs`:
 
 - `resolve_all("echo x &>f rm y")` gives the programs `echo` and `rm`.
   `resolve_all("echo $(a &>/dev/null) x")` gives only `echo`, and so does
-  `resolve_all("echo x &>f")`.
+  `resolve_all("echo x &>f")`, `resolve_all("echo x &> b_$(date +%s).log")`, the same
+  line with backticks, `resolve_all("echo x &>f # quiet")` and
+  ``resolve_all("echo `a &>/dev/null` `b &>/dev/null` x")``.
 - A line with `&>f` 100,000 times, with a space between, finishes, as the linear-time tests of SMA-964.
 
 Rule tests:
@@ -255,7 +284,8 @@ Rule tests:
 - `permission.rs`: an `AllowRule` for `echo` matches `echo x >|out.txt`. It does not
   match `echo x &>|f rm y`, `echo x &>f rm y` or `echo \>& cat`. A `DenyRule` for `rm` does not match
   `echo x >|rm`, and it matches `>|log rm x`, `echo x &>f rm y` and `rm&>f x`. An
-  `AllowRule` for `echo` matches `echo x &>/dev/null`.
+  `AllowRule` for `make` matches `make &>/dev/null`, `make &> build_$(date +%s).log` and
+  `make &>/dev/null # quiet`.
 - `paigasus-helikon-tools/tests/bash.rs`: a `BashTool` with the allow list `echo`
   permits `echo x >|out.txt` and refuses `echo x &>f rm y`. Add `#[cfg(unix)]`.
 
@@ -271,7 +301,8 @@ All tests of SMA-964, SMA-965 and SMA-966 must pass without a change.
 - Add the Mermaid line to the item about here-document text.
 
 - Say that the text after `&>file` is also read as a command, because dash runs it.
-  So an allow rule for `ls` does not match `ls &>f dir`. Write `ls dir &>f`.
+  So an allow rule for `ls` does not match `ls &>f dir`, and a deny rule for `rm`
+  matches `which &>f rm`. Put the redirect at the end: `ls dir &>f`.
 
 The crate READMEs do not describe this parser, so they need no change.
 
