@@ -1,0 +1,16 @@
+{
+  "tool_use_id": "toolu_01QeEThNEg4xQt9Ct9TjGvAU",
+  "agent_id": "ac548c4edce74ac4b",
+  "subagent_type": "general-purpose",
+  "task_description": "Whole-branch review of SMA-956",
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 184186,
+    "cache_read_tokens": 1127434,
+    "output_tokens": 14280,
+    "api_call_count": 9
+  },
+  "started_at": "2026-12-19T11:07:43.493122+01:00",
+  "completed_at": "2026-12-19T11:09:56.231178+01:00",
+  "transcript_unavailable_reason": "transcript unreadable"
+}
