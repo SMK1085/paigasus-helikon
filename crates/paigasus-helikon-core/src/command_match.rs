@@ -101,9 +101,10 @@ fn join_continued_lines(command: &str, comments: Comments) -> Cow<'_, str> {
 }
 
 /// Split a compound command on shell control operators (`&&`, `||`, `;`, `|`,
-/// `|&`, `&`, newlines), quote- and redirection-aware. The `&` of a redirection
-/// (`2>&1`, `>&2`, `&>file`) is never treated as a control operator, and
-/// operators inside `'…'` / `"…"` are ignored. Empty segments are dropped.
+/// `|&`, `&`, newlines), quote- and redirection-aware. The `|` or `&` of a
+/// redirection (`>|file`, `2>&1`, `>&2`, `&>file`) is never treated as a control
+/// operator, and operators inside `'…'` / `"…"` are ignored. Empty segments are
+/// dropped.
 ///
 /// It does not join continued lines, because it returns parts of its input.
 /// [`resolve_command`] and [`resolve_all`] join them first.
@@ -114,6 +115,9 @@ pub fn split_operators(command: &str) -> Vec<&str> {
     let mut start = 0;
     let mut i = 0;
     let (mut in_single, mut in_double) = (false, false);
+    // The index after the last unquoted, unescaped `>`. A `|` or `&` there
+    // belongs to the redirect (`>|`, `>&`).
+    let mut after_gt: Option<usize> = None;
 
     while i < n {
         let c = bytes[i];
@@ -147,6 +151,10 @@ pub fn split_operators(command: &str) -> Vec<&str> {
             b'\\' => {
                 i += 2;
             }
+            b'>' => {
+                i += 1;
+                after_gt = Some(i);
+            }
             b'\n' | b';' => {
                 push_segment(command, start, i, &mut segments);
                 i += 1;
@@ -157,13 +165,16 @@ pub fn split_operators(command: &str) -> Vec<&str> {
                     push_segment(command, start, i, &mut segments);
                     i += 2;
                     start = i;
-                } else if (i > 0 && bytes[i - 1] == b'>') || (i + 1 < n && bytes[i + 1] == b'>') {
+                } else if after_gt == Some(i) || (i + 1 < n && bytes[i + 1] == b'>') {
                     i += 1; // part of a redirection (>&, &>)
                 } else {
                     push_segment(command, start, i, &mut segments);
                     i += 1;
                     start = i;
                 }
+            }
+            b'|' if after_gt == Some(i) => {
+                i += 1; // part of a redirection (>|)
             }
             b'|' => {
                 let span = if i + 1 < n && (bytes[i + 1] == b'|' || bytes[i + 1] == b'&') {
@@ -194,11 +205,13 @@ fn push_segment<'a>(s: &'a str, start: usize, end: usize, out: &mut Vec<&'a str>
 /// A parsed redirection (only the kinds the guard layer cares about).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RedirectOp {
-    /// `>` / `N>` / `&>` — truncating write to a path.
+    /// `>` / `N>` / `&>` / `>|` — truncating write to a path. `>&file` is also
+    /// a write when the word after `>&` is not a descriptor.
     Out,
-    /// `>>` / `N>>` / `&>>` — appending write to a path.
+    /// `>>` / `N>>` / `&>>` / `>>|` — appending write to a path.
     Append,
-    /// `>&` / `N>&M` — file-descriptor duplication (no path target).
+    /// `>&` / `N>&M` — file-descriptor duplication (no path target). The word
+    /// after `>&` is a descriptor: digits, `-`, or digits and `-`.
     FdDup,
 }
 
@@ -208,7 +221,7 @@ pub struct Redirect {
     /// The redirection kind.
     pub op: RedirectOp,
     /// The (unquoted) target. Empty for `FdDup`. The target ends at the first
-    /// whitespace, `<` or `>`, and at a `)` or backtick that closes a
+    /// whitespace, `<` or `>`, at an `&` before a `>`, and at a `)` or backtick that closes a
     /// substitution or subshell opened before the redirect. One exception: the
     /// second entry of a redirection is not a parsed target. See
     /// [`ResolvedCommand::redirects`].
@@ -464,9 +477,9 @@ fn resolve_segment(segment: &str) -> Option<GuardCommand> {
 /// `</` has no `/`, space or tab.
 ///
 /// The closing tag is required. The split can cut a command that writes, so
-/// that it ends with `>`, as in `</dev/null >/etc/passwd >|b`. Such a command
-/// does not end with a closing tag. One contrived form is still missed:
-/// `</dev/null >/etc/passwd </x>|b`.
+/// that it ends with `>`, as in `</dev/null >/etc/passwd A=${x%>;*}`. Such a
+/// command does not end with a closing tag. One contrived form is still missed:
+/// `</dev/null >/etc/passwd A=${x%</x>;*}`.
 ///
 /// `words` must include the redirect targets.
 fn looks_like_markup(segment: &str, words: &[Word]) -> bool {
@@ -609,19 +622,23 @@ fn parse_redirect(s: &str, start: usize) -> (Vec<Redirect>, Word, usize) {
             i += 1;
         }
     }
-    if op == RedirectOp::FdDup {
-        let (word, next) = read_redirect_target(s, i);
-        return (
-            vec![Redirect {
-                op,
-                target: String::new(),
-            }],
-            word,
-            next,
-        );
+    if op != RedirectOp::FdDup && bytes.get(i) == Some(&b'|') {
+        i += 1; // `>|` and `>>|` write as `>` and `>>`
     }
     let (word, next) = read_redirect_target(s, i);
-    let redirects = closer_candidates(&word.text, &word.marks)
+    let candidates = closer_candidates(&word.text, &word.marks);
+    if op == RedirectOp::FdDup {
+        // A descriptor copy has no path. Any other word is a file, as for `>`.
+        if candidates.first().is_none_or(|c| is_descriptor(c)) {
+            let dup = Redirect {
+                op,
+                target: String::new(),
+            };
+            return (vec![dup], word, next);
+        }
+        op = RedirectOp::Out;
+    }
+    let redirects = candidates
         .into_iter()
         .map(|target| Redirect {
             op: op.clone(),
@@ -718,6 +735,13 @@ fn closer_candidates(word: &str, marks: &[usize]) -> Vec<String> {
     targets
 }
 
+/// True for the word after `>&` that names a descriptor: `-`, or digits with an
+/// optional `-` after them.
+fn is_descriptor(word: &str) -> bool {
+    let digits = word.strip_suffix('-').unwrap_or(word);
+    word == "-" || (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Read one whitespace-delimited word, removing quotes and backslash escapes.
 /// Also return the offsets in the word of each unquoted `(`, `)` and backtick.
 /// Quoted and escaped characters get no mark.
@@ -730,6 +754,7 @@ fn read_word_marked(s: &str, start: usize) -> (String, usize, Vec<usize>) {
     while i < n {
         match bytes[i] {
             b' ' | b'\t' | b'>' | b'<' => break,
+            b'&' if bytes.get(i + 1) == Some(&b'>') => break,
             b'\'' => {
                 i += 1;
                 while i < n && bytes[i] != b'\'' {
@@ -1127,6 +1152,31 @@ mod split_tests {
     }
 
     #[test]
+    fn a_clobber_or_ampersand_redirect_does_not_split() {
+        let cases: &[(&str, &[&str])] = &[
+            ("echo x | tee y", &["echo x", "tee y"]),
+            ("a>b|c", &["a>b", "c"]),
+            ("cmd 2>&1|tee y", &["cmd 2>&1", "tee y"]),
+            ("echo \\>|cat", &["echo \\>", "cat"]),
+            ("echo \">\"|cat", &["echo \">\"", "cat"]),
+            ("echo \\>& cat", &["echo \\>", "cat"]),
+            ("echo x >|f", &["echo x >|f"]),
+            ("echo x 2>|f", &["echo x 2>|f"]),
+            ("echo x >&f", &["echo x >&f"]),
+            ("echo x >|f|cat", &["echo x >|f", "cat"]),
+            ("echo x &>|f", &["echo x &>|f"]),
+            ("cmd &>file", &["cmd &>file"]),
+            ("|a", &["a"]),
+            ("make >out.log 2>&1 &", &["make >out.log 2>&1"]),
+            ("echo x >&2 && ls", &["echo x >&2", "ls"]),
+            ("echo 'a >| b'", &["echo 'a >| b'"]),
+        ];
+        for (cmd, want) in cases {
+            assert_eq!(split_operators(cmd), *want, "command: {cmd}");
+        }
+    }
+
+    #[test]
     fn does_not_split_inside_quotes() {
         assert_eq!(split_operators("echo 'a && b'"), vec!["echo 'a && b'"]);
         assert_eq!(split_operators("echo \"x ; y\""), vec!["echo \"x ; y\""]);
@@ -1181,7 +1231,10 @@ mod resolve_all_tests {
             ("bash -c 'sudo -s'", &["bash", "sudo"]),
             (">out.txt; FOO=1", &[]),
             // The wrapper counts also in a segment that looks like markup.
-            ("echo a | </dev/null sudo -s </x>|b", &["echo", "sudo", "b"]),
+            (
+                "echo a | </dev/null sudo -s A=${x%</x>;*}",
+                &["echo", "sudo", "*}"],
+            ),
         ];
         for (cmd, want) in cases {
             let names = command_names(cmd);
@@ -1264,5 +1317,58 @@ mod join_tests {
     fn many_continuations_finish_in_linear_time() {
         let text = format!("echo {}x", "\\\n".repeat(100_000));
         assert_eq!(join_continued_lines(&text, Comments::Read), "echo x");
+    }
+}
+
+#[cfg(test)]
+mod redirect_form_tests {
+    use super::*;
+
+    #[test]
+    fn clobber_and_ampersand_redirects_give_the_right_entries() {
+        let cases: &[(&str, &[(RedirectOp, &str)])] = &[
+            ("echo x >|f", &[(RedirectOp::Out, "f")]),
+            ("echo x 2>| f", &[(RedirectOp::Out, "f")]),
+            ("echo x >>|f", &[(RedirectOp::Append, "f")]),
+            ("echo x &>|f", &[(RedirectOp::Out, "f")]),
+            ("echo x >&f", &[(RedirectOp::Out, "f")]),
+            ("echo x 1>& \"f\"", &[(RedirectOp::Out, "f")]),
+            ("echo x >&2x", &[(RedirectOp::Out, "2x")]),
+            ("echo x 2>&1", &[(RedirectOp::FdDup, "")]),
+            ("echo x >&-", &[(RedirectOp::FdDup, "")]),
+            ("echo x 2>&1-", &[(RedirectOp::FdDup, "")]),
+            ("echo x >&2)", &[(RedirectOp::FdDup, "")]),
+            ("echo x >&", &[(RedirectOp::FdDup, "")]),
+            ("cat $(cmd >&2)/.git/config", &[(RedirectOp::FdDup, "")]),
+        ];
+        for (cmd, want) in cases {
+            let got = resolve_command(cmd).expect(cmd).redirects;
+            let want: Vec<Redirect> = want
+                .iter()
+                .map(|(op, target)| Redirect {
+                    op: op.clone(),
+                    target: (*target).to_string(),
+                })
+                .collect();
+            assert_eq!(got, want, "command: {cmd}");
+        }
+    }
+
+    #[test]
+    fn a_word_ends_at_an_ampersand_redirect() {
+        let c = resolve_command("rm -rf /&>/dev/null").unwrap();
+        assert_eq!(c.args, ["-rf", "/"]);
+        assert_eq!(resolve_command("rm&>f x").unwrap().program, "rm");
+        assert_eq!(resolve_command("echo a\\&>f").unwrap().args, ["a&"]);
+    }
+
+    #[test]
+    fn descriptors_are_a_dash_or_digits_with_an_optional_dash() {
+        for word in ["-", "2", "12", "2-", "12-"] {
+            assert!(is_descriptor(word), "word: {word}");
+        }
+        for word in ["", "--", "2x", "-2", "f", "2-3", "$fd"] {
+            assert!(!is_descriptor(word), "word: {word}");
+        }
     }
 }

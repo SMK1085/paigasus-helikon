@@ -592,6 +592,114 @@ mod guard_tests {
     }
 
     #[test]
+    fn clobber_and_ampersand_redirects_are_writes() {
+        for cmd in [
+            "echo x >|/etc/passwd",
+            "echo x >| /etc/passwd",
+            "echo x 1>|/etc/passwd",
+            "echo x>|.env",
+            ">|/etc/passwd",
+            ">|.env",
+            "FOO=1 >|/etc/passwd",
+            "echo x >>|/etc/passwd",
+            "echo x &>|/etc/passwd",
+            "echo x >&/etc/passwd",
+            "echo x >& /etc/passwd",
+            "echo x 1>&/etc/passwd",
+            "echo x >&\"/etc/passwd\"",
+            "echo x >&.env",
+            ">&/etc/passwd",
+            ">&.env",
+            "bash -c 'echo x >|/etc/passwd'",
+            "bash -c 'echo x >&/etc/passwd'",
+            "(echo x >&/etc/passwd)",
+            "$(echo x >|.env)",
+            "echo \\>& rm -rf /",
+            "rm -rf /&>/dev/null",
+            "rm&>f -rf /",
+            "echo x | tee .env&>f",
+            "tee >|log /etc/passwd",
+            "rm >|log -rf /",
+            ">|log rm -rf /",
+            "</dev/null >/etc/passwd </x>|b",
+            "echo x >\\\n|/etc/passwd",
+        ] {
+            assert!(matched(cmd), "command: {cmd:?}");
+        }
+    }
+
+    #[test]
+    fn clobber_split_keeps_existing_matches() {
+        for cmd in [
+            "echo x >|/dev/null | tee /etc/passwd",
+            "echo \\>|tee /etc/passwd",
+            "echo \">\"|tee /etc/passwd",
+            "|tee /etc/passwd",
+            "rm &>f -rf /",
+            "rm -rf / &>/dev/null",
+            "tee &>f /etc/passwd",
+            "echo x &>/etc/passwd",
+        ] {
+            assert!(matched(cmd), "command: {cmd:?}");
+        }
+    }
+
+    #[test]
+    fn descriptor_copies_and_safe_targets_do_not_match() {
+        for cmd in [
+            "cmd 2>&1",
+            "cmd >&2",
+            "cmd >&-",
+            "cmd 2>&1-",
+            ">&2",
+            "(cmd >&2)",
+            "`cmd >&2`",
+            "cat $(cmd 2>&1)/.git/config",
+            "echo x >|/dev/null",
+            ">|/dev/null",
+            "echo x >&/dev/null",
+            ">&/dev/null",
+            "(cmd >&/dev/null)",
+            "echo x >|out.txt",
+            "echo x >&out.txt",
+            "echo x >&$fd",
+            "make &>/dev/null",
+            "echo $(a &>/dev/null) rm -rf /",
+            "echo `a &>/dev/null` rm -rf /",
+            "echo \"x &>f rm -rf /\"",
+            "echo \\&\\>f rm -rf /",
+        ] {
+            assert!(!matched(cmd), "must not match: {cmd:?}");
+        }
+    }
+
+    /// The shell runs only `echo` here. It writes a file with the name `rm`.
+    #[test]
+    fn a_clobber_target_is_not_a_command() {
+        assert!(!matched("echo x >|rm -rf /"));
+    }
+
+    /// These commands write no protected path. They are known limits.
+    #[test]
+    fn clobber_known_unneeded_matches() {
+        for cmd in [
+            "cat <<EOF\nA -->|.env| B\nEOF",
+            "cat <<EOF\n<br>|/etc/x\nEOF",
+            "cat $(cmd >&/dev/null)/x",
+        ] {
+            assert!(matched(cmd), "command: {cmd:?}");
+        }
+    }
+
+    /// The shell does the dangerous part here, and the guard misses it.
+    #[test]
+    fn clobber_known_missed() {
+        for cmd in ["rm -rf ~/`ls >|f`", "zsh -c 'ls <->|tee /etc/passwd'"] {
+            assert!(!matched(cmd), "command: {cmd:?}");
+        }
+    }
+
+    #[test]
     fn redirect_without_a_command_word_is_a_write() {
         for cmd in [
             ">/etc/passwd",
@@ -984,6 +1092,17 @@ mod tests {
         let rm = DenyRule::bash_command("rm");
         assert!(rm.matches("Bash", &cmd("cd x && \\\nrm y")));
         assert!(rm.matches("Bash", &cmd("echo a # c\\\nrm y")));
+    }
+
+    #[test]
+    fn program_rules_read_clobber_and_ampersand_redirects() {
+        let echo = AllowRule::bash_command("echo");
+        assert!(echo.matches("Bash", &cmd("echo x >|out.txt")));
+        assert!(!echo.matches("Bash", &cmd("echo \\>& cat")));
+        let rm = DenyRule::bash_command("rm");
+        assert!(!rm.matches("Bash", &cmd("echo x >|rm")));
+        assert!(rm.matches("Bash", &cmd(">|log rm x")));
+        assert!(rm.matches("Bash", &cmd("rm&>f x")));
     }
 
     #[test]
