@@ -95,12 +95,15 @@ The ticket requires the current results, so this is a proposed follow-up ticket.
    all of these are true:
    - It starts with `<`.
    - It ends with `>`.
+   - It has a closing tag `</` after its start.
    - Its last word is an empty redirect target.
 
-   The shell rejects such a line as a syntax error and writes nothing. The one
-   exception is a line that the operator split cut at `>|`, such as
-   `</dev/null >/etc/passwd >|b`. It is missed today also. The second condition
-   keeps `</dev/null >/etc/passwd >""`, which does write.
+   The closing tag is required. The operator split can cut a command that writes,
+   so that it ends with `>`. Examples are `</dev/null >/etc/passwd >|b` and
+   `</dev/null >/etc/passwd A=${x%>;*}`. Such a command has no closing tag, so it
+   still matches. The last condition keeps `</dev/null >/etc/passwd >""`, which
+   does write. A command with a second `</path` before such a cut is still
+   missed.
 
 The `bash -c` re-entry needs no change. The inner command takes the same path.
 
@@ -126,7 +129,8 @@ one.
   example `export JOBS=${JOBS:-$(nproc 2>/dev/null)}`. `A=$(cmd 2>/dev/null)` does
   not match, and neither does the form in double quotes.
 - **New without need:** markup that rule 5 does not cover, for example
-  `BASE=<root>/usr/share`.
+  `BASE=<root>/usr/share`, or a line without a closing tag, such as
+  `<br>/etc/x<br>`.
 
 An extra question is the safe result. `Ask` becomes a deny when no
 `ApprovalHandler` is set.
@@ -153,14 +157,17 @@ Guard tests in `permission.rs`:
   `>>/etc/passwd`, `&>/etc/passwd`, `2>/etc/passwd`, `sudo >/etc/passwd`,
   `sudo -u root >/etc/passwd`, `echo x | >/etc/passwd`, `bash -c '>/etc/passwd'`
   `>/dev/null >/etc/passwd`, `env >.env`, `A=$(date >/etc/passwd)`,
-  `</dev/null >/etc/passwd`, `</dev/null >/etc/passwd >""` and
+  `</dev/null >/etc/passwd`, `</dev/null >/etc/passwd >""`,
+  `</dev/null >/etc/passwd A=${x%>;*}`, `</dev/null >/etc/passwd >` with a CR byte,
+  `</dev/null >/etc/passwd env -u # >`, `</dev/null >/etc/passwd >|b` and
   `>/etc/passwd <<EOF`.
 - **Must match as today:** `echo x >/etc/passwd`.
 - **Must not match:** `>/dev/null`, `FOO=1 2>/dev/null`, `ls; >/dev/null`,
   `>out.txt`, `</etc/passwd`, `>&2`, `FOO=1`, `sudo`, `A=$(cmd 2>/dev/null)`
   and a here-document with the line `<string>/usr/bin/python3</string>`.
 - **Known limit, matches without need:** `JOBS=${JOBS:-$(nproc 2>/dev/null)}`,
-  `A=$(cmd 2>/dev/null)/src` and a here-document with the line `> .env`. A separate
+  `A=$(cmd 2>/dev/null)/src`, and a here-document with the line `> .env` or
+  `<br>/etc/x<br>`. A separate
   test records them, so that a later change is visible.
 
 Parser tests in `command_match.rs`:

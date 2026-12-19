@@ -307,16 +307,20 @@ fn resolve_segment(segment: &str) -> Option<GuardCommand> {
 
 /// True for a line of markup, such as `<string>/usr/bin/python3</string>`. The
 /// operator split reads each line of a here-document as a command, and such a
-/// line looks like a redirect. The shell rejects it as a syntax error and writes
-/// nothing. The line starts with `<`, ends with `>`, and its last word is empty.
-/// This keeps `</dev/null >/etc/passwd >""`, which writes. A line that the split
-/// cut at `>|` also passes this check. It is missed, as before.
+/// line looks like a redirect. The line starts with `<`, ends with `>`, has a
+/// closing tag `</` after its start, and its last word is empty.
+///
+/// The closing tag is required. The split can cut a command that writes, so
+/// that it ends with `>`, as in `</dev/null >/etc/passwd >|b`. Such a command
+/// has no closing tag. A command with a second `</path` before the cut is still
+/// missed.
 ///
 /// `words` must include the redirect targets.
 fn looks_like_markup(segment: &str, words: &[Word]) -> bool {
     let trimmed = segment.trim();
     trimmed.starts_with('<')
         && trimmed.ends_with('>')
+        && trimmed.rfind("</").is_some_and(|i| i > 0)
         && words.last().is_some_and(|w| w.text.is_empty())
 }
 

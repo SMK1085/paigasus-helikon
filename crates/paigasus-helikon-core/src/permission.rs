@@ -548,6 +548,10 @@ mod guard_tests {
             "</dev/null >/etc/passwd >\"\"",
             ">/etc/passwd <<EOF",
             "\"\" >/etc/passwd",
+            "</dev/null >/etc/passwd A=${x%>;*}",
+            "</dev/null >/etc/passwd >\r",
+            "</dev/null >/etc/passwd env -u # >",
+            "</dev/null >/etc/passwd >|b",
             "echo x >/etc/passwd", // matched before this change also
         ] {
             assert!(matched(cmd), "command: {cmd}");
@@ -581,6 +585,7 @@ mod guard_tests {
             "JOBS=${JOBS:-$(nproc 2>/dev/null)}",
             "A=$(cmd 2>/dev/null)/src",
             "cat <<EOF\n> .env\nEOF",
+            "cat <<EOF\n<br>/etc/x<br>\nEOF",
         ] {
             assert!(matched(cmd), "command: {cmd}");
         }
