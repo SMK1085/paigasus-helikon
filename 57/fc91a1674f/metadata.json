@@ -1,0 +1,40 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "57fc91a1674f",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-969-the-bash-allow-and-deny-rules-ignore-a-line",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/plans/2026-12-19-sma-969-wrapper-only-segment.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/57/fc91a1674f/0/metadata.json",
+      "transcript": "/57/fc91a1674f/0/full.jsonl",
+      "compact_transcript": "/57/fc91a1674f/0/transcript.jsonl",
+      "content_hash": "/57/fc91a1674f/0/content_hash.txt",
+      "prompt": "/57/fc91a1674f/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 4,
+    "cache_creation_tokens": 4821,
+    "cache_read_tokens": 378763,
+    "output_tokens": 1438,
+    "api_call_count": 2
+  },
+  "redaction": {
+    "replacements": 2,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 2,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
