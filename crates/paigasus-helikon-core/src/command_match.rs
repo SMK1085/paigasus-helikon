@@ -385,9 +385,9 @@ fn push_command(cmd: GuardCommand, depth: usize, out: &mut Vec<GuardCommand>) {
 }
 
 /// Add the commands that only dash runs in `segment`: the ones after each `&>`,
-/// and the part before the first `&>` when it has only a wrapper. The bash
-/// reading takes its program from the text after the `&>` then, as in
-/// `sudo -s &>f echo x`. It already has any other first part and all redirects.
+/// and the part before the first `&>` when it has only a wrapper. For
+/// `sudo -s &>f echo x`, the bash reading gives only `echo`. In all other cases
+/// the bash reading has the first part. It always has the redirects.
 fn resolve_dash_parts(segment: &str, depth: usize, out: &mut Vec<GuardCommand>) {
     let mut ticks = 0; // unquoted backticks in the parts before
     for (k, part) in split_on(segment, AmpRedirect::Operator)

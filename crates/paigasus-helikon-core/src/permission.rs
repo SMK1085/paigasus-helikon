@@ -723,6 +723,11 @@ mod guard_tests {
             "rm -rf ~/`ls >|f`",
             "zsh -c 'ls <->|tee /etc/passwd'",
             "</dev/null >/etc/passwd A=${x%</x>;*}",
+            "</dev/null >/etc/passwd >|b A=${x%</x>;*}",
+            "echo x >|>( tee /etc/passwd)",
+            "echo x &>${A#(}f rm -rf /",
+            "echo x &>f rm ${A%)} -rf /",
+            "echo `a | b` &>f rm `x` -rf /",
         ] {
             assert!(!matched(cmd), "command: {cmd:?}");
         }
