@@ -448,29 +448,7 @@ fn protected_path_write(tool: &str, args: &serde_json::Value) -> bool {
             return is_protected_path(p);
         }
     }
-    if let Some(cmd) = bash_command_str(tool, args) {
-        for c in crate::command_match::resolve_all(cmd) {
-            for r in &c.redirects {
-                use crate::command_match::RedirectOp;
-                if matches!(r.op, RedirectOp::Out | RedirectOp::Append)
-                    && is_protected_path(&r.target)
-                {
-                    return true;
-                }
-            }
-            if c.program == "tee" && c.args.iter().any(|a| is_protected_path(a)) {
-                return true;
-            }
-            if c.program == "dd" {
-                if let Some(of) = c.args.iter().find_map(|a| a.strip_prefix("of=")) {
-                    if is_protected_path(of) {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    false
+    bash_writes_matching(tool, args, is_protected_path)
 }
 
 fn protected_dotpath_write(tool: &str, args: &serde_json::Value) -> bool {
@@ -481,30 +459,37 @@ fn protected_dotpath_write(tool: &str, args: &serde_json::Value) -> bool {
             }
         }
     }
-    if let Some(cmd) = bash_command_str(tool, args) {
-        for c in crate::command_match::resolve_all(cmd) {
-            for r in &c.redirects {
-                use crate::command_match::RedirectOp;
-                if matches!(r.op, RedirectOp::Out | RedirectOp::Append)
-                    && crate::path_match::is_protected_dotpath(&r.target)
-                {
-                    return true;
-                }
-            }
-            if c.program == "tee"
-                && c.args
-                    .iter()
-                    .any(|a| crate::path_match::is_protected_dotpath(a))
-            {
+    bash_writes_matching(tool, args, crate::path_match::is_protected_dotpath)
+}
+
+/// `true` if a Bash command writes a path that `is_protected` accepts. The
+/// command writes with a redirect, with `tee`, or with `dd of=`. For `tee` and
+/// `dd`, the check covers each candidate of each argument.
+fn bash_writes_matching(
+    tool: &str,
+    args: &serde_json::Value,
+    is_protected: fn(&str) -> bool,
+) -> bool {
+    use crate::command_match::RedirectOp;
+    let Some(cmd) = bash_command_str(tool, args) else {
+        return false;
+    };
+    for g in crate::command_match::resolve_all_for_guard(cmd) {
+        for r in &g.command.redirects {
+            if matches!(r.op, RedirectOp::Out | RedirectOp::Append) && is_protected(&r.target) {
                 return true;
             }
-            if c.program == "dd" {
-                if let Some(of) = c.args.iter().find_map(|a| a.strip_prefix("of=")) {
-                    if crate::path_match::is_protected_dotpath(of) {
-                        return true;
-                    }
-                }
-            }
+        }
+        let candidates = g.arg_candidates.iter().flatten();
+        let writes = match g.command.program.as_str() {
+            "tee" => candidates.into_iter().any(|a| is_protected(a)),
+            "dd" => candidates
+                .filter_map(|a| a.strip_prefix("of="))
+                .any(is_protected),
+            _ => false,
+        };
+        if writes {
+            return true;
         }
     }
     false
@@ -602,6 +587,67 @@ mod guard_tests {
     }
 
     #[test]
+    fn argument_closer_finds_hidden_protected_target() {
+        for cmd in [
+            "(echo x | tee .env)",
+            "$(echo x | tee /etc)",
+            "`echo x | tee .env`",
+            "(echo x | dd of=.env)",
+            "$(echo x | dd of=/etc)",
+            "echo x | dd of=/tmp/a of=/etc/passwd",
+            "echo x | dd of=/tmp/a of=.env",
+            "bash -c '(echo x | tee .env)'",
+            "echo x | tee $(echo /etc)/passwd",
+            "(echo x | tee .env)>/dev/null",
+            "(echo x | sudo -u root tee -a .env)",
+            "$(a $(echo x | tee .env))",
+        ] {
+            assert!(matched(cmd), "must match: {cmd}");
+        }
+    }
+
+    #[test]
+    fn safe_device_argument_in_substitution_is_not_a_protected_write() {
+        for cmd in [
+            "$(echo x | tee /dev/null)",
+            "(echo x | tee /dev/null)",
+            "`echo x | tee /dev/null`",
+            "$(echo x | dd of=/dev/null)",
+            "(echo x | dd of=/dev/null)",
+            "`echo x | dd of=/dev/null`",
+        ] {
+            assert!(!matched(cmd), "must not match: {cmd}");
+        }
+    }
+
+    /// Real writes that the guard matched before SMA-965. They must stay matched.
+    #[test]
+    fn argument_closer_keeps_existing_matches() {
+        for cmd in [
+            "echo x | tee $(echo /etc/passwd)",
+            "echo x | tee $(dirname /etc/x)/passwd",
+            "(echo x | tee $(echo /dev/null)/.git/config)",
+            "echo x | tee \"/dev/null)\"",
+            "echo x | dd of=\"/dev/null)\"",
+            "echo x | dd of=/etc/x",
+            "(echo x | tee /etc/ü)",
+        ] {
+            assert!(matched(cmd), "must match: {cmd}");
+        }
+    }
+
+    #[test]
+    fn quoted_or_escaped_closer_stays_in_the_argument() {
+        for cmd in [
+            "echo x | tee \"/etc)\"",
+            r"echo x | tee /etc\)",
+            "echo x | dd of=\"/etc)\"",
+        ] {
+            assert!(!matched(cmd), "must not match: {cmd}");
+        }
+    }
+
+    #[test]
     fn protected_path_write_matches_write_tool_path_arg() {
         let g = GuardRule::destructive_defaults();
         let write = json!({ "path": "/etc/passwd", "content": "x" });
@@ -690,6 +736,14 @@ mod tests {
         assert!(!rule.matches("Bash", &json!({ "command": "git status && rm -rf ." })));
         assert!(!rule.matches("Bash", &json!({ "command": "" })));
         assert!(!rule.matches("Other", &json!({ "command": "git status" })));
+    }
+
+    #[test]
+    fn allow_rule_reads_the_program_name_not_the_closer() {
+        let rule = AllowRule::bash_command("tee");
+        assert!(rule.matches("Bash", &json!({ "command": "tee a" })));
+        assert!(rule.matches("Bash", &json!({ "command": "tee a)" })));
+        assert!(!rule.matches("Bash", &json!({ "command": "(tee a)" })));
     }
 
     #[test]
