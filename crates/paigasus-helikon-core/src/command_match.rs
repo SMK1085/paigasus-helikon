@@ -171,8 +171,9 @@ pub(crate) struct GuardCommand {
     /// earlier item is the text before the first closer, which can start a
     /// longer path. The list is empty when the argument has only closers.
     pub(crate) arg_candidates: Vec<Vec<String>>,
-    /// The argument that the enclosing substitution or subshell closes, up to
-    /// that closer. See [`text_before_enclosing_closer`].
+    /// The word that the enclosing substitution or subshell closes, up to that
+    /// closer. It is usually an argument, but it can come before the program.
+    /// See [`text_before_enclosing_closer`].
     pub(crate) enclosed_arg: Option<String>,
 }
 
