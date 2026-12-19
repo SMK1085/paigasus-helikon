@@ -1,6 +1,6 @@
 # SMA-970: match the redirect forms `>|`, `>&file` and `&>file cmd`
 
-Linear: SMA-970. Depends on: SMA-966 (PR #502).
+Linear: SMA-970. Builds on: SMA-966 (PR #502, merged).
 
 ## Intent
 
@@ -309,5 +309,4 @@ The crate READMEs do not describe this parser, so they need no change.
 ## Release
 
 Type `fix(core)`. No manual version bump. The public types do not change. The branch
-is on top of the SMA-966 branch. After the squash merge of PR #502, move it to `main`
-with `git rebase --onto`. Do not merge `main` into it.
+starts from `main` after the merge of PR #502.
