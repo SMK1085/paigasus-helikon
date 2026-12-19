@@ -326,7 +326,7 @@ let ctx = RunContext::ephemeral(())
 
 The v1 Bash guard and deny-matching are pragmatic, not based on a full POSIX shell parser. Known limitations:
 
-- **Command substitution is not parsed.** Program names and arguments inside `$(…)`, backticks or a subshell are not resolved, so `$(rm -rf /)` is not matched. The guard checks redirect targets there only when the substitution is not in double quotes: `$(echo x > /etc/passwd)` is matched, `"$(echo x > /etc/passwd)"` is not. Text joined to a substitution that has a redirect can ask for approval without need, for example `cd $(git rev-parse --show-toplevel 2>/dev/null)/src`.
+- **Command substitution is not parsed.** Program names and arguments inside `$(…)`, backticks or a subshell are not reliably resolved, so `$(rm -rf /)` is not matched. The guard checks redirect targets there only when the substitution is not in double quotes: `$(echo x > /etc/passwd)` is matched, `"$(echo x > /etc/passwd)"` is not. The output of a substitution is not known, so `> $(echo /etc/passwd)` is not matched. Text joined to a substitution that has a redirect can ask for approval without need, for example `cd $(git rev-parse --show-toplevel 2>/dev/null)/src`.
 - **`find -exec`/`find -delete`, `xargs`, and `eval`** are not followed into their arguments; only the top-level program name is matched.
 - **Variable-indirect command strings** (`eval "$VAR"`, `$CMD arg`) are not resolved — the matcher sees literal pre-expansion tokens.
 - **Shell-expanded globs and variables** in the command string are not expanded before matching.

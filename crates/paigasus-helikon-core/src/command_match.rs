@@ -109,7 +109,9 @@ pub struct Redirect {
     pub op: RedirectOp,
     /// The (unquoted) target. Empty for `FdDup`. The target ends at the first
     /// whitespace, `<` or `>`, and at a `)` or backtick that closes a
-    /// substitution or subshell opened before the redirect.
+    /// substitution or subshell opened before the redirect. One exception: the
+    /// second entry of a redirection is not a parsed target. See
+    /// [`ResolvedCommand::redirects`].
     pub target: String,
 }
 
@@ -121,8 +123,8 @@ pub struct ResolvedCommand {
     /// Remaining argument tokens (unquoted), redirections excluded.
     pub args: Vec<String>,
     /// Parsed redirections. One redirection can give two entries when text is
-    /// joined to a closing `)` or backtick. The second entry is the whole word.
-    /// It is a conservative candidate for the guard, not a parsed target.
+    /// joined to a closing `)` or backtick. The second entry is the word without
+    /// its trailing closers. It is a conservative candidate for the guard, not a parsed target.
     pub redirects: Vec<Redirect>,
 }
 
@@ -349,56 +351,68 @@ fn read_redirect_target(s: &str, start: usize) -> (Vec<String>, usize) {
     (redirect_targets(&word, &marks), next)
 }
 
-/// Offsets in `word` of the closers that have no opener in the same word.
-fn unpaired_closers(word: &str, marks: &[usize]) -> Vec<usize> {
+/// For each mark, whether it is a `)` with no opener before it in the word.
+/// Cutting a suffix off the word does not change this for the marks that stay.
+fn unpaired_parens(word: &str, marks: &[usize]) -> Vec<bool> {
     let bytes = word.as_bytes();
     let mut depth = 0usize;
-    let mut closers = Vec::new();
-    let mut ticks = Vec::new();
-    for &m in marks {
-        match bytes[m] {
-            b'(' => depth += 1,
-            b')' if depth == 0 => closers.push(m),
-            b')' => depth -= 1,
-            _ => ticks.push(m),
-        }
-    }
-    // Backticks do not nest without an escape, so an odd number has one
-    // unpaired backtick: the last one if it ends the word, else the first one.
-    if ticks.len() % 2 == 1 {
-        let last = ticks[ticks.len() - 1];
-        closers.push(if last + 1 == word.len() {
-            last
-        } else {
-            ticks[0]
-        });
-        closers.sort_unstable();
-    }
-    closers
+    marks
+        .iter()
+        .map(|&m| match bytes[m] {
+            b'(' => {
+                depth += 1;
+                false
+            }
+            b')' if depth == 0 => true,
+            b')' => {
+                depth -= 1;
+                false
+            }
+            _ => false,
+        })
+        .collect()
 }
 
-/// The targets that one redirect word gives. A closer at the end of the word
-/// closes a substitution or subshell, so it is not part of the target. Text
-/// before a closer inside the word is also a target, because the word may
-/// continue the path after the substitution. Then the whole word is a second
-/// target. The guard checks both and so keeps its older, conservative match.
+/// The targets that one redirect word gives.
+///
+/// A closer at the end of the word closes a substitution or subshell. It is
+/// not part of the target, so cut it. Repeat while the word ends in a closer.
+/// A `)` is a closer when it has no opener in the word. Backticks do not nest.
+/// An odd number of them leaves one closer: the last one if it ends the word.
+///
+/// Text before a closer inside the word can be the start of a longer path, as
+/// in `$(cmd)/path`. So the text before the first closer is also a target.
+/// The cut word is the last target. The guard checks all of them.
 fn redirect_targets(word: &str, marks: &[usize]) -> Vec<String> {
-    let mut word = word.to_string();
-    let mut marks = marks.to_vec();
-    loop {
-        let closers = unpaired_closers(&word, &marks);
-        if closers.last().is_some_and(|&c| c + 1 == word.len()) {
-            word.pop();
-            marks.pop();
-        } else {
+    let bytes = word.as_bytes();
+    let unpaired = unpaired_parens(word, marks);
+    let mut ticks = marks.iter().filter(|&&m| bytes[m] == b'`').count();
+    let mut end = word.len();
+    let mut kept = marks.len();
+    while kept > 0 && marks[kept - 1] + 1 == end {
+        let tick = bytes[end - 1] == b'`';
+        if !(unpaired[kept - 1] || tick && ticks % 2 == 1) {
             break;
         }
+        if tick {
+            ticks -= 1;
+        }
+        end -= 1;
+        kept -= 1;
     }
+    let word = &word[..end];
+    let marks = &marks[..kept];
+    let first_paren = (0..kept).find(|&k| unpaired[k]).map(|k| marks[k]);
+    let first_tick = if ticks % 2 == 1 {
+        marks.iter().copied().find(|&m| bytes[m] == b'`')
+    } else {
+        None
+    };
     let mut targets = Vec::new();
-    if let Some(&first) = unpaired_closers(&word, &marks).first() {
+    if let Some(first) = first_paren.into_iter().chain(first_tick).min() {
         targets.push(word[..first].to_string());
     }
-    targets.push(word);
+    targets.push(word.to_string());
     targets.retain(|t| !t.is_empty());
     targets
 }
@@ -563,6 +577,25 @@ mod resolve_tests {
     fn empty_redirect_target_is_dropped() {
         let r = resolve_command("echo >").unwrap();
         assert!(r.redirects.is_empty());
+    }
+
+    #[test]
+    fn redirect_with_many_closers_finishes_in_linear_time() {
+        let closers = ")".repeat(100_000);
+        assert!(targets(&format!("x >{closers}")).is_empty());
+        assert_eq!(targets(&format!("x >/etc{closers}")), vec!["/etc"]);
+    }
+
+    #[test]
+    fn redirect_closer_picks_the_first_inner_closer_and_the_right_backtick() {
+        let cases: &[(&str, &[&str])] = &[
+            ("(a $(b > /etc)x)y", &["/etc", "/etc)x)y"]),
+            ("x > a`b`/c", &["a`b`/c"]),
+            ("`x > /a`b`c`", &["/a`b`c"]),
+        ];
+        for (seg, want) in cases {
+            assert_eq!(&targets(seg), want, "{seg}");
+        }
     }
 
     /// All targets of one segment, in order.
