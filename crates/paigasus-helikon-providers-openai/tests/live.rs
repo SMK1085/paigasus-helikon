@@ -6,13 +6,19 @@
 //!
 //! Cost: ~$0.001 per `cargo test --ignored` run.
 
+use std::sync::Arc;
+
 use futures_util::StreamExt;
 use paigasus_helikon_core::{
-    Agent, AgentEvent, AgentInput, CancellationToken, ContentPart, Item, LlmAgent, Model,
-    ModelEvent, ModelRequest, ModelSettings, ResponseFormat, RunContext, Tool, ToolChoice,
-    ToolContext, ToolDef, ToolError, ToolOutput,
+    Agent, AgentEvent, AgentInput, CancellationToken, ContentPart, Item, LlmAgent, MemorySession,
+    Model, ModelEvent, ModelRequest, ModelSettings, ResponseFormat, RunConfig, RunContext, Runner,
+    Session, Tool, ToolChoice, ToolContext, ToolDef, ToolError, ToolOutput,
 };
-use paigasus_helikon_providers_openai::OpenAiModel;
+use paigasus_helikon_providers_openai::{OpenAiModel, OpenAiModelBuilder};
+use paigasus_helikon_runtime_tokio::TokioRunner;
+
+/// Starts a model builder for a model id.
+type ModelMaker = fn(&str) -> OpenAiModelBuilder;
 
 fn key_set() -> bool {
     std::env::var("OPENAI_API_KEY")
@@ -262,10 +268,7 @@ impl Tool<()> for BalanceTool {
 }
 
 /// SMA-956: a full agent run with an output type ends the finalizing turn with
-/// a user message. Chat Completions must accept it.
-///
-/// The Responses backend is not covered: its request builder rejects each
-/// history that holds an assistant text, with and without SMA-956.
+/// a user message. Chat Completions and Responses must accept it.
 #[tokio::test]
 #[ignore]
 async fn agent_with_output_type_finalizes() {
@@ -276,65 +279,180 @@ async fn agent_with_output_type_finalizes() {
     const WITHOUT_TOOL: &str = "My statement shows a balance of 1234.56 USD. \
          Do not call a tool. State the balance in one sentence.";
     let mut failures: Vec<String> = Vec::new();
-    for (prompt, wants_tool) in [(WITH_TOOL, true), (WITHOUT_TOOL, false)] {
-        let agent = LlmAgent::builder::<()>()
-            .name("balance")
-            .model(OpenAiModel::chat("gpt-4o-mini").build().unwrap())
-            .instructions("You answer questions about a bank account.")
-            .tool(BalanceTool {
-                schema: serde_json::json!({"type": "object", "properties": {}}),
-            })
-            .output_type::<AccountBalance>()
-            .build();
-        let events: Vec<AgentEvent> = agent
-            .run(
-                RunContext::ephemeral(()),
-                AgentInput::from_user_text(prompt),
-            )
-            .await
-            .expect("run starts")
-            .collect()
-            .await;
-        let mut turns = 0;
-        let mut tool_results = 0;
-        let mut last = String::new();
-        let mut problem: Option<String> = None;
-        for ev in &events {
-            match ev {
-                AgentEvent::RunFailed { error } => problem = Some(error.clone()),
-                AgentEvent::RepairStarted { .. } => problem = Some(format!("repair: {last}")),
-                AgentEvent::TurnStarted { .. } => turns += 1,
-                AgentEvent::ToolOutputItem { .. } => tool_results += 1,
-                AgentEvent::MessageOutput {
-                    item: Item::AssistantMessage { content, .. },
-                } => {
-                    last = content
-                        .iter()
-                        .filter_map(|p| match p {
-                            ContentPart::Text { text } => Some(text.as_str()),
-                            _ => None,
-                        })
-                        .collect();
+    let backends: [(&str, ModelMaker); 2] = [
+        ("openai-chat", |id| OpenAiModel::chat(id)),
+        ("openai-responses", |id| OpenAiModel::responses(id)),
+    ];
+    for (backend, make) in backends {
+        for (prompt, wants_tool) in [(WITH_TOOL, true), (WITHOUT_TOOL, false)] {
+            let agent = LlmAgent::builder::<()>()
+                .name("balance")
+                .model(make("gpt-4o-mini").build().unwrap())
+                .instructions("You answer questions about a bank account.")
+                .tool(BalanceTool {
+                    schema: serde_json::json!({"type": "object", "properties": {}}),
+                })
+                .output_type::<AccountBalance>()
+                .build();
+            let events: Vec<AgentEvent> = agent
+                .run(
+                    RunContext::ephemeral(()),
+                    AgentInput::from_user_text(prompt),
+                )
+                .await
+                .expect("run starts")
+                .collect()
+                .await;
+            let mut turns = 0;
+            let mut tool_results = 0;
+            let mut last = String::new();
+            let mut problem: Option<String> = None;
+            for ev in &events {
+                match ev {
+                    AgentEvent::RunFailed { error } => problem = Some(error.clone()),
+                    AgentEvent::RepairStarted { .. } => problem = Some(format!("repair: {last}")),
+                    AgentEvent::TurnStarted { .. } => turns += 1,
+                    AgentEvent::ToolOutputItem { .. } => tool_results += 1,
+                    AgentEvent::MessageOutput {
+                        item: Item::AssistantMessage { content, .. },
+                    } => {
+                        last = content
+                            .iter()
+                            .filter_map(|p| match p {
+                                ContentPart::Text { text } => Some(text.as_str()),
+                                _ => None,
+                            })
+                            .collect();
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
-        }
-        let problem = problem.or_else(|| match serde_json::from_str::<AccountBalance>(&last) {
-            Ok(b) if (b.amount - 1234.56).abs() < 1e-9 && b.currency == "USD" => None,
-            other => Some(format!("wrong output {other:?} from {last:?}")),
-        });
-        let problem = problem.or_else(|| {
-            (turns < 2 || (tool_results > 0) != wants_tool)
-                .then(|| format!("wrong path: turns={turns} tool_results={tool_results}"))
-        });
-        println!(
-            "[live] SMA-956 openai-chat wants_tool={wants_tool} turns={turns} \
+            let problem = problem.or_else(|| match serde_json::from_str::<AccountBalance>(&last) {
+                Ok(b) if (b.amount - 1234.56).abs() < 1e-9 && b.currency == "USD" => None,
+                other => Some(format!("wrong output {other:?} from {last:?}")),
+            });
+            let problem = problem.or_else(|| {
+                (turns < 2 || (tool_results > 0) != wants_tool)
+                    .then(|| format!("wrong path: turns={turns} tool_results={tool_results}"))
+            });
+            println!(
+                "[live] SMA-956 {backend} wants_tool={wants_tool} turns={turns} \
                  tool_results={tool_results}: {}",
-            problem.as_deref().unwrap_or("ok")
-        );
-        if let Some(p) = problem {
-            failures.push(format!("wants_tool={wants_tool}: {p}"));
+                problem.as_deref().unwrap_or("ok")
+            );
+            if let Some(p) = problem {
+                failures.push(format!("{backend} wants_tool={wants_tool}: {p}"));
+            }
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// SMA-968: the second turn of a session replays the first assistant text.
+/// The Responses backend must accept that history.
+#[tokio::test]
+#[ignore]
+async fn responses_two_user_turns() {
+    if !key_set() {
+        return;
+    }
+    let agent = LlmAgent::builder::<()>()
+        .name("savings")
+        .model(OpenAiModel::responses("gpt-4o-mini").build().unwrap())
+        .instructions("You answer short questions about the savings of the user.")
+        .build();
+    let session = Arc::new(MemorySession::new());
+    let mut outputs: Vec<String> = Vec::new();
+    for prompt in [
+        "My monthly savings target is 250 EUR. Confirm it in one sentence.",
+        "What is my monthly savings target?",
+    ] {
+        let result = TokioRunner
+            .run(
+                &agent,
+                RunContext::ephemeral(()).with_session(session.clone() as Arc<dyn Session>),
+                AgentInput::from_user_text(prompt),
+                RunConfig::default(),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("openai-responses run failed on {prompt:?}: {e:?}"));
+        outputs.push(result.final_output);
+    }
+    println!("[live] SMA-968 openai-responses two turns: {outputs:?}");
+    assert!(
+        !outputs[0].trim().is_empty(),
+        "openai-responses: turn 1 gave no text"
+    );
+    assert!(
+        outputs[1].contains("250"),
+        "openai-responses: turn 2 does not contain 250: {:?}",
+        outputs[1]
+    );
+}
+
+/// SMA-968: the Responses backend replays an assistant text that sits in one
+/// message with a tool call. The model must still read that text.
+#[tokio::test]
+#[ignore]
+async fn responses_replays_text_with_tool_call() {
+    if !key_set() {
+        return;
+    }
+    let model = OpenAiModel::responses("gpt-4o-mini").build().unwrap();
+    let mut req = ModelRequest::new();
+    req.messages = vec![
+        user("What is my balance?"),
+        Item::AssistantMessage {
+            content: vec![
+                ContentPart::Text {
+                    text: "I check the balance. The reference number of this request is 48213."
+                        .to_owned(),
+                },
+                ContentPart::ToolUse {
+                    call_id: "call_1".to_owned(),
+                    name: "get_balance".to_owned(),
+                    args: serde_json::json!({}),
+                },
+            ],
+            agent: None,
+        },
+        Item::ToolResult {
+            call_id: "call_1".to_owned(),
+            content: vec![ContentPart::Text {
+                text: "1234.56 USD".to_owned(),
+            }],
+        },
+        user("Which reference number did you give me? Reply with the number only."),
+    ];
+    req.tools = vec![ToolDef::new(
+        "get_balance",
+        "Get the current balance of the user's checking account",
+        serde_json::json!({"type": "object", "properties": {}}),
+    )];
+    let mut settings = ModelSettings::new();
+    settings.tool_choice = Some(ToolChoice::None);
+    req.model_settings = settings;
+    let stream = model.invoke(req, CancellationToken::new()).await.unwrap();
+    let events: Vec<_> = stream.collect().await;
+    assert!(
+        events.iter().all(Result::is_ok),
+        "openai-responses: stream held an error: {events:#?}"
+    );
+    let events: Vec<ModelEvent> = events.into_iter().map(Result::unwrap).collect();
+    let text: String = events
+        .iter()
+        .filter_map(|e| match e {
+            ModelEvent::TokenDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    println!("[live] SMA-968 openai-responses replay text: {text:?}");
+    assert!(
+        text.contains("48213"),
+        "openai-responses: answer does not contain 48213: {text:?}"
+    );
+    assert!(
+        matches!(events.last(), Some(ModelEvent::Finish { .. })),
+        "openai-responses: last event is not Finish: {events:#?}"
+    );
 }

@@ -277,6 +277,7 @@ async fn assistant_text_in_history_reaches_the_wire() {
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 1);
     let sent: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(sent["input"].as_array().map(Vec::len), Some(3));
     assert_eq!(
         sent["input"][1],
         json!({"type": "message", "role": "assistant", "content": "Your balance is 1234.56 USD."})
