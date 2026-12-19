@@ -255,8 +255,9 @@ fn openai_tool_call(call_id: &str, name: &str, args: &Value) -> Value {
 ///
 /// System and user items become `{type: "message", role, content: [parts]}`
 /// blocks. An assistant item becomes `{type: "message", role: "assistant",
-/// content: "<text>"}` with a string, because `async-openai` accepts an
-/// assistant message without `id` and `status` only in that form (SMA-968).
+/// content: "<text>"}`. The content is a string. `async-openai` needs `id`
+/// and `status` for an assistant message with content parts. It accepts an
+/// assistant message without them only in the string form (SMA-968).
 /// `Item::ToolCall` becomes a `function_call` item; `Item::ToolResult` becomes a
 /// `function_call_output` item. The same standalone-`ToolCall` rule
 /// applies — there is no special carrier needed because the Responses
