@@ -277,6 +277,10 @@ Update `split_operators`, `resolve_all`, `RedirectOp::Out`, `RedirectOp::Append`
 - **A wrapper alone before `&>f`.** `sudo -s &>f echo x` gives the programs `echo` and
   `sudo`. An `AllowRule` for `echo` stops to match it. `sudo &>f rm x` gives `rm` and
   `sudo`, so an `AllowRule` for `rm` stops to match it also, without need in bash.
+- **Other lines with `&>`, without need.** A process substitution or a quoted or braced
+  target with a space gives a false program. Examples are `cmd &> >(tee log)`,
+  `diff &>/dev/null <(sort a) <(sort b)`, `cmd &>"$(date "+%Y %H").log"` and
+  `cmd &>${LOG:-/tmp/a b}`. An allow rule for `cmd` stops to match them.
 - **A `&>` in a comment, without need.** `echo x # c &>f rm y` gives also `rm`.
 - **A word joined to `&>`.** `rm -rf /&>/dev/null` matches. `rm&>f x` has the program
   `rm`, not `rm&`, so the deny rules match.
@@ -293,6 +297,11 @@ Update `split_operators`, `resolve_all`, `RedirectOp::Out`, `RedirectOp::Append`
     The form with `>f` is missed today.
   - `zsh -c 'ls <->|tee /etc/passwd'`. See "Non-goals".
   - `bash -c "$(cat <<'EOF'⏎# c\⏎rm -rf /⏎EOF⏎)"`. The shell keeps the `\⏎` there.
+  - `echo x &>${A#(}f rm -rf /` and `echo x &>f rm ${A%)} -rf /`, in dash. The parser
+    counts a parenthesis in `${…}`. Both are missed today also.
+  - ``echo `a | b` &>f rm `x` -rf /``, in dash. The split cuts the first pair of
+    backticks, so the second pair looks like a closer. Only the arguments of `rm` are
+    lost, so the rules are correct. It is missed today also.
   - `echo x >|>( tee /etc/passwd)`. The form with `> >( tee …)` is missed today.
   - `</dev/null >/etc/passwd >|b A=${x%</x>;*}`. The form without `>|b` is missed today,
     because the line ends with a closing tag.

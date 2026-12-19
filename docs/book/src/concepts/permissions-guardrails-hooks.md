@@ -342,7 +342,7 @@ The v1 Bash guard and deny-matching are pragmatic, not based on a full POSIX she
 - **`rm -rf <protected-prefix>`** — only `/` (root) and `~` (home directory) are guarded against recursive removal. Subtrees such as `/etc` or `/usr` are protected only against writes, not `rm -rf`.
 - **Relative redirect targets** such as `> ../../etc/passwd` are not canonicalized; only absolute protected paths are matched on the write-guard.
 - **Redaction limitations:** only the first `KEY=`/`KEY:` occurrence per line is processed; value-scan matching is case-sensitive; key-name matching requires underscore form (`X_API_KEY`, not `X-API-KEY`) and does not scan JSON object keys.
-- **The text after `&>file` is also read as a command**, because `dash` has no `&>` and runs that text. So an allow rule for `ls` does not match `ls &>f dir`, and a deny rule for `rm` matches `which &>f rm`. To prevent this, put the redirect at the end: `ls dir &>f`.
+- **The text after `&>file` is also read as a command**, because `dash` has no `&>` and runs that text. So an allow rule for `ls` does not match `ls &>f dir`, and a deny rule for `rm` matches `which &>f rm`. To prevent this, put the redirect at the end: `ls dir &>f`. An allow rule for `cmd` also does not match `cmd &> >(tee log)`.
 - **Some redirect forms of `zsh` are not matched as writes:** `>&|file`, `>>&file`, `>!file`, and a `>|` after a numeric glob, as in `ls <->|tee file`.
 - **The syntax of `cmd.exe` is not read**, for example the escape character `^`.
 - **A quote character in a comment can hide the commands after it.** In `make # it's fine` with `rm -rf /` on the next line, the `rm` is not matched.
