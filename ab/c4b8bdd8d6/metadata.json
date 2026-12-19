@@ -1,0 +1,40 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "abc4b8bdd8d6",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-966-the-command-guard-misses-a-redirect-to-a",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/plans/2026-12-19-sma-966-redirect-without-command-word.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/ab/c4b8bdd8d6/0/metadata.json",
+      "transcript": "/ab/c4b8bdd8d6/0/full.jsonl",
+      "compact_transcript": "/ab/c4b8bdd8d6/0/transcript.jsonl",
+      "content_hash": "/ab/c4b8bdd8d6/0/content_hash.txt",
+      "prompt": "/ab/c4b8bdd8d6/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 4,
+    "cache_creation_tokens": 15696,
+    "cache_read_tokens": 180065,
+    "output_tokens": 633,
+    "api_call_count": 1
+  },
+  "redaction": {
+    "replacements": 9,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 9,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
