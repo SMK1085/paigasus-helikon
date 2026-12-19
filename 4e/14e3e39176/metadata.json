@@ -1,0 +1,50 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "4e14e3e39176",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-969-the-bash-allow-and-deny-rules-ignore-a-line",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "crates/paigasus-helikon-core/CHANGELOG.md",
+    "crates/paigasus-helikon-core/src/command_match.rs",
+    "docs/book/src/concepts/permissions-guardrails-hooks.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/4e/14e3e39176/0/metadata.json",
+      "transcript": "/4e/14e3e39176/0/full.jsonl",
+      "compact_transcript": "/4e/14e3e39176/0/transcript.jsonl",
+      "content_hash": "/4e/14e3e39176/0/content_hash.txt",
+      "prompt": "/4e/14e3e39176/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 23511,
+    "cache_read_tokens": 2337565,
+    "output_tokens": 6623,
+    "api_call_count": 9,
+    "subagent_tokens": {
+      "input_tokens": 12,
+      "cache_creation_tokens": 133292,
+      "cache_read_tokens": 504563,
+      "output_tokens": 12345,
+      "api_call_count": 6
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 13,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 13,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
