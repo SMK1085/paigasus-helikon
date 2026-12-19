@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_017py623oGgVjzwE9JdYDeEz",
+  "agent_id": "a4476dc4dd45df75c",
+  "subagent_type": "general-purpose",
+  "task_description": "Fix stale system-message rustdoc",
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 77512,
+    "cache_read_tokens": 359765,
+    "output_tokens": 3049,
+    "api_call_count": 6
+  },
+  "started_at": "2026-12-17T20:41:24.395592+01:00",
+  "completed_at": "2026-12-17T20:42:19.373104+01:00"
+}
