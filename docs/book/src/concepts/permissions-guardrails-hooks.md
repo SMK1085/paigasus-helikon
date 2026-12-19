@@ -126,7 +126,7 @@ Guard rules sit *above* the permission pipeline. A `GuardRule` has an action —
 An always-on built-in set, `GuardRule::destructive_defaults()`, is installed on every `RunContext` automatically. It blocks two classes of command:
 
 - **Recursive removes at catastrophic paths.** `rm -rf /` and `rm -rf ~` (the home directory) are blocked by default.
-- **Writes to protected system paths.** Commands that write to `/etc`, `/usr`, `/bin`, `/sbin`, `/sys`, `/boot`, `/dev`, or `/` are blocked. A device-node allowlist exempts the common redirect target `> /dev/null` (and other `/dev/null`, `/dev/stderr`, `/dev/stdout` forms) so ordinary output suppression is never blocked.
+- **Writes to protected system paths.** Commands that write to `/etc`, `/usr`, `/bin`, `/sbin`, `/sys`, `/boot`, `/dev`, or `/` are blocked. A redirect with no command word also counts, for example `>/etc/passwd`. A device-node allowlist exempts the common redirect target `> /dev/null` (and other `/dev/null`, `/dev/stderr`, `/dev/stdout` forms) so ordinary output suppression is never blocked.
 
 The default action for a matched rule is `Ask`, which **resolves to Deny when no `ApprovalHandler` is installed** — the common headless/CI configuration.
 
@@ -194,9 +194,10 @@ A third built-in guard joins `destructive_defaults()`: a write whose target has
 a `.git` or `.ssh` path component, or a final component `.env`/`.env.*`, is
 `Ask` (→ Deny when headless). Component-exact and case-insensitive, so
 `name.git/`, `.gitignore`, and `environment.env` are unaffected while `.SSH/`
-and `.ENV` still trip. It runs before mode and before allow rules, so a `.git/`
-write is refused even under `AcceptEdits` and even with a matching
-`AllowRule::edit(".git/**")`. Disabled by `without_default_guards()`.
+and `.ENV` still trip. A redirect with no command word also counts, so
+`>.env` asks, and `env > .env` also asks. It runs before mode and before allow
+rules, so a `.git/` write is refused even under `AcceptEdits` and even with a
+matching `AllowRule::edit(".git/**")`. Disabled by `without_default_guards()`.
 
 ## Guardrails
 
@@ -334,6 +335,9 @@ The v1 Bash guard and deny-matching are pragmatic, not based on a full POSIX she
 - **`rm -rf <protected-prefix>`** — only `/` (root) and `~` (home directory) are guarded against recursive removal. Subtrees such as `/etc` or `/usr` are protected only against writes, not `rm -rf`.
 - **Relative redirect targets** such as `> ../../etc/passwd` are not canonicalized; only absolute protected paths are matched on the write-guard.
 - **Redaction limitations:** only the first `KEY=`/`KEY:` occurrence per line is processed; value-scan matching is case-sensitive; key-name matching requires underscore form (`X_API_KEY`, not `X-API-KEY`) and does not scan JSON object keys.
+- **`>|` and `>&file` are not matched as writes.**
+- **The lines of a here-document are read as commands.** So a line such as `> .env` can ask without need.
+- **An assignment can ask without need** when text follows a substitution that has a redirect, for example `JOBS=${JOBS:-$(nproc 2>/dev/null)}`. Double quotes around the value prevent this.
 
 ## How they compose
 

@@ -134,6 +134,25 @@ async fn bash_allow_commands_blocks_unlisted() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn bash_allow_ignores_a_redirect_without_a_program() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tool: BashTool =
+        BashTool::builder(HostBackend::builder(Sandbox::open(tmp.path()).unwrap()).build())
+            .allow_commands(["echo"])
+            .build();
+    let out = tool
+        .invoke(
+            &tool_ctx(),
+            serde_json::json!({ "command": "echo ok; >out.txt" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.content["exit_code"], 0);
+    assert!(tmp.path().join("out.txt").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn bash_deny_matches_compound_subcommand() {
     let tmp = tempfile::tempdir().unwrap();
     let tool: BashTool =

@@ -158,11 +158,15 @@ pub fn shell_c_payload(cmd: &ResolvedCommand) -> Option<&str> {
 pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
     resolve_all_for_guard(command)
         .into_iter()
-        .map(|g| g.command)
+        .filter_map(GuardCommand::into_public)
         .collect()
 }
 
 /// A resolved command with the argument candidates for the guard.
+///
+/// An empty `command.program` means that the segment has redirects but no
+/// command word, as in `>/etc/passwd`. A real program is never empty, because
+/// `tokenize` drops empty words.
 pub(crate) struct GuardCommand {
     pub(crate) command: ResolvedCommand,
     /// One entry for each entry of `command.args`, in the same order. The last
@@ -175,6 +179,18 @@ pub(crate) struct GuardCommand {
     /// closer. It is usually an argument, but it can come before the program.
     /// See [`text_before_enclosing_closer`].
     pub(crate) enclosed_arg: Option<String>,
+}
+
+impl GuardCommand {
+    /// True when the segment has a command word.
+    fn has_program(&self) -> bool {
+        !self.command.program.is_empty()
+    }
+
+    /// The public result. `None` for a segment without a program.
+    fn into_public(self) -> Option<ResolvedCommand> {
+        self.has_program().then_some(self.command)
+    }
 }
 
 /// Like [`resolve_all`]. Also gives the argument candidates for each command.
@@ -208,17 +224,18 @@ const WRAPPERS: &[&str] = &[
 ];
 
 /// Resolve one segment (already split by [`split_operators`]) into its effective
-/// program, args, and redirections. Returns `None` for an empty segment.
+/// program, args, and redirections. Returns `None` for an empty segment and for
+/// a segment without a program, such as `>out.txt`.
 pub fn resolve_command(segment: &str) -> Option<ResolvedCommand> {
-    resolve_segment(segment).map(|g| g.command)
+    resolve_segment(segment).and_then(GuardCommand::into_public)
 }
 
 fn resolve_segment(segment: &str) -> Option<GuardCommand> {
     let (mut words, redirects) = tokenize(segment);
     let enclosed_arg = text_before_enclosing_closer(&words);
+    let is_markup = looks_like_markup(segment, &words);
     words.retain(|w| !w.is_redirect_target);
-    loop {
-        let first = &words.first()?.text;
+    while let Some(first) = words.first().map(|w| &w.text) {
         if is_env_assignment(first) {
             words.remove(0);
             continue;
@@ -259,7 +276,18 @@ fn resolve_segment(segment: &str) -> Option<GuardCommand> {
         break;
     }
     if words.is_empty() {
-        return None;
+        if redirects.is_empty() || is_markup {
+            return None;
+        }
+        return Some(GuardCommand {
+            command: ResolvedCommand {
+                program: String::new(),
+                args: Vec::new(),
+                redirects,
+            },
+            arg_candidates: Vec::new(),
+            enclosed_arg: None,
+        });
     }
     let program = words.remove(0).text;
     let arg_candidates = words
@@ -275,6 +303,28 @@ fn resolve_segment(segment: &str) -> Option<GuardCommand> {
         arg_candidates,
         enclosed_arg,
     })
+}
+
+/// True for a line of markup, such as `<string>/usr/bin/python3</string>`. The
+/// operator split reads each line of a here-document as a command, and such a
+/// line looks like a redirect. The line starts with `<`, ends with `>`, and its
+/// last word is empty. It also ends with a closing tag: the text after the last
+/// `</` has no `/`, space or tab.
+///
+/// The closing tag is required. The split can cut a command that writes, so
+/// that it ends with `>`, as in `</dev/null >/etc/passwd >|b`. Such a command
+/// does not end with a closing tag. One contrived form is still missed:
+/// `</dev/null >/etc/passwd </x>|b`.
+///
+/// `words` must include the redirect targets.
+fn looks_like_markup(segment: &str, words: &[Word]) -> bool {
+    let trimmed = segment.trim();
+    trimmed.starts_with('<')
+        && trimmed.ends_with('>')
+        && trimmed
+            .rfind("</")
+            .is_some_and(|i| i > 0 && !trimmed[i + 2..].contains(['/', ' ', '\t']))
+        && words.last().is_some_and(|w| w.text.is_empty())
 }
 
 /// The text before the closer that ends the command itself, as `/` in
@@ -577,6 +627,17 @@ mod resolve_tests {
 
     fn prog(seg: &str) -> String {
         resolve_command(seg).unwrap().program
+    }
+
+    #[test]
+    fn segment_without_a_program_is_not_in_the_public_result() {
+        for seg in [">/etc/passwd", "FOO=1 >/etc/passwd", "sudo >/etc/passwd"] {
+            assert!(resolve_command(seg).is_none(), "segment: {seg}");
+            assert!(resolve_all(seg).is_empty(), "segment: {seg}");
+        }
+        let all = resolve_all("ls; >/etc/passwd");
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].program, "ls");
     }
 
     #[test]
