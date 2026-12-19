@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.2](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-v0.14.1...paigasus-helikon-v0.14.2) - 2026-12-19
+
+### Other
+
+- updated the following local packages: paigasus-helikon-core, paigasus-helikon-providers-anthropic, paigasus-helikon-providers-bedrock, paigasus-helikon-providers-gemini, paigasus-helikon-providers-openai, paigasus-helikon-runtime-temporal, paigasus-helikon-tools, paigasus-helikon-runtime-tokio, paigasus-helikon-evals, paigasus-helikon-mcp, paigasus-helikon-providers-litellm, paigasus-helikon-runtime-actix, paigasus-helikon-runtime-axum, paigasus-helikon-runtime-agentcore, paigasus-helikon-sessions-postgres, paigasus-helikon-sessions-redis, paigasus-helikon-sessions-sqlite
+
 ## [0.14.1](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-v0.14.0...paigasus-helikon-v0.14.1) - 2026-12-18
 
 ### Other

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.10](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-gemini-v0.4.9...paigasus-helikon-providers-gemini-v0.4.10) - 2026-12-19
+
+### Fixed
+
+- *(core)* SMA-956 end the finalizing turn with a user message ([#501](https://github.com/SMK1085/paigasus-helikon/pull/501))
+
 ## [0.4.9](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-gemini-v0.4.8...paigasus-helikon-providers-gemini-v0.4.9) - 2026-12-18
 
 ### Fixed

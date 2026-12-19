@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.7...paigasus-helikon-core-v0.9.8) - 2026-12-19
+
+### Fixed
+
+- *(core)* SMA-970 read clobber redirects and continued lines in the command guard ([#505](https://github.com/SMK1085/paigasus-helikon/pull/505))
+- *(providers-openai)* SMA-968 send assistant text to responses as a string ([#503](https://github.com/SMK1085/paigasus-helikon/pull/503))
+- *(core)* SMA-969 apply the Bash allow and deny rules to wrappers ([#504](https://github.com/SMK1085/paigasus-helikon/pull/504))
+- *(core)* SMA-966 check a redirect that has no command word ([#502](https://github.com/SMK1085/paigasus-helikon/pull/502))
+- *(core)* SMA-965 end a command argument at the closer of its substitution ([#499](https://github.com/SMK1085/paigasus-helikon/pull/499))
+- *(core)* SMA-956 end the finalizing turn with a user message ([#501](https://github.com/SMK1085/paigasus-helikon/pull/501))
+- *(core)* SMA-964 end a redirect target at the closer of its substitution ([#498](https://github.com/SMK1085/paigasus-helikon/pull/498))
+
 ### Upgrade notes
 
 - After a text answer, the finalizing request of an agent with an output type now ends with a user message. The message asks for the final answer as JSON. It gives the name of the schema. The text is: ``Give your final answer as a JSON value that matches the `{name}` schema. Reply with ONLY the JSON value — no prose, no code fences.`` Before, the request ended with the assistant answer. The transition returns the message in `conversation_appends`.
