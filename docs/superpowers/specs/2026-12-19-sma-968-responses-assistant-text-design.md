@@ -2,7 +2,7 @@
 
 - Issue: SMA-968
 - Related: SMA-956 (the live runs that found this defect)
-- Status: waits for approval by Sven
+- Status: approved by Sven on 2026-12-19
 
 ## 1. Problem
 
@@ -125,7 +125,9 @@ Release PR #500 is open and moves the wrong core note into the `0.9.8` section.
 Merge this PR before PR #500. Then release-plz makes the release PR again with the
 correct note. If PR #500 merges first, correct the note in the `0.9.8` section
 instead. The core edit then causes one more core patch release and the patch
-cascade to its dependents.
+cascade to its dependents. PR #500 also adds a `0.6.9` section to the provider
+changelog, so a merge conflict occurs there. Keep the SMA-968 notes under
+`[Unreleased]`, above the `0.6.9` section.
 
 ## 6. Out of scope
 

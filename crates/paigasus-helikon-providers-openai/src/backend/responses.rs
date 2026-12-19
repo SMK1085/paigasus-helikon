@@ -4002,8 +4002,9 @@ mod tests {
         }
     }
 
-    /// SMA-968: `async-openai` rejects an assistant message with a list of
-    /// parts. The request must accept an assistant text between user messages.
+    /// SMA-968: `async-openai` rejects `output_text` parts in a message without
+    /// `id` and `status`. The request must accept an assistant text between user
+    /// messages.
     #[test]
     fn build_request_accepts_assistant_text_between_user_messages() {
         let input = request_input(vec![

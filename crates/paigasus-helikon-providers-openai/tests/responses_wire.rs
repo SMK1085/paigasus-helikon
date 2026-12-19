@@ -239,7 +239,8 @@ async fn request_sets_stream_true() {
 
 /// SMA-968: an assistant text in the history reaches the wire as a string.
 ///
-/// `async-openai` cannot parse an assistant message with a list of parts.
+/// `async-openai` rejects `output_text` parts in a message without `id` and
+/// `status`.
 /// The request must send the text as a plain string and the stream must work.
 #[tokio::test]
 async fn assistant_text_in_history_reaches_the_wire() {

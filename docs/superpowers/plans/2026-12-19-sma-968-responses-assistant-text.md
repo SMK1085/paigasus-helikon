@@ -101,4 +101,4 @@ Expected: PASS. Do not report a live pass: without `OPENAI_API_KEY` the tests re
 ### Task 3: Live run (needs the key; not for a subagent)
 
 - [ ] **Step 1:** With `OPENAI_API_KEY` set, run `cargo test -p paigasus-helikon-providers-openai --test live -- --ignored --nocapture agent_with_output_type_finalizes responses_two_user_turns responses_replays_text_with_tool_call`.
-Expected: 3 passed, with `ok` in each `[live]` line. Record the counts in section 7 of the spec. This is a condition for the merge.
+Expected: 3 passed, with `ok` in each `[live]` line. Record the counts in the PR body. This is a condition for the merge.
