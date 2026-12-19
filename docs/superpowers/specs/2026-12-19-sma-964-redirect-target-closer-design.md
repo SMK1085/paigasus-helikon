@@ -94,6 +94,10 @@ The cost: text that is joined to the closer still asks, as today. Examples are
   matches today by accident, through `/dev/null)`. It stops matching. For the
   parser it looks the same as the false report of the ticket. Without
   `2>/dev/null` it does not match today either.
+- An opening backtick with a space directly after it looks like a closer.
+  `` echo x > /dev/tty` printf S0` `` matches today and stops matching. `/dev/tty`
+  is the only safe device that becomes another device with more text. A reliable
+  rule needs the context before the segment, and the operator split removes it.
 - Text that is joined to the closer still asks (see above).
 - A closing and an opening backtick in one word look like a pair:
   `` `x 2>/dev/null`/`date +%s` `` still asks, as today.

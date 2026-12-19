@@ -592,6 +592,8 @@ mod resolve_tests {
             ("(a $(b > /etc)x)y", &["/etc", "/etc)x)y"]),
             ("x > a`b`/c", &["a`b`/c"]),
             ("`x > /a`b`c`", &["/a`b`c"]),
+            ("x > /a`b`", &["/a`b`"]),
+            ("(a > /etc)x`y z`", &["/etc", "/etc)x`y"]),
         ];
         for (seg, want) in cases {
             assert_eq!(&targets(seg), want, "{seg}");
