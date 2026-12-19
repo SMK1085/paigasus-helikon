@@ -359,7 +359,7 @@ impl GuardRule {
                 let Some(cmd) = bash_command_str(tool, args) else {
                     return false;
                 };
-                crate::command_match::resolve_all(cmd)
+                crate::command_match::resolve_all_for_guard(cmd)
                     .iter()
                     .any(is_rm_rf_root_or_home)
             }
@@ -410,14 +410,18 @@ fn bash_command_str<'a>(tool: &str, args: &'a serde_json::Value) -> Option<&'a s
     args.get("command").and_then(|v| v.as_str())
 }
 
-fn is_rm_rf_root_or_home(cmd: &crate::command_match::ResolvedCommand) -> bool {
-    if cmd.program != "rm" {
+fn is_rm_rf_root_or_home(cmd: &crate::command_match::GuardCommand) -> bool {
+    if cmd.command.program != "rm" {
         return false;
     }
     let mut recursive = false;
     let mut force = false;
     let mut targets: Vec<&str> = Vec::new();
-    for a in &cmd.args {
+    // Read the last candidate of each argument: the argument without its
+    // trailing closers. Do not read the first candidate. The check below is an
+    // exact comparison, so that text only adds false reports. An argument of
+    // only closers has no candidate.
+    for a in cmd.arg_candidates.iter().filter_map(|c| c.last()) {
         if a.starts_with("--") {
             match a.as_str() {
                 "--recursive" => recursive = true,
@@ -527,6 +531,36 @@ mod guard_tests {
         assert!(matched("sudo rm -rf /"));
         assert!(matched("bash -c 'rm -rf /'"));
         assert!(matched("rm -rf / tmp")); // spacing bug
+    }
+
+    #[test]
+    fn rm_guard_finds_root_and_home_before_a_closer() {
+        for cmd in [
+            "(cd x; rm -rf /)",
+            "(cd x && rm -rf ~)",
+            "$(true; rm -rf /)",
+            "`true; rm -rf ~`",
+            "(cd x; rm / -r --force)",
+            "(cd x; rm -rf / )",
+        ] {
+            assert!(matched(cmd), "command: {cmd}");
+        }
+    }
+
+    #[test]
+    fn rm_guard_does_not_read_text_before_an_inner_closer() {
+        for cmd in [
+            "(cd x; rm -rf ./build)",
+            "(cd x; rm -rf ./build )",
+            "rm -rf \"/)\"",
+            "rm -rf $(realpath ~)/.cache/x",
+            "rm -rf ~/`basename $PWD`",
+            // Known limit: `rm` is the first command in the subshell, so the
+            // guard does not read its arguments.
+            "(rm -rf /)",
+        ] {
+            assert!(!matched(cmd), "command: {cmd}");
+        }
     }
 
     #[test]
