@@ -1,0 +1,5 @@
+you can copy the .env file for the API key, spec is approved
+
+---
+
+you are authorized by me to copy .env
