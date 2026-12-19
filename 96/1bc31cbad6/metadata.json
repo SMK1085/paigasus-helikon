@@ -1,0 +1,40 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "961bc31cbad6",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-965-the-command-guard-reads-tee-and-dd-targets",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-19-sma-965-command-argument-closer-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/96/1bc31cbad6/0/metadata.json",
+      "transcript": "/96/1bc31cbad6/0/full.jsonl",
+      "compact_transcript": "/96/1bc31cbad6/0/transcript.jsonl",
+      "content_hash": "/96/1bc31cbad6/0/content_hash.txt",
+      "prompt": "/96/1bc31cbad6/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 22,
+    "cache_creation_tokens": 125401,
+    "cache_read_tokens": 972918,
+    "output_tokens": 11960,
+    "api_call_count": 9
+  },
+  "redaction": {
+    "replacements": 2,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 2,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
