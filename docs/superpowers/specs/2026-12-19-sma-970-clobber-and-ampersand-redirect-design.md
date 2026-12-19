@@ -127,23 +127,33 @@ All code changes are in `crates/paigasus-helikon-core/src/command_match.rs`.
 
 ### Line continuations
 
-1. A private function `join_continued_lines` returns a `Cow<str>`. It borrows the input
-   when the input has no `\⏎`.
+1. A private function `join_continued_lines` has a parameter for the meaning of `#`:
+   "read comments" or "ignore comments". It returns a `Cow<str>`, and it borrows the
+   input when the input has no `\⏎`.
 2. It removes each `\⏎` that is outside single quotes and outside a comment. The `\`
    must not be escaped. In double quotes it also removes the pair. Other escaped pairs
    stay as they are.
-3. In a comment, it removes only the `\` and keeps the newline. The split reads `\⏎` as
-   an escaped character, so without this step `echo a # c\⏎rm -rf /` stays one command.
+3. In a comment, it removes only the `\` of a `\⏎` and keeps the newline. The split reads
+   `\⏎` as an escaped character, so without this step `echo a # c\⏎rm -rf /` stays one
+   command. In a comment, `\\` is also a pair, so `\\⏎` stays as it is. Without this
+   rule, `echo a # c\\⏎rm -rf /` becomes one command, and an allow rule for `echo`
+   accepts it.
 4. A comment starts at an unquoted, unescaped `#` at the start of a word: at the start
-   of the text, or after a space, a tab, a newline or one of `;&|()<>`. A removed pair
-   does not start a word, so `a\⏎#b` has no comment. A comment ends before the newline.
-   Quotes in a comment do not change the state of this function.
-5. `resolve_into` joins its text before the split. It runs for each `bash -c` payload
-   also, because the inner shell joins the lines again. `resolve_command` joins its
-   segment also.
-6. `split_operators` returns parts of its input, so it does not join. Its doc comment
+   of the text, or after an unescaped space, tab, newline or one of `;&|()<>`. A removed
+   pair does not change whether the next character starts a word. So `a\⏎#b` has no
+   comment, and `a \⏎# b` has one. A comment ends before the newline. Quotes in a comment
+   do not change the state of this function.
+5. This rule cannot find each comment correctly. In `v=${l%% #*}; rm -rf build \⏎  /`,
+   the `#` starts no comment, and the shell joins the lines. So `resolve_into` joins its
+   text in both ways. If the two results are equal, it reads one. If not, it reads both
+   and gives the commands of both. The "ignore comments" result has the quote state of
+   the split, so no match of today is lost.
+6. `resolve_into` does this for each `bash -c` payload also, because the inner shell
+   joins the lines again. `resolve_command` reads one command, so it uses "ignore
+   comments" only.
+7. `split_operators` returns parts of its input, so it does not join. Its doc comment
    says so. It keeps its result for `\⏎`.
-7. The time is linear in the length of the text.
+8. The time is linear in the length of the text.
 
 ### `split_operators`
 
@@ -184,8 +194,8 @@ All code changes are in `crates/paigasus-helikon-core/src/command_match.rs`.
    and at least the same arguments and redirects. `enclosed_arg` can differ when the
    backticks are odd. This is a known limit, and it is missed today also.
 6. The time stays linear in the length of the line. Each nested `bash -c` payload can be
-   read two times, so with `MAX_REENTRY_DEPTH` the deepest text is read at most 8
-   times. The result can have the same command two times.
+   read two times here and two times in the join, so with `MAX_REENTRY_DEPTH` the deepest
+   text is read at most a constant number of times (4^3 = 64). The result can have the same command two times.
 7. The added commands are in the result of `resolve_all`. The deny rules, the allow
    rules and `BashTool` then need no change. `resolve_command` reads one segment in
    the bash way, as today.
@@ -247,12 +257,20 @@ Update `split_operators`, `resolve_all`, `RedirectOp::Out`, `RedirectOp::Append`
   `sudo`. An `AllowRule` for `echo` does not match it, and a `DenyRule` for `sudo`
   matches it. `command_names` also gives the names of these parts.
 - **Continued lines.** The guard and the deny rules match the command after `\⏎`. An
-  `AllowRule` for `cargo` starts to match `cargo build \⏎&& cargo test`, and it matches
-  `cargo build && \⏎cargo test`, which it refuses today. An `AllowRule` for `echo` stops
-  to match `echo a # c\⏎rm x`. Today it allows this line, and the shell runs `rm`.
-- **Continued lines in here-document text.** With a quoted delimiter, the shell does not
-  join. The parser joins these lines. The text is not a command, so this has no effect
-  on a real command, except for the known limits of here-document text.
+  `AllowRule` for `cargo` starts to match `cargo build && \⏎cargo test`. An `AllowRule`
+  for `echo` stops to match `echo a # c\⏎rm x`. Today it allows this line, and the shell
+  runs `rm`.
+- **Continued lines, correct and no longer matched.** `bash -c "echo a \⏎rm -rf /"` and
+  `bash -c "echo a # c\⏎rm -rf /"`: the outer shell joins the line, so `rm` does not run.
+  `make >/dev/null\⏎  2>&1`: today the target includes the newline.
+- **Continued lines, without need.** `curl https://h/$(id)#top \⏎  -o out` gives `curl`
+  and also `-o`, so an `AllowRule` for `curl` stops to match. The same applies to each
+  `#` that looks like a comment before a continued line.
+- **Continued lines in here-document text.** A Dockerfile in a here-document often has
+  `RUN apt-get update && \⏎    rm -rf /var/lib/apt/lists/*`. A `DenyRule` for `rm` starts
+  to match it, the same as it matches the text without a continued line today. A
+  `| \⏎  tee /etc/apt/sources.list.d/x.list` starts to ask. This is the known limit of
+  here-document text, and it is the most usual new cost.
 - **A word joined to `&>`.** `rm -rf /&>/dev/null` matches. `rm&>f x` has the program
   `rm`, not `rm&`, so the deny rules match.
   `tee /dev/null&>f` asks today and stops to ask.
@@ -267,6 +285,7 @@ Update `split_operators`, `resolve_all`, `RedirectOp::Out`, `RedirectOp::Append`
   - ``rm -rf ~/`ls >|f` `` matches today only because the split cuts the backticks.
     The form with `>f` is missed today.
   - `zsh -c 'ls <->|tee /etc/passwd'`. See "Non-goals".
+  - `bash -c "$(cat <<'EOF'⏎# c\⏎rm -rf /⏎EOF⏎)"`. The shell keeps the `\⏎` there.
   - `echo ^>|rm -rf x` in `cmd.exe`, for the deny rules and the allow lists. This is
     not tested on Windows. `echo ^>& rm -rf x` has this gap today.
 - **New without need, in here-document text.** The result is a question, which is a
@@ -277,7 +296,7 @@ Update `split_operators`, `resolve_all`, `RedirectOp::Out`, `RedirectOp::Append`
 - **New without need, with joined text.** `cat $(cmd >&/dev/null)/x` asks, as
   `cat $(cmd &>/dev/null)/x` does today.
 - **Usual commands that start to ask.** None is known. `>&/dev/null` is in the device
-  allowlist.
+  allowlist. For here-document text, see the Dockerfile item.
 
 ## Tests
 
@@ -301,14 +320,24 @@ Guard tests in `permission.rs`:
   `rm&>f -rf /`, `echo x | tee .env&>f`, `tee >|log /etc/passwd`, `rm >|log -rf /`,
   `>|log rm -rf /`, `</dev/null >/etc/passwd </x>|b`.
 - **Must match, and is missed today, with a continued line:** `cd /x && \⏎rm -rf /`,
-  `echo x | \⏎tee /etc/passwd`, `rm \⏎-rf /`, `rm -rf \⏎/`, `r\⏎m -rf /`,
-  `sudo \⏎  rm -rf /`, `rm -rf "/\⏎"`, `echo x >\⏎/etc/passwd`, `echo x >\⏎|/etc/passwd`,
-  `echo x &\⏎>f rm -rf /`, `bash -c 'cd x && \⏎rm -rf /'`,
-  `bash -c "cd x && \⏎rm -rf /"`, `echo a # c\⏎rm -rf /`, `# c\⏎rm -rf /`.
+  `echo x | \⏎tee /etc/passwd`, `rm \⏎-rf /`, `r\⏎m -rf /`, `sudo \⏎  rm -rf /`,
+  `rm -rf "/\⏎"`, `echo x >\⏎/etc/passwd`, `echo x >\⏎|/etc/passwd`,
+  `echo x &\⏎>f rm -rf /`, `bash -c 'cd x && \⏎rm -rf /'`, `bash -c "rm \⏎-rf /"`,
+  `bash -c "cd x && \\⏎rm -rf /"`, `echo a # c\⏎rm -rf /`, `# c\⏎rm -rf /`, and
+  `rm -rf \⏎/`.
 - **Must not match, with a continued line:** `echo rm \⏎-rf /`, `echo 'a\⏎rm -rf /'`,
-  `echo a \⏎rm -rf /`.
+  `echo a \⏎rm -rf /`, `bash -c "echo a \⏎rm -rf /"`, `bash -c "echo a # c\⏎rm -rf /"`,
+  `make >/dev/null\⏎  2>&1`.
 - **Must match as today, with a continued line:** `cd x && \` + CR LF + `rm -rf /`,
-  `echo a\\⏎rm -rf /`, `true &\⏎& rm -rf /`, `echo a\⏎#b; rm -rf /`.
+  `echo a\\⏎rm -rf /`, `true &\⏎& rm -rf /`, `echo a\⏎#b; rm -rf /`,
+  `bash -c "cd x && \⏎rm -rf /"`, `rm -rf build \⏎  /`, `echo a # c\\⏎rm -rf /`,
+  `echo $(id -u)#1; echo x | tee \⏎  /etc/hosts`,
+  `v=${l%% #*}; rm -rf build \⏎  /`,
+  `git commit -m "$(echo "fix #12")"; rm -rf build \⏎  /`.
+- **Known limit, matches without need, with a continued line:** a here-document with
+  `RUN a \⏎  | \⏎  tee /etc/apt/x.list`.
+- **Known limit, missed, with a continued line:**
+  `bash -c "$(cat <<'EOF'⏎# c\⏎rm -rf /⏎EOF⏎)"`.
 - **Must match as today:** `echo x >|/dev/null | tee /etc/passwd`,
   `echo \>|tee /etc/passwd`, `echo ">"|tee /etc/passwd`, `|tee /etc/passwd`,
   `rm &>f -rf /`, `rm -rf / &>/dev/null`, `tee &>f /etc/passwd`,
@@ -353,7 +382,7 @@ Parser tests in `command_match.rs`:
 Rule tests:
 
 - `permission.rs`: an `AllowRule` for `echo` matches `echo x >|out.txt`. It does not
-  match `echo x &>|f rm y`, `echo x &>f rm y`, `echo \>& cat`, `echo x &>|f sudo -s` or
+  match `echo a # c\\⏎rm x`, `echo x &>|f rm y`, `echo x &>f rm y`, `echo \>& cat`, `echo x &>|f sudo -s` or
   `echo a # c\⏎rm x`. It matches `echo a && \⏎echo b`. A `DenyRule` for `rm` does not match
   `echo x >|rm`, and it matches `>|log rm x`, `echo x &>f rm y` and `rm&>f x`. An
   `AllowRule` for `make` matches `make &>/dev/null`, `make &> build_$(date +%s).log` and
@@ -361,7 +390,10 @@ Rule tests:
 - `paigasus-helikon-tools/tests/bash.rs`: a `BashTool` with the allow list `echo`
   permits `echo x >|out.txt` and refuses `echo x &>f rm y`. Add `#[cfg(unix)]`.
 
-All tests of SMA-964, SMA-965, SMA-966 and SMA-969 must pass without a change.
+All tests of SMA-964, SMA-965, SMA-966 and SMA-969 must pass without a change, with one
+exception. `command_names_include_the_removed_wrappers` has the input
+`echo a | </dev/null sudo -s </x>|b`, and `>|` no longer splits it. Replace it with
+`echo a | </dev/null sudo -s A=${x%</x>;*}` and the names `echo`, `sudo` and `*}`.
 
 ## Documentation
 
@@ -370,7 +402,7 @@ All tests of SMA-964, SMA-965, SMA-966 and SMA-969 must pass without a change.
 - Replace "`>|` and `>&file` are not matched as writes" with the zsh-only forms and
   the zsh numeric glob.
 - Say that the parser does not read the syntax of `cmd.exe`, such as `^`.
-- Add the Mermaid line to the item about here-document text.
+- Add the Mermaid line and the Dockerfile lines to the item about here-document text.
 - Say that a quote character in a comment can hide the commands after it.
 - Say that the text after `&>file` is also read as a command, because dash runs it.
   So an allow rule for `ls` does not match `ls &>f dir`, and a deny rule for `rm`
