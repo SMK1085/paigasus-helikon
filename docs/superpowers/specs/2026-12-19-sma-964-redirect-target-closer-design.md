@@ -15,7 +15,7 @@ match `echo $(cat x > /etc)`, because `/etc)` is not `/etc`.
   backticks with `2>/dev/null`).
 - The guard matches `echo $(cat x > /etc)` and `$(echo x > /etc/passwd)`.
 - A quoted or escaped `)` or backtick stays part of the target.
-- No real protected write that the guard matches today stops matching.
+- A match of today is lost only when nothing but closers follow a safe device.
 
 ## Non-goals
 
@@ -49,7 +49,7 @@ They apply to `Out` and `Append` redirects only. `FdDup` and `<` do not change.
      closer if it is at the end of the word. If not, the first one is the closer.
 3. **Trim.** Remove closers from the end of the word until the last character is
    not a closer. The result is the trimmed word. Count the markers again after
-   each step.
+   each step. The run time must be linear, because the model supplies the command.
 4. **Report.**
    - No closer in the trimmed word: one redirect, with the trimmed word.
    - A closer in the trimmed word: one redirect with the text before the first
@@ -90,6 +90,10 @@ The cost: text that is joined to the closer still asks, as today. Examples are
 
 ### Known remaining limits
 
+- The output of a substitution is not known. `echo x > $(echo /etc/passwd 2>/dev/null)`
+  matches today by accident, through `/dev/null)`. It stops matching. For the
+  parser it looks the same as the false report of the ticket. Without
+  `2>/dev/null` it does not match today either.
 - Text that is joined to the closer still asks (see above).
 - A closing and an opening backtick in one word look like a pair:
   `` `x 2>/dev/null`/`date +%s` `` still asks, as today.
