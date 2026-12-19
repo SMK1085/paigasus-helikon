@@ -136,6 +136,37 @@
         "label": "Skill: superpowers:writing-plans",
         "default_collapsed": true
       }
+    },
+    {
+      "id": "claude-skill-toolu_01CC2zhW2uMVT1hnkendJQpx",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:subagent-driven-development"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "79e37d6eda2c",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 353,
+        "end": 354,
+        "entry_ids": [
+          "84ca2176-6490-4b75-a19b-f361c4737be5"
+        ],
+        "tool_use_id": "toolu_01CC2zhW2uMVT1hnkendJQpx"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01CC2zhW2uMVT1hnkendJQpx"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:subagent-driven-development",
+        "default_collapsed": true
+      }
     }
   ],
   "session_metrics": {
