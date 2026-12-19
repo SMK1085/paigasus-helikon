@@ -359,7 +359,7 @@ impl GuardRule {
                 let Some(cmd) = bash_command_str(tool, args) else {
                     return false;
                 };
-                crate::command_match::resolve_all(cmd)
+                crate::command_match::resolve_all_for_guard(cmd)
                     .iter()
                     .any(is_rm_rf_root_or_home)
             }
@@ -410,14 +410,20 @@ fn bash_command_str<'a>(tool: &str, args: &'a serde_json::Value) -> Option<&'a s
     args.get("command").and_then(|v| v.as_str())
 }
 
-fn is_rm_rf_root_or_home(cmd: &crate::command_match::ResolvedCommand) -> bool {
-    if cmd.program != "rm" {
+fn is_rm_rf_root_or_home(cmd: &crate::command_match::GuardCommand) -> bool {
+    if cmd.command.program != "rm" {
         return false;
     }
     let mut recursive = false;
     let mut force = false;
     let mut targets: Vec<&str> = Vec::new();
-    for a in &cmd.args {
+    // Read the last candidate of each argument: the argument without its
+    // trailing closers. Do not read the text before each inner closer: it would
+    // report `rm -rf $(realpath ~)/.cache/x`. Read only the text before the
+    // closer that ends this command, as in `(cd x; rm -rf /)2>&1`. An argument
+    // of only closers has no candidate.
+    let args = cmd.arg_candidates.iter().filter_map(|c| c.last());
+    for a in args.chain(&cmd.enclosed_arg) {
         if a.starts_with("--") {
             match a.as_str() {
                 "--recursive" => recursive = true,
@@ -448,29 +454,7 @@ fn protected_path_write(tool: &str, args: &serde_json::Value) -> bool {
             return is_protected_path(p);
         }
     }
-    if let Some(cmd) = bash_command_str(tool, args) {
-        for c in crate::command_match::resolve_all(cmd) {
-            for r in &c.redirects {
-                use crate::command_match::RedirectOp;
-                if matches!(r.op, RedirectOp::Out | RedirectOp::Append)
-                    && is_protected_path(&r.target)
-                {
-                    return true;
-                }
-            }
-            if c.program == "tee" && c.args.iter().any(|a| is_protected_path(a)) {
-                return true;
-            }
-            if c.program == "dd" {
-                if let Some(of) = c.args.iter().find_map(|a| a.strip_prefix("of=")) {
-                    if is_protected_path(of) {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    false
+    bash_writes_matching(tool, args, is_protected_path)
 }
 
 fn protected_dotpath_write(tool: &str, args: &serde_json::Value) -> bool {
@@ -481,30 +465,37 @@ fn protected_dotpath_write(tool: &str, args: &serde_json::Value) -> bool {
             }
         }
     }
-    if let Some(cmd) = bash_command_str(tool, args) {
-        for c in crate::command_match::resolve_all(cmd) {
-            for r in &c.redirects {
-                use crate::command_match::RedirectOp;
-                if matches!(r.op, RedirectOp::Out | RedirectOp::Append)
-                    && crate::path_match::is_protected_dotpath(&r.target)
-                {
-                    return true;
-                }
-            }
-            if c.program == "tee"
-                && c.args
-                    .iter()
-                    .any(|a| crate::path_match::is_protected_dotpath(a))
-            {
+    bash_writes_matching(tool, args, crate::path_match::is_protected_dotpath)
+}
+
+/// `true` if a Bash command writes a path that `is_protected` accepts. The
+/// command writes with a redirect, with `tee`, or with `dd of=`. For `tee` and
+/// `dd`, the check covers each candidate of each argument.
+fn bash_writes_matching(
+    tool: &str,
+    args: &serde_json::Value,
+    is_protected: fn(&str) -> bool,
+) -> bool {
+    use crate::command_match::RedirectOp;
+    let Some(cmd) = bash_command_str(tool, args) else {
+        return false;
+    };
+    for g in crate::command_match::resolve_all_for_guard(cmd) {
+        for r in &g.command.redirects {
+            if matches!(r.op, RedirectOp::Out | RedirectOp::Append) && is_protected(&r.target) {
                 return true;
             }
-            if c.program == "dd" {
-                if let Some(of) = c.args.iter().find_map(|a| a.strip_prefix("of=")) {
-                    if crate::path_match::is_protected_dotpath(of) {
-                        return true;
-                    }
-                }
-            }
+        }
+        let candidates = g.arg_candidates.iter().flatten();
+        let writes = match g.command.program.as_str() {
+            "tee" => candidates.into_iter().any(|a| is_protected(a)),
+            "dd" => candidates
+                .filter_map(|a| a.strip_prefix("of="))
+                .any(is_protected),
+            _ => false,
+        };
+        if writes {
+            return true;
         }
     }
     false
@@ -542,6 +533,62 @@ mod guard_tests {
         assert!(matched("sudo rm -rf /"));
         assert!(matched("bash -c 'rm -rf /'"));
         assert!(matched("rm -rf / tmp")); // spacing bug
+    }
+
+    #[test]
+    fn rm_guard_finds_root_and_home_before_a_closer() {
+        for cmd in [
+            "(cd x; rm -rf /)",
+            "(cd x && rm -rf ~)",
+            "$(true; rm -rf /)",
+            "`true; rm -rf ~`",
+            "(cd x; rm / -r --force)",
+            "(cd x; rm -rf / )",
+        ] {
+            assert!(matched(cmd), "command: {cmd}");
+        }
+    }
+
+    #[test]
+    fn rm_guard_finds_the_target_when_text_is_joined_to_the_closer() {
+        for cmd in [
+            "(cd x; rm -rf /)2>&1",
+            "(cd x; rm -rf ~)2>/dev/null",
+            "(cd x; rm / -r --force)2>&1",
+            "(cd x; rm -rf $(echo a) /)2>&1",
+            "(a; (cd x; rm -rf /))2>&1",
+            "echo $(true; rm -rf /)done",
+            "echo `true; rm -rf ~`.",
+            "echo `true; rm -rf ~`/`date`",
+            "(cd x; rm -rf $(ls 2>/dev/null) /)2>&1",
+            "(cd x; rm -rf $(cat < list) /)2>&1",
+            "(cd x; rm -rf `ls 2>/dev/null` /)2>&1",
+        ] {
+            assert!(matched(cmd), "command: {cmd}");
+        }
+    }
+
+    #[test]
+    fn rm_guard_does_not_read_text_before_an_inner_closer() {
+        for cmd in [
+            "(cd x; rm -rf ./build)",
+            "(cd x; rm -rf ./build )",
+            "rm -rf \"/)\"",
+            "rm -rf $(realpath ~)/.cache/x",
+            "rm -rf ~/`basename $PWD`",
+            // Known limit: `rm` is the first command in the subshell, so the
+            // guard does not read its arguments.
+            "(rm -rf /)",
+            "(cd x; rm -rf \"/)2\")",
+            "(cd x; rm -rf $(realpath ~)/.cache/x)2>&1",
+            "rm -rf $(echo $HOME)/build",
+            "rm -rf ~/`git rev-parse --short HEAD 2>/dev/null`",
+            "rm -rf /`readlink foo 2>/dev/null`",
+            "rm -rf ~/`cat < name.txt`",
+            "rm -rf ~/`ls 2>&1`",
+        ] {
+            assert!(!matched(cmd), "command: {cmd}");
+        }
     }
 
     #[test]
@@ -596,6 +643,67 @@ mod guard_tests {
             "diff <(sort a 2>/dev/null) <(sort b 2>/dev/null)",
             "bash -c 'ls $(find . 2>/dev/null)'",
             "echo x > \"/etc)\"",
+        ] {
+            assert!(!matched(cmd), "must not match: {cmd}");
+        }
+    }
+
+    #[test]
+    fn argument_closer_finds_hidden_protected_target() {
+        for cmd in [
+            "(echo x | tee .env)",
+            "$(echo x | tee /etc)",
+            "`echo x | tee .env`",
+            "(echo x | dd of=.env)",
+            "$(echo x | dd of=/etc)",
+            "echo x | dd of=/tmp/a of=/etc/passwd",
+            "echo x | dd of=/tmp/a of=.env",
+            "bash -c '(echo x | tee .env)'",
+            "echo x | tee $(echo /etc)/passwd",
+            "(echo x | tee .env)>/dev/null",
+            "(echo x | sudo -u root tee -a .env)",
+            "$(a $(echo x | tee .env))",
+        ] {
+            assert!(matched(cmd), "must match: {cmd}");
+        }
+    }
+
+    #[test]
+    fn safe_device_argument_in_substitution_is_not_a_protected_write() {
+        for cmd in [
+            "$(echo x | tee /dev/null)",
+            "(echo x | tee /dev/null)",
+            "`echo x | tee /dev/null`",
+            "$(echo x | dd of=/dev/null)",
+            "(echo x | dd of=/dev/null)",
+            "`echo x | dd of=/dev/null`",
+        ] {
+            assert!(!matched(cmd), "must not match: {cmd}");
+        }
+    }
+
+    /// Real writes that the guard matched before SMA-965. They must stay matched.
+    #[test]
+    fn argument_closer_keeps_existing_matches() {
+        for cmd in [
+            "echo x | tee $(echo /etc/passwd)",
+            "echo x | tee $(dirname /etc/x)/passwd",
+            "(echo x | tee $(echo /dev/null)/.git/config)",
+            "echo x | tee \"/dev/null)\"",
+            "echo x | dd of=\"/dev/null)\"",
+            "echo x | dd of=/etc/x",
+            "(echo x | tee /etc/ü)",
+        ] {
+            assert!(matched(cmd), "must match: {cmd}");
+        }
+    }
+
+    #[test]
+    fn quoted_or_escaped_closer_stays_in_the_argument() {
+        for cmd in [
+            "echo x | tee \"/etc)\"",
+            r"echo x | tee /etc\)",
+            "echo x | dd of=\"/etc)\"",
         ] {
             assert!(!matched(cmd), "must not match: {cmd}");
         }
@@ -690,6 +798,14 @@ mod tests {
         assert!(!rule.matches("Bash", &json!({ "command": "git status && rm -rf ." })));
         assert!(!rule.matches("Bash", &json!({ "command": "" })));
         assert!(!rule.matches("Other", &json!({ "command": "git status" })));
+    }
+
+    #[test]
+    fn allow_rule_reads_the_program_name_not_the_closer() {
+        let rule = AllowRule::bash_command("tee");
+        assert!(rule.matches("Bash", &json!({ "command": "tee a" })));
+        assert!(rule.matches("Bash", &json!({ "command": "tee a)" })));
+        assert!(!rule.matches("Bash", &json!({ "command": "(tee a)" })));
     }
 
     #[test]

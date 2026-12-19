@@ -156,16 +156,39 @@ pub fn shell_c_payload(cmd: &ResolvedCommand) -> Option<&str> {
 /// Split a compound command and resolve every sub-command, following
 /// `bash -c` / `sh -c` re-entry up to [`MAX_REENTRY_DEPTH`].
 pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
+    resolve_all_for_guard(command)
+        .into_iter()
+        .map(|g| g.command)
+        .collect()
+}
+
+/// A resolved command with the argument candidates for the guard.
+pub(crate) struct GuardCommand {
+    pub(crate) command: ResolvedCommand,
+    /// One entry for each entry of `command.args`, in the same order. The last
+    /// item is the argument without its trailing closers. A closer is a `)` with
+    /// no opener in the argument, or a backtick that closes a substitution. An
+    /// earlier item is the text before the first closer, which can start a
+    /// longer path. The list is empty when the argument has only closers.
+    pub(crate) arg_candidates: Vec<Vec<String>>,
+    /// The word that the enclosing substitution or subshell closes, up to that
+    /// closer. It is usually an argument, but it can come before the program.
+    /// See [`text_before_enclosing_closer`].
+    pub(crate) enclosed_arg: Option<String>,
+}
+
+/// Like [`resolve_all`]. Also gives the argument candidates for each command.
+pub(crate) fn resolve_all_for_guard(command: &str) -> Vec<GuardCommand> {
     let mut out = Vec::new();
     resolve_into(command, 0, &mut out);
     out
 }
 
-fn resolve_into(command: &str, depth: usize, out: &mut Vec<ResolvedCommand>) {
+fn resolve_into(command: &str, depth: usize, out: &mut Vec<GuardCommand>) {
     for seg in split_operators(command) {
-        if let Some(cmd) = resolve_command(seg) {
+        if let Some(cmd) = resolve_segment(seg) {
             if depth < MAX_REENTRY_DEPTH {
-                if let Some(inner) = shell_c_payload(&cmd) {
+                if let Some(inner) = shell_c_payload(&cmd.command) {
                     let inner = inner.to_owned();
                     out.push(cmd);
                     resolve_into(&inner, depth + 1, out);
@@ -187,15 +210,21 @@ const WRAPPERS: &[&str] = &[
 /// Resolve one segment (already split by [`split_operators`]) into its effective
 /// program, args, and redirections. Returns `None` for an empty segment.
 pub fn resolve_command(segment: &str) -> Option<ResolvedCommand> {
+    resolve_segment(segment).map(|g| g.command)
+}
+
+fn resolve_segment(segment: &str) -> Option<GuardCommand> {
     let (mut words, redirects) = tokenize(segment);
+    let enclosed_arg = text_before_enclosing_closer(&words);
+    words.retain(|w| !w.is_redirect_target);
     loop {
-        let first = words.first()?;
+        let first = &words.first()?.text;
         if is_env_assignment(first) {
             words.remove(0);
             continue;
         }
         if WRAPPERS.contains(&first.as_str()) {
-            let wrapper = words.remove(0);
+            let wrapper = words.remove(0).text;
             // Short options that take a SEPARATE argument, per wrapper. After
             // such an option we also skip the following non-option token, so the
             // wrapper's option-value is never mistaken for the program.
@@ -207,13 +236,13 @@ pub fn resolve_command(segment: &str) -> Option<ResolvedCommand> {
                 "env" => &["-u", "-C", "-S"],
                 _ => &[],
             };
-            while let Some(w) = words.first() {
+            while let Some(w) = words.first().map(|w| &w.text) {
                 let numeric = !w.is_empty() && w.chars().all(|c| c.is_ascii_digit() || c == '.');
                 if w.starts_with('-') {
                     let takes_arg = arg_opts.contains(&w.as_str());
                     words.remove(0);
                     if takes_arg {
-                        if let Some(v) = words.first() {
+                        if let Some(v) = words.first().map(|w| &w.text) {
                             if !v.starts_with('-') {
                                 words.remove(0);
                             }
@@ -232,12 +261,58 @@ pub fn resolve_command(segment: &str) -> Option<ResolvedCommand> {
     if words.is_empty() {
         return None;
     }
-    let program = words.remove(0);
-    Some(ResolvedCommand {
-        program,
-        args: words,
-        redirects,
+    let program = words.remove(0).text;
+    let arg_candidates = words
+        .iter()
+        .map(|w| closer_candidates(&w.text, &w.marks))
+        .collect();
+    Some(GuardCommand {
+        command: ResolvedCommand {
+            program,
+            args: words.into_iter().map(|w| w.text).collect(),
+            redirects,
+        },
+        arg_candidates,
+        enclosed_arg,
     })
+}
+
+/// The text before the closer that ends the command itself, as `/` in
+/// `(cd x; rm -rf /)2>&1`. Such a closer has no opener in the segment, so the
+/// `)` in `rm -rf $(realpath ~)/x` is not one. Backticks do not nest. When
+/// their number in the segment is odd, the first one is taken as the closer.
+/// This is wrong when an operator in the backticks split the pair, as in
+/// `` rm -rf ~/`ls | head -1` ``.
+///
+/// `words` must include the redirect targets, because they can hold one side of
+/// a pair, as in `$(ls 2>/dev/null)`. Returns `None` when there is no such
+/// closer, when it has no text before it, or when it is in a redirect target.
+fn text_before_enclosing_closer(words: &[Word]) -> Option<String> {
+    let marks = || {
+        words
+            .iter()
+            .flat_map(|w| w.marks.iter().map(move |&m| (w, m, w.text.as_bytes()[m])))
+    };
+    let odd_ticks = marks().filter(|&(_, _, c)| c == b'`').count() % 2 == 1;
+    let mut depth = 0usize;
+    for (word, mark, c) in marks() {
+        let ends_command = match c {
+            b'(' => {
+                depth += 1;
+                false
+            }
+            b')' if depth > 0 => {
+                depth -= 1;
+                false
+            }
+            b')' => true,
+            _ => odd_ticks,
+        };
+        if ends_command {
+            return (mark > 0 && !word.is_redirect_target).then(|| word.text[..mark].to_string());
+        }
+    }
+    None
 }
 
 fn is_env_assignment(tok: &str) -> bool {
@@ -253,10 +328,19 @@ fn is_env_assignment(tok: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// One word of a segment. `marks` are the offsets in `text` of each unquoted
+/// `(`, `)` and backtick.
+struct Word {
+    text: String,
+    marks: Vec<usize>,
+    is_redirect_target: bool,
+}
+
 /// Split a single segment into words and redirections, quote-aware.
 /// ASCII-pragmatic: multibyte content only ever appears inside quoted args,
-/// which never affect program/redirect detection.
-fn tokenize(segment: &str) -> (Vec<String>, Vec<Redirect>) {
+/// which never affect program/redirect detection. The words include the redirect
+/// targets, in source order and with `is_redirect_target` set.
+fn tokenize(segment: &str) -> (Vec<Word>, Vec<Redirect>) {
     let bytes = segment.as_bytes();
     let n = bytes.len();
     let mut words = Vec::new();
@@ -276,14 +360,19 @@ fn tokenize(segment: &str) -> (Vec<String>, Vec<Redirect>) {
         }
         let amp = bytes[i] == b'&' && i + 1 < n && bytes[i + 1] == b'>';
         if amp || (j < n && (bytes[j] == b'>' || bytes[j] == b'<')) {
-            let (redirs, next) = parse_redirect(segment, i);
+            let (redirs, target, next) = parse_redirect(segment, i);
             redirects.extend(redirs);
+            words.push(target);
             i = next;
             continue;
         }
-        let (word, next) = read_word(segment, i);
-        if !word.is_empty() {
-            words.push(word);
+        let (text, next, marks) = read_word_marked(segment, i);
+        if !text.is_empty() {
+            words.push(Word {
+                text,
+                marks,
+                is_redirect_target: false,
+            });
         }
         i = if next > i { next } else { i + 1 };
     }
@@ -291,8 +380,9 @@ fn tokenize(segment: &str) -> (Vec<String>, Vec<Redirect>) {
 }
 
 /// Parse a redirection starting at `start`. Returns the redirects (none for `<`
-/// input redirections, which the guard layer ignores) and the next index.
-fn parse_redirect(s: &str, start: usize) -> (Vec<Redirect>, usize) {
+/// input redirections, which the guard layer ignores), the target word as it is
+/// in the source, and the next index.
+fn parse_redirect(s: &str, start: usize) -> (Vec<Redirect>, Word, usize) {
     let bytes = s.as_bytes();
     let mut i = start;
     while i < bytes.len() && bytes[i].is_ascii_digit() {
@@ -303,8 +393,8 @@ fn parse_redirect(s: &str, start: usize) -> (Vec<Redirect>, usize) {
     }
     if bytes.get(i) == Some(&b'<') {
         i += 1;
-        let (_t, next) = read_redirect_target(s, i);
-        return (Vec::new(), next);
+        let (word, next) = read_redirect_target(s, i);
+        return (Vec::new(), word, next);
     }
     let mut op = RedirectOp::Out;
     if bytes.get(i) == Some(&b'>') {
@@ -318,37 +408,43 @@ fn parse_redirect(s: &str, start: usize) -> (Vec<Redirect>, usize) {
         }
     }
     if op == RedirectOp::FdDup {
-        let (_t, next) = read_redirect_target(s, i);
+        let (word, next) = read_redirect_target(s, i);
         return (
             vec![Redirect {
                 op,
                 target: String::new(),
             }],
+            word,
             next,
         );
     }
-    let (targets, next) = read_redirect_target(s, i);
-    let redirects = targets
+    let (word, next) = read_redirect_target(s, i);
+    let redirects = closer_candidates(&word.text, &word.marks)
         .into_iter()
         .map(|target| Redirect {
             op: op.clone(),
             target,
         })
         .collect();
-    (redirects, next)
+    (redirects, word, next)
 }
 
 /// Read a redirection target: skip spaces, then read one (possibly quoted) word.
-/// The word can give no target, one target or two. See [`redirect_targets`].
-fn read_redirect_target(s: &str, start: usize) -> (Vec<String>, usize) {
+/// The word can be empty.
+fn read_redirect_target(s: &str, start: usize) -> (Word, usize) {
     let bytes = s.as_bytes();
     let n = bytes.len();
     let mut i = start;
     while i < n && (bytes[i] == b' ' || bytes[i] == b'\t') {
         i += 1;
     }
-    let (word, next, marks) = read_word_marked(s, i);
-    (redirect_targets(&word, &marks), next)
+    let (text, next, marks) = read_word_marked(s, i);
+    let word = Word {
+        text,
+        marks,
+        is_redirect_target: true,
+    };
+    (word, next)
 }
 
 /// For each mark, whether it is a `)` with no opener before it in the word.
@@ -373,17 +469,20 @@ fn unpaired_parens(word: &str, marks: &[usize]) -> Vec<bool> {
         .collect()
 }
 
-/// The targets that one redirect word gives.
+/// The candidates that one word gives. The word is a redirect target or an
+/// argument.
 ///
 /// A closer at the end of the word closes a substitution or subshell. It is
-/// not part of the target, so cut it. Repeat while the word ends in a closer.
+/// not part of the candidate, so cut it. Repeat while the word ends in a closer.
 /// A `)` is a closer when it has no opener in the word. Backticks do not nest.
 /// An odd number of them leaves one closer: the last one if it ends the word.
 ///
 /// Text before a closer inside the word can be the start of a longer path, as
-/// in `$(cmd)/path`. So the text before the first closer is also a target.
-/// The cut word is the last target. The guard checks all of them.
-fn redirect_targets(word: &str, marks: &[usize]) -> Vec<String> {
+/// in `$(cmd)/path`. So the text before the first closer is also a candidate.
+/// The cut word is the last candidate. The redirect, `tee` and `dd` checks read
+/// all of them. The `rm` check reads only the last one, and the text that
+/// [`text_before_enclosing_closer`] gives.
+fn closer_candidates(word: &str, marks: &[usize]) -> Vec<String> {
     let bytes = word.as_bytes();
     let unpaired = unpaired_parens(word, marks);
     let mut ticks = marks.iter().filter(|&&m| bytes[m] == b'`').count();
@@ -418,13 +517,8 @@ fn redirect_targets(word: &str, marks: &[usize]) -> Vec<String> {
 }
 
 /// Read one whitespace-delimited word, removing quotes and backslash escapes.
-fn read_word(s: &str, start: usize) -> (String, usize) {
-    let (word, next, _marks) = read_word_marked(s, start);
-    (word, next)
-}
-
-/// Like [`read_word`]. Also returns the offsets in the word of each unquoted
-/// `(`, `)` and backtick. Quoted and escaped characters get no mark.
+/// Also return the offsets in the word of each unquoted `(`, `)` and backtick.
+/// Quoted and escaped characters get no mark.
 fn read_word_marked(s: &str, start: usize) -> (String, usize, Vec<usize>) {
     let mut marks = Vec::new();
     let bytes = s.as_bytes();
@@ -577,6 +671,72 @@ mod resolve_tests {
     fn empty_redirect_target_is_dropped() {
         let r = resolve_command("echo >").unwrap();
         assert!(r.redirects.is_empty());
+    }
+
+    fn last_candidates(cmd: &str) -> Vec<String> {
+        let all = resolve_all_for_guard(cmd);
+        all.last().unwrap().arg_candidates.last().unwrap().clone()
+    }
+
+    #[test]
+    fn argument_candidates_end_at_an_unpaired_closer() {
+        let cases: &[(&str, &[&str])] = &[
+            ("tee /dev/null)", &["/dev/null"]),
+            ("tee .env)", &[".env"]),
+            ("tee .env`", &[".env"]),
+            ("dd of=/etc)", &["of=/etc"]),
+            ("tee \"/etc)\"", &["/etc)"]),
+            (r"tee /etc\)", &["/etc)"]),
+            ("tee $(mktemp)", &["$(mktemp)"]),
+            (
+                "tee /dev/null)/.git/config",
+                &["/dev/null", "/dev/null)/.git/config"],
+            ),
+            ("tee ))", &[]),
+            ("sudo -u root tee /etc)", &["/etc"]),
+            ("A=1 tee /etc)", &["/etc"]),
+            ("bash -c 'echo x | tee .env)'", &[".env"]),
+        ];
+        for (cmd, want) in cases {
+            assert_eq!(last_candidates(cmd), *want, "command: {cmd}");
+        }
+    }
+
+    #[test]
+    fn argument_candidates_do_not_change_the_public_result() {
+        for cmd in [
+            "tee /dev/null)",
+            "tee .env)",
+            "tee .env`",
+            "dd of=/etc)",
+            "tee \"/etc)\"",
+            r"tee /etc\)",
+            "tee $(mktemp)",
+            "tee /dev/null)/.git/config",
+            "tee ))",
+            "sudo -u root tee /etc)",
+            "A=1 tee /etc)",
+            "bash -c 'echo x | tee .env)'",
+            "$(ls a);rm x)",
+        ] {
+            let guard = resolve_all_for_guard(cmd);
+            let plain: Vec<ResolvedCommand> = guard.iter().map(|g| g.command.clone()).collect();
+            assert_eq!(resolve_all(cmd), plain, "command: {cmd}");
+            for g in &guard {
+                assert_eq!(
+                    g.arg_candidates.len(),
+                    g.command.args.len(),
+                    "command: {cmd}"
+                );
+            }
+        }
+        assert_eq!(resolve_all("tee .env)")[0].args, [".env)"]);
+    }
+
+    #[test]
+    fn argument_with_many_closers_finishes_in_linear_time() {
+        let closers = ")".repeat(100_000);
+        assert_eq!(last_candidates(&format!("tee /etc{closers}")), vec!["/etc"]);
     }
 
     #[test]
