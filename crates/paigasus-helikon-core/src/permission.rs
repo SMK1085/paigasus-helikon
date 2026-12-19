@@ -653,6 +653,21 @@ mod guard_tests {
         }
     }
 
+    /// In double quotes, the outer shell keeps a `\` before `>` or `/`.
+    #[test]
+    fn escaped_character_in_a_double_quoted_payload_matches() {
+        let missed: Vec<&str> = [
+            r#"bash -c "echo x \>|rm -rf /""#,
+            r#"bash -c "echo \>& rm -rf /""#,
+            r#"bash -c "rm -rf \/""#,
+            r#"bash -c "rm -rf \"/\"""#,
+        ]
+        .into_iter()
+        .filter(|cmd| !matched(cmd))
+        .collect();
+        assert!(missed.is_empty(), "missed: {missed:?}");
+    }
+
     #[test]
     fn clobber_split_keeps_existing_matches() {
         for cmd in [
@@ -1137,6 +1152,7 @@ mod tests {
         assert!(!rm.matches("Bash", &cmd("echo x >|rm")));
         assert!(rm.matches("Bash", &cmd(">|log rm x")));
         assert!(rm.matches("Bash", &cmd("rm&>f x")));
+        assert!(rm.matches("Bash", &cmd(r#"bash -c "echo x \>|rm y""#)));
     }
 
     #[test]

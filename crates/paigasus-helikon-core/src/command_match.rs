@@ -860,6 +860,10 @@ fn read_word_marked(s: &str, start: usize) -> Word {
                 i += 1;
                 while i < n && bytes[i] != b'"' {
                     if bytes[i] == b'\\' && i + 1 < n {
+                        // The shell keeps the `\` before any other character.
+                        if !matches!(bytes[i + 1], b'$' | b'`' | b'"' | b'\\' | b'\n') {
+                            out.push('\\');
+                        }
                         i += 1;
                     }
                     out.push(bytes[i] as char);
@@ -986,6 +990,13 @@ mod resolve_tests {
         let c = resolve_command("sudo \\\n  rm x").unwrap();
         assert_eq!(c.program, "rm");
         assert_eq!(c.args, ["x"]);
+    }
+
+    #[test]
+    fn double_quotes_keep_a_backslash_before_an_ordinary_character() {
+        let c = resolve_command(r#"echo "a\b \$x \" \\ \`""#).unwrap();
+        assert_eq!(c.args, [r#"a\b $x " \ `"#]);
+        assert_eq!(resolve_command(r#"echo "\>""#).unwrap().args, [r"\>"]);
     }
 
     #[test]
