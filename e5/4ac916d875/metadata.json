@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "e54ac916d875",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-970-the-command-guard-misses-the-redirect-forms",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-19-sma-970-clobber-and-ampersand-redirect-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/e5/4ac916d875/0/metadata.json",
+      "transcript": "/e5/4ac916d875/0/full.jsonl",
+      "compact_transcript": "/e5/4ac916d875/0/transcript.jsonl",
+      "content_hash": "/e5/4ac916d875/0/content_hash.txt",
+      "prompt": "/e5/4ac916d875/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 4,
+    "cache_creation_tokens": 5058,
+    "cache_read_tokens": 553202,
+    "output_tokens": 1426,
+    "api_call_count": 2,
+    "subagent_tokens": {
+      "input_tokens": 28,
+      "cache_creation_tokens": 147230,
+      "cache_read_tokens": 1692273,
+      "output_tokens": 28173,
+      "api_call_count": 14
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 291,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 291,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01EPcAUfgqMY7tzf1T9oLKQB",
+  "agent_id": "adb89690424e7714b",
+  "subagent_type": "general-purpose",
+  "task_description": "Final whole-branch review of SMA-970",
+  "token_usage": {
+    "input_tokens": 28,
+    "cache_creation_tokens": 147230,
+    "cache_read_tokens": 1692273,
+    "output_tokens": 28173,
+    "api_call_count": 14
+  },
+  "started_at": "2026-12-19T18:30:11.075141+01:00",
+  "completed_at": "2026-12-19T18:42:16.877312+01:00"
+}
