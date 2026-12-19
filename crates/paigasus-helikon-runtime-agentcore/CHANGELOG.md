@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.11](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-agentcore-v0.6.10...paigasus-helikon-runtime-agentcore-v0.6.11) - 2026-12-19
+
+### Other
+
+- updated the following local packages: paigasus-helikon-core, paigasus-helikon-providers-anthropic, paigasus-helikon-runtime-tokio, paigasus-helikon-mcp, paigasus-helikon-runtime-axum
+
 ## [0.6.10](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-agentcore-v0.6.9...paigasus-helikon-runtime-agentcore-v0.6.10) - 2026-12-18
 
 ### Other

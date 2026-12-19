@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.2](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-tools-v0.6.1...paigasus-helikon-tools-v0.6.2) - 2026-12-19
+
+### Fixed
+
+- *(core)* SMA-969 apply the Bash allow and deny rules to wrappers ([#504](https://github.com/SMK1085/paigasus-helikon/pull/504))
+- *(core)* SMA-966 check a redirect that has no command word ([#502](https://github.com/SMK1085/paigasus-helikon/pull/502))
+
 ### Upgrade notes
 
 - The `BashTool` deny list now matches a wrapper such as `sudo` or `env`. An entry `sudo` blocks `sudo rm x`.
