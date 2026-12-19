@@ -418,10 +418,12 @@ fn is_rm_rf_root_or_home(cmd: &crate::command_match::GuardCommand) -> bool {
     let mut force = false;
     let mut targets: Vec<&str> = Vec::new();
     // Read the last candidate of each argument: the argument without its
-    // trailing closers. The text before an inner closer would also report
-    // `rm -rf $(realpath ~)/.cache/x`. The cost is that the guard misses
-    // `(cd x; rm -rf /)2>&1`. An argument of only closers has no candidate.
-    for a in cmd.arg_candidates.iter().filter_map(|c| c.last()) {
+    // trailing closers. Do not read the text before each inner closer: it would
+    // report `rm -rf $(realpath ~)/.cache/x`. Read only the text before the
+    // closer that ends this command, as in `(cd x; rm -rf /)2>&1`. An argument
+    // of only closers has no candidate.
+    let args = cmd.arg_candidates.iter().filter_map(|c| c.last());
+    for a in args.chain(&cmd.enclosed_arg) {
         if a.starts_with("--") {
             match a.as_str() {
                 "--recursive" => recursive = true,
@@ -548,6 +550,22 @@ mod guard_tests {
     }
 
     #[test]
+    fn rm_guard_finds_the_target_when_text_is_joined_to_the_closer() {
+        for cmd in [
+            "(cd x; rm -rf /)2>&1",
+            "(cd x; rm -rf ~)2>/dev/null",
+            "(cd x; rm / -r --force)2>&1",
+            "(cd x; rm -rf $(echo a) /)2>&1",
+            "(a; (cd x; rm -rf /))2>&1",
+            "echo $(true; rm -rf /)done",
+            "echo `true; rm -rf ~`.",
+            "echo `true; rm -rf ~`/`date`",
+        ] {
+            assert!(matched(cmd), "command: {cmd}");
+        }
+    }
+
+    #[test]
     fn rm_guard_does_not_read_text_before_an_inner_closer() {
         for cmd in [
             "(cd x; rm -rf ./build)",
@@ -558,8 +576,9 @@ mod guard_tests {
             // Known limit: `rm` is the first command in the subshell, so the
             // guard does not read its arguments.
             "(rm -rf /)",
-            // Known limit: text joined to the closer hides the target.
-            "(cd x; rm -rf /)2>&1",
+            "(cd x; rm -rf \"/)2\")",
+            "(cd x; rm -rf $(realpath ~)/.cache/x)2>&1",
+            "rm -rf $(echo $HOME)/build",
         ] {
             assert!(!matched(cmd), "command: {cmd}");
         }

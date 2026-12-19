@@ -171,6 +171,9 @@ pub(crate) struct GuardCommand {
     /// earlier item is the text before the first closer, which can start a
     /// longer path. The list is empty when the argument has only closers.
     pub(crate) arg_candidates: Vec<Vec<String>>,
+    /// The argument that the enclosing substitution or subshell closes, up to
+    /// that closer. See [`text_before_enclosing_closer`].
+    pub(crate) enclosed_arg: Option<String>,
 }
 
 /// Like [`resolve_all`]. Also gives the argument candidates for each command.
@@ -260,6 +263,7 @@ fn resolve_segment(segment: &str) -> Option<GuardCommand> {
         .iter()
         .map(|w| closer_candidates(&w.text, &w.marks))
         .collect();
+    let enclosed_arg = text_before_enclosing_closer(&words);
     Some(GuardCommand {
         command: ResolvedCommand {
             program,
@@ -267,7 +271,40 @@ fn resolve_segment(segment: &str) -> Option<GuardCommand> {
             redirects,
         },
         arg_candidates,
+        enclosed_arg,
     })
+}
+
+/// The text before the closer that ends the command itself, as `/` in
+/// `(cd x; rm -rf /)2>&1`. Such a closer has no opener in any argument, so the
+/// `)` in `rm -rf $(realpath ~)/x` is not one. Backticks do not nest. When
+/// their number in all arguments is odd, the first one ends the command.
+/// Returns `None` when there is no such closer, or no text before it.
+fn text_before_enclosing_closer(args: &[Word]) -> Option<String> {
+    let marks = || {
+        args.iter()
+            .flat_map(|w| w.marks.iter().map(move |&m| (w, m, w.text.as_bytes()[m])))
+    };
+    let odd_ticks = marks().filter(|&(_, _, c)| c == b'`').count() % 2 == 1;
+    let mut depth = 0usize;
+    for (word, mark, c) in marks() {
+        let ends_command = match c {
+            b'(' => {
+                depth += 1;
+                false
+            }
+            b')' if depth > 0 => {
+                depth -= 1;
+                false
+            }
+            b')' => true,
+            _ => odd_ticks,
+        };
+        if ends_command {
+            return (mark > 0).then(|| word.text[..mark].to_string());
+        }
+    }
+    None
 }
 
 fn is_env_assignment(tok: &str) -> bool {
@@ -421,7 +458,8 @@ fn unpaired_parens(word: &str, marks: &[usize]) -> Vec<bool> {
 /// Text before a closer inside the word can be the start of a longer path, as
 /// in `$(cmd)/path`. So the text before the first closer is also a candidate.
 /// The cut word is the last candidate. The redirect, `tee` and `dd` checks read
-/// all of them. The `rm` check reads only the last one.
+/// all of them. The `rm` check reads only the last one, and the text that
+/// [`text_before_enclosing_closer`] gives.
 fn closer_candidates(word: &str, marks: &[usize]) -> Vec<String> {
     let bytes = word.as_bytes();
     let unpaired = unpaired_parens(word, marks);

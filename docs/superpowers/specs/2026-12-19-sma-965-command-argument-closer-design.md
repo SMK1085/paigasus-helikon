@@ -86,10 +86,19 @@ results for `dd of=`, and the same miss for `rm` (see "Proposed addition").
 reads `/)`. `is_rm_rf_root_or_home` reads the trimmed word (the last candidate) of
 each argument in place of `args`, for flags and targets.
 
-It does not read the text before a closer. The `rm` check is an exact comparison,
+It does not read the text before each inner closer. The `rm` check is an exact comparison,
 so that text never keeps a match of today. It would add false reports, such as
 `rm -rf $(realpath ~)/.cache/x` and `` rm -rf ~/`basename $PWD` ``. The cost is
-that `rm -rf $(echo /)*` and `(cd x; rm -rf /)2>&1` are still missed, as today.
+that `rm -rf $(echo /)*` is still missed, as today.
+
+It also reads the text before the closer that ends the `rm` command itself, as `/`
+in `(cd x; rm -rf /)2>&1`. Sven added this during the PR review. The rule:
+
+- A `)` ends the command when no argument of the command has its opener. So the `)`
+  in `rm -rf $(realpath ~)/.cache/x` does not.
+- When the number of backticks in all arguments is odd, the first one ends the
+  command.
+- The text is an addition to the last candidates, so no match is lost.
 
 ### Which matches change
 
@@ -122,8 +131,9 @@ An extra question is the safe result. Note that `Ask` becomes a deny when no
 - An operator in the substitution of a target hides the target, because the
   operator split comes first: `echo x | tee $(cmd || echo /dev/null)/.git/config`.
   This is the same today.
-- Text joined to a closer still asks: `(echo x | tee /dev/null)2>&1`. For `rm`, it
-  hides the target: `(cd x; rm -rf /)2>&1` is missed. The final review found this.
+- Text joined to a closer still asks: `(echo x | tee /dev/null)2>&1`.
+- The operator split can leave one backtick of a pair. So
+  `` rm -rf ~/`ls | head -1` `` asks without need. Before this change it did not.
 - The backtick limits of SMA-964 apply: a closing and an opening backtick in one
   word look like a pair, and an escaped nested closer stays in the word.
 - A substitution in double quotes is one word and is not inspected.
