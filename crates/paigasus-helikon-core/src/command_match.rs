@@ -234,8 +234,9 @@ fn resolve_into(command: &str, depth: usize, out: &mut Vec<GuardCommand>) {
 }
 
 /// Wrappers stripped from the front of a sub-command before resolving the
-/// program. If only wrappers remain, the last wrapper is the program. After the wrapper we skip a leading run of option tokens (`-x`) and
-/// bare numeric "value"/duration tokens (e.g. `timeout 5`, `nice -n 10`).
+/// program. After the wrapper we skip a leading run of option tokens (`-x`)
+/// and bare numeric "value"/duration tokens (e.g. `timeout 5`, `nice -n 10`).
+/// If only wrappers remain, the last wrapper is the program.
 const WRAPPERS: &[&str] = &[
     "timeout", "nice", "nohup", "stdbuf", "env", "command", "sudo", "doas",
 ];

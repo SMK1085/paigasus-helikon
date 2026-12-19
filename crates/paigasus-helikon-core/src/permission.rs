@@ -222,8 +222,8 @@ impl AllowRule {
     /// equals `program` (operator-, wrapper-, `bash -c`-aware). A compound
     /// command with any other program does not match (fail-closed). Only the
     /// `Bash` tool. v1 does not compose multiple `bash_command` allows across a
-    /// single compound command. A wrapper name matches nothing. A rule for `rm`
-    /// also allows `sudo rm x`.
+    /// single compound command. A rule for a wrapper name, such as `sudo`, matches
+    /// nothing. A rule for `rm` also allows `sudo rm x`.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {
             matcher: AllowMatcher::BashProgram(program.into()),
