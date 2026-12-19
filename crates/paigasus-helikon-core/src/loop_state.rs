@@ -1025,7 +1025,7 @@ fn validate_terminal(
 }
 
 /// The user message that asks for the final answer as JSON. It names the
-/// schema only. The provider sends the schema itself.
+/// schema only. The schema itself goes in `response_format`.
 fn finalizing_message(name: &str) -> Item {
     let text = format!(
         "Give your final answer as a JSON value that matches the `{name}` schema. \

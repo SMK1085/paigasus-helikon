@@ -208,3 +208,36 @@ finalizing message with the text of section 5.2. Results (2026-12-19,
 `tool_choice: none` stays correct for the new shape. The limits of the SMA-847
 probe apply here too: it calls `converse`, not `converse_stream`, and its
 history has no reasoning blocks. The live agent tests cover both.
+
+## 8. Live results with the fix (2026-12-19)
+
+Each run is a full `LlmAgent` run. A needed repair turn counts as a failure.
+
+| Provider | Model | Thinking | Passed |
+|---|---|---|---|
+| Bedrock | Sonnet 5.5 | off | 10 of 10 |
+| Bedrock | Opus 5.5 | off | 10 of 10 |
+| Bedrock | Haiku 4.5 | off | 10 of 10 |
+| Bedrock | Devstral 2 | off | 10 of 10 |
+| Bedrock | Nova Lite | off | 40 of 40 |
+| Bedrock | Sonnet 5.5 | adaptive | 10 of 10 |
+| Bedrock | Opus 5.5 | adaptive | 10 of 10 |
+| Bedrock | Haiku 4.5 | enabled | 10 of 10 |
+| Anthropic API | Haiku 4.5, Sonnet 4.6, Sonnet 5.5, Opus 5.5 | off | 2 of 2, each |
+| Anthropic API | Sonnet 5.5, Opus 5.5 | adaptive | 4 of 4, each |
+| Anthropic API | Haiku 4.5 | enabled | 2 of 2 |
+| OpenAI Chat | gpt-4o-mini | - | 6 of 6 |
+| Gemini | default of `tests/live.rs` | - | 3 of 3 |
+| OpenAI Responses | gpt-4o-mini | - | 0 of 6 |
+
+Reasoning replay on the finalizing turn: the runs without a tool round had a
+reasoning block in the answer on Opus 5.5 and Haiku 4.5, on both providers. All
+of them passed. Sonnet 5.5 gave no reasoning block in any run, so it is not
+proved for that model.
+
+OpenAI Responses fails in the same way on the code of `main` (0 of 4). The
+cause is not the finalizing message. `backend/responses.rs` parses the request
+into `async-openai` types, and these types require `id`, `status` and
+`annotations` on an assistant text. So this backend rejects each history that
+holds an assistant text, before it sends the request. The API itself accepts
+the shape. This is a separate defect and is out of scope here.

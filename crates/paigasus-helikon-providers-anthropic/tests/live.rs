@@ -646,6 +646,7 @@ fn thinking_from_env() -> ExtendedThinking {
 /// SMA-956: a full agent run with an output type works on models that reject
 /// an assistant message prefill. The finalizing turn must end with a user
 /// message. `claude-haiku-4-5` accepts a prefill and is the control.
+/// `ANTHROPIC_THINKING` changes the model list and the prompt without a tool.
 #[tokio::test]
 #[ignore]
 async fn agent_with_output_type_finalizes() {
@@ -668,7 +669,8 @@ async fn agent_with_output_type_finalizes() {
             "claude-opus-5-5",
         ],
         ExtendedThinking::Adaptive => &["claude-sonnet-5-5", "claude-opus-5-5"],
-        _ => &["claude-haiku-4-5"],
+        ExtendedThinking::Enabled { .. } => &["claude-haiku-4-5"],
+        other => panic!("no model list for {other:?}"),
     };
     let without_tool = if thinking_on {
         WITHOUT_TOOL_THINKING

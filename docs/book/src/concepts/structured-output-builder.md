@@ -126,8 +126,8 @@ not parse or does not match, the loop synthesizes a repair instruction and asks
 the model again before surfacing failure. After a text answer, the finalizing
 request ends with a user message that asks for the final answer as JSON. Some
 models reject a request that ends with an assistant message. The message gives
-only the name of the schema. The provider sends the schema itself. A finalizing
-turn that ends with
+only the name of the schema. The schema itself goes in `response_format`. A
+finalizing turn that ends with
 `FinishReason::MalformedOutput` counts as a failed validation and goes to the
 repair turn. If the repair turn also ends with `MalformedOutput`, the run fails
 with `AgentError::InvalidStructuredOutput`. This rule applies only if the tool

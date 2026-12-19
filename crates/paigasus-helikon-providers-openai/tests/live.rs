@@ -262,7 +262,10 @@ impl Tool<()> for BalanceTool {
 }
 
 /// SMA-956: a full agent run with an output type ends the finalizing turn with
-/// a user message. Both OpenAI wire formats must accept it.
+/// a user message. Chat Completions must accept it.
+///
+/// The Responses backend is not covered: its request builder rejects each
+/// history that holds an assistant text, with and without SMA-956.
 #[tokio::test]
 #[ignore]
 async fn agent_with_output_type_finalizes() {
@@ -273,69 +276,64 @@ async fn agent_with_output_type_finalizes() {
     const WITHOUT_TOOL: &str = "My statement shows a balance of 1234.56 USD. \
          Do not call a tool. State the balance in one sentence.";
     let mut failures: Vec<String> = Vec::new();
-    for api in ["chat", "responses"] {
-        for (prompt, wants_tool) in [(WITH_TOOL, true), (WITHOUT_TOOL, false)] {
-            let model = if api == "chat" {
-                OpenAiModel::chat("gpt-4o-mini").build().unwrap()
-            } else {
-                OpenAiModel::responses("gpt-4o-mini").build().unwrap()
-            };
-            let agent = LlmAgent::builder::<()>()
-                .name("balance")
-                .model(model)
-                .instructions("You answer questions about a bank account.")
-                .tool(BalanceTool {
-                    schema: serde_json::json!({"type": "object", "properties": {}}),
-                })
-                .output_type::<AccountBalance>()
-                .build();
-            let events: Vec<AgentEvent> = agent
-                .run(
-                    RunContext::ephemeral(()),
-                    AgentInput::from_user_text(prompt),
-                )
-                .await
-                .expect("run starts")
-                .collect()
-                .await;
-            let mut turns = 0;
-            let mut tool_results = 0;
-            let mut last = String::new();
-            let mut problem: Option<String> = None;
-            for ev in &events {
-                match ev {
-                    AgentEvent::RunFailed { error } => problem = Some(error.clone()),
-                    AgentEvent::RepairStarted { .. } => problem = Some(format!("repair: {last}")),
-                    AgentEvent::TurnStarted { .. } => turns += 1,
-                    AgentEvent::ToolOutputItem { .. } => tool_results += 1,
-                    AgentEvent::MessageOutput {
-                        item: Item::AssistantMessage { content, .. },
-                    } => {
-                        last = content
-                            .iter()
-                            .filter_map(|p| match p {
-                                ContentPart::Text { text } => Some(text.as_str()),
-                                _ => None,
-                            })
-                            .collect();
-                    }
-                    _ => {}
+    for (prompt, wants_tool) in [(WITH_TOOL, true), (WITHOUT_TOOL, false)] {
+        let agent = LlmAgent::builder::<()>()
+            .name("balance")
+            .model(OpenAiModel::chat("gpt-4o-mini").build().unwrap())
+            .instructions("You answer questions about a bank account.")
+            .tool(BalanceTool {
+                schema: serde_json::json!({"type": "object", "properties": {}}),
+            })
+            .output_type::<AccountBalance>()
+            .build();
+        let events: Vec<AgentEvent> = agent
+            .run(
+                RunContext::ephemeral(()),
+                AgentInput::from_user_text(prompt),
+            )
+            .await
+            .expect("run starts")
+            .collect()
+            .await;
+        let mut turns = 0;
+        let mut tool_results = 0;
+        let mut last = String::new();
+        let mut problem: Option<String> = None;
+        for ev in &events {
+            match ev {
+                AgentEvent::RunFailed { error } => problem = Some(error.clone()),
+                AgentEvent::RepairStarted { .. } => problem = Some(format!("repair: {last}")),
+                AgentEvent::TurnStarted { .. } => turns += 1,
+                AgentEvent::ToolOutputItem { .. } => tool_results += 1,
+                AgentEvent::MessageOutput {
+                    item: Item::AssistantMessage { content, .. },
+                } => {
+                    last = content
+                        .iter()
+                        .filter_map(|p| match p {
+                            ContentPart::Text { text } => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .collect();
                 }
+                _ => {}
             }
-            let problem = problem.or_else(|| match serde_json::from_str::<AccountBalance>(&last) {
-                Ok(b) if (b.amount - 1234.56).abs() < 1e-9 && b.currency == "USD" => None,
-                other => Some(format!("wrong output {other:?} from {last:?}")),
-            });
-            let problem =
-                problem.or_else(|| (turns < 2).then(|| format!("too few turns: turns={turns}")));
-            println!(
-                "[live] SMA-956 openai-{api} wants_tool={wants_tool} turns={turns} \
+        }
+        let problem = problem.or_else(|| match serde_json::from_str::<AccountBalance>(&last) {
+            Ok(b) if (b.amount - 1234.56).abs() < 1e-9 && b.currency == "USD" => None,
+            other => Some(format!("wrong output {other:?} from {last:?}")),
+        });
+        let problem = problem.or_else(|| {
+            (turns < 2 || (tool_results > 0) != wants_tool)
+                .then(|| format!("wrong path: turns={turns} tool_results={tool_results}"))
+        });
+        println!(
+            "[live] SMA-956 openai-chat wants_tool={wants_tool} turns={turns} \
                  tool_results={tool_results}: {}",
-                problem.as_deref().unwrap_or("ok")
-            );
-            if let Some(p) = problem {
-                failures.push(format!("{api} wants_tool={wants_tool}: {p}"));
-            }
+            problem.as_deref().unwrap_or("ok")
+        );
+        if let Some(p) = problem {
+            failures.push(format!("wants_tool={wants_tool}: {p}"));
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");

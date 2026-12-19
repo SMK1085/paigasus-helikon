@@ -9,11 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
-- After a text answer, the finalizing request of an agent with an output type now ends with a user message. The message asks for the final answer as JSON and gives the name of the schema: ``Give your final answer as a JSON value that matches the `{name}` schema. Reply with ONLY the JSON value — no prose, no code fences.`` Before, the request ended with the assistant answer. The transition returns the message in `conversation_appends`.
-- Every provider sends the extra user message. The `Start` to `Finalizing` request, the repair request and the provider code do not change. The Gemini translator no longer adds its "Continue." turn to this request.
-- Some models rejected the old request, because it ended with an assistant message. These models now work: Claude Sonnet 4.6, Sonnet 5.5, Opus 5.5 and Devstral 2.
+- After a text answer, the finalizing request of an agent with an output type now ends with a user message. The message asks for the final answer as JSON. It gives the name of the schema. The text is: ``Give your final answer as a JSON value that matches the `{name}` schema. Reply with ONLY the JSON value — no prose, no code fences.`` Before, the request ended with the assistant answer. The transition returns the message in `conversation_appends`.
+- Every provider sends the extra user message. The `Start` to `Finalizing` request, the repair request and the provider code do not change. On Gemini, this request no longer needs the "Continue." turn that the translator adds after a model turn.
+- Some models rejected the old request, because it ended with an assistant message. These models now work: Claude Sonnet 4.6, Sonnet 5.5 and Opus 5.5, and Devstral 2 on Bedrock.
 - On Anthropic and Bedrock, the model now gets the reasoning blocks of its text answer on the finalizing turn. Before, these providers did not send them, because the answer was the last message.
-- A custom driver must apply `conversation_appends`. This was already the contract. A driver that ignores it sends a repair request with two assistant messages in a row.
+- A custom driver must apply `conversation_appends`. The contract of `TransitionOutcome` already says this. A driver that ignores it sends a repair request with two assistant messages in a row.
 - The change does not break replay on Temporal. The number and the order of the activities stay the same.
 - `Runner::resume` after a failed finalizing call still ends with an assistant message. The finalizing message is not stored in the session. Start a run with a new user message instead.
 
