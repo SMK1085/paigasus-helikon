@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A segment with only a wrapper, such as `sudo -s` or `env`, now has the last wrapper as its program. `resolve_command` and `resolve_all` return it. Before, they dropped the segment.
 - A `DenyRule::bash_command` also matches each wrapper that the parser removes. `DenyRule::bash_command("env")` now blocks `env FOO=1 make`. `DenyRule::bash_command("sudo")` now blocks `sudo -s`.
 - An `AllowRule::bash_command("echo")` no longer allows `echo a; env`, because `env` is now a program. An `AllowRule::bash_command` for a wrapper name matches nothing.
-- The write guard now matches `sudo >/etc/passwd` and `env >.env`. Without an `ApprovalHandler`, the result is a deny.
+- The write guard now matches a redirect without a command, such as `>/etc/passwd`, `sudo >/etc/passwd` and `env >.env`. Without an `ApprovalHandler`, the result is a deny.
 - A host with its own deny check can call the new public function `command_match::command_names`. It returns the removed wrappers and the programs of each sub-command.
 
 ## [0.9.7](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.6...paigasus-helikon-core-v0.9.7) - 2026-12-18

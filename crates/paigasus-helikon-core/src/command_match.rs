@@ -1062,6 +1062,8 @@ mod resolve_all_tests {
             ("sudo rm x; ls", &["sudo", "rm", "ls"]),
             ("bash -c 'sudo -s'", &["bash", "sudo"]),
             (">out.txt; FOO=1", &[]),
+            // The wrapper counts also in a segment that looks like markup.
+            ("echo a | </dev/null sudo -s </x>|b", &["echo", "sudo", "b"]),
         ];
         for (cmd, want) in cases {
             let names = command_names(cmd);
