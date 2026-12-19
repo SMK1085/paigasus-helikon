@@ -24,13 +24,20 @@ use paigasus_helikon_core::{
 /// invocation; running out of scripts yields a `ModelError`.
 pub struct MockModel {
     scripts: Mutex<VecDeque<Vec<ModelEvent>>>,
+    requests: Mutex<Vec<ModelRequest>>,
 }
 
 impl MockModel {
     pub fn with_scripts(scripts: Vec<Vec<ModelEvent>>) -> Arc<Self> {
         Arc::new(Self {
             scripts: Mutex::new(VecDeque::from(scripts)),
+            requests: Mutex::new(Vec::new()),
         })
+    }
+
+    /// Every request this model received, in call order.
+    pub fn requests(&self) -> Vec<ModelRequest> {
+        self.requests.lock().unwrap().clone()
     }
 }
 
@@ -38,9 +45,10 @@ impl MockModel {
 impl Model for MockModel {
     async fn invoke(
         &self,
-        _request: ModelRequest,
+        request: ModelRequest,
         _cancel: CancellationToken,
     ) -> Result<BoxStream<'static, Result<ModelEvent, ModelError>>, ModelError> {
+        self.requests.lock().unwrap().push(request);
         let script = self
             .scripts
             .lock()

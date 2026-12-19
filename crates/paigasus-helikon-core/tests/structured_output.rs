@@ -357,3 +357,160 @@ async fn structured_run_usage_is_cumulative() {
     assert_eq!(result.usage.reasoning_tokens, 6);
     assert_eq!(result.usage.total_tokens, 208);
 }
+
+const ANALYSIS_FINALIZING: &str = "Give your final answer as a JSON value that matches the `LeukemiaSubtypeAnalysis` schema. Reply with ONLY the JSON value — no prose, no code fences.";
+
+fn text_item(role: &str, text: &str) -> serde_json::Value {
+    let content = serde_json::json!([{"type": "text", "text": text}]);
+    match role {
+        "user" => serde_json::json!({"type": "user_message", "content": content}),
+        "assistant" => {
+            serde_json::json!({"type": "assistant_message", "content": content, "agent": "classifier"})
+        }
+        "system" => serde_json::json!({"type": "system", "content": content}),
+        other => panic!("unknown role {other}"),
+    }
+}
+
+fn text_script(text: &str) -> Vec<ModelEvent> {
+    vec![
+        ModelEvent::TokenDelta { text: text.into() },
+        ModelEvent::Finish {
+            reason: FinishReason::Stop,
+        },
+    ]
+}
+
+fn tool_call_script() -> Vec<ModelEvent> {
+    vec![
+        ModelEvent::ToolCallDelta {
+            call_id: "c1".into(),
+            name: Some("fetch_panel".into()),
+            args_delta: "{}".into(),
+        },
+        ModelEvent::Finish {
+            reason: FinishReason::ToolCalls,
+        },
+    ]
+}
+
+/// SMA-956: a repair request keeps the finalizing message once, between the
+/// text answer and the invalid output.
+#[tokio::test]
+async fn repair_request_keeps_the_finalizing_message_once() {
+    use common::MockTool;
+
+    let model = MockModel::with_scripts(vec![
+        tool_call_script(),
+        text_script("Looks fine."),
+        text_script("not json"),
+        text_script("{\"subtype\":\"AML\",\"confidence\":88}"),
+    ]);
+    let agent = LlmAgent::builder::<()>()
+        .name("classifier")
+        .shared_model(model.clone())
+        .instructions("Classify the sample.")
+        .shared_tool(MockTool::new(
+            "fetch_panel",
+            serde_json::json!({"blasts": 80}),
+        ))
+        .output_type::<LeukemiaSubtypeAnalysis>()
+        .build();
+    let stream = agent
+        .run(noop_run_context::<()>(), AgentInput::from_user_text("s"))
+        .await
+        .expect("run starts");
+    RunResultStreaming::new(stream)
+        .collect_typed::<LeukemiaSubtypeAnalysis>()
+        .await
+        .expect("the repair succeeds");
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 4);
+    let msgs: Vec<serde_json::Value> = requests[3]
+        .messages
+        .iter()
+        .map(|m| serde_json::to_value(m).unwrap())
+        .collect();
+    let tail = &msgs[msgs.len() - 4..];
+    assert_eq!(tail[0], text_item("assistant", "Looks fine."));
+    assert_eq!(tail[1], text_item("user", ANALYSIS_FINALIZING));
+    assert_eq!(tail[2], text_item("assistant", "not json"));
+    let repair = tail[3]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(tail[3]["type"], "user_message");
+    assert!(
+        repair.starts_with("Your previous response did not match"),
+        "got {repair}"
+    );
+    let finalizing_count = msgs
+        .iter()
+        .filter(|m| **m == text_item("user", ANALYSIS_FINALIZING))
+        .count();
+    assert_eq!(finalizing_count, 1);
+}
+
+/// Injects a system message on every turn start.
+struct InjectOnTurn;
+
+#[async_trait::async_trait]
+impl paigasus_helikon_core::Hook<()> for InjectOnTurn {
+    async fn on_event(
+        &self,
+        _: &paigasus_helikon_core::RunContext<()>,
+        event: &paigasus_helikon_core::HookEvent,
+    ) -> paigasus_helikon_core::HookDecision {
+        match event {
+            paigasus_helikon_core::HookEvent::OnTurnStart { .. } => {
+                paigasus_helikon_core::HookDecision::InjectSystemMessage {
+                    text: "INJECTED".into(),
+                }
+            }
+            _ => paigasus_helikon_core::HookDecision::Allow,
+        }
+    }
+}
+
+/// SMA-956: a hook-injected system message follows the finalizing message.
+#[tokio::test]
+async fn injected_system_message_comes_after_the_finalizing_message() {
+    use common::MockTool;
+
+    let model = MockModel::with_scripts(vec![
+        tool_call_script(),
+        text_script("Looks fine."),
+        text_script("{\"subtype\":\"AML\",\"confidence\":88}"),
+    ]);
+    let agent = LlmAgent::builder::<()>()
+        .name("classifier")
+        .shared_model(model.clone())
+        .instructions("Classify the sample.")
+        .shared_tool(MockTool::new(
+            "fetch_panel",
+            serde_json::json!({"blasts": 80}),
+        ))
+        .hook(InjectOnTurn)
+        .output_type::<LeukemiaSubtypeAnalysis>()
+        .build();
+    let stream = agent
+        .run(noop_run_context::<()>(), AgentInput::from_user_text("s"))
+        .await
+        .expect("run starts");
+    RunResultStreaming::new(stream)
+        .collect_typed::<LeukemiaSubtypeAnalysis>()
+        .await
+        .expect("run completes");
+
+    let requests = model.requests();
+    let msgs: Vec<serde_json::Value> = requests[2]
+        .messages
+        .iter()
+        .map(|m| serde_json::to_value(m).unwrap())
+        .collect();
+    assert_eq!(
+        msgs.last().unwrap(),
+        &text_item("system", "INJECTED"),
+        "the injection is last"
+    );
+    let last_non_system = msgs.iter().rev().find(|m| m["type"] != "system").unwrap();
+    assert_eq!(last_non_system, &text_item("user", ANALYSIS_FINALIZING));
+}

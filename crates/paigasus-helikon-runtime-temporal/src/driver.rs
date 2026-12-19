@@ -643,6 +643,49 @@ mod tests {
         assert_matches!(request.messages.last(), Some(Item::UserMessage { .. }));
     }
 
+    /// SMA-956: after a text turn, the finalizing request ends with a user
+    /// message, and the repair request keeps that message once.
+    #[test]
+    fn finalizing_request_after_text_turn_ends_with_user_message() {
+        let plan = AgentPlan {
+            tool_defs: vec![ToolDef::new("search", "test tool", serde_json::json!({}))],
+            model_settings: ModelSettings::new(),
+            output: Some(OutputType::from_schema::<Answer>()),
+        };
+        let mut d = DurableDriver::new(input(vec![user("hi")]), plan);
+        assert_matches!(d.next_effect(), DriverEffect::RenderInstructions);
+        d.apply_instructions("sys".to_owned());
+        assert_matches!(d.next_effect(), DriverEffect::CallModel(_));
+
+        d.apply_model(model_text_turn("It is 1."));
+        let request = match d.next_effect() {
+            DriverEffect::CallModel(r) => r,
+            other => panic!("expected CallModel (finalizing turn), got {other:?}"),
+        };
+        let n = request.messages.len();
+        assert_matches!(
+            &request.messages[n - 2],
+            Item::AssistantMessage { content, .. }
+                if matches!(&content[0], ContentPart::Text { text } if text == "It is 1.")
+        );
+        let is_finalizing = |m: &Item| {
+            matches!(m, Item::UserMessage { content }
+                if matches!(&content[0], ContentPart::Text { text }
+                    if text.contains("matches the `Answer` schema")))
+        };
+        assert!(is_finalizing(&request.messages[n - 1]));
+
+        d.apply_model(model_text_turn("not json"));
+        let repair = match d.next_effect() {
+            DriverEffect::CallModel(r) => r,
+            other => panic!("expected CallModel (repair turn), got {other:?}"),
+        };
+        assert_eq!(
+            repair.messages.iter().filter(|m| is_finalizing(m)).count(),
+            1
+        );
+    }
+
     #[test]
     fn handoff_terminates_with_unsupported_error() {
         // v0 rejects handoff-configured agents at registration (a later
