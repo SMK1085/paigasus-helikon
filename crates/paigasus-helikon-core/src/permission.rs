@@ -526,6 +526,67 @@ mod guard_tests {
     }
 
     #[test]
+    fn redirect_without_a_command_word_is_a_write() {
+        for cmd in [
+            ">/etc/passwd",
+            "> /etc/passwd",
+            "FOO=1 >/etc/passwd",
+            "ls; >/etc/passwd",
+            ">.env",
+            "FOO=1 >.git/config",
+            ">>/etc/passwd",
+            "&>/etc/passwd",
+            "2>/etc/passwd",
+            "sudo >/etc/passwd",
+            "sudo -u root >/etc/passwd",
+            "echo x | >/etc/passwd",
+            "bash -c '>/etc/passwd'",
+            ">/dev/null >/etc/passwd",
+            "env >.env",
+            "A=$(date >/etc/passwd)",
+            "</dev/null >/etc/passwd",
+            "</dev/null >/etc/passwd >\"\"",
+            ">/etc/passwd <<EOF",
+            "\"\" >/etc/passwd",
+            "echo x >/etc/passwd", // matched before this change also
+        ] {
+            assert!(matched(cmd), "command: {cmd}");
+        }
+    }
+
+    #[test]
+    fn safe_redirect_without_a_command_word_does_not_match() {
+        for cmd in [
+            ">/dev/null",
+            "FOO=1 2>/dev/null",
+            "ls; >/dev/null",
+            ">out.txt",
+            "</etc/passwd",
+            ">&2",
+            "FOO=1",
+            "sudo",
+            "A=$(cmd 2>/dev/null)",
+            "cat <<EOF\n<string>/usr/bin/python3</string>\nEOF",
+            "cat <<EOF\n  <string>/usr/bin/python3</string>\r\nEOF",
+            "cat <<EOF\n<a href=\"/etc/x\">/etc/x</a>\nEOF",
+        ] {
+            assert!(!matched(cmd), "must not match: {cmd}");
+        }
+    }
+
+    /// These commands write no protected path. They are known limits.
+    #[test]
+    fn redirect_without_a_command_word_known_unneeded_matches() {
+        for cmd in [
+            "JOBS=${JOBS:-$(nproc 2>/dev/null)}",
+            "A=$(cmd 2>/dev/null)/src",
+            "cat <<EOF\n> .env\nEOF",
+        ] {
+            assert!(matched(cmd), "command: {cmd}");
+        }
+    }
+
+    #[test]
     fn matches_rm_rf_root_and_home() {
         assert!(matched("rm -rf /"));
         assert!(matched("rm -rf ~"));
@@ -806,6 +867,15 @@ mod tests {
         assert!(rule.matches("Bash", &json!({ "command": "tee a" })));
         assert!(rule.matches("Bash", &json!({ "command": "tee a)" })));
         assert!(!rule.matches("Bash", &json!({ "command": "(tee a)" })));
+    }
+
+    #[test]
+    fn program_rules_ignore_a_segment_without_a_program() {
+        let allow = AllowRule::bash_command("ls");
+        assert!(allow.matches("Bash", &json!({ "command": "ls; >out.txt" })));
+        assert!(!allow.matches("Bash", &json!({ "command": ">out.txt" })));
+        let deny = DenyRule::bash_command("");
+        assert!(!deny.matches("Bash", &json!({ "command": ">out.txt" })));
     }
 
     #[test]
