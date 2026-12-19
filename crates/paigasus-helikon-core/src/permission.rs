@@ -1137,11 +1137,18 @@ mod tests {
     #[test]
     fn program_rules_read_the_command_after_an_ampersand_redirect() {
         let echo = AllowRule::bash_command("echo");
-        for c in ["echo x &>f rm y", "echo x &>|f rm y", "echo x &>|f sudo -s"] {
+        for c in [
+            "echo x &>f rm y",
+            "echo x &>|f rm y",
+            "echo x &>|f sudo -s",
+            "echo id | sudo -s &>f echo x",
+        ] {
             assert!(!echo.matches("Bash", &cmd(c)), "command: {c}");
         }
         assert!(DenyRule::bash_command("rm").matches("Bash", &cmd("echo x &>f rm y")));
         assert!(DenyRule::bash_command("sudo").matches("Bash", &cmd("echo x &>|f sudo -s")));
+        assert!(DenyRule::bash_command("sudo").matches("Bash", &cmd("sudo -s &>f echo x")));
+        assert!(AllowRule::bash_command("rm").matches("Bash", &cmd("sudo rm x &>f")));
         let make = AllowRule::bash_command("make");
         for c in [
             "make &>/dev/null",

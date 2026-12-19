@@ -384,8 +384,10 @@ fn push_command(cmd: GuardCommand, depth: usize, out: &mut Vec<GuardCommand>) {
     }
 }
 
-/// Add the commands that only dash runs in `segment`: the ones after each `&>`.
-/// The bash reading already has the first part and all redirects.
+/// Add the commands that only dash runs in `segment`: the ones after each `&>`,
+/// and the part before the first `&>` when it has only a wrapper. The bash
+/// reading takes its program from the text after the `&>` then, as in
+/// `sudo -s &>f echo x`. It already has any other first part and all redirects.
 fn resolve_dash_parts(segment: &str, depth: usize, out: &mut Vec<GuardCommand>) {
     let mut ticks = 0; // unquoted backticks in the parts before
     for (k, part) in split_on(segment, AmpRedirect::Operator)
@@ -393,13 +395,15 @@ fn resolve_dash_parts(segment: &str, depth: usize, out: &mut Vec<GuardCommand>) 
         .enumerate()
     {
         let (words, _) = tokenize(part);
-        if k > 0 {
-            let cmd = dash_command(part, &words, ticks % 2 == 1)
+        let cmd = if k == 0 {
+            resolve_segment(part).filter(|c| is_wrapper(&c.command.program))
+        } else {
+            dash_command(part, &words, ticks % 2 == 1)
                 .and_then(resolve_segment)
-                .filter(GuardCommand::has_program);
-            if let Some(cmd) = cmd {
-                push_command(cmd, depth, out);
-            }
+                .filter(GuardCommand::has_program)
+        };
+        if let Some(cmd) = cmd {
+            push_command(cmd, depth, out);
         }
         ticks += words
             .iter()
@@ -1361,6 +1365,13 @@ mod resolve_all_tests {
             ("echo x &> b_`date +%s`.log", &["echo"]),
             ("echo x &>f # quiet", &["echo"]),
             ("echo x &>f 2>&1 # quiet", &["echo"]),
+            ("echo x # c &>f rm y", &["echo", "rm"]),
+            // A wrapper alone before the `&>` is a command in dash. Both
+            // readings give the program after it.
+            ("sudo -s &>f echo x", &["echo", "sudo", "echo"]),
+            ("sudo &>f rm x", &["rm", "sudo", "rm"]),
+            ("sudo rm x &>f", &["rm"]),
+            ("env FOO=1 &>f", &["env", "env"]),
             ("grep \"a&>b\" f", &["grep"]),
             ("echo \\&\\>f rm y", &["echo"]),
         ];
