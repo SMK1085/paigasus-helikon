@@ -253,9 +253,11 @@ fn openai_tool_call(call_id: &str, name: &str, args: &Value) -> Value {
 /// Translate a conversation `Vec<Item>` into OpenAI Responses-API
 /// `input: [...]` form.
 ///
-/// Items become `{type: "message", role, content: [parts]}` blocks for
-/// system/user/assistant; `Item::ToolCall` becomes a
-/// `function_call` item; `Item::ToolResult` becomes a
+/// System and user items become `{type: "message", role, content: [parts]}`
+/// blocks. An assistant item becomes `{type: "message", role: "assistant",
+/// content: "<text>"}` with a string, because `async-openai` accepts an
+/// assistant message without `id` and `status` only in that form (SMA-968).
+/// `Item::ToolCall` becomes a `function_call` item; `Item::ToolResult` becomes a
 /// `function_call_output` item. The same standalone-`ToolCall` rule
 /// applies — there is no special carrier needed because the Responses
 /// API treats function_call items as top-level.
@@ -301,17 +303,9 @@ pub(crate) fn to_responses_input(items: &[Item]) -> Value {
                 out.extend(hoisted);
             }
             Item::AssistantMessage { content, agent: _ } => {
-                let parts: Vec<Value> = content
-                    .iter()
-                    .filter_map(|p| match p {
-                        ContentPart::Text { text } => {
-                            Some(json!({"type": "output_text", "text": text}))
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                if !parts.is_empty() {
-                    out.push(json!({"type": "message", "role": "assistant", "content": parts}));
+                let text = text_of(content);
+                if !text.is_empty() {
+                    out.push(json!({"type": "message", "role": "assistant", "content": text}));
                 }
                 // Hoist nested ToolUse blocks into top-level function_call items.
                 for p in content {
@@ -618,12 +612,20 @@ mod responses_tests {
         ContentPart::Text { text: t.to_owned() }
     }
 
+    /// Translate `items` and check that `async-openai` accepts the result.
+    pub(super) fn responses_input(items: &[Item]) -> Value {
+        let out = to_responses_input(items);
+        serde_json::from_value::<Vec<async_openai::types::responses::InputItem>>(out.clone())
+            .expect("async-openai must accept the translated input");
+        out
+    }
+
     #[test]
     fn user_message_text_emits_input_text_part() {
         let items = vec![Item::UserMessage {
             content: vec![text("hi")],
         }];
-        let out = to_responses_input(&items);
+        let out = responses_input(&items);
         // Responses API input: list of {type, role, content: [parts]}
         assert_eq!(out[0]["type"], "message");
         assert_eq!(out[0]["role"], "user");
@@ -635,17 +637,54 @@ mod responses_tests {
     }
 
     #[test]
-    fn assistant_text_emits_output_text_part() {
+    fn assistant_text_emits_string_content() {
         let items = vec![Item::AssistantMessage {
             content: vec![text("done")],
             agent: None,
         }];
-        let out = to_responses_input(&items);
-        assert_eq!(out[0]["role"], "assistant");
-        let parts = out[0]["content"].as_array().unwrap();
+        let out = responses_input(&items);
         assert_eq!(
-            parts[0],
-            serde_json::json!({"type": "output_text", "text": "done"})
+            out[0],
+            json!({"type": "message", "role": "assistant", "content": "done"})
+        );
+    }
+
+    #[test]
+    fn assistant_text_parts_join_with_newline() {
+        let items = vec![Item::AssistantMessage {
+            content: vec![
+                text("a"),
+                ContentPart::Reasoning {
+                    text: "hidden".to_owned(),
+                },
+                text("say \"b\"\nc"),
+            ],
+            agent: None,
+        }];
+        let out = responses_input(&items);
+        assert_eq!(
+            out,
+            json!([{"type": "message", "role": "assistant", "content": "a\nsay \"b\"\nc"}])
+        );
+    }
+
+    #[test]
+    fn empty_assistant_text_keeps_its_tool_calls() {
+        let items = vec![Item::AssistantMessage {
+            content: vec![
+                text(""),
+                ContentPart::ToolUse {
+                    call_id: "c1".to_owned(),
+                    name: "ping".to_owned(),
+                    args: json!({}),
+                },
+            ],
+            agent: None,
+        }];
+        let out = responses_input(&items);
+        assert_eq!(
+            out,
+            json!([{"type": "function_call", "call_id": "c1", "name": "ping", "arguments": "{}"}])
         );
     }
 
@@ -656,7 +695,7 @@ mod responses_tests {
             name: "ping".to_owned(),
             args: serde_json::json!({"x": 1}),
         }];
-        let out = to_responses_input(&items);
+        let out = responses_input(&items);
         assert_eq!(out[0]["type"], "function_call");
         assert_eq!(out[0]["call_id"], "c1");
         assert_eq!(out[0]["name"], "ping");
@@ -691,12 +730,12 @@ mod responses_tests {
                 content: vec![text("news")],
             },
         ];
-        let out = to_responses_input(&items);
+        let out = responses_input(&items);
         assert_eq!(
             out,
             json!([
                 {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "start"}]},
-                {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "calling"}]},
+                {"type": "message", "role": "assistant", "content": "calling"},
                 {"type": "function_call", "call_id": "c1", "name": "ping", "arguments": "{}"},
                 {"type": "function_call_output", "call_id": "c1", "output": "pong"},
                 {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "news"}]},
@@ -710,7 +749,7 @@ mod responses_tests {
             call_id: "c1".to_owned(),
             content: vec![text("42")],
         }];
-        let out = to_responses_input(&items);
+        let out = responses_input(&items);
         assert_eq!(out[0]["type"], "function_call_output");
         assert_eq!(out[0]["call_id"], "c1");
         assert_eq!(out[0]["output"], "42");
@@ -755,6 +794,7 @@ mod tracing_target_tests {
 /// without a warning (SMA-827).
 #[cfg(test)]
 mod provider_data_tests {
+    use super::responses_tests::responses_input;
     use super::*;
     use crate::test_tracing;
 
@@ -845,7 +885,7 @@ mod provider_data_tests {
     #[test]
     fn provider_data_dropped_without_warning() {
         test_tracing::start();
-        let out = to_responses_input(&[
+        let out = responses_input(&[
             Item::UserMessage {
                 content: vec![text("q"), pd()],
             },
