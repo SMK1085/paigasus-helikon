@@ -112,7 +112,9 @@ impl DenyRule {
     /// resolved program equals `program` (operator-, wrapper-, and
     /// `bash -c`-aware). The rule also matches a wrapper that the parser removed,
     /// so a rule for `env` blocks `env FOO=1 make`. A segment with only a wrapper
-    /// has the wrapper as its program. Only matches the `Bash` tool.
+    /// has the wrapper as its program. The text after `&>file` is also read as a
+    /// command, because dash runs it. So a rule for `rm` matches `which &>file rm`.
+    /// Only matches the `Bash` tool.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {
             matcher: Matcher::BashProgram(program.into()),
@@ -223,7 +225,9 @@ impl AllowRule {
     /// command with any other program does not match (fail-closed). Only the
     /// `Bash` tool. v1 does not compose multiple `bash_command` allows across a
     /// single compound command. A rule for a wrapper name, such as `sudo`, matches
-    /// nothing. A rule for `rm` also allows `sudo rm x`.
+    /// nothing. A rule for `rm` also allows `sudo rm x`. The text after `&>file` is
+    /// also read as a command, because dash runs it. So a rule for `ls` matches
+    /// `ls dir &>file` but not `ls &>file dir`.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {
             matcher: AllowMatcher::BashProgram(program.into()),
@@ -628,6 +632,27 @@ mod guard_tests {
         }
     }
 
+    /// dash has no `&>`. It runs the text after the target as a command.
+    #[test]
+    fn command_after_an_ampersand_redirect_matches() {
+        for cmd in [
+            "echo x &>f rm -rf /",
+            "echo x &>>f rm -rf /",
+            "echo x &>|f rm -rf /",
+            "echo x&>f rm -rf /",
+            "echo x &>f bash -c 'rm -rf /'",
+            "bash -c 'echo x &>f rm -rf /'",
+            "echo a &>f echo b &>g rm -rf /",
+            "echo $(a &>f rm -rf /)",
+            "bash -c 'echo x' &>f rm -rf /",
+            "echo x &>log_$(date +%s) rm -rf /",
+            "echo x &>f tee /etc/passwd",
+            "echo x &\\\n>f rm -rf /",
+        ] {
+            assert!(matched(cmd), "command: {cmd:?}");
+        }
+    }
+
     #[test]
     fn clobber_split_keeps_existing_matches() {
         for cmd in [
@@ -694,7 +719,11 @@ mod guard_tests {
     /// The shell does the dangerous part here, and the guard misses it.
     #[test]
     fn clobber_known_missed() {
-        for cmd in ["rm -rf ~/`ls >|f`", "zsh -c 'ls <->|tee /etc/passwd'"] {
+        for cmd in [
+            "rm -rf ~/`ls >|f`",
+            "zsh -c 'ls <->|tee /etc/passwd'",
+            "</dev/null >/etc/passwd A=${x%</x>;*}",
+        ] {
             assert!(!matched(cmd), "command: {cmd:?}");
         }
     }
@@ -1103,6 +1132,24 @@ mod tests {
         assert!(!rm.matches("Bash", &cmd("echo x >|rm")));
         assert!(rm.matches("Bash", &cmd(">|log rm x")));
         assert!(rm.matches("Bash", &cmd("rm&>f x")));
+    }
+
+    #[test]
+    fn program_rules_read_the_command_after_an_ampersand_redirect() {
+        let echo = AllowRule::bash_command("echo");
+        for c in ["echo x &>f rm y", "echo x &>|f rm y", "echo x &>|f sudo -s"] {
+            assert!(!echo.matches("Bash", &cmd(c)), "command: {c}");
+        }
+        assert!(DenyRule::bash_command("rm").matches("Bash", &cmd("echo x &>f rm y")));
+        assert!(DenyRule::bash_command("sudo").matches("Bash", &cmd("echo x &>|f sudo -s")));
+        let make = AllowRule::bash_command("make");
+        for c in [
+            "make &>/dev/null",
+            "make &> build_$(date +%s).log",
+            "make &>/dev/null # quiet",
+        ] {
+            assert!(make.matches("Bash", &cmd(c)), "command: {c}");
+        }
     }
 
     #[test]

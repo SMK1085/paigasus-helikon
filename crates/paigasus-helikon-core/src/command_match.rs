@@ -109,6 +109,20 @@ fn join_continued_lines(command: &str, comments: Comments) -> Cow<'_, str> {
 /// It does not join continued lines, because it returns parts of its input.
 /// [`resolve_command`] and [`resolve_all`] join them first.
 pub fn split_operators(command: &str) -> Vec<&str> {
+    split_on(command, AmpRedirect::Redirect)
+}
+
+/// How `split_on` reads an unquoted `&` directly before a `>`.
+#[derive(Clone, Copy, PartialEq)]
+enum AmpRedirect {
+    /// `&>` is a redirect, as in bash and zsh.
+    Redirect,
+    /// `&` is an operator and the next segment starts at the `>`, as in dash.
+    Operator,
+}
+
+/// The loop of [`split_operators`].
+fn split_on(command: &str, amp: AmpRedirect) -> Vec<&str> {
     let bytes = command.as_bytes();
     let n = bytes.len();
     let mut segments = Vec::new();
@@ -165,7 +179,9 @@ pub fn split_operators(command: &str) -> Vec<&str> {
                     push_segment(command, start, i, &mut segments);
                     i += 2;
                     start = i;
-                } else if after_gt == Some(i) || (i + 1 < n && bytes[i + 1] == b'>') {
+                } else if after_gt == Some(i)
+                    || (amp == AmpRedirect::Redirect && i + 1 < n && bytes[i + 1] == b'>')
+                {
                     i += 1; // part of a redirection (>&, &>)
                 } else {
                     push_segment(command, start, i, &mut segments);
@@ -221,9 +237,9 @@ pub struct Redirect {
     /// The redirection kind.
     pub op: RedirectOp,
     /// The (unquoted) target. Empty for `FdDup`. The target ends at the first
-    /// whitespace, `<` or `>`, at an `&` before a `>`, and at a `)` or backtick that closes a
-    /// substitution or subshell opened before the redirect. One exception: the
-    /// second entry of a redirection is not a parsed target. See
+    /// whitespace, `<` or `>`, at an `&` before a `>`, and at a `)` or backtick
+    /// that closes a substitution or subshell opened before the redirect. One
+    /// exception: the second entry of a redirection is not a parsed target. See
     /// [`ResolvedCommand::redirects`].
     pub target: String,
 }
@@ -270,6 +286,10 @@ pub fn shell_c_payload(cmd: &ResolvedCommand) -> Option<&str> {
 /// Split a compound command and resolve every sub-command, following
 /// `bash -c` / `sh -c` re-entry up to [`MAX_REENTRY_DEPTH`]. For a deny check,
 /// use [`command_names`], which also gives the removed wrappers.
+///
+/// The text after `&>file` is also read as a command, because dash has no `&>`
+/// and runs that text. So `ls &>file dir` gives the programs `ls` and `dir`. A
+/// command can appear more than once, because some text is read in two ways.
 pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
     resolve_all_for_guard(command)
         .into_iter()
@@ -343,17 +363,86 @@ fn resolve_into(command: &str, depth: usize, out: &mut Vec<GuardCommand>) {
 fn resolve_joined(command: &str, depth: usize, out: &mut Vec<GuardCommand>) {
     for seg in split_operators(command) {
         if let Some(cmd) = resolve_segment(seg) {
-            if depth < MAX_REENTRY_DEPTH {
-                if let Some(inner) = shell_c_payload(&cmd.command) {
-                    let inner = inner.to_owned();
-                    out.push(cmd);
-                    resolve_into(&inner, depth + 1, out);
-                    continue;
-                }
-            }
-            out.push(cmd);
+            push_command(cmd, depth, out);
+        }
+        if seg.contains("&>") {
+            resolve_dash_parts(seg, depth, out);
         }
     }
+}
+
+/// Add `cmd`, and then the commands of its `bash -c` payload.
+fn push_command(cmd: GuardCommand, depth: usize, out: &mut Vec<GuardCommand>) {
+    let inner = if depth < MAX_REENTRY_DEPTH {
+        shell_c_payload(&cmd.command).map(str::to_owned)
+    } else {
+        None
+    };
+    out.push(cmd);
+    if let Some(inner) = inner {
+        resolve_into(&inner, depth + 1, out);
+    }
+}
+
+/// Add the commands that only dash runs in `segment`: the ones after each `&>`.
+/// The bash reading already has the first part and all redirects.
+fn resolve_dash_parts(segment: &str, depth: usize, out: &mut Vec<GuardCommand>) {
+    let mut ticks = 0; // unquoted backticks in the parts before
+    for (k, part) in split_on(segment, AmpRedirect::Operator)
+        .into_iter()
+        .enumerate()
+    {
+        let (words, _) = tokenize(part);
+        if k > 0 {
+            let cmd = dash_command(part, &words, ticks % 2 == 1)
+                .and_then(resolve_segment)
+                .filter(GuardCommand::has_program);
+            if let Some(cmd) = cmd {
+                push_command(cmd, depth, out);
+            }
+        }
+        ticks += words
+            .iter()
+            .flat_map(|w| &w.mark_offsets)
+            .filter(|&&m| part.as_bytes()[m] == b'`')
+            .count();
+    }
+}
+
+/// The text of `part` that dash runs as a command. `part` starts at the `>` of
+/// an `&>`, and `words` are its words with the redirect targets.
+///
+/// The text ends at the closer of a substitution that opened before the part.
+/// With `in_backticks`, the first backtick is that closer. When the redirect
+/// target opens a substitution and has a space in it, as in `>b_$(date +%s)`,
+/// the text starts after the word that closes it. Returns `None` when no command
+/// word stays, or when the first one starts a comment.
+fn dash_command<'a>(part: &'a str, words: &[Word], in_backticks: bool) -> Option<&'a str> {
+    let bytes = part.as_bytes();
+    let (mut depth, mut tick_open) = (0usize, false);
+    let mut start = None;
+    let mut end = part.len();
+    'words: for (k, word) in words.iter().enumerate() {
+        for &m in &word.mark_offsets {
+            match bytes[m] {
+                b'(' => depth += 1,
+                b')' if depth > 0 => depth -= 1,
+                b'`' if !in_backticks => tick_open = !tick_open,
+                _ => {
+                    end = m;
+                    break 'words;
+                }
+            }
+        }
+        if start.is_none() && depth == 0 && !tick_open {
+            start = Some(if k == 0 { 0 } else { word.end });
+        }
+    }
+    let start = start?;
+    let first = words
+        .iter()
+        .find(|w| w.start >= start && !w.is_redirect_target)?;
+    (first.start < end && bytes[first.start] != b'#').then(|| &part[start..end])
 }
 
 /// Wrappers stripped from the front of a sub-command before resolving the
@@ -544,10 +633,14 @@ fn is_env_assignment(tok: &str) -> bool {
 }
 
 /// One word of a segment. `marks` are the offsets in `text` of each unquoted
-/// `(`, `)` and backtick.
+/// `(`, `)` and backtick. `start`, `end` and `mark_offsets` are offsets in the
+/// segment, and `mark_offsets[k]` is the place of `marks[k]`.
 struct Word {
     text: String,
     marks: Vec<usize>,
+    start: usize,
+    end: usize,
+    mark_offsets: Vec<usize>,
     is_redirect_target: bool,
 }
 
@@ -575,19 +668,16 @@ fn tokenize(segment: &str) -> (Vec<Word>, Vec<Redirect>) {
         }
         let amp = bytes[i] == b'&' && i + 1 < n && bytes[i + 1] == b'>';
         if amp || (j < n && (bytes[j] == b'>' || bytes[j] == b'<')) {
-            let (redirs, target, next) = parse_redirect(segment, i);
+            let (redirs, target) = parse_redirect(segment, i);
+            i = target.end;
             redirects.extend(redirs);
             words.push(target);
-            i = next;
             continue;
         }
-        let (text, next, marks) = read_word_marked(segment, i);
-        if !text.is_empty() {
-            words.push(Word {
-                text,
-                marks,
-                is_redirect_target: false,
-            });
+        let word = read_word_marked(segment, i);
+        let next = word.end;
+        if !word.text.is_empty() {
+            words.push(word);
         }
         i = if next > i { next } else { i + 1 };
     }
@@ -595,9 +685,9 @@ fn tokenize(segment: &str) -> (Vec<Word>, Vec<Redirect>) {
 }
 
 /// Parse a redirection starting at `start`. Returns the redirects (none for `<`
-/// input redirections, which the guard layer ignores), the target word as it is
-/// in the source, and the next index.
-fn parse_redirect(s: &str, start: usize) -> (Vec<Redirect>, Word, usize) {
+/// input redirections, which the guard layer ignores) and the target word as it
+/// is in the source. The redirection ends at the end of that word.
+fn parse_redirect(s: &str, start: usize) -> (Vec<Redirect>, Word) {
     let bytes = s.as_bytes();
     let mut i = start;
     while i < bytes.len() && bytes[i].is_ascii_digit() {
@@ -608,8 +698,7 @@ fn parse_redirect(s: &str, start: usize) -> (Vec<Redirect>, Word, usize) {
     }
     if bytes.get(i) == Some(&b'<') {
         i += 1;
-        let (word, next) = read_redirect_target(s, i);
-        return (Vec::new(), word, next);
+        return (Vec::new(), read_redirect_target(s, i));
     }
     let mut op = RedirectOp::Out;
     if bytes.get(i) == Some(&b'>') {
@@ -625,7 +714,7 @@ fn parse_redirect(s: &str, start: usize) -> (Vec<Redirect>, Word, usize) {
     if op != RedirectOp::FdDup && bytes.get(i) == Some(&b'|') {
         i += 1; // `>|` and `>>|` write as `>` and `>>`
     }
-    let (word, next) = read_redirect_target(s, i);
+    let word = read_redirect_target(s, i);
     let candidates = closer_candidates(&word.text, &word.marks);
     if op == RedirectOp::FdDup {
         // A descriptor copy has no path. Any other word is a file, as for `>`.
@@ -634,7 +723,7 @@ fn parse_redirect(s: &str, start: usize) -> (Vec<Redirect>, Word, usize) {
                 op,
                 target: String::new(),
             };
-            return (vec![dup], word, next);
+            return (vec![dup], word);
         }
         op = RedirectOp::Out;
     }
@@ -645,25 +734,22 @@ fn parse_redirect(s: &str, start: usize) -> (Vec<Redirect>, Word, usize) {
             target,
         })
         .collect();
-    (redirects, word, next)
+    (redirects, word)
 }
 
 /// Read a redirection target: skip spaces, then read one (possibly quoted) word.
 /// The word can be empty.
-fn read_redirect_target(s: &str, start: usize) -> (Word, usize) {
+fn read_redirect_target(s: &str, start: usize) -> Word {
     let bytes = s.as_bytes();
     let n = bytes.len();
     let mut i = start;
     while i < n && (bytes[i] == b' ' || bytes[i] == b'\t') {
         i += 1;
     }
-    let (text, next, marks) = read_word_marked(s, i);
-    let word = Word {
-        text,
-        marks,
+    Word {
         is_redirect_target: true,
-    };
-    (word, next)
+        ..read_word_marked(s, i)
+    }
 }
 
 /// For each mark, whether it is a `)` with no opener before it in the word.
@@ -743,10 +829,11 @@ fn is_descriptor(word: &str) -> bool {
 }
 
 /// Read one whitespace-delimited word, removing quotes and backslash escapes.
-/// Also return the offsets in the word of each unquoted `(`, `)` and backtick.
-/// Quoted and escaped characters get no mark.
-fn read_word_marked(s: &str, start: usize) -> (String, usize, Vec<usize>) {
+/// Each unquoted `(`, `)` and backtick gets a mark. Quoted and escaped
+/// characters get no mark.
+fn read_word_marked(s: &str, start: usize) -> Word {
     let mut marks = Vec::new();
+    let mut mark_offsets = Vec::new();
     let bytes = s.as_bytes();
     let n = bytes.len();
     let mut i = start;
@@ -789,13 +876,21 @@ fn read_word_marked(s: &str, start: usize) -> (String, usize, Vec<usize>) {
             c => {
                 if matches!(c, b'(' | b')' | b'`') {
                     marks.push(out.len());
+                    mark_offsets.push(i);
                 }
                 out.push(c as char);
                 i += 1;
             }
         }
     }
-    (out, i, marks)
+    Word {
+        text: out,
+        marks,
+        start,
+        end: i,
+        mark_offsets,
+        is_redirect_target: false,
+    }
 }
 
 #[cfg(test)]
@@ -1246,6 +1341,48 @@ mod resolve_all_tests {
     }
 
     #[test]
+    fn an_ampersand_redirect_is_read_both_ways() {
+        let cases: &[(&str, &[&str])] = &[
+            ("echo x &>f rm y", &["echo", "rm"]),
+            ("echo x&>f rm y", &["echo", "rm"]),
+            ("echo x &>>f rm y", &["echo", "rm"]),
+            ("echo x &>|f rm y", &["echo", "rm"]),
+            ("echo x &>f sudo -s", &["echo", "sudo"]),
+            ("echo a &>f b &>g c", &["echo", "b", "c"]),
+            ("echo x &>log_$(date +%s) rm y", &["echo", "rm"]),
+            ("echo $(a &>f rm y) z", &["echo", "rm"]),
+            ("bash -c 'echo x' &>f rm y", &["bash", "echo", "rm"]),
+            ("echo x &>f bash -c 'rm y'", &["echo", "bash", "rm"]),
+            ("echo $(a &>/dev/null) x", &["echo"]),
+            ("echo `a &>/dev/null` x", &["echo"]),
+            ("echo `a &>/dev/null` `b &>/dev/null` x", &["echo"]),
+            ("echo x &>f", &["echo"]),
+            ("echo x &> b_$(date +%s).log", &["echo"]),
+            ("echo x &> b_`date +%s`.log", &["echo"]),
+            ("echo x &>f # quiet", &["echo"]),
+            ("echo x &>f 2>&1 # quiet", &["echo"]),
+            ("grep \"a&>b\" f", &["grep"]),
+            ("echo \\&\\>f rm y", &["echo"]),
+        ];
+        for (cmd, want) in cases {
+            assert_eq!(programs(cmd), *want, "command: {cmd}");
+        }
+        assert_eq!(
+            command_names("echo x &>f sudo rm y"),
+            ["echo", "sudo", "rm"]
+        );
+        assert_eq!(split_operators("cmd &>file x"), ["cmd &>file x"]);
+    }
+
+    #[test]
+    fn many_ampersand_redirects_finish_in_linear_time() {
+        let all = resolve_all(&"a &>f ".repeat(100_000));
+        assert_eq!(all.len(), 100_000);
+        let all = resolve_all(&format!("echo x {}", "&>f ".repeat(100_000)));
+        assert_eq!(all.len(), 1);
+    }
+
+    #[test]
     fn recursion_is_depth_bounded() {
         // Deeply nested -c beyond MAX_REENTRY_DEPTH must terminate (not loop).
         let nested = "bash -c 'bash -c \"bash -c \\\"bash -c rm\\\"\"'";
@@ -1276,6 +1413,7 @@ mod join_tests {
             ("echo \"#\"\\\nb", "echo \"#\"b"),
             ("echo a \\\r\necho b", "echo a \\\r\necho b"),
             ("echo x >\\\n|f", "echo x >|f"),
+            ("echo x &\\\n>f echo y", "echo x &>f echo y"),
             ("echo \"ä\\\nö\" \\\n&& ls", "echo \"äö\" && ls"),
             ("echo a \\", "echo a \\"),
         ];
