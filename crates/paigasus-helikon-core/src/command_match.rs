@@ -414,13 +414,13 @@ fn unpaired_parens(word: &str, marks: &[usize]) -> Vec<bool> {
 /// argument.
 ///
 /// A closer at the end of the word closes a substitution or subshell. It is
-/// not part of the target, so cut it. Repeat while the word ends in a closer.
+/// not part of the candidate, so cut it. Repeat while the word ends in a closer.
 /// A `)` is a closer when it has no opener in the word. Backticks do not nest.
 /// An odd number of them leaves one closer: the last one if it ends the word.
 ///
 /// Text before a closer inside the word can be the start of a longer path, as
-/// in `$(cmd)/path`. So the text before the first closer is also a target.
-/// The cut word is the last target. The guard checks all of them.
+/// in `$(cmd)/path`. So the text before the first closer is also a candidate.
+/// The cut word is the last candidate. The guard checks all of them.
 fn closer_candidates(word: &str, marks: &[usize]) -> Vec<String> {
     let bytes = word.as_bytes();
     let unpaired = unpaired_parens(word, marks);
@@ -634,7 +634,7 @@ mod resolve_tests {
             ("tee ))", &[]),
             ("sudo -u root tee /etc)", &["/etc"]),
             ("A=1 tee /etc)", &["/etc"]),
-            ("bash -c 'echo x \\| tee .env)'", &[".env"]),
+            ("bash -c 'echo x | tee .env)'", &[".env"]),
         ];
         for (cmd, want) in cases {
             assert_eq!(last_candidates(cmd), *want, "command: {cmd}");
@@ -655,7 +655,7 @@ mod resolve_tests {
             "tee ))",
             "sudo -u root tee /etc)",
             "A=1 tee /etc)",
-            "bash -c 'echo x \\| tee .env)'",
+            "bash -c 'echo x | tee .env)'",
             "$(ls a);rm x)",
         ] {
             let guard = resolve_all_for_guard(cmd);
