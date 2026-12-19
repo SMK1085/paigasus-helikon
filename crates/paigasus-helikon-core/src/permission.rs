@@ -112,7 +112,9 @@ impl DenyRule {
     /// resolved program equals `program` (operator-, wrapper-, and
     /// `bash -c`-aware). The rule also matches a wrapper that the parser removed,
     /// so a rule for `env` blocks `env FOO=1 make`. A segment with only a wrapper
-    /// has the wrapper as its program. Only matches the `Bash` tool.
+    /// has the wrapper as its program. The text after `&>file` is also read as a
+    /// command, because dash runs it. So a rule for `rm` matches `which &>file rm`.
+    /// Only matches the `Bash` tool.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {
             matcher: Matcher::BashProgram(program.into()),
@@ -223,7 +225,9 @@ impl AllowRule {
     /// command with any other program does not match (fail-closed). Only the
     /// `Bash` tool. v1 does not compose multiple `bash_command` allows across a
     /// single compound command. A rule for a wrapper name, such as `sudo`, matches
-    /// nothing. A rule for `rm` also allows `sudo rm x`.
+    /// nothing. A rule for `rm` also allows `sudo rm x`. The text after `&>file` is
+    /// also read as a command, because dash runs it. So a rule for `ls` matches
+    /// `ls dir &>file` but not `ls &>file dir`.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {
             matcher: AllowMatcher::BashProgram(program.into()),
@@ -531,6 +535,217 @@ mod guard_tests {
         GuardRule::destructive_defaults()
             .iter()
             .any(|g| g.matches("Bash", &bash))
+    }
+
+    #[test]
+    fn continued_line_is_read_as_one_line() {
+        for cmd in [
+            "cd /x && \\\nrm -rf /",
+            "echo x | \\\ntee /etc/passwd",
+            "rm \\\n-rf /",
+            "r\\\nm -rf /",
+            "sudo \\\n  rm -rf /",
+            "rm -rf \"/\\\n\"",
+            "echo x >\\\n/etc/passwd",
+            "bash -c 'cd x && \\\nrm -rf /'",
+            "bash -c \"rm \\\n-rf /\"",
+            "bash -c \"cd x && \\\\\nrm -rf /\"",
+            "echo a # c\\\nrm -rf /",
+            "# c\\\nrm -rf /",
+            "rm -rf \\\n/",
+            "cd x && \\\r\nrm -rf /",
+            "echo a\\\\\nrm -rf /",
+            "true &\\\n& rm -rf /",
+            "echo a\\\n#b; rm -rf /",
+            "bash -c \"cd x && \\\nrm -rf /\"",
+            "rm -rf build \\\n  /",
+            "echo a # c\\\\\nrm -rf /",
+            "echo $(id -u)#1; echo x | tee \\\n  /etc/hosts",
+            "v=${l%% #*}; rm -rf build \\\n  /",
+            "git commit -m \"$(echo \"fix #12\")\"; rm -rf build \\\n  /",
+        ] {
+            assert!(matched(cmd), "should match: {cmd:?}");
+        }
+    }
+
+    #[test]
+    fn continued_line_without_a_dangerous_command_does_not_match() {
+        for cmd in [
+            "echo rm \\\n-rf /",
+            "echo 'a\\\nrm -rf /'",
+            "echo a \\\nrm -rf /",
+            "bash -c \"echo a \\\nrm -rf /\"",
+            "bash -c \"echo a # c\\\nrm -rf /\"",
+            "make >/dev/null\\\n  2>&1",
+            "cat <<'EOF' >x.sh\ncargo build \\\n  --release\nEOF",
+        ] {
+            assert!(!matched(cmd), "should not match: {cmd:?}");
+        }
+    }
+
+    #[test]
+    fn continued_line_known_limits() {
+        // Here-document text is read as commands, so this matches without need.
+        assert!(matched(
+            "cat <<'EOF'\nRUN a \\\n  | \\\n  tee /etc/apt/x.list\nEOF"
+        ));
+        // A comment inside a substitution is not found, so the guard misses this.
+        assert!(!matched(
+            "bash -c \"$(cat <<'EOF'\n# c\\\nrm -rf /\nEOF\n)\""
+        ));
+    }
+
+    #[test]
+    fn clobber_and_ampersand_redirects_are_writes() {
+        for cmd in [
+            "echo x >|/etc/passwd",
+            "echo x >| /etc/passwd",
+            "echo x 1>|/etc/passwd",
+            "echo x>|.env",
+            ">|/etc/passwd",
+            ">|.env",
+            "FOO=1 >|/etc/passwd",
+            "echo x >>|/etc/passwd",
+            "echo x &>|/etc/passwd",
+            "echo x >&/etc/passwd",
+            "echo x >& /etc/passwd",
+            "echo x 1>&/etc/passwd",
+            "echo x >&\"/etc/passwd\"",
+            "echo x >&.env",
+            ">&/etc/passwd",
+            ">&.env",
+            "bash -c 'echo x >|/etc/passwd'",
+            "bash -c 'echo x >&/etc/passwd'",
+            "(echo x >&/etc/passwd)",
+            "$(echo x >|.env)",
+            "echo \\>& rm -rf /",
+            "rm -rf /&>/dev/null",
+            "rm&>f -rf /",
+            "echo x | tee .env&>f",
+            "tee >|log /etc/passwd",
+            "rm >|log -rf /",
+            ">|log rm -rf /",
+            "</dev/null >/etc/passwd </x>|b",
+            "echo x >\\\n|/etc/passwd",
+        ] {
+            assert!(matched(cmd), "command: {cmd:?}");
+        }
+    }
+
+    /// dash has no `&>`. It runs the text after the target as a command.
+    #[test]
+    fn command_after_an_ampersand_redirect_matches() {
+        for cmd in [
+            "echo x &>f rm -rf /",
+            "echo x &>>f rm -rf /",
+            "echo x &>|f rm -rf /",
+            "echo x&>f rm -rf /",
+            "echo x &>f bash -c 'rm -rf /'",
+            "bash -c 'echo x &>f rm -rf /'",
+            "echo a &>f echo b &>g rm -rf /",
+            "echo $(a &>f rm -rf /)",
+            "bash -c 'echo x' &>f rm -rf /",
+            "echo x &>log_$(date +%s) rm -rf /",
+            "echo x &>f tee /etc/passwd",
+            "echo x &\\\n>f rm -rf /",
+        ] {
+            assert!(matched(cmd), "command: {cmd:?}");
+        }
+    }
+
+    /// In double quotes, the outer shell keeps a `\` before `>` or `/`.
+    #[test]
+    fn escaped_character_in_a_double_quoted_payload_matches() {
+        let missed: Vec<&str> = [
+            r#"bash -c "echo x \>|rm -rf /""#,
+            r#"bash -c "echo \>& rm -rf /""#,
+            r#"bash -c "rm -rf \/""#,
+            r#"bash -c "rm -rf \"/\"""#,
+        ]
+        .into_iter()
+        .filter(|cmd| !matched(cmd))
+        .collect();
+        assert!(missed.is_empty(), "missed: {missed:?}");
+    }
+
+    #[test]
+    fn clobber_split_keeps_existing_matches() {
+        for cmd in [
+            "echo x >|/dev/null | tee /etc/passwd",
+            "echo \\>|tee /etc/passwd",
+            "echo \">\"|tee /etc/passwd",
+            "|tee /etc/passwd",
+            "rm &>f -rf /",
+            "rm -rf / &>/dev/null",
+            "tee &>f /etc/passwd",
+            "echo x &>/etc/passwd",
+        ] {
+            assert!(matched(cmd), "command: {cmd:?}");
+        }
+    }
+
+    #[test]
+    fn descriptor_copies_and_safe_targets_do_not_match() {
+        for cmd in [
+            "cmd 2>&1",
+            "cmd >&2",
+            "cmd >&-",
+            "cmd 2>&1-",
+            ">&2",
+            "(cmd >&2)",
+            "`cmd >&2`",
+            "cat $(cmd 2>&1)/.git/config",
+            "echo x >|/dev/null",
+            ">|/dev/null",
+            "echo x >&/dev/null",
+            ">&/dev/null",
+            "(cmd >&/dev/null)",
+            "echo x >|out.txt",
+            "echo x >&out.txt",
+            "echo x >&$fd",
+            "make &>/dev/null",
+            "echo $(a &>/dev/null) rm -rf /",
+            "echo `a &>/dev/null` rm -rf /",
+            "echo \"x &>f rm -rf /\"",
+            "echo \\&\\>f rm -rf /",
+        ] {
+            assert!(!matched(cmd), "must not match: {cmd:?}");
+        }
+    }
+
+    /// The shell runs only `echo` here. It writes a file with the name `rm`.
+    #[test]
+    fn a_clobber_target_is_not_a_command() {
+        assert!(!matched("echo x >|rm -rf /"));
+    }
+
+    /// These commands write no protected path. They are known limits.
+    #[test]
+    fn clobber_known_unneeded_matches() {
+        for cmd in [
+            "cat <<EOF\nA -->|.env| B\nEOF",
+            "cat <<EOF\n<br>|/etc/x\nEOF",
+            "cat $(cmd >&/dev/null)/x",
+        ] {
+            assert!(matched(cmd), "command: {cmd:?}");
+        }
+    }
+
+    /// The shell does the dangerous part here, and the guard misses it.
+    #[test]
+    fn clobber_known_missed() {
+        for cmd in [
+            "rm -rf ~/`ls >|f`",
+            "zsh -c 'ls <->|tee /etc/passwd'",
+            "</dev/null >/etc/passwd A=${x%</x>;*}",
+            "</dev/null >/etc/passwd >|b A=${x%</x>;*}",
+            "echo x >|>( tee /etc/passwd)",
+            "echo x &>${A#(}f rm -rf /",
+            "echo x &>f rm ${A%)} -rf /",
+            "echo `a | b` &>f rm `x` -rf /",
+        ] {
+            assert!(!matched(cmd), "command: {cmd:?}");
+        }
     }
 
     #[test]
@@ -913,6 +1128,56 @@ mod tests {
 
     fn cmd(c: &str) -> serde_json::Value {
         json!({ "command": c })
+    }
+
+    #[test]
+    fn program_rules_read_a_continued_line() {
+        let echo = AllowRule::bash_command("echo");
+        assert!(echo.matches("Bash", &cmd("echo a && \\\necho b")));
+        assert!(!echo.matches("Bash", &cmd("echo a # c\\\nrm x")));
+        assert!(!echo.matches("Bash", &cmd("echo a # c\\\\\nrm x")));
+        let docker = AllowRule::bash_command("docker");
+        assert!(docker.matches("Bash", &cmd("docker run \\\n  -v a:b \\\n  img")));
+        let rm = DenyRule::bash_command("rm");
+        assert!(rm.matches("Bash", &cmd("cd x && \\\nrm y")));
+        assert!(rm.matches("Bash", &cmd("echo a # c\\\nrm y")));
+    }
+
+    #[test]
+    fn program_rules_read_clobber_and_ampersand_redirects() {
+        let echo = AllowRule::bash_command("echo");
+        assert!(echo.matches("Bash", &cmd("echo x >|out.txt")));
+        assert!(!echo.matches("Bash", &cmd("echo \\>& cat")));
+        let rm = DenyRule::bash_command("rm");
+        assert!(!rm.matches("Bash", &cmd("echo x >|rm")));
+        assert!(rm.matches("Bash", &cmd(">|log rm x")));
+        assert!(rm.matches("Bash", &cmd("rm&>f x")));
+        assert!(rm.matches("Bash", &cmd(r#"bash -c "echo x \>|rm y""#)));
+    }
+
+    #[test]
+    fn program_rules_read_the_command_after_an_ampersand_redirect() {
+        let echo = AllowRule::bash_command("echo");
+        for c in [
+            "echo x &>f rm y",
+            "echo x &>|f rm y",
+            "echo x &>|f sudo -s",
+            "echo id | sudo -s &>f echo x",
+        ] {
+            assert!(!echo.matches("Bash", &cmd(c)), "command: {c}");
+        }
+        assert!(DenyRule::bash_command("rm").matches("Bash", &cmd("echo x &>f rm y")));
+        assert!(DenyRule::bash_command("sudo").matches("Bash", &cmd("echo x &>|f sudo -s")));
+        assert!(DenyRule::bash_command("sudo").matches("Bash", &cmd("sudo -s &>f echo x")));
+        assert!(AllowRule::bash_command("rm").matches("Bash", &cmd("sudo rm x &>f")));
+        let make = AllowRule::bash_command("make");
+        for c in [
+            "make &>/dev/null",
+            "make &> build_$(date +%s).log",
+            "make &>/dev/null # quiet",
+        ] {
+            assert!(make.matches("Bash", &cmd(c)), "command: {c}");
+        }
     }
 
     #[test]
