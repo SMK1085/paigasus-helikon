@@ -3,6 +3,10 @@
 //! All `#[ignore]` so they don't run in CI. Activate locally with
 //! `cargo test -p paigasus-helikon-providers-anthropic -- --ignored`.
 //! Each test no-ops without an API key.
+//!
+//! `ANTHROPIC_THINKING` turns on extended thinking in `agent_with_output_type_finalizes`.
+//! Set it to `enabled` or `adaptive`. Unset or empty means off. With `adaptive`, the test
+//! runs `claude-sonnet-5-5` and `claude-opus-5-5`. With `enabled`, it runs `claude-haiku-4-5`.
 
 use futures_util::StreamExt;
 use paigasus_helikon_core::{
@@ -624,6 +628,21 @@ impl Tool<()> for BalanceTool {
     }
 }
 
+/// The extended thinking setting from `ANTHROPIC_THINKING`.
+///
+/// Unset or empty gives `Disabled`. `enabled` gives a budget of 1024 tokens.
+/// `adaptive` gives `Adaptive`. Any other value panics.
+fn thinking_from_env() -> ExtendedThinking {
+    match std::env::var("ANTHROPIC_THINKING").as_deref() {
+        Err(_) | Ok("") => ExtendedThinking::Disabled,
+        Ok("enabled") => ExtendedThinking::Enabled {
+            budget_tokens: 1024,
+        },
+        Ok("adaptive") => ExtendedThinking::Adaptive,
+        Ok(other) => panic!("ANTHROPIC_THINKING must be enabled or adaptive, got {other:?}"),
+    }
+}
+
 /// SMA-956: a full agent run with an output type works on models that reject
 /// an assistant message prefill. The finalizing turn must end with a user
 /// message. `claude-haiku-4-5` accepts a prefill and is the control.
@@ -636,19 +655,39 @@ async fn agent_with_output_type_finalizes() {
     const WITH_TOOL: &str = "What is my checking account balance?";
     const WITHOUT_TOOL: &str = "My statement shows a balance of 1234.56 USD. \
          Do not call a tool. State the balance in one sentence.";
+    const WITHOUT_TOOL_THINKING: &str = "My account opened with 1000.00 USD. \
+         Then these bookings came in: +410.10, -87.54, -88.00. Do not call a tool. \
+         What is the balance now? Think step by step, then answer in one sentence.";
+    let thinking = thinking_from_env();
+    let thinking_on = thinking != ExtendedThinking::Disabled;
+    let models: &[&str] = match thinking {
+        ExtendedThinking::Disabled => &[
+            "claude-haiku-4-5",
+            "claude-sonnet-4-6",
+            "claude-sonnet-5-5",
+            "claude-opus-5-5",
+        ],
+        ExtendedThinking::Adaptive => &["claude-sonnet-5-5", "claude-opus-5-5"],
+        _ => &["claude-haiku-4-5"],
+    };
+    let without_tool = if thinking_on {
+        WITHOUT_TOOL_THINKING
+    } else {
+        WITHOUT_TOOL
+    };
     let mut failures: Vec<String> = Vec::new();
-    for model_id in [
-        "claude-haiku-4-5",
-        "claude-sonnet-4-6",
-        "claude-sonnet-5-5",
-        "claude-opus-5-5",
-    ] {
-        for (prompt, wants_tool) in [(WITH_TOOL, true), (WITHOUT_TOOL, false)] {
+    for &model_id in models {
+        for (prompt, wants_tool) in [(WITH_TOOL, true), (without_tool, false)] {
             let mut settings = ModelSettings::new();
-            settings.max_output_tokens = Some(1024);
+            settings.max_output_tokens = Some(if thinking_on { 4096 } else { 1024 });
             let agent = LlmAgent::builder::<()>()
                 .name("balance")
-                .model(AnthropicModel::messages(model_id).build().unwrap())
+                .model(
+                    AnthropicModel::messages(model_id)
+                        .extended_thinking(thinking)
+                        .build()
+                        .unwrap(),
+                )
                 .instructions("You answer questions about a bank account.")
                 .model_settings(settings)
                 .tool(BalanceTool {
@@ -668,6 +707,8 @@ async fn agent_with_output_type_finalizes() {
             let mut turns = 0;
             let mut tool_results = 0;
             let mut last = String::new();
+            // The parts of every text answer, in order.
+            let mut answers: Vec<Vec<ContentPart>> = Vec::new();
             let mut problem: Option<String> = None;
             for ev in &events {
                 match ev {
@@ -678,6 +719,7 @@ async fn agent_with_output_type_finalizes() {
                     AgentEvent::MessageOutput {
                         item: Item::AssistantMessage { content, .. },
                     } => {
+                        answers.push(content.clone());
                         last = content
                             .iter()
                             .filter_map(|p| match p {
@@ -689,6 +731,14 @@ async fn agent_with_output_type_finalizes() {
                     _ => {}
                 }
             }
+            // The text answer is the message before the finalizing output.
+            let reasoning = answers.len() >= 2
+                && answers[answers.len() - 2].iter().any(|p| {
+                    matches!(
+                        p,
+                        ContentPart::ProviderData { .. } | ContentPart::Reasoning { .. }
+                    )
+                });
             let problem = problem.or_else(|| match serde_json::from_str::<AccountBalance>(&last) {
                 Ok(b) if (b.amount - 1234.56).abs() < 1e-9 && b.currency == "USD" => None,
                 other => Some(format!("wrong output {other:?} from {last:?}")),
@@ -699,7 +749,7 @@ async fn agent_with_output_type_finalizes() {
             });
             println!(
                 "[live] SMA-956 {model_id} wants_tool={wants_tool} turns={turns} \
-                 tool_results={tool_results}: {}",
+                 tool_results={tool_results} reasoning={reasoning}: {}",
                 problem.as_deref().unwrap_or("ok")
             );
             if let Some(p) = problem {

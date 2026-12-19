@@ -8,8 +8,9 @@
 
 use futures_util::StreamExt;
 use paigasus_helikon_core::{
-    CancellationToken, ContentPart, Item, Model, ModelEvent, ModelRequest, ModelSettings,
-    ResponseFormat, ToolChoice, ToolDef,
+    Agent, AgentEvent, AgentInput, CancellationToken, ContentPart, Item, LlmAgent, Model,
+    ModelEvent, ModelRequest, ModelSettings, ResponseFormat, RunContext, Tool, ToolChoice,
+    ToolContext, ToolDef, ToolError, ToolOutput,
 };
 use paigasus_helikon_providers_openai::OpenAiModel;
 
@@ -226,4 +227,116 @@ async fn streaming_round_trip() {
         "expected multiple TokenDelta events, got {deltas}"
     );
     assert_eq!(finishes, 1, "expected exactly one Finish event");
+}
+
+/// The typed final output of the agent test (SMA-956).
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct AccountBalance {
+    amount: f64,
+    currency: String,
+}
+
+/// A tool that always returns the same balance.
+struct BalanceTool {
+    schema: serde_json::Value,
+}
+
+#[async_trait::async_trait]
+impl Tool<()> for BalanceTool {
+    fn name(&self) -> &str {
+        "get_balance"
+    }
+    fn description(&self) -> &str {
+        "Get the current balance of the user's checking account"
+    }
+    fn schema(&self) -> &serde_json::Value {
+        &self.schema
+    }
+    async fn invoke(
+        &self,
+        _ctx: &ToolContext<()>,
+        _args: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        Ok(ToolOutput::new(serde_json::json!("1234.56 USD")))
+    }
+}
+
+/// SMA-956: a full agent run with an output type ends the finalizing turn with
+/// a user message. Both OpenAI wire formats must accept it.
+#[tokio::test]
+#[ignore]
+async fn agent_with_output_type_finalizes() {
+    if !key_set() {
+        return;
+    }
+    const WITH_TOOL: &str = "What is my checking account balance?";
+    const WITHOUT_TOOL: &str = "My statement shows a balance of 1234.56 USD. \
+         Do not call a tool. State the balance in one sentence.";
+    let mut failures: Vec<String> = Vec::new();
+    for api in ["chat", "responses"] {
+        for (prompt, wants_tool) in [(WITH_TOOL, true), (WITHOUT_TOOL, false)] {
+            let model = if api == "chat" {
+                OpenAiModel::chat("gpt-4o-mini").build().unwrap()
+            } else {
+                OpenAiModel::responses("gpt-4o-mini").build().unwrap()
+            };
+            let agent = LlmAgent::builder::<()>()
+                .name("balance")
+                .model(model)
+                .instructions("You answer questions about a bank account.")
+                .tool(BalanceTool {
+                    schema: serde_json::json!({"type": "object", "properties": {}}),
+                })
+                .output_type::<AccountBalance>()
+                .build();
+            let events: Vec<AgentEvent> = agent
+                .run(
+                    RunContext::ephemeral(()),
+                    AgentInput::from_user_text(prompt),
+                )
+                .await
+                .expect("run starts")
+                .collect()
+                .await;
+            let mut turns = 0;
+            let mut tool_results = 0;
+            let mut last = String::new();
+            let mut problem: Option<String> = None;
+            for ev in &events {
+                match ev {
+                    AgentEvent::RunFailed { error } => problem = Some(error.clone()),
+                    AgentEvent::RepairStarted { .. } => problem = Some(format!("repair: {last}")),
+                    AgentEvent::TurnStarted { .. } => turns += 1,
+                    AgentEvent::ToolOutputItem { .. } => tool_results += 1,
+                    AgentEvent::MessageOutput {
+                        item: Item::AssistantMessage { content, .. },
+                    } => {
+                        last = content
+                            .iter()
+                            .filter_map(|p| match p {
+                                ContentPart::Text { text } => Some(text.as_str()),
+                                _ => None,
+                            })
+                            .collect();
+                    }
+                    _ => {}
+                }
+            }
+            let problem = problem.or_else(|| match serde_json::from_str::<AccountBalance>(&last) {
+                Ok(b) if (b.amount - 1234.56).abs() < 1e-9 && b.currency == "USD" => None,
+                other => Some(format!("wrong output {other:?} from {last:?}")),
+            });
+            let problem =
+                problem.or_else(|| (turns < 2).then(|| format!("too few turns: turns={turns}")));
+            println!(
+                "[live] SMA-956 openai-{api} wants_tool={wants_tool} turns={turns} \
+                 tool_results={tool_results}: {}",
+                problem.as_deref().unwrap_or("ok")
+            );
+            if let Some(p) = problem {
+                failures.push(format!("{api} wants_tool={wants_tool}: {p}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }

@@ -982,6 +982,8 @@ async fn run_balance_agent(model_id: &str, prompt: &str) -> usize {
     let mut tool_results = 0;
     let mut turns = 0;
     let mut texts: Vec<String> = Vec::new();
+    // The parts of every text answer, in order.
+    let mut answers: Vec<Vec<ContentPart>> = Vec::new();
     for ev in &events {
         match ev {
             AgentEvent::RunFailed { error } => panic!("{model_id}: the run failed: {error}"),
@@ -992,19 +994,33 @@ async fn run_balance_agent(model_id: &str, prompt: &str) -> usize {
             AgentEvent::ToolOutputItem { .. } => tool_results += 1,
             AgentEvent::MessageOutput {
                 item: Item::AssistantMessage { content, .. },
-            } => texts.push(
-                content
-                    .iter()
-                    .filter_map(|p| match p {
-                        ContentPart::Text { text } => Some(text.as_str()),
-                        _ => None,
-                    })
-                    .collect(),
-            ),
+            } => {
+                answers.push(content.clone());
+                texts.push(
+                    content
+                        .iter()
+                        .filter_map(|p| match p {
+                            ContentPart::Text { text } => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .collect(),
+                );
+            }
             _ => {}
         }
     }
-    eprintln!("[live] SMA-956 {model_id}: turns={turns} tool_results={tool_results} {texts:?}");
+    // The text answer is the message before the finalizing output.
+    let reasoning = answers.len() >= 2
+        && answers[answers.len() - 2].iter().any(|p| {
+            matches!(
+                p,
+                ContentPart::ProviderData { .. } | ContentPart::Reasoning { .. }
+            )
+        });
+    eprintln!(
+        "[live] SMA-956 {model_id}: turns={turns} tool_results={tool_results} \
+         reasoning={reasoning} {texts:?}"
+    );
     assert!(turns >= 2, "the finalizing turn must run after a text turn");
     let last = texts.last().expect("a final message");
     let balance: AccountBalance = serde_json::from_str(last)
@@ -1033,12 +1049,15 @@ async fn agent_with_output_type_without_tool_round() {
     let Some(model_id) = skip_if_missing_env() else {
         return;
     };
-    let results = run_balance_agent(
-        &model_id,
+    let prompt = if thinking_from_env() == ExtendedThinking::Disabled {
         "My statement shows a balance of 1234.56 USD. Do not call a tool. \
-         State the balance in one sentence.",
-    )
-    .await;
+         State the balance in one sentence."
+    } else {
+        "My account opened with 1000.00 USD. Then these bookings came in: \
+         +410.10, -87.54, -88.00. Do not call a tool. What is the balance now? \
+         Think step by step, then answer in one sentence."
+    };
+    let results = run_balance_agent(&model_id, prompt).await;
     assert_eq!(results, 0, "the model must not call a tool");
 }
 
