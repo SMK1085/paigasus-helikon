@@ -10,9 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Upgrade notes
 
 - After a text answer, the finalizing request of an agent with an output type now ends with a user message. The message asks for the final answer as JSON. It gives the name of the schema. The text is: ``Give your final answer as a JSON value that matches the `{name}` schema. Reply with ONLY the JSON value — no prose, no code fences.`` Before, the request ended with the assistant answer. The transition returns the message in `conversation_appends`.
-- Every provider sends the extra user message. The `Start` to `Finalizing` request, the repair request and the provider code do not change. On Gemini, this request no longer needs the "Continue." turn that the translator adds after a model turn.
-- Some models rejected the old request, because it ended with an assistant message. These models now work: Claude Sonnet 4.6, Sonnet 5.5 and Opus 5.5, and Devstral 2 on Bedrock.
-- On Anthropic and Bedrock, the model now gets the reasoning blocks of its text answer on the finalizing turn. Before, these providers did not send them, because the answer was the last message.
+- Every provider gets the extra user message. The OpenAI Responses backend still fails on this turn, as before, because it rejects a history that holds an assistant text. The `Start` to `Finalizing` request, the repair request and the provider code do not change. On Gemini, this request no longer needs the "Continue." turn that the translator adds after a model turn.
+- Some models rejected the old request, because it ended with an assistant message. These models now work: Claude Sonnet 4.6 (Anthropic API), Sonnet 5.5 and Opus 5.5 (Anthropic API and Bedrock), and Devstral 2 (Bedrock).
+- With extended thinking on, the Anthropic and Bedrock providers now send the reasoning blocks of the text answer on the finalizing turn. Before, they did not send them, because the answer was the last message. With `Adaptive`, the API can drop these blocks, because this turn has no agent tools.
+- On Anthropic, a cache marker on the last message is now on the finalizing message, which the session does not store. A later run of the same session cannot read that cache entry.
 - A custom driver must apply `conversation_appends`. The contract of `TransitionOutcome` already says this. A driver that ignores it sends a repair request with two assistant messages in a row.
 - The change does not break replay on Temporal. The number and the order of the activities stay the same.
 - `Runner::resume` after a failed finalizing call still ends with an assistant message. The finalizing message is not stored in the session. Start a run with a new user message instead.

@@ -127,6 +127,10 @@ path get it. The repair turn already sends a similar text on both paths.
 - **Gemini.** The finalizing request now ends with the finalizing message and
   not with "Continue.". The "Continue." rule stays for callers that send a
   trailing model turn.
+- **Anthropic prompt cache.** `CacheStrategy::LastTurn` now marks the
+  finalizing message. The session does not store it, so a later run of the same
+  session cannot read that cache entry. This comes from the code. It is not
+  measured.
 - **Models that accepted the old request.** They get one more user message. A
   model that treated the answer as a prefill no longer continues that answer.
 
@@ -212,6 +216,8 @@ history has no reasoning blocks. The live agent tests cover both.
 ## 8. Live results with the fix (2026-12-19)
 
 Each run is a full `LlmAgent` run. A needed repair turn counts as a failure.
+Half of the runs in each row have a tool round and half have none. The Gemini
+test is the exception: it covers only the case after a tool round.
 
 | Provider | Model | Thinking | Passed |
 |---|---|---|---|
@@ -233,11 +239,15 @@ Each run is a full `LlmAgent` run. A needed repair turn counts as a failure.
 Reasoning replay on the finalizing turn: the runs without a tool round had a
 reasoning block in the answer on Opus 5.5 and Haiku 4.5, on both providers. All
 of them passed. Sonnet 5.5 gave no reasoning block in any run, so it is not
-proved for that model.
+proved for that model. The runs show that the API accepts the request. They do
+not show that the model got the reasoning: with `Adaptive`, the API can drop the
+blocks, because the finalizing turn has no agent tools.
 
 OpenAI Responses fails in the same way on the code of `main` (0 of 4). The
 cause is not the finalizing message. `backend/responses.rs` parses the request
 into `async-openai` types, and these types require `id`, `status` and
 `annotations` on an assistant text. So this backend rejects each history that
-holds an assistant text, before it sends the request. The API itself accepts
-the shape. This is a separate defect and is out of scope here.
+holds an assistant text, before it sends the request. A direct `curl` request
+to `/v1/responses` with the same assistant item got a complete answer, so the
+API accepts the shape. The committed test covers only Chat. The Responses
+numbers come from a first version of that test. This is a separate defect and is out of scope here.
