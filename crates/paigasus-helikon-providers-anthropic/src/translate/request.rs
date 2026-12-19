@@ -3149,6 +3149,27 @@ mod thinking_round_trip_tests {
         assert_eq!(out, json!([utext("q"), amsg(vec![wtext("a"), tu("t1")])]));
     }
 
+    /// SMA-956: the finalizing request ends with a user message, so the
+    /// answer is not the last message and keeps its thinking block.
+    #[test]
+    fn finalizing_shape_sends_the_thinking_of_the_answer() {
+        let finalizing = "Give your final answer as a JSON value that matches the `Answer` schema. Reply with ONLY the JSON value — no prose, no code fences.";
+        let items = vec![
+            user("q"),
+            call("t1"),
+            result("t1"),
+            asst(vec![text("a"), thinking(0, "r", "SIG_FAKE_1"), text_pos(1)]),
+            user(finalizing),
+        ];
+        let out = messages(&items);
+        let list = out.as_array().unwrap();
+        assert_eq!(
+            list[list.len() - 2],
+            amsg(vec![wthinking("r", "SIG_FAKE_1"), wtext("a")])
+        );
+        assert_eq!(list[list.len() - 1], utext(finalizing));
+    }
+
     /// Stage 5 review: thinking-only item A gets its call, then thinking-only
     /// item B ends the history. B goes back, so A is the last assistant
     /// message again. A must then count as empty too, so that its call joins
