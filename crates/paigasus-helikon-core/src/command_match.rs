@@ -214,6 +214,8 @@ pub fn resolve_command(segment: &str) -> Option<ResolvedCommand> {
 
 fn resolve_segment(segment: &str) -> Option<GuardCommand> {
     let (mut words, redirects) = tokenize(segment);
+    let enclosed_arg = text_before_enclosing_closer(&words);
+    words.retain(|w| !w.is_redirect_target);
     loop {
         let first = &words.first()?.text;
         if is_env_assignment(first) {
@@ -263,7 +265,6 @@ fn resolve_segment(segment: &str) -> Option<GuardCommand> {
         .iter()
         .map(|w| closer_candidates(&w.text, &w.marks))
         .collect();
-    let enclosed_arg = text_before_enclosing_closer(&words);
     Some(GuardCommand {
         command: ResolvedCommand {
             program,
@@ -276,13 +277,19 @@ fn resolve_segment(segment: &str) -> Option<GuardCommand> {
 }
 
 /// The text before the closer that ends the command itself, as `/` in
-/// `(cd x; rm -rf /)2>&1`. Such a closer has no opener in any argument, so the
+/// `(cd x; rm -rf /)2>&1`. Such a closer has no opener in the segment, so the
 /// `)` in `rm -rf $(realpath ~)/x` is not one. Backticks do not nest. When
-/// their number in all arguments is odd, the first one ends the command.
-/// Returns `None` when there is no such closer, or no text before it.
-fn text_before_enclosing_closer(args: &[Word]) -> Option<String> {
+/// their number in the segment is odd, the first one is taken as the closer.
+/// This is wrong when an operator in the backticks split the pair, as in
+/// `` rm -rf ~/`ls | head -1` ``.
+///
+/// `words` must include the redirect targets, because they can hold one side of
+/// a pair, as in `$(ls 2>/dev/null)`. Returns `None` when there is no such
+/// closer, when it has no text before it, or when it is in a redirect target.
+fn text_before_enclosing_closer(words: &[Word]) -> Option<String> {
     let marks = || {
-        args.iter()
+        words
+            .iter()
             .flat_map(|w| w.marks.iter().map(move |&m| (w, m, w.text.as_bytes()[m])))
     };
     let odd_ticks = marks().filter(|&(_, _, c)| c == b'`').count() % 2 == 1;
@@ -301,7 +308,7 @@ fn text_before_enclosing_closer(args: &[Word]) -> Option<String> {
             _ => odd_ticks,
         };
         if ends_command {
-            return (mark > 0).then(|| word.text[..mark].to_string());
+            return (mark > 0 && !word.is_redirect_target).then(|| word.text[..mark].to_string());
         }
     }
     None
@@ -325,11 +332,13 @@ fn is_env_assignment(tok: &str) -> bool {
 struct Word {
     text: String,
     marks: Vec<usize>,
+    is_redirect_target: bool,
 }
 
 /// Split a single segment into words and redirections, quote-aware.
 /// ASCII-pragmatic: multibyte content only ever appears inside quoted args,
-/// which never affect program/redirect detection.
+/// which never affect program/redirect detection. The words include the redirect
+/// targets, in source order and with `is_redirect_target` set.
 fn tokenize(segment: &str) -> (Vec<Word>, Vec<Redirect>) {
     let bytes = segment.as_bytes();
     let n = bytes.len();
@@ -350,14 +359,19 @@ fn tokenize(segment: &str) -> (Vec<Word>, Vec<Redirect>) {
         }
         let amp = bytes[i] == b'&' && i + 1 < n && bytes[i + 1] == b'>';
         if amp || (j < n && (bytes[j] == b'>' || bytes[j] == b'<')) {
-            let (redirs, next) = parse_redirect(segment, i);
+            let (redirs, target, next) = parse_redirect(segment, i);
             redirects.extend(redirs);
+            words.push(target);
             i = next;
             continue;
         }
         let (text, next, marks) = read_word_marked(segment, i);
         if !text.is_empty() {
-            words.push(Word { text, marks });
+            words.push(Word {
+                text,
+                marks,
+                is_redirect_target: false,
+            });
         }
         i = if next > i { next } else { i + 1 };
     }
@@ -365,8 +379,9 @@ fn tokenize(segment: &str) -> (Vec<Word>, Vec<Redirect>) {
 }
 
 /// Parse a redirection starting at `start`. Returns the redirects (none for `<`
-/// input redirections, which the guard layer ignores) and the next index.
-fn parse_redirect(s: &str, start: usize) -> (Vec<Redirect>, usize) {
+/// input redirections, which the guard layer ignores), the target word as it is
+/// in the source, and the next index.
+fn parse_redirect(s: &str, start: usize) -> (Vec<Redirect>, Word, usize) {
     let bytes = s.as_bytes();
     let mut i = start;
     while i < bytes.len() && bytes[i].is_ascii_digit() {
@@ -377,8 +392,8 @@ fn parse_redirect(s: &str, start: usize) -> (Vec<Redirect>, usize) {
     }
     if bytes.get(i) == Some(&b'<') {
         i += 1;
-        let (_t, next) = read_redirect_target(s, i);
-        return (Vec::new(), next);
+        let (word, next) = read_redirect_target(s, i);
+        return (Vec::new(), word, next);
     }
     let mut op = RedirectOp::Out;
     if bytes.get(i) == Some(&b'>') {
@@ -392,37 +407,43 @@ fn parse_redirect(s: &str, start: usize) -> (Vec<Redirect>, usize) {
         }
     }
     if op == RedirectOp::FdDup {
-        let (_t, next) = read_redirect_target(s, i);
+        let (word, next) = read_redirect_target(s, i);
         return (
             vec![Redirect {
                 op,
                 target: String::new(),
             }],
+            word,
             next,
         );
     }
-    let (targets, next) = read_redirect_target(s, i);
-    let redirects = targets
+    let (word, next) = read_redirect_target(s, i);
+    let redirects = closer_candidates(&word.text, &word.marks)
         .into_iter()
         .map(|target| Redirect {
             op: op.clone(),
             target,
         })
         .collect();
-    (redirects, next)
+    (redirects, word, next)
 }
 
 /// Read a redirection target: skip spaces, then read one (possibly quoted) word.
-/// The word can give no target, one target or two. See [`closer_candidates`].
-fn read_redirect_target(s: &str, start: usize) -> (Vec<String>, usize) {
+/// The word can be empty.
+fn read_redirect_target(s: &str, start: usize) -> (Word, usize) {
     let bytes = s.as_bytes();
     let n = bytes.len();
     let mut i = start;
     while i < n && (bytes[i] == b' ' || bytes[i] == b'\t') {
         i += 1;
     }
-    let (word, next, marks) = read_word_marked(s, i);
-    (closer_candidates(&word, &marks), next)
+    let (text, next, marks) = read_word_marked(s, i);
+    let word = Word {
+        text,
+        marks,
+        is_redirect_target: true,
+    };
+    (word, next)
 }
 
 /// For each mark, whether it is a `)` with no opener before it in the word.

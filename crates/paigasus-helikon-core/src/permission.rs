@@ -560,6 +560,9 @@ mod guard_tests {
             "echo $(true; rm -rf /)done",
             "echo `true; rm -rf ~`.",
             "echo `true; rm -rf ~`/`date`",
+            "(cd x; rm -rf $(ls 2>/dev/null) /)2>&1",
+            "(cd x; rm -rf $(cat < list) /)2>&1",
+            "(cd x; rm -rf `ls 2>/dev/null` /)2>&1",
         ] {
             assert!(matched(cmd), "command: {cmd}");
         }
@@ -579,6 +582,10 @@ mod guard_tests {
             "(cd x; rm -rf \"/)2\")",
             "(cd x; rm -rf $(realpath ~)/.cache/x)2>&1",
             "rm -rf $(echo $HOME)/build",
+            "rm -rf ~/`git rev-parse --short HEAD 2>/dev/null`",
+            "rm -rf /`readlink foo 2>/dev/null`",
+            "rm -rf ~/`cat < name.txt`",
+            "rm -rf ~/`ls 2>&1`",
         ] {
             assert!(!matched(cmd), "command: {cmd}");
         }

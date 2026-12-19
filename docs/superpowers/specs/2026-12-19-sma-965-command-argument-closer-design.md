@@ -94,10 +94,12 @@ that `rm -rf $(echo /)*` is still missed, as today.
 It also reads the text before the closer that ends the `rm` command itself, as `/`
 in `(cd x; rm -rf /)2>&1`. Sven added this during the PR review. The rule:
 
-- A `)` ends the command when no argument of the command has its opener. So the `)`
-  in `rm -rf $(realpath ~)/.cache/x` does not.
-- When the number of backticks in all arguments is odd, the first one ends the
-  command.
+- A `)` ends the command when the segment does not have its opener. So the `)` in
+  `rm -rf $(realpath ~)/.cache/x` does not.
+- When the number of backticks in the segment is odd, the first one is taken as the
+  closer. This is wrong when an operator splits a pair (see the limits).
+- Redirect targets count too, because they can hold one side of a pair, as in
+  `(cd x; rm -rf $(ls 2>/dev/null) /)2>&1`.
 - The text is an addition to the last candidates, so no match is lost.
 
 ### Which matches change
@@ -134,6 +136,9 @@ An extra question is the safe result. Note that `Ask` becomes a deny when no
 - Text joined to a closer still asks: `(echo x | tee /dev/null)2>&1`.
 - The operator split can leave one backtick of a pair. So
   `` rm -rf ~/`ls | head -1` `` asks without need. Before this change it did not.
+  For the same reason `` echo `true; rm -rf ~`/`date | cut -c1` `` is missed.
+- An operator in an earlier substitution hides the arguments after it:
+  `(cd x; rm -rf $(ls | head) /)` is missed, as today.
 - The backtick limits of SMA-964 apply: a closing and an opening backtick in one
   word look like a pair, and an escaped nested closer stays in the word.
 - A substitution in double quotes is one word and is not inspected.
