@@ -154,11 +154,11 @@ Expected: all pass. They protect the current results.
 
 1. Add `has_program` (`!self.command.program.is_empty()`) and `into_public` to `GuardCommand`. `resolve_command` uses `and_then(GuardCommand::into_public)`, and `resolve_all` uses `filter_map(GuardCommand::into_public)`.
 2. In `resolve_segment`, replace the two exits with one. When no word remains, return `None` if `redirects` is empty or the segment is a markup line. If not, return a `GuardCommand` with an empty program, no args, no candidates, the redirects, and `enclosed_arg: None`.
-3. The markup rule is true when the trimmed segment starts with `<` and ends with `>`, and the text of the last word of `tokenize` is empty. Read the last word before `words.retain(…)` removes the redirect targets.
+3. The markup rule is true when the trimmed segment starts with `<` and ends with `>`, the text after its last `</` has no `/`, space or tab (the line ends with a closing tag), and the text of the last word of `tokenize` is empty. Read the last word before `words.retain(…)` removes the redirect targets.
 4. Doc comments:
    - `GuardCommand`: an empty `program` means that the segment has redirects but no command word. A real program is never empty, because `tokenize` drops empty words.
    - `resolve_command`: returns `None` for a segment without a program.
-   - The markup rule: why it exists (a here-document line such as `<string>/usr/bin/python3</string>`), that the shell rejects such a line, and the `>|` exception from the spec.
+   - The markup rule: why it exists (a here-document line such as `<string>/usr/bin/python3</string>`), and why the line must end with a closing tag.
 
 - [ ] **Step 6: Run the tests and the gates**
 

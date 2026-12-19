@@ -95,15 +95,17 @@ The ticket requires the current results, so this is a proposed follow-up ticket.
    all of these are true:
    - It starts with `<`.
    - It ends with `>`.
-   - It has a closing tag `</` after its start.
+   - It ends with a closing tag: the text after the last `</` has no `/`, space or
+     tab.
    - Its last word is an empty redirect target.
 
    The closing tag is required. The operator split can cut a command that writes,
-   so that it ends with `>`. Examples are `</dev/null >/etc/passwd >|b` and
-   `</dev/null >/etc/passwd A=${x%>;*}`. Such a command has no closing tag, so it
-   still matches. The last condition keeps `</dev/null >/etc/passwd >""`, which
-   does write. A command with a second `</path` before such a cut is still
-   missed.
+   so that it ends with `>`. Examples are `</dev/null >/etc/passwd >|b`,
+   `</dev/null >/etc/passwd </dev/null >|b` and
+   `</dev/null >/etc/passwd A=${x%>;*}`. Such a command does not end with a closing
+   tag, so it still matches. The last condition keeps
+   `</dev/null >/etc/passwd >""`, which does write. One contrived form is still
+   missed: `</dev/null >/etc/passwd </x>|b`.
 
 The `bash -c` re-entry needs no change. The inner command takes the same path.
 
@@ -119,6 +121,8 @@ one.
 - **New and correct:** the commands in "Intent", `A=$(date >/etc/passwd)` and
   `env >.env`. `env` is a wrapper for the parser, so a line with only `env` has no
   command word. This can be a usual command, and it starts to ask.
+- **New and correct:** `bash -c '>/dev/tcp/localhost/80'`, a usual port probe. It
+  starts to ask, as the form with `echo >` does today.
 - **New without need:** a here-document line that starts with `>` and a protected
   path, for example a Markdown quote `> .env`. The operator split treats each line
   of a here-document as a command. A quote with more text, such as
@@ -131,6 +135,8 @@ one.
 - **New without need:** markup that rule 5 does not cover, for example
   `BASE=<root>/usr/share`, or a line without a closing tag, such as
   `<br>/etc/x<br>`.
+- **New without need:** a here-document line with an HTML entity, for example
+  `<a href="x">/etc/foo&amp;bar</a>`. The operator split cuts it at `&`.
 
 An extra question is the safe result. `Ask` becomes a deny when no
 `ApprovalHandler` is set.
@@ -159,8 +165,10 @@ Guard tests in `permission.rs`:
   `>/dev/null >/etc/passwd`, `env >.env`, `A=$(date >/etc/passwd)`,
   `</dev/null >/etc/passwd`, `</dev/null >/etc/passwd >""`,
   `</dev/null >/etc/passwd A=${x%>;*}`, `</dev/null >/etc/passwd >` with a CR byte,
-  `</dev/null >/etc/passwd env -u # >`, `</dev/null >/etc/passwd >|b` and
-  `>/etc/passwd <<EOF`.
+  `</dev/null >/etc/passwd env -u # >`, `</dev/null >/etc/passwd >|b`,
+  `</dev/null >/etc/passwd </dev/null >|b`, `</dev/null >/etc/passwd </dev/null >`
+  with a CR byte, `</dev/null >/etc/passwd </dev/null env -u # >`,
+  `</dev/null >/etc/passwd A="</" >|b` and `>/etc/passwd <<EOF`.
 - **Must match as today:** `echo x >/etc/passwd`.
 - **Must not match:** `>/dev/null`, `FOO=1 2>/dev/null`, `ls; >/dev/null`,
   `>out.txt`, `</etc/passwd`, `>&2`, `FOO=1`, `sudo`, `A=$(cmd 2>/dev/null)`

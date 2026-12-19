@@ -552,6 +552,10 @@ mod guard_tests {
             "</dev/null >/etc/passwd >\r",
             "</dev/null >/etc/passwd env -u # >",
             "</dev/null >/etc/passwd >|b",
+            "</dev/null >/etc/passwd </dev/null >|b",
+            "</dev/null >/etc/passwd </dev/null >\r",
+            "</dev/null >/etc/passwd </dev/null env -u # >",
+            "</dev/null >/etc/passwd A=\"</\" >|b",
             "echo x >/etc/passwd", // matched before this change also
         ] {
             assert!(matched(cmd), "command: {cmd}");
