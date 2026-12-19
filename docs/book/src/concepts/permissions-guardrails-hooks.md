@@ -342,8 +342,11 @@ The v1 Bash guard and deny-matching are pragmatic, not based on a full POSIX she
 - **`rm -rf <protected-prefix>`** — only `/` (root) and `~` (home directory) are guarded against recursive removal. Subtrees such as `/etc` or `/usr` are protected only against writes, not `rm -rf`.
 - **Relative redirect targets** such as `> ../../etc/passwd` are not canonicalized; only absolute protected paths are matched on the write-guard.
 - **Redaction limitations:** only the first `KEY=`/`KEY:` occurrence per line is processed; value-scan matching is case-sensitive; key-name matching requires underscore form (`X_API_KEY`, not `X-API-KEY`) and does not scan JSON object keys.
-- **`>|` and `>&file` are not matched as writes.**
-- **The lines of a here-document are read as commands.** So a line such as `> .env` can ask without need.
+- **The text after `&>file` is also read as a command**, because `dash` has no `&>` and runs that text. So an allow rule for `ls` does not match `ls &>f dir`, and a deny rule for `rm` matches `which &>f rm`. To prevent this, put the redirect at the end: `ls dir &>f`.
+- **Some redirect forms of `zsh` are not matched as writes:** `>&|file`, `>>&file`, `>!file`, and a `>|` after a numeric glob, as in `ls <->|tee file`.
+- **The syntax of `cmd.exe` is not read**, for example the escape character `^`.
+- **A quote character in a comment can hide the commands after it.** In `make # it's fine` with `rm -rf /` on the next line, the `rm` is not matched.
+- **The lines of a here-document are read as commands.** So a line such as `> .env`, or the Mermaid line `A -->|.env| B`, can ask without need. The same applies to a Dockerfile: a deny rule for `rm` matches `RUN apt-get update && rm -rf /var/lib/apt/lists/*`, also when the line is continued with `\`.
 - **An assignment can ask without need** when text follows a substitution that has a redirect, for example `JOBS=${JOBS:-$(nproc 2>/dev/null)}`. Double quotes around the value prevent this.
 
 ## How they compose
