@@ -178,6 +178,37 @@
         "label": "Skill: superpowers:subagent-driven-development",
         "default_collapsed": true
       }
+    },
+    {
+      "id": "claude-skill-toolu_019MsEFueeEYsrG6YviDxUFX",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "feature-factory:local-review"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "ab158b689a23",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 586,
+        "end": 587,
+        "entry_ids": [
+          "f3eb4d78-fd9e-4851-9c66-850046c9510f"
+        ],
+        "tool_use_id": "toolu_019MsEFueeEYsrG6YviDxUFX"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_019MsEFueeEYsrG6YviDxUFX"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: feature-factory:local-review",
+        "default_collapsed": true
+      }
     }
   ],
   "session_metrics": {
