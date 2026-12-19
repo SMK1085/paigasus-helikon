@@ -195,9 +195,9 @@ a `.git` or `.ssh` path component, or a final component `.env`/`.env.*`, is
 `Ask` (→ Deny when headless). Component-exact and case-insensitive, so
 `name.git/`, `.gitignore`, and `environment.env` are unaffected while `.SSH/`
 and `.ENV` still trip. A redirect with no command word also counts, so
-`>.env` asks, and `env > .env` also asks. It runs before mode and before allow rules, so a `.git/`
-write is refused even under `AcceptEdits` and even with a matching
-`AllowRule::edit(".git/**")`. Disabled by `without_default_guards()`.
+`>.env` asks, and `env > .env` also asks. It runs before mode and before allow
+rules, so a `.git/` write is refused even under `AcceptEdits` and even with a
+matching `AllowRule::edit(".git/**")`. Disabled by `without_default_guards()`.
 
 ## Guardrails
 
