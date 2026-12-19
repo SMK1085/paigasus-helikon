@@ -418,9 +418,9 @@ fn is_rm_rf_root_or_home(cmd: &crate::command_match::GuardCommand) -> bool {
     let mut force = false;
     let mut targets: Vec<&str> = Vec::new();
     // Read the last candidate of each argument: the argument without its
-    // trailing closers. Do not read the first candidate. The check below is an
-    // exact comparison, so that text only adds false reports. An argument of
-    // only closers has no candidate.
+    // trailing closers. The text before an inner closer would also report
+    // `rm -rf $(realpath ~)/.cache/x`. The cost is that the guard misses
+    // `(cd x; rm -rf /)2>&1`. An argument of only closers has no candidate.
     for a in cmd.arg_candidates.iter().filter_map(|c| c.last()) {
         if a.starts_with("--") {
             match a.as_str() {
@@ -558,6 +558,8 @@ mod guard_tests {
             // Known limit: `rm` is the first command in the subshell, so the
             // guard does not read its arguments.
             "(rm -rf /)",
+            // Known limit: text joined to the closer hides the target.
+            "(cd x; rm -rf /)2>&1",
         ] {
             assert!(!matched(cmd), "command: {cmd}");
         }

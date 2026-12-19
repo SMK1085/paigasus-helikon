@@ -162,7 +162,7 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
         .collect()
 }
 
-/// A resolved command with the words that the guard must check.
+/// A resolved command with the argument candidates for the guard.
 pub(crate) struct GuardCommand {
     pub(crate) command: ResolvedCommand,
     /// One entry for each entry of `command.args`, in the same order. The last
@@ -420,7 +420,8 @@ fn unpaired_parens(word: &str, marks: &[usize]) -> Vec<bool> {
 ///
 /// Text before a closer inside the word can be the start of a longer path, as
 /// in `$(cmd)/path`. So the text before the first closer is also a candidate.
-/// The cut word is the last candidate. The guard checks all of them.
+/// The cut word is the last candidate. The redirect, `tee` and `dd` checks read
+/// all of them. The `rm` check reads only the last one.
 fn closer_candidates(word: &str, marks: &[usize]) -> Vec<String> {
     let bytes = word.as_bytes();
     let unpaired = unpaired_parens(word, marks);

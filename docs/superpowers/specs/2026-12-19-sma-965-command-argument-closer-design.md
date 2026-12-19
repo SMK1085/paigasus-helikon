@@ -87,9 +87,9 @@ reads `/)`. `is_rm_rf_root_or_home` reads the trimmed word (the last candidate) 
 each argument in place of `args`, for flags and targets.
 
 It does not read the text before a closer. The `rm` check is an exact comparison,
-so that text never keeps a match of today. It would only add false reports, such as
+so that text never keeps a match of today. It would add false reports, such as
 `rm -rf $(realpath ~)/.cache/x` and `` rm -rf ~/`basename $PWD` ``. The cost is
-that `rm -rf $(echo /)*` is still missed, as today.
+that `rm -rf $(echo /)*` and `(cd x; rm -rf /)2>&1` are still missed, as today.
 
 ### Which matches change
 
@@ -110,6 +110,9 @@ that `rm -rf $(echo /)*` is still missed, as today.
 - **New without need:** text before an odd backtick, for example
   `` echo x | tee .env`date +%s` ``. The opening backtick looks like a closer.
 
+- **New without need:** `rm` with a root or home argument of an inner command, for
+  example `rm -rf $(basename ~)`. With a space before the `)` it matches today.
+
 An extra question is the safe result. Note that `Ask` becomes a deny when no
 `ApprovalHandler` is set.
 
@@ -119,7 +122,8 @@ An extra question is the safe result. Note that `Ask` becomes a deny when no
 - An operator in the substitution of a target hides the target, because the
   operator split comes first: `echo x | tee $(cmd || echo /dev/null)/.git/config`.
   This is the same today.
-- Text joined to a closer still asks: `(echo x | tee /dev/null)2>&1`.
+- Text joined to a closer still asks: `(echo x | tee /dev/null)2>&1`. For `rm`, it
+  hides the target: `(cd x; rm -rf /)2>&1` is missed. The final review found this.
 - The backtick limits of SMA-964 apply: a closing and an opening backtick in one
   word look like a pair, and an escaped nested closer stays in the word.
 - A substitution in double quotes is one word and is not inspected.
