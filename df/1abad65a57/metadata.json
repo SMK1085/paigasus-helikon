@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "df1abad65a57",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-970-the-command-guard-misses-the-redirect-forms",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-core/src/command_match.rs",
+    "crates/paigasus-helikon-core/src/permission.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/df/1abad65a57/0/metadata.json",
+      "transcript": "/df/1abad65a57/0/full.jsonl",
+      "compact_transcript": "/df/1abad65a57/0/transcript.jsonl",
+      "content_hash": "/df/1abad65a57/0/content_hash.txt",
+      "prompt": "/df/1abad65a57/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 10,
+    "cache_creation_tokens": 9657,
+    "cache_read_tokens": 1347073,
+    "output_tokens": 3513,
+    "api_call_count": 5,
+    "subagent_tokens": {
+      "input_tokens": 18,
+      "cache_creation_tokens": 30306,
+      "cache_read_tokens": 1201900,
+      "output_tokens": 18818,
+      "api_call_count": 9
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 278,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 278,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
