@@ -144,8 +144,7 @@ A word also ends at an unquoted, unescaped `&` with a `>` directly after it. So
 
 The rule is still necessary. Without it, the here-document line
 `<string>/usr/bin/python3</string>` asks. The closing-tag condition is also still
-necessary. `>|` no longer cuts a line, but other
-causes stay: `</dev/null >/etc/passwd A=${x%>;*}`, a CR byte at the end, and
+necessary. `>|` no longer cuts a line, but other causes stay: `</dev/null >/etc/passwd A=${x%>;*}`, a CR byte at the end, and
 `env -u # >`. Only the doc comment of `looks_like_markup` changes:
 
 - Remove the `>|b` examples and use `A=${x%>;*}`.
@@ -249,7 +248,7 @@ Parser tests in `command_match.rs`:
 - `resolve_all("echo x &>f rm y")` gives the programs `echo` and `rm`.
   `resolve_all("echo $(a &>/dev/null) x")` gives only `echo`, and so does
   `resolve_all("echo x &>f")`.
-- A line with 100,000 times `&>f ` finishes, as the linear-time tests of SMA-964.
+- A line with `&>f` 100,000 times, with a space between, finishes, as the linear-time tests of SMA-964.
 
 Rule tests:
 
