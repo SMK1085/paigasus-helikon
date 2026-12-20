@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "b53f4770c6cc",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-967-runnerresume-after-a-failed-finalizing-call",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-runtime-temporal/CHANGELOG.md",
+    "crates/paigasus-helikon-runtime-temporal/src/runner.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/b5/3f4770c6cc/0/metadata.json",
+      "transcript": "/b5/3f4770c6cc/0/full.jsonl",
+      "compact_transcript": "/b5/3f4770c6cc/0/transcript.jsonl",
+      "content_hash": "/b5/3f4770c6cc/0/content_hash.txt",
+      "prompt": "/b5/3f4770c6cc/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 8168,
+    "cache_read_tokens": 1679206,
+    "output_tokens": 2528,
+    "api_call_count": 6,
+    "subagent_tokens": {
+      "input_tokens": 24,
+      "cache_creation_tokens": 159338,
+      "cache_read_tokens": 867017,
+      "output_tokens": 9034,
+      "api_call_count": 12
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 53,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 3,
+      "credentialed_uri": 0,
+      "entropy": 50,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
