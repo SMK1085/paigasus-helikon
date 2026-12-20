@@ -5,9 +5,11 @@
 
 use std::borrow::Cow;
 
-// Only the walk of the next task uses the tables.
-#[allow(dead_code)]
 mod wrapper_options;
+// Only the tests use the walk until `resolve_segment` uses it. Task 3 of
+// SMA-971 removes this `allow`.
+#[allow(dead_code)]
+mod wrapper_walk;
 
 /// How `join_continued_lines` reads a `#`.
 #[derive(Clone, Copy, PartialEq)]
