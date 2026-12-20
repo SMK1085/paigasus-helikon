@@ -147,6 +147,13 @@ with the word as the program, and one state reads it as an option, as before. So
 deny match of today is lost. `sudo` reads options also after an assignment, so this
 rule does not apply to it.
 
+**An empty operand.** getopt also stops at an empty word, such as `''`. With `sudo -s`
+or `-i`, sudo joins the operands into one shell command, so `sudo -s '' -u` runs `-u`.
+So an empty word in the Normal or Duration state forks for every wrapper, `sudo`
+included: one state skips it, and one state marks an operand. In the second state, the
+next word adds a reading, also when it starts with `-`. This gives some extra readings,
+such as `-n` in `nice '' -n 5 rm`. They are false deny matches, which is the safe result.
+
 ### The walk
 
 `resolve_segment` returns a list of readings in place of one result. A reading is a
@@ -162,7 +169,7 @@ A state is the active wrapper and what the next word must be:
 - **Duration:** the next word is the duration of `timeout`.
 
 A Value state also records the state that comes after the value: Normal or Duration.
-States merge by the wrapper name and the kind, so the set stays small. Readings are
+States merge by the wrapper name, the kind and the operand mark, so the set stays small. Readings are
 unique by their position and program. Thus the work for each word is constant. The first state of `timeout` is
 Duration, and options can come before the duration.
 
@@ -171,7 +178,7 @@ For each word, each state does one of these things:
 | State | Word | Result |
 | -- | -- | -- |
 | Value | any word | The word is the value. The state goes to the state that it recorded. |
-| Normal or Duration | empty | Skip it. |
+| Normal or Duration | empty | Fork: one state skips it; one state marks an operand, so the next word adds a reading (see "An empty operand"). |
 | Normal or Duration | starts with `-` | An option of the active wrapper. Read it with the table. A value option without a joined value goes to Value. An unknown option without `=` forks: one state treats it as a flag, and one goes to Value. |
 | Normal | an assignment, as `is_env_assignment` reads it | Skip it. After `env`, any word with `=` is an assignment. After `sudo`, any word with `=` that does not start with `/` is an assignment. |
 | Normal | a wrapper | The wrapper is removed. The active wrapper changes to it. For `timeout`, the state goes to Duration. |
