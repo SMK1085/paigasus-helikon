@@ -219,6 +219,23 @@ fn nested(ids: &[&str]) -> Item {
     }
 }
 
+/// An assistant message with one text block and one `tool_use` block.
+fn mixed(text: &str, id: &str) -> Item {
+    Item::AssistantMessage {
+        content: vec![
+            ContentPart::Text {
+                text: text.to_owned(),
+            },
+            ContentPart::ToolUse {
+                call_id: id.to_owned(),
+                name: "ping".to_owned(),
+                args: serde_json::json!({}),
+            },
+        ],
+        agent: None,
+    }
+}
+
 /// Send `messages` to the strict model and panic on any stream error.
 async fn run_accepted(messages: Vec<Item>, with_tool: bool, last_turn_cache: bool) {
     let mut builder = AnthropicModel::messages("claude-sonnet-4-6");
@@ -349,6 +366,54 @@ async fn nested_tool_use_inside_open_round_is_accepted() {
         nested(&[c]),
         result(b),
         result(c),
+        assistant("done"),
+        user("reply ok"),
+    ];
+    run_accepted(msgs, true, false).await;
+}
+
+/// SMA-836: a mixed text and tool-use message joins an open tool round.
+#[tokio::test]
+#[ignore]
+async fn mixed_assistant_inside_open_round_is_accepted() {
+    if skip_if_no_key() {
+        return;
+    }
+    let (a, b, c) = (
+        "toolu_01A09q90qw90lq917835lq9",
+        "toolu_01B09q90qw90lq917835lq8",
+        "toolu_01C09q90qw90lq917835lq7",
+    );
+    let msgs = vec![
+        user("ping three times"),
+        nested(&[a, b]),
+        result(a),
+        mixed("One more.", c),
+        result(b),
+        result(c),
+        assistant("done"),
+        user("reply ok"),
+    ];
+    run_accepted(msgs, true, false).await;
+}
+
+/// SMA-836: a text-only assistant message joins an open tool round.
+#[tokio::test]
+#[ignore]
+async fn text_only_assistant_inside_open_round_is_accepted() {
+    if skip_if_no_key() {
+        return;
+    }
+    let (a, b) = (
+        "toolu_01A09q90qw90lq917835lq9",
+        "toolu_01B09q90qw90lq917835lq8",
+    );
+    let msgs = vec![
+        user("ping two hosts"),
+        nested(&[a, b]),
+        result(a),
+        assistant("Waiting for the second host."),
+        result(b),
         assistant("done"),
         user("reply ok"),
     ];
