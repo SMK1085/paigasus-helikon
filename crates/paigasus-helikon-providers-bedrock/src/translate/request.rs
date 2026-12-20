@@ -501,17 +501,25 @@ fn translate_pass(items: &[Item], replay: bool, stripped: &HashSet<usize>) -> Pa
                 // An assistant item with no blocks acts as if it were absent:
                 // it flushes nothing, so an open tool round stays whole.
                 //
-                // A message made only of tool uses (and reasoning blocks) is
-                // the nested form of `Item::ToolCall`. Inside an open round
-                // (results pending, not all calls answered) it joins that
-                // round, as a call does. A flush would put a user turn that
-                // lacks some results right after the open assistant turn.
+                // Any non-empty message inside an open round (results
+                // pending, not all calls answered) joins that round, as a
+                // call does. This is the nested form of `Item::ToolCall`,
+                // and a message with text (SMA-824, SMA-836). The join runs
+                // only where a flush would put a user turn that lacks a
+                // result right after the open assistant turn. Converse
+                // rejects that turn (SMA-836 probe), so no accepted request
+                // changes.
                 if !blocks.is_empty()
-                    && blocks.iter().all(|b| b.is_tool_use() || b.is_reasoning())
                     && !pending_tool_results.is_empty()
                     && !round_is_answered(&messages, &pending_tool_results)
                 {
                     last_user_dropped = false;
+                    tracing::debug!(
+                        target: "paigasus::bedrock::translate",
+                        item = i,
+                        blocks = blocks.len(),
+                        "assistant message inside an open tool round joins that round",
+                    );
                     pending_assistant.extend(blocks);
                 } else if !blocks.is_empty() {
                     last_user_dropped = false;
@@ -1779,7 +1787,7 @@ mod tests {
     }
 
     #[test]
-    fn assistant_message_flushes_calls_before_results() {
+    fn text_assistant_inside_open_round_joins_it() {
         let items = vec![
             user(vec![text("q")]),
             assistant(vec![text("a")]),
@@ -1795,10 +1803,54 @@ mod tests {
             wire(&items).unwrap()["messages"],
             json!([
                 msg("user", vec![tx("q")]),
-                msg("assistant", vec![tx("a"), tu("t1"), tu("t2"), tu("t3")]),
+                msg(
+                    "assistant",
+                    vec![tx("a"), tu("t1"), tu("t2"), tu("t3"), tx("b")]
+                ),
+                msg("user", vec![tr("t1"), tr("t2"), tr("t3")]),
+            ])
+        );
+    }
+
+    #[test]
+    fn mixed_assistant_inside_open_round_matches_top_level_form() {
+        let head = vec![
+            user(vec![text("q")]),
+            assistant(vec![tool_use_item("t1"), tool_use_item("t2")]),
+            res("t1"),
+        ];
+        let tail = vec![res("t2"), res("t3")];
+        let mut nested_form = head.clone();
+        nested_form.push(assistant(vec![text("b"), tool_use_item("t3")]));
+        nested_form.extend(tail.clone());
+        let mut top_level = head;
+        top_level.push(assistant(vec![text("b")]));
+        top_level.push(call_item("t3"));
+        top_level.extend(tail);
+        let expected = json!([
+            msg("user", vec![tx("q")]),
+            msg("assistant", vec![tu("t1"), tu("t2"), tx("b"), tu("t3")]),
+            msg("user", vec![tr("t1"), tr("t2"), tr("t3")]),
+        ]);
+        assert_eq!(wire(&nested_form).unwrap()["messages"], expected);
+        assert_eq!(wire(&top_level).unwrap()["messages"], expected);
+    }
+
+    #[test]
+    fn text_inside_open_round_then_blank_user() {
+        let items = vec![
+            user(vec![text("q")]),
+            assistant(vec![tool_use_item("t1"), tool_use_item("t2")]),
+            res("t1"),
+            assistant(vec![text("b")]),
+            user(vec![text("")]),
+        ];
+        assert_eq!(
+            wire(&items).unwrap()["messages"],
+            json!([
+                msg("user", vec![tx("q")]),
+                msg("assistant", vec![tu("t1"), tu("t2"), tx("b")]),
                 msg("user", vec![tr("t1")]),
-                msg("assistant", vec![tx("b")]),
-                msg("user", vec![tr("t2"), tr("t3")]),
             ])
         );
     }
