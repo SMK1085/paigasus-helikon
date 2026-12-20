@@ -7,17 +7,28 @@
 //! `ANTHROPIC_THINKING` turns on extended thinking in `agent_with_output_type_finalizes`.
 //! Set it to `enabled` or `adaptive`. Unset or empty means off. With `adaptive`, the test
 //! runs `claude-sonnet-5-5` and `claude-opus-5-5`. With `enabled`, it runs `claude-haiku-4-5`.
+//!
+//! ## Resume after an assistant answer (SMA-967)
+//!
+//! `resume_after_assistant_answer_with_output_type` seeds a session with a question and an
+//! answer. Then it calls `TokioRunner::resume` with no new input. Run it with:
+//!
+//! ```sh
+//! cargo test -p paigasus-helikon-providers-anthropic --test live \
+//!   resume_after_assistant_answer_ -- --ignored --nocapture
+//! ```
 
 use futures_util::StreamExt;
 use paigasus_helikon_core::{
     Agent, AgentEvent, AgentInput, CacheBreakpoints, CacheHint, CacheTtl, CancellationToken,
-    ContentPart, FinishReason, Item, LlmAgent, Model, ModelEvent, ModelRequest, ModelSettings,
-    ModelTurnAccumulator, ProviderToolType, ResponseFormat, RunContext, Tool, ToolContext, ToolDef,
-    ToolError, ToolOutput,
+    ContentPart, FinishReason, Item, LlmAgent, MemorySession, Model, ModelEvent, ModelRequest,
+    ModelSettings, ModelTurnAccumulator, ProviderToolType, ResponseFormat, RunConfig, RunContext,
+    Runner, Session, SessionEvent, Tool, ToolContext, ToolDef, ToolError, ToolOutput,
 };
 use paigasus_helikon_providers_anthropic::{
     AnthropicModel, CacheStrategy, Effort, ExtendedThinking, PROVIDER_ID,
 };
+use paigasus_helikon_runtime_tokio::TokioRunner;
 
 fn skip_if_no_key() -> bool {
     if std::env::var("ANTHROPIC_API_KEY").is_err() {
@@ -760,4 +771,67 @@ async fn agent_with_output_type_finalizes() {
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// SMA-967: a resume after an assistant answer works with an output type. The
+/// first request ends with the user message "Continue.".
+#[tokio::test]
+#[ignore]
+async fn resume_after_assistant_answer_with_output_type() {
+    if skip_if_no_key() {
+        return;
+    }
+    let model_id = "claude-sonnet-5-5";
+    let mut settings = ModelSettings::new();
+    settings.max_output_tokens = Some(1024);
+    let agent = LlmAgent::builder::<()>()
+        .name("balance")
+        .model(
+            AnthropicModel::messages(model_id)
+                .extended_thinking(thinking_from_env())
+                .build()
+                .unwrap(),
+        )
+        .instructions("You answer questions about a bank account.")
+        .model_settings(settings)
+        .tool(BalanceTool {
+            schema: serde_json::json!({"type": "object", "properties": {}}),
+        })
+        .output_type::<AccountBalance>()
+        .build();
+    let session: std::sync::Arc<dyn Session> = std::sync::Arc::new(MemorySession::new());
+    let text = |s: &str| vec![ContentPart::Text { text: s.into() }];
+    session
+        .append(&[
+            SessionEvent::user_message(text("What is my checking account balance?")),
+            SessionEvent::assistant_message(
+                text("Your checking account balance is 1234.56 USD."),
+                "balance",
+            ),
+        ])
+        .await
+        .expect("seed the session");
+    let result = TokioRunner
+        .resume(
+            &agent,
+            RunContext::ephemeral(()).with_session(session),
+            RunConfig::default(),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{model_id}: resume failed: {e:?}"));
+    for ev in &result.events {
+        match ev {
+            AgentEvent::RunFailed { error } => panic!("{model_id}: the run failed: {error}"),
+            AgentEvent::RepairStarted { .. } => {
+                panic!("{model_id}: the finalizing turn needed a repair")
+            }
+            _ => {}
+        }
+    }
+    let out = &result.final_output;
+    let balance: AccountBalance = serde_json::from_str(out)
+        .unwrap_or_else(|e| panic!("output must be valid JSON ({e}); got: {out}"));
+    assert!((balance.amount - 1234.56).abs() < 1e-9, "{balance:?}");
+    assert_eq!(balance.currency, "USD");
+    eprintln!("[live] SMA-967 {model_id}: ok {out:?}");
 }
