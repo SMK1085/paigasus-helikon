@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "77b70df1463e",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-962-openai-retired-gpt-5-mini-and-gpt-5-but",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-openai/tests/live.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/77/b70df1463e/0/metadata.json",
+      "transcript": "/77/b70df1463e/0/full.jsonl",
+      "compact_transcript": "/77/b70df1463e/0/transcript.jsonl",
+      "content_hash": "/77/b70df1463e/0/content_hash.txt",
+      "prompt": "/77/b70df1463e/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 10428,
+    "cache_read_tokens": 1605009,
+    "output_tokens": 3011,
+    "api_call_count": 7,
+    "subagent_tokens": {
+      "input_tokens": 22,
+      "cache_creation_tokens": 159534,
+      "cache_read_tokens": 721714,
+      "output_tokens": 7718,
+      "api_call_count": 11
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 37,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 4,
+      "credentialed_uri": 0,
+      "entropy": 33,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
