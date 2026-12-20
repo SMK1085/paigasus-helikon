@@ -223,9 +223,10 @@ No public item changes. `KNOWN_MODELS`, `lookup` and `mask_for_backend` are
 `pub(crate)`. cargo-semver-checks finds no break, and the PR changes no
 version, so the breaking-cascade guard does not fire. release-plz releases
 patch versions of `providers-openai`, `providers-litellm`, `tools`, `cli` and
-the facade. Two behaviour changes go into the commit body, so that the
-CHANGELOGs show them: `capabilities()` for the removed ids, and the CLI
-default backend.
+the facade. Two behaviour changes go into the PR body: `capabilities()` for
+the removed ids, and the CLI default backend. The squash merge keeps only the
+PR title, so the release-plz CHANGELOGs do not show them unless they are added
+by hand to the release PR.
 
 ## Left to the builder
 
