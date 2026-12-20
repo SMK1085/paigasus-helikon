@@ -1967,42 +1967,35 @@ mod tests {
         }
     }
 
-    /// The two gaps that the oracle found in the new parser. The oracle
-    /// skips a line in a gap, and `open_gaps_of_the_new_parser` keeps one
-    /// example of each. Returns the name of the gap.
+    /// The two gaps that the first run of the oracle found. The walk now
+    /// closes them.
     ///
     /// - A program name that starts with `-`. `env` reads no option after
     ///   an assignment, and `timeout` reads no option after the duration.
-    ///   So `env FOO=1 -x` and `timeout 5 -k 1 rm` run `-x` and `-k`. The
-    ///   new parser reads the word as an option.
     /// - A value of `env -S` that starts with `-`. `env` splits the value
-    ///   and reads the parts as options again. So `env -S -u 5s rm` runs
-    ///   `rm`. The new parser reads `-u` as the program and `5s` as the next
-    ///   program.
-    fn open_gap(values: &[String], program: Option<&str>) -> Option<&'static str> {
-        if program.is_some_and(|p| p.starts_with('-')) {
-            return Some("a program name that starts with `-`");
-        }
-        if values
-            .windows(2)
-            .any(|w| w[0] == "-S" && w[1].starts_with('-'))
-        {
-            return Some("an `env -S` value that starts with `-`");
-        }
-        None
+    ///   and reads the parts as options again.
+    #[test]
+    fn closed_gaps_of_the_wrapper_walk() {
+        use crate::command_match::command_names;
+        let has = |line: &str, name: &str| command_names(line).iter().any(|n| n == name);
+        assert!(has("env FOO=1 -x", "-x"));
+        assert!(has("timeout 5 -k 1 rm", "-k"));
+        assert!(has("timeout 5 -k 1 rm", "rm"));
+        assert!(has("env -S -u 5s rm", "rm"));
+        // The real `env` runs `rm -rf /` for this line.
+        assert!(guard_matches("env -S -u x rm -rf /"));
+        assert!(guard_matches("env -S '-u x' rm -rf /"));
     }
 
-    /// The wrong results of the two gaps of `open_gap`. When a fix closes a
-    /// gap, change these assertions and remove the gap from `open_gap`.
+    /// With `-s` or `-i`, sudo stops its options at the first operand, also
+    /// at an empty word. It joins the operands into one shell command, so
+    /// the empty word adds nothing and the shell runs `-u`. A run of
+    /// `sudo -s '' -u` in a Debian 13 container ran `-u`.
     #[test]
-    fn open_gaps_of_the_new_parser() {
+    fn sudo_shell_reads_no_option_after_an_empty_word() {
         use crate::command_match::command_names;
-        assert!(!command_names("env FOO=1 -x").contains(&"-x".to_string()));
-        assert!(!command_names("timeout 5 -k 1 rm").contains(&"-k".to_string()));
-        assert!(!command_names("env -S -u 5s rm").contains(&"rm".to_string()));
-        // Gap 2 also loses a guard match of today. The real `env` runs
-        // `rm -rf /` for this line. The parser of today finds it.
-        assert!(!guard_matches("env -S -u x rm -rf /"));
+        let names = command_names("sudo -s '' -u");
+        assert!(names.iter().any(|n| n == "-u"), "names: {names:?}");
     }
 
     /// The result of the oracle for the lines of one wrapper.
@@ -2010,7 +2003,6 @@ mod tests {
     struct OracleCount {
         checked: usize,
         exceptions: usize,
-        gaps: std::collections::BTreeMap<&'static str, usize>,
         failures: Vec<String>,
     }
 
@@ -2020,7 +2012,6 @@ mod tests {
         let OracleCount {
             checked,
             exceptions,
-            gaps,
             failures,
         } = &mut count;
         let mut line = String::new();
@@ -2061,13 +2052,13 @@ mod tests {
                             .collect();
                         let mut runs = Vec::new();
                         real::runs(&values, 0, &mut runs);
-                        let mut lost: Vec<(Option<&str>, String)> = lost_programs
+                        let mut lost: Vec<String> = lost_programs
                             .iter()
                             .filter(|p| runs.iter().any(|r| r[0] == ***p))
-                            .map(|p| (Some(p.as_str()), format!("program {p:?}")))
+                            .map(|p| format!("program {p:?}"))
                             .collect();
                         if lost_guard && runs.iter().any(|r| rm_rf_root(&r[0], &r[1..])) {
-                            lost.push((None, "the guard match".to_string()));
+                            lost.push("the guard match".to_string());
                         }
                         if lost.is_empty() {
                             // The real wrappers do not run the program
@@ -2076,13 +2067,8 @@ mod tests {
                             *exceptions += 1;
                             continue;
                         }
-                        for (program, what) in lost {
-                            match open_gap(&values, program) {
-                                Some(gap) => *gaps.entry(gap).or_default() += 1,
-                                None => {
-                                    failures.push(format!("{line:?}: lost {what}, names {names:?}"))
-                                }
-                            }
+                        for what in lost {
+                            failures.push(format!("{line:?}: lost {what}, names {names:?}"));
                         }
                     }
                 }
@@ -2109,19 +2095,15 @@ mod tests {
         for c in counts {
             total.checked += c.checked;
             total.exceptions += c.exceptions;
-            for (gap, k) in c.gaps {
-                *total.gaps.entry(gap).or_default() += k;
-            }
             total.failures.extend(c.failures);
         }
         let OracleCount {
             checked,
             exceptions,
-            gaps,
             failures,
         } = total;
         eprintln!(
-            "oracle: {checked} lines, {exceptions} exceptions, open gaps {gaps:?}, {} failures, {:?}",
+            "oracle: {checked} lines, {exceptions} exceptions, {} failures, {:?}",
             failures.len(),
             start.elapsed()
         );
