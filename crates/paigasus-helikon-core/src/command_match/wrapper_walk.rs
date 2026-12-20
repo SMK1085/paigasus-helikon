@@ -321,7 +321,19 @@ fn step(
         Kind::Duration => After::Duration,
     };
     if word.is_empty() {
+        // One fork skips the empty word. The other reads it as an operand:
+        // getopt then reads no more options, and `sudo -s` gives the next word
+        // to the shell as the command.
         push(next, words, state);
+        push(
+            next,
+            words,
+            State {
+                main: false,
+                operand: true,
+                ..state.to(After::Normal)
+            },
+        );
         return;
     }
     if word.starts_with('-') {
@@ -773,6 +785,38 @@ mod tests {
         assert_eq!(progs(&line("env -i FOO=1 rm")), ["rm"]);
         // In a split value too.
         assert!(has(&["env", "-S", "A=1 -x"], "-x"));
+    }
+
+    #[test]
+    fn no_options_after_an_empty_operand() {
+        assert!(has(&["sudo", "-s", "", "-u"], "-u"));
+        assert!(has(&["sudo", "-sp", "FOO=1", "", "-x"], "-x"));
+        assert!(has(&["sudo", "-i", "", "-u", "root", "rm"], "-u"));
+        // The fork that skips the empty word reads `-u root` as before.
+        assert!(has(&["sudo", "-i", "", "-u", "root", "rm"], "rm"));
+        let w = run(&["sudo", "-u", "root", "", "rm"]);
+        assert_eq!(w.readings.len(), 1);
+        assert_eq!(w.readings[0].program, "rm");
+        assert!(w.readings[0].main);
+        // The fork with the operand is not main.
+        let w = run(&["sudo", "-s", "", "-u"]);
+        let dash = w.readings.iter().find(|r| r.program == "-u").unwrap();
+        assert!(!dash.main);
+        // An empty duration of `timeout` is an operand too.
+        assert!(has(&["timeout", "", "-k", "1", "rm"], "-k"));
+        // A value takes the empty word, so it is no operand.
+        assert_eq!(progs(&["sudo", "-p", "", "-u", "root", "rm"]), ["rm"]);
+    }
+
+    #[test]
+    fn many_empty_words_stay_linear() {
+        let mut words = vec!["sudo"];
+        for _ in 0..100_000 {
+            words.extend(["", "--x"]);
+        }
+        words.push("rm");
+        let w = run(&words);
+        assert!(w.readings.iter().any(|r| r.program == "rm"));
     }
 
     #[test]
