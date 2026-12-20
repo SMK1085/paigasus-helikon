@@ -5,6 +5,10 @@
 
 use std::borrow::Cow;
 
+// Only the walk of the next task uses the tables.
+#[allow(dead_code)]
+mod wrapper_options;
+
 /// How `join_continued_lines` reads a `#`.
 #[derive(Clone, Copy, PartialEq)]
 enum Comments {
@@ -445,7 +449,7 @@ fn dash_command<'a>(part: &'a str, words: &[Word], in_backticks: bool) -> Option
     let start = start?;
     let first = words
         .iter()
-        .find(|w| w.start >= start && !w.is_redirect_target)?;
+        .find(|w| w.start >= start && !w.is_redirect_target && !w.text.is_empty())?;
     (first.start < end && bytes[first.start] != b'#').then(|| &part[start..end])
 }
 
@@ -475,7 +479,8 @@ fn resolve_segment(segment: &str) -> Option<GuardCommand> {
     let (mut words, redirects) = tokenize(segment);
     let enclosed_arg = text_before_enclosing_closer(&words);
     let is_markup = looks_like_markup(segment, &words);
-    words.retain(|w| !w.is_redirect_target);
+    // An empty word is never a program and never an argument.
+    words.retain(|w| !w.is_redirect_target && !w.text.is_empty());
     // `idx` moves over `words`. No word is removed, so the work stays linear.
     let mut idx = 0;
     let mut wrappers: Vec<String> = Vec::new();
@@ -582,7 +587,10 @@ fn looks_like_markup(segment: &str, words: &[Word]) -> bool {
         && trimmed
             .rfind("</")
             .is_some_and(|i| i > 0 && !trimmed[i + 2..].contains(['/', ' ', '\t']))
-        && words.last().is_some_and(|w| w.text.is_empty())
+        && words
+            .iter()
+            .rfind(|w| w.is_redirect_target || !w.text.is_empty())
+            .is_some_and(|w| w.text.is_empty())
 }
 
 /// The text before the closer that ends the command itself, as `/` in
@@ -680,7 +688,8 @@ fn tokenize(segment: &str) -> (Vec<Word>, Vec<Redirect>) {
         }
         let word = read_word_marked(segment, i);
         let next = word.end;
-        if !word.text.is_empty() {
+        // An empty word with quotes (`''`) stays. Only a wrapper option reads it.
+        if !word.text.is_empty() || next > i {
             words.push(word);
         }
         i = if next > i { next } else { i + 1 };
@@ -918,6 +927,23 @@ mod resolve_tests {
         let all = resolve_all("ls; >/etc/passwd");
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].program, "ls");
+    }
+
+    #[test]
+    fn empty_words_do_not_change_the_result() {
+        assert_eq!(resolve_all("echo x &>f '' # quiet").len(), 1);
+        assert_eq!(
+            resolve_all("echo x &>f '' # quiet")
+                .into_iter()
+                .map(|c| c.program)
+                .collect::<Vec<_>>(),
+            vec!["echo"]
+        );
+        assert_eq!(resolve_command("'' rm x").unwrap().program, "rm");
+        assert_eq!(resolve_command("rm '' x").unwrap().args, vec!["x"]);
+        let all = resolve_all_for_guard("\"\" >/etc/passwd");
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].command.program, "");
     }
 
     #[test]
