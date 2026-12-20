@@ -424,10 +424,11 @@ run:
   the run's `AgentInput`, and seeds a `SessionRecorder` with the new turn. A read
   failure is a hard error — the run cannot faithfully resume from an unreadable
   session.
-  The runner builds the seed with `seed_conversation`. With no new input, the
-  runner adds the user message "Continue." when the last conversation item that
-  is not a `System` item is an assistant message, or when the history holds only
-  `System` items. The session does not store it.
+  The runner builds the seed with `seed_conversation`. A `System` item and a
+  user message with only blank text are not turn items. When the new input has
+  no turn item, the runner adds the user message "Continue." if the last turn
+  item is an assistant message, or if no turn item exists. The session does not
+  store the added message.
 - **During the run**, the recorder observes the agent's `AgentEvent` stream,
   accumulating assistant messages, tool calls/results, and handoffs as
   `SessionEvent`s.

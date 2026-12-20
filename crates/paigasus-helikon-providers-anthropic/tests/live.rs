@@ -782,13 +782,19 @@ async fn resume_after_assistant_answer_with_output_type() {
         return;
     }
     let model_id = "claude-sonnet-5-5";
+    let thinking = thinking_from_env();
     let mut settings = ModelSettings::new();
-    settings.max_output_tokens = Some(1024);
+    // The limit must be above the thinking budget of `thinking_from_env`.
+    settings.max_output_tokens = Some(if thinking == ExtendedThinking::Disabled {
+        1024
+    } else {
+        4096
+    });
     let agent = LlmAgent::builder::<()>()
         .name("balance")
         .model(
             AnthropicModel::messages(model_id)
-                .extended_thinking(thinking_from_env())
+                .extended_thinking(thinking)
                 .build()
                 .unwrap(),
         )
