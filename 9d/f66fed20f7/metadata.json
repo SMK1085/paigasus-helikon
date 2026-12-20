@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "9df66fed20f7",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-971-the-bash-rules-and-the-command-guard-read-a",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "crates/paigasus-helikon-tools/tests/exec_backend.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/9d/f66fed20f7/0/metadata.json",
+      "transcript": "/9d/f66fed20f7/0/full.jsonl",
+      "compact_transcript": "/9d/f66fed20f7/0/transcript.jsonl",
+      "content_hash": "/9d/f66fed20f7/0/content_hash.txt",
+      "prompt": "/9d/f66fed20f7/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 6035,
+    "cache_read_tokens": 1403859,
+    "output_tokens": 2136,
+    "api_call_count": 4,
+    "subagent_tokens": {
+      "input_tokens": 8,
+      "cache_creation_tokens": 66257,
+      "cache_read_tokens": 234906,
+      "output_tokens": 1529,
+      "api_call_count": 4
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 63,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 63,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
