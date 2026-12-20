@@ -15,7 +15,7 @@ handoffs     = ["budgeting"]
 
 [agents.budgeting]
 instructions = "Answer budget questions."
-model        = { provider = "openai", id = "gpt-5-mini" }
+model        = { provider = "openai", id = "gpt-6-luna" }
 
 [tools.lookup_spending]
 description = "Look up spending for a month"
@@ -64,7 +64,7 @@ fn fixture_parses_correctly() {
     assert!(budgeting.tools.is_empty());
     assert!(budgeting.handoffs.is_empty());
     match &budgeting.model {
-        ModelDef::Openai { id } => assert_eq!(id, "gpt-5-mini"),
+        ModelDef::Openai { id } => assert_eq!(id, "gpt-6-luna"),
         other => panic!("expected openai model, got {other:?}"),
     }
 

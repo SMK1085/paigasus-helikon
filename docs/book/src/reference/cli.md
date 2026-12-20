@@ -85,7 +85,7 @@ to evaluate them:
 [agents.triage]
 description  = "Routes personal-finance questions"
 instructions = "Classify the question and route it to the right specialist."
-model        = { provider = "openai", id = "gpt-5-mini" }  # reads OPENAI_API_KEY
+model        = { provider = "openai", id = "gpt-6-luna" }  # reads OPENAI_API_KEY
 tools        = ["lookup_spending"]
 handoffs     = ["budgeting"]
 
@@ -103,7 +103,7 @@ script      = "tools/lookup_spending.rhai"
 [eval]
 evaluators = ["exact_match", "tool_trajectory"]
 # [eval.json_schema]  schema = "schemas/answer.json"
-# [eval.llm_judge]    model = { provider = "openai", id = "gpt-5-mini" }, rubric = "…", threshold = 0.7
+# [eval.llm_judge]    model = { provider = "openai", id = "gpt-6-luna" }, rubric = "…", threshold = 0.7
 ```
 
 Key points:
@@ -117,6 +117,8 @@ Key points:
   credentials, fully deterministic. **Note:** the `budgeting` agent above
   uses `"mock"` purely to keep this example runnable without an API key;
   swap in `"openai"`/`"anthropic"` for a live agent.
+- **OpenAI backend.** The `"openai"` provider uses the OpenAI Responses API.
+  The server named by `OPENAI_BASE_URL` must serve `/responses`.
 - **`instructions`** is either an inline string (as above) or `{ file =
   "path.md" }`, loaded relative to the sidecar's directory.
 - **`tools`** reference `[tools.<name>]` entries by name. Each tool is a
