@@ -1523,3 +1523,33 @@ fn joined_text_keeps_its_reasoning_block() {
         ])
     );
 }
+
+#[test]
+fn joined_text_whose_call_lands_after_the_round_drops_reasoning() {
+    let items = vec![
+        user(vec![text("q")]),
+        assistant(vec![tool_use_part("t1"), tool_use_part("t2")]),
+        res("t1"),
+        assistant(vec![
+            block(0, "SIG_FAKE_1"),
+            text("b"),
+            text_pos(1, 1),
+            tool_pos(2, "t3"),
+        ]),
+        res("t2"),
+        call_item("t3"),
+        res("t3"),
+    ];
+    let out = replay(&items).unwrap();
+    assert_eq!(out, main_of(&items).unwrap());
+    assert_eq!(
+        out,
+        json!([
+            msg("user", vec![tx("q")]),
+            msg("assistant", vec![tu("t1"), tu("t2"), tx("b")]),
+            msg("user", vec![tr("t1"), tr("t2")]),
+            msg("assistant", vec![tu("t3")]),
+            msg("user", vec![tr("t3")]),
+        ])
+    );
+}

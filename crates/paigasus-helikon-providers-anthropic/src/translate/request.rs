@@ -1751,10 +1751,7 @@ mod tests {
         );
     }
 
-    /// A message with text inside an open round joins the round, in both forms.
-    /// The test pins the joined shape and the parity between the two forms.
-    /// The shape assertion is needed because parity alone does not catch a
-    /// top-level text message that fails to join.
+    /// A text message inside an open round joins the round.
     #[test]
     fn text_only_assistant_inside_open_round_joins_it() {
         let items = vec![
@@ -1816,6 +1813,10 @@ mod tests {
         assert!(!out.trailing_message_dropped);
     }
 
+    /// A mixed message inside an open round joins the round, in both forms.
+    /// The test pins the joined shape and the parity between the two forms.
+    /// The shape assertion is needed because parity alone does not catch a
+    /// top-level message that fails to join.
     #[test]
     fn mixed_assistant_inside_open_round_matches_top_level_form() {
         let head = vec![

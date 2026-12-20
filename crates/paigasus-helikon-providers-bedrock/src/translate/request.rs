@@ -503,8 +503,11 @@ fn translate_pass(items: &[Item], replay: bool, stripped: &HashSet<usize>) -> Pa
                 //
                 // Any non-empty message inside an open round (results
                 // pending, not all calls answered) joins that round, as a
-                // call does. This is the nested form of `Item::ToolCall`,
-                // and a message with text (SMA-824, SMA-836). The join runs
+                // call does. These are the nested form of `Item::ToolCall`
+                // and a message with text (SMA-824, SMA-836). A reasoning
+                // block of a joined message stays when its own block is in
+                // the same wire message. With `drop_block` this can cost the
+                // reasoning after the join point (SMA-978). The join runs
                 // only where a flush would put a user turn that lacks a
                 // result right after the open assistant turn. Converse
                 // rejects that turn (SMA-836 probe), so no accepted request

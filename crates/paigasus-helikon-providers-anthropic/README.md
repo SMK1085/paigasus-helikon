@@ -170,7 +170,7 @@ To set the markers for one request, set `ModelSettings.cache` to a `CacheHint`. 
 | `after_message = Some(i)` | The last block of the wire form of `messages[0..=i]`. A tool result and the next user message share one wire message. Then the `tool_result` block is marked. An item that gives no block (for example a blank message) uses the block before it. An index past the end sets no marker. |
 | `last_message` | The last block of the last message. |
 
-When `after_message = i` falls inside one model response, the marked prefix can also hold that response's later `tool_use` blocks, because the blocks of one response keep the response order. It can also hold the blocks of a later assistant message that joined an open tool round (a round whose results are not all in the history before that message).
+When `after_message = i` falls inside one model response, the marked prefix can also hold that response's later `tool_use` blocks, because the blocks of one response keep the response order. It can also hold the blocks of a later assistant message that joined an open tool round. A round is open when some of its results come after that message.
 
 A thinking block never carries a marker. The adapter uses the last other block. Two breakpoints on the same block give one marker. A request has at most three markers, below the Anthropic limit of four.
 
