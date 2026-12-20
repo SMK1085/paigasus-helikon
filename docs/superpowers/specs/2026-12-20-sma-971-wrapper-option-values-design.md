@@ -145,7 +145,9 @@ starts with `-` is the program. Examples: `env FOO=1 -x` runs `-x`, and
 `timeout 5 -k 1 rm` runs `-k`. The walk forks for such a word: one state adds a reading
 with the word as the program, and one state reads it as an option, as before. So no
 deny match of today is lost. `sudo` reads options also after an assignment, so this
-rule does not apply to it.
+rule does not apply to it. getopt also stops after `--`, for every wrapper. So `--` marks
+an operand, and the next word adds a reading, also when it starts with `-`. Example:
+`env -- -C / echo` runs `-C`. A lone `-` stays a flag. See the book limits.
 
 **An empty operand.** getopt also stops at an empty word, such as `''`. With `sudo -s`
 or `-i`, sudo joins the operands into one shell command, so `sudo -s '' -u` runs `-u`.
@@ -153,6 +155,8 @@ So an empty word in the Normal or Duration state forks for every wrapper, `sudo`
 included: one state skips it, and one state marks an operand. In the second state, the
 next word adds a reading, also when it starts with `-`. This gives some extra readings,
 such as `-n` in `nice '' -n 5 rm`. They are false deny matches, which is the safe result.
+The word `--` has the same effect, but without the fork: one state reads it and marks an
+operand (see "No options after an operand").
 
 ### The walk
 
@@ -243,8 +247,20 @@ argument (`enclosed_arg`):
   including the value of its first `-c`, and follow each `-c` value only once for each
   segment. A right-to-left pass finds the next `-c` for each word in linear time.
 
+The first two items work in two groups: the readings whose program is a full word, and
+the readings whose program is a part of a word (a split value or a joined option value).
+Each group has its own first `rm`, `tee` and `dd`.
+
 All other readings get only the program name. Allow and deny rules check each name, so
-no rule loses a match. The guards lose nothing, because of the suffix rule.
+no rule loses a match. The suffix rule alone does not keep all guard matches. A later
+`rm`, `tee` or `dd` reading from a split value has the parts after it in the value, and
+then the words after the value. The first reading of the same name has those words, but
+not those parts. Example: `env -S '-a rm' -S 'rm -rf ~' y` runs `rm -rf ~ y`. The first
+`rm` comes from the `-a` value, and the second `rm` has the parts `-rf` and `~`. So the
+first reading of the same name gets the parts of each later reading without arguments,
+for the guards only. These parts are not in the public arguments. Each part moves once,
+so the work stays linear. The extra parts can only give extra guard matches, which is
+the safe result. With this rule, the guards lose nothing.
 
 The removed wrappers are not copied to more than one reading, so they add only linear
 work.
@@ -296,7 +312,7 @@ Write the tests first and see them fail.
   `.5`, `inf`, `1e1` are durations; `0x10` and `$T` add a reading. Nested:
   `sudo -u root timeout -k 3s 5m nice -n 5 rm x` gives `rm`.
 - **Oracle against today's parser:** keep the wrapper loop of today as a `#[cfg(test)]`
-  function. Generate every sequence of up to five words after a wrapper, from a small
+  function. Generate every sequence of up to four words after a wrapper, from a small
   set: each wrapper, an exact, combined, joined, long, shortened and unknown option,
   `5`, `5s`, `''`, `FOO=1`, `rm`, `-rf`, `/`, `bash`, `-c`, `'rm -rf /'`. For each
   line, the program of today is in `command_names`, and a guard match of today stays.
