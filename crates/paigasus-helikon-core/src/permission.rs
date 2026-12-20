@@ -1081,6 +1081,11 @@ mod guard_tests {
             "env -u x -S '-a rm' -S 'rm -rf ~' y",
             "env -u x -S '-a rm' -S 'rm -rf' ~ y",
             "env -u x -S '-a dd' -S 'dd of=/dev/sda' y",
+            // Options end at `--`.
+            "timeout 5 -- rm -rf /",
+            "env FOO=1 -- rm -rf /",
+            "env -S '-- rm -rf /'",
+            "sudo -s -- rm -rf /",
         ] {
             assert!(matched(cmd), "must match: {cmd}");
         }
@@ -1338,6 +1343,9 @@ mod tests {
             "env --split='sh -c id' echo",
             "sudo --edi env echo",
             "sudo -R /x echo",
+            // After `--`, env runs `-C`.
+            "env -- -C / echo",
+            "sudo -- -u root echo",
         ] {
             assert!(
                 !allow_echo.matches("Bash", &cmd(line)),

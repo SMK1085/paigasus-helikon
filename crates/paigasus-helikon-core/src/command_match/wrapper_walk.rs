@@ -343,6 +343,19 @@ fn step(
             // below.
             program(walker, false);
         }
+        if word == "--" {
+            // Getopt reads no more options after `--`. So the next word can be
+            // the program, also when it starts with `-`.
+            push(
+                next,
+                words,
+                State {
+                    operand: true,
+                    ..state
+                },
+            );
+            return;
+        }
         let option = parse_option(wrapper, word);
         if option.wrapper_reading {
             walker.add_wrapper(state.wrapper, false);
@@ -806,6 +819,21 @@ mod tests {
         assert!(has(&["timeout", "", "-k", "1", "rm"], "-k"));
         // A value takes the empty word, so it is no operand.
         assert_eq!(progs(&["sudo", "-p", "", "-u", "root", "rm"]), ["rm"]);
+    }
+
+    #[test]
+    fn no_options_after_a_double_dash() {
+        assert_eq!(progs(&line("env -- -C / echo")), ["-C", "echo"]);
+        assert!(has(&line("sudo -- -u root rm"), "-u"));
+        assert!(has(&line("timeout 5 -- -k 1 rm"), "-k"));
+        assert!(has(&["env", "-S", "-- -x"], "-x"));
+        // The words after `--` that do not start with `-` give the same result.
+        // After an operand, `--` is also a program.
+        for l in ["timeout 5 -- rm x", "env FOO=1 -- rm x"] {
+            assert_eq!(progs(&line(l)), ["--", "rm"], "{l}");
+        }
+        assert_eq!(progs(&line("sudo -s -- rm x")), ["rm"]);
+        assert!(has(&["env", "-S", "-- rm x"], "rm"));
     }
 
     #[test]
