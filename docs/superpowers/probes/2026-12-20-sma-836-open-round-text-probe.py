@@ -92,6 +92,8 @@ def run_anthropic():
                     print(f"{model} | {name} | ACCEPTED | {json.load(r)['stop_reason']}")
             except urllib.error.HTTPError as e:
                 print(f"{model} | {name} | HTTP {e.code} | {e.read().decode()[:300]}")
+            except urllib.error.URLError as e:  # no HTTP response at all
+                print(f"{model} | {name} | TRANSPORT ERROR | {e.reason}")
 
 
 if __name__ == "__main__":
