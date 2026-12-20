@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "17417e7e383a",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-836-anthropic-and-bedrock-translators-split-an",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-anthropic/README.md",
+    "crates/paigasus-helikon-providers-anthropic/src/translate/request.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/17/417e7e383a/0/metadata.json",
+      "transcript": "/17/417e7e383a/0/full.jsonl",
+      "compact_transcript": "/17/417e7e383a/0/transcript.jsonl",
+      "content_hash": "/17/417e7e383a/0/content_hash.txt",
+      "prompt": "/17/417e7e383a/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 11680,
+    "cache_read_tokens": 1671533,
+    "output_tokens": 4476,
+    "api_call_count": 6,
+    "subagent_tokens": {
+      "input_tokens": 22,
+      "cache_creation_tokens": 148263,
+      "cache_read_tokens": 742920,
+      "output_tokens": 7392,
+      "api_call_count": 11
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 37,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 37,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
