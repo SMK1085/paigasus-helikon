@@ -1,0 +1,33 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "23e41685e1d7",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-962-openai-retired-gpt-5-mini-and-gpt-5-but",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-20-sma-962-retired-openai-models-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/23/e41685e1d7/0/metadata.json",
+      "transcript": "/23/e41685e1d7/0/full.jsonl",
+      "compact_transcript": "/23/e41685e1d7/0/transcript.jsonl",
+      "content_hash": "/23/e41685e1d7/0/content_hash.txt",
+      "prompt": "/23/e41685e1d7/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 48,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 4,
+      "credentialed_uri": 0,
+      "entropy": 44,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
