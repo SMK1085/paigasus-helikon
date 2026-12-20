@@ -42,7 +42,7 @@ script      = "tools/lookup_spending.rhai"
 evaluators = ["exact_match", "tool_trajectory"]
 ```
 
-`model.provider` is `"openai"`, `"anthropic"`, or `"mock"` (a recorded script, for deterministic/offline agents). The `"openai"` provider uses the OpenAI Responses API. The server named by `OPENAI_BASE_URL` must serve `/responses`. Tools are sandboxed [Rhai](https://rhai.rs) scripts exposing `fn run(args)`.
+`model.provider` is `"openai"`, `"anthropic"`, or `"mock"` (a recorded script, for deterministic/offline agents). The `"openai"` provider uses the OpenAI Responses API. The server named by `OPENAI_BASE_URL` must serve `/responses`. The CLI does not set `store`, so OpenAI stores the responses (the API default). Tools are sandboxed [Rhai](https://rhai.rs) scripts exposing `fn run(args)`.
 
 See the [CLI reference](https://smk1085.github.io/paigasus-helikon/reference/cli.html) for the full flag grammar, a complete sidecar example, REPL slash commands, and hot-reload semantics.
 

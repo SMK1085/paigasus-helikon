@@ -118,7 +118,8 @@ Key points:
   uses `"mock"` purely to keep this example runnable without an API key;
   swap in `"openai"`/`"anthropic"` for a live agent.
 - **OpenAI backend.** The `"openai"` provider uses the OpenAI Responses API.
-  The server named by `OPENAI_BASE_URL` must serve `/responses`.
+  The server named by `OPENAI_BASE_URL` must serve `/responses`. The CLI
+  does not set `store`, so OpenAI stores the responses (the API default).
 - **`instructions`** is either an inline string (as above) or `{ file =
   "path.md" }`, loaded relative to the sidecar's directory.
 - **`tools`** reference `[tools.<name>]` entries by name. Each tool is a
