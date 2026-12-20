@@ -126,10 +126,12 @@ use paigasus_helikon::openai::OpenAiModel;
 let model = OpenAiModel::responses("gpt-6-luna").build()?;
 ```
 
-`OpenAiModel::responses(id)` selects the Responses API. `OpenAiModel::chat(id)` selects Chat Completions. Each call returns an `OpenAiModelBuilder`. The `build()` method yields a
+`OpenAiModel::responses(id)` selects the Responses API.
+`OpenAiModel::chat(id)` selects Chat Completions. Each call returns an
+`OpenAiModelBuilder`. The `build()` method yields a
 `Result<OpenAiModel, BuildError>`.
 
-- GPT-6 models need the Responses API for tool calls.
+- With this adapter, GPT-6 models need the Responses API for tool calls.
 - Use `chat(id)` with `base_url` for an OpenAI-compatible server. Such a server often serves only Chat Completions.
 - The Responses API stores responses by default (`store: true`). The adapter does not change this.
 

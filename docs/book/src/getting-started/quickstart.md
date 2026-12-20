@@ -150,7 +150,8 @@ async fn main() -> anyhow::Result<()> {
 
 What each piece does:
 
-- `OpenAiModel::responses("gpt-6-luna").build()?` constructs the model adapter. The id is an example — swap it for any available model if the API rejects it. `OpenAiModel::responses(id)` uses the Responses API. `OpenAiModel::chat(id)` selects Chat Completions instead.
+- `OpenAiModel::responses("gpt-6-luna").build()?` constructs the model adapter. The id is an example — swap it for any available model if the API rejects it. `OpenAiModel::chat(id)` selects Chat Completions instead.
+- The Responses API stores responses by default. See [Model providers](../concepts/model-providers.md#openai--paigasus-helikon-providers-openai).
 - `LlmAgent::builder::<()>()` opens the agent builder; the `()` type parameter is the per-run context state (here, the unit type — no shared state). `.name`, `.model`, `.instructions`, and `.tools(tools![...])` configure it; `.build()` finalizes.
 - `RunContext::ephemeral(())` is the one-liner for the all-defaults case: an in-memory `MemorySession`, an empty `HookRegistry`, a default `TracerHandle`, and a fresh `CancellationToken`. Use consuming setters (`.with_session(...)`, `.with_hooks(...)`, `.with_tracer(...)`, `.with_cancel(...)`) to override individual parts.
 - `AgentInput::from_user_text(...)` builds the initial user turn.
