@@ -1104,6 +1104,12 @@ async fn run_resume_after_answer(model_id: &str, with_output_type: bool) {
     session
         .append(&[
             SessionEvent::user_message(text("What is my checking account balance?")),
+            // A failed finalizing call leaves this shape: a tool round, then
+            // the text answer. Without the tool round, Opus 5.5 says that it
+            // made up the number and can refuse the JSON. Mistral needs a call
+            // id of 9 letters or digits.
+            SessionEvent::tool_called("seed12345", "get_balance", serde_json::json!({})),
+            SessionEvent::tool_returned("seed12345", text("1234.56 USD")),
             SessionEvent::assistant_message(
                 text("Your checking account balance is 1234.56 USD."),
                 "balance",
