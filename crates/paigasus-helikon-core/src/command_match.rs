@@ -309,8 +309,9 @@ pub fn shell_c_payload(cmd: &ResolvedCommand) -> Option<&str> {
 /// whose program is a full word, and the entries whose program is a part of a
 /// word, as in a split `-S` value or a joined option value. In each group, the
 /// first `rm`, the first `tee` and the first `dd` have them. The entry that
-/// [`resolve_command`] gives and the last entry have them too. A shell entry has
-/// only its first `-c` word and the value of it. All other entries have no
+/// [`resolve_command`] gives and the last entry have them too. Each other shell
+/// entry has, at most, its first `-c` word and the value of it. All other
+/// entries have no
 /// arguments and no redirects, also when the command has them.
 pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
     resolve_all_for_guard(command)
