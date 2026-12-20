@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- The new function `seed_conversation(history, input)` builds the seed conversation of a run. It adds the user message "Continue." when the run has no new input and the history ends with an assistant message or holds no turn.
+- A custom `Runner` must use `seed_conversation`. It must not build `history ++ input` itself.
+- `resume` now works after a failed finalizing call. It also works after compaction, when the history holds only a summary.
+- The added text is exactly "Continue.". The session does not store it, so the session log does not show the added messages.
+- An agent with an output type and with tools makes a normal turn first. Then it makes the finalizing request.
+- An agent with an output type and without tools ends its finalizing request with "Continue.".
+- Tools can run again after the "Continue." message.
+- Input guardrails see the "Continue." message as input.
+- The count of unknown tool calls starts again after an assistant message. It continues after a tool result.
+- Anthropic and Bedrock now send the reasoning blocks of the stored answer.
+- The "Continue." message can move the prompt-cache marker to a new position.
+- A host that writes a prefill to the session must send it as new input.
+
 ## [0.9.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.7...paigasus-helikon-core-v0.9.8) - 2026-12-19
 
 ### Fixed
