@@ -27,7 +27,7 @@ pub trait Model: Send + Sync {
     fn capabilities(&self) -> ModelCapabilities;
 
     fn provider(&self) -> &str; // GenAI `gen_ai.provider.name`, e.g. "openai"
-    fn model(&self) -> &str;    // GenAI `gen_ai.request.model`, e.g. "gpt-4o"
+    fn model(&self) -> &str;    // GenAI `gen_ai.request.model`, e.g. "gpt-6-luna"
 }
 ```
 
@@ -123,11 +123,15 @@ builder reads `OPENAI_API_KEY` from the environment.
 ```rust
 use paigasus_helikon::openai::OpenAiModel;
 
-let model = OpenAiModel::chat("gpt-5-mini").build()?;
+let model = OpenAiModel::responses("gpt-6-luna").build()?;
 ```
 
-`OpenAiModel::chat(id)` returns an `OpenAiModelBuilder`; `build()` yields a
+`OpenAiModel::responses(id)` selects the Responses API. `OpenAiModel::chat(id)` selects Chat Completions. Each call returns an `OpenAiModelBuilder`. The `build()` method yields a
 `Result<OpenAiModel, BuildError>`.
+
+- GPT-6 models need the Responses API for tool calls.
+- Use `chat(id)` with `base_url` for an OpenAI-compatible server. Such a server often serves only Chat Completions.
+- The Responses API stores responses by default (`store: true`). The adapter does not change this.
 
 The adapter sends each request once and does not retry. HTTP 429 gives `RateLimited`, with the `Retry-After` value when the server sends whole seconds. The codes `insufficient_quota`, `billing_not_active` and `billing_hard_limit_reached` (in `code` or in `type`) and HTTP 402 give `QuotaExceeded`. This applies on the HTTP path and on both streams.
 
@@ -657,7 +661,7 @@ run are byte-for-byte the same, and the diff is one line:
 
 ```rust,ignore
 // OpenAI
-let model = OpenAiModel::chat("gpt-5-mini").build()?;
+let model = OpenAiModel::responses("gpt-6-luna").build()?;
 
 // Anthropic — same agent, same tools, same run
 let model = AnthropicModel::messages("claude-sonnet-4-6").build()?;

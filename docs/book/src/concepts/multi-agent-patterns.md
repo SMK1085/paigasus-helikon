@@ -57,20 +57,20 @@ async fn main() -> anyhow::Result<()> {
     let budgeting = LlmAgent::builder::<()>()
         .name("budgeting specialist")
         .description("Answers questions about monthly budgets and cutting spending.")
-        .model(OpenAiModel::chat("gpt-5-mini").build()?)
+        .model(OpenAiModel::responses("gpt-6-luna").build()?)
         .instructions("You are a budgeting specialist. Give concrete, friendly advice.")
         .build();
 
     let investing = LlmAgent::builder::<()>()
         .name("investing specialist")
         .description("Answers questions about investing, portfolios, and retirement.")
-        .model(OpenAiModel::chat("gpt-5-mini").build()?)
+        .model(OpenAiModel::responses("gpt-6-luna").build()?)
         .instructions("You are an investing specialist. Give concrete, prudent advice.")
         .build();
 
     let triage = LlmAgent::builder::<()>()
         .name("triage")
-        .model(OpenAiModel::chat("gpt-5-mini").build()?)
+        .model(OpenAiModel::responses("gpt-6-luna").build()?)
         .instructions(
             "Classify the user's personal-finance question and transfer to the right \
              specialist. Do not answer yourself — always hand off.",
@@ -124,13 +124,13 @@ use paigasus_helikon::openai::OpenAiModel;
 let summarizer = LlmAgent::builder::<()>()
     .name("summarizer")
     .description("Condenses a block of text to three bullet points.")
-    .model(OpenAiModel::chat("gpt-5-mini").build()?)
+    .model(OpenAiModel::responses("gpt-6-luna").build()?)
     .instructions("Summarize the input as three concise bullets.")
     .build();
 
 let writer = LlmAgent::builder::<()>()
     .name("writer")
-    .model(OpenAiModel::chat("gpt-5-mini").build()?)
+    .model(OpenAiModel::responses("gpt-6-luna").build()?)
     .instructions("Draft replies. Call the `summarizer` tool when you need a digest.")
     .tools(vec![std::sync::Arc::new(AgentAsTool::new(summarizer))])
     .build();
@@ -174,7 +174,7 @@ let pipeline = SequentialAgent::new("research-then-write", "Research, then draft
     .then(
         LlmAgent::builder::<()>()
             .name("writer")
-            .model(OpenAiModel::chat("gpt-5-mini").build()?)
+            .model(OpenAiModel::responses("gpt-6-luna").build()?)
             // Read the previous step's output back out of shared state.
             // `state().get` returns `Option<serde_json::Value>`; the workflow
             // agents store each child's final text as a JSON string, so pull the

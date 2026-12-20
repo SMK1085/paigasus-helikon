@@ -116,7 +116,7 @@ use paigasus_helikon::openai::OpenAiModel;
 async fn main() -> anyhow::Result<()> {
     let agent = LlmAgent::builder::<()>()
         .name("budget-assistant")
-        .model(OpenAiModel::chat("gpt-5-mini").build()?)
+        .model(OpenAiModel::responses("gpt-6-luna").build()?)
         .instructions("You are a budgeting assistant.")
         .build();
 
