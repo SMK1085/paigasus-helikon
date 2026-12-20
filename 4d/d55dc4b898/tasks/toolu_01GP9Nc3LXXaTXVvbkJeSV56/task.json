@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01GP9Nc3LXXaTXVvbkJeSV56",
+  "agent_id": "a6c6eaa1e1eb2f3b7",
+  "subagent_type": "Explore",
+  "task_description": "Find producers of open-round shape",
+  "token_usage": {
+    "input_tokens": 32,
+    "cache_creation_tokens": 84246,
+    "cache_read_tokens": 991986,
+    "output_tokens": 6688,
+    "api_call_count": 16
+  },
+  "started_at": "2026-12-20T22:10:13.39232+01:00",
+  "completed_at": "2026-12-20T22:11:25.090282+01:00"
+}
