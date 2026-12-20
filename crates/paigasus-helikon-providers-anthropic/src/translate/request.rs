@@ -367,10 +367,11 @@ impl Translator {
                 // accepted request changes. A thinking block of a joined
                 // message stays when its own block is in the same wire
                 // message. With `drop_block` this can cost the reasoning
-                // after the join point (SMA-978). On this path the last message is an assistant message
-                // (`round_is_answered` is `true` for an empty trailing
-                // assistant run). `pending_tool_use` is empty, because each
-                // `ToolResult` flushes it. So the append keeps the order.
+                // after the join point (SMA-978). On this path the last
+                // message is an assistant message (`round_is_answered` is
+                // `true` for an empty trailing assistant run).
+                // `pending_tool_use` is empty, because each `ToolResult`
+                // flushes it. So the append keeps the order.
                 // Setting `last_item_dropped` here is for symmetry. The flag
                 // is already `false`, because a `ToolResult` came after any
                 // dropped user message.
@@ -529,8 +530,8 @@ impl Translator {
         }
     }
 
-    /// Add blocks to the open assistant turn. When the last
-    /// message is an assistant message, extend it. Otherwise queue them.
+    /// Add blocks to the open assistant turn. When the last message is an
+    /// assistant message, extend it. Otherwise queue them.
     fn push_to_open_turn(&mut self, blocks: Vec<WireBlock>) {
         match self.messages.last_mut() {
             Some(last) if last.role == "assistant" => last.content.extend(blocks),
@@ -3820,6 +3821,99 @@ mod thinking_round_trip_tests {
         assert_eq!(out.messages, base.messages);
         assert_eq!(out.messages, json!([utext("q"), amsg(vec![wtext("AB")])]));
         assert_eq!(out.trailing_message_dropped, base.trailing_message_dropped);
+    }
+
+    #[test]
+    fn text_joins_tentative_thinking_message() {
+        let items = vec![
+            user("q"),
+            asst(vec![use_part("t1"), use_part("t2")]),
+            asst(vec![reasoning("r"), thinking(0, "r", "SIG_FAKE_1")]),
+            result("t1"),
+            asst(vec![text("b")]),
+            result("t2"),
+        ];
+        let out = messages(&items);
+        assert_eq!(out, messages(&without_anthropic(&items)));
+        assert_eq!(
+            out,
+            json!([
+                utext("q"),
+                amsg(vec![tu("t1"), tu("t2"), wtext("b")]),
+                umsg(vec![tr("t1"), tr("t2")]),
+            ])
+        );
+    }
+
+    #[test]
+    fn mixed_join_with_thinking_both_forms() {
+        let head = vec![
+            user("q"),
+            asst(vec![use_part("t1"), use_part("t2")]),
+            result("t1"),
+        ];
+        let mut nested_form = head.clone();
+        nested_form.push(asst(vec![
+            text("b"),
+            thinking(0, "T", "SIG_FAKE_1"),
+            text_pos(1),
+            tool_pos(2, "t3"),
+            use_part("t3"),
+        ]));
+        nested_form.extend([result("t2"), result("t3")]);
+        let mut accumulator_form = head;
+        accumulator_form.push(asst(vec![
+            reasoning("T"),
+            text("b"),
+            thinking(0, "T", "SIG_FAKE_1"),
+            text_pos(1),
+            tool_pos(2, "t3"),
+        ]));
+        accumulator_form.extend([call("t3"), result("t2"), result("t3")]);
+        let expected = json!([
+            utext("q"),
+            amsg(vec![
+                tu("t1"),
+                tu("t2"),
+                wthinking("T", "SIG_FAKE_1"),
+                wtext("b"),
+                tu("t3")
+            ]),
+            umsg(vec![tr("t1"), tr("t2"), tr("t3")]),
+        ]);
+        assert_eq!(messages(&nested_form), expected);
+        assert_eq!(messages(&accumulator_form), expected);
+    }
+
+    #[test]
+    fn mixed_join_whose_call_lands_after_the_round_drops_thinking() {
+        let items = vec![
+            user("q"),
+            asst(vec![use_part("t1"), use_part("t2")]),
+            result("t1"),
+            asst(vec![
+                reasoning("T"),
+                text("b"),
+                thinking(0, "T", "SIG_FAKE_1"),
+                text_pos(1),
+                tool_pos(2, "t3"),
+            ]),
+            result("t2"),
+            call("t3"),
+            result("t3"),
+        ];
+        let out = messages(&items);
+        assert_eq!(out, messages(&without_anthropic(&items)));
+        assert_eq!(
+            out,
+            json!([
+                utext("q"),
+                amsg(vec![tu("t1"), tu("t2"), wtext("b")]),
+                umsg(vec![tr("t1"), tr("t2")]),
+                amsg(vec![tu("t3")]),
+                umsg(vec![tr("t3")]),
+            ])
+        );
     }
 }
 
