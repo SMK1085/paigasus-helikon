@@ -22,7 +22,7 @@ use paigasus_helikon_providers_litellm::LiteLlmModel;
 let model = LiteLlmModel::chat("claude-sonnet-4")   // your proxy's alias
     .base_url("http://litellm:4000")                 // required
     .api_key(std::env::var("LITELLM_API_KEY")?)      // optional
-    .fallbacks(["gpt-4o-mini"])
+    .fallbacks(["gpt-5.4-mini"])
     .num_retries(2)
     .tags(["team:research"])
     .metadata("trace_id", "run-7f3a")
