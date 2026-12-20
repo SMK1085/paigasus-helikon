@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01JEYd7vEuFmxN6ZBVeS5aCX",
+  "agent_id": "a5a61be74e132b5a5",
+  "subagent_type": "general-purpose",
+  "task_description": "Implement Task 3: TemporalRunner wiring",
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 76453,
+    "cache_read_tokens": 671108,
+    "output_tokens": 4216,
+    "api_call_count": 9
+  },
+  "started_at": "2026-12-20T22:18:18.598453+01:00",
+  "completed_at": "2026-12-20T22:20:02.231767+01:00"
+}
