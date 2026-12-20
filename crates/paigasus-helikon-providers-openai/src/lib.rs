@@ -13,7 +13,7 @@
 //! use paigasus_helikon_providers_openai::OpenAiModel;
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! let _model = OpenAiModel::chat("gpt-4o").build()?;  // reads OPENAI_API_KEY
+//! let _model = OpenAiModel::responses("gpt-6-luna").build()?;  // reads OPENAI_API_KEY
 //! # Ok(()) }
 //! ```
 //!

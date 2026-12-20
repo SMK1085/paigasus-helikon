@@ -16,10 +16,18 @@ Most users enable the `openai` feature on the [`paigasus-helikon`](https://crate
 use paigasus_helikon_providers_openai::OpenAiModel;
 
 // Reads the API key from the OPENAI_API_KEY environment variable.
-let model = OpenAiModel::chat("gpt-5-mini").build()?;
+let model = OpenAiModel::responses("gpt-6-luna").build()?;
 ```
 
 Pass `model` to `LlmAgent::builder::<()>().model(model)`. The provider lives entirely in this one construction line — everything downstream (the `#[tool]` functions, the builder, the run loop) is provider-agnostic. See the [quickstart](https://smk1085.github.io/paigasus-helikon/getting-started/quickstart.html) for a full agent.
+
+## Models and APIs
+
+Use `OpenAiModel::responses(id)` for the Responses API. Use `OpenAiModel::chat(id)` for Chat Completions.
+
+- GPT-6 models need the Responses API for tool calls.
+- Use `chat(id)` with `base_url` for an OpenAI-compatible server. Such a server often serves only Chat Completions.
+- The Responses API stores responses by default (`store: true`). The adapter does not change this.
 
 ## Streaming tool calls
 
