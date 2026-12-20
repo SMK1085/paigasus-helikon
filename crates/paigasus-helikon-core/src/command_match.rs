@@ -256,7 +256,9 @@ pub struct Redirect {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedCommand {
     /// The effective program token (unquoted/unescaped, wrappers removed). If
-    /// only wrappers remain, it is the last wrapper.
+    /// only wrappers remain, it is the last wrapper. A wrapper can also be the
+    /// program of an extra entry after an unknown option, as `sudo` in
+    /// `sudo --x rm`.
     pub program: String,
     /// Remaining argument tokens (unquoted), redirections excluded. It can be
     /// empty when the command has arguments. See [`resolve_all`].
@@ -303,10 +305,13 @@ pub fn shell_c_payload(cmd: &ResolvedCommand) -> Option<&str> {
 /// After a wrapper, a word can be an option value or the program. Then the
 /// segment gives one entry for each possible program, in source order. So
 /// `sudo -h host rm x` gives `sudo`, `host` and `rm`. Only some entries have the
-/// arguments and the redirects: the first `rm`, `tee` and `dd`, the entry that
-/// [`resolve_command`] gives, and the last entry. A shell entry has its `-c`
-/// word and the value. All other entries have no arguments and no redirects,
-/// also when the command has them.
+/// arguments and the redirects. There are two groups of entries: the entries
+/// whose program is a full word, and the entries whose program is a part of a
+/// word, as in a split `-S` value or a joined option value. In each group, the
+/// first `rm`, the first `tee` and the first `dd` have them. The entry that
+/// [`resolve_command`] gives and the last entry have them too. A shell entry has
+/// only its first `-c` word and the value of it. All other entries have no
+/// arguments and no redirects, also when the command has them.
 pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
     resolve_all_for_guard(command)
         .into_iter()
@@ -930,7 +935,8 @@ fn tokenize(segment: &str) -> (Vec<Word>, Vec<Redirect>) {
         }
         let word = read_word_marked(segment, i);
         let next = word.end;
-        // An empty word with quotes (`''`) stays. Only a wrapper option reads it.
+        // An empty word stays when it has source text: quotes (`''`), or a
+        // lone backslash at the end. Only a wrapper option reads it.
         if !word.text.is_empty() || next > i {
             words.push(word);
         }

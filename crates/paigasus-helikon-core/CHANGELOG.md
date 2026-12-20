@@ -29,7 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `AllowRule::bash_command("echo")` now allows `timeout 5s echo x` and `sudo --user root echo x`. The only program of these commands is `echo`. It still allows `sudo -u root echo x` and `timeout 5 echo x`.
 - After an unknown wrapper option, a deny rule can match without need. For example, a rule for `rm` matches `sudo -h host rm x`.
 - `resolve_all` and `command_names` can now give more than one entry for one segment, one for each possible program. For example, `sudo -h host rm x` gives `sudo`, `host` and `rm`.
-- An entry of `resolve_all` can have no arguments and no redirects, also when the command has them. Only some entries have them: the first `rm`, `tee` and `dd`, the entry that `resolve_command` gives, the last entry, and the `-c` value of a shell.
+- An entry of `resolve_all` can have no arguments and no redirects, also when the command has them. Only some entries have them. There are two groups of entries: the entries whose program is a full word, and the entries whose program is a part of a word, as in a split `-S` value. In each group, the first `rm`, the first `tee` and the first `dd` have them. The entry that `resolve_command` gives and the last entry have them too. A shell entry has only its first `-c` word and the value of it.
+- After `--`, a wrapper reads no more options. So `env -- -C / echo` gives the program `-C`, and an `AllowRule::bash_command("echo")` does not allow it.
 - `resolve_command` gives the main reading. This reading reads each unknown wrapper option as a flag. For an unknown option, this is the result of the earlier release.
 
 ## [0.9.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.7...paigasus-helikon-core-v0.9.8) - 2026-12-19
