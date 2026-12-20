@@ -130,6 +130,23 @@ the program and the remaining words as its arguments. So `env -a rm busybox -rf 
 
 In both cases the walk continues to the real program after the option, as for a value.
 
+**A split value is read again as words of `env`.** GNU `env` puts the parts of the
+`-S` value in the place of the option and reads them again. So `env -S -u x rm -rf /`
+runs `rm -rf /`: the value `-u` takes `x` as its value. The walk therefore reads the
+parts of a split value as the next words of the active state, before the word after
+the value. A part that is the program gives a reading with the other parts as
+`lead_args`. A part that is an option of `env` is read with the table, and it can take
+the next part or the next word. Each part is read once, so the work stays linear. The
+oracle test of Task 4 found this case.
+
+**No options after an operand.** GNU getopt in `env` and `timeout` stops at the first
+operand. After an assignment of `env`, or after the duration of `timeout`, a word that
+starts with `-` is the program. Examples: `env FOO=1 -x` runs `-x`, and
+`timeout 5 -k 1 rm` runs `-k`. The walk forks for such a word: one state adds a reading
+with the word as the program, and one state reads it as an option, as before. So no
+deny match of today is lost. `sudo` reads options also after an assignment, so this
+rule does not apply to it.
+
 ### The walk
 
 `resolve_segment` returns a list of readings in place of one result. A reading is a
@@ -145,8 +162,8 @@ A state is the active wrapper and what the next word must be:
 - **Duration:** the next word is the duration of `timeout`.
 
 A Value state also records the state that comes after the value: Normal or Duration.
-There are eight wrappers and four kinds, so the set has at most 32 states. Equal states
-merge. Thus the work for each word is constant. The first state of `timeout` is
+States merge by the wrapper name and the kind, so the set stays small. Readings are
+unique by their position and program. Thus the work for each word is constant. The first state of `timeout` is
 Duration, and options can come before the duration.
 
 For each word, each state does one of these things:
