@@ -1,0 +1,51 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "7546c63157ec",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-967-runnerresume-after-a-failed-finalizing-call",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "Cargo.lock",
+    "crates/paigasus-helikon-providers-anthropic/tests/live.rs",
+    "crates/paigasus-helikon-providers-bedrock/Cargo.toml",
+    "crates/paigasus-helikon-providers-bedrock/tests/live.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/75/46c63157ec/0/metadata.json",
+      "transcript": "/75/46c63157ec/0/full.jsonl",
+      "compact_transcript": "/75/46c63157ec/0/transcript.jsonl",
+      "content_hash": "/75/46c63157ec/0/content_hash.txt",
+      "prompt": "/75/46c63157ec/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 8547,
+    "cache_read_tokens": 1770635,
+    "output_tokens": 3453,
+    "api_call_count": 6,
+    "subagent_tokens": {
+      "input_tokens": 52,
+      "cache_creation_tokens": 168495,
+      "cache_read_tokens": 2286514,
+      "output_tokens": 13619,
+      "api_call_count": 26
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 55,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 3,
+      "credentialed_uri": 0,
+      "entropy": 52,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
