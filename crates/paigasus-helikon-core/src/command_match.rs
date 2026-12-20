@@ -305,7 +305,7 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 ///
 /// An empty `command.program` means that the segment has redirects but no
 /// command word, as in `>/etc/passwd`. A real program is never empty, because
-/// `tokenize` drops empty words.
+/// `resolve_segment` removes empty words.
 pub(crate) struct GuardCommand {
     pub(crate) command: ResolvedCommand,
     /// One entry for each entry of `command.args`, in the same order. The last
