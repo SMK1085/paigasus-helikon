@@ -25,7 +25,7 @@ Pass `model` to `LlmAgent::builder::<()>().model(model)`. The provider lives ent
 
 Use `OpenAiModel::responses(id)` for the Responses API. Use `OpenAiModel::chat(id)` for Chat Completions.
 
-- GPT-6 models need the Responses API for tool calls.
+- With this adapter, GPT-6 models need the Responses API for tool calls.
 - Use `chat(id)` with `base_url` for an OpenAI-compatible server. Such a server often serves only Chat Completions.
 - The Responses API stores responses by default (`store: true`). The adapter does not change this.
 
