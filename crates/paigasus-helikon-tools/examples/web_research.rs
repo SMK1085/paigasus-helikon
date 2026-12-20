@@ -46,7 +46,7 @@ impl PermissionPolicy<()> for AllowWebTools {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let backend = Arc::new(BraveBackend::from_env()?);
-    let model = OpenAiModel::chat("gpt-5-mini").build()?;
+    let model = OpenAiModel::responses("gpt-6-luna").build()?;
 
     let agent = LlmAgent::builder::<()>()
         .name("web-researcher")
