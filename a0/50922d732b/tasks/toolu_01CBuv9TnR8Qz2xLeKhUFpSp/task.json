@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01CBuv9TnR8Qz2xLeKhUFpSp",
+  "agent_id": "ab105c4bed39e9380",
+  "subagent_type": "general-purpose",
+  "task_description": "Final whole-branch review",
+  "token_usage": {
+    "input_tokens": 40,
+    "cache_creation_tokens": 130253,
+    "cache_read_tokens": 2316616,
+    "output_tokens": 13612,
+    "api_call_count": 20
+  },
+  "started_at": "2026-12-20T22:53:57.577251+01:00",
+  "completed_at": "2026-12-20T22:56:21.323703+01:00"
+}
