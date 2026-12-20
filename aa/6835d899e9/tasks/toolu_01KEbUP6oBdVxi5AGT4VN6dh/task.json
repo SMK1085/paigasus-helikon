@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01KEbUP6oBdVxi5AGT4VN6dh",
+  "agent_id": "a44a6a4809fa4b7c0",
+  "subagent_type": "general-purpose",
+  "task_description": "Fix wave: final-review minors",
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 74148,
+    "cache_read_tokens": 494938,
+    "output_tokens": 4464,
+    "api_call_count": 7
+  },
+  "started_at": "2026-12-20T22:37:06.137971+01:00",
+  "completed_at": "2026-12-20T22:38:16.16391+01:00"
+}
