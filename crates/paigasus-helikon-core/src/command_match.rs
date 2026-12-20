@@ -333,6 +333,11 @@ pub(crate) struct GuardCommand {
     pub(crate) enclosed_arg: Option<String>,
     /// The wrappers that the parser removed before the program, in source order.
     pub(crate) wrappers: Vec<String>,
+    /// More argument candidates for the guards only, in the form of
+    /// `arg_candidates`. They are not in `command.args`. The first `rm`, `tee`
+    /// or `dd` reading of a segment gets the parts of each later split value
+    /// that gives the same program. See [`resolve_readings`].
+    pub(crate) extra_candidates: Vec<Vec<String>>,
 }
 
 /// The program names that a deny rule must check: for each sub-command, the
@@ -354,6 +359,12 @@ impl GuardCommand {
     /// True when the segment has a command word.
     fn has_program(&self) -> bool {
         !self.command.program.is_empty()
+    }
+
+    /// The argument candidates that the guards read: the candidates of
+    /// `command.args`, then `extra_candidates`.
+    pub(crate) fn guard_candidates(&self) -> impl Iterator<Item = &Vec<String>> {
+        self.arg_candidates.iter().chain(&self.extra_candidates)
     }
 
     /// The public result. `None` for a segment without a program.
@@ -560,6 +571,7 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
             arg_candidates: Vec::new(),
             enclosed_arg: None,
             wrappers: Vec::new(),
+            extra_candidates: Vec::new(),
         };
         return (vec![cmd], Some(0));
     };
@@ -581,21 +593,27 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
                 .collect(),
             enclosed_arg,
             wrappers: Vec::new(),
+            extra_candidates: Vec::new(),
         };
         return (vec![cmd], Some(0));
     }
     let texts: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
     let walk = wrapper_walk::walk(&texts, first);
-    let readings = walk.readings;
+    let mut readings = walk.readings;
     let n = readings.len();
     // Which readings get all their arguments, the redirects and the enclosed
     // argument. See the spec section "Linear work" of SMA-971.
     let mut full = vec![false; n];
     let mut first_of: [[bool; 2]; 3] = [[false; 2]; 3];
+    // The index of the first reading of each of `rm`, `tee` and `dd`.
+    let mut first_name: [Option<usize>; 3] = [None; 3];
+    let arg_name =
+        |r: &wrapper_walk::Reading| ["rm", "tee", "dd"].iter().position(|&p| p == r.program);
     for (k, r) in readings.iter().enumerate() {
-        let Some(name) = ["rm", "tee", "dd"].iter().position(|&p| p == r.program) else {
+        let Some(name) = arg_name(r) else {
             continue;
         };
+        first_name[name].get_or_insert(k);
         let split = !r.lead_args.is_empty() || texts[r.at] != r.program;
         let seen = &mut first_of[name][usize::from(split)];
         if !*seen {
@@ -609,6 +627,24 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
     }
     if let Some(last) = full.last_mut() {
         *last = true;
+    }
+    // A later `rm`, `tee` or `dd` reading without all its arguments has the
+    // arguments `lead_args` and then `words[args_from..]`. The first reading
+    // of the same name has all the words after it, so it has that suffix. It
+    // gets the `lead_args` for the guards. Each part moves once, so the work
+    // stays linear.
+    let mut extra: Vec<Vec<Vec<String>>> = vec![Vec::new(); n];
+    for k in 0..n {
+        let Some(name) = arg_name(&readings[k]) else {
+            continue;
+        };
+        if full[k] || readings[k].lead_args.is_empty() {
+            continue;
+        }
+        if let Some(f) = first_name[name] {
+            let parts = std::mem::take(&mut readings[k].lead_args);
+            extra[f].extend(parts.iter().map(|s| closer_candidates(s, &[])));
+        }
     }
     // For each word index, the next `-c` word and the next non-empty word at
     // or after it. One pass from right to left keeps the work linear.
@@ -645,7 +681,9 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
     // shell readings can share one `-c` word. Only the first of them gets it,
     // so a long value is copied and followed once.
     let mut last_c: Option<usize> = None;
-    for ((k, r), wrappers) in readings.into_iter().enumerate().zip(wrappers_of) {
+    for (((k, r), wrappers), extra_candidates) in
+        readings.into_iter().enumerate().zip(wrappers_of).zip(extra)
+    {
         // Each argument with its candidates. A part of a split value has no
         // marks.
         let lead = |s: String| {
@@ -709,6 +747,7 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
                 None
             },
             wrappers,
+            extra_candidates,
         });
     }
     (out, main)
@@ -1477,6 +1516,26 @@ mod resolve_tests {
                 assert_eq!(rm.command.args, strings(&["-rf", "/"]));
             }
         }
+    }
+
+    #[test]
+    fn many_later_split_values_stay_linear() {
+        let line = format!("env -S '-a rm' {}y", "-S 'rm -x' ".repeat(100_000));
+        let guard = resolve_all_for_guard(&line);
+        let rm: Vec<_> = guard.iter().filter(|g| g.command.program == "rm").collect();
+        assert!(rm.len() > 1);
+        // The first `rm` gets the part of each later value once.
+        assert_eq!(rm[0].extra_candidates.len(), 100_000);
+        assert!(rm[1..].iter().all(|g| g.extra_candidates.is_empty()));
+        let total: usize = guard
+            .iter()
+            .map(|g| g.arg_candidates.len() + g.extra_candidates.len())
+            .sum();
+        assert!(total <= 6 * 100_000, "{total}");
+        // The public arguments have no extra parts.
+        let all = resolve_all(&line);
+        let first = all.iter().find(|c| c.program == "rm").unwrap();
+        assert_eq!(first.args.len(), 2 * 100_000 + 1);
     }
 
     #[test]

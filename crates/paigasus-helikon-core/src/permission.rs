@@ -439,7 +439,7 @@ fn is_rm_rf_root_or_home(cmd: &crate::command_match::GuardCommand) -> bool {
     // report `rm -rf $(realpath ~)/.cache/x`. Read only the text before the
     // closer that ends this command, as in `(cd x; rm -rf /)2>&1`. An argument
     // of only closers has no candidate.
-    let args = cmd.arg_candidates.iter().filter_map(|c| c.last());
+    let args = cmd.guard_candidates().filter_map(|c| c.last());
     for a in args.chain(&cmd.enclosed_arg) {
         if a.starts_with("--") {
             match a.as_str() {
@@ -503,7 +503,7 @@ fn bash_writes_matching(
                 return true;
             }
         }
-        let candidates = g.arg_candidates.iter().flatten();
+        let candidates = g.guard_candidates().flatten();
         let writes = match g.command.program.as_str() {
             "tee" => candidates.into_iter().any(|a| is_protected(a)),
             "dd" => candidates
@@ -1069,6 +1069,18 @@ mod guard_tests {
             "env --ignore-e -u A -u B -u C -u D -u E -u F -u G -u H -- rm -rf /",
             "sudo --x echo x | sudo --x tee /etc/passwd",
             "sudo --x dd of=/etc/passwd",
+            // A later split value gives its arguments to the first reading.
+            "env -S '-a rm' -S 'rm -rf ~' y",
+            "env -S '-a rm' -S 'rm -rf' ~ y",
+            "env -S '-a rm -S' 'rm -rf ~' y",
+            "env -S '-a tee' -S 'tee /etc/passwd' y",
+            "env -S '-a dd' -S 'dd of=/dev/sda' y",
+            "timeout 5 env -S '-a rm' -S 'rm -rf ~' y",
+            "timeout 5 env -S '-a tee' -S 'tee /etc/passwd' y",
+            "timeout 5 env -S '-a dd' -S 'dd of=/dev/sda' y",
+            "env -u x -S '-a rm' -S 'rm -rf ~' y",
+            "env -u x -S '-a rm' -S 'rm -rf' ~ y",
+            "env -u x -S '-a dd' -S 'dd of=/dev/sda' y",
         ] {
             assert!(matched(cmd), "must match: {cmd}");
         }
