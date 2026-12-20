@@ -640,6 +640,11 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
         wrappers_of[k].push(texts[r].to_string());
     }
     let mut out = Vec::with_capacity(n);
+    // The last `-c` word that a shell reading took from the words. The
+    // readings are sorted by `at`, so the next `-c` index never goes down. Many
+    // shell readings can share one `-c` word. Only the first of them gets it,
+    // so a long value is copied and followed once.
+    let mut last_c: Option<usize> = None;
     for ((k, r), wrappers) in readings.into_iter().enumerate().zip(wrappers_of) {
         // Each argument with its candidates. A part of a split value has no
         // marks.
@@ -676,12 +681,12 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
                         args.push(from_word(w));
                     }
                 }
-            } else if let Some((c, w)) = word_at(next_c[start]) {
-                args.push(from_word(w));
-                if c == "-c" {
-                    let after = next_c[start].map_or(start, |i| i + 1);
-                    if let Some((_, v)) = word_at(next_word[after]) {
-                        args.push(from_word(v));
+            } else if let Some(c) = next_c[start].filter(|&c| last_c != Some(c)) {
+                last_c = Some(c);
+                args.push(from_word(&words[c]));
+                if texts[c] == "-c" {
+                    if let Some(v) = next_word[c + 1] {
+                        args.push(from_word(&words[v]));
                     }
                 }
             }
@@ -1444,6 +1449,17 @@ mod resolve_tests {
             format!("nice {}", "5 ".repeat(100_000)),
             format!("env --x {}-- rm -rf /", "-u A ".repeat(100_000)),
             format!("sudo {}", "--x bash -c 'rm x' ".repeat(100_000)),
+            // Many shell readings share one long `-c` value.
+            format!(
+                "sudo {}-c 'rm {}'",
+                "--x bash ".repeat(100_000),
+                "a".repeat(1_000_000)
+            ),
+            format!(
+                "sudo {}-c'rm {}'",
+                "--x bash ".repeat(100_000),
+                "a".repeat(1_000_000)
+            ),
         ];
         for line in &lines {
             let has_rm = line.contains("rm");
