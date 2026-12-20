@@ -124,7 +124,11 @@ impl OpenAiModelBuilder {
         }
 
         let caps = self.capabilities_override.unwrap_or_else(|| {
-            capabilities::mask_for_backend(capabilities::lookup(&self.model_id), self.backend)
+            capabilities::mask_for_backend(
+                capabilities::lookup(&self.model_id),
+                self.backend,
+                &self.model_id,
+            )
         });
 
         let http = self.http_client.unwrap_or_default();
@@ -236,10 +240,10 @@ mod tests {
     }
 
     #[test]
-    fn responses_backend_preserves_reasoning_and_server_state_for_o3() {
+    fn responses_backend_preserves_reasoning_and_server_state_for_gpt6_luna() {
         let _g = env_lock().lock().unwrap();
         let prev = save_and_set_env_key(Some("sk-x"));
-        let model = OpenAiModelBuilder::new("o3", Backend::Responses)
+        let model = OpenAiModelBuilder::new("gpt-6-luna", Backend::Responses)
             .build()
             .unwrap();
         restore_env_key(prev);
@@ -248,14 +252,15 @@ mod tests {
     }
 
     #[test]
-    fn chat_backend_masks_reasoning_for_o3() {
+    fn chat_backend_masks_reasoning_for_gpt6_luna() {
         let _g = env_lock().lock().unwrap();
         let prev = save_and_set_env_key(Some("sk-x"));
-        let model = OpenAiModelBuilder::new("o3", Backend::Chat)
+        let model = OpenAiModelBuilder::new("gpt-6-luna", Backend::Chat)
             .build()
             .unwrap();
         restore_env_key(prev);
         assert!(!model.capabilities().reasoning);
         assert!(!model.capabilities().server_managed_state);
+        assert!(!model.capabilities().tools);
     }
 }

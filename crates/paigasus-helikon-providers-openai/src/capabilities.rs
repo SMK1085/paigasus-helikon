@@ -79,38 +79,22 @@ pub(crate) const KNOWN_MODELS: &[(&str, ModelCapabilities)] = &[
             .with_vision()
             .with_prompt_caching(),
     ),
-    (
-        "gpt-3.5-turbo",
-        ModelCapabilities::empty()
-            .with_streaming()
-            .with_tools()
-            .with_parallel_tool_calls(),
-    ),
-    // Responses-family reasoning models. server_managed_state /
+    // Current Responses-family reasoning models. server_managed_state /
     // reasoning are masked off when paired with Backend::Chat in
-    // `mask_for_backend`.
+    // `mask_for_backend`; GPT-6 models also lose tools there.
     (
-        "o1",
+        "gpt-5.4",
         ModelCapabilities::empty()
             .with_streaming()
             .with_tools()
             .with_structured_output()
             .with_server_managed_state()
             .with_reasoning()
+            .with_vision()
             .with_prompt_caching(),
     ),
     (
-        "o1-mini",
-        ModelCapabilities::empty()
-            .with_streaming()
-            .with_tools()
-            .with_structured_output()
-            .with_server_managed_state()
-            .with_reasoning()
-            .with_prompt_caching(),
-    ),
-    (
-        "o3",
+        "gpt-5.4-mini",
         ModelCapabilities::empty()
             .with_streaming()
             .with_tools()
@@ -118,10 +102,11 @@ pub(crate) const KNOWN_MODELS: &[(&str, ModelCapabilities)] = &[
             .with_structured_output()
             .with_server_managed_state()
             .with_reasoning()
+            .with_vision()
             .with_prompt_caching(),
     ),
     (
-        "o3-mini",
+        "gpt-5.5",
         ModelCapabilities::empty()
             .with_streaming()
             .with_tools()
@@ -129,14 +114,47 @@ pub(crate) const KNOWN_MODELS: &[(&str, ModelCapabilities)] = &[
             .with_structured_output()
             .with_server_managed_state()
             .with_reasoning()
+            .with_vision()
             .with_prompt_caching(),
     ),
     (
-        "gpt-5",
+        "gpt-6-luna",
         ModelCapabilities::empty()
             .with_streaming()
             .with_tools()
-            .with_parallel_tool_calls()
+            .with_structured_output()
+            .with_server_managed_state()
+            .with_reasoning()
+            .with_vision()
+            .with_prompt_caching(),
+    ),
+    (
+        "gpt-6.1-terra",
+        ModelCapabilities::empty()
+            .with_streaming()
+            .with_tools()
+            .with_structured_output()
+            .with_server_managed_state()
+            .with_reasoning()
+            .with_vision()
+            .with_prompt_caching(),
+    ),
+    (
+        "gpt-6.2-sol",
+        ModelCapabilities::empty()
+            .with_streaming()
+            .with_tools()
+            .with_structured_output()
+            .with_server_managed_state()
+            .with_reasoning()
+            .with_vision()
+            .with_prompt_caching(),
+    ),
+    (
+        "gpt-6.3-astra",
+        ModelCapabilities::empty()
+            .with_streaming()
+            .with_tools()
             .with_structured_output()
             .with_server_managed_state()
             .with_reasoning()
@@ -162,14 +180,25 @@ pub(crate) fn lookup(model_id: &str) -> ModelCapabilities {
 /// Mask off capabilities that don't make sense for the chosen backend.
 ///
 /// `server_managed_state` and `reasoning` are Responses-API features;
-/// they get cleared when paired with [`Backend::Chat`]. Forwards-compatible:
-/// add new masking rules here when future capabilities turn out to be
-/// backend-specific.
-pub(crate) fn mask_for_backend(mut caps: ModelCapabilities, backend: Backend) -> ModelCapabilities {
+/// they get cleared when paired with [`Backend::Chat`]. GPT-6 models (ids
+/// starting with `gpt-6`) also lose `tools` and `parallel_tool_calls` on the
+/// chat backend: their tool calls need the Responses API, or
+/// `reasoning_effort: none`, which the chat backend does not send.
+/// Forwards-compatible: add new masking rules here when future capabilities
+/// turn out to be backend-specific.
+pub(crate) fn mask_for_backend(
+    mut caps: ModelCapabilities,
+    backend: Backend,
+    model_id: &str,
+) -> ModelCapabilities {
     match backend {
         Backend::Chat => {
             caps.server_managed_state = false;
             caps.reasoning = false;
+            if model_id.starts_with("gpt-6") {
+                caps.tools = false;
+                caps.parallel_tool_calls = false;
+            }
             caps
         }
         Backend::Responses => caps,
@@ -212,7 +241,7 @@ mod tests {
         let raw = ModelCapabilities::empty()
             .with_server_managed_state()
             .with_reasoning();
-        let masked = mask_for_backend(raw, Backend::Chat);
+        let masked = mask_for_backend(raw, Backend::Chat, "gpt-4o");
         assert!(!masked.server_managed_state);
         assert!(!masked.reasoning);
     }
@@ -223,7 +252,7 @@ mod tests {
         let raw = ModelCapabilities::empty()
             .with_server_managed_state()
             .with_reasoning();
-        let masked = mask_for_backend(raw, Backend::Responses);
+        let masked = mask_for_backend(raw, Backend::Responses, "gpt-4o");
         assert!(masked.server_managed_state);
         assert!(masked.reasoning);
     }
@@ -237,31 +266,83 @@ mod tests {
         assert_eq!(ids.len(), len_before, "KNOWN_MODELS has duplicate ids");
     }
 
+    const FULL_IDS: [&str; 7] = [
+        "gpt-5.4",
+        "gpt-5.4-mini",
+        "gpt-5.5",
+        "gpt-6-luna",
+        "gpt-6.1-terra",
+        "gpt-6.2-sol",
+        "gpt-6.3-astra",
+    ];
+
     #[test]
     fn cache_eligible_models_advertise_prompt_caching() {
-        // OpenAI's automatic prompt-caching covers gpt-4o family, gpt-4.1 family,
-        // o1/o3 family, and gpt-5. Verify each table entry advertises the flag.
-        for id in [
-            "gpt-4o",
-            "gpt-4o-mini",
-            "gpt-4.1",
-            "gpt-4.1-mini",
-            "o1",
-            "o1-mini",
-            "o3",
-            "o3-mini",
-            "gpt-5",
-        ] {
+        // OpenAI's automatic prompt-caching covers the gpt-4o, gpt-4.1,
+        // gpt-5.x and gpt-6.x families. Verify each table entry advertises the flag.
+        for id in ["gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini"]
+            .into_iter()
+            .chain(FULL_IDS)
+        {
             let caps = lookup(id);
             assert!(
                 caps.prompt_caching,
                 "model {id} must advertise prompt_caching=true",
             );
         }
-        // gpt-3.5-turbo predates automatic prefix caching — must remain false.
-        assert!(
-            !lookup("gpt-3.5-turbo").prompt_caching,
-            "gpt-3.5-turbo predates OpenAI prefix caching",
-        );
+    }
+
+    #[test]
+    fn current_models_have_full_rows() {
+        for id in FULL_IDS {
+            let c = lookup(id);
+            assert!(
+                c.streaming
+                    && c.tools
+                    && c.structured_output
+                    && c.server_managed_state
+                    && c.reasoning
+                    && c.vision
+                    && c.prompt_caching,
+                "{id}"
+            );
+            assert!(!c.audio, "{id}");
+            let parallel = matches!(id, "gpt-5.4-mini" | "gpt-5.5");
+            assert_eq!(c.parallel_tool_calls, parallel, "{id}");
+        }
+    }
+
+    #[test]
+    fn retired_ids_fall_back_to_conservative_defaults() {
+        for id in ["gpt-5", "o1", "o1-mini", "o3", "o3-mini", "gpt-3.5-turbo"] {
+            assert!(
+                KNOWN_MODELS.iter().all(|(k, _)| *k != id),
+                "{id} still in table"
+            );
+            assert_eq!(lookup(id), conservative_defaults(), "{id}");
+        }
+    }
+
+    #[test]
+    fn mask_clears_tools_for_gpt6_on_chat() {
+        for id in [
+            "gpt-6-luna",
+            "gpt-6.1-terra",
+            "gpt-6.2-sol",
+            "gpt-6.3-astra",
+        ] {
+            let c = mask_for_backend(lookup(id), Backend::Chat, id);
+            assert!(
+                !c.tools && !c.parallel_tool_calls && !c.reasoning && !c.server_managed_state,
+                "{id}"
+            );
+            assert!(c.streaming && c.structured_output, "{id}");
+            assert!(
+                mask_for_backend(lookup(id), Backend::Responses, id).tools,
+                "{id}"
+            );
+        }
+        let c = mask_for_backend(lookup("gpt-5.4-mini"), Backend::Chat, "gpt-5.4-mini");
+        assert!(c.tools && c.parallel_tool_calls);
     }
 }
