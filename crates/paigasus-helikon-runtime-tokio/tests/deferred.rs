@@ -594,6 +594,10 @@ async fn deferred_resume_adds_no_continue() {
         .await
         .expect("resume succeeds");
 
+    assert!(
+        !model.requests().is_empty(),
+        "the resume must make at least one model request"
+    );
     for request in model.requests() {
         let continues = request
             .messages

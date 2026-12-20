@@ -70,11 +70,13 @@ where
     /// **With a `Session`** (always present on [`RunContext`]): the runner loads
     /// persisted history at start and seeds the conversation as
     /// [`seed_conversation`]`(history, input.messages)`, so `input` is the *new
-    /// turn* — the session owns history. When `input` holds no new turn and the
-    /// history ends with an assistant message, the runner adds the user message
-    /// "Continue." at the end. The run's events are persisted at exit. To continue with no
-    /// new turn (or to retry a failed run without re-appending the user message),
-    /// use [`Runner::resume`].
+    /// turn* — the session owns history. When `input` holds no new turn, the
+    /// runner adds the user message "Continue." at the end in two cases. In the
+    /// first case, the history ends with an assistant message. In the second
+    /// case, the history holds only `System` items, for example after a
+    /// `CompactingSession` summary. The run's events are persisted at exit. To
+    /// continue with no new turn (or to retry a failed run without
+    /// re-appending the user message), use [`Runner::resume`].
     ///
     /// **The returned future must be polled to completion for the run's events to
     /// be persisted.** Finalization happens inside this future, so — as with any
@@ -985,6 +987,20 @@ mod seed_tests {
             vec![user("q"), r.clone()],
             vec![],
             vec![user("q"), r, cont()],
+        );
+    }
+
+    #[test]
+    fn empty_content_user_input_counts_as_no_input() {
+        assert_seed(
+            vec![user("q"), asst("a")],
+            vec![Item::UserMessage { content: vec![] }],
+            vec![
+                user("q"),
+                asst("a"),
+                Item::UserMessage { content: vec![] },
+                cont(),
+            ],
         );
     }
 

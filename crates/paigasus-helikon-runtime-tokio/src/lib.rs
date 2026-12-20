@@ -133,9 +133,9 @@ struct Loaded {
 /// resume fails with `RunError::InvalidResume` before the agent starts, and
 /// nothing is recorded. Other runs get the result of
 /// [`seed_conversation`]. This is `history ++ input.messages`. When the input
-/// has no turn item and the history ends with an assistant message, the
-/// result also ends with a "Continue." user message. The session never stores
-/// that message.
+/// has no turn item, and the history ends with an assistant message or holds
+/// only `System` items, the result also ends with a "Continue." user message.
+/// The session never stores that message.
 ///
 /// The recorder always gets the run's deferral slot, so a stored
 /// `ToolDeferred` event holds the raw arguments, not the redacted event copy.

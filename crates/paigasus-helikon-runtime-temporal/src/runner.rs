@@ -23,9 +23,9 @@
 //!
 //! `run`/`run_streamed` load persisted history and seed the conversation as
 //! `history ++ input.messages` (the session owns history, `input` is the new
-//! turn). When the input has no turn item and the history ends with an
-//! assistant message, the run adds a "Continue." user message to the model
-//! request. The session does not store it.
+//! turn). When the input has no turn item, and the history ends with an
+//! assistant message or holds only `System` items, the run adds a "Continue."
+//! user message to the model request. The session does not store it.
 //!
 //! The runner finalizes the run's events into the session on **every** exit
 //! path — success, agent failure, cancellation, timeout, or infrastructure
@@ -376,9 +376,9 @@ fn into_streaming(
 /// `TokioRunner::load_and_record`.)
 ///
 /// The merged messages are the history, then the new input. When the input has
-/// no turn item and the history ends with an assistant message, the merged
-/// messages end with a "Continue." user message. The recorder never stores
-/// that message.
+/// no turn item, and the history ends with an assistant message or holds only
+/// `System` items, the merged messages end with a "Continue." user message.
+/// The recorder never stores that message.
 async fn load_and_record(
     session: &Arc<dyn Session>,
     agent_name: &str,
