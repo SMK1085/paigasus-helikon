@@ -149,6 +149,22 @@ async fn bash_lists_apply_to_wrappers() {
         (None, &["sudo"], "sudo -s", Some("sudo")),
         (None, &["sudo"], "sudo rm x", Some("sudo")),
         (None, &["env"], "env FOO=1 make", Some("env")),
+        (None, &["rm"], "timeout 5s rm -rf /", Some("rm")),
+        (None, &["rm"], "sudo --user root rm x", Some("rm")),
+        (
+            Some(&["echo"]),
+            &[],
+            "echo 'id' | sudo -sp echo",
+            Some("sudo"),
+        ),
+        (Some(&["echo"]), &[], "timeout 5s echo x", None),
+        (
+            Some(&["env"]),
+            &[],
+            "env --split-string 'sh -c id'",
+            Some("sh"),
+        ),
+        (Some(&["env"]), &[], "sudo -s --prom env", Some("sudo")),
     ];
     for (allow, deny, line, denied) in cases {
         let (result, seen) = run_with_lists(*allow, deny, line).await;
