@@ -23,7 +23,11 @@
 //!
 //! `run`/`run_streamed` load persisted history and seed the conversation as
 //! `history ++ input.messages` (the session owns history, `input` is the new
-//! turn), and finalize the run's events into the session on **every** exit
+//! turn). When the input has no turn item and the history ends with an
+//! assistant message, the run adds a "Continue." user message to the model
+//! request. The session does not store it.
+//!
+//! The runner finalizes the run's events into the session on **every** exit
 //! path — success, agent failure, cancellation, timeout, or infrastructure
 //! error — matching `TokioRunner`'s finalize-on-every-exit guarantee. A
 //! session read failure is a hard error (the run cannot faithfully resume from
@@ -35,9 +39,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures_util::stream::{self, StreamExt as _};
 use paigasus_helikon_core::{
-    open_deferrals, Agent, AgentEvent, AgentInput, CancellationToken, FailureSlot, InvalidResume,
-    RunConfig, RunContext, RunError, RunInterrupt, RunResult, RunResultStreaming, Runner, Session,
-    SessionEvent, SessionRecorder,
+    open_deferrals, seed_conversation, Agent, AgentEvent, AgentInput, CancellationToken,
+    FailureSlot, InvalidResume, RunConfig, RunContext, RunError, RunInterrupt, RunResult,
+    RunResultStreaming, Runner, Session, SessionEvent, SessionRecorder,
 };
 use temporalio_client::{
     Client, WorkflowCancelOptions, WorkflowGetResultOptions, WorkflowStartOptions,
@@ -370,6 +374,11 @@ fn into_streaming(
 /// run's new-turn messages. A read failure is a hard error: the run cannot
 /// faithfully resume from an unreadable session. (Mirrors
 /// `TokioRunner::load_and_record`.)
+///
+/// The merged messages are the history, then the new input. When the input has
+/// no turn item and the history ends with an assistant message, the merged
+/// messages end with a "Continue." user message. The recorder never stores
+/// that message.
 async fn load_and_record(
     session: &Arc<dyn Session>,
     agent_name: &str,
@@ -383,8 +392,7 @@ async fn load_and_record(
     recorder.record_input(&input.messages);
 
     let mut merged = AgentInput::new();
-    merged.messages = snapshot.messages;
-    merged.messages.extend(input.messages);
+    merged.messages = seed_conversation(snapshot.messages, input.messages);
     Ok((merged, Arc::new(Mutex::new(recorder))))
 }
 
@@ -866,5 +874,62 @@ mod tests {
             collected.events[1],
             AgentEvent::RunCompleted { .. }
         ));
+    }
+
+    fn text_part(text: &str) -> Vec<ContentPart> {
+        vec![ContentPart::Text { text: text.into() }]
+    }
+
+    fn user_text(item: &Item) -> Option<&str> {
+        match item {
+            Item::UserMessage { content } => match content.as_slice() {
+                [ContentPart::Text { text }] => Some(text.as_str()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    async fn session_after_one_turn() -> Arc<dyn Session> {
+        let session: Arc<dyn Session> = Arc::new(MemorySession::new());
+        session
+            .append(&[
+                SessionEvent::user_message(text_part("q")),
+                SessionEvent::assistant_message(text_part("a"), "a"),
+            ])
+            .await
+            .unwrap();
+        session
+    }
+
+    #[tokio::test]
+    async fn load_and_record_adds_continue_for_no_input() {
+        let session = session_after_one_turn().await;
+        let (merged, recorder) = load_and_record(&session, "a", AgentInput::new())
+            .await
+            .unwrap();
+        assert_eq!(merged.messages.len(), 3);
+        assert_eq!(
+            user_text(merged.messages.last().unwrap()),
+            Some("Continue.")
+        );
+        let events = recorder.lock().unwrap().drain();
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, SessionEvent::UserMessage { .. })));
+    }
+
+    #[tokio::test]
+    async fn load_and_record_adds_nothing_for_new_input() {
+        let session = session_after_one_turn().await;
+        let (merged, _recorder) = load_and_record(&session, "a", AgentInput::from_user_text("n"))
+            .await
+            .unwrap();
+        assert_eq!(merged.messages.len(), 3);
+        assert_eq!(user_text(merged.messages.last().unwrap()), Some("n"));
+        assert!(!merged
+            .messages
+            .iter()
+            .any(|m| user_text(m) == Some("Continue.")));
     }
 }
