@@ -21,6 +21,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The providers can now send the reasoning blocks of the stored answer, because it is no longer the last message. The Anthropic provider still drops a block that has no valid signature.
 - The "Continue." message can move the prompt-cache marker to a new position.
 - A host that writes a prefill to the session must send it as new input.
+- The command parser now reads the options of each wrapper, such as `sudo --user root` and the duration of `timeout`. It no longer reads an option value as the program.
+- When a word after a wrapper can be an option value or the program, the parser gives each possible program. A deny rule or a guard matches if one of them matches. An allow rule matches only if all of them match.
+- The guard now matches `timeout 5s rm -rf /` and `sudo --user root rm -rf /`. Before, it did not match them.
+- A `DenyRule::bash_command("rm")` now matches `timeout 5s rm x` and `sudo --user root rm x`. Before, it did not match them.
+- An `AllowRule::bash_command("echo")` no longer allows `echo 'id' | sudo -sp echo`, `sudo -e echo`, `env -S 'sh -c id' echo`, `sudo -h host echo x` and `nice 5 echo x`.
+- An `AllowRule::bash_command("echo")` now allows `timeout 5s echo x` and `sudo --user root echo x`. The only program of these commands is `echo`. It still allows `sudo -u root echo x` and `timeout 5 echo x`.
+- After an unknown wrapper option, a deny rule can match without need. For example, a rule for `rm` matches `sudo -h host rm x`.
+- `resolve_all` and `command_names` can now give more than one entry for one segment, one for each possible program. For example, `sudo -h host rm x` gives `sudo`, `host` and `rm`.
+- An entry of `resolve_all` can have no arguments and no redirects, also when the command has them. Only some entries have them: the first `rm`, `tee` and `dd`, the entry that `resolve_command` gives, the last entry, and the `-c` value of a shell.
+- `resolve_command` gives the main reading. This reading reads each unknown wrapper option as a flag. For an unknown option, this is the result of the earlier release.
 
 ## [0.9.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.7...paigasus-helikon-core-v0.9.8) - 2026-12-19
 

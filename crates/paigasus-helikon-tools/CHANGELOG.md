@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- The `BashTool` lists now read the options of each wrapper. They use the new readings of `paigasus-helikon-core`.
+- An allow list `echo` now permits `timeout 5s echo x`. Before, it denied it.
+- An allow list `echo` now denies `echo 'id' | sudo -sp echo`. Before, it permitted it.
+- A deny list `rm` now blocks `timeout 5s rm -rf /` and `sudo --user root rm x`. Before, it did not block them.
+- After an unknown wrapper option, the wrapper is also a possible program. Then the allow list must also have the wrapper. For example, `sudo -h host rm x` needs `sudo`, `host` and `rm` in the allow list.
+
 ## [0.6.3](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-tools-v0.6.2...paigasus-helikon-tools-v0.6.3) - 2026-12-21
 
 ### Fixed

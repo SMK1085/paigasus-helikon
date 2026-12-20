@@ -114,7 +114,9 @@ impl DenyRule {
     /// so a rule for `env` blocks `env FOO=1 make`. A segment with only a wrapper
     /// has the wrapper as its program. The text after `&>file` is also read as a
     /// command, because dash runs it. So a rule for `rm` matches `which &>file rm`.
-    /// Only matches the `Bash` tool.
+    /// After a wrapper, a word can be an option value or the program. Then the
+    /// rule matches if one possible program matches, so a rule for `rm` matches
+    /// `sudo -h host rm x`. Only matches the `Bash` tool.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {
             matcher: Matcher::BashProgram(program.into()),
@@ -227,7 +229,10 @@ impl AllowRule {
     /// single compound command. A rule for a wrapper name, such as `sudo`, matches
     /// nothing. A rule for `rm` also allows `sudo rm x`. The text after `&>file` is
     /// also read as a command, because dash runs it. So a rule for `ls` matches
-    /// `ls dir &>file` but not `ls &>file dir`.
+    /// `ls dir &>file` but not `ls &>file dir`. After a wrapper, a word can be an
+    /// option value or the program. Then the rule matches only if all possible
+    /// programs match. So a rule for `echo` matches `timeout 5s echo x`, but not
+    /// `sudo -h host echo x`.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {
             matcher: AllowMatcher::BashProgram(program.into()),
