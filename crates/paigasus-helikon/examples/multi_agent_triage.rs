@@ -17,20 +17,20 @@ async fn main() -> anyhow::Result<()> {
     let budgeting = LlmAgent::builder::<()>()
         .name("budgeting specialist")
         .description("Answers questions about monthly budgets and cutting spending.")
-        .model(OpenAiModel::chat("gpt-5-mini").build()?)
+        .model(OpenAiModel::responses("gpt-6-luna").build()?)
         .instructions("You are a budgeting specialist. Give concrete, friendly advice.")
         .build();
 
     let investing = LlmAgent::builder::<()>()
         .name("investing specialist")
         .description("Answers questions about investing, portfolios, and retirement.")
-        .model(OpenAiModel::chat("gpt-5-mini").build()?)
+        .model(OpenAiModel::responses("gpt-6-luna").build()?)
         .instructions("You are an investing specialist. Give concrete, prudent advice.")
         .build();
 
     let triage = LlmAgent::builder::<()>()
         .name("triage")
-        .model(OpenAiModel::chat("gpt-5-mini").build()?)
+        .model(OpenAiModel::responses("gpt-6-luna").build()?)
         .instructions(
             "Classify the user's personal-finance question and transfer to the right \
              specialist. Do not answer yourself — always hand off.",

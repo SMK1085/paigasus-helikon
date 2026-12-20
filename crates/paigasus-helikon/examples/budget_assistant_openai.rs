@@ -11,7 +11,7 @@
 //!     --features openai,macros --example budget_assistant_openai
 //! ```
 //!
-//! The model id (`gpt-5-mini`) — swap it for any available model if the API
+//! The model id (`gpt-6-luna`, served by the Responses API) — swap it for any available model if the API
 //! rejects it.
 
 use paigasus_helikon::core::{
@@ -105,7 +105,7 @@ async fn budget_status(
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let model = OpenAiModel::chat("gpt-5-mini").build()?; // ← provider-specific line
+    let model = OpenAiModel::responses("gpt-6-luna").build()?; // ← provider-specific line
 
     let agent = LlmAgent::builder::<()>()
         .name("budget-assistant")
