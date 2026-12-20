@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "1d1310330ac7",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-836-anthropic-and-bedrock-translators-split-an",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "docs/superpowers/probes/2026-12-20-sma-836-open-round-text-probe.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/1d/1310330ac7/0/metadata.json",
+      "transcript": "/1d/1310330ac7/0/full.jsonl",
+      "compact_transcript": "/1d/1310330ac7/0/transcript.jsonl",
+      "content_hash": "/1d/1310330ac7/0/content_hash.txt",
+      "prompt": "/1d/1310330ac7/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 36,
+    "cache_creation_tokens": 16795,
+    "cache_read_tokens": 5746973,
+    "output_tokens": 7504,
+    "api_call_count": 17,
+    "subagent_tokens": {
+      "input_tokens": 8,
+      "cache_creation_tokens": 69483,
+      "cache_read_tokens": 244210,
+      "output_tokens": 2913,
+      "api_call_count": 4
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 57,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 57,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
