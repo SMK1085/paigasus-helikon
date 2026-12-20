@@ -583,6 +583,30 @@ async fn resume_approved_runs_the_tool_once_with_recorded_args() {
 }
 
 #[tokio::test]
+async fn deferred_resume_adds_no_continue() {
+    let session = deferred_session(&["call_1"]).await;
+    let pay = PayTool::new();
+    let model = RequestLog::with_scripts(vec![text_turn("done")]);
+    let agent = pay_agent("root", Arc::clone(&model), &pay);
+    let input = resolve_all(&session, ToolResolution::Approved).await;
+
+    run(&agent, ctx(session.clone(), true), input)
+        .await
+        .expect("resume succeeds");
+
+    for request in model.requests() {
+        let continues = request
+            .messages
+            .iter()
+            .filter(
+                |m| matches!(m, Item::UserMessage { content } if text_of(content) == "Continue."),
+            )
+            .count();
+        assert_eq!(continues, 0, "a deferred resume adds no continue message");
+    }
+}
+
+#[tokio::test]
 async fn resume_denied_records_the_denial() {
     let session = deferred_session(&["call_1"]).await;
     let pay = PayTool::new();

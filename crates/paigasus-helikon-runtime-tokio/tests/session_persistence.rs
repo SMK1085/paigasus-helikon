@@ -269,29 +269,30 @@ async fn resume_continues_from_history_without_new_turn() {
         .await
         .unwrap();
 
-    // The resume request saw turn 1's messages, and added NO new user message.
+    // The resume request saw turn 1's messages. The history ends with an
+    // assistant message, so the run adds the "Continue." user message
+    // (SMA-967). The session does not store it.
     // Drop the lock guard before the subsequent `await` to satisfy clippy's
     // `await_holding_lock` lint (std::sync::MutexGuard must not cross an await).
     {
         let reqs = requests.lock().unwrap();
         let resume_req = &reqs[1];
-        assert!(
-            resume_req.iter().any(
-                |m| matches!(m, Item::UserMessage { content } if content_text(content) == "hello")
-            ),
-            "resume must load prior history: {resume_req:?}"
-        );
-        let user_count = resume_req
+        let user_texts: Vec<String> = resume_req
             .iter()
-            .filter(|m| matches!(m, Item::UserMessage { .. }))
-            .count();
+            .filter_map(|m| match m {
+                Item::UserMessage { content } => Some(content_text(content)),
+                _ => None,
+            })
+            .collect();
         assert_eq!(
-            user_count, 1,
-            "resume adds no new user message: {resume_req:?}"
+            user_texts,
+            ["hello", "Continue."],
+            "resume must load prior history and add only the non-stored continue message: {resume_req:?}"
         );
     } // lock guard dropped here, before the await below
 
-    // Persisted log: [User hello, Asst first, Asst second] — no second user message.
+    // Persisted log: [User hello, Asst first, Asst second] — the continue
+    // message is not stored.
     let events = session.events(None).await.unwrap();
     let user_events = events
         .iter()

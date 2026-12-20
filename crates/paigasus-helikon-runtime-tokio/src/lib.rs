@@ -12,10 +12,10 @@ use async_trait::async_trait;
 use futures_core::stream::BoxStream;
 use futures_util::stream::StreamExt as _;
 use paigasus_helikon_core::{
-    effective_interrupt, open_deferrals, Agent, AgentEvent, AgentInput, CancellationToken,
-    DeferralSlot, ResumePlan, RunConfig, RunContext, RunError, RunInterrupt, RunResult,
-    RunResultStreaming, Runner, Session, SessionError, SessionRecorder, SessionWriteSlot,
-    StopReason,
+    effective_interrupt, open_deferrals, seed_conversation, Agent, AgentEvent, AgentInput,
+    CancellationToken, DeferralSlot, ResumePlan, RunConfig, RunContext, RunError, RunInterrupt,
+    RunResult, RunResultStreaming, Runner, Session, SessionError, SessionRecorder,
+    SessionWriteSlot, StopReason,
 };
 
 pub mod retry;
@@ -131,7 +131,11 @@ struct Loaded {
 /// deferrals. A resume gets a validated [`ResumePlan`]: the plan carries the
 /// history, and the agent input carries only the new messages. An invalid
 /// resume fails with `RunError::InvalidResume` before the agent starts, and
-/// nothing is recorded. Other runs get `history ++ input.messages`, as before.
+/// nothing is recorded. Other runs get the result of
+/// [`seed_conversation`]. This is `history ++ input.messages`. When the input
+/// has no turn item and the history ends with an assistant message, the
+/// result also ends with a "Continue." user message. The session never stores
+/// that message.
 ///
 /// The recorder always gets the run's deferral slot, so a stored
 /// `ToolDeferred` event holds the raw arguments, not the redacted event copy.
@@ -163,8 +167,7 @@ async fn load_and_record(
         agent_input = agent_input.with_resume_plan(plan);
     } else {
         recorder.record_input(&input.messages);
-        agent_input.messages = snapshot.messages;
-        agent_input.messages.extend(input.messages);
+        agent_input.messages = seed_conversation(snapshot.messages, input.messages);
     }
     Ok(Loaded {
         input: agent_input,
