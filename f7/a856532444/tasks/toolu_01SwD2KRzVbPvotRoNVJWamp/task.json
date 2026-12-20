@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01SwD2KRzVbPvotRoNVJWamp",
+  "agent_id": "a99d200bd5893c390",
+  "subagent_type": "general-purpose",
+  "task_description": "Harden probe capture scripts",
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 69213,
+    "cache_read_tokens": 227027,
+    "output_tokens": 4017,
+    "api_call_count": 4
+  },
+  "started_at": "2026-12-18T00:52:08.135988+01:00",
+  "completed_at": "2026-12-18T00:52:37.060231+01:00"
+}
