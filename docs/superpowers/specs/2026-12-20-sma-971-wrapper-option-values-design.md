@@ -239,8 +239,7 @@ work.
 Use a separate issue. `echo $(env)` and `` echo `env` `` are also allowed by a rule for
 `echo` today. The cause is different: the parser does not read command substitution at
 all, which is a documented limit. A fix only for the assignment closes one form and
-leaves the more usual one open. Proposed issue: "An allow rule does not see a command
-substitution". It is filed in Linear before the PR opens. This PR adds the effect on
+leaves the more usual one open. The issue is SMA-977. This PR adds the effect on
 allow rules to the limits page and names the issue.
 
 ## Which results change
