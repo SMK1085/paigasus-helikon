@@ -34,6 +34,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `resolve_command` gives the main reading. This reading reads each unknown wrapper option as a flag. For an unknown option, this is the result of the earlier release. There are exceptions. The earlier release read these options with a value: `sudo -h`, and `doas -c`, `-g`, `-h`, `-p`, `-r`, `-R`, `-t` and `-U`. They are unknown now, so the main reading reads them as a flag. For example, `resolve_command("sudo -h host rm x")` now gives `host`, and the earlier release gave `rm`. `resolve_all` gives both.
 - An `AllowRule::bash_command("echo")` no longer allows `sudo -s echo`, `sudo -i echo`, `sudo --shell echo`, `sudo --login echo`, `sudo -su root echo` and `doas -s echo`. With `-s` or `-i`, sudo (or doas) runs a shell, and the shell runs the command. Deny rules and the guard still match `echo` in these lines.
 - `resolve_all` now also gives the program `sudo` (or `doas`) for these lines. `resolve_command` does not change. `command_names` now gives `sudo` two times for them, as it does for `sudo -e`.
+- `ParallelAgent` now keeps the tool round of each branch together. One branch
+  at a time holds the floor, from the first event of a model response to the
+  last result of its tool calls. The events of the other branches wait,
+  token deltas included. The live output of a branch can wait while another
+  branch holds the floor.
+- `state[key]` and `OnSubagentStop` of a waiting branch can come before its
+  events reach the consumer. `RunResult.last_call_usage` follows the order of
+  the yielded events.
+- A branch that ends with an open tool call now yields a synthetic
+  `ToolOutputItem` with the cancel text in the live stream. This also occurs
+  with no cancel, for example after an `OnHandoff` deny. Before, the text was
+  only in the stored log.
+- On a cancel, `ParallelAgent` now flushes the queued events of the other
+  branches and closes each open round. A cancel can skip `OnSubagentStop`.
+- A host must not make tool progress wait on a stream event of a sibling
+  branch. All branches run in the one task that polls the stream.
+- Sessions that were stored before this change keep their old shape.
 
 ## [0.9.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.7...paigasus-helikon-core-v0.9.8) - 2026-12-19
 

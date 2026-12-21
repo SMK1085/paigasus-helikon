@@ -205,6 +205,17 @@ aggregate `RunFailed` is emitted. The `final_output` is deterministic — a term
 `MessageOutput` carrying a sorted-key JSON object `{key: branch_output}`. Read
 individual branch results from `state[key]`.
 
+The branches run at the same time, but the event stream keeps the tool round of
+each branch together. One branch at a time holds the floor. It takes the floor
+with the first event of a model response. It keeps the floor until the last
+result of its tool calls. The events of the other branches wait, token deltas
+included. So the live output of a branch can wait while another branch holds the
+floor. Outside a response, the deltas of two branches can still interleave. A
+branch that ends with an open tool call gets a synthetic result in the stream.
+On a cancel, the agent flushes the queued events and closes each open round,
+then ends with no terminal event. A host must not make tool progress wait on a
+stream event of a sibling branch, because all branches run in one task.
+
 ```rust
 use paigasus_helikon::core::ParallelAgent;
 

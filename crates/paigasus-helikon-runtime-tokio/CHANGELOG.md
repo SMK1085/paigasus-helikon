@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - This also applies to `runtime-axum`, `runtime-actix` and the HTTP and
   WebSocket endpoints of `runtime-agentcore`. It does not apply to AG-UI.
 - See the upgrade notes of `paigasus-helikon-core` for the effects.
+- A timeout now cancels the token of the agent, which is a child of the caller's
+  token. Models and tools see a cancel at the deadline. The timeout does not
+  cancel the caller's token. A cancel from inside the run, for example from a
+  hook, still cancels the caller's token.
+- After a cancel or at the deadline, the runner now stores the events that the
+  agent yields with no wait. A terminal event among them wins over the cancel
+  or the timeout.
 
 ## [0.4.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-tokio-v0.4.7...paigasus-helikon-runtime-tokio-v0.4.8) - 2026-12-19
 

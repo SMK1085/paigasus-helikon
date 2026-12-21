@@ -239,6 +239,14 @@ fn lost_write(slot: &SessionWriteSlot, e: SessionError) -> AgentEvent {
 }
 
 /// The default ephemeral execution backend. Stateless.
+///
+/// The runner gives the agent a child of the caller's cancellation token.
+/// A timeout fires only the token of the agent, so models and tools see a
+/// cancel at the deadline. The runner does not fire the caller's token for a
+/// timeout. A cancel from inside the run, for example from a hook, still fires
+/// the caller's token. After a cancel or at the deadline, the runner stores the
+/// events that the agent yields with no wait. A terminal event among them wins
+/// over the cancel or the timeout.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TokioRunner;
 
@@ -247,6 +255,14 @@ impl<Ctx> Runner<Ctx> for TokioRunner
 where
     Ctx: Send + Sync + 'static,
 {
+    /// Run the agent to its end and return the collected result.
+    ///
+    /// A timeout fires the token of the agent, which is a child of the token
+    /// in `ctx`. It does not fire the caller's token. A cancel from inside the
+    /// run still fires the caller's token. After a cancel or at the deadline,
+    /// the runner stores the events that the agent yields with no wait, for
+    /// example the flush of a `ParallelAgent`. A terminal event among them
+    /// wins over the cancel or the timeout.
     async fn run(
         &self,
         agent: &(dyn Agent<Ctx> + '_),
@@ -333,6 +349,11 @@ where
         }
     }
 
+    /// Run the agent and return a streaming result handle.
+    ///
+    /// The cancel and timeout rules are the same as for `run`. The runner
+    /// stores the events that the agent yields with no wait after a cancel or
+    /// at the deadline, and a terminal event among them wins.
     async fn run_streamed(
         &self,
         agent: &(dyn Agent<Ctx> + '_),

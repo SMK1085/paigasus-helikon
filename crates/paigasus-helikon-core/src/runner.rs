@@ -116,7 +116,9 @@ where
     /// timeout, the runner reports that real outcome (`Ok`, or the structured
     /// `Err(RunError::Agent(..))`), not `Err(RunError::Cancelled)` /
     /// `Err(RunError::Timeout)`. The cancel/timeout wins only when it aborted the
-    /// run in-flight, before any terminal event. A caller therefore cannot assume
+    /// run in-flight, before any terminal event. A terminal event that the agent
+    /// yields with no wait after the deadline or the cancel also wins. A caller
+    /// therefore cannot assume
     /// "I called `cancel()` ⇒ I get `Cancelled`".
     /// Implementors must apply this rule via [`effective_interrupt`] rather
     /// than re-deriving it; [`RunInterrupt`] names the two boundary interrupts.

@@ -273,8 +273,8 @@ where
 }
 
 /// Runs sub-agents concurrently (cooperative `futures::stream::select_all` — core
-/// has no tokio runtime), interleaving their events live. Each branch is keyed;
-/// on completion its final text is written to `state[key]` (disjoint keys → safe).
+/// has no tokio runtime). Each branch is keyed; on completion its final text is
+/// written to `state[key]` (disjoint keys → safe).
 ///
 /// `final_output` is deterministic: a synthesized terminal `MessageOutput` carrying
 /// a sorted-key JSON object `{key: branch_output}` is emitted before the outer
@@ -285,8 +285,44 @@ where
 /// Cooperative concurrency suits IO-bound `model.invoke`; a CPU-bound branch would
 /// starve siblings between `.await` points. This is not OS-thread parallelism.
 ///
-/// A cancel stops the next child from starting; the run then ends with no
-/// terminal event.
+/// **Event order.** The branches run at the same time, but their events do not
+/// interleave inside a model response. One branch at a time holds the floor. A
+/// branch takes the floor with the first event of a model response. It keeps
+/// the floor until the last result of the tool calls of that response. The
+/// events of the other branches wait in a queue, token deltas included. They
+/// come out when the floor is free. So the live output of a branch can wait
+/// while another branch holds the floor. A nested `ParallelAgent` can hold the
+/// floor of the outer agent for longer. It swallows the `RunCompleted` of an
+/// inner branch that ends with text only, so the outer floor stays held until
+/// the inner agent yields its next event. Outside a response, the deltas of
+/// two branches can still interleave. The agent does not promise one block of
+/// events for each branch. Every event of a branch comes out in the order of
+/// that branch.
+///
+/// **Bookkeeping on arrival.** The agent writes `state[key]` and calls the
+/// `OnSubagentStop` hook when the branch ends, not when its events reach the
+/// consumer. For a branch that waits in the queue, this can come before its
+/// events. `RunResult.last_call_usage` follows the order of the yielded events.
+/// It can name the last call of a different branch than before.
+///
+/// **Synthetic results.** A branch can end with a tool call that has no
+/// result. The agent then yields a synthetic `ToolOutputItem` with the cancel
+/// text for each open call, directly after the events of the branch. This also
+/// happens with no cancel. Examples are an `OnHandoff` deny,
+/// `MaxHandoffsExceeded`, the depth limit and an unknown handoff target.
+/// Before, this text was only in the stored log.
+///
+/// **Stream polling.** All branches run in the one task that polls the stream
+/// of the `ParallelAgent`. A host must not make the progress of a tool wait
+/// for a stream event of a sibling branch.
+///
+/// **Cancel.** A cancel stops the next child from starting. The agent then
+/// flushes the queued events of the other branches and closes each open round
+/// with synthetic results. It then ends with no terminal event. A cancel can
+/// skip `OnSubagentStop`. The hook whose call the cancel interrupted is not
+/// called again. A hook that had not started fires after the flush, as far as
+/// it can.
+///
 /// After the last branch's terminal event, the agent emits its own `RunCompleted`.
 /// A cancel after that point does not change the result, because no check comes
 /// before it.
