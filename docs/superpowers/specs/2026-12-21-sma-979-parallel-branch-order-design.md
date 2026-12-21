@@ -101,22 +101,24 @@ decision 3 asks for. Sven accepted this on 2026-12-21.
 - G2. The relative order of the events of one branch does not change.
 - G3. Each event of each branch that `ParallelAgent` yields today is yielded
   exactly once. The swallowed events stay swallowed. The only added events
-  are the synthetic cancel results of "Cancel, timeout and a branch that
-  ends with open calls".
+  are the synthetic cancel results of "A branch that ends with open
+  calls".
 - G4. The branches still run at the same time. Only the yield order changes.
   The bookkeeping of `ParallelAgent` (the state write `state[key]`, the
   `OnSubagentStop` hook, the usage sum, `finals`, `terminal_seen`,
   `saw_failure`) still happens when the event arrives, not when it is
   yielded.
-- G5. On a cancel, the stored log keeps each round together, and the
+- G5. On a cancel or a timeout, the stored log keeps each round together, and the
   finished events of all branches that arrived before the cancel are in the
   stored log.
 - G6. The fix also holds for a nested `ParallelAgent` (a branch that is
-  itself a `ParallelAgent`).
+  itself a `ParallelAgent`), also on a cancel and on a timeout.
 - G7. For a single agent (no `ParallelAgent`), the stored log does not
-  change, with one exception: on a timeout, the events that the agent yields
-  at once after the runner fires its token are now stored (see "Timeout").
-  Today the runner drops them.
+  change, with one exception: on a cancel or a timeout, the events that the
+  agent yields at once after the token fires are now stored. Today the runner
+  drops them. Example: an `AgentAsTool` that wraps a `ParallelAgent` now gives
+  its "sub-agent run was cancelled" result, where today the stored log has
+  the synthetic text of `drain`.
 
 ## Design
 
@@ -126,42 +128,49 @@ The floor is a `pub(crate)` state machine with no async code, in a new
 module `crates/paigasus-helikon-core/src/branch_floor.rs`:
 
 - `BranchFloor::new(branches: usize)`
-- `offer(&mut self, i: usize, ev: AgentEvent) -> Vec<AgentEvent>`: take one
-  event of branch `i` in arrival order. Return the events that can be
-  yielded now, in order.
-- `end(&mut self, i: usize) -> Vec<AgentEvent>`: branch `i`'s stream ended.
-- `cancel(&mut self) -> Vec<AgentEvent>`: close every open round and return
-  everything that is left (see "Cancel").
+- `offer(&mut self, i: usize, ev: AgentEvent, out: &mut Vec<(usize, AgentEvent)>)`:
+  take one event of branch `i` in arrival order. Append the events that can
+  be yielded now, in order, each with its branch index.
+- `end(&mut self, i: usize, out: &mut Vec<(usize, AgentEvent)>)`: the end
+  marker of branch `i`.
+- `cancel(&mut self, out: &mut Vec<(usize, AgentEvent)>)`: close every open
+  round and append everything that is left (see "Cancel").
 
 `ParallelAgent` keeps its bookkeeping on arrival (G4) and then hands the event
-to the floor. It yields what the floor returns. Unit tests drive the floor
-with explicit arrival orders, so they do not depend on the poll order of
-`select_all`.
+to the floor. It yields the events of `out` (without the index). Unit tests
+drive the floor with explicit arrival orders, so they do not depend on the
+poll order of `select_all`.
+
+**The end marker.** `select_all` does not tell when one stream ends. So each
+tagged branch stream is
+`s.map(move |ev| (i, Some(ev))).chain(stream::once(future::ready((i, None))))`.
+`(i, None)` is the end marker. It is ready at once after the last event of
+the branch.
 
 ### State
 
 - `floor: Option<usize>`: the branch index that holds the floor.
 - `open[i]: Vec<String>`: the call ids of branch `i` with no answer yet, in
   call order. A call id can repeat, so this is a list, not a set.
-- `in_response[i]: bool`: branch `i` is inside a response.
-- `queue: VecDeque<(usize, Entry)>`: the entries that wait, in arrival order.
-  An entry is an event, or the end marker of a branch.
+- `queue[i]: VecDeque<(u64, Entry)>`: the entries of branch `i` that wait,
+  each with a global arrival number. An entry is an event, or the end marker.
+- `next_seq: u64`: the next arrival number.
 - `ended[i]: bool`: the end marker of branch `i` was processed.
 
 ### Processing one entry
 
 Each entry goes through one rule, the **process** step. An entry of branch
-`i` can be processed when `floor` is `None` or `Some(i)`, and the queue holds
-no earlier entry of branch `i` (G2). Otherwise it goes to the back of the
-queue. Swallowed events and end markers also go through the
-queue, so they change the floor in branch order, not on arrival. The
-process step does not yield a swallowed event or an end marker.
+`i` can be processed when `floor` is `None` or `Some(i)`, and `queue[i]` is
+empty (G2). Otherwise it goes to the back of `queue[i]`. Swallowed events and
+end markers also go through the queue, so they change the floor in branch
+order, not on arrival. The process step does not yield a swallowed event or
+an end marker.
 
-The process step for an event `ev` of branch `i`:
+The process step for an event `ev` of branch `i`, in this order:
 
 1. Take the floor:
    - `ModelUsage`, `MessageOutput`, `ToolCallItem` or `HandoffItem`: set
-     `in_response[i] = true` and `floor = Some(i)`.
+     `floor = Some(i)`.
 2. Track the calls:
    - `ToolCallItem { Item::ToolCall { call_id, .. } }`: push `call_id` to
      `open[i]`.
@@ -170,16 +179,19 @@ The process step for an event `ev` of branch `i`:
      changes nothing.
    - `RunDeferred { calls, .. }`: remove the call id of each deferred call
      from `open[i]`.
-3. Release the floor, if `floor == Some(i)` and `open[i]` is empty and one of
+3. Yield `ev`, unless it is a swallowed event.
+4. If `ev` is terminal (`ev.is_terminal()`): append a synthetic result for
+   each call in `open[i]` (see "A branch that ends with open calls"), clear
+   `open[i]`, and release the floor if `floor == Some(i)`. Stop here.
+5. Release the floor, if `floor == Some(i)` and `open[i]` is empty and one of
    these is true:
    - `ev` is a `ToolOutputItem` (the last answer of the response).
    - `ev` is not a semantic item and not `ModelUsage` (for example
-     `TurnStarted`, a delta of the next response, `PermissionDenied` after
-     the last answer, or a terminal event).
+     `TurnStarted`, a delta of the next response, or `PermissionDenied` after
+     the last answer).
 
-   Then set `in_response[i] = false` and `floor = None`.
-4. A terminal event (`ev.is_terminal()`) also closes the branch's open calls
-   (see "A branch that ends with open calls").
+The end marker of branch `i` does step 4 (synthetic results for the open
+calls, release) and sets `ended[i] = true`.
 
 A `MessageOutput` with no open calls keeps the floor, because the calls of the
 same response can follow. The next event of the branch releases it: a
@@ -187,14 +199,11 @@ text-only response releases at the branch's next event (`TurnStarted` or a
 terminal event). This adds a short delay for the siblings, and Sven accepts
 delays (decision 1).
 
-The end marker of branch `i` sets `ended[i] = true`, closes its open calls,
-and releases the floor if branch `i` holds it.
-
-After each process step that sets `floor` to `None`, the floor scans the queue
-from the front. It processes each entry that can be processed now, and keeps
-the others in their order. When a process step in the scan releases the floor
-again, the scan starts again from the front. The scan ends when it reaches
-the back of the queue with no change.
+**After a release**, the floor processes the queued entries. It takes the
+branch whose first queued entry has the lowest arrival number, among the
+branches that can be processed now, and processes that entry. It repeats
+until no queued entry can be processed. This keeps the arrival order where it
+can, and it is the same order as a scan from the front of one global queue.
 
 Invariant: an ended branch with no queued entries never holds the floor. Its
 end marker is its last entry, and the marker releases the floor.
@@ -221,7 +230,8 @@ Example (A's response has a head message and two calls):
 | A call that does not run in the normal path | `LlmAgent` emits a "did not run" result; the round closes. |
 | A cut batch (cancel before the tools run) | The calls stay open; "A branch that ends with open calls" closes them. |
 | Handoff in `LlmAgent` or a `SwarmAgent` branch | Transfer calls, `HandoffItem`, transfer results, then `AgentUpdated { target }`. The floor holds through `HandoffItem` and releases at the last transfer result. The SMA-810 layout stays together. |
-| `OnHandoff` deny, `MaxHandoffsExceeded` | Transfer calls, then `RunFailed` with no result. The terminal event closes the calls. |
+| `OnHandoff` deny, `MaxHandoffsExceeded`, depth limit, unknown target | Transfer calls, then `RunFailed` with no result. Step 4 closes the calls and releases the floor at the terminal event. |
+| Output guardrail trip, structured-output repair turn | Checked against `agent.rs` and `loop_state.rs` in the second challenge; no early release. |
 | `ApprovalRequested` | Only the deferral path emits it, and a branch cannot defer (`context.rs`, `subagent_child` sets `deferred_tool_calls: false`). |
 | `UserMessageInjected`, `RunStopped` | An `LlmAgent` branch cannot emit them (a branch has no turn checkpoint). A custom agent can; see "Limits". |
 | `RunDeferred` from a custom branch | Removes the deferred calls from `open[i]`. See "Limits". |
@@ -237,9 +247,8 @@ and `branch_floor.rs` can use, with no change to its value.
 
 Thus each round in the outer stream is closed before the floor moves to a
 different branch. Today's `drain` (append the synthetic results at the end)
-then has nothing to close from a `ParallelAgent` except the round of a
-branch whose stream the runner dropped, and the cancel path below closes
-that round too. **`drain` does not change**, so G7 holds with no proof.
+then has nothing to close from a `ParallelAgent`. **`drain` does not
+change.**
 
 This replaces the first draft's change to `drain`. That change had to find the
 end of a round from the shape of the log, and it failed for two adjacent call
@@ -254,64 +263,106 @@ tool is `Pending`. So a queue in `ParallelAgent` that is not yielded at once
 is lost, and with it the finished messages and tool rounds of the other
 branches. Those tools can have side effects.
 
-So `ParallelAgent` races the run's cancel token (`ctx.cancel()`, which the
-branches share) against `merged.next()` in its merge loop. When the cancel
-wins:
+So the merge loop of `ParallelAgent` waits on two things: `merged.next()` and
+the cancel token. It makes one `ctx.cancel().clone().cancelled_owned()`
+future before the loop and pins it. It polls `merged.next()` first
+(`futures_util::future::select(merged.next(), &mut cancelled)`; core has no
+`select_biased!`). So an event that is ready wins over the cancel.
 
-1. It polls `merged` while it is ready at once (`now_or_never`), and hands
-   each event to the floor with its normal bookkeeping. This picks up the
-   events that a branch, or a nested `ParallelAgent`, can give with no wait.
-2. It calls `BranchFloor::cancel()`. This closes the open calls of the floor
-   branch with synthetic results, then processes the queue with the floor
-   rule. Each branch whose round stays open in the queue gets its synthetic
-   results directly after its own round. Then it returns everything.
-3. It yields these events with no `.await` in between, and returns with no
-   terminal event (today's cancel rule).
+When the cancel wins:
+
+1. **Ready events.** It polls `merged` while events are ready at once (see
+   "Ready at once"), and hands each event to the floor with the bookkeeping
+   that needs no wait (usage, `finals`, the state write, `terminal_seen`,
+   `saw_failure`). It records the branches that need `OnSubagentStop`.
+2. **End reached.** If step 1 reaches the end of `merged` (each branch
+   ended), the loop leaves through its normal end. The normal end decides the
+   result as today: no terminal event if a branch has no terminal event,
+   else the aggregate output and the outer terminal event.
+3. **Flush.** Else it calls `BranchFloor::cancel()`. This closes the open
+   calls of the floor branch with synthetic results, then processes the
+   queued entries with the floor rule and with the floor released at each
+   branch boundary. Each branch whose round stays open in the queue gets its
+   synthetic results directly after its own round.
+4. It yields these events with no `.await` in between. Then it fires the
+   recorded `OnSubagentStop` hooks as best-effort, and returns with no
+   terminal event. The runner can drop the stream while a hook waits, so a
+   cancel can skip `OnSubagentStop`.
+
+The `OnSubagentStop` awaits of the normal loop also race the cancel token.
+When the token wins during a hook, the hook future is dropped and the loop
+goes to the cancel path. Without this, a slow hook leaves the stream
+`Pending`, and the runner drops the queue.
 
 Because the yields need no wait, `controlled()` (which polls the stream
 first, `biased`) receives all of them before its next check.
 
 Nested: an inner `ParallelAgent` does the same on the same token. The outer
-one picks up the inner flush in step 1, because the inner stream is ready at
-once.
+one picks up the inner flush in step 1, because the inner stream is ready
+with no wait.
 
 With no runner (a direct `agent.run`), the consumer gets the same events.
 
-### Timeout
+### Ready at once
 
-Today, on a timeout, `controlled()` (`paigasus-helikon-runtime-tokio`) breaks
-and does not fire any token. So `ParallelAgent` cannot flush, and its queue
-is lost. The fix is in the runner:
+`now_or_never` is not enough on `select_all`. `FuturesUnordered` can return
+`Pending` and wake itself while ready tasks stay in its queue (it yields after
+two self-wakes or one pass over all tasks). So "poll while ready at once"
+means: poll with a waker that records a wake. On `Pending`, poll again if the
+waker was woken during that poll. Stop on a `Pending` with no wake, or after
+1024 polls in a row with a self-wake (a guard against a stream that always
+wakes itself). The same helper is used in `ParallelAgent` (core) and in
+`controlled()` (runtime-tokio). Core keeps its own copy; runtime-tokio
+uses its own copy or a `#[doc(hidden)]` core helper (the plan decides; no
+public API).
 
-1. `TokioRunner::run` and `TokioRunner::run_streamed` give the agent a child
-   token of the run token: `let agent_cancel = cancel.child_token();` and
-   `ctx.with_cancel(agent_cancel.clone())`, before `agent.run`. A cancel of
-   the caller's token still reaches the agent at once (a child token is
-   cancelled with its parent). The caller's token is never fired by the
-   runner.
-2. `controlled()` takes `agent_cancel` too. At the deadline it commits
-   `RunInterrupt::TimedOut`, fires `agent_cancel`, then polls the stream
-   while it is ready at once (`now_or_never`) and yields each event. It
-   stops at the first `Pending` or at the end of the stream. Then it breaks.
-3. The cancel branch of `controlled()` does the same drain of the events that
-   are ready at once, after it commits `Cancelled`. (The `biased` poll order
-   already gives `ParallelAgent` its flush in most cases; the drain makes it
-   certain.)
-4. The interrupt does not change: a timeout stays `TimedOut`, also if the
-   stream ends during the drain. The end-of-stream branch still checks the
-   caller's token, not `agent_cancel`, so a timeout is not reported as
-   `Cancelled`.
+### Timeout and in-run cancels
+
+Today, on a timeout, `controlled()` breaks and does not fire any token. So
+`ParallelAgent` cannot flush, and its queue is lost. The fix is in the
+runner:
+
+1. **Child token.** `TokioRunner::run` and `TokioRunner::run_streamed` give
+   the agent a child token of the caller's token:
+   `let agent_cancel = cancel.child_token();` and
+   `ctx.with_cancel(agent_cancel.clone())`, before `agent.run`.
+   `load_unless_cancelled` still uses the caller's token. A cancel of the
+   caller's token reaches the agent at once (a child token is cancelled with
+   its parent).
+2. **In-run cancels keep today's meaning.** Hooks, permission policies and
+   turn checkpoints call `ctx.cancel().cancel()`. This now fires only
+   `agent_cancel`. So `controlled()` races `agent_cancel.cancelled()` (not
+   the caller's token), and checks `agent_cancel.is_cancelled()` at the end
+   of the stream. When it sees a cancel of `agent_cancel` that is not its own
+   timeout, it also fires the caller's token. Thus the host sees the same
+   token state as today after an in-run cancel, and the run result is
+   `Cancelled` as today.
+3. **Deadline.** At the deadline, `controlled()` commits
+   `RunInterrupt::TimedOut`, fires `agent_cancel` (not the caller's token),
+   then yields the events that are ready at once. Then it breaks.
+4. **Cancel arm.** After it commits `Cancelled`, the cancel arm also yields
+   the events that are ready at once, then breaks.
+5. **Terminal event in the drain.** A terminal event that the drain yields
+   wins over the interrupt, as a terminal event in the same poll does today
+   (SMA-421, `effective_interrupt`). The run then ends with that terminal
+   event. The `Runner::run` docs (`runner.rs`) change: "a terminal event that
+   the agent yields with no wait after the deadline also wins".
+
+These existing tests must pass with no change (they use in-run cancels):
+`cancel_between_turns_makes_no_second_model_call`,
+`cancel_between_turns_skips_the_turn_checkpoint`,
+`cancel_in_turn_start_hook_makes_no_model_call`, the three
+`CancelOnFirstPreToolUse` tests (`tests/cancel_boundaries.rs`),
+`cancel_in_recheck_runs_no_approved_call` (`tests/deferred.rs`),
+`terminal_then_late_cancel_reports_completed` (`tests/run_control.rs`), and
+the `CancelOnRunCompleteHook` test in `tests/run_streamed.rs`.
 
 The events from the drain go through the recorder as usual. So the stored
 session holds the flush of `ParallelAgent`.
 
-For a single `LlmAgent`, a timeout now fires its token. Today the stream is
-dropped, which drops the tool futures. Now the agent can yield the events
-that are ready at once before the drop. This is the exception in G7.
-
-The Temporal runtime does not run a `ParallelAgent` stream: the agent runs
-in its durable agent-loop workflow on the worker. So it needs no change. The
-plan confirms this in the code.
+The Temporal runtime needs no change: `TemporalRunner` never calls
+`Agent::run`; the agent runs in its durable agent-loop workflow on the
+worker (confirmed by the second challenge, `runtime-temporal/src/runner.rs`).
 
 ### Observability
 
@@ -329,6 +380,8 @@ with the queue length. No new span.
   branch are not branch events. They are yielded at once, as today.
 - `ParallelAgent` still rejects a resume, and the depth and duplicate-key
   checks do not change.
+- The documented terminal rule of `ParallelAgent` on a cancel does not
+  change (cancel step 2).
 - No public type changes. No new `AgentEvent` variant.
 - Attribution of an assistant message uses its `agent: Some(..)` field, which
   `LlmAgent` always sets. The recorder's `current_agent` is not a branch
@@ -337,15 +390,29 @@ with the queue length. No new span.
 ## Behaviour changes to document
 
 - The live output of a branch can wait while another branch holds the floor.
+  A nested `ParallelAgent` can hold the outer floor longer: it swallows the
+  `RunCompleted` of an inner text-only branch, so the outer floor holds until
+  the inner agent yields its next event.
 - `state[key]` and `OnSubagentStop` of a waiting branch can come before its
   events reach the consumer (the bookkeeping stays on arrival).
+- On a cancel, `OnSubagentStop` can be skipped.
 - `RunResult.last_call_usage` follows the yield order, so it can name a
   different branch's last call than today.
+- A branch that ends with an open call yields a synthetic `ToolOutputItem`
+  with the cancel text in the live stream. This also occurs with no cancel:
+  an `OnHandoff` deny, `MaxHandoffsExceeded`, the depth limit or an unknown
+  handoff target in a branch. Today this text is only in the stored log.
 - A host must not make tool progress wait on a stream event of a sibling
-  branch. `ApprovalHandler::decide` is called on the branch's task, not from
-  the stream, so it is not affected.
+  branch. All branches run in the one task that polls the `ParallelAgent`
+  stream.
 - Outside a response, the deltas of two branches can still interleave. The
   docs must not promise one block per branch.
+- `TokioRunner`: a timeout now fires the agent's token (a child of the
+  caller's token), so models and tools see a cancel at the deadline. The
+  caller's token is not fired by a timeout. An in-run cancel still fires the
+  caller's token, as today.
+- `TokioRunner`: the events that the agent yields with no wait after a cancel
+  or a deadline are now stored, and a terminal event among them wins.
 
 ## Limits
 
@@ -356,6 +423,8 @@ with the queue length. No new span.
 - The queue holds every event of the waiting branches, deltas included. A
   long tool in the floor branch lets the queue grow with the token deltas of
   the siblings. There is no bound.
+- "Ready at once" stops after 1024 self-woken polls in a row. A stream that
+  always wakes itself can then lose events. No stream in the SDK does this.
 
 ## Non-goals
 
@@ -372,69 +441,92 @@ with the queue length. No new span.
   time with a dynamic `SelectAll`). The follow-up
   [SMA-997](https://linear.app/smaschek/issue/SMA-997) fixes it with
   `BranchFloor`.
+- No change to the Temporal runtime.
 
 ## Tests
 
 Unit tests of `BranchFloor` (in `branch_floor.rs`), with explicit arrival
-orders:
+orders. The output carries the branch index, so a test can split it by
+branch:
 
 1. Head message, then calls, with a sibling message between them: the sibling
    waits until the last result.
 2. Text-only response: the floor holds until the branch's next event.
 3. Floor hand-over: two branches with a round each; the second round starts
    after the first is answered.
-4. Repeated call ids in two branches.
+4. Repeated call ids in two branches, also for the synthetic results.
 5. Stuck-floor case: branch B's calls and its `RunFailed` (no result) wait
    behind A's round. Assert that B's calls get synthetic results directly
    after them, that the floor is released, and that later events of A still
    come out.
-6. An end marker with no terminal event, for a branch with an open call.
-7. `cancel()`: the floor branch's open calls are closed first, then each
+6. A terminal event with open calls and no end marker yet: the floor is
+   released at the terminal event.
+7. An end marker with no terminal event, for a branch with an open call.
+8. `cancel()`: the floor branch's open calls are closed first, then each
    queued round is closed after its own events.
-8. Order and count: for each branch, the sub-sequence of its yielded events
+9. Order and count: for each branch, the sub-sequence of its yielded events
    equals its input minus the swallowed events (G2, G3).
-9. Handoff layout: transfer calls, `HandoffItem`, transfer results stay
-   together.
+10. Handoff layout: transfer calls, `HandoffItem`, transfer results stay
+    together.
+
+A unit test of the "ready at once" helper: a `select_all` of more than two
+ready streams gives all their events.
 
 Integration tests in `crates/paigasus-helikon-core/tests/workflow_parallel.rs`
 with `MockAgent`. They assert only properties G1 to G3, not one exact
 interleave:
 
-10. Reproduction: branch A with a head message and a parallel batch of two
+11. Reproduction: branch A with a head message and a parallel batch of two
     calls, branch B with a message. This test must fail on `main` first.
-11. Recorded log: feed the outer stream into a `SessionRecorder`, then
+12. Recorded log: feed the outer stream into a `SessionRecorder`, then
     `drain` and `project`. Each round is contiguous, and B's message is not
     inside A's round.
-12. Nested: branch A is an inner `ParallelAgent` with two branches that each
+13. Nested: branch A is an inner `ParallelAgent` with two branches that each
     have a round; branch B is a plain agent. G1 holds for all rounds in the
     outer stream and in the projected log.
-13. Bookkeeping: the state value of a waiting branch is set before its events
+14. Bookkeeping: the state value of a waiting branch is set before its events
     are yielded.
+15. A cancel after all branches ended with a terminal event: the result is
+    the aggregate output and `RunCompleted`, as today.
 
-Runner tests in `crates/paigasus-helikon-runtime-tokio`:
+Runner tests in `crates/paigasus-helikon-runtime-tokio`. Each uses real
+`LlmAgent` branches with scripted models, so the queue is really used: B's
+model waits for a signal that A's tool sends when it starts, and A's tool
+waits for a signal that never comes. The test cancels (or the deadline
+comes) after a hook that only sends a notice sees B's `OnSubagentStop`.
 
-14. Cancel while the floor branch waits in a tool (a tool that waits on a
-    signal that never comes), and a sibling has finished a message and a full
-    round. Assert that the stored session holds the sibling's message and
-    round, and the floor branch's synthetic results directly after its own
-    round.
-15. Timeout while the floor branch waits in a tool: the same assertions as
-    test 14, the result is `RunInterrupt::TimedOut`, and the caller's token
-    is not cancelled.
-16. Timeout of a single `LlmAgent` in a tool that waits: the result is
-    `TimedOut`, and the stored session is valid (each call has a result).
-17. A cancel of the caller's token still reaches the agent (the child token
-    is cancelled), and the result is `Cancelled`.
+16. Cancel, with `run` and with `run_streamed`: the stored session holds B's
+    message and round, and A's synthetic results directly after A's round.
+    The result is `Cancelled`.
+17. Timeout, with `run` and with `run_streamed`: the same assertions; the
+    result is `TimedOut`, and the caller's token is not cancelled.
+18. Nested under a cancel and under a timeout: branch A is an inner
+    `ParallelAgent`. G1 and G5 hold in the stored session (G6).
+19. Timeout of a single `LlmAgent` in a tool that returns when its token
+    fires: the result is `TimedOut`, and the stored log holds the tool's
+    real result.
+20. In-run cancel: a hook calls `ctx.cancel().cancel()`. The result is
+    `Cancelled`, and the caller's token is cancelled (as today).
+21. A terminal event yielded in the drain after the deadline wins.
+22. The existing runtime-tokio tests named in "Timeout and in-run cancels"
+    pass with no change.
 
 ## Docs
 
 - The rustdoc of `ParallelAgent`: replace "interleaving their events live"
-  with the floor rule, the delay, and the points in "Behaviour changes to
-  document".
+  with the floor rule, the delay, the cancel flush, and the points in
+  "Behaviour changes to document". Update its cancel paragraph
+  (`workflow.rs`).
 - `docs/book/src/concepts/multi-agent-patterns.md`, section `ParallelAgent`:
   one paragraph about the event order and the delay.
+- `docs/book/src/concepts/agent-loop.md`, the cancel and timeout part: the
+  timeout fires the agent's token; the events ready at once are stored.
+- The rustdoc of `controlled()` and of `TokioRunner::run` /
+  `run_streamed` (`runtime-tokio/src/lib.rs`), and the `Runner::run` docs
+  (`core/src/runner.rs`) about the terminal event after a deadline.
 - No crate README changes. No README describes the event order of
-  `ParallelAgent`.
+  `ParallelAgent` or the timeout mechanics. `check-book-sync.sh` does not
+  check text like this, so the plan reviews these pages by hand.
 
 ## Release
 
@@ -443,12 +535,17 @@ release-plz gives core and `paigasus-helikon-runtime-tokio` a patch bump
 each, and cascades the facade. No hand bump. The commits that touch
 runtime-tokio use the scope `runtime-tokio`.
 
+A patch bump fits runtime-tokio: the host-visible token state does not
+change (in-run cancels still reach the caller's token, a timeout does not
+fire it), and the result types do not change. The new parts are a cancel at
+the deadline for the agent, and more stored events.
+
 ## Open points
 
 None. Sven answered the three open points of the first pass on 2026-12-21
 (decision 5).
 
-## Changelog (spec challenge, 2026-12-21)
+## Changelog (first spec challenge, 2026-12-21)
 
 Verdict: NEEDS REWORK. Folded in:
 
@@ -470,5 +567,48 @@ Verdict: NEEDS REWORK. Folded in:
   custom `RunDeferred`/`RunStopped`, hook timing, `last_call_usage`, the
   approval contract and a tracing target are documented; an event table is
   added (MINOR).
+
+Not folded in: none.
+
+## Changelog (second spec challenge, 2026-12-21)
+
+Verdict: APPROVE WITH CHANGES (1 BLOCKER, 3 MAJOR, 11 MINOR, 4 QUESTION).
+The challenger found no response shape that releases the floor too early,
+and confirmed that first-pass items 1, 3, 4 and 5 are closed. Folded in:
+
+- BLOCKER: with a child token, `controlled()` did not see an in-run cancel
+  (hooks, policies, checkpoints), so nine runtime-tokio tests would fail or
+  hang. `controlled()` now races and checks `agent_cancel`, and mirrors an
+  in-run cancel to the caller's token. The tests are named as must-pass.
+- MAJOR: awaited `OnSubagentStop` hooks could leave the stream `Pending` in
+  the cancel path. The cancel path now does only no-wait bookkeeping, yields
+  the flush first, then fires the hooks best-effort. The hook awaits of the
+  normal loop race the token.
+- MAJOR: the cancel race could change a finished run to `Cancelled`. The
+  race polls `merged.next()` first, and a drain that reaches the end leaves
+  through the normal end, so the documented terminal rule holds.
+- MAJOR: in-run cancels would no longer reach the host's token. Fixed by the
+  mirror in the BLOCKER fix, so there is no semantic change to document.
+- MINOR: the terminal step now releases the floor (rule order); the end
+  marker source is specified; the floor output carries the branch index;
+  `in_response` is removed; one pinned cancel future, per-branch queues with
+  arrival numbers, and an out-parameter cut the cost per delta; the G7
+  exception covers cancel and `AgentAsTool`; the synthetic text with no
+  cancel, the nested delay, the timeout cancel and the "one task" wording are
+  documented; the docs list adds `agent-loop.md`, `controlled()`, the
+  `ParallelAgent` cancel paragraph and `Runner::run`; tests added for
+  `run_streamed`, nested cancel and timeout, a real queue, an in-run cancel,
+  a token-aware tool, and the terminal event in the drain.
+- MINOR: `now_or_never` on `select_all` can stop early. The "ready at once"
+  helper polls again after a self-wake, so G6 is not weakened to best-effort.
+
+Questions of the challenger, resolved in the spec (Sven can change them):
+
+- A terminal event in the drain after the deadline: it wins (`Ok`), as a
+  terminal event in the same poll does today (SMA-421).
+- `OnSubagentStop` on a cancel: best-effort, after the flushed events.
+- Patch bump for runtime-tokio: yes; see "Release".
+- Text of the synthetic result for a branch that failed with no cancel: the
+  existing cancel text, as `drain` already stores today. Documented.
 
 Not folded in: none.
