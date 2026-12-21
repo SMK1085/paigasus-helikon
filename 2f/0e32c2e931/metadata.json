@@ -1,0 +1,33 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "2f0e32c2e931",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-979-parallelagent-records-the-events-of-its",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "crates/paigasus-helikon-core/src/branch_floor.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/2f/0e32c2e931/0/metadata.json",
+      "transcript": "/2f/0e32c2e931/0/full.jsonl",
+      "compact_transcript": "/2f/0e32c2e931/0/transcript.jsonl",
+      "content_hash": "/2f/0e32c2e931/0/content_hash.txt",
+      "prompt": "/2f/0e32c2e931/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 287,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 287,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
