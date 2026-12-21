@@ -33,7 +33,9 @@ impl BashToolBuilder {
     /// Compound commands are split operator-aware: a deny rule blocks the call
     /// if ANY sub-command's program matches (so `echo ok && rm -rf .` is refused
     /// under `deny=["rm"]`). A deny entry also matches a wrapper such as `sudo`
-    /// or `env` (so `sudo rm x` is refused under `deny=["sudo"]`).
+    /// or `env` (so `sudo rm x` is refused under `deny=["sudo"]`). The deny
+    /// list does not refuse a line only because it has a form that the parser
+    /// cannot read. Use an allow list to refuse such a line.
     pub fn deny_commands<I, S>(mut self, names: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -47,12 +49,20 @@ impl BashToolBuilder {
     ///
     /// Compound commands are split operator-aware: an allow list permits the call
     /// only if EVERY sub-command's program is listed (so `git status && rm -rf .`
-    /// is refused under `allow=["git"]`). A wrapper alone, such as `sudo -s` or
-    /// `env`, must be in the list. The entry `rm` also permits `sudo rm x`.
+    /// is refused under `allow=["git"]`). A wrapper alone, such as `sudo -s`,
+    /// must be in the list. The entry `rm` also permits `sudo rm x`.
     /// With `-s` or `-i`, sudo runs a shell, and the shell runs the command.
     /// `sudo -s X` and `sudo -i X` need both `sudo` and `X` in the list. An entry
     /// `sudo` also permits `sudo -s` alone, a root shell that reads its
     /// commands from stdin.
+    ///
+    /// The list refuses a line that has a form which it cannot read. The forms
+    /// are a command substitution, a here-document, arithmetic, a name that
+    /// has a subscript, a program that runs or hides another command (such as
+    /// `eval`, `time` or `exec`), an `env` wrapper, and a shell without a
+    /// `-c` payload. The list also refuses a `-c` payload that has one of
+    /// these forms. The refusal can also apply to a line that runs no other
+    /// command. The deny list does not have this limit.
     pub fn allow_commands<I, S>(mut self, names: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -135,6 +145,19 @@ impl<Ctx> BashTool<Ctx> {
             if let Some(bad) = programs.iter().find(|p| !allow.iter().any(|a| a == *p)) {
                 return Err(ToolError::Denied {
                     reason: format!("command `{bad}` is not in the allow list"),
+                });
+            }
+            // The allow check must read the whole line. A form that the
+            // parser does not read could run a program that is not listed.
+            if paigasus_helikon_core::command_match::resolve_for_allow(command).is_none() {
+                tracing::debug!(
+                    target: "paigasus::tools::exec",
+                    "the allow list refused a command line that it cannot read"
+                );
+                return Err(ToolError::Denied {
+                    reason: "the command has a substitution, a here-document or another form \
+                             that the allow list cannot check"
+                        .into(),
                 });
             }
         }
