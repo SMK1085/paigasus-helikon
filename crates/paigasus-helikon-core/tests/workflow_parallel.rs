@@ -557,11 +557,20 @@ async fn recorded_log_keeps_each_round_together() {
     let items = projected_items(&events);
 
     assert_rounds_contiguous(&owner_seq_items(&items));
-    let cancelled = items.iter().any(|it| {
-        matches!(it, Item::ToolResult { content, .. }
-            if content.iter().any(|p| matches!(p, ContentPart::Text { text } if text == CANCELLED_TOOL_CALL_TEXT)))
-    });
-    assert!(!cancelled, "no synthetic cancel result: {items:#?}");
+    let mut results = 0;
+    for it in &items {
+        if let Item::ToolResult { call_id, content } = it {
+            results += 1;
+            assert_eq!(
+                content,
+                &vec![ContentPart::Text {
+                    text: format!("out {call_id}"),
+                }],
+                "each result is the text that the mock gave for {call_id}: {items:#?}"
+            );
+        }
+    }
+    assert_eq!(results, 2, "the two results of A: {items:#?}");
 }
 
 #[tokio::test]
@@ -615,4 +624,229 @@ async fn waiting_branch_state_is_set_before_its_events() {
         }
     }
     assert!(checked, "A's round has a result");
+}
+
+// --- SMA-979: a cancel flushes the queue of the floor ---
+
+/// A branch that yields its events, then waits for ever with no terminal
+/// event (as a branch that waits in a tool).
+struct HangAfter {
+    name: String,
+    events: Vec<AgentEvent>,
+}
+
+impl HangAfter {
+    fn new(name: &str, events: Vec<AgentEvent>) -> Self {
+        Self {
+            name: name.to_owned(),
+            events,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Agent<()> for HangAfter {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn description(&self) -> &str {
+        "yields its events, then hangs"
+    }
+    async fn run(
+        &self,
+        _ctx: RunContext<()>,
+        _input: AgentInput,
+    ) -> Result<futures_util::stream::BoxStream<'static, AgentEvent>, AgentError> {
+        Ok(Box::pin(
+            futures_util::stream::iter(self.events.clone()).chain(futures_util::stream::pending()),
+        ))
+    }
+}
+
+/// A head message and two calls of `owner`, with no results.
+fn open_round(owner: &str) -> Vec<AgentEvent> {
+    vec![
+        AgentEvent::RunStarted {
+            agent: owner.to_owned(),
+        },
+        AgentEvent::ModelUsage {
+            usage: common::usage_total(1),
+        },
+        common::assistant_msg(owner, &format!("{owner} head")),
+        call_ev(&format!("{owner}_1")),
+        call_ev(&format!("{owner}_2")),
+    ]
+}
+
+/// The labels of the messages, calls and results, in order. A synthetic
+/// cancel result has the label `cancelled:<call id>`.
+fn labels(events: &[AgentEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|ev| match ev {
+            AgentEvent::ToolOutputItem {
+                item: Item::ToolResult { call_id, content },
+            } if matches!(content.as_slice(), [ContentPart::Text { text }] if text == CANCELLED_TOOL_CALL_TEXT) => {
+                Some(format!("cancelled:{call_id}"))
+            }
+            other => label(other),
+        })
+        .collect()
+}
+
+/// The flushed sequence of the cancel tests: A's open round, closed with
+/// synthetic results, then B's message.
+const FLUSHED: [&str; 6] = [
+    "msg:a:a head",
+    "call:a_1",
+    "call:a_2",
+    "cancelled:a_1",
+    "cancelled:a_2",
+    "msg:b:B",
+];
+
+/// Branch `a` hangs in an open round; branch `b` fires `token` when it starts
+/// and completes.
+fn hanging_a_cancelling_b(token: &paigasus_helikon_core::CancellationToken) -> ParallelAgent<()> {
+    let t = token.clone();
+    ParallelAgent::new("par", "")
+        .add(HangAfter::new("a", open_round("a")))
+        .add(MockAgent::new("b", move |_| {
+            t.cancel();
+            msg_and_complete("b", "B", 0)
+        }))
+}
+
+async fn collect_within_5s(agent: &ParallelAgent<()>, ctx: RunContext<()>) -> Vec<AgentEvent> {
+    tokio::time::timeout(std::time::Duration::from_secs(5), run_all(agent, ctx))
+        .await
+        .expect("the stream ends within 5 s")
+}
+
+#[tokio::test]
+async fn cancel_flushes_the_queue_without_a_runner() {
+    let token = paigasus_helikon_core::CancellationToken::new();
+    let par = hanging_a_cancelling_b(&token);
+    let events = collect_within_5s(&par, RunContext::ephemeral(()).with_cancel(token)).await;
+
+    assert!(
+        !events.iter().any(AgentEvent::is_terminal),
+        "a cancelled run ends with no terminal event: {events:#?}"
+    );
+    assert_eq!(labels(&events), FLUSHED, "{events:#?}");
+}
+
+#[tokio::test]
+async fn cancel_after_every_branch_ended_still_completes() {
+    let token = paigasus_helikon_core::CancellationToken::new();
+    let t = token.clone();
+    let par = ParallelAgent::new("par", "")
+        .add(MockAgent::new("a", |_| msg_and_complete("a", "A", 0)))
+        .add(MockAgent::new("b", move |_| {
+            t.cancel();
+            msg_and_complete("b", "B", 0)
+        }));
+    let events = collect_within_5s(&par, RunContext::ephemeral(()).with_cancel(token)).await;
+
+    let n = events.len();
+    assert!(n >= 2, "{events:#?}");
+    assert_eq!(
+        label(&events[n - 2]).as_deref(),
+        Some(r#"msg:par:{"a":"A","b":"B"}"#),
+        "the aggregate output: {events:#?}"
+    );
+    assert!(
+        matches!(events[n - 1], AgentEvent::RunCompleted { .. }),
+        "{events:#?}"
+    );
+}
+
+/// A hook that never returns on `OnSubagentStop`.
+struct PendingStopHook;
+
+#[async_trait::async_trait]
+impl paigasus_helikon_core::Hook<()> for PendingStopHook {
+    async fn on_event(
+        &self,
+        _ctx: &RunContext<()>,
+        event: &paigasus_helikon_core::HookEvent,
+    ) -> paigasus_helikon_core::HookDecision {
+        if matches!(
+            event,
+            paigasus_helikon_core::HookEvent::OnSubagentStop { .. }
+        ) {
+            std::future::pending::<()>().await;
+        }
+        paigasus_helikon_core::HookDecision::Allow
+    }
+}
+
+#[tokio::test]
+async fn slow_subagent_stop_hook_does_not_block_the_flush() {
+    let token = paigasus_helikon_core::CancellationToken::new();
+    let par = hanging_a_cancelling_b(&token);
+    let mut hooks = paigasus_helikon_core::HookRegistry::<()>::new();
+    hooks.push(std::sync::Arc::new(PendingStopHook));
+    let ctx = RunContext::ephemeral(())
+        .with_cancel(token)
+        .with_hooks(hooks);
+    let mut stream = par
+        .run(ctx, AgentInput::from_user_text("go"))
+        .await
+        .unwrap();
+
+    // Read until the flush is complete. After the flush, the agent fires the
+    // recorded `OnSubagentStop` hooks best-effort; this hook never returns, so
+    // a runner drops the stream there.
+    let mut events = Vec::new();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while labels(&events).len() < FLUSHED.len() {
+            match stream.next().await {
+                Some(ev) => events.push(ev),
+                None => break,
+            }
+        }
+    })
+    .await
+    .expect("the flush comes out within 5 s");
+
+    assert!(
+        !events.iter().any(AgentEvent::is_terminal),
+        "no terminal event: {events:#?}"
+    );
+    assert_eq!(labels(&events), FLUSHED, "{events:#?}");
+}
+
+/// A hook that cancels the run on `OnSubagentStop` of `b`.
+struct CancelOnStopOfB;
+
+#[async_trait::async_trait]
+impl paigasus_helikon_core::Hook<()> for CancelOnStopOfB {
+    async fn on_event(
+        &self,
+        ctx: &RunContext<()>,
+        event: &paigasus_helikon_core::HookEvent,
+    ) -> paigasus_helikon_core::HookDecision {
+        if matches!(event, paigasus_helikon_core::HookEvent::OnSubagentStop { agent } if agent == "b")
+        {
+            ctx.cancel().cancel();
+        }
+        paigasus_helikon_core::HookDecision::Allow
+    }
+}
+
+#[tokio::test]
+async fn hook_that_cancels_flushes_the_queue() {
+    let par = ParallelAgent::new("par", "")
+        .add(HangAfter::new("a", open_round("a")))
+        .add(MockAgent::new("b", |_| msg_and_complete("b", "B", 0)));
+    let mut hooks = paigasus_helikon_core::HookRegistry::<()>::new();
+    hooks.push(std::sync::Arc::new(CancelOnStopOfB));
+    let events = collect_within_5s(&par, RunContext::ephemeral(()).with_hooks(hooks)).await;
+
+    assert!(
+        !events.iter().any(AgentEvent::is_terminal),
+        "a cancelled run ends with no terminal event: {events:#?}"
+    );
+    assert_eq!(labels(&events), FLUSHED, "{events:#?}");
 }

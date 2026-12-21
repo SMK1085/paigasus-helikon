@@ -44,7 +44,6 @@
 pub mod agent;
 pub mod agent_as_tool;
 pub mod agent_builder;
-#[cfg_attr(not(test), allow(dead_code))]
 mod branch_floor;
 pub mod checkpoint;
 pub mod command_match;
@@ -61,7 +60,6 @@ pub mod loop_state;
 pub mod model;
 mod path_match;
 pub mod permission;
-#[cfg_attr(not(test), allow(dead_code))]
 mod ready_now;
 pub mod redaction;
 mod resume_exec;

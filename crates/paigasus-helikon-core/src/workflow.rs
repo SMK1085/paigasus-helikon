@@ -13,10 +13,12 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures_core::stream::BoxStream;
+use futures_util::future::Either;
 use futures_util::StreamExt as _;
 use tracing::Instrument as _;
 
 use crate::branch_floor::BranchFloor;
+use crate::ready_now::{poll_ready_now, ReadyNow};
 use crate::{
     Agent, AgentError, AgentEvent, AgentInput, ContentPart, Item, RunConfig, RunContext,
     TokenUsage, TracerHandle,
@@ -329,6 +331,63 @@ where
     }
 }
 
+/// The bookkeeping of the `ParallelAgent` merge loop. It happens when an event
+/// arrives, before the floor decides when the event is yielded.
+struct MergeBook {
+    total: TokenUsage,
+    finals: Vec<String>,
+    completed: std::collections::BTreeMap<String, String>,
+    saw_failure: bool,
+    terminal_seen: Vec<bool>,
+}
+
+impl MergeBook {
+    fn new(branches: usize) -> Self {
+        Self {
+            total: TokenUsage::default(),
+            finals: vec![String::new(); branches],
+            completed: std::collections::BTreeMap::new(),
+            saw_failure: false,
+            terminal_seen: vec![false; branches],
+        }
+    }
+
+    /// Record the event `ev` of branch `i` (state key `key`). Returns `true`
+    /// if the branch ended (`RunCompleted` or `RunFailed`), so that its
+    /// `OnSubagentStop` hooks must fire.
+    fn record(
+        &mut self,
+        i: usize,
+        key: &str,
+        state: &crate::SessionState,
+        ev: &AgentEvent,
+    ) -> bool {
+        self.terminal_seen[i] |= ev.is_terminal();
+        match ev {
+            AgentEvent::RunCompleted { usage } => {
+                self.total.add(*usage);
+                state.set(key.to_owned(), self.finals[i].clone());
+                self.completed
+                    .insert(key.to_owned(), self.finals[i].clone());
+                // Each branch emits exactly one RunCompleted.
+                true
+            }
+            AgentEvent::RunFailed { .. } => {
+                // A failed branch's sub-run is still complete; report it.
+                self.saw_failure = true;
+                true
+            }
+            AgentEvent::MessageOutput { item } => {
+                if let Some(t) = assistant_text(item) {
+                    self.finals[i] = t;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+}
+
 #[async_trait]
 impl<Ctx> Agent<Ctx> for ParallelAgent<Ctx>
 where
@@ -425,19 +484,40 @@ where
             }
 
             let mut merged = futures_util::stream::select_all(tagged);
-            let mut total = TokenUsage::default();
-            let mut finals: Vec<String> = vec![String::new(); branches.len()];
-            let mut completed: std::collections::BTreeMap<String, String> =
-                std::collections::BTreeMap::new();
-            let mut saw_failure = false;
-            let mut terminal_seen = vec![false; branches.len()];
+            let mut book = MergeBook::new(branches.len());
             // The floor keeps each tool round of a branch together in the
-            // output. The bookkeeping below happens on arrival; the floor only
+            // output. The bookkeeping happens on arrival; the floor only
             // decides when an event is yielded.
             let mut floor = BranchFloor::new(branches.len());
             let mut out: Vec<(usize, AgentEvent)> = Vec::new();
 
-            while let Some((i, item)) = merged.next().instrument(span.clone()).await {
+            // The merge loop also waits on the cancel token. Once this future
+            // returned `Ready`, it is not polled again.
+            let cancel_fut = ctx.cancel().clone().cancelled_owned();
+            let mut cancel_fut = std::pin::pin!(cancel_fut);
+            let mut cancelled = false;
+            // The `OnSubagentStop` hooks that a cancel interrupted or skipped:
+            // (branch index, index of the first hook still to fire). The
+            // interrupted hook is fired again from its start, so that hook
+            // gets one full call.
+            let mut pending_stops: Vec<(usize, usize)> = Vec::new();
+
+            loop {
+                // `merged` is polled first: an event that is ready wins over
+                // the cancel.
+                let next = match futures_util::future::select(
+                    merged.next().instrument(span.clone()),
+                    cancel_fut.as_mut(),
+                )
+                .await
+                {
+                    Either::Left((next, _)) => next,
+                    Either::Right(((), _)) => {
+                        cancelled = true;
+                        break;
+                    }
+                };
+                let Some((i, item)) = next else { break };
                 let Some(ev) = item else {
                     floor.end(i, &mut out);
                     for (_, e) in out.drain(..) {
@@ -445,47 +525,88 @@ where
                     }
                     continue;
                 };
-                terminal_seen[i] |= ev.is_terminal();
-                match &ev {
-                    AgentEvent::RunCompleted { usage } => {
-                        total.add(*usage);
-                        let key = branches[i].0.clone();
-                        ctx.state().set(key.clone(), finals[i].clone());
-                        completed.insert(key, finals[i].clone());
-                        // Each branch emits exactly one RunCompleted; fire
-                        // OnSubagentStop for that branch's sub-agent here.
-                        for hook in ctx.hooks().iter() {
-                            let _ = hook
-                                .on_event(&ctx, &crate::HookEvent::OnSubagentStop {
-                                    agent: branches[i].1.name().to_owned(),
-                                })
-                                .await;
+                if book.record(i, &branches[i].0, ctx.state(), &ev) {
+                    // A branch ended (`RunCompleted` or `RunFailed`): fire
+                    // `OnSubagentStop` for its sub-agent. Each hook races the
+                    // cancel token, so a slow hook cannot hold the queue.
+                    let event = crate::HookEvent::OnSubagentStop {
+                        agent: branches[i].1.name().to_owned(),
+                    };
+                    for (h, hook) in ctx.hooks().iter().enumerate() {
+                        let fired = futures_util::future::select(
+                            hook.on_event(&ctx, &event),
+                            cancel_fut.as_mut(),
+                        )
+                        .await;
+                        if let Either::Right(((), _)) = fired {
+                            pending_stops.push((i, h));
+                            cancelled = true;
+                            break;
                         }
                     }
-                    AgentEvent::RunFailed { .. } => {
-                        saw_failure = true;
-                        // A failed branch's sub-run is still complete; report it.
-                        for hook in ctx.hooks().iter() {
-                            let _ = hook
-                                .on_event(&ctx, &crate::HookEvent::OnSubagentStop {
-                                    agent: branches[i].1.name().to_owned(),
-                                })
-                                .await;
-                        }
-                    }
-                    AgentEvent::MessageOutput { item } => {
-                        if let Some(t) = assistant_text(item) {
-                            finals[i] = t;
-                        }
-                    }
-                    _ => {}
                 }
                 floor.offer(i, ev, &mut out);
                 for (_, e) in out.drain(..) {
                     yield e;
                 }
+                if cancelled {
+                    break;
+                }
+            }
+
+            if cancelled {
+                // Take the events that are ready at once, with the bookkeeping
+                // that needs no wait. The hooks of branches that end here fire
+                // after the flush.
+                let mut ended = false;
+                loop {
+                    match poll_ready_now(&mut merged) {
+                        ReadyNow::Item((i, None)) => floor.end(i, &mut out),
+                        ReadyNow::Item((i, Some(ev))) => {
+                            if book.record(i, &branches[i].0, ctx.state(), &ev) {
+                                pending_stops.push((i, 0));
+                            }
+                            floor.offer(i, ev, &mut out);
+                        }
+                        ReadyNow::Ended => {
+                            ended = true;
+                            break;
+                        }
+                        ReadyNow::NotReady => break,
+                    }
+                }
+                if !ended {
+                    // Close the open rounds with synthetic results and release
+                    // the queue. The events are yielded with no wait between
+                    // them, so a runner that polls this stream first gets all
+                    // of them before it drops the stream.
+                    floor.cancel(&mut out);
+                }
+                for (_, e) in out.drain(..) {
+                    yield e;
+                }
+                // Best-effort: a runner can drop the stream while a hook waits.
+                for (b, from) in std::mem::take(&mut pending_stops) {
+                    let event = crate::HookEvent::OnSubagentStop {
+                        agent: branches[b].1.name().to_owned(),
+                    };
+                    for hook in ctx.hooks().iter().skip(from) {
+                        let _ = hook.on_event(&ctx, &event).await;
+                    }
+                }
+                if !ended {
+                    return;
+                }
+                // Each branch ended: leave through the normal end below.
             }
             debug_assert!(floor.is_idle(), "the parallel floor is empty at the end of the merge");
+            let MergeBook {
+                total,
+                completed,
+                saw_failure,
+                terminal_seen,
+                ..
+            } = book;
 
             // Same rule as `AgentAsTool`: a cancelled branch with no terminal
             // event ends this run with no terminal event too.
