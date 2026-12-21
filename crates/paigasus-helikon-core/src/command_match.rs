@@ -307,15 +307,20 @@ pub fn shell_c_payload(cmd: &ResolvedCommand) -> Option<&str> {
 ///
 /// After a wrapper, a word can be an option value or the program. Then the
 /// segment gives one entry for each possible program, in source order. So
-/// `sudo -h host rm x` gives `sudo`, `host` and `rm`. Only some entries have the
-/// arguments and the redirects. There are two groups of entries: the entries
-/// whose program is a full word, and the entries whose program is a part of a
-/// word, as in a split `-S` value or a joined option value. In each group, the
-/// first `rm`, the first `tee` and the first `dd` have them. The entry that
-/// [`resolve_command`] gives and the last entry have them too. Each other shell
-/// entry has, at most, its first `-c` word and the value of it. All other
-/// entries have no
-/// arguments and no redirects, also when the command has them.
+/// `sudo -h host rm x` gives `sudo`, `host` and `rm`.
+///
+/// The parts of an `env -S` value are the next words of `env`. So a wrapper or a
+/// nested `-S` in a value also gives entries. For example, `env -S 'sudo rm x'`
+/// gives `env`, `sudo` and `rm`.
+///
+/// Only some entries have the arguments and the redirects. There are two groups
+/// of entries: the entries whose program is a full word, and the entries whose
+/// program is a part of a word, as in a split `-S` value or a joined option
+/// value. In each group, the first `rm`, the first `tee` and the first `dd` have
+/// them. The entry that [`resolve_command`] gives and the last entry have them
+/// too. Each other shell entry has, at most, its first `-c` word and the value
+/// of it. All other entries have no arguments and no redirects, also when the
+/// command has them.
 pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
     resolve_all_for_guard(command)
         .into_iter()
