@@ -31,7 +31,7 @@ The gap is not new: the parser before SMA-971 also missed this line.
   `\r`. The value is still split only at spaces and tabs. So the guard still misses
   `env -S 'sudo sh -c "rm -rf /"'`. This is a different cause: the split, not the walk.
   A new split also changes parts of today, so the "only added" rule below cannot hold for
-  it. It needs a separate issue.
+  it. The issue is SMA-999.
 - The value of `env -a`. It is only the `$0` of the program.
 
 ## Anti-goals
@@ -226,7 +226,7 @@ Write the tests first and see them fail.
 
 - `docs/book/src/concepts/permissions-guardrails-hooks.md`: in the limit on `env -S`,
   remove the sentence about a wrapper in the value and the reference to SMA-984. Say that
-  the split also ignores newlines and the other space characters, with the new issue. Add
+  the split also ignores newlines and the other space characters, with the issue SMA-999. Add
   `env -S 'sudo rm x'` to the examples of more than one possible program.
 - `core` changelog, `[Unreleased]`: the new deny and guard matches, and the changed
   arguments of `resolve_all`. `tools` changelog: the new deny matches and the narrower
