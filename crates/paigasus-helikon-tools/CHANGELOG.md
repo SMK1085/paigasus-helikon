@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.3](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-tools-v0.6.2...paigasus-helikon-tools-v0.6.3) - 2026-12-21
+
+### Fixed
+
+- *(providers-openai)* SMA-962 move examples, docs and cli off the retired openai models ([#508](https://github.com/SMK1085/paigasus-helikon/pull/508))
+
 ## [0.6.2](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-tools-v0.6.1...paigasus-helikon-tools-v0.6.2) - 2026-12-19
 
 ### Fixed
