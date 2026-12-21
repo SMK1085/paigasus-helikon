@@ -27,8 +27,30 @@ enum State {
     Comment,
 }
 
-/// The names that bash evaluates as arithmetic when a word assigns to them.
-const ARITH_NAMES: [&[u8]; 4] = [b"RANDOM", b"SRANDOM", b"OPTIND", b"HISTCMD"];
+/// The names that make an assignment word a hit (rule 7).
+///
+/// bash evaluates `RANDOM`, `SRANDOM`, `OPTIND` and `HISTCMD` as arithmetic.
+/// The shell expands the prompt variables (`PS0`, `PS1`, `PS2`, `PS4`), runs
+/// `PROMPT_COMMAND`, reads the file in `BASH_ENV` or `ENV`, and sets options
+/// from `SHELLOPTS` or `BASHOPTS`. Each of these can run a command.
+const SINK_NAMES: [&[u8]; 13] = [
+    b"RANDOM",
+    b"SRANDOM",
+    b"OPTIND",
+    b"HISTCMD",
+    b"PS0",
+    b"PS1",
+    b"PS2",
+    b"PS4",
+    b"PROMPT_COMMAND",
+    b"BASH_ENV",
+    b"ENV",
+    b"SHELLOPTS",
+    b"BASHOPTS",
+];
+
+/// The length of the longest name in [`SINK_NAMES`] (`PROMPT_COMMAND`).
+const SINK_NAME_MAX: usize = 14;
 
 /// Returns `true` when `text` has a form that the allow check cannot read.
 ///
@@ -173,12 +195,6 @@ fn scan(b: &[u8], comments: bool) -> bool {
                     b'\\' => match b.get(i + 1) {
                         // A continuation does not change the word start.
                         Some(b'\n') => i += 2,
-                        // `\$(` is a syntax error in bash, `bash --posix` and
-                        // dash, so no command runs. The `(` is not a hit.
-                        Some(b'$') if b.get(i + 2) == Some(&b'(') => {
-                            word_start = false;
-                            i += 3;
-                        }
                         Some(_) => {
                             word_start = false;
                             i += 2;
@@ -244,17 +260,23 @@ fn scan(b: &[u8], comments: bool) -> bool {
 /// Reads a word that starts with a name at `i`, in the unquoted state.
 ///
 /// A word is an assignment when the name is followed by `=`, `+=` or a `[`
-/// subscript. A subscript is a hit (rule 7). An assignment to a name that
-/// bash evaluates as arithmetic is a hit also. Returns `Err(())` for a hit,
+/// subscript. A subscript is a hit (rule 7). An assignment to a name in
+/// [`SINK_NAMES`] is a hit also. Returns `Err(())` for a hit,
 /// or the index of the first byte after the name.
 fn assignment(b: &[u8], i: usize) -> Result<usize, ()> {
-    let mut name = Vec::new();
+    // Keep the name in a fixed buffer, with no allocation. A name that is
+    // longer than the buffer is not a sink name, and the walk does not copy it.
+    let mut name = [0u8; SINK_NAME_MAX];
+    let mut len = 0;
     let mut j = i;
     while let Some(&c) = b.get(j) {
         if !is_name_byte(c) {
             break;
         }
-        name.push(c);
+        if let Some(slot) = name.get_mut(len) {
+            *slot = c;
+        }
+        len += 1;
         j = skip_continuations(b, j + 1);
     }
     let after = match b.get(j) {
@@ -263,7 +285,7 @@ fn assignment(b: &[u8], i: usize) -> Result<usize, ()> {
         Some(b'+') => b.get(skip_continuations(b, j + 1)) == Some(&b'='),
         _ => false,
     };
-    if after && ARITH_NAMES.contains(&name.as_slice()) {
+    if after && name.get(..len).is_some_and(|n| SINK_NAMES.contains(&n)) {
         return Err(());
     }
     Ok(j)
@@ -337,6 +359,18 @@ mod tests {
             "echo \\",
             "echo $'",
             "echo x \\\r\n$(env)",
+            // escaped dollar: zsh reads `(e:…:)` as a glob qualifier that runs code
+            "echo \\$(env)",
+            // rule 7: shell variable sinks
+            "PS4=x",
+            "PS0=x",
+            "PS1=x",
+            "PS2=x",
+            "PROMPT_COMMAND=x",
+            "BASH_ENV=x bash -c :",
+            "ENV=x sh -i -c :",
+            "SHELLOPTS=xtrace",
+            "BASHOPTS=x",
         ] {
             assert!(has_unread_form(line), "must be a hit: {line:?}");
         }
@@ -347,7 +381,6 @@ mod tests {
         for line in [
             "echo x",
             "echo '$(env)'",
-            "echo \\$(env)",
             "echo ${HOME}",
             "echo \"${HOME}\"",
             "echo $HOME",
