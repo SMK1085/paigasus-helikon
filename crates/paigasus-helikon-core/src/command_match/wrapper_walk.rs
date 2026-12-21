@@ -1015,7 +1015,7 @@ mod tests {
         for words in rows {
             assert!(progs(words).contains(&"rm".to_string()), "{words:?}");
         }
-        // The readings of today stay.
+        // The readings of the first level stay.
         assert_eq!(
             progs(&["env", "-S", "-S -u x rm y"]),
             ["env", "-u", "x", "rm"]
