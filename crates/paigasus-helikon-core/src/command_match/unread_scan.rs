@@ -115,7 +115,8 @@ fn bare_brace_end(b: &[u8], i: usize) -> Option<usize> {
 /// Reads the bytes after a `$` at `i - 1` and finds a hit.
 ///
 /// `i` is the index of the byte after the `$`. Continuations between the `$`
-/// and the next byte are skipped. Returns `Err(())` for a hit, or the index
+/// and the next byte are skipped. A `[` directly after the parameter is a hit
+/// (rule 10). Returns `Err(())` for a hit, or the index
 /// at which the main loop continues.
 fn after_dollar(b: &[u8], i: usize, quoted: bool) -> Result<usize, ()> {
     let j = skip_continuations(b, i);
@@ -124,10 +125,42 @@ fn after_dollar(b: &[u8], i: usize, quoted: bool) -> Result<usize, ()> {
         Some(b'(' | b'[') => Err(()),
         // `$'` and `$"` in the unquoted state (rule 3).
         Some(b'\'' | b'"') if !quoted => Err(()),
-        Some(b'{') => bare_brace_end(b, j + 1).ok_or(()),
+        Some(b'{') => {
+            let end = bare_brace_end(b, j + 1).ok_or(())?;
+            subscript_check(b, end + 1).map(|_| end)
+        }
+        // Rule 10: a name, digits or a special parameter, and then `[`.
+        Some(&c) if is_name_start(c) => {
+            let mut k = j;
+            while b.get(k).is_some_and(|&c| is_name_byte(c)) {
+                k = skip_continuations(b, k + 1);
+            }
+            subscript_check(b, k)
+        }
+        Some(&c) if c.is_ascii_digit() => {
+            let mut k = j;
+            while b.get(k).is_some_and(u8::is_ascii_digit) {
+                k = skip_continuations(b, k + 1);
+            }
+            subscript_check(b, k)
+        }
+        Some(b'@' | b'*' | b'#' | b'?' | b'!' | b'-') => subscript_check(b, j + 1).map(|_| j),
         // An end of the text after a `$` is a hit, because the scan is not sure.
         None => Err(()),
         Some(_) => Ok(j),
+    }
+}
+
+/// Finds a `[` at `i`, after continuations (rule 10).
+///
+/// zsh reads `$a[x]`, `$1[x]` and `$@[x]` as a subscript and evaluates `x` as
+/// arithmetic. Returns `Err(())` for a hit, or `i` after the continuations.
+fn subscript_check(b: &[u8], i: usize) -> Result<usize, ()> {
+    let k = skip_continuations(b, i);
+    if b.get(k) == Some(&b'[') {
+        Err(())
+    } else {
+        Ok(k)
     }
 }
 
@@ -369,6 +402,17 @@ mod tests {
             "ENV=x sh -i -c :",
             "SHELLOPTS=xtrace",
             "BASHOPTS=x",
+            // rule 10: unbraced subscript, which zsh evaluates as arithmetic
+            "echo $a[x]",
+            "echo \"$a[x]\"",
+            "echo $a\\\n[x]",
+            "echo \"$a\\\n[x]\"",
+            "echo $a\\\nb[x]",
+            "echo $\\\na[x]",
+            "echo $1[x]",
+            "echo $@[x]",
+            "echo \"$*[x]\"",
+            "echo ${a}[x]",
         ] {
             assert!(has_unread_form(line), "must be a hit: {line:?}");
         }
@@ -394,6 +438,11 @@ mod tests {
             "echo a=b[1]",
             "echo x > f 2>&1",
             "echo a}b",
+            // rule 10: no `[` directly after the name
+            "echo $a",
+            "echo ${a}",
+            "echo $a \"[x]\"",
+            "echo $a/x",
         ] {
             assert!(!has_unread_form(line), "must not be a hit: {line:?}");
         }

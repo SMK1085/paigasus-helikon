@@ -335,11 +335,18 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 ///
 /// The parser does not read the commands in a substitution, a here-document,
 /// arithmetic, or a variable name with a subscript. Some programs, such as
-/// `read`, `declare` and `printf -v`, read a word as a variable name. The `env`
-/// wrapper can set a function under a quoted name. When the line has one of
-/// these forms, or when a shell `-c` payload has one, the function gives
-/// `None`. It also gives `None` when shell `-c` payloads are nested deeper than
-/// [`MAX_REENTRY_DEPTH`].
+/// `read`, `declare` and `printf -v`, read a word as a variable name. Some
+/// programs and keywords run or hide another command, such as `time`, `eval`,
+/// `exec`, `builtin`, `command`, `if`, `while` and `{`. The `env` wrapper can
+/// set a function under a quoted name. When the line has one of these forms,
+/// or when a shell `-c` payload has one, the function gives `None`.
+///
+/// The function also gives `None` for a shell (`bash`, `sh`, `dash` or `zsh`)
+/// that has no `-c` payload, because the shell then reads a script file or
+/// stdin. It gives `None` when a payload starts with `-` or `+`, when a `c` is
+/// in an option cluster such as `-lc`, and when shell `-c` payloads are nested
+/// deeper than [`MAX_REENTRY_DEPTH`]. The text checks read the text also with
+/// each line continuation (`\` and then a newline) removed.
 ///
 /// The function over-reports by design: it can give `None` for a line that
 /// runs no other command. A later version can report more forms. An allow
@@ -368,6 +375,15 @@ const NAME_READERS: &[&str] = &[
     "readonly",
 ];
 
+/// Programs and keywords that run or hide another command. The parser does not
+/// read the command after them. Each line with one of them is a hit. The list
+/// is checked against the wrappers too, because `command` is a wrapper.
+const COMMAND_HIDERS: &[&str] = &[
+    "time", "!", "coproc", "jobs", "compgen", "complete", "exec", "eval", "source", ".", "trap",
+    "fc", "bind", "enable", "builtin", "command", "if", "then", "elif", "else", "while", "until",
+    "do", "case", "{", "function", "env",
+];
+
 /// Programs that read a variable name with a subscript only when the name has
 /// a `[`. See [`subscript_reader_hit`].
 const SUBSCRIPT_READERS: &[&str] = &["printf", "test", "[", "unset"];
@@ -377,19 +393,37 @@ fn resolve_for_allow_at(text: &str, depth: usize) -> Option<Vec<ResolvedCommand>
     if depth > MAX_REENTRY_DEPTH || unread_scan::has_unread_form(text) {
         return None;
     }
+    // The text rules read the text both as it is and with each line
+    // continuation removed. bash removes a continuation before it splits words.
+    let joined = text.replace("\\\n", "");
+    let texts = [text, joined.as_str()];
     let cmds = resolve_all(text);
     for cmd in &cmds {
         let program = cmd.program.as_str();
         if NAME_READERS.contains(&program)
-            || (SUBSCRIPT_READERS.contains(&program) && subscript_reader_hit(program, text))
+            || (SUBSCRIPT_READERS.contains(&program)
+                && texts.iter().any(|t| subscript_reader_hit(program, t)))
         {
             return None;
         }
+        if SHELLS.contains(&program) {
+            // No payload: the shell reads a script file or stdin. A payload
+            // that starts with `-` or `+` is an option, and the real payload
+            // comes later.
+            match shell_c_payload(cmd) {
+                None => return None,
+                Some(p) if p.starts_with(['-', '+']) => return None,
+                Some(_) => {}
+            }
+            if texts.iter().any(|t| has_c_option_cluster(t)) {
+                return None;
+            }
+        }
     }
-    if command_names(text).iter().any(|n| n == "env") {
-        return None;
-    }
-    if cmds.iter().any(|c| SHELLS.contains(&c.program.as_str())) && has_c_option_cluster(text) {
+    if command_names(text)
+        .iter()
+        .any(|n| COMMAND_HIDERS.contains(&n.as_str()))
+    {
         return None;
     }
     // `resolve_all` follows payloads only to `MAX_REENTRY_DEPTH`, so check each
@@ -1962,6 +1996,58 @@ mod resolve_tests {
             assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
         }
         assert!(resolve_for_allow("ls -lc x").is_some());
+    }
+
+    #[test]
+    fn resolve_for_allow_reads_the_text_without_line_continuations() {
+        for line in [
+            "printf -\\\nvRANDOM 'a\\x5b\\x24\\x28touch c\\x29]'",
+            "bash -c 'printf -\\\nvRANDOM '\\''a\\x5b\\x24\\x28touch c\\x29]'\\'''",
+            "bash -x\\\nc 'echo $(touch c)'",
+            "bash -\\\nlc 'echo $(touch c)'",
+            "bash -l\\\nc 'echo $(touch c)'",
+            "sh -x\\\nc 'echo $(touch c)'",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+        }
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_programs_that_hide_a_command() {
+        for line in [
+            "time touch c",
+            "coproc touch c; wait",
+            "jobs -x touch c",
+            "compgen -W '$(touch c)' x",
+            "case x in x) touch c;; esac",
+            "if true; then touch c; fi",
+            "{ touch c; }",
+            "! touch c",
+            "eval 'touch c'",
+            "exec touch c",
+            "builtin echo x",
+            "command echo x",
+            "while false; do touch c; done",
+            "trap 'touch c' EXIT",
+            "source f",
+            ". f",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+        }
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_a_shell_without_a_payload() {
+        for line in [
+            "echo env | bash",
+            "bash script.sh",
+            "sh",
+            "bash -c -e 'touch c'",
+            "bash -c +e 'touch c'",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+        }
+        assert!(resolve_for_allow("bash -c 'echo x'").is_some());
     }
 }
 
