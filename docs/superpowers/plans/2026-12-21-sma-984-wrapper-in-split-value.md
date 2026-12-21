@@ -334,7 +334,7 @@ Expected: PASS, with the rule of Task 2 Step 5 for the oracle counts.
 
 No commit, unless a defect is found.
 
-- [ ] **Step 1:** In the session scratchpad, export `f3faa610` with `git archive` into a new directory. Make a scratch crate that depends on both versions of `paigasus-helikon-core` by path, with `package =` renames.
+- [ ] **Step 1:** In the session scratchpad, export `f3faa610` with `git archive` into a new directory. In the exported `crates/paigasus-helikon-core/Cargo.toml`, change `version` to `0.9.7`, because Cargo rejects two packages with the same name and version. Remove the `version` of `paigasus-helikon-core` from the exported root `Cargo.toml`. Do not change the repository. Make a scratch crate that depends on both versions of `paigasus-helikon-core` by path, with `package =` renames.
 - [ ] **Step 2:** Generate lines `env -S '<1 to 5 parts>'<tail>` from `--x`, `-P`, `-u`, `-S`, `-Ssudo`, `-c`, `A=1`, `sudo`, `nohup`, `env`, `timeout`, `5`, `sh`, `rm`, with the tails of Task 4 and ` 'A=1 rm -rf /'`. Check for each line, with no exceptions:
   - the set of new `command_names` contains the set of old names;
   - each program in the old `resolve_all` is in the new one, so no allow list gets wider;
