@@ -6,6 +6,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
+mod unread_scan;
 mod wrapper_options;
 mod wrapper_walk;
 
