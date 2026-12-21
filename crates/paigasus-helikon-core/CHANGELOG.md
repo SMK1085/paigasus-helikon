@@ -52,6 +52,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   started fire after the flush, best-effort.
 - A host must not make tool progress wait on a stream event of a sibling
   branch. All branches run in the one task that polls the stream.
+- A waiting branch keeps running. Its tools and handoffs can run before its
+  events reach the consumer. A cancel when such an event arrives does not
+  stop the tools of that branch. Before, the consumer saw each event before
+  the agent polled that branch again. To stop a tool call, use a `PreToolUse`
+  hook or a permission rule, not the event stream.
+- The queue has no size limit. All events of a waiting branch stay in memory,
+  token deltas included.
 - Sessions that were stored before this change keep their old shape.
 
 ## [0.9.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.7...paigasus-helikon-core-v0.9.8) - 2026-12-19

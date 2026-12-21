@@ -8,6 +8,12 @@ use std::task::{Context, Poll, Wake, Waker};
 use futures_core::Stream;
 
 /// The most self-woken `Pending` polls that `poll_ready_now` accepts in a row.
+///
+/// A tokio coop budget that is used up also gives a `Pending` with a
+/// self-wake. The budget stays used up until the task yields, so the drain
+/// polls again up to this bound and then gives `NotReady`. The caller then
+/// replaces the events that are not yet produced with synthetic cancel
+/// results. An event that already arrived is never lost.
 pub(crate) const MAX_SELF_WAKES: usize = 1024;
 
 /// The result of one `poll_ready_now` call.

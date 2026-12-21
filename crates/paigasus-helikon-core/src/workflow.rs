@@ -307,6 +307,16 @@ where
 /// events. `RunResult.last_call_usage` follows the order of the yielded events.
 /// It can name the last call of a different branch than before.
 ///
+/// A waiting branch keeps running. Its tools and handoffs can run before its
+/// events reach the consumer. The branch can even end before then. A cancel
+/// when such an event arrives does not stop the tools of that branch. A host
+/// that must stop a tool call uses a `PreToolUse` hook or a permission rule,
+/// not the event stream.
+///
+/// The queue has no size limit. A waiting branch can do its full run while
+/// another branch holds the floor. All its events then wait in memory, token
+/// deltas included.
+///
 /// **Synthetic results.** A branch can end with a tool call that has no
 /// result. The agent then yields a synthetic `ToolOutputItem` with the cancel
 /// text for each open call, directly after the events of the branch. This also
@@ -323,7 +333,10 @@ where
 /// merges the branch events flushes the queued events of the other branches. The
 /// agent also closes each open round with synthetic results. Then it ends with
 /// no terminal event. If every branch already ended during the flush, the agent
-/// ends as usual, with the aggregate output and `RunCompleted`.
+/// ends by the same rule as with no cancel. A branch with no terminal event
+/// then ends the agent with no terminal event. A failed branch gives the
+/// aggregate `RunFailed`. Else the agent yields the aggregate output and
+/// `RunCompleted`.
 ///
 /// A cancel can skip `OnSubagentStop`. The hook that the cancel interrupts is
 /// not called again. A hook that had not started fires after the flush, if the
