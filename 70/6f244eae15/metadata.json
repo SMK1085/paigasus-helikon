@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "706f244eae15",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-978-thinking-blocks-of-an-item-that-joins-an",
+  "checkpoints_count": 5,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-21-sma-978-joined-thinking-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/70/6f244eae15/0/metadata.json",
+      "transcript": "/70/6f244eae15/0/full.jsonl",
+      "compact_transcript": "/70/6f244eae15/0/transcript.jsonl",
+      "content_hash": "/70/6f244eae15/0/content_hash.txt",
+      "prompt": "/70/6f244eae15/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 20312,
+    "cache_read_tokens": 1423109,
+    "output_tokens": 4317,
+    "api_call_count": 7,
+    "subagent_tokens": {
+      "input_tokens": 356,
+      "cache_creation_tokens": 1383667,
+      "cache_read_tokens": 25926996,
+      "output_tokens": 263017,
+      "api_call_count": 171
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 175,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 175,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
