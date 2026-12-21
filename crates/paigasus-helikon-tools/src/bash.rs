@@ -49,6 +49,10 @@ impl BashToolBuilder {
     /// only if EVERY sub-command's program is listed (so `git status && rm -rf .`
     /// is refused under `allow=["git"]`). A wrapper alone, such as `sudo -s` or
     /// `env`, must be in the list. The entry `rm` also permits `sudo rm x`.
+    /// With `-s` or `-i`, sudo runs a shell, and the shell runs the command.
+    /// So `sudo -s X` and `sudo -i X` also need `sudo` in the list. An entry
+    /// `sudo` also permits `sudo -s` alone, a root shell that reads its
+    /// commands from stdin.
     pub fn allow_commands<I, S>(mut self, names: I) -> Self
     where
         I: IntoIterator<Item = S>,

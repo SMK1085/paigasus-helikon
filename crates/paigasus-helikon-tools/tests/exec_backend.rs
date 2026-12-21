@@ -165,6 +165,9 @@ async fn bash_lists_apply_to_wrappers() {
             Some("sh"),
         ),
         (Some(&["env"]), &[], "sudo -s --prom env", Some("sudo")),
+        (Some(&["echo"]), &[], "sudo -s echo", Some("sudo")),
+        (Some(&["echo"]), &[], "sudo -iu root echo", Some("sudo")),
+        (None, &["rm"], "sudo -s rm x", Some("rm")),
     ];
     for (allow, deny, line, denied) in cases {
         let (result, seen) = run_with_lists(*allow, deny, line).await;
