@@ -232,8 +232,8 @@ impl AllowRule {
     /// `ls dir &>file` but not `ls &>file dir`. After a wrapper, a word can be an
     /// option value or the program. Then the rule matches only if all possible
     /// programs match. So a rule for `echo` matches `timeout 5s echo x`, but not
-    /// `sudo -h host echo x`. A rule for `echo` also does not match `sudo -s echo x`,
-    /// because sudo runs a shell there.
+    /// `sudo -h host echo x`. A rule for `echo` does not match `sudo -s echo x` either.
+    /// There, sudo runs a shell.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {
             matcher: AllowMatcher::BashProgram(program.into()),
@@ -1347,6 +1347,16 @@ mod tests {
             assert!(
                 !allow_echo.matches("Bash", &cmd(line)),
                 "allow echo: {line}"
+            );
+        }
+        // These two rows are not allowed also without the sudo reading. So
+        // check directly that `resolve_all` gives the program `sudo`.
+        for line in ["sudo '' -s echo", "bash -c 'sudo -s echo'"] {
+            assert!(
+                crate::command_match::resolve_all(line)
+                    .iter()
+                    .any(|c| c.program == "sudo"),
+                "resolve_all must give the program sudo: {line}"
             );
         }
         assert!(allow_echo.matches("Bash", &cmd("sudo -u root echo")));

@@ -151,7 +151,7 @@ As a result, `echo ok && rm -rf .`, `sudo rm -rf /`, and `bash -c 'rm -rf /'` ar
 
 A deny rule also matches each wrapper that the matcher removes. `DenyRule::bash_command("sudo")` matches `sudo -s` and `sudo rm x`. A rule for `env` or `timeout` also blocks `env FOO=1 make` or `timeout 5 make`. A segment with only a wrapper, such as `sudo -s`, has the last wrapper as its program. A host with its own deny check can call `command_match::command_names`. It returns the removed wrappers and the programs of each sub-command.
 
-`sudo -s X`, `sudo -i X` and `sudo -e X` also have the program `sudo`, because sudo runs a shell or an editor. So an allow rule for `X` does not match them. `sudo` and `doas` are privilege escalation. Block them with `DenyRule::bash_command("sudo")` and `DenyRule::bash_command("doas")`. The SDK has no default rule for them. See SMA-998 for a default guard.
+`sudo -s X`, `sudo -i X`, `sudo --shell X`, `sudo --login X`, `sudo -su root X`, `doas -s X` and `sudo -e X` also have the program `sudo` (or `doas`), because sudo runs a shell or an editor. So an allow rule for `X` does not match them. A deny rule for `X` and the guard still match `X` in them. `sudo` and `doas` are privilege escalation tools. Block them with `DenyRule::bash_command("sudo")` and `DenyRule::bash_command("doas")`. The SDK has no default rule for them. See SMA-998 for a default guard.
 
 Sometimes the matcher cannot know if a word is an option value or the program. For example, an unknown wrapper option can take the next word as its value, or not. Then the segment has more than one possible program. A deny rule or a guard matches if **one** possible program matches. An allow rule matches only if **all** possible programs match. Some examples:
 

@@ -257,9 +257,9 @@ pub struct Redirect {
 pub struct ResolvedCommand {
     /// The effective program token (unquoted/unescaped, wrappers removed). If
     /// only wrappers remain, it is the last wrapper. A wrapper can also be the
-    /// program of an extra entry after an unknown option, as `sudo` in
-    /// `sudo --x rm`, or after an action option (`sudo -e`, `sudo -R`,
-    /// `sudo -s`, `sudo -i`).
+    /// program of an extra entry. This happens after an unknown option, as
+    /// `sudo` in `sudo --x rm`. It also happens after an action option, such
+    /// as `sudo -e`, `sudo -R`, `sudo -s` or `sudo -i`.
     pub program: String,
     /// Remaining argument tokens (unquoted), redirections excluded. It can be
     /// empty when the command has arguments. See [`resolve_all`].
@@ -435,9 +435,9 @@ fn push_command(
 
 /// Add the commands that only dash runs in `segment`: the ones after each `&>`,
 /// and the part before the first `&>` when it has only a wrapper. For
-/// `sudo -u root &>f echo x`, the bash reading gives only `echo`. In all other cases
-/// the bash reading has the first part. It always has the redirects. For the
-/// first part, each entry with a wrapper as the program is added.
+/// `sudo -u root &>f echo x`, the bash reading gives only `echo`. In all other
+/// cases the bash reading has the first part. It always has the redirects. For
+/// the first part, each entry with a wrapper as the program is added.
 fn resolve_dash_parts(
     segment: &str,
     depth: usize,
