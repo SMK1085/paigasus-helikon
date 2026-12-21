@@ -402,3 +402,106 @@ async fn in_run_cancel_of_a_pending_agent_reaches_the_caller_token() {
         "an in-run cancel must fire the caller token"
     );
 }
+
+/// An agent that fires its token inside `run`, before it gives a stream.
+/// With `fail`, `run` then returns an error. Else it gives a stream with
+/// `RunStarted` and `RunCompleted`.
+struct CancelInRunAgent {
+    fail: bool,
+}
+
+#[async_trait]
+impl Agent<()> for CancelInRunAgent {
+    fn name(&self) -> &str {
+        "cancel-in-run"
+    }
+    fn description(&self) -> &str {
+        "fires its token before it gives a stream"
+    }
+    async fn run(
+        &self,
+        ctx: RunContext<()>,
+        _input: AgentInput,
+    ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
+        ctx.cancel().cancel();
+        if self.fail {
+            return Err(AgentError::Other(anyhow::anyhow!("setup failed")));
+        }
+        let out = async_stream::stream! {
+            yield AgentEvent::RunStarted { agent: "cancel-in-run".into() };
+            yield AgentEvent::RunCompleted { usage: TokenUsage::default() };
+        };
+        Ok(Box::pin(out))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_in_agent_run_that_fails_reaches_the_caller_token() {
+    let caller = CancellationToken::new();
+    let ctx = run_context_with_cancel_and_hooks(caller.clone(), Vec::new());
+    let res = tokio::time::timeout(
+        LIMIT,
+        TokioRunner.run(
+            &CancelInRunAgent { fail: true },
+            ctx,
+            AgentInput::from_user_text("go"),
+            RunConfig::default(),
+        ),
+    )
+    .await
+    .expect("the run must end");
+    assert!(matches!(res, Err(RunError::Agent(_))), "got {res:?}");
+    assert!(
+        caller.is_cancelled(),
+        "a cancel inside agent.run must fire the caller token"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_in_agent_run_that_fails_reaches_the_caller_token_streamed() {
+    let caller = CancellationToken::new();
+    let ctx = run_context_with_cancel_and_hooks(caller.clone(), Vec::new());
+    let res = tokio::time::timeout(
+        LIMIT,
+        TokioRunner.run_streamed(
+            &CancelInRunAgent { fail: true },
+            ctx,
+            AgentInput::from_user_text("go"),
+            RunConfig::default(),
+        ),
+    )
+    .await
+    .expect("the run must end");
+    assert!(
+        matches!(res, Err(RunError::Agent(_))),
+        "got {:?}",
+        res.err()
+    );
+    assert!(
+        caller.is_cancelled(),
+        "a cancel inside agent.run must fire the caller token"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_in_agent_run_reaches_the_caller_token_before_the_stream_is_polled() {
+    let caller = CancellationToken::new();
+    let ctx = run_context_with_cancel_and_hooks(caller.clone(), Vec::new());
+    let res = tokio::time::timeout(
+        LIMIT,
+        TokioRunner.run_streamed(
+            &CancelInRunAgent { fail: false },
+            ctx,
+            AgentInput::from_user_text("go"),
+            RunConfig::default(),
+        ),
+    )
+    .await
+    .expect("the run must end");
+    let streamed = res.expect("the run gives a stream");
+    assert!(
+        caller.is_cancelled(),
+        "a cancel inside agent.run must fire the caller token at once"
+    );
+    drop(streamed);
+}

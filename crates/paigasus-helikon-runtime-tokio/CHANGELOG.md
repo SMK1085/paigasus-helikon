@@ -19,7 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A timeout now cancels the token of the agent, which is a child of the caller's
   token. Models and tools see a cancel at the deadline. The timeout does not
   cancel the caller's token. A cancel from inside the run, for example from a
-  hook, still cancels the caller's token.
+  hook, still cancels the caller's token. This includes a cancel that the
+  agent fires in `Agent::run` before it returns its stream, also when `run`
+  fails.
 - After a cancel or at the deadline, the runner now stores the events that the
   agent yields with no wait. A terminal event among them wins over the cancel
   or the timeout.

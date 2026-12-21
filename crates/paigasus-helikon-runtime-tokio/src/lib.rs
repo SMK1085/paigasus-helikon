@@ -299,9 +299,17 @@ where
         // The agent gets a child token. A timeout fires only the child, so the
         // agent can flush and the caller's token stays as it is. A cancel of
         // the caller's token reaches the child at once.
-        let stream = agent
+        let started = agent
             .run(ctx.with_cancel(agent_cancel.clone()), input)
-            .await?;
+            .await;
+        // `controlled` does not exist yet, so it cannot see a cancel that the
+        // agent fired inside `run`. No deadline can have fired yet, so a fired
+        // agent token is a cancel, and it must reach the caller's token. This
+        // also applies when `run` failed.
+        if agent_cancel.is_cancelled() {
+            cancel.cancel();
+        }
+        let stream = started?;
         let (controlled_stream, interrupt) = controlled(stream, agent_cancel, cancel, timeout);
         let rec_inspect = Arc::clone(&recorder);
         let recorded = controlled_stream
@@ -388,9 +396,17 @@ where
         // The agent gets a child token. A timeout fires only the child, so the
         // agent can flush and the caller's token stays as it is. A cancel of
         // the caller's token reaches the child at once.
-        let stream = agent
+        let started = agent
             .run(ctx.with_cancel(agent_cancel.clone()), input)
-            .await?;
+            .await;
+        // `controlled` does not exist yet, so it cannot see a cancel that the
+        // agent fired inside `run`. No deadline can have fired yet, so a fired
+        // agent token is a cancel, and it must reach the caller's token. This
+        // also applies when `run` failed.
+        if agent_cancel.is_cancelled() {
+            cancel.cancel();
+        }
+        let stream = started?;
         let (controlled_stream, interrupt) = controlled(stream, agent_cancel, cancel, timeout);
         let rec_inspect = Arc::clone(&recorder);
         let mut recorded = controlled_stream
