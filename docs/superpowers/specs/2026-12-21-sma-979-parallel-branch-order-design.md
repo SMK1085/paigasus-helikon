@@ -62,8 +62,22 @@ index of each event, because it tags each branch stream before the merge.
    directly after its round, not at the end of the log.
 4. **Scope.** See "Goals" and "Non-goals".
 
-The spec challenge changed how decision 3 is done. The open points for
-Sven are at the end ("Open points for GATE 1").
+5. **GATE 1 answers (Sven, 2026-12-21, after the first spec challenge).**
+   - `GraphAgent` goes to a follow-up ticket,
+     [SMA-997](https://linear.app/smaschek/issue/SMA-997).
+   - The timeout is fixed in this ticket, in `paigasus-helikon-runtime-tokio`
+     (see "Timeout").
+   - `ParallelAgent` yields synthetic cancel results in the live stream
+     (see "A branch that ends with open calls").
+
+**How decision 3 is done.** Decision 3 asked for a `drain` change: put the
+synthetic cancel result directly after its round. The spec challenge showed
+that `drain` cannot find the end of a round from the shape of the log. Two
+call runs can be adjacent (a branch that ends with an open call, then the
+queued round of another branch with no head message), and call ids can
+repeat between branches. So `ParallelAgent` closes each open round itself,
+when the branch ends, and `drain` does not change. The result is the one that
+decision 3 asks for. Sven accepted this on 2026-12-21.
 
 ## Terms
 
@@ -100,7 +114,9 @@ Sven are at the end ("Open points for GATE 1").
 - G6. The fix also holds for a nested `ParallelAgent` (a branch that is
   itself a `ParallelAgent`).
 - G7. For a single agent (no `ParallelAgent`), the stored log does not
-  change.
+  change, with one exception: on a timeout, the events that the agent yields
+  at once after the runner fires its token are now stored (see "Timeout").
+  Today the runner drops them.
 
 ## Design
 
@@ -263,8 +279,39 @@ With no runner (a direct `agent.run`), the consumer gets the same events.
 
 ### Timeout
 
-On a timeout, `controlled()` breaks and does not fire the token. So
-`ParallelAgent` cannot flush, and its queue is lost. This is open point 2.
+Today, on a timeout, `controlled()` (`paigasus-helikon-runtime-tokio`) breaks
+and does not fire any token. So `ParallelAgent` cannot flush, and its queue
+is lost. The fix is in the runner:
+
+1. `TokioRunner::run` and `TokioRunner::run_streamed` give the agent a child
+   token of the run token: `let agent_cancel = cancel.child_token();` and
+   `ctx.with_cancel(agent_cancel.clone())`, before `agent.run`. A cancel of
+   the caller's token still reaches the agent at once (a child token is
+   cancelled with its parent). The caller's token is never fired by the
+   runner.
+2. `controlled()` takes `agent_cancel` too. At the deadline it commits
+   `RunInterrupt::TimedOut`, fires `agent_cancel`, then polls the stream
+   while it is ready at once (`now_or_never`) and yields each event. It
+   stops at the first `Pending` or at the end of the stream. Then it breaks.
+3. The cancel branch of `controlled()` does the same drain of the events that
+   are ready at once, after it commits `Cancelled`. (The `biased` poll order
+   already gives `ParallelAgent` its flush in most cases; the drain makes it
+   certain.)
+4. The interrupt does not change: a timeout stays `TimedOut`, also if the
+   stream ends during the drain. The end-of-stream branch still checks the
+   caller's token, not `agent_cancel`, so a timeout is not reported as
+   `Cancelled`.
+
+The events from the drain go through the recorder as usual. So the stored
+session holds the flush of `ParallelAgent`.
+
+For a single `LlmAgent`, a timeout now fires its token. Today the stream is
+dropped, which drops the tool futures. Now the agent can yield the events
+that are ready at once before the drop. This is the exception in G7.
+
+The Temporal runtime does not run a `ParallelAgent` stream: the agent runs
+in its durable agent-loop workflow on the worker. So it needs no change. The
+plan confirms this in the code.
 
 ### Observability
 
@@ -322,7 +369,9 @@ with the queue length. No new span.
 - No change to `SequentialAgent`, `LoopAgent` or `SwarmAgent`. They run one
   child at a time.
 - `GraphAgent` has the same defect (`graph.rs` runs ready nodes at the same
-  time with a dynamic `SelectAll`). This is open point 1.
+  time with a dynamic `SelectAll`). The follow-up
+  [SMA-997](https://linear.app/smaschek/issue/SMA-997) fixes it with
+  `BranchFloor`.
 
 ## Tests
 
@@ -369,7 +418,13 @@ Runner tests in `crates/paigasus-helikon-runtime-tokio`:
     round. Assert that the stored session holds the sibling's message and
     round, and the floor branch's synthetic results directly after its own
     round.
-15. Only if open point 2 picks option (a): the same for a timeout.
+15. Timeout while the floor branch waits in a tool: the same assertions as
+    test 14, the result is `RunInterrupt::TimedOut`, and the caller's token
+    is not cancelled.
+16. Timeout of a single `LlmAgent` in a tool that waits: the result is
+    `TimedOut`, and the stored session is valid (each call has a result).
+17. A cancel of the caller's token still reaches the agent (the child token
+    is cancelled), and the result is `Cancelled`.
 
 ## Docs
 
@@ -384,25 +439,14 @@ Runner tests in `crates/paigasus-helikon-runtime-tokio`:
 ## Release
 
 `fix(core): SMA-979 ...`. A behaviour change with no public API change.
-release-plz gives core a patch bump and cascades the facade. No hand bump.
-If open point 2 picks option (a), `paigasus-helikon-runtime-tokio` also gets a
-patch bump from its own file change.
+release-plz gives core and `paigasus-helikon-runtime-tokio` a patch bump
+each, and cascades the facade. No hand bump. The commits that touch
+runtime-tokio use the scope `runtime-tokio`.
 
-## Open points for GATE 1
+## Open points
 
-1. **`GraphAgent`.** (a) Recommended: a follow-up ticket. `BranchFloor` is
-   `pub(crate)`, so the follow-up can reuse it. (b) Include it in this
-   ticket.
-2. **Timeout.** On a timeout the runner drops the stream with no signal to
-   the agent, so the queue is lost. (a) Recommended: change `controlled()` in
-   `paigasus-helikon-runtime-tokio`: at the deadline, fire the run's token,
-   then take the events that are ready at once (`now_or_never`) before the
-   break. The interrupt stays `TimedOut`. (b) Accept the loss on a timeout,
-   document it, and file a follow-up.
-3. **Synthetic results in the live stream.** `ParallelAgent` now yields a
-   synthetic `ToolOutputItem` with the cancel text when a branch ends with an
-   open call. Today only `drain` adds it, in the stored log. This changes the
-   wording of decision 3. Recommended: accept.
+None. Sven answered the three open points of the first pass on 2026-12-21
+(decision 5).
 
 ## Changelog (spec challenge, 2026-12-21)
 
@@ -412,12 +456,12 @@ Verdict: NEEDS REWORK. Folded in:
   head message), not at the first call (BLOCKER).
 - Cancel: `ParallelAgent` races the cancel token and flushes with no wait,
   because the runner drops a `Pending` stream (BLOCKER). Timeout is open
-  point 2.
+  point 2; Sven chose the runner fix (decision 5).
 - Swallowed events and end markers go through the queue in branch order, so
   a queued branch cannot hold the floor for ever (BLOCKER).
 - The `drain` change is removed. `ParallelAgent` closes open calls itself when
-  a branch ends (BLOCKER). This is open point 3.
-- `GraphAgent` is named; open point 1 (MAJOR).
+  a branch ends (BLOCKER). Sven accepted this (decision 5).
+- `GraphAgent` is named; follow-up SMA-997 (MAJOR, decision 5).
 - The floor is a synchronous component with unit tests on explicit arrival
   orders; the integration tests assert only properties; runner tests added
   (MAJOR).
