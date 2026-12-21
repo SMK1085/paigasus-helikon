@@ -1,0 +1,41 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "c15d4e3f481c",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-977-an-allow-rule-for-bash-does-not-see-a",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "docs/superpowers/plans/2026-12-21-sma-977-substitution-fail-closed.md",
+    "docs/superpowers/specs/2026-12-21-sma-977-substitution-fail-closed-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/c1/5d4e3f481c/0/metadata.json",
+      "transcript": "/c1/5d4e3f481c/0/full.jsonl",
+      "compact_transcript": "/c1/5d4e3f481c/0/transcript.jsonl",
+      "content_hash": "/c1/5d4e3f481c/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 26,
+    "cache_creation_tokens": 30929,
+    "cache_read_tokens": 2217209,
+    "output_tokens": 17840,
+    "api_call_count": 12
+  },
+  "redaction": {
+    "replacements": 14,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 14,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
