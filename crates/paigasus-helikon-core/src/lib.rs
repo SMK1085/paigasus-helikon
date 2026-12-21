@@ -59,6 +59,8 @@ pub mod loop_state;
 pub mod model;
 mod path_match;
 pub mod permission;
+#[cfg_attr(not(test), allow(dead_code))]
+mod ready_now;
 pub mod redaction;
 mod resume_exec;
 pub mod runner;
