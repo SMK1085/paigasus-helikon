@@ -1432,6 +1432,20 @@ mod tests {
     }
 
     #[test]
+    fn guard_sees_a_nested_split_value() {
+        for line in [
+            "env -S '-S -u x rm -rf /'",
+            "env -S '-S -C / rm -rf /'",
+            "env -S '-S-u x rm -rf /'",
+            "env -S-S-Srm -rf /",
+            "env -S '-Stimeout 5s rm -rf /'",
+            "env -S '--split-string= rm -rf /'",
+        ] {
+            assert!(guard_matches(line), "the guard must match: {line}");
+        }
+    }
+
+    #[test]
     fn deny_after_unclear_words() {
         let deny_rm = DenyRule::bash_command("rm");
         for line in [

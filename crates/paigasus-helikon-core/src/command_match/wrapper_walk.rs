@@ -169,8 +169,8 @@ impl Walker {
         self.add(place, state.name, main);
     }
 
-    /// Add the reading of an `Argv0` value, or of a `Split` value that is not
-    /// read again (a value in a part).
+    /// Add the reading of an `Argv0` value, or of a `Split` value in a part.
+    /// For a `Split` value in a part, the caller also reads the value again.
     fn add_value(&mut self, place: Place<'_>, value: &str, role: ValueRole) {
         match role {
             ValueRole::Plain => {}
@@ -319,7 +319,7 @@ fn read_parts(walker: &mut Walker, next: &mut Vec<State>, state: State, value: &
 fn step(
     walker: &mut Walker,
     next: &mut Vec<State>,
-    done: Option<&mut Vec<State>>,
+    mut done: Option<&mut Vec<State>>,
     state: State,
     word: &str,
     place: Place<'_>,
@@ -327,7 +327,7 @@ fn step(
     let wrapper = state.name;
     let is_part = place.rest.is_some();
     // The word is the program. Its state ends, or for a part it goes to `done`.
-    let program = |walker: &mut Walker, main: bool| {
+    let program = |walker: &mut Walker, done: &mut Option<&mut Vec<State>>, main: bool| {
         walker.add(place, word, main && !is_part);
         if let Some(done) = done {
             push(done, state);
@@ -340,6 +340,17 @@ fn step(
             } else {
                 walker.add_value(place, word, role);
                 push(next, state.to(after));
+                if role == ValueRole::Split {
+                    // `env` puts the value in the place of `-S` and reads it
+                    // again. The new state is not main, so the main reading
+                    // does not change.
+                    let again = State {
+                        main: false,
+                        operand: false,
+                        ..state.to(after)
+                    };
+                    step(walker, next, done, again, word, place);
+                }
             }
             return;
         }
@@ -366,7 +377,7 @@ fn step(
             // After an operand, getopt reads no more options. One fork takes
             // the word as the program. The other reads it as an option, as
             // below.
-            program(walker, false);
+            program(walker, &mut done, false);
         }
         if word == "--" {
             // Getopt reads no more options after `--`. So the next word can be
@@ -384,10 +395,25 @@ fn step(
         if option.wrapper_reading {
             walker.add_wrapper(state, false);
         }
-        if let Some(joined) = &option.joined {
-            if option.role == ValueRole::Split && !is_part {
+        if let Some(joined) = option.joined {
+            if option.role == ValueRole::Split {
                 // A joined value takes no next word.
-                read_parts(walker, next, state, joined, place.at);
+                if !is_part {
+                    read_parts(walker, next, state, joined, place.at);
+                    return;
+                }
+                walker.add_value(place, joined, option.role);
+                push(next, state);
+                // As above, `env` reads the value again.
+                let value = innermost_split_value(wrapper, joined);
+                if !value.is_empty() {
+                    let again = State {
+                        main: false,
+                        operand: false,
+                        ..state
+                    };
+                    step(walker, next, done, again, value, place);
+                }
                 return;
             }
             walker.add_value(place, joined, option.role);
@@ -440,7 +466,7 @@ fn step(
             // The reading with the wrapper as the program stays. The new state
             // reads the next parts as this wrapper does. It is not main, so
             // the main reading does not change.
-            program(walker, false);
+            program(walker, &mut done, false);
             push(next, start(i, name, false));
         } else {
             if walker.removed.last() != Some(&i) {
@@ -452,8 +478,23 @@ fn step(
         walker.add(place, word, false);
         push(next, state);
     } else {
-        program(walker, state.main);
+        program(walker, &mut done, state.main);
     }
+}
+
+/// The value that `env` reads when `value` is a joined `-S` value of a part.
+/// `env` can find `-S` with a joined value again, as in `-S-S-Srm`. This
+/// function removes each such level. It is a loop, so a long chain does not use
+/// the stack. Each level borrows from `value`, so the work stays linear.
+fn innermost_split_value<'a>(wrapper: &str, mut value: &'a str) -> &'a str {
+    while value.starts_with('-') {
+        let option = parse_option(wrapper, value);
+        match (option.role, option.joined) {
+            (ValueRole::Split, Some(inner)) => value = inner,
+            _ => break,
+        }
+    }
+    value
 }
 
 #[cfg(test)]
@@ -955,6 +996,44 @@ mod tests {
                 progs(&["env", "-S", &value]).contains(&"rm".to_string()),
                 "{value}"
             );
+        }
+    }
+
+    #[test]
+    fn a_nested_split_value_is_read_again() {
+        let rows: &[&[&str]] = &[
+            &["env", "-S", "-S -u x rm y"],
+            &["env", "-S", "-S -C / rm y"],
+            &["env", "-S", "env -S -u x rm y"],
+            &["env", "-S", "-S-u x rm y"],
+            &["env", "-S-S-Srm", "y"],
+            &["env", "-S", "-Stimeout 5s rm y"],
+            &["env", "-S", "-S timeout 5s rm y"],
+            &["env", "-S", "-S -S-S -u x rm y"],
+            &["env", "-S", "--split-string=--split-string=-u x rm y"],
+            &["env", "-S", "--split-string= rm y"],
+        ];
+        for words in rows {
+            assert!(progs(words).contains(&"rm".to_string()), "{words:?}");
+        }
+        // The readings of today stay.
+        assert_eq!(
+            progs(&["env", "-S", "-S -u x rm y"]),
+            ["env", "-u", "x", "rm"]
+        );
+    }
+
+    #[test]
+    fn a_chain_of_joined_split_options_stays_linear() {
+        let n = 100_000;
+        let chain = format!("{}rm", "-S".repeat(n));
+        let after_operand = format!("A=1 {chain}");
+        let many = format!("{}rm", "-Ssudo ".repeat(n));
+        for value in [&chain, &after_operand, &many] {
+            let w = run(&["env", "-S", value.as_str()]);
+            assert!(w.readings.iter().any(|r| r.program == "rm"));
+            let bytes: usize = w.readings.iter().map(|r| r.program.len()).sum();
+            assert!(bytes <= 8 * value.len(), "{bytes}");
         }
     }
 

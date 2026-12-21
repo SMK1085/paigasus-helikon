@@ -1395,6 +1395,12 @@ mod resolve_tests {
     }
 
     #[test]
+    fn a_nested_split_value_keeps_the_main_reading() {
+        let r = resolve_command("env -S '-S -u x rm -rf /'").unwrap();
+        assert_eq!(r.program, "env");
+    }
+
+    #[test]
     fn many_wrappers_finish_in_linear_time() {
         let r = resolve_command(&"env ".repeat(100_000)).unwrap();
         assert_eq!(r.program, "env");

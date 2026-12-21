@@ -27,11 +27,11 @@ pub(super) enum ValueRole {
 
 /// The result of the parse of one option word.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct OptionWord {
+pub(super) struct OptionWord<'a> {
     /// Whether the option takes the next word as its value.
     pub(super) takes_next: Takes,
     /// The joined value (`-uroot`, `--user=root`, `-S'sh -c id'`), if any.
-    pub(super) joined: Option<String>,
+    pub(super) joined: Option<&'a str>,
     /// The meaning of the value: the joined one or the next word.
     pub(super) role: ValueRole,
     /// True for an action option and for an unknown option. The walk then adds
@@ -216,7 +216,7 @@ fn table(wrapper: &str) -> Option<Table> {
 }
 
 /// The result for an unknown option.
-fn unknown(takes_next: Takes) -> OptionWord {
+fn unknown(takes_next: Takes) -> OptionWord<'static> {
     OptionWord {
         takes_next,
         joined: None,
@@ -226,7 +226,7 @@ fn unknown(takes_next: Takes) -> OptionWord {
 }
 
 /// The result for a flag.
-fn flag() -> OptionWord {
+fn flag() -> OptionWord<'static> {
     OptionWord {
         takes_next: Takes::No,
         joined: None,
@@ -246,7 +246,7 @@ fn value_kind(kind: Kind) -> (ValueRole, bool) {
 }
 
 /// Parse one word that starts with `-`, for the wrapper `wrapper`.
-pub(super) fn parse_option(wrapper: &str, word: &str) -> OptionWord {
+pub(super) fn parse_option<'a>(wrapper: &str, word: &'a str) -> OptionWord<'a> {
     if word == "-" || word == "--" {
         return flag();
     }
@@ -270,7 +270,7 @@ fn is_old_nice(word: &str) -> bool {
 }
 
 /// Parse the part of a long option after `--`.
-fn parse_long(table: &Table, long: &str) -> OptionWord {
+fn parse_long<'a>(table: &Table, long: &'a str) -> OptionWord<'a> {
     let (name, value) = match long.split_once('=') {
         Some((n, v)) => (n, Some(v)),
         None => (long, None),
@@ -306,7 +306,7 @@ fn parse_long(table: &Table, long: &str) -> OptionWord {
                 } else {
                     Takes::Yes
                 },
-                joined: value.map(str::to_string),
+                joined: value,
                 role,
                 wrapper_reading: action,
             }
@@ -315,7 +315,7 @@ fn parse_long(table: &Table, long: &str) -> OptionWord {
 }
 
 /// Parse the letters of a short option after the `-`.
-fn parse_short(table: &Table, letters: &str) -> OptionWord {
+fn parse_short<'a>(table: &Table, letters: &'a str) -> OptionWord<'a> {
     let mut action = false;
     for (at, c) in letters.char_indices() {
         let Some(&(_, kind)) = table.short.iter().find(|(l, _)| *l == c) else {
@@ -333,7 +333,7 @@ fn parse_short(table: &Table, letters: &str) -> OptionWord {
                     } else {
                         Takes::No
                     },
-                    joined: (!rest.is_empty()).then(|| rest.to_string()),
+                    joined: (!rest.is_empty()).then_some(rest),
                     role,
                     wrapper_reading: action || is_action,
                 };
@@ -361,7 +361,7 @@ pub(super) fn is_duration(word: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn opt(w: &str, o: &str) -> OptionWord {
+    fn opt<'a>(w: &str, o: &'a str) -> OptionWord<'a> {
         parse_option(w, o)
     }
 
@@ -379,7 +379,8 @@ mod tests {
         ];
         for (w, letters) in values {
             for c in letters.chars() {
-                let got = opt(w, &format!("-{c}"));
+                let word = format!("-{c}");
+                let got = opt(w, &word);
                 assert_eq!(got.takes_next, Takes::Yes, "{w} -{c}");
                 assert_eq!(got.joined, None, "{w} -{c}");
             }
@@ -393,7 +394,8 @@ mod tests {
         ];
         for (w, letters) in flags {
             for c in letters.chars() {
-                let got = opt(w, &format!("-{c}"));
+                let word = format!("-{c}");
+                let got = opt(w, &word);
                 assert_eq!(got.takes_next, Takes::No, "{w} -{c}");
                 assert!(!got.wrapper_reading, "{w} -{c}");
             }
@@ -433,19 +435,13 @@ mod tests {
     #[test]
     fn joined_and_combined_forms() {
         let got = opt("sudo", "-uroot");
-        assert_eq!(
-            (got.takes_next, got.joined.as_deref()),
-            (Takes::No, Some("root"))
-        );
+        assert_eq!((got.takes_next, got.joined), (Takes::No, Some("root")));
         assert_eq!(opt("sudo", "-nu").takes_next, Takes::Yes);
-        assert_eq!(opt("sudo", "-nuroot").joined.as_deref(), Some("root"));
+        assert_eq!(opt("sudo", "-nuroot").joined, Some("root"));
         let got = opt("sudo", "--user=root");
-        assert_eq!(
-            (got.takes_next, got.joined.as_deref()),
-            (Takes::No, Some("root"))
-        );
+        assert_eq!((got.takes_next, got.joined), (Takes::No, Some("root")));
         assert_eq!(opt("sudo", "-sp").takes_next, Takes::Yes);
-        assert_eq!(opt("stdbuf", "-oL").joined.as_deref(), Some("L"));
+        assert_eq!(opt("stdbuf", "-oL").joined, Some("L"));
     }
 
     #[test]
@@ -456,7 +452,7 @@ mod tests {
         assert!(!got.wrapper_reading);
         let got = opt("env", "--split=sh -c id");
         assert_eq!(got.role, ValueRole::Split);
-        assert_eq!(got.joined.as_deref(), Some("sh -c id"));
+        assert_eq!(got.joined, Some("sh -c id"));
         assert_eq!(opt("timeout", "--kill").takes_next, Takes::Yes);
         let got = opt("sudo", "--p");
         assert_eq!(got.takes_next, Takes::Maybe);
@@ -531,7 +527,7 @@ mod tests {
             assert_eq!(opt("env", o).role, ValueRole::Argv0, "{o}");
         }
         let got = opt("env", "-Secho");
-        assert_eq!(got.joined.as_deref(), Some("echo"));
+        assert_eq!(got.joined, Some("echo"));
         assert_eq!(got.role, ValueRole::Split);
     }
 
