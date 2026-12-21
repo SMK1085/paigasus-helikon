@@ -155,9 +155,13 @@ have the same name, kind and operand mark, so they read the next words in the sa
 A merge can move a wrapper reading to a later `at`, but its name stays. A shell keeps each
 payload of today, because the `-c` part is in its key.
 
-For `AllowRule`, there is a second reason. Each line that changes has a wrapper as a
-program already, and an `AllowRule` for a wrapper matches nothing. So no `AllowRule`
-result changes. A `BashTool` allow list can only get narrower.
+The allow side follows from this. An allow result needs each program to be allowed, and
+no program name of today is lost. So an `AllowRule` or a `BashTool` allow list can only get
+narrower. For most changed lines, an `AllowRule` did not match before, because a wrapper is
+a program already. There are a few exceptions with a nested `-S`. Example: an allow rule
+for `echo` matches `env -S '-Secho -u' x echo` today. After the change, `x` is also a
+possible program, so the rule does not match. This agrees with the result of today for
+`env -S 'echo -u' x echo`.
 
 ## Which results change
 
