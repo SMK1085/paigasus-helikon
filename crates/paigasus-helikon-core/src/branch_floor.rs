@@ -85,14 +85,9 @@ impl BranchFloor {
                     }
                 }
                 None => {
-                    let next = self
-                        .queue
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(b, q)| q.front().map(|(seq, _)| (*seq, b)))
-                        .min()
-                        .map(|(_, b)| b);
-                    let Some(b) = next else { return };
+                    let Some(b) = self.oldest_queued() else {
+                        return;
+                    };
                     if let Some((_, entry)) = self.queue[b].pop_front() {
                         self.process(b, entry, out);
                     }
@@ -167,13 +162,7 @@ impl BranchFloor {
         loop {
             let next = match self.floor {
                 Some(f) => (!self.queue[f].is_empty()).then_some(f),
-                None => self
-                    .queue
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(b, q)| q.front().map(|(seq, _)| (*seq, b)))
-                    .min()
-                    .map(|(_, b)| b),
+                None => self.oldest_queued(),
             };
             let Some(b) = next else { return };
             let Some((_, entry)) = self.queue[b].pop_front() else {
@@ -181,6 +170,16 @@ impl BranchFloor {
             };
             self.process(b, entry, out);
         }
+    }
+
+    /// The branch whose first queued entry arrived first, if an entry waits.
+    fn oldest_queued(&self) -> Option<usize> {
+        self.queue
+            .iter()
+            .enumerate()
+            .filter_map(|(b, q)| q.front().map(|(seq, _)| (*seq, b)))
+            .min()
+            .map(|(_, b)| b)
     }
 
     /// The process step for one entry of branch `i`.
