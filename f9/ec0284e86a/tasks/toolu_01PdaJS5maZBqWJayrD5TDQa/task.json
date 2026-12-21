@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01PdaJS5maZBqWJayrD5TDQa",
+  "agent_id": "af5ab2e8d212e66ca",
+  "subagent_type": "general-purpose",
+  "task_description": "Write SMA-979 implementation plan",
+  "token_usage": {
+    "input_tokens": 70,
+    "cache_creation_tokens": 185537,
+    "cache_read_tokens": 4600533,
+    "output_tokens": 52350,
+    "api_call_count": 35
+  },
+  "started_at": "2026-12-21T22:45:01.932294+01:00",
+  "completed_at": "2026-12-21T22:53:11.384585+01:00"
+}
