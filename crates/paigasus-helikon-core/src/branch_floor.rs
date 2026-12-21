@@ -33,6 +33,8 @@ pub(crate) struct BranchFloor {
     next_seq: u64,
     /// The end marker of the branch was processed.
     ended: Vec<bool>,
+    /// The branch that held the floor last, for the trace of a hand-over.
+    last_holder: Option<usize>,
 }
 
 impl BranchFloor {
@@ -44,6 +46,7 @@ impl BranchFloor {
             queue: (0..branches).map(|_| VecDeque::new()).collect(),
             next_seq: 0,
             ended: vec![false; branches],
+            last_holder: None,
         }
     }
 
@@ -57,6 +60,45 @@ impl BranchFloor {
     /// be yielded now, in order, each with its branch index.
     pub(crate) fn end(&mut self, i: usize, out: &mut Vec<(usize, AgentEvent)>) {
         self.accept(i, Entry::End, out);
+    }
+
+    /// Flush the floor at a cancel. Append to `out` the events of the branch
+    /// that holds the floor, each queued round in arrival order, and a
+    /// synthetic result for each call that has no result. Afterwards the floor
+    /// is idle.
+    pub(crate) fn cancel(&mut self, out: &mut Vec<(usize, AgentEvent)>) {
+        tracing::debug!(
+            target: "paigasus::core::workflow",
+            queued = self.queued_len(),
+            "parallel floor flushed on cancel"
+        );
+        loop {
+            match self.floor {
+                Some(f) => {
+                    if let Some((_, entry)) = self.queue[f].pop_front() {
+                        self.process(f, entry, out);
+                    } else {
+                        for call_id in std::mem::take(&mut self.open[f]) {
+                            out.push((f, Self::synthetic_result(call_id)));
+                        }
+                        self.floor = None;
+                    }
+                }
+                None => {
+                    let next = self
+                        .queue
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(b, q)| q.front().map(|(seq, _)| (*seq, b)))
+                        .min()
+                        .map(|(_, b)| b);
+                    let Some(b) = next else { return };
+                    if let Some((_, entry)) = self.queue[b].pop_front() {
+                        self.process(b, entry, out);
+                    }
+                }
+            }
+        }
     }
 
     /// `true` if no branch holds the floor, no entry waits and no call is open.
@@ -89,6 +131,10 @@ impl BranchFloor {
             !self.ended[i],
             "an entry for branch {i} after its end marker"
         );
+        debug_assert!(
+            !matches!(self.queue[i].back(), Some((_, Entry::End))),
+            "an entry for branch {i} after its queued end marker"
+        );
         let seq = self.next_seq;
         self.next_seq += 1;
         if self.can_process(i) && self.queue[i].is_empty() {
@@ -103,6 +149,11 @@ impl BranchFloor {
                 .enumerate()
                 .all(|(b, calls)| calls.is_empty() || self.floor == Some(b)),
             "a branch with open calls does not hold the floor"
+        );
+        debug_assert!(
+            self.floor
+                .is_none_or(|f| !(self.ended[f] && self.queue[f].is_empty())),
+            "an ended branch with no queued entries holds the floor"
         );
     }
 
@@ -151,7 +202,17 @@ impl BranchFloor {
                 | AgentEvent::ToolCallItem { .. }
                 | AgentEvent::HandoffItem { .. }
         ) {
+            if self.floor != Some(i) && self.last_holder != Some(i) && self.queued_len() > 0 {
+                tracing::debug!(
+                    target: "paigasus::core::workflow",
+                    from = ?self.last_holder,
+                    to = i,
+                    queued = self.queued_len(),
+                    "parallel floor moved to another branch"
+                );
+            }
             self.floor = Some(i);
+            self.last_holder = Some(i);
         }
 
         // 2. Track the calls.
@@ -645,18 +706,26 @@ mod tests {
             assert_eq!(output, input, "branch {branch}");
         }
         // Each round is contiguous in the output: no other branch between the
-        // first semantic item of a response and its last result.
+        // `usage` event of a response and its last result.
         let l = labels(&out);
-        let pos = |b: usize, s: &str| l.iter().position(|e| *e == (b, s.to_owned())).unwrap();
+        let pos = |b: usize, s: &str, nth: usize| {
+            l.iter()
+                .enumerate()
+                .filter(|(_, e)| **e == (b, s.to_owned()))
+                .nth(nth)
+                .map(|(at, _)| at)
+                .unwrap()
+        };
+        // A: the first response (second `usage` of A is the next round).
+        // B: the response with `call:b1`, then the response with `call:b2`.
         for (b, first, last) in [
-            (A, "msg:a", "res:a2"),
-            (B, "call:b1", "res:b1"),
-            (B, "call:b2", "res:b2"),
+            (A, pos(A, "usage", 0), pos(A, "res:a2", 0)),
+            (B, pos(B, "usage", 0), pos(B, "res:b1", 0)),
+            (B, pos(B, "usage", 1), pos(B, "res:b2", 0)),
         ] {
-            let (from, to) = (pos(b, first), pos(b, last));
             assert!(
-                l[from..=to].iter().all(|(i, _)| *i == b),
-                "round {first}..{last}"
+                l[first..=last].iter().all(|(i, _)| *i == b),
+                "round {first}..{last} of branch {b}"
             );
         }
     }
@@ -815,6 +884,91 @@ mod tests {
                 (B, "msg:b"),
             ])
         );
+        assert!(floor.is_idle());
+    }
+
+    #[test]
+    fn unknown_result_on_a_held_floor_releases_it() {
+        let mut floor = BranchFloor::new(2);
+        let out = feed(
+            &mut floor,
+            &[
+                (A, Some(usage())),
+                (B, Some(msg("b"))),
+                (A, Some(res("zz"))),
+            ],
+        );
+        assert_eq!(
+            labels(&out),
+            want(&[(A, "usage"), (A, "res:zz"), (B, "msg:b")])
+        );
+    }
+
+    #[test]
+    fn cancel_closes_the_floor_round_first_then_each_queued_round() {
+        let mut floor = BranchFloor::new(3);
+        let head = feed(
+            &mut floor,
+            &[
+                (A, Some(usage())),
+                (A, Some(msg("a"))),
+                (A, Some(call("a1"))),
+                (A, Some(call("a2"))),
+                (B, Some(usage())),
+                (B, Some(call("b1"))),
+                (C, Some(msg("c"))),
+                (A, Some(res("a1"))),
+            ],
+        );
+        assert_eq!(
+            labels(&head),
+            want(&[
+                (A, "usage"),
+                (A, "msg:a"),
+                (A, "call:a1"),
+                (A, "call:a2"),
+                (A, "res:a1"),
+            ])
+        );
+        let mut tail = Vec::new();
+        floor.cancel(&mut tail);
+        assert_eq!(
+            labels(&tail),
+            want(&[
+                (A, "res:a2:cancel"),
+                (B, "usage"),
+                (B, "call:b1"),
+                (B, "res:b1:cancel"),
+                (C, "msg:c"),
+            ])
+        );
+        assert!(floor.is_idle());
+    }
+
+    #[test]
+    fn cancel_on_an_idle_floor_yields_nothing() {
+        let mut floor = BranchFloor::new(2);
+        let mut out = Vec::new();
+        floor.cancel(&mut out);
+        assert!(out.is_empty());
+        assert!(floor.is_idle());
+    }
+
+    #[test]
+    fn cancel_keeps_swallowed_events_swallowed() {
+        let mut floor = BranchFloor::new(2);
+        feed(
+            &mut floor,
+            &[
+                (A, Some(usage())),
+                (A, Some(call("a1"))),
+                (B, Some(msg("b"))),
+                (B, Some(completed())),
+            ],
+        );
+        let mut tail = Vec::new();
+        floor.cancel(&mut tail);
+        assert_eq!(labels(&tail), want(&[(A, "res:a1:cancel"), (B, "msg:b")]));
         assert!(floor.is_idle());
     }
 
