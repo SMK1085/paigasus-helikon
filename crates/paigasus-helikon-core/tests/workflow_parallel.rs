@@ -954,3 +954,215 @@ async fn hook_that_cancels_flushes_the_queue() {
     );
     assert_eq!(labels(&events), FLUSHED, "{events:#?}");
 }
+
+// --- SMA-979: a branch that is always ready does not starve the consumer ---
+
+/// The most items that `AlwaysReady` gives. The bound lets the code before
+/// the fix end the test with a failed assertion, not a hang.
+const READY_ITEMS: usize = 200_000;
+
+/// The merge loop yields to the consumer after this many events in a row
+/// that give no output (the private const of the merge loop).
+const QUIET_BOUND: usize = 64;
+
+/// The most items that the cancel drain takes (the private const of the
+/// merge loop).
+const DRAIN_BOUND: usize = 4096;
+
+/// A branch stream that is always ready: `RunStarted`, then token deltas, up
+/// to `READY_ITEMS` items. It counts the items it gave. At item `cancel_at`
+/// it fires the token. With `pause`, it then returns self-woken `Pending`
+/// three times, so that the merge loop sees the cancel at once.
+struct ReadyStream {
+    given: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    cancel_at: Option<(usize, paigasus_helikon_core::CancellationToken)>,
+    pause: bool,
+    pauses: u8,
+}
+
+impl futures_util::Stream for ReadyStream {
+    type Item = AgentEvent;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<AgentEvent>> {
+        if self.pauses > 0 {
+            self.pauses -= 1;
+            cx.waker().wake_by_ref();
+            return std::task::Poll::Pending;
+        }
+        let n = self.given.load(std::sync::atomic::Ordering::SeqCst);
+        if n >= READY_ITEMS {
+            return std::task::Poll::Ready(None);
+        }
+        let ev = if n == 0 {
+            AgentEvent::RunStarted {
+                agent: "b".to_owned(),
+            }
+        } else {
+            AgentEvent::TokenDelta {
+                text: "x".to_owned(),
+            }
+        };
+        self.given.store(n + 1, std::sync::atomic::Ordering::SeqCst);
+        let fire = matches!(&self.cancel_at, Some((at, _)) if *at == n + 1);
+        if fire {
+            if let Some((_, token)) = &self.cancel_at {
+                token.cancel();
+            }
+            if self.pause {
+                self.pauses = 3;
+            }
+        }
+        std::task::Poll::Ready(Some(ev))
+    }
+}
+
+/// A branch agent with a `ReadyStream`.
+struct AlwaysReady {
+    given: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    cancel_at: Option<(usize, paigasus_helikon_core::CancellationToken)>,
+    pause: bool,
+}
+
+impl AlwaysReady {
+    fn new(given: &std::sync::Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        Self {
+            given: given.clone(),
+            cancel_at: None,
+            pause: false,
+        }
+    }
+
+    fn cancel_at(mut self, at: usize, token: &paigasus_helikon_core::CancellationToken) -> Self {
+        self.cancel_at = Some((at, token.clone()));
+        self
+    }
+
+    fn pause_after_cancel(mut self) -> Self {
+        self.pause = true;
+        self
+    }
+}
+
+#[async_trait::async_trait]
+impl Agent<()> for AlwaysReady {
+    fn name(&self) -> &str {
+        "b"
+    }
+    fn description(&self) -> &str {
+        "always ready"
+    }
+    async fn run(
+        &self,
+        _ctx: RunContext<()>,
+        _input: AgentInput,
+    ) -> Result<futures_util::stream::BoxStream<'static, AgentEvent>, AgentError> {
+        Ok(Box::pin(ReadyStream {
+            given: self.given.clone(),
+            cancel_at: self.cancel_at.clone(),
+            pause: self.pause,
+            pauses: 0,
+        }))
+    }
+}
+
+/// The labels of the cancel tests with an always-ready `b`: A's open round,
+/// closed with synthetic results. The token deltas of `b` have no label.
+const A_FLUSHED: [&str; 5] = [
+    "msg:a:a head",
+    "call:a_1",
+    "call:a_2",
+    "cancelled:a_1",
+    "cancelled:a_2",
+];
+
+#[tokio::test]
+async fn one_poll_returns_after_a_bounded_run_of_queued_events() {
+    let given = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let par = ParallelAgent::new("par", "")
+        .add(HangAfter::new("a", open_round("a")))
+        .add(AlwaysReady::new(&given));
+    let mut stream = par
+        .run(ctx(), AgentInput::from_user_text("go"))
+        .await
+        .unwrap();
+
+    // Poll by hand: each poll must give control back after a bounded number
+    // of queued events of `b`. Before the fix, one poll ran until `b` ended.
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let mut events = Vec::new();
+    let mut max_step = 0;
+    let mut pendings = 0;
+    for _ in 0..1000 {
+        let before = given.load(std::sync::atomic::Ordering::SeqCst);
+        let polled = stream.poll_next_unpin(&mut cx);
+        let step = given.load(std::sync::atomic::Ordering::SeqCst) - before;
+        max_step = max_step.max(step);
+        match polled {
+            std::task::Poll::Ready(Some(ev)) => events.push(ev),
+            std::task::Poll::Ready(None) => break,
+            std::task::Poll::Pending => pendings += 1,
+        }
+    }
+
+    assert!(
+        max_step <= 2 * QUIET_BOUND,
+        "one poll took {max_step} events of b"
+    );
+    assert!(pendings > 0, "the stream gave control back with Pending");
+    assert_eq!(
+        labels(&events),
+        ["msg:a:a head", "call:a_1", "call:a_2"],
+        "A holds the floor; the deltas of b wait"
+    );
+}
+
+#[tokio::test]
+async fn always_ready_branch_does_not_hide_a_cancel() {
+    let token = paigasus_helikon_core::CancellationToken::new();
+    let given = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let par = ParallelAgent::new("par", "")
+        .add(HangAfter::new("a", open_round("a")))
+        .add(AlwaysReady::new(&given).cancel_at(100, &token));
+    let events = collect_within_5s(&par, RunContext::ephemeral(()).with_cancel(token)).await;
+
+    let n = given.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        n <= 100 + QUIET_BOUND + DRAIN_BOUND + 16,
+        "the agent saw the cancel only after {n} events of b"
+    );
+    assert!(
+        !events.iter().any(AgentEvent::is_terminal),
+        "a cancelled run ends with no terminal event"
+    );
+    assert_eq!(labels(&events), A_FLUSHED);
+}
+
+#[tokio::test]
+async fn cancel_drain_of_an_always_ready_branch_is_bounded() {
+    let token = paigasus_helikon_core::CancellationToken::new();
+    let given = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let par = ParallelAgent::new("par", "")
+        .add(HangAfter::new("a", open_round("a")))
+        .add(
+            AlwaysReady::new(&given)
+                .cancel_at(100, &token)
+                .pause_after_cancel(),
+        );
+    // The pause lets the merge loop see the cancel at once. The drain then
+    // meets a branch that is ready for ever and must stop at its bound.
+    let events = collect_within_5s(&par, RunContext::ephemeral(()).with_cancel(token)).await;
+
+    let n = given.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        n <= 100 + DRAIN_BOUND + 16,
+        "the cancel drain took {n} events of b"
+    );
+    assert!(
+        !events.iter().any(AgentEvent::is_terminal),
+        "a cancelled run ends with no terminal event"
+    );
+    assert_eq!(labels(&events), A_FLUSHED);
+}

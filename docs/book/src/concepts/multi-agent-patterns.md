@@ -226,6 +226,8 @@ On a cancel, the agent flushes the queued events and closes each open round,
 then ends with no terminal event. If every branch already ended during the
 flush, the agent ends by the same rule as with no cancel. A host must not make tool progress wait on a
 stream event of a sibling branch, because all branches run in one task.
+After 64 queued events in a row with no output, the agent gives control back
+to the executor once and checks the cancel token.
 
 ```rust
 use paigasus_helikon::core::ParallelAgent;

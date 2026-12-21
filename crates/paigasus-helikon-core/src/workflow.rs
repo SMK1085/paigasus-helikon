@@ -326,13 +326,16 @@ where
 ///
 /// **Stream polling.** All branches run in the one task that polls the stream
 /// of the `ParallelAgent`. A host must not make the progress of a tool wait
-/// for a stream event of a sibling branch.
+/// for a stream event of a sibling branch. After 64 queued events in a row
+/// with no output, the agent gives control back to the executor once. Then
+/// it checks the cancel token.
 ///
 /// **Cancel.** A cancel during the start of the branches stops the next branch
 /// from starting. There is nothing to flush then. A cancel while the agent
 /// merges the branch events flushes the queued events of the other branches. The
 /// agent also closes each open round with synthetic results. Then it ends with
-/// no terminal event. If every branch already ended during the flush, the agent
+/// no terminal event. The flush takes at most 4096 more events from the
+/// branch streams. If every branch already ended during the flush, the agent
 /// ends by the same rule as with no cancel. A branch with no terminal event
 /// then ends the agent with no terminal event. A failed branch gives the
 /// aggregate `RunFailed`. Else the agent yields the aggregate output and
@@ -383,6 +386,46 @@ where
         let key = agent.name().to_owned();
         self.branches.push((key, agent));
         self
+    }
+}
+
+/// The most events in a row that the `ParallelAgent` merge loop takes with
+/// no output before it gives control back to the executor once.
+///
+/// A queued event gives no output. While one branch holds the floor and
+/// another branch stays ready, the loop could otherwise run for ever in one
+/// poll: the consumer gets no control, and the loop does not see a cancel.
+const MAX_QUIET_EVENTS: usize = 64;
+
+/// The most events that the cancel drain of the `ParallelAgent` merge loop
+/// takes.
+///
+/// A branch that stays ready would otherwise keep the drain in its loop. At
+/// the bound the drain stops, as if no event were ready. The floor then
+/// closes the open rounds with synthetic results. The events that the branch
+/// streams did not give yet are not taken.
+const MAX_DRAIN_EVENTS: usize = 4096;
+
+/// A future that returns `Pending` once, with a wake, and then `Ready`.
+///
+/// It gives control back to the executor with no runtime dependency.
+#[derive(Default)]
+struct YieldOnce(bool);
+
+impl std::future::Future for YieldOnce {
+    type Output = ();
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        if self.0 {
+            std::task::Poll::Ready(())
+        } else {
+            self.0 = true;
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }
     }
 }
 
@@ -557,6 +600,8 @@ where
             // call was dropped, and a cancel can skip `OnSubagentStop`. Only
             // the hooks that did not start yet fire after the flush.
             let mut pending_stops: Vec<(usize, usize)> = Vec::new();
+            // The events in a row that gave no output.
+            let mut quiet = 0usize;
 
             loop {
                 // `merged` is polled first: an event that is ready wins over
@@ -574,40 +619,55 @@ where
                     }
                 };
                 let Some((i, item)) = next else { break };
-                let Some(ev) = item else {
-                    floor.end(i, &mut out);
+                match item {
+                    None => floor.end(i, &mut out),
+                    Some(ev) => {
+                        if book.record(i, &branches[i].0, ctx.state(), &ev) {
+                            // A branch ended (`RunCompleted` or `RunFailed`): fire
+                            // `OnSubagentStop` for its sub-agent. Each hook races the
+                            // cancel token, so a slow hook cannot hold the queue.
+                            let event = crate::HookEvent::OnSubagentStop {
+                                agent: branches[i].1.name().to_owned(),
+                            };
+                            for (h, hook) in ctx.hooks().iter().enumerate() {
+                                let fired = futures_util::future::select(
+                                    hook.on_event(&ctx, &event),
+                                    cancel_fut.as_mut(),
+                                )
+                                .await;
+                                if let Either::Right(((), _)) = fired {
+                                    // Skip the interrupted hook `h`; fire the hooks after it.
+                                    pending_stops.push((i, h + 1));
+                                    cancelled = true;
+                                    break;
+                                }
+                            }
+                        }
+                        floor.offer(i, ev, &mut out);
+                    }
+                }
+                if out.is_empty() {
+                    quiet += 1;
+                } else {
+                    quiet = 0;
                     for (_, e) in out.drain(..) {
                         yield e;
                     }
-                    continue;
-                };
-                if book.record(i, &branches[i].0, ctx.state(), &ev) {
-                    // A branch ended (`RunCompleted` or `RunFailed`): fire
-                    // `OnSubagentStop` for its sub-agent. Each hook races the
-                    // cancel token, so a slow hook cannot hold the queue.
-                    let event = crate::HookEvent::OnSubagentStop {
-                        agent: branches[i].1.name().to_owned(),
-                    };
-                    for (h, hook) in ctx.hooks().iter().enumerate() {
-                        let fired = futures_util::future::select(
-                            hook.on_event(&ctx, &event),
-                            cancel_fut.as_mut(),
-                        )
-                        .await;
-                        if let Either::Right(((), _)) = fired {
-                            // Skip the interrupted hook `h`; fire the hooks after it.
-                            pending_stops.push((i, h + 1));
-                            cancelled = true;
-                            break;
-                        }
-                    }
-                }
-                floor.offer(i, ev, &mut out);
-                for (_, e) in out.drain(..) {
-                    yield e;
                 }
                 if cancelled {
                     break;
+                }
+                if quiet >= MAX_QUIET_EVENTS {
+                    // A branch that stays ready can fill the queue with no
+                    // output and no `Pending`. Give control back to the
+                    // executor once, then look at the token: `cancel_fut` is
+                    // not polled while `merged` stays ready.
+                    quiet = 0;
+                    YieldOnce::default().await;
+                    if ctx.cancel().is_cancelled() {
+                        cancelled = true;
+                        break;
+                    }
                 }
             }
 
@@ -621,7 +681,19 @@ where
                     // span guard does not cross an await. Branch spans and logs
                     // of the drain keep this span as their parent.
                     let _g = span.enter();
+                    let mut drained = 0usize;
                     loop {
+                        if drained >= MAX_DRAIN_EVENTS {
+                            // A branch that stays ready: stop as if no event
+                            // were ready.
+                            tracing::debug!(
+                                target: "paigasus::core::workflow",
+                                drained,
+                                "parallel cancel drain stopped at its bound"
+                            );
+                            break;
+                        }
+                        drained += 1;
                         match poll_ready_now(&mut merged) {
                             ReadyNow::Item((i, None)) => floor.end(i, &mut out),
                             ReadyNow::Item((i, Some(ev))) => {

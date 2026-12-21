@@ -59,6 +59,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hook or a permission rule, not the event stream.
 - The queue has no size limit. All events of a waiting branch stay in memory,
   token deltas included.
+- After 64 queued events in a row with no output, `ParallelAgent` gives
+  control back to the executor once and checks the cancel token. A branch
+  that is always ready can no longer hold the task and hide a cancel. On a
+  cancel, the flush takes at most 4096 more events from the branch streams.
 - Sessions that were stored before this change keep their old shape.
 
 ## [0.9.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.7...paigasus-helikon-core-v0.9.8) - 2026-12-19
