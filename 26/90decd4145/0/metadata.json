@@ -3,7 +3,7 @@
   "checkpoint_id": "2690decd4145",
   "session_id": "0911e8a2-fd03-4708-98e4-a643f51e50e7",
   "strategy": "manual-commit",
-  "created_at": "2026-12-21T23:33:53.815598Z",
+  "created_at": "2026-12-21T23:34:01.328048Z",
   "branch": "feature/sma-977-an-allow-rule-for-bash-does-not-see-a",
   "checkpoints_count": 2,
   "files_touched": [
@@ -14,21 +14,21 @@
   "agent": "Claude Code",
   "model": "claude-opus-5-5",
   "turn_id": "c1d7e11e7849",
-  "checkpoint_transcript_start": 1512,
-  "transcript_lines_at_start": 1512,
-  "compact_transcript_start": 160,
+  "checkpoint_transcript_start": 1639,
+  "transcript_lines_at_start": 1639,
+  "compact_transcript_start": 174,
   "token_usage": {
-    "input_tokens": 18,
-    "cache_creation_tokens": 18325,
-    "cache_read_tokens": 3085052,
-    "output_tokens": 6807,
-    "api_call_count": 9,
+    "input_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 0,
+    "api_call_count": 0,
     "subagent_tokens": {
-      "input_tokens": 22,
-      "cache_creation_tokens": 161279,
-      "cache_read_tokens": 798488,
-      "output_tokens": 6908,
-      "api_call_count": 11
+      "input_tokens": 2,
+      "cache_creation_tokens": 574,
+      "cache_read_tokens": 99289,
+      "output_tokens": 700,
+      "api_call_count": 1
     },
     "subagent_tokens_complete": true
   },
@@ -39,11 +39,11 @@
     "output_tokens": 110618,
     "api_call_count": 115,
     "subagent_tokens": {
-      "input_tokens": 482,
-      "cache_creation_tokens": 1861877,
-      "cache_read_tokens": 23876252,
-      "output_tokens": 375340,
-      "api_call_count": 236
+      "input_tokens": 484,
+      "cache_creation_tokens": 1862451,
+      "cache_read_tokens": 23975541,
+      "output_tokens": 376040,
+      "api_call_count": 237
     },
     "subagent_tokens_complete": true
   },
