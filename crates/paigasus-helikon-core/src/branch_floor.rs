@@ -972,6 +972,35 @@ mod tests {
     }
 
     #[test]
+    fn cancel_closes_the_floor_then_a_queued_branch_that_ended_with_an_open_call() {
+        let mut floor = BranchFloor::new(2);
+        let head = feed(
+            &mut floor,
+            &[
+                (A, Some(usage())),
+                (A, Some(call("a1"))),
+                (B, Some(usage())),
+                (B, Some(call("b1"))),
+                (B, None),
+            ],
+        );
+        assert_eq!(labels(&head), want(&[(A, "usage"), (A, "call:a1")]));
+        assert_eq!(floor.queued_len(), 3);
+        let mut tail = Vec::new();
+        floor.cancel(&mut tail);
+        assert_eq!(
+            labels(&tail),
+            want(&[
+                (A, "res:a1:cancel"),
+                (B, "usage"),
+                (B, "call:b1"),
+                (B, "res:b1:cancel"),
+            ])
+        );
+        assert!(floor.is_idle());
+    }
+
+    #[test]
     fn synthetic_result_carries_the_cancel_text() {
         assert_eq!(
             label(&BranchFloor::synthetic_result("k".to_owned())),
