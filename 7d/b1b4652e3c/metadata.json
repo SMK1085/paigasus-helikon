@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "7db1b4652e3c",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-984-the-command-guard-misses-a-wrapper-inside-an",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "crates/paigasus-helikon-core/src/permission.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/7d/b1b4652e3c/0/metadata.json",
+      "transcript": "/7d/b1b4652e3c/0/full.jsonl",
+      "compact_transcript": "/7d/b1b4652e3c/0/transcript.jsonl",
+      "content_hash": "/7d/b1b4652e3c/0/content_hash.txt",
+      "prompt": "/7d/b1b4652e3c/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 4,
+    "cache_creation_tokens": 8925,
+    "cache_read_tokens": 669886,
+    "output_tokens": 2314,
+    "api_call_count": 2,
+    "subagent_tokens": {
+      "input_tokens": 16,
+      "cache_creation_tokens": 85782,
+      "cache_read_tokens": 767865,
+      "output_tokens": 5291,
+      "api_call_count": 7
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 44,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 44,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
