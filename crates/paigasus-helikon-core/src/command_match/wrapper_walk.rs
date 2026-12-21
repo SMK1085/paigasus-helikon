@@ -8,24 +8,40 @@
 use std::collections::HashMap;
 
 use super::wrapper_options::{is_duration, parse_option, Takes, ValueRole};
-use super::{is_env_assignment, is_wrapper, SHELLS};
+use super::{is_c_word, is_env_assignment, is_wrapper, SHELLS};
 
 /// One possible program of a segment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Reading {
     /// Index of the word that gives the program: the program word, the wrapper,
-    /// or the option or value word for `-S` and `-a`. Readings are unique by
-    /// (at, program) and sorted by `at`.
+    /// or the option or value word for `-S` and `-a`. Readings are sorted by
+    /// `at`. They are unique by (at, program), but a shell in a split value
+    /// can have one reading for each next `-c` part.
     pub(super) at: usize,
     pub(super) program: String,
-    /// Arguments that come before `words[args_from..]`: the parts of a split
-    /// `-S` value after the program. Empty otherwise. Only some readings of
-    /// one value get these parts (see `Walker::add`).
-    pub(super) lead_args: Vec<String>,
+    /// The number of parts after the program in the split value of word `at`.
+    /// 0 when the program is not in a split value. The value is a suffix of
+    /// the word, so [`last_parts`] gives these parts.
+    pub(super) parts_after: usize,
+    /// For a shell in a split value: the next `-c` part and, when that part is
+    /// exactly `-c`, the part after it (0, 1 or 2 items). Empty otherwise.
+    pub(super) c_parts: Vec<String>,
     /// The first word index of the remaining arguments.
     pub(super) args_from: usize,
     /// True for the reading of the main state.
     pub(super) main: bool,
+}
+
+/// The last `n` parts of `word`, in source order.
+pub(super) fn last_parts(word: &str, n: usize) -> Vec<String> {
+    let mut parts: Vec<String> = word
+        .rsplit([' ', '\t'])
+        .filter(|p| !p.is_empty())
+        .take(n)
+        .map(str::to_string)
+        .collect();
+    parts.reverse();
+    parts
 }
 
 /// The result of the walk.
@@ -89,78 +105,81 @@ struct Place<'p> {
     at: usize,
     /// For a part of a split value: the parts after it. `None` for a word.
     rest: Option<&'p [&'p str]>,
+    /// The index in `rest` of the next `-c` part.
+    next_c: Option<usize>,
 }
-
-/// The programs that get the parts after them as arguments also when they are
-/// not the first reading of a split value. The guards check the arguments of
-/// these programs.
-const ARG_PROGRAMS: &[&str] = &["rm", "tee", "dd"];
 
 /// The data that the walk collects.
 struct Walker<'a> {
     words: &'a [&'a str],
     readings: Vec<Reading>,
-    /// The index in `readings` of each (at, program).
-    seen: HashMap<(usize, String), usize>,
+    /// The index in `readings` of each (at, program, `-c` part). The last item
+    /// is for a shell in a split value only: the number of parts from its next
+    /// `-c` part to the end of the value.
+    seen: HashMap<(usize, String, Option<usize>), usize>,
     removed: Vec<usize>,
-    /// The last `at` whose reading got a copy of the remaining parts.
-    copied_at: Option<usize>,
 }
 
 impl Walker<'_> {
     /// Add a reading once. If it is there already, only `main` can change.
     ///
-    /// `rest` holds the parts of a split value after the program. A copy of
-    /// them goes to the first reading of each split value, and to each reading
-    /// for `rm`, `tee`, `dd` and a shell. The other readings of the value get
-    /// no copy. Thus the copies of one value are a constant number, and the work
-    /// stays linear.
-    fn add(&mut self, at: usize, program: &str, rest: &[&str], main: bool) {
-        let key = (at, program.to_string());
+    /// A shell in a split value is one reading for each next `-c` part, because
+    /// each `-c` part can give a different payload. The reading copies at most
+    /// two parts. Thus the work stays linear.
+    fn add(&mut self, place: Place<'_>, program: &str, main: bool) {
+        let rest = place.rest.unwrap_or(&[]);
+        let next_c = place.next_c.filter(|_| SHELLS.contains(&program));
+        let key = (
+            place.at,
+            program.to_string(),
+            next_c.map(|c| rest.len() - c),
+        );
         if let Some(&k) = self.seen.get(&key) {
             self.readings[k].main |= main;
             return;
         }
-        let copy = !rest.is_empty()
-            && (self.copied_at != Some(at)
-                || ARG_PROGRAMS.contains(&program)
-                || SHELLS.contains(&program));
-        let lead_args = if copy {
-            self.copied_at = Some(at);
-            rest.iter().map(|s| s.to_string()).collect()
-        } else {
-            Vec::new()
-        };
+        let mut c_parts = Vec::new();
+        if let Some(c) = next_c {
+            c_parts.push(rest[c].to_string());
+            if rest[c] == "-c" {
+                c_parts.extend(rest.get(c + 1).map(|p| p.to_string()));
+            }
+        }
         self.seen.insert(key, self.readings.len());
         self.readings.push(Reading {
-            at,
+            at: place.at,
             program: program.to_string(),
-            lead_args,
-            args_from: at + 1,
+            parts_after: rest.len(),
+            c_parts,
+            args_from: place.at + 1,
             main,
         });
     }
 
     /// Add a reading with the wrapper at `wrapper` as the program.
     fn add_wrapper(&mut self, wrapper: usize, main: bool) {
-        self.add(wrapper, self.words[wrapper], &[], main);
+        let place = Place {
+            at: wrapper,
+            rest: None,
+            next_c: None,
+        };
+        self.add(place, self.words[wrapper], main);
     }
 
     /// Add the reading of an `Argv0` value, or of a `Split` value that is not
-    /// read again (a value in a part). `rest` holds the parts after it.
+    /// read again (a value in a part).
     fn add_value(&mut self, place: Place<'_>, value: &str, role: ValueRole) {
-        let rest = place.rest.unwrap_or(&[]);
         match role {
             ValueRole::Plain => {}
             ValueRole::Argv0 => {
                 if !value.is_empty() {
-                    self.add(place.at, value, rest, false);
+                    self.add(place, value, false);
                 }
             }
             ValueRole::Split => {
                 // A part has no space or tab, so it is one word.
                 if !value.is_empty() {
-                    self.add(place.at, value, rest, false);
+                    self.add(place, value, false);
                 }
             }
         }
@@ -224,7 +243,6 @@ pub(super) fn walk(words: &[&str], first_wrapper: usize) -> Walk {
         readings: Vec::new(),
         seen: HashMap::new(),
         removed: vec![first_wrapper],
-        copied_at: None,
     };
     let mut states = vec![start(first_wrapper, words[first_wrapper], true)];
     let mut next = Vec::new();
@@ -233,7 +251,11 @@ pub(super) fn walk(words: &[&str], first_wrapper: usize) -> Walk {
             break;
         }
         next.clear();
-        let place = Place { at: i, rest: None };
+        let place = Place {
+            at: i,
+            rest: None,
+            next_c: None,
+        };
         for &state in &states {
             step(&mut walker, &mut next, None, state, word, place);
         }
@@ -266,6 +288,16 @@ fn read_parts(
     let parts: Vec<&str> = value.split([' ', '\t']).filter(|p| !p.is_empty()).collect();
     let mut states = vec![state];
     let mut after = Vec::new();
+    // For each part index, the next `-c` part at or after it. One pass from
+    // right to left keeps the work linear.
+    let mut next_c = vec![None; parts.len() + 1];
+    for k in (0..parts.len()).rev() {
+        next_c[k] = if is_c_word(parts[k]) {
+            Some(k)
+        } else {
+            next_c[k + 1]
+        };
+    }
     for k in 0..parts.len() {
         if states.is_empty() {
             break;
@@ -274,6 +306,7 @@ fn read_parts(
         let place = Place {
             at,
             rest: Some(&parts[k + 1..]),
+            next_c: next_c[k + 1].map(|c| c - (k + 1)),
         };
         for &s in &states {
             step(walker, &mut after, Some(&mut *next), s, parts[k], place);
@@ -298,11 +331,10 @@ fn step(
 ) {
     let words = walker.words;
     let wrapper = words[state.wrapper];
-    let rest = place.rest.unwrap_or(&[]);
     let is_part = place.rest.is_some();
     // The word is the program. Its state ends, or for a part it goes to `done`.
     let program = |walker: &mut Walker<'_>, main: bool| {
-        walker.add(place.at, word, rest, main && !is_part);
+        walker.add(place, word, main && !is_part);
         if let Some(done) = done {
             push(done, words, state);
         }
@@ -395,7 +427,7 @@ fn step(
     }
     if after == After::Duration {
         if !is_duration(word) {
-            walker.add(place.at, word, rest, false);
+            walker.add(place, word, false);
         }
         push(
             next,
@@ -421,7 +453,7 @@ fn step(
         }
         push(next, words, start(i, word, state.main));
     } else if is_number(word) {
-        walker.add(place.at, word, rest, false);
+        walker.add(place, word, false);
         push(next, words, state);
     } else {
         program(walker, state.main);
@@ -482,7 +514,9 @@ mod tests {
         let w = run(&["env", "-S", "sh -c\tid", "echo"]);
         let sh = &w.readings[0];
         assert_eq!((sh.at, sh.program.as_str()), (2, "sh"));
-        assert_eq!(sh.lead_args, ["-c", "id"]);
+        assert_eq!(sh.parts_after, 2);
+        assert_eq!(sh.c_parts, ["-c", "id"]);
+        assert_eq!(last_parts("-Ssh -c\tid", sh.parts_after), ["-c", "id"]);
         assert_eq!(sh.args_from, 3);
         assert!(!sh.main);
         let w = run(&["env", "--split=sh -c id", "echo"]);
@@ -492,7 +526,7 @@ mod tests {
         let w = run(&["env", "-a", "rm", "busybox", "-rf", "/"]);
         let rm = &w.readings[0];
         assert_eq!((rm.at, rm.args_from), (2, 3));
-        assert!(rm.lead_args.is_empty());
+        assert_eq!(rm.parts_after, 0);
         assert!(w.readings[1].main);
     }
 
@@ -781,7 +815,7 @@ mod tests {
         let w = run(&["env", "-vS", "-i rm -rf /", "y"]);
         let rm = &w.readings[0];
         assert_eq!((rm.program.as_str(), rm.at, rm.args_from), ("rm", 2, 3));
-        assert_eq!(rm.lead_args, ["-rf", "/"]);
+        assert_eq!(rm.parts_after, 2);
         assert!(!rm.main);
         assert_eq!(w.readings[1].program, "y");
         assert!(w.readings[1].main);
@@ -856,15 +890,24 @@ mod tests {
         let words = ["env", "-S", value.as_str(), "rm"];
         let w = run(&words);
         assert!(w.readings.iter().any(|r| r.program == "rm"));
-        let copied: usize = w.readings.iter().map(|r| r.lead_args.len()).sum();
+        let copied: usize = w.readings.iter().map(|r| r.parts_after).sum();
         assert!(copied <= 2 * 100_000, "{copied}");
         let mut value = String::from("A=1");
         for _ in 0..50_000 {
             value.push_str(" -x rm");
         }
         let w = run(&["env", "-S", value.as_str()]);
-        let copied: usize = w.readings.iter().map(|r| r.lead_args.len()).sum();
+        let copied: usize = w.readings.iter().map(|r| r.parts_after).sum();
         assert!(copied <= 4 * 100_000, "{copied}");
+    }
+
+    #[test]
+    fn many_shells_in_a_split_value_stay_linear() {
+        let value = "--x sh -c ".repeat(50_000);
+        let w = run(&["env", "-S", value.as_str(), "rm x"]);
+        let copied: usize = w.readings.iter().map(|r| r.c_parts.len()).sum();
+        assert!(copied <= 4 * 50_000, "{copied}");
+        assert!(w.readings.len() <= 4 * 50_000, "{}", w.readings.len());
     }
 
     #[test]

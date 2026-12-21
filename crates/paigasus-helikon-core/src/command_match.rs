@@ -9,6 +9,8 @@ use std::collections::HashSet;
 mod wrapper_options;
 mod wrapper_walk;
 
+use wrapper_walk::last_parts;
+
 /// How `join_continued_lines` reads a `#`.
 #[derive(Clone, Copy, PartialEq)]
 enum Comments {
@@ -606,7 +608,7 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
     }
     let texts: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
     let walk = wrapper_walk::walk(&texts, first);
-    let mut readings = walk.readings;
+    let readings = walk.readings;
     let n = readings.len();
     // Which readings get all their arguments, the redirects and the enclosed
     // argument. See the spec section "Linear work" of SMA-971.
@@ -621,7 +623,7 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
             continue;
         };
         first_name[name].get_or_insert(k);
-        let split = !r.lead_args.is_empty() || texts[r.at] != r.program;
+        let split = r.parts_after != 0 || texts[r.at] != r.program;
         let seen = &mut first_of[name][usize::from(split)];
         if !*seen {
             *seen = true;
@@ -636,20 +638,20 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
         *last = true;
     }
     // A later `rm`, `tee` or `dd` reading without all its arguments has the
-    // arguments `lead_args` and then `words[args_from..]`. The first reading
-    // of the same name has all the words after it, so it has that suffix. It
-    // gets the `lead_args` for the guards. Each part moves once, so the work
-    // stays linear.
+    // parts after it and then `words[args_from..]`. The first reading of the
+    // same name has all the words after it, so it has that suffix. It gets the
+    // parts for the guards. There is one such reading for each name and word,
+    // so the work stays linear.
     let mut extra: Vec<Vec<Vec<String>>> = vec![Vec::new(); n];
-    for k in 0..n {
-        let Some(name) = arg_name(&readings[k]) else {
+    for (k, r) in readings.iter().enumerate() {
+        let Some(name) = arg_name(r) else {
             continue;
         };
-        if full[k] || readings[k].lead_args.is_empty() {
+        if full[k] || r.parts_after == 0 {
             continue;
         }
         if let Some(f) = first_name[name] {
-            let parts = std::mem::take(&mut readings[k].lead_args);
+            let parts = last_parts(texts[r.at], r.parts_after);
             extra[f].extend(parts.iter().map(|s| closer_candidates(s, &[])));
         }
     }
@@ -701,7 +703,7 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
         let mut args: Vec<(String, Vec<String>)> = Vec::new();
         let has_redirects = full[k];
         if full[k] {
-            args.extend(r.lead_args.into_iter().map(lead));
+            args.extend(last_parts(texts[r.at], r.parts_after).into_iter().map(lead));
             args.extend(
                 words
                     .get(r.args_from..)
@@ -712,15 +714,13 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
             );
         } else if SHELLS.contains(&r.program.as_str()) {
             // Only the `-c` word and its value.
-            let c_lead = r.lead_args.iter().position(|a| is_c_word(a));
             let start = r.args_from.min(texts.len());
-            if let Some(p) = c_lead {
-                let mut lead_args = r.lead_args.into_iter().skip(p);
-                let c = lead_args.next().unwrap_or_default();
+            let mut c_parts = r.c_parts.into_iter();
+            if let Some(c) = c_parts.next() {
                 let exact = c == "-c";
                 args.push(lead(c));
                 if exact {
-                    if let Some(v) = lead_args.next() {
+                    if let Some(v) = c_parts.next() {
                         args.push(lead(v));
                     } else if let Some((_, w)) = word_at(next_word[start]) {
                         args.push(from_word(w));
@@ -1448,6 +1448,22 @@ mod resolve_tests {
         let all = resolve_all_for_guard("env -S 'bash -cid z' echo y");
         let bash = all.iter().find(|g| g.command.program == "bash").unwrap();
         assert_eq!(bash.command.args, strings(&["-cid"]));
+    }
+
+    #[test]
+    fn the_last_entry_of_a_split_value_has_its_arguments() {
+        let all = resolve_all("env -S '5 git push --force'");
+        let last = all.last().unwrap();
+        assert_eq!(last.program, "git");
+        assert_eq!(last.args, strings(&["push", "--force"]));
+    }
+
+    #[test]
+    fn each_c_part_of_a_split_value_gives_its_payload() {
+        // `--x` is unknown, so it can take the first `sh`. Then the second `sh`
+        // runs the word after the value.
+        let names = command_names("env -S '--x sh -p -c sh -c' 'rm x'");
+        assert!(names.iter().any(|n| n == "rm"), "{names:?}");
     }
 
     #[test]
