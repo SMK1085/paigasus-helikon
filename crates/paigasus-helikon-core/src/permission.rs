@@ -1393,6 +1393,45 @@ mod tests {
     }
 
     #[test]
+    fn guard_and_rules_see_a_wrapper_in_a_split_value() {
+        for line in [
+            "env -S 'sudo rm -rf /'",
+            "env -vS 'timeout 5 rm -rf /'",
+            "env -S 'sudo rm -rf' /",
+            "env -S timeout 5s rm -rf /",
+            "env -S 'sudo tee /etc/passwd'",
+            "env -S 'nice dd of=/dev/sda'",
+            "env -S '--x nohup -u sh -u -c sh -c' 'A=1 rm -rf /'",
+            "env -S 'sudo\trm\t-rf\t/'",
+            "bash -c \"env -S 'sudo rm -rf /'\"",
+            "true && env -S 'sudo rm -rf /'",
+            "env -S 'sudo tee' x > /etc/passwd",
+            "env -S '-i' -S 'sudo rm' -rf /",
+        ] {
+            assert!(guard_matches(line), "the guard must match: {line}");
+        }
+        let deny_rm = DenyRule::bash_command("rm");
+        for line in [
+            "env -S 'sudo rm x'",
+            "env -S 'sudo sh -c' 'rm x'",
+            "env -S 'sudo -h sh -p -c sh -c' 'rm x'",
+            "env -S '-i' -S 'sudo rm' -rf /",
+            "env -S 'sudo -u' -S 'sudo rm' -rf /",
+        ] {
+            assert!(deny_rm.matches("Bash", &cmd(line)), "deny rm: {line}");
+        }
+        for (program, line) in [
+            ("echo", "env -S 'sudo echo' echo"),
+            ("rm", "env -S 'sudo rm x'"),
+        ] {
+            assert!(
+                !AllowRule::bash_command(program).matches("Bash", &cmd(line)),
+                "allow {program}: {line}"
+            );
+        }
+    }
+
+    #[test]
     fn deny_after_unclear_words() {
         let deny_rm = DenyRule::bash_command("rm");
         for line in [

@@ -524,7 +524,13 @@ const WRAPPERS: &[&str] = &[
 
 /// Whether `program` is a wrapper name.
 pub(crate) fn is_wrapper(program: &str) -> bool {
-    WRAPPERS.contains(&program)
+    wrapper_name(program).is_some()
+}
+
+/// The entry of the wrapper list that is equal to `word`, if there is one. It
+/// does not borrow from `word`.
+pub(crate) fn wrapper_name(word: &str) -> Option<&'static str> {
+    WRAPPERS.iter().copied().find(|&w| w == word)
 }
 
 /// Resolve one segment (already split by [`split_operators`]) into its effective
@@ -1464,6 +1470,21 @@ mod resolve_tests {
         // runs the word after the value.
         let names = command_names("env -S '--x sh -p -c sh -c' 'rm x'");
         assert!(names.iter().any(|n| n == "rm"), "{names:?}");
+    }
+
+    #[test]
+    fn a_wrapper_in_a_split_value_keeps_the_main_reading() {
+        // Each expected program is the result at f3faa610.
+        for (line, want) in [
+            ("env -S 'sudo rm x'", "env"),
+            ("env -S 'sudo echo' echo", "echo"),
+            ("env -S 'sudo -u' root rm x", "root"),
+        ] {
+            assert_eq!(resolve_command(line).unwrap().program, want, "{line}");
+        }
+        let all = resolve_all("env -S 'sudo git push --force'");
+        assert_eq!(all.last().unwrap().program, "git");
+        assert_eq!(all.last().unwrap().args, strings(&["push", "--force"]));
     }
 
     #[test]

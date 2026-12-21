@@ -27,7 +27,7 @@
 - The value sits in a nested shell (`bash -c "env -S 'sudo rm -rf /'"`) or after an operator (`true && env -S 'sudo rm -rf /'`): the guard matches. (Task 2)
 - A redirect follows a wrapper in a value (`env -S 'sudo tee' x > /etc/passwd`): the guard still sees the redirect. (Task 2)
 - An empty nested value (`env -S '--split-string= rm -rf /'`): no panic, and the guard matches. (Task 3)
-- Two `-S` options, each with a wrapper (`env -S 'sudo -u' -S 'root rm' -rf /`): a deny rule for `rm` matches. The real `env` never runs this form, because `sudo` gets the second `-S`. (Task 2)
+- Two `-S` options (`env -S '-i' -S 'sudo rm' -rf /`): the guard matches. (Task 2)
 
 ## Files
 
@@ -179,7 +179,7 @@ fn a_wrapper_in_a_split_value_keeps_the_main_reading() {
 
 In `permission.rs`, next to the existing guard and rule tests, with the existing helpers:
   - the guard matches: `env -S 'sudo rm -rf /'`, `env -vS 'timeout 5 rm -rf /'`, `env -S 'sudo rm -rf' /`, `env -S timeout 5s rm -rf /`, `env -S 'sudo tee /etc/passwd'`, `env -S 'nice dd of=/dev/sda'`, `env -S '--x nohup -u sh -u -c sh -c' 'A=1 rm -rf /'`, `env -S 'sudo\trm\t-rf\t/'` (real tabs), `bash -c "env -S 'sudo rm -rf /'"`, `true && env -S 'sudo rm -rf /'`, `env -S 'sudo tee' x > /etc/passwd`;
-  - `DenyRule::bash_command("rm")` matches: `env -S 'sudo rm x'`, `env -S 'sudo sh -c' 'rm x'`, `env -S 'sudo -h sh -p -c sh -c' 'rm x'`, `env -S 'sudo -u' -S 'root rm' -rf /`;
+  - `DenyRule::bash_command("rm")` matches: `env -S 'sudo rm x'`, `env -S 'sudo sh -c' 'rm x'`, `env -S 'sudo -h sh -p -c sh -c' 'rm x'`, `env -S '-i' -S 'sudo rm' -rf /`, `env -S 'sudo -u' -S 'sudo rm' -rf /`;
   - `AllowRule::bash_command("echo")` does not match `env -S 'sudo echo' echo`; `AllowRule::bash_command("rm")` does not match `env -S 'sudo rm x'`.
 
 - [ ] **Step 2: Run them and see the new behavior tests fail**

@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use super::wrapper_options::{is_duration, parse_option, Takes, ValueRole};
-use super::{is_c_word, is_env_assignment, is_wrapper, SHELLS};
+use super::{is_c_word, is_env_assignment, wrapper_name, SHELLS};
 
 /// One possible program of a segment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,8 +74,12 @@ enum Kind {
 /// One state of the walk.
 #[derive(Debug, Clone, Copy)]
 struct State {
-    /// The word index of the active wrapper.
+    /// The word index of the active wrapper. For a wrapper in a split value,
+    /// the index of the word that holds the value.
     wrapper: usize,
+    /// The name of the active wrapper. A wrapper in a split value has no word
+    /// of its own, so the state holds the name.
+    name: &'static str,
     kind: Kind,
     /// True for the main state. The main state reads each unknown option as a
     /// flag.
@@ -110,8 +114,7 @@ struct Place<'p> {
 }
 
 /// The data that the walk collects.
-struct Walker<'a> {
-    words: &'a [&'a str],
+struct Walker {
     readings: Vec<Reading>,
     /// The index in `readings` of each (at, program, `-c` part). The last item
     /// is for a shell in a split value only: the number of parts from its next
@@ -120,7 +123,7 @@ struct Walker<'a> {
     removed: Vec<usize>,
 }
 
-impl Walker<'_> {
+impl Walker {
     /// Add a reading once. If it is there already, only `main` can change.
     ///
     /// A shell in a split value is one reading for each next `-c` part, because
@@ -156,14 +159,14 @@ impl Walker<'_> {
         });
     }
 
-    /// Add a reading with the wrapper at `wrapper` as the program.
-    fn add_wrapper(&mut self, wrapper: usize, main: bool) {
+    /// Add a reading with the wrapper of `state` as the program.
+    fn add_wrapper(&mut self, state: State, main: bool) {
         let place = Place {
-            at: wrapper,
+            at: state.wrapper,
             rest: None,
             next_c: None,
         };
-        self.add(place, self.words[wrapper], main);
+        self.add(place, state.name, main);
     }
 
     /// Add the reading of an `Argv0` value, or of a `Split` value that is not
@@ -191,12 +194,9 @@ impl Walker<'_> {
 /// wrapper name, and the work for each word is constant. The merged state is
 /// main if one of the two is main. It keeps the wrapper index of the main
 /// state, else the later index.
-fn push(states: &mut Vec<State>, words: &[&str], state: State) {
+fn push(states: &mut Vec<State>, state: State) {
     for old in states.iter_mut() {
-        if old.kind == state.kind
-            && old.operand == state.operand
-            && words[old.wrapper] == words[state.wrapper]
-        {
+        if old.kind == state.kind && old.operand == state.operand && old.name == state.name {
             if state.main && !old.main {
                 old.wrapper = state.wrapper;
             } else if state.main == old.main {
@@ -209,11 +209,13 @@ fn push(states: &mut Vec<State>, words: &[&str], state: State) {
     states.push(state);
 }
 
-/// The first state after the wrapper at `index`.
-fn start(index: usize, word: &str, main: bool) -> State {
+/// The first state after the wrapper `name`. `at` is the word that gives the
+/// wrapper.
+fn start(at: usize, name: &'static str, main: bool) -> State {
     State {
-        wrapper: index,
-        kind: if word == "timeout" {
+        wrapper: at,
+        name,
+        kind: if name == "timeout" {
             Kind::Duration
         } else {
             Kind::Normal
@@ -239,12 +241,14 @@ fn is_number(word: &str) -> bool {
 /// the first wrapper. The words before it are assignments or empty.
 pub(super) fn walk(words: &[&str], first_wrapper: usize) -> Walk {
     let mut walker = Walker {
-        words,
         readings: Vec::new(),
         seen: HashMap::new(),
         removed: vec![first_wrapper],
     };
-    let mut states = vec![start(first_wrapper, words[first_wrapper], true)];
+    let mut states: Vec<State> = wrapper_name(words[first_wrapper])
+        .map(|name| start(first_wrapper, name, true))
+        .into_iter()
+        .collect();
     let mut next = Vec::new();
     for (i, &word) in words.iter().enumerate().skip(first_wrapper + 1) {
         if states.is_empty() {
@@ -262,8 +266,8 @@ pub(super) fn walk(words: &[&str], first_wrapper: usize) -> Walk {
         std::mem::swap(&mut states, &mut next);
     }
     // When the words end, each live state gives its wrapper.
-    for state in &states {
-        walker.add_wrapper(state.wrapper, state.main);
+    for &state in &states {
+        walker.add_wrapper(state, state.main);
     }
     let mut readings = walker.readings;
     readings.sort_by_key(|r| r.at);
@@ -277,14 +281,7 @@ pub(super) fn walk(words: &[&str], first_wrapper: usize) -> Walk {
 /// GNU `env` does. `at` is the word that holds the value. The states after the
 /// value go to `next`. A state that finds the program in a part goes to `next`
 /// too: the walk continues to the program after the value, as for a value.
-fn read_parts(
-    walker: &mut Walker<'_>,
-    next: &mut Vec<State>,
-    state: State,
-    value: &str,
-    at: usize,
-) {
-    let words = walker.words;
+fn read_parts(walker: &mut Walker, next: &mut Vec<State>, state: State, value: &str, at: usize) {
     let parts: Vec<&str> = value.split([' ', '\t']).filter(|p| !p.is_empty()).collect();
     let mut states = vec![state];
     let mut after = Vec::new();
@@ -314,7 +311,7 @@ fn read_parts(
         std::mem::swap(&mut states, &mut after);
     }
     for s in states {
-        push(next, words, s);
+        push(next, s);
     }
 }
 
@@ -322,21 +319,20 @@ fn read_parts(
 /// `next`. For a part of a split value, `done` gets the states that found the
 /// program; for a word, `done` is `None` and such a state ends.
 fn step(
-    walker: &mut Walker<'_>,
+    walker: &mut Walker,
     next: &mut Vec<State>,
     done: Option<&mut Vec<State>>,
     state: State,
     word: &str,
     place: Place<'_>,
 ) {
-    let words = walker.words;
-    let wrapper = words[state.wrapper];
+    let wrapper = state.name;
     let is_part = place.rest.is_some();
     // The word is the program. Its state ends, or for a part it goes to `done`.
-    let program = |walker: &mut Walker<'_>, main: bool| {
+    let program = |walker: &mut Walker, main: bool| {
         walker.add(place, word, main && !is_part);
         if let Some(done) = done {
-            push(done, words, state);
+            push(done, state);
         }
     };
     let after = match state.kind {
@@ -345,7 +341,7 @@ fn step(
                 read_parts(walker, next, state.to(after), word, place.at);
             } else {
                 walker.add_value(place, word, role);
-                push(next, words, state.to(after));
+                push(next, state.to(after));
             }
             return;
         }
@@ -356,10 +352,9 @@ fn step(
         // One fork skips the empty word. The other reads it as an operand:
         // getopt then reads no more options, and `sudo -s` gives the next word
         // to the shell as the command.
-        push(next, words, state);
+        push(next, state);
         push(
             next,
-            words,
             State {
                 main: false,
                 operand: true,
@@ -380,7 +375,6 @@ fn step(
             // the program, also when it starts with `-`.
             push(
                 next,
-                words,
                 State {
                     operand: true,
                     ..state
@@ -390,7 +384,7 @@ fn step(
         }
         let option = parse_option(wrapper, word);
         if option.wrapper_reading {
-            walker.add_wrapper(state.wrapper, false);
+            walker.add_wrapper(state, false);
         }
         if let Some(joined) = &option.joined {
             if option.role == ValueRole::Split && !is_part {
@@ -401,20 +395,18 @@ fn step(
             walker.add_value(place, joined, option.role);
         }
         match option.takes_next {
-            Takes::No => push(next, words, state),
+            Takes::No => push(next, state),
             Takes::Yes => push(
                 next,
-                words,
                 State {
                     kind: Kind::Value(after, option.role),
                     ..state
                 },
             ),
             Takes::Maybe => {
-                push(next, words, state);
+                push(next, state);
                 push(
                     next,
-                    words,
                     State {
                         kind: Kind::Value(after, ValueRole::Plain),
                         main: false,
@@ -431,7 +423,6 @@ fn step(
         }
         push(
             next,
-            words,
             State {
                 operand: true,
                 ..state.to(After::Normal)
@@ -440,21 +431,28 @@ fn step(
     } else if is_assignment(wrapper, word) {
         push(
             next,
-            words,
             State {
                 operand: state.operand || wrapper == "env",
                 ..state
             },
         );
-    } else if is_wrapper(word) && !is_part {
+    } else if let Some(name) = wrapper_name(word) {
         let i = place.at;
-        if walker.removed.last() != Some(&i) {
-            walker.removed.push(i);
+        if is_part {
+            // The reading with the wrapper as the program stays. The new state
+            // reads the next parts as this wrapper does. It is not main, so
+            // the main reading does not change.
+            program(walker, state.main);
+            push(next, start(i, name, false));
+        } else {
+            if walker.removed.last() != Some(&i) {
+                walker.removed.push(i);
+            }
+            push(next, start(i, name, state.main));
         }
-        push(next, words, start(i, word, state.main));
     } else if is_number(word) {
         walker.add(place, word, false);
-        push(next, words, state);
+        push(next, state);
     } else {
         program(walker, state.main);
     }
@@ -462,6 +460,7 @@ fn step(
 
 #[cfg(test)]
 mod tests {
+    use super::super::is_wrapper;
     use super::*;
 
     fn run(words: &[&str]) -> Walk {
@@ -911,6 +910,72 @@ mod tests {
         // Each `sh` gives a reading, because its next `-c` part is new.
         let shells = w.readings.iter().filter(|r| r.program == "sh").count();
         assert!(shells >= 50_000, "{shells}");
+    }
+
+    #[test]
+    fn a_wrapper_in_a_split_value() {
+        let rows: &[(&[&str], &[&str])] = &[
+            (&["env", "-S", "sudo rm x"], &["env", "sudo", "rm"]),
+            (&["env", "-vS", "timeout 5 rm x"], &["env", "timeout", "rm"]),
+            (&["env", "-Ssudo rm x"], &["env", "sudo", "rm"]),
+            (&["env", "--split-string=sudo rm x"], &["env", "sudo", "rm"]),
+            (
+                &["env", "-S", "sudo -u", "root", "rm", "x"],
+                &["sudo", "root", "rm"],
+            ),
+            (
+                &["env", "-S", "timeout", "5s", "rm", "x"],
+                &["timeout", "5s", "rm"],
+            ),
+            (
+                &["env", "-S", "sudo echo", "echo"],
+                &["sudo", "echo", "echo"],
+            ),
+            (
+                &["env", "-S", "sudo -u root timeout -k 3s 5m rm x"],
+                &["env", "sudo", "timeout", "rm"],
+            ),
+        ];
+        for (words, want) in rows {
+            assert_eq!(progs(words), *want, "{words:?}");
+        }
+        for w in [
+            "nice",
+            "nohup",
+            "stdbuf -oL",
+            "env A=1",
+            "command",
+            "sudo -n",
+            "doas",
+            "timeout 5",
+        ] {
+            let value = format!("{w} rm x");
+            assert!(
+                progs(&["env", "-S", &value]).contains(&"rm".to_string()),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn many_wrappers_in_split_values_stay_linear() {
+        let n = 100_000;
+        let all = "sudo --x env --y timeout 5 nice --z nohup command doas stdbuf ";
+        for value in ["sudo ".repeat(n), all.repeat(n / 10)] {
+            let w = run(&["env", "-S", value.as_str(), "rm"]);
+            assert!(w.readings.iter().any(|r| r.program == "rm"));
+            assert!(w.readings.len() <= n, "{}", w.readings.len());
+        }
+        for value in ["sudo -u", "sudo rm -x"] {
+            let mut words = vec!["env"];
+            for _ in 0..n {
+                words.extend(["-S", value]);
+            }
+            words.push("rm");
+            let w = run(&words);
+            assert!(w.readings.iter().any(|r| r.program == "rm"));
+            assert!(w.readings.len() <= 6 * n, "{}", w.readings.len());
+        }
     }
 
     #[test]
