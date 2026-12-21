@@ -1374,6 +1374,25 @@ mod tests {
     }
 
     #[test]
+    fn guard_with_a_repeated_shell_as_the_last_entry() {
+        // The value gives `rm`, then `sh` with a `-c` part after it, then `sh`
+        // without one. So the last entry is a repeated shell.
+        let line = "env -S '--x rm -rf / --x sh -c id --x sh'";
+        let all = crate::command_match::resolve_all_for_guard(line);
+        let names: Vec<&str> = all.iter().map(|g| g.command.program.as_str()).collect();
+        let has_c: Vec<bool> = all
+            .iter()
+            .filter(|g| g.command.program == "sh")
+            .map(|g| g.command.args.iter().any(|a| a == "-c"))
+            .collect();
+        assert_eq!(has_c, [true, false], "{names:?}");
+        assert_eq!(names.first(), Some(&"env"), "{names:?}");
+        assert!(names.contains(&"rm"), "{names:?}");
+        assert_eq!(names.last(), Some(&"sh"), "{names:?}");
+        assert!(guard_matches(line));
+    }
+
+    #[test]
     fn deny_after_unclear_words() {
         let deny_rm = DenyRule::bash_command("rm");
         for line in [

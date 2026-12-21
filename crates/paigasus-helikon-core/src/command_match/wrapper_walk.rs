@@ -890,15 +890,15 @@ mod tests {
         let words = ["env", "-S", value.as_str(), "rm"];
         let w = run(&words);
         assert!(w.readings.iter().any(|r| r.program == "rm"));
-        let copied: usize = w.readings.iter().map(|r| r.parts_after).sum();
-        assert!(copied <= 2 * 100_000, "{copied}");
+        let total_parts_after: usize = w.readings.iter().map(|r| r.parts_after).sum();
+        assert!(total_parts_after <= 2 * 100_000, "{total_parts_after}");
         let mut value = String::from("A=1");
         for _ in 0..50_000 {
             value.push_str(" -x rm");
         }
         let w = run(&["env", "-S", value.as_str()]);
-        let copied: usize = w.readings.iter().map(|r| r.parts_after).sum();
-        assert!(copied <= 4 * 100_000, "{copied}");
+        let total_parts_after: usize = w.readings.iter().map(|r| r.parts_after).sum();
+        assert!(total_parts_after <= 4 * 100_000, "{total_parts_after}");
     }
 
     #[test]
@@ -908,6 +908,9 @@ mod tests {
         let copied: usize = w.readings.iter().map(|r| r.c_parts.len()).sum();
         assert!(copied <= 4 * 50_000, "{copied}");
         assert!(w.readings.len() <= 4 * 50_000, "{}", w.readings.len());
+        // Each `sh` gives a reading, because its next `-c` part is new.
+        let shells = w.readings.iter().filter(|r| r.program == "sh").count();
+        assert!(shells >= 50_000, "{shells}");
     }
 
     #[test]
