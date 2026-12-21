@@ -271,3 +271,134 @@ async fn terminal_in_the_drain_after_the_deadline_wins_streamed() {
         "got {events:?}"
     );
 }
+
+/// An agent that fires its own token, then waits forever. Its stream stays
+/// `Pending`, so the cancel arm of the runner sees the cancel, not the end of
+/// the stream.
+struct CancelThenHangAgent;
+
+#[async_trait]
+impl Agent<()> for CancelThenHangAgent {
+    fn name(&self) -> &str {
+        "hang"
+    }
+    fn description(&self) -> &str {
+        "fires its token, then waits forever"
+    }
+    async fn run(
+        &self,
+        ctx: RunContext<()>,
+        _input: AgentInput,
+    ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
+        let cancel = ctx.cancel().clone();
+        let out = async_stream::stream! {
+            yield AgentEvent::RunStarted { agent: "hang".into() };
+            cancel.cancel();
+            std::future::pending::<()>().await;
+        };
+        Ok(Box::pin(out))
+    }
+}
+
+/// A future that wakes itself and returns `Pending` once, then is ready.
+struct SelfWakeOnce(bool);
+
+impl std::future::Future for SelfWakeOnce {
+    type Output = ();
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        if self.0 {
+            std::task::Poll::Ready(())
+        } else {
+            self.0 = true;
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }
+    }
+}
+
+/// Like `LateTerminalAgent`, but after the cancel its stream returns one
+/// self-woken `Pending` before the message. So the runner's poll after the
+/// cancel sees no item, and the cancel arm runs. The message and
+/// `RunCompleted` can then come only from the drain.
+struct SelfWakeLateTerminalAgent;
+
+#[async_trait]
+impl Agent<()> for SelfWakeLateTerminalAgent {
+    fn name(&self) -> &str {
+        "late"
+    }
+    fn description(&self) -> &str {
+        "yields its terminal event after the cancel and one self-wake"
+    }
+    async fn run(
+        &self,
+        ctx: RunContext<()>,
+        _input: AgentInput,
+    ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
+        let cancel = ctx.cancel().clone();
+        let out = async_stream::stream! {
+            yield AgentEvent::RunStarted { agent: "late".into() };
+            cancel.cancelled().await;
+            SelfWakeOnce(false).await;
+            yield AgentEvent::MessageOutput {
+                item: Item::AssistantMessage {
+                    content: vec![ContentPart::Text { text: "late".into() }],
+                    agent: Some("late".into()),
+                },
+            };
+            yield AgentEvent::RunCompleted { usage: TokenUsage::default() };
+        };
+        Ok(Box::pin(out))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn terminal_in_the_drain_after_a_caller_cancel_wins() {
+    let caller = CancellationToken::new();
+    let ctx = run_context_with_cancel_and_hooks(caller.clone(), Vec::new());
+    let firer = caller.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(DEADLINE).await;
+        firer.cancel();
+    });
+    let res = tokio::time::timeout(
+        LIMIT,
+        TokioRunner.run(
+            &SelfWakeLateTerminalAgent,
+            ctx,
+            AgentInput::from_user_text("go"),
+            RunConfig::default(),
+        ),
+    )
+    .await
+    .expect("the run must end");
+    let r = res.expect("the terminal event in the drain must win");
+    assert_eq!(r.final_output, "late");
+    assert_eq!(r.stop_reason, StopReason::Completed);
+    assert!(caller.is_cancelled());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn in_run_cancel_of_a_pending_agent_reaches_the_caller_token() {
+    let caller = CancellationToken::new();
+    let ctx = run_context_with_cancel_and_hooks(caller.clone(), Vec::new());
+    let res = tokio::time::timeout(
+        LIMIT,
+        TokioRunner.run(
+            &CancelThenHangAgent,
+            ctx,
+            AgentInput::from_user_text("go"),
+            RunConfig::default(),
+        ),
+    )
+    .await
+    .expect("the run must end");
+    assert!(matches!(res, Err(RunError::Cancelled)), "got {res:?}");
+    assert!(
+        caller.is_cancelled(),
+        "an in-run cancel must fire the caller token"
+    );
+}
