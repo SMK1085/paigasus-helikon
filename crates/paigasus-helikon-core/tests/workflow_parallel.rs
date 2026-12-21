@@ -790,25 +790,9 @@ async fn slow_subagent_stop_hook_does_not_block_the_flush() {
     let ctx = RunContext::ephemeral(())
         .with_cancel(token)
         .with_hooks(hooks);
-    let mut stream = par
-        .run(ctx, AgentInput::from_user_text("go"))
-        .await
-        .unwrap();
-
-    // Read until the flush is complete. After the flush, the agent fires the
-    // recorded `OnSubagentStop` hooks best-effort; this hook never returns, so
-    // a runner drops the stream there.
-    let mut events = Vec::new();
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while labels(&events).len() < FLUSHED.len() {
-            match stream.next().await {
-                Some(ev) => events.push(ev),
-                None => break,
-            }
-        }
-    })
-    .await
-    .expect("the flush comes out within 5 s");
+    // The cancel drops the call of the hook that waits; the agent does not
+    // call that hook again, so the stream ends after the flush.
+    let events = collect_within_5s(&par, ctx).await;
 
     assert!(
         !events.iter().any(AgentEvent::is_terminal),

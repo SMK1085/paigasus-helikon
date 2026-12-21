@@ -496,10 +496,11 @@ where
             let cancel_fut = ctx.cancel().clone().cancelled_owned();
             let mut cancel_fut = std::pin::pin!(cancel_fut);
             let mut cancelled = false;
-            // The `OnSubagentStop` hooks that a cancel interrupted or skipped:
-            // (branch index, index of the first hook still to fire). The
-            // interrupted hook is fired again from its start, so that hook
-            // gets one full call.
+            // The `OnSubagentStop` hooks that a cancel skipped:
+            // (branch index, index of the first hook still to fire). The hook
+            // whose await lost the race to the cancel is not called again: its
+            // call was dropped, and a cancel can skip `OnSubagentStop`. Only
+            // the hooks that did not start yet fire after the flush.
             let mut pending_stops: Vec<(usize, usize)> = Vec::new();
 
             loop {
@@ -539,7 +540,8 @@ where
                         )
                         .await;
                         if let Either::Right(((), _)) = fired {
-                            pending_stops.push((i, h));
+                            // Skip the interrupted hook `h`; fire the hooks after it.
+                            pending_stops.push((i, h + 1));
                             cancelled = true;
                             break;
                         }
