@@ -118,7 +118,7 @@ A single pass over `text.as_bytes()` for each of the two comment readings (`fn s
 - Assignment word: at a word start, a name (`[A-Za-z_][A-Za-z0-9_]*`), then `[` (a hit at once), or `=` / `+=` (a hit when the name is `RANDOM`, `SRANDOM`, `OPTIND` or `HISTCMD`).
 - Bare `${`: after `${`, read a name, or digits, or one byte of `@*#?$!-`, and then require `}`. Anything else is a hit, including the end of the text.
 - A continuation (`\` then `\n`) is skipped in the unquoted and double states. A pending `$`, `<`, `>` or `}` stays pending over the skip. `\r` is not part of a continuation.
-- At the end of the text, a pending `$` alone (`echo $`) is not a hit, but an unclosed `$'` is (rule 3 makes every `$'` a hit anyway).
+- At the end of the text, a pending `$` alone (`echo $`) is a hit (spec rule 8), and so is an unclosed `$'`.
 
 - [ ] **Step 5: Run the tests to make sure that they pass**
 
