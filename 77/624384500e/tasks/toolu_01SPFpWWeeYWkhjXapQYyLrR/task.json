@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01SPFpWWeeYWkhjXapQYyLrR",
+  "agent_id": "acf7f4e217cdc26fa",
+  "subagent_type": "feature-factory:spec-challenger",
+  "task_description": "Challenge the SMA-985 spec",
+  "token_usage": {
+    "input_tokens": 46,
+    "cache_creation_tokens": 158788,
+    "cache_read_tokens": 2505804,
+    "output_tokens": 55012,
+    "api_call_count": 23
+  },
+  "started_at": "2026-12-21T22:50:19.615527+01:00",
+  "completed_at": "2026-12-21T22:59:01.220752+01:00"
+}
