@@ -330,6 +330,118 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
         .collect()
 }
 
+/// Resolve every sub-command for an allow check, as [`resolve_all`] does. Give
+/// `None` when the line can run a command that the parser did not read.
+///
+/// The parser does not read the commands in a substitution, a here-document,
+/// arithmetic, or a variable name with a subscript. Some programs, such as
+/// `read`, `declare` and `printf -v`, read a word as a variable name. The `env`
+/// wrapper can set a function under a quoted name. When the line has one of
+/// these forms, or when a shell `-c` payload has one, the function gives
+/// `None`. It also gives `None` when shell `-c` payloads are nested deeper than
+/// [`MAX_REENTRY_DEPTH`].
+///
+/// The function over-reports by design: it can give `None` for a line that
+/// runs no other command. A later version can report more forms. An allow
+/// check must treat `None` as "no match". For a deny check, use
+/// [`command_names`].
+pub fn resolve_for_allow(command: &str) -> Option<Vec<ResolvedCommand>> {
+    resolve_for_allow_at(command, 0)
+}
+
+/// Programs that can read a word as a variable name or as arithmetic without a
+/// `[` in the text. Each line with one of them is a hit.
+const NAME_READERS: &[&str] = &[
+    "let",
+    "[[",
+    "declare",
+    "typeset",
+    "local",
+    "read",
+    "for",
+    "select",
+    "mapfile",
+    "readarray",
+    "getopts",
+    "wait",
+    "export",
+    "readonly",
+];
+
+/// Programs that read a variable name with a subscript only when the name has
+/// a `[`. See [`subscript_reader_hit`].
+const SUBSCRIPT_READERS: &[&str] = &["printf", "test", "[", "unset"];
+
+/// The check of [`resolve_for_allow`] for `text` at shell `-c` nesting `depth`.
+fn resolve_for_allow_at(text: &str, depth: usize) -> Option<Vec<ResolvedCommand>> {
+    if depth > MAX_REENTRY_DEPTH || unread_scan::has_unread_form(text) {
+        return None;
+    }
+    let cmds = resolve_all(text);
+    for cmd in &cmds {
+        let program = cmd.program.as_str();
+        if NAME_READERS.contains(&program)
+            || (SUBSCRIPT_READERS.contains(&program) && subscript_reader_hit(program, text))
+        {
+            return None;
+        }
+    }
+    if command_names(text).iter().any(|n| n == "env") {
+        return None;
+    }
+    if cmds.iter().any(|c| SHELLS.contains(&c.program.as_str())) && has_c_option_cluster(text) {
+        return None;
+    }
+    // `resolve_all` follows payloads only to `MAX_REENTRY_DEPTH`, so check each
+    // payload again with its own depth. A payload can appear more than once.
+    let mut checked = HashSet::new();
+    for payload in cmds.iter().filter_map(shell_c_payload) {
+        if checked.insert(payload) {
+            resolve_for_allow_at(payload, depth + 1)?;
+        }
+    }
+    Some(cmds)
+}
+
+/// Whether a line with the program `printf`, `test`, `[` or `unset` can give
+/// that program a variable name with a subscript.
+///
+/// The text gives a hit when it has a `[` other than a word that is only `[`.
+/// A `$`, a glob (`*`, `?`) or a brace (`{`) can make a name with a `[` that is
+/// not in the text, so each of them is a hit too. For `printf`, a `-v` in the
+/// text without quotes and backslashes is a hit. bash reads `-vNAME` as
+/// `-v NAME`, and the format can make a `[` from `\x5b`.
+fn subscript_reader_hit(program: &str, text: &str) -> bool {
+    if text
+        .split_ascii_whitespace()
+        .any(|w| w != "[" && w.contains('['))
+    {
+        return true;
+    }
+    if text.contains(['$', '*', '?', '{']) {
+        return true;
+    }
+    program == "printf" && without_quote_chars(text).contains("-v")
+}
+
+/// Whether `text` has an option word other than `-c` that has a `c`, such as
+/// `-lc` or `-ce`. A shell reads a `c` in a cluster as `-c`, but
+/// `shell_c_payload` does not find the payload. A word that starts with `--`
+/// is not an option cluster.
+fn has_c_option_cluster(text: &str) -> bool {
+    text.split_ascii_whitespace().any(|w| {
+        let w = without_quote_chars(w);
+        w.starts_with('-') && !w.starts_with("--") && w != "-c" && w.contains('c')
+    })
+}
+
+/// `text` without the characters `'`, `"` and `\`.
+fn without_quote_chars(text: &str) -> String {
+    text.chars()
+        .filter(|c| !matches!(c, '\'' | '"' | '\\'))
+        .collect()
+}
+
 /// A resolved command with the argument candidates for the guard.
 ///
 /// An empty `command.program` means that the segment has redirects but no
@@ -1729,6 +1841,127 @@ mod resolve_tests {
             .map(|c| c.program)
             .collect();
         assert_eq!(programs, vec!["$(ls", "rm"]);
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_unread_forms() {
+        for line in [
+            "echo $(env)",
+            "echo a; A=`env`",
+            "bash -c 'echo $(env)'",
+            "sh -c \"bash -c 'echo \\$(env)'\"",
+            "let x",
+            "[[ x -eq 0 ]]",
+            "declare -i y=x",
+            "typeset -i y=x",
+            "local y",
+            "printf -v 'a[$(env)]' x",
+            "test -v 'a[$(env)]'",
+            "[ -v 'a[$(env)]' ]",
+            "read 'a[$(env)]'",
+            "printf '[%s]' x",
+            "unset 'a[1]'",
+            "export x",
+            "readonly x",
+            "mapfile x",
+            "readarray x",
+            "getopts a x",
+            "wait -p x",
+            "read x",
+            "printf -v x %s y",
+            "for RANDOM in 1; do :; done",
+            "select x in a; do :; done",
+            "n=OPT; read \"${n}IND\"",
+            "env 'BASH_FUNC_echo%%=() { env; }' bash -c echo",
+            "env FOO=1 echo x",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+        }
+    }
+
+    #[test]
+    fn resolve_for_allow_keeps_plain_lines() {
+        for line in [
+            "echo x",
+            "echo '$(env)'",
+            "[ -f x ]",
+            "test -f x",
+            "printf '%s\\n' x",
+            "bash -c 'echo x'",
+        ] {
+            let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
+            assert_eq!(got, resolve_all(line), "{line:?}");
+        }
+    }
+
+    /// Wrap `inner` in `n` levels of `sh -c '…'`, with POSIX single quotes.
+    fn nest_shell_c(inner: &str, n: usize) -> String {
+        let mut s = inner.to_owned();
+        for _ in 0..n {
+            s = format!("sh -c '{}'", s.replace('\'', "'\\''"));
+        }
+        s
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_payloads_past_the_depth_limit() {
+        // The scan and the program rules find nothing at any level of these
+        // lines. Only the depth limit decides.
+        assert!(resolve_for_allow("bash -c 'echo x'").is_some());
+        assert!(resolve_for_allow(&nest_shell_c("echo x", 1)).is_some());
+        assert!(resolve_for_allow(&nest_shell_c("echo x", MAX_REENTRY_DEPTH)).is_some());
+        assert!(resolve_for_allow(&nest_shell_c("echo x", MAX_REENTRY_DEPTH + 1)).is_none());
+        assert!(resolve_for_allow(&nest_shell_c("echo x", 5)).is_none());
+        // A literal line, 5 deep, with quotes of different kinds.
+        let five = "bash -c \"bash -c \\\"bash -c 'bash -c \\\\\\\"bash -c echo\\\\\\\"'\\\"\"";
+        assert!(resolve_for_allow(five).is_none(), "{five}");
+    }
+
+    #[test]
+    fn resolve_for_allow_checks_a_payload_that_resolve_all_does_not_follow() {
+        // `resolve_all` stops at the depth limit. The text of the deepest
+        // payload holds `$(env)` in quotes, so only a check of that payload
+        // finds it.
+        let deep = nest_shell_c("echo '$(env)'", MAX_REENTRY_DEPTH + 1);
+        assert!(resolve_for_allow(&deep).is_none(), "{deep}");
+        let at_limit = nest_shell_c("echo $(env)", MAX_REENTRY_DEPTH);
+        assert!(resolve_for_allow(&at_limit).is_none(), "{at_limit}");
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_names_that_the_text_does_not_show() {
+        for line in [
+            // bash reads `-vNAME` as `-v NAME`, and the format makes the
+            // `[`, the `$` and the parentheses. The text has none of them.
+            "printf -vRANDOM 'a\\x5b\\x24\\x28env\\x29]'",
+            "printf -''vRANDOM 'a\\x5b\\x24\\x28env\\x29]'",
+            "printf \"-v\"RANDOM 'a\\x5b\\x24\\x28env\\x29]'",
+            "printf \\-vRANDOM 'a\\x5b\\x24\\x28env\\x29]'",
+            // A glob, a brace or a variable can give a name with a `[`.
+            "test -v *",
+            "[ -v * ]",
+            "printf -v * x",
+            "printf ?vRANDOM 'a\\x5b\\x24\\x28env\\x29]'",
+            "printf -{vRANDOM,-} 'a\\x5b\\x24\\x28env\\x29]'",
+            "test -v \"$HOME\"",
+            "unset $x",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+        }
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_a_c_option_in_a_cluster() {
+        // `shell_c_payload` does not find the payload of `-lc` or `-ce`.
+        for line in [
+            "bash -lc 'echo $(env)'",
+            "bash -ce 'echo $(env)'",
+            "sh -ec 'echo $(env)'",
+            "zsh -xc 'echo $(env)'",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+        }
+        assert!(resolve_for_allow("ls -lc x").is_some());
     }
 }
 

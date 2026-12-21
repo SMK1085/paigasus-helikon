@@ -57,8 +57,6 @@ const SINK_NAME_MAX: usize = 14;
 /// The scan reads the text twice: once with `#` comments and once with `#`
 /// as ordinary text. It returns `true` when one of the two readings has a hit.
 /// A later version can add hits.
-// Task 2 of SMA-977 (`resolve_for_allow`) uses this function.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn has_unread_form(text: &str) -> bool {
     let bytes = text.as_bytes();
     scan(bytes, true) || scan(bytes, false)
