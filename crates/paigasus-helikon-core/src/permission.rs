@@ -114,7 +114,9 @@ impl DenyRule {
     /// so a rule for `env` blocks `env FOO=1 make`. A segment with only a wrapper
     /// has the wrapper as its program. The text after `&>file` is also read as a
     /// command, because dash runs it. So a rule for `rm` matches `which &>file rm`.
-    /// Only matches the `Bash` tool.
+    /// After a wrapper, a word can be an option value or the program. Then the
+    /// rule matches if one possible program matches, so a rule for `rm` matches
+    /// `sudo -h host rm x`. Only matches the `Bash` tool.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {
             matcher: Matcher::BashProgram(program.into()),
@@ -227,7 +229,10 @@ impl AllowRule {
     /// single compound command. A rule for a wrapper name, such as `sudo`, matches
     /// nothing. A rule for `rm` also allows `sudo rm x`. The text after `&>file` is
     /// also read as a command, because dash runs it. So a rule for `ls` matches
-    /// `ls dir &>file` but not `ls &>file dir`.
+    /// `ls dir &>file` but not `ls &>file dir`. After a wrapper, a word can be an
+    /// option value or the program. Then the rule matches only if all possible
+    /// programs match. So a rule for `echo` matches `timeout 5s echo x`, but not
+    /// `sudo -h host echo x`.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {
             matcher: AllowMatcher::BashProgram(program.into()),
@@ -434,7 +439,7 @@ fn is_rm_rf_root_or_home(cmd: &crate::command_match::GuardCommand) -> bool {
     // report `rm -rf $(realpath ~)/.cache/x`. Read only the text before the
     // closer that ends this command, as in `(cd x; rm -rf /)2>&1`. An argument
     // of only closers has no candidate.
-    let args = cmd.arg_candidates.iter().filter_map(|c| c.last());
+    let args = cmd.guard_candidates().filter_map(|c| c.last());
     for a in args.chain(&cmd.enclosed_arg) {
         if a.starts_with("--") {
             match a.as_str() {
@@ -498,7 +503,7 @@ fn bash_writes_matching(
                 return true;
             }
         }
-        let candidates = g.arg_candidates.iter().flatten();
+        let candidates = g.guard_candidates().flatten();
         let writes = match g.command.program.as_str() {
             "tee" => candidates.into_iter().any(|a| is_protected(a)),
             "dd" => candidates
@@ -1051,6 +1056,40 @@ mod guard_tests {
         assert!(matched("echo x | tee .ssh/authorized_keys"));
         assert!(!matched("echo x > notes.txt"));
     }
+
+    #[test]
+    fn guard_after_unclear_words() {
+        for cmd in [
+            "timeout 5s rm -rf /",
+            "sudo --user root rm -rf /",
+            "env -vS rm -rf /",
+            "env --split-string rm -rf /",
+            "env -a rm busybox -rf /",
+            "(cd x; sudo --x rm -rf /)2>&1",
+            "env --ignore-e -u A -u B -u C -u D -u E -u F -u G -u H -- rm -rf /",
+            "sudo --x echo x | sudo --x tee /etc/passwd",
+            "sudo --x dd of=/etc/passwd",
+            // A later split value gives its arguments to the first reading.
+            "env -S '-a rm' -S 'rm -rf ~' y",
+            "env -S '-a rm' -S 'rm -rf' ~ y",
+            "env -S '-a rm -S' 'rm -rf ~' y",
+            "env -S '-a tee' -S 'tee /etc/passwd' y",
+            "env -S '-a dd' -S 'dd of=/dev/sda' y",
+            "timeout 5 env -S '-a rm' -S 'rm -rf ~' y",
+            "timeout 5 env -S '-a tee' -S 'tee /etc/passwd' y",
+            "timeout 5 env -S '-a dd' -S 'dd of=/dev/sda' y",
+            "env -u x -S '-a rm' -S 'rm -rf ~' y",
+            "env -u x -S '-a rm' -S 'rm -rf' ~ y",
+            "env -u x -S '-a dd' -S 'dd of=/dev/sda' y",
+            // Options end at `--`.
+            "timeout 5 -- rm -rf /",
+            "env FOO=1 -- rm -rf /",
+            "env -S '-- rm -rf /'",
+            "sudo -s -- rm -rf /",
+        ] {
+            assert!(matched(cmd), "must match: {cmd}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1238,5 +1277,894 @@ mod tests {
         let rule = DenyRule::bash_command("rm");
         assert!(rule.matches("Bash", &json!({ "command": "sudo rm -rf /" })));
         assert!(rule.matches("Bash", &json!({ "command": "bash -c 'rm -rf /'" })));
+    }
+
+    /// True if one of the destructive default guards matches `line`.
+    fn guard_matches(line: &str) -> bool {
+        GuardRule::destructive_defaults()
+            .iter()
+            .any(|g| g.matches("Bash", &cmd(line)))
+    }
+
+    #[test]
+    fn wrapper_option_values_in_the_rules() {
+        let deny_rm = DenyRule::bash_command("rm");
+        let allow_echo = AllowRule::bash_command("echo");
+        // The rows of "Which results change" in the SMA-971 spec.
+        for line in ["timeout 5s rm -rf /", "sudo --user root rm -rf /"] {
+            assert!(guard_matches(line), "the guard must match: {line}");
+        }
+        for line in ["timeout 5s rm x", "sudo --user root rm x"] {
+            assert!(deny_rm.matches("Bash", &cmd(line)), "deny rm: {line}");
+        }
+        for line in [
+            "echo 'id' | sudo -sp echo",
+            "sudo -e echo",
+            "env -S 'sh -c id' echo",
+            "sudo -h host echo x",
+            "nice 5 echo x",
+        ] {
+            assert!(
+                !allow_echo.matches("Bash", &cmd(line)),
+                "allow echo: {line}"
+            );
+        }
+        for line in [
+            "timeout 5s echo x",
+            "sudo --user root echo x",
+            "sudo -u root echo x",
+            "timeout 5 echo x",
+        ] {
+            assert!(allow_echo.matches("Bash", &cmd(line)), "allow echo: {line}");
+        }
+    }
+
+    #[test]
+    fn deny_after_unclear_words() {
+        let deny_rm = DenyRule::bash_command("rm");
+        for line in [
+            "env --ignore-e -u A -u B -u C -u D -u E -u F -u G -u H -- bash -c 'rm x'",
+            "sudo --x bash -c 'rm x'",
+            "timeout 5s rm x",
+            "sudo --user root rm x",
+            "env --split-string rm x",
+        ] {
+            assert!(deny_rm.matches("Bash", &cmd(line)), "deny rm: {line}");
+        }
+    }
+
+    #[test]
+    fn allow_after_unclear_words() {
+        let allow_echo = AllowRule::bash_command("echo");
+        for line in [
+            "echo 'id' | sudo -sp echo",
+            "sudo -e echo",
+            "env -S 'sh -c id' echo",
+            "env --split='sh -c id' echo",
+            "sudo --edi env echo",
+            "sudo -R /x echo",
+            // After `--`, env runs `-C`.
+            "env -- -C / echo",
+            "sudo -- -u root echo",
+        ] {
+            assert!(
+                !allow_echo.matches("Bash", &cmd(line)),
+                "allow echo: {line}"
+            );
+        }
+        for line in [
+            "timeout 5s echo x",
+            "sudo --user root echo x",
+            "sudo -u root echo x",
+        ] {
+            assert!(allow_echo.matches("Bash", &cmd(line)), "allow echo: {line}");
+        }
+    }
+
+    /// The words that the oracle puts after a wrapper: the shell text and the
+    /// word that the shell gives to the program. The first entry is no word,
+    /// for a shorter line. `''` is the empty quoted word.
+    const ORACLE_WORDS: &[(&str, &str)] = &[
+        ("", ""),
+        ("-u", "-u"),
+        ("-uroot", "-uroot"),
+        ("-nu", "-nu"),
+        ("--user", "--user"),
+        ("--user=r", "--user=r"),
+        ("--us", "--us"),
+        ("-sp", "-sp"),
+        ("-x", "-x"),
+        ("--x", "--x"),
+        ("-h", "-h"),
+        ("-S", "-S"),
+        ("-a", "-a"),
+        ("-k", "-k"),
+        ("-n", "-n"),
+        ("5", "5"),
+        ("5s", "5s"),
+        ("''", ""),
+        ("FOO=1", "FOO=1"),
+        ("rm", "rm"),
+        ("-rf", "-rf"),
+        ("/", "/"),
+        ("bash", "bash"),
+        ("-c", "-c"),
+        ("'rm -rf /'", "rm -rf /"),
+        ("sudo", "sudo"),
+        ("env", "env"),
+    ];
+
+    /// The `-c` value of a shell, as `shell_c_payload` reads the arguments.
+    fn legacy_payload<'a>(program: &str, args: &'a [String]) -> Option<&'a str> {
+        if !["bash", "sh", "zsh", "dash"].contains(&program) {
+            return None;
+        }
+        let mut it = args.iter();
+        while let Some(a) = it.next() {
+            if a == "-c" {
+                return it.next().map(String::as_str);
+            }
+            if let Some(rest) = a.strip_prefix("-c") {
+                if !rest.is_empty() {
+                    return Some(rest);
+                }
+            }
+        }
+        None
+    }
+
+    /// The same test as `is_rm_rf_root_or_home`, on a list of arguments.
+    fn rm_rf_root(program: &str, args: &[String]) -> bool {
+        if program != "rm" {
+            return false;
+        }
+        let (mut recursive, mut force, mut target) = (false, false, false);
+        for a in args {
+            if a.starts_with("--") {
+                recursive |= a == "--recursive";
+                force |= a == "--force";
+            } else if let Some(flags) = a.strip_prefix('-') {
+                recursive |= flags.contains(['r', 'R']);
+                force |= flags.contains('f');
+            } else {
+                target |= matches!(a.as_str(), "/" | "/*" | "~" | "~/" | "${HOME}" | "$HOME");
+            }
+        }
+        recursive && force && target
+    }
+
+    /// The programs and the guard result of the parser of today for one
+    /// segment, with the `bash -c` re-entry.
+    fn legacy_result(segment: &str, depth: usize, programs: &mut Vec<String>) -> bool {
+        let Some((program, args)) = crate::command_match::legacy_program(segment) else {
+            return false;
+        };
+        let mut guard = rm_rf_root(&program, &args);
+        if depth < crate::command_match::MAX_REENTRY_DEPTH {
+            if let Some(payload) = legacy_payload(&program, &args) {
+                guard |= legacy_result(payload, depth + 1, programs);
+            }
+        }
+        programs.push(program);
+        guard
+    }
+
+    /// A model of the real wrappers, for the oracle: sudo 1.9.16, coreutils
+    /// 9.7 (`env`, `nice`, `nohup`, `stdbuf`, `timeout`), the `command`
+    /// builtin of bash and opendoas 6.8. It gives each argument list that can
+    /// run. When the model is not sure, it gives more lists.
+    ///
+    /// The model is independent of the parser. A run of each failed oracle
+    /// line in a Debian 13 container gave no program and no `rm -rf /` that
+    /// the model does not give.
+    mod real {
+        /// Whether an option takes a value.
+        #[derive(Clone, Copy)]
+        enum Arg {
+            /// No value.
+            No,
+            /// A value, joined or in the next word.
+            Req,
+            /// Only a joined value.
+            Opt,
+        }
+        use Arg::*;
+
+        /// The name and the value of one option.
+        type Opt = (String, Option<String>);
+
+        /// The short and the long options of one program.
+        type Table = (&'static [(char, Arg)], &'static [(&'static str, Arg)]);
+
+        const TIMEOUT: Table = (
+            &[('k', Req), ('s', Req), ('f', No), ('p', No), ('v', No)],
+            &[
+                ("kill-after", Req),
+                ("signal", Req),
+                ("foreground", No),
+                ("preserve-status", No),
+                ("verbose", No),
+                ("help", No),
+                ("version", No),
+            ],
+        );
+        const NICE: Table = (
+            &[('n', Req)],
+            &[("adjustment", Req), ("help", No), ("version", No)],
+        );
+        const NOHUP: Table = (&[], &[("help", No), ("version", No)]);
+        const STDBUF: Table = (
+            &[('i', Req), ('o', Req), ('e', Req)],
+            &[
+                ("input", Req),
+                ("output", Req),
+                ("error", Req),
+                ("help", No),
+                ("version", No),
+            ],
+        );
+        const ENV: Table = (
+            &[
+                ('a', Req),
+                ('C', Req),
+                ('i', No),
+                ('S', Req),
+                ('u', Req),
+                ('v', No),
+                ('0', No),
+            ],
+            &[
+                ("argv0", Req),
+                ("chdir", Req),
+                ("ignore-environment", No),
+                ("null", No),
+                ("unset", Req),
+                ("debug", No),
+                ("split-string", Req),
+                ("block-signal", Opt),
+                ("default-signal", Opt),
+                ("ignore-signal", Opt),
+                ("list-signal-handling", No),
+                ("help", No),
+                ("version", No),
+            ],
+        );
+        const SUDO: Table = (
+            &[
+                ('A', No),
+                ('B', No),
+                ('b', No),
+                ('E', No),
+                ('e', No),
+                ('H', No),
+                ('i', No),
+                ('K', No),
+                ('k', No),
+                ('l', No),
+                ('N', No),
+                ('n', No),
+                ('P', No),
+                ('S', No),
+                ('s', No),
+                ('V', No),
+                ('v', No),
+                ('a', Req),
+                ('C', Req),
+                ('c', Req),
+                ('D', Req),
+                ('g', Req),
+                ('p', Req),
+                ('R', Req),
+                ('r', Req),
+                ('T', Req),
+                ('t', Req),
+                ('U', Req),
+                ('u', Req),
+                ('h', Opt),
+            ],
+            &[
+                ("askpass", No),
+                ("auth-type", Req),
+                ("background", No),
+                ("bell", No),
+                ("chdir", Req),
+                ("chroot", Req),
+                ("close-from", Req),
+                ("command-timeout", Req),
+                ("edit", No),
+                ("group", Req),
+                ("help", No),
+                ("host", Req),
+                ("list", No),
+                ("login", No),
+                ("login-class", Req),
+                ("no-update", No),
+                ("non-interactive", No),
+                ("other-user", Req),
+                ("preserve-env", Opt),
+                ("preserve-groups", No),
+                ("prompt", Req),
+                ("remove-timestamp", No),
+                ("reset-timestamp", No),
+                ("role", Req),
+                ("set-home", No),
+                ("shell", No),
+                ("stdin", No),
+                ("type", Req),
+                ("user", Req),
+                ("validate", No),
+                ("version", No),
+            ],
+        );
+        const DOAS: Table = (
+            &[
+                ('a', Req),
+                ('C', Req),
+                ('L', No),
+                ('n', No),
+                ('s', No),
+                ('u', Req),
+            ],
+            &[],
+        );
+
+        fn is_option(word: &str) -> bool {
+            word.starts_with('-') && word.len() > 1
+        }
+
+        fn has(opts: &[Opt], names: &[&str]) -> bool {
+            opts.iter().any(|(n, _)| names.contains(&n.as_str()))
+        }
+
+        /// GNU `getopt_long` for the option word `a[i]`. Gives the options of
+        /// the word and the index of the next word. `None` is a usage error.
+        fn read_word(t: &Table, a: &[String], i: usize) -> Option<(Vec<Opt>, usize)> {
+            let w = &a[i];
+            if let Some(long) = w.strip_prefix("--") {
+                let (name, value) = match long.split_once('=') {
+                    Some((n, v)) => (n, Some(v.to_string())),
+                    None => (long, None),
+                };
+                let mut hits = t.1.iter().filter(|(n, _)| n.starts_with(name));
+                let unique = match (hits.next(), hits.next()) {
+                    (Some(h), None) => Some(h),
+                    _ => None,
+                };
+                let &(n, arg) = t.1.iter().find(|(n, _)| *n == name).or(unique)?;
+                let n = n.to_string();
+                return match (arg, value) {
+                    (No, Some(_)) => None,
+                    (No, None) => Some((vec![(n, None)], i + 1)),
+                    (Opt, v) | (Req, v @ Some(_)) => Some((vec![(n, v)], i + 1)),
+                    (Req, None) => Some((vec![(n, Some(a.get(i + 1)?.clone()))], i + 2)),
+                };
+            }
+            let letters = &w[1..];
+            let mut opts = Vec::new();
+            let mut next = i + 1;
+            for (at, c) in letters.char_indices() {
+                let &(_, arg) = t.0.iter().find(|(s, _)| *s == c)?;
+                let rest = &letters[at + c.len_utf8()..];
+                match arg {
+                    No => opts.push((c.to_string(), None)),
+                    Opt => {
+                        opts.push((
+                            c.to_string(),
+                            Some(rest.to_string()).filter(|r| !r.is_empty()),
+                        ));
+                        break;
+                    }
+                    Req => {
+                        let value = if rest.is_empty() {
+                            next += 1;
+                            a.get(i + 1)?.clone()
+                        } else {
+                            rest.to_string()
+                        };
+                        opts.push((c.to_string(), Some(value)));
+                        break;
+                    }
+                }
+            }
+            Some((opts, next))
+        }
+
+        /// GNU `getopt_long` with `+`: it stops at the first word that is
+        /// not an option. Gives the options and the index of the first
+        /// remaining word. `None` is a usage error.
+        fn getopt(t: &Table, a: &[String]) -> Option<(Vec<Opt>, usize)> {
+            let mut opts = Vec::new();
+            let mut i = 0;
+            while i < a.len() {
+                if a[i] == "--" {
+                    return Some((opts, i + 1));
+                }
+                if !is_option(&a[i]) {
+                    break;
+                }
+                let (o, next) = read_word(t, a, i)?;
+                opts.extend(o);
+                i = next;
+            }
+            Some((opts, i))
+        }
+
+        fn is_duration(word: &str) -> bool {
+            let number = word.strip_suffix(['s', 'm', 'h', 'd']).unwrap_or(word);
+            number.parse::<f64>().is_ok()
+        }
+
+        fn is_int(word: &str) -> bool {
+            word.parse::<i64>().is_ok()
+        }
+
+        /// The argument lists that the wrapper `p` can run, or `None` if `p`
+        /// is not a wrapper.
+        fn wrapper(p: &str, a: &[String]) -> Option<Vec<Vec<String>>> {
+            let none = Some(Vec::new());
+            let help = ["help", "version"];
+            match p {
+                "timeout" => {
+                    // The duration and the program come after the options.
+                    let Some((opts, r)) = getopt(&TIMEOUT, a) else {
+                        return none;
+                    };
+                    let bad_value = opts.iter().any(|(n, v)| {
+                        let v = v.as_deref().unwrap_or("");
+                        match n.as_str() {
+                            "k" | "kill-after" => !is_duration(v),
+                            "s" | "signal" => {
+                                !is_int(v) && !matches!(v, "TERM" | "KILL" | "HUP" | "INT")
+                            }
+                            _ => false,
+                        }
+                    });
+                    if has(&opts, &help) || bad_value || a.len() < r + 2 || !is_duration(&a[r]) {
+                        return none;
+                    }
+                    Some(vec![a[r + 1..].to_vec()])
+                }
+                "nice" => {
+                    let Some((opts, r)) = getopt(&NICE, a) else {
+                        return none;
+                    };
+                    let bad_value = opts.iter().any(|(n, v)| {
+                        n != "help" && n != "version" && !is_int(v.as_deref().unwrap_or(""))
+                    });
+                    if has(&opts, &help) || bad_value || r >= a.len() {
+                        return none;
+                    }
+                    Some(vec![a[r..].to_vec()])
+                }
+                "nohup" => match getopt(&NOHUP, a) {
+                    Some((opts, r)) if opts.is_empty() && r < a.len() => {
+                        Some(vec![a[r..].to_vec()])
+                    }
+                    _ => none,
+                },
+                "stdbuf" => {
+                    let Some((opts, r)) = getopt(&STDBUF, a) else {
+                        return none;
+                    };
+                    let mode = |v: &str| {
+                        let digits = v
+                            .trim_end_matches('B')
+                            .trim_end_matches(|c: char| "kKMGTPEZY".contains(c));
+                        v == "L"
+                            || (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+                    };
+                    let bad_value = opts.iter().any(|(n, v)| {
+                        n != "help" && n != "version" && !mode(v.as_deref().unwrap_or(""))
+                    });
+                    if has(&opts, &help) || bad_value || r >= a.len() {
+                        return none;
+                    }
+                    Some(vec![a[r..].to_vec()])
+                }
+                "command" => {
+                    // The bash builtin: the options are `-p`, `-v` and `-V`.
+                    let mut i = 0;
+                    let mut print = false;
+                    while let Some(w) = a.get(i) {
+                        if w == "--" {
+                            i += 1;
+                            break;
+                        }
+                        if !is_option(w) {
+                            break;
+                        }
+                        if w.starts_with("--") || !w[1..].chars().all(|c| "pvV".contains(c)) {
+                            return none;
+                        }
+                        print |= w.contains(['v', 'V']);
+                        i += 1;
+                    }
+                    if print || i >= a.len() {
+                        return none;
+                    }
+                    Some(vec![a[i..].to_vec()])
+                }
+                "env" => Some(env(a)),
+                "sudo" => Some(sudo(a)),
+                "doas" => match getopt(&DOAS, a) {
+                    Some((opts, r)) if !has(&opts, &["C", "L"]) && r < a.len() => {
+                        Some(vec![a[r..].to_vec()])
+                    }
+                    _ => none,
+                },
+                _ => None,
+            }
+        }
+
+        /// `env`: the value of `-S` is split and read again as options. The
+        /// assignments come after the options. The value of `-a` is the `$0`
+        /// of the program, and a multi-call binary runs as that name.
+        fn env(args: &[String]) -> Vec<Vec<String>> {
+            let mut a = args.to_vec();
+            let mut i = 0;
+            let mut argv0 = None;
+            let mut splits = 0;
+            while i < a.len() {
+                if a[i] == "--" {
+                    i += 1;
+                    break;
+                }
+                if !is_option(&a[i]) {
+                    break;
+                }
+                let Some((opts, next)) = read_word(&ENV, &a, i) else {
+                    return Vec::new();
+                };
+                if has(
+                    &opts,
+                    &["help", "version", "list-signal-handling", "0", "null"],
+                ) {
+                    return Vec::new();
+                }
+                i = next;
+                for (n, v) in opts {
+                    match n.as_str() {
+                        "a" | "argv0" => argv0 = v,
+                        "S" | "split-string" => {
+                            splits += 1;
+                            if splits > 8 {
+                                return Vec::new();
+                            }
+                            let value = v.unwrap_or_default();
+                            let mut b: Vec<String> =
+                                value.split_whitespace().map(String::from).collect();
+                            b.extend_from_slice(&a[i..]);
+                            a = b;
+                            i = 0;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            while a.get(i).is_some_and(|w| w.contains('=')) {
+                i += 1;
+            }
+            if i >= a.len() {
+                return Vec::new();
+            }
+            let mut out = vec![a[i..].to_vec()];
+            if let Some(name) = argv0 {
+                let mut run = vec![name];
+                run.extend_from_slice(&a[i + 1..]);
+                out.push(run);
+            }
+            out
+        }
+
+        /// `sudo` reads an assignment between the options and continues
+        /// with the options. `-h` with no joined value is a help request, or
+        /// it takes the next word as the remote host.
+        fn sudo_walk(
+            a: &[String],
+            mut i: usize,
+            mut opts: Vec<Opt>,
+            out: &mut Vec<(Vec<Opt>, usize)>,
+        ) {
+            while i < a.len() {
+                let w = &a[i];
+                if w == "--" {
+                    out.push((opts, i + 1));
+                    return;
+                }
+                if is_option(w) {
+                    let Some((o, next)) = read_word(&SUDO, a, i) else {
+                        return;
+                    };
+                    let bare_h = !w.starts_with("--")
+                        && o.last().is_some_and(|(n, v)| n == "h" && v.is_none());
+                    opts.extend(o);
+                    if bare_h {
+                        if let Some(host) = a.get(next).filter(|h| !h.starts_with('-')) {
+                            let mut with_host = opts.clone();
+                            with_host.push(("host".to_string(), Some(host.clone())));
+                            sudo_walk(a, next + 1, with_host, out);
+                        }
+                    }
+                    i = next;
+                } else if w.contains('=') && !w.starts_with('/') {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            out.push((opts, i));
+        }
+
+        /// `sudo`: some modes run no program. With `-s` or `-i`, sudo joins
+        /// the words into one shell command, so an empty word adds nothing.
+        fn sudo(a: &[String]) -> Vec<Vec<String>> {
+            let mut outcomes = Vec::new();
+            sudo_walk(a, 0, Vec::new(), &mut outcomes);
+            let no_run = [
+                "e",
+                "edit",
+                "l",
+                "list",
+                "V",
+                "version",
+                "v",
+                "validate",
+                "K",
+                "remove-timestamp",
+                "help",
+            ];
+            let mut out = Vec::new();
+            for (opts, r) in outcomes {
+                if has(&opts, &no_run) || r >= a.len() {
+                    continue;
+                }
+                let rest = a[r..].to_vec();
+                if has(&opts, &["s", "shell", "i", "login"]) {
+                    let words: Vec<String> =
+                        rest.iter().filter(|w| !w.is_empty()).cloned().collect();
+                    if !words.is_empty() && words.len() != rest.len() {
+                        out.push(words);
+                    }
+                }
+                out.push(rest);
+            }
+            out
+        }
+
+        /// The command strings that a shell can run: the word after each
+        /// `-c`, and the first word that is not an option when an option
+        /// word holds `c`.
+        fn shell_payloads(a: &[String]) -> Vec<&str> {
+            let mut out = Vec::new();
+            for (i, w) in a.iter().enumerate() {
+                if w == "-c" {
+                    out.extend(a.get(i + 1).map(String::as_str));
+                } else if let Some(rest) = w.strip_prefix("-c").filter(|r| !r.is_empty()) {
+                    out.push(rest);
+                }
+            }
+            let mut c_option = false;
+            for w in a {
+                if w == "--" {
+                    continue;
+                }
+                if is_option(w) {
+                    c_option |= !w.starts_with("--") && w.contains('c');
+                    continue;
+                }
+                if c_option {
+                    out.push(w.as_str());
+                }
+                break;
+            }
+            out
+        }
+
+        /// Add to `out` each argument list that can run for `argv`, also
+        /// `argv` itself.
+        pub(super) fn runs(argv: &[String], depth: usize, out: &mut Vec<Vec<String>>) {
+            let Some(p) = argv.first() else {
+                return;
+            };
+            out.push(argv.to_vec());
+            if depth > 8 {
+                return;
+            }
+            if let Some(next) = wrapper(p, &argv[1..]) {
+                for run in next {
+                    runs(&run, depth + 1, out);
+                }
+            } else if ["bash", "sh", "zsh", "dash"].contains(&p.as_str()) {
+                for payload in shell_payloads(&argv[1..]) {
+                    let words: Vec<String> = payload
+                        .split_whitespace()
+                        .skip_while(|w| {
+                            w.split_once('=').is_some_and(|(n, _)| {
+                                !n.is_empty()
+                                    && n.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
+                            })
+                        })
+                        .map(String::from)
+                        .collect();
+                    runs(&words, depth + 1, out);
+                }
+            }
+        }
+    }
+
+    /// The two gaps that the first run of the oracle found. The walk now
+    /// closes them.
+    ///
+    /// - A program name that starts with `-`. `env` reads no option after
+    ///   an assignment, and `timeout` reads no option after the duration.
+    /// - A value of `env -S` that starts with `-`. `env` splits the value
+    ///   and reads the parts as options again.
+    #[test]
+    fn closed_gaps_of_the_wrapper_walk() {
+        use crate::command_match::command_names;
+        let has = |line: &str, name: &str| command_names(line).iter().any(|n| n == name);
+        assert!(has("env FOO=1 -x", "-x"));
+        assert!(has("timeout 5 -k 1 rm", "-k"));
+        assert!(has("timeout 5 -k 1 rm", "rm"));
+        assert!(has("env -S -u 5s rm", "rm"));
+        // The real `env` runs `rm -rf /` for this line.
+        assert!(guard_matches("env -S -u x rm -rf /"));
+        assert!(guard_matches("env -S '-u x' rm -rf /"));
+    }
+
+    /// With `-s` or `-i`, sudo stops its options at the first operand, also
+    /// at an empty word. It joins the operands into one shell command, so
+    /// the empty word adds nothing and the shell runs `-u`. A run of
+    /// `sudo -s '' -u` in a Debian 13 container ran `-u`.
+    #[test]
+    fn sudo_shell_reads_no_option_after_an_empty_word() {
+        use crate::command_match::command_names;
+        let names = command_names("sudo -s '' -u");
+        assert!(names.iter().any(|n| n == "-u"), "names: {names:?}");
+    }
+
+    /// The result of the oracle for the lines of one wrapper.
+    #[derive(Default)]
+    struct OracleCount {
+        checked: usize,
+        exceptions: usize,
+        failures: Vec<String>,
+    }
+
+    /// Check each oracle line that starts with the wrapper `w`.
+    fn oracle_lines(w: &str) -> OracleCount {
+        let mut count = OracleCount::default();
+        let OracleCount {
+            checked,
+            exceptions,
+            failures,
+        } = &mut count;
+        let mut line = String::new();
+        let n = ORACLE_WORDS.len();
+        for a in 0..n {
+            for b in 0..n {
+                for c in 0..n {
+                    for d in 0..n {
+                        let idx = [a, b, c, d];
+                        // Entry 0 (no word) only ends a line. This
+                        // removes the lines that are the same.
+                        if idx.windows(2).any(|p| p[0] == 0 && p[1] != 0) {
+                            continue;
+                        }
+                        line.clear();
+                        line.push_str(w);
+                        for &i in idx.iter().filter(|&&i| i != 0) {
+                            line.push(' ');
+                            line.push_str(ORACLE_WORDS[i].0);
+                        }
+                        *checked += 1;
+                        let mut programs = Vec::new();
+                        let guard = legacy_result(&line, 0, &mut programs);
+                        let names = crate::command_match::command_names(&line);
+                        let lost_programs: Vec<&String> =
+                            programs.iter().filter(|p| !names.contains(p)).collect();
+                        let lost_guard = guard && !guard_matches(&line);
+                        if lost_programs.is_empty() && !lost_guard {
+                            continue;
+                        }
+                        // Compare with the model of the real wrappers.
+                        let values: Vec<String> = std::iter::once(w.to_string())
+                            .chain(
+                                idx.iter()
+                                    .filter(|&&i| i != 0)
+                                    .map(|&i| ORACLE_WORDS[i].1.to_string()),
+                            )
+                            .collect();
+                        let mut runs = Vec::new();
+                        real::runs(&values, 0, &mut runs);
+                        let mut lost: Vec<String> = lost_programs
+                            .iter()
+                            .filter(|p| runs.iter().any(|r| r[0] == ***p))
+                            .map(|p| format!("program {p:?}"))
+                            .collect();
+                        if lost_guard && runs.iter().any(|r| rm_rf_root(&r[0], &r[1..])) {
+                            lost.push("the guard match".to_string());
+                        }
+                        if lost.is_empty() {
+                            // The real wrappers do not run the program
+                            // of today: a usage error, an option value,
+                            // or a mode that runs no program.
+                            *exceptions += 1;
+                            continue;
+                        }
+                        for what in lost {
+                            failures.push(format!("{line:?}: lost {what}, names {names:?}"));
+                        }
+                    }
+                }
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn no_match_of_today_is_lost() {
+        let start = std::time::Instant::now();
+        let wrappers = [
+            "timeout", "nice", "nohup", "stdbuf", "env", "command", "sudo", "doas",
+        ];
+        // One thread for each wrapper keeps the time of a debug build low.
+        let counts: Vec<OracleCount> = std::thread::scope(|scope| {
+            let handles: Vec<_> = wrappers
+                .iter()
+                .map(|w| scope.spawn(move || oracle_lines(w)))
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        // The reviewed number of lines and of exceptions for each wrapper.
+        // An exception is a lost result of today that `real` does not run.
+        // A change to the parser or to `real` that moves a line into or out
+        // of the exceptions changes a count here. Then review the moved
+        // lines and update this table.
+        const EXPECTED: [(&str, usize, usize); 8] = [
+            ("timeout", 475_255, 37_503),
+            ("nice", 475_255, 25_353),
+            ("nohup", 475_255, 25_876),
+            ("stdbuf", 475_255, 25_876),
+            ("env", 475_255, 2_266),
+            ("command", 475_255, 25_876),
+            ("sudo", 475_255, 50_059),
+            ("doas", 475_255, 30_289),
+        ];
+        let mut changed = Vec::new();
+        let mut total = OracleCount::default();
+        for ((w, c), (ew, lines, exc)) in wrappers.iter().zip(counts).zip(EXPECTED) {
+            assert_eq!(*w, ew, "the order of EXPECTED");
+            if (c.checked, c.exceptions) != (lines, exc) {
+                changed.push(format!(
+                    "{w}: {} lines, {} exceptions (expected {lines}, {exc})",
+                    c.checked, c.exceptions
+                ));
+            }
+            total.checked += c.checked;
+            total.exceptions += c.exceptions;
+            total.failures.extend(c.failures);
+        }
+        let OracleCount {
+            checked,
+            exceptions,
+            failures,
+        } = total;
+        eprintln!(
+            "oracle: {checked} lines, {exceptions} exceptions, {} failures, {:?}",
+            failures.len(),
+            start.elapsed()
+        );
+        assert!(
+            failures.is_empty(),
+            "{} failures:\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
+        assert!(
+            changed.is_empty(),
+            "the oracle counts changed; review the moved lines:\n{}",
+            changed.join("\n")
+        );
     }
 }

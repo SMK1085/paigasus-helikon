@@ -143,13 +143,19 @@ The default action for a matched rule is `Ask`, which **resolves to Deny when no
 
 1. Joins a line that ends with `\` to the next line.
 2. Splits the command string on `&&`, `||`, `;`, `|`, `|&`, `&`, and newlines.
-3. Strips fixed wrappers — `timeout`, `nice`, `nohup`, `stdbuf`, `env`, `command`, `sudo`, `doas` — and their flags.
+3. Strips fixed wrappers — `timeout`, `nice`, `nohup`, `stdbuf`, `env`, `command`, `sudo`, `doas` — and their options. The matcher reads the options of each wrapper, with their values and the duration of `timeout`. When a word can be an option value or the program, the matcher gives both.
 4. Unquotes the program token.
 5. Follows `bash -c '…'` / `sh -c '…'` re-entry to a bounded depth.
 
 As a result, `echo ok && rm -rf .`, `sudo rm -rf /`, and `bash -c 'rm -rf /'` are all caught by a single `DenyRule::bash_command("rm")`.
 
 A deny rule also matches each wrapper that the matcher removes. `DenyRule::bash_command("sudo")` matches `sudo -s` and `sudo rm x`. A rule for `env` or `timeout` also blocks `env FOO=1 make` or `timeout 5 make`. A segment with only a wrapper, such as `sudo -s`, has the last wrapper as its program. A host with its own deny check can call `command_match::command_names`. It returns the removed wrappers and the programs of each sub-command.
+
+Sometimes the matcher cannot know if a word is an option value or the program. For example, an unknown wrapper option can take the next word as its value, or not. Then the segment has more than one possible program. A deny rule or a guard matches if **one** possible program matches. An allow rule matches only if **all** possible programs match. Some examples:
+
+- `timeout 5s rm -rf /` has one program, `rm`. The guard and a deny rule for `rm` match it.
+- `sudo -h host rm x` has the possible programs `sudo`, `host` and `rm`, because `-h` is not a known option. A deny rule for `rm` matches it.
+- `env -S 'sh -c id' echo` has the possible programs `sh`, `id` and `echo`. An allow rule for `echo` does not match it.
 
 `BashTool`'s own `deny_commands`/`allow_commands` lists use the same matcher, with a defined composition rule:
 
@@ -333,9 +339,12 @@ let ctx = RunContext::ephemeral(())
 
 The v1 Bash guard and deny-matching are pragmatic, not based on a full POSIX shell parser. Known limitations:
 
-- **Command substitution is not parsed.** Program names and arguments inside `$(…)`, backticks or a subshell are not reliably resolved, so `$(rm -rf /)` is not matched. The guard checks redirect targets there only when the substitution is not in double quotes: `$(echo x > /etc/passwd)` is matched, `"$(echo x > /etc/passwd)"` is not. The guard also checks the arguments of `tee`, `dd of=` and `rm` in a substitution or subshell, on two conditions: the command is not the first one in it, and the substitution is not in double quotes. `(cd x; rm -rf /)` is matched. `$(rm -rf /)` and `( rm -rf / )` are not matched. The output of a substitution is not known, so `> $(echo /etc/passwd)` is not matched. Text joined to a substitution that has a redirect can ask for approval without need, for example `cd $(git rev-parse --show-toplevel 2>/dev/null)/src`.
+- **Command substitution is not parsed.** Program names and arguments inside `$(…)`, backticks or a subshell are not reliably resolved, so `$(rm -rf /)` is not matched. The guard checks redirect targets there only when the substitution is not in double quotes: `$(echo x > /etc/passwd)` is matched, `"$(echo x > /etc/passwd)"` is not. The guard also checks the arguments of `tee`, `dd of=` and `rm` in a substitution or subshell, on two conditions: the command is not the first one in it, and the substitution is not in double quotes. `(cd x; rm -rf /)` is matched. `$(rm -rf /)` and `( rm -rf / )` are not matched. The output of a substitution is not known, so `> $(echo /etc/passwd)` is not matched. Text joined to a substitution that has a redirect can ask for approval without need, for example `cd $(git rev-parse --show-toplevel 2>/dev/null)/src`. An allow rule for `echo` also allows `echo $(env)`, because the program in the substitution is not read. See SMA-977.
 - **Names with a path** are not matched by a rule for the plain name. A rule for `sudo` does not match `/usr/bin/sudo`.
-- **Some wrapper option values are read as the program.** Examples are `sudo -sp echo`, `sudo --user root rm x` and `timeout 5s rm -rf /`. An allow rule for `echo` can allow `sudo -sp echo`. A deny rule or guard for `rm` can miss the other two. The program in `env -S '…'` is not read, so an allow rule for `echo` also allows `env -S 'sh -c id' echo`.
+- **The value of `env -S` is split only at spaces and tabs.** The matcher does not read its quotes, escapes or variables. A wrapper in the value is read as the program, so the guard does not match `env -S 'sudo rm -rf /'`. See SMA-984.
+- **An unknown wrapper option gives extra possible programs.** So a deny rule can match without need: a rule for `rm` matches `sudo -h host rm`. A `BashTool` allow list then also needs the wrapper. An empty word has the same effect: `nice '' -n 5 rm` also gives the program `-n`.
+- **A program name that starts with `-` can be read as an option.** Where a wrapper reads options, the matcher reads such a name as an option. After an `env` assignment or the `timeout` duration, `resolve_all` and the rules also give the name as a program. But `resolve_command` reads it as an option. For example, `timeout 5 -k 1 echo` runs the program `-k`, and `resolve_command` gives `echo`. This applies only to a program with such a name. After `--`, all the rules give such a name as a program. But the matcher reads a lone `-` as a flag. getopt reads it as an operand, so `sudo - echo` can run the program `-`. An allow rule for `echo` allows this command.
+- **An entry of `resolve_all` can have no arguments and no redirects.** This occurs for an extra possible program, also when the command has arguments.
 - **`find -exec`/`find -delete`, `xargs`, and `eval`** are not followed into their arguments; only the top-level program name is matched.
 - **Variable-indirect command strings** (`eval "$VAR"`, `$CMD arg`) are not resolved — the matcher sees literal pre-expansion tokens.
 - **Shell-expanded globs and variables** in the command string are not expanded before matching.
