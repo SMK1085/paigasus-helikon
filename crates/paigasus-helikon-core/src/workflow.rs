@@ -291,13 +291,15 @@ where
 /// the floor until the last result of the tool calls of that response. The
 /// events of the other branches wait in a queue, token deltas included. They
 /// come out when the floor is free. So the live output of a branch can wait
-/// while another branch holds the floor. A nested `ParallelAgent` can hold the
-/// floor of the outer agent for longer. It swallows the `RunCompleted` of an
-/// inner branch that ends with text only, so the outer floor stays held until
-/// the inner agent yields its next event. Outside a response, the deltas of
-/// two branches can still interleave. The agent does not promise one block of
-/// events for each branch. Every event of a branch comes out in the order of
-/// that branch.
+/// while another branch holds the floor.
+///
+/// A nested `ParallelAgent` can hold the floor of the outer agent for longer.
+/// It swallows the `RunCompleted` of an inner branch that ends with text only.
+/// The outer floor then stays held until the inner agent yields its next event.
+/// Outside a response, the deltas of two branches can still interleave. The
+/// agent does not promise one block of
+/// events for each branch. The events of a branch that come out keep the order
+/// of that branch.
 ///
 /// **Bookkeeping on arrival.** The agent writes `state[key]` and calls the
 /// `OnSubagentStop` hook when the branch ends, not when its events reach the
@@ -316,12 +318,16 @@ where
 /// of the `ParallelAgent`. A host must not make the progress of a tool wait
 /// for a stream event of a sibling branch.
 ///
-/// **Cancel.** A cancel stops the next child from starting. The agent then
-/// flushes the queued events of the other branches and closes each open round
-/// with synthetic results. It then ends with no terminal event. A cancel can
-/// skip `OnSubagentStop`. The hook whose call the cancel interrupted is not
-/// called again. A hook that had not started fires after the flush, as far as
-/// it can.
+/// **Cancel.** A cancel during the start of the branches stops the next branch
+/// from starting. There is nothing to flush then. A cancel while the agent
+/// merges the branch events flushes the queued events of the other branches. The
+/// agent also closes each open round with synthetic results. Then it ends with
+/// no terminal event. If every branch already ended during the flush, the agent
+/// ends as usual, with the aggregate output and `RunCompleted`.
+///
+/// A cancel can skip `OnSubagentStop`. The hook that the cancel interrupts is
+/// not called again. A hook that had not started fires after the flush, if the
+/// host still polls the stream.
 ///
 /// After the last branch's terminal event, the agent emits its own `RunCompleted`.
 /// A cancel after that point does not change the result, because no check comes

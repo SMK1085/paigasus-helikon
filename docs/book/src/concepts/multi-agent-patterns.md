@@ -210,7 +210,9 @@ each branch together. One branch at a time holds the floor. It takes the floor
 with the first event of a model response. It keeps the floor until the last
 result of its tool calls. The events of the other branches wait, token deltas
 included. So the live output of a branch can wait while another branch holds the
-floor. Outside a response, the deltas of two branches can still interleave. A
+floor.
+
+Outside a response, the deltas of two branches can still interleave. A
 branch that ends with an open tool call gets a synthetic result in the stream.
 On a cancel, the agent flushes the queued events and closes each open round,
 then ends with no terminal event. A host must not make tool progress wait on a

@@ -48,6 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only in the stored log.
 - On a cancel, `ParallelAgent` now flushes the queued events of the other
   branches and closes each open round. A cancel can skip `OnSubagentStop`.
+  The hook that a cancel interrupts is not called again. Hooks that had not
+  started fire after the flush, best-effort.
 - A host must not make tool progress wait on a stream event of a sibling
   branch. All branches run in the one task that polls the stream.
 - Sessions that were stored before this change keep their old shape.
