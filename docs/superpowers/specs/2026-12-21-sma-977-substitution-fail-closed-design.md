@@ -200,13 +200,14 @@ any reading. It says to use an allow rule, a guard or a sandbox when this matter
 
 ### Release
 
-`paigasus-helikon-tools` uses a new `core` function, so this PR hand-bumps `core`
-(0.9.8 to 0.9.9 if the registry still has 0.9.8: its `Cargo.toml`, the
-`[workspace.dependencies]` pin and its CHANGELOG) and the facade (0.14.3 to 0.14.4:
-version, self-pin and CHANGELOG), as CLAUDE.md requires. The core and tools CHANGELOG
+No hand bump. `paigasus-helikon-tools` is already released, and this PR changes files
+in `paigasus-helikon-core`. So release-plz bumps core, tools and the facade in one
+release PR and publishes core first. A hand bump of core would stop the facade cascade
+(CLAUDE.md, "Caveat 2"; the SMA-418 precedent, PR #80; SMA-971 did the same). The
+change adds entries under `## [Unreleased]` in the core and tools CHANGELOGs. These
 entries say that in `DontAsk` mode, a line that an allow rule allowed before can now be
-denied. Just before the merge, check `main` and any open `chore: release` PR again,
-because a parallel release can take the same version.
+denied. (Corrected on 2026-12-21 during planning. The first version of this section
+asked for a hand bump.)
 
 ## Tests
 
