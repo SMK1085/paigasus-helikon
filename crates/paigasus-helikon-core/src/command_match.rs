@@ -343,7 +343,9 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 ///
 /// The function also gives `None` for a shell (`bash`, `sh`, `dash` or `zsh`)
 /// that has no `-c` payload, because the shell then reads a script file or
-/// stdin. It gives `None` when a payload starts with `-` or `+`, when a `c` is
+/// stdin. The same is true for a shell with a script word, a `--` word or an
+/// `-i` option before the `-c` word. A shell or one of the words above,
+/// written as a path such as `/bin/bash`, also gives `None`. It gives `None` when a payload starts with `-` or `+`, when a `c` is
 /// in an option cluster such as `-lc`, and when shell `-c` payloads are nested
 /// deeper than [`MAX_REENTRY_DEPTH`]. The text checks read the text also with
 /// each line continuation (`\` and then a newline) removed.
@@ -415,15 +417,21 @@ fn resolve_for_allow_at(text: &str, depth: usize) -> Option<Vec<ResolvedCommand>
                 Some(p) if p.starts_with(['-', '+']) => return None,
                 Some(_) => {}
             }
+            if shell_reads_a_file_first(&cmd.args) {
+                return None;
+            }
             if texts.iter().any(|t| has_c_option_cluster(t)) {
                 return None;
             }
         }
     }
-    if command_names(text)
-        .iter()
-        .any(|n| COMMAND_HIDERS.contains(&n.as_str()))
-    {
+    // A path such as `/bin/bash` or `/usr/bin/time` is the same program, but
+    // `resolve_all` does not follow the payload of a path shell.
+    if command_names(text).iter().any(|n| {
+        let base = n.rsplit('/').next().unwrap_or(n);
+        COMMAND_HIDERS.contains(&n.as_str())
+            || (n.contains('/') && (SHELLS.contains(&base) || COMMAND_HIDERS.contains(&base)))
+    }) {
         return None;
     }
     // `resolve_all` follows payloads only to `MAX_REENTRY_DEPTH`, so check each
@@ -435,6 +443,42 @@ fn resolve_for_allow_at(text: &str, depth: usize) -> Option<Vec<ResolvedCommand>
         }
     }
     Some(cmds)
+}
+
+/// Shell options whose value is the next word.
+const SHELL_VALUE_OPTIONS: &[&str] = &["-O", "+O", "-o", "+o", "--rcfile", "--init-file"];
+
+/// Whether a shell can read a file before its `-c` payload.
+///
+/// The shell reads a word that is not an option, before the `-c` word, as a
+/// script file. A `--` word ends the options. A `-` option cluster with `i`
+/// makes the shell interactive, and then it reads an rc file. Each of these is
+/// a hit. The value words of the options in `SHELL_VALUE_OPTIONS` are skipped.
+fn shell_reads_a_file_first(args: &[String]) -> bool {
+    let mut it = args.iter().map(String::as_str);
+    while let Some(w) = it.next() {
+        if w.starts_with("-c") {
+            return false;
+        }
+        if w == "--" {
+            return true;
+        }
+        if SHELL_VALUE_OPTIONS.contains(&w) {
+            it.next();
+            continue;
+        }
+        if w.starts_with("--") || w.starts_with('+') {
+            continue;
+        }
+        if w.starts_with('-') {
+            if w.contains('i') {
+                return true;
+            }
+            continue;
+        }
+        return true;
+    }
+    true
 }
 
 /// Whether a line with the program `printf`, `test`, `[` or `unset` can give
@@ -2048,6 +2092,50 @@ mod resolve_tests {
             assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
         }
         assert!(resolve_for_allow("bash -c 'echo x'").is_some());
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_a_shell_or_a_hider_written_as_a_path() {
+        for line in [
+            "/bin/bash -c 'echo $(touch c)'",
+            "/usr/bin/bash -c 'read a[1]'",
+            "sudo /bin/sh -c 'echo $(touch c)'",
+            "/bin/bash script.sh",
+            "/usr/bin/time touch c",
+            "/usr/bin/env x",
+            "./bash -c 'echo x'",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+        }
+        assert!(resolve_for_allow("/bin/ls x").is_some());
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_a_script_before_the_c_word() {
+        for line in [
+            "bash script.sh -c 'echo x'",
+            "bash f -c x",
+            "bash -e f -c x",
+            "sh f -c x",
+            "bash -- f -c x",
+            "bash -- -c x",
+            "sudo -u x bash f -c x",
+            // `-i` reads the rc file, also an `--rcfile` file.
+            "bash --rcfile f -i -c true",
+            "bash -i -c true",
+            "bash -ei -c true",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+        }
+        for line in [
+            "bash -O extglob -c 'echo x'",
+            "bash -o pipefail -c 'echo x'",
+            "bash +O extglob -c 'echo x'",
+            "bash -e -c 'echo x'",
+        ] {
+            let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
+            assert_eq!(got, resolve_all(line), "{line:?}");
+        }
     }
 }
 
