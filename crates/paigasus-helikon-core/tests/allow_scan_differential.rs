@@ -1,28 +1,33 @@
 //! Differential test of `resolve_for_allow` against real shells (SMA-977).
 //!
-//! Each line runs in a real shell, in a fresh temporary directory. When the
-//! shell makes the canary file `c`, the line ran `touch c`. Then the allow
-//! check must not let the line pass with a list that does not show that
-//! command.
+//! Each line runs in a real shell, in a fresh temporary directory. A canary
+//! `touch` command makes a file whose name starts with `c`. After the shell
+//! and all its children end, the test lists the canary files.
 //!
-//! For a seeded line, the parser never reads the `touch c` command, so the
-//! check must give `None`. For a generated line, `touch c` can be a plain
-//! command that the parser reads. Then a `Some` list that has `touch c` is
-//! correct. Any other `Some` is a missed hit.
+//! For a seeded line, the parser never reads the canary command, so each made
+//! file needs a `None` result. A generated line gives each canary its own name
+//! (`c1`, `c2`, ...), because a plain `touch c1` and a hidden `$(touch c2)` can
+//! be on the same line. Then a `None` result is always correct. A `Some` list
+//! is correct only when, for each made file, it has a `touch` entry with that
+//! file name as an argument. Any other `Some` is a missed hit.
 
 #![cfg(unix)]
 
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use paigasus_helikon_core::command_match::{resolve_for_allow, ResolvedCommand};
 
-/// The time limit for one shell run.
+/// The time limit for one shell run, and again for its children after the
+/// shell ends.
 const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The program that checks and stops a process group.
+const KILL: &str = "/bin/kill";
 
 /// The number of generated lines.
 const GENERATED_COUNT: usize = 3_000;
@@ -32,7 +37,13 @@ const SEED: u64 = 0x5DEE_CE66_D977_0001;
 
 /// Lines from the spec probe, the spec challenge and the task reviews. Each
 /// line runs the canary `touch c` only through a form that the parser does
-/// not read.
+/// not read, so each line must give `None`.
+///
+/// Some of these lines are deliberate over-reports, for example `time touch c`
+/// and `coproc touch c`: the shell runs the command after a keyword, and the
+/// parser of this version does not read it. A later parser that reads such a
+/// command must move the line out of this list, because then a `Some` list
+/// that shows `touch c` is correct.
 const SEEDED: &[&str] = &[
     "echo $(touch c)",
     "echo `touch c`",
@@ -91,10 +102,32 @@ const SEEDED: &[&str] = &[
     r"printf -vRANDOM 'a\x5b\x24\x28touch c\x29]'",
 ];
 
-/// The tokens of the generated lines.
+/// Seeded lines that run the canary only in a shell that a host can lack, with
+/// that shell. Each other seeded line must run the canary in at least one shell
+/// that the host has.
+const NEEDS_SHELL: &[(&str, &str)] = &[
+    // zsh reads `$a[x]` as a subscript; bash and dash read it as `$a` and the
+    // text `[x]`. Linux CI has no zsh.
+    ("x='a[$(touch c)]'; a=(1 2); echo $a[x]", "zsh"),
+];
+
+/// The plain tokens of the generated lines.
 const TOKENS: &[&str] = &[
     "$", "'", "\"", "\\", "\n", "#", "(", ")", "{", "}", "[", "]", "<", ">", "|", ";", "&", "`",
-    " ", "x", "a[x]", "=", "touch c",
+    " ", "x", "a[x]", "=",
+];
+
+/// The canary forms of the generated lines. `{}` is the canary file name. The
+/// forms other than the plain one put the canary into a form that the parser
+/// does not read, so that the generated lines reach those forms often.
+const CANARY_FORMS: &[&str] = &[
+    "touch {}",
+    "touch {}",
+    "$(touch {})",
+    "`touch {}`",
+    "<(touch {})",
+    "\"$(touch {})\"",
+    "${x:-$(touch {})}",
 ];
 
 /// A shell: a display name and the command words before the line.
@@ -119,7 +152,7 @@ fn is_executable(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// The shells on this host, from the list of the brief. `with_zsh` adds zsh.
+/// The shells in `names` that the host has.
 fn shells(names: &[&'static str]) -> Vec<Shell> {
     let mut found = Vec::new();
     for &name in names {
@@ -140,9 +173,38 @@ fn shells(names: &[&'static str]) -> Vec<Shell> {
     found
 }
 
-/// Run `line` in `shell` in a fresh temporary directory. Give whether the
-/// shell made the canary file `c`.
-fn runs_canary(shell: &[String], line: &str) -> bool {
+/// Give whether the process group `pgid` has a process.
+fn group_alive(pgid: u32) -> bool {
+    Command::new(KILL)
+        .args(["-0", "--", &format!("-{pgid}")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("run /bin/kill")
+        .success()
+}
+
+/// Stop each process in the process group `pgid`.
+fn kill_group(pgid: u32) {
+    let _ = Command::new(KILL)
+        .args(["-KILL", "--", &format!("-{pgid}")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("run /bin/kill");
+}
+
+/// The result of one shell run.
+struct Run {
+    /// The canary files that the run made: the files whose name starts with `c`.
+    made: Vec<String>,
+    /// Whether the shell or one of its children hit the time limit.
+    timed_out: bool,
+}
+
+/// Run `line` in `shell` in a fresh temporary directory, wait until the shell
+/// and each of its children end, and list the canary files.
+fn run_line(shell: &[String], line: &str) -> Run {
     let dir = tempfile::tempdir().expect("make a temporary directory");
     let mut child = Command::new(&shell[0])
         .args(&shell[1..])
@@ -153,35 +215,50 @@ fn runs_canary(shell: &[String], line: &str) -> bool {
         .stderr(Stdio::null())
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
-        // A new process group, so that a timeout stops the children too.
+        // A new process group, so that the test can wait for the children and
+        // stop them. The group id is the shell's process id.
         .process_group(0)
         .spawn()
         .expect("start the shell");
+    let pgid = child.id();
+    let mut timed_out = false;
     let start = Instant::now();
     loop {
-        match child.try_wait().expect("wait for the shell") {
-            Some(_) => break,
-            None if start.elapsed() >= TIMEOUT => {
-                // Stop the whole process group, then the shell itself.
-                let _ = Command::new("/bin/kill")
-                    .args(["-KILL", &format!("-{}", child.id())])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-                let _ = child.kill();
-                let _ = child.wait();
-                break;
-            }
-            None => std::thread::sleep(Duration::from_millis(2)),
+        if child.try_wait().expect("wait for the shell").is_some() {
+            break;
         }
+        if start.elapsed() >= TIMEOUT {
+            timed_out = true;
+            kill_group(pgid);
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
     }
-    dir.path().join("c").exists()
+    // A child in the background, as in `touch c &`, can still run.
+    let start = Instant::now();
+    while group_alive(pgid) {
+        if start.elapsed() >= TIMEOUT {
+            timed_out = true;
+            kill_group(pgid);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let mut made: Vec<String> = std::fs::read_dir(dir.path())
+        .expect("read the temporary directory")
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|name| name.starts_with('c'))
+        .collect();
+    made.sort();
+    Run { made, timed_out }
 }
 
-/// Give whether the parser read the canary command `touch c`.
-fn reads_canary(cmds: &[ResolvedCommand]) -> bool {
+/// Give whether `cmds` has a `touch` entry with the argument `name`.
+fn reports_touch(cmds: &[ResolvedCommand], name: &str) -> bool {
     cmds.iter()
-        .any(|c| c.program == "touch" && c.args.iter().any(|a| a == "c"))
+        .any(|c| c.program == "touch" && c.args.iter().any(|a| a == name))
 }
 
 /// A small xorshift generator, so that the test needs no new dependency.
@@ -202,30 +279,68 @@ impl XorShift {
     }
 }
 
-/// Make the generated corpus: lines of 1 to 12 tokens.
+/// Make the generated corpus: lines of 1 to 12 parts. A part is a plain token
+/// or a canary form. The k-th canary of a line makes the file `ck`.
 fn generated() -> Vec<String> {
     let mut rng = XorShift(SEED);
     (0..GENERATED_COUNT)
         .map(|_| {
             let len = 1 + rng.below(12);
-            (0..len).map(|_| TOKENS[rng.below(TOKENS.len())]).collect()
+            let mut line = String::new();
+            let mut canaries = 0;
+            for _ in 0..len {
+                let pick = rng.below(TOKENS.len() + CANARY_FORMS.len());
+                match TOKENS.get(pick) {
+                    Some(token) => line.push_str(token),
+                    None => {
+                        canaries += 1;
+                        let form = CANARY_FORMS[pick - TOKENS.len()];
+                        line.push_str(&form.replace("{}", &format!("c{canaries}")));
+                    }
+                }
+            }
+            line
         })
         .collect()
 }
 
-/// One job: a shell, a line, and whether a `Some` with `touch c` is correct.
+/// One job: a shell, a line, and whether the line is seeded.
 struct Job<'a> {
     shell: &'a Shell,
     line: &'a str,
-    may_read_canary: bool,
+    seeded: bool,
 }
 
-/// Run all jobs on some threads. Give the failures and, for each job, whether
-/// the shell ran the canary.
-fn run_jobs(jobs: &[Job<'_>]) -> (Vec<String>, Vec<bool>) {
+/// The results of all jobs.
+struct Results {
+    failures: Vec<String>,
+    /// For each job, whether the run made a canary file.
+    fired: Vec<bool>,
+    timeouts: Vec<String>,
+}
+
+/// Check one job. Give a failure text for a missed hit.
+fn check(job: &Job<'_>, made: &[String]) -> Option<String> {
+    let cmds = resolve_for_allow(job.line)?;
+    let missed: Vec<&String> = if job.seeded {
+        made.iter().collect()
+    } else {
+        made.iter().filter(|m| !reports_touch(&cmds, m)).collect()
+    };
+    (!missed.is_empty()).then(|| {
+        format!(
+            "{} made {missed:?} but the scan let the line pass: {:?}",
+            job.shell.name, job.line
+        )
+    })
+}
+
+/// Run all jobs on some threads.
+fn run_jobs(jobs: &[Job<'_>]) -> Results {
     let next = AtomicUsize::new(0);
-    let fired: Vec<AtomicBool> = jobs.iter().map(|_| AtomicBool::new(false)).collect();
+    let fired = Mutex::new(vec![false; jobs.len()]);
     let failures = Mutex::new(Vec::new());
+    let timeouts = Mutex::new(Vec::new());
     let workers = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
@@ -235,30 +350,37 @@ fn run_jobs(jobs: &[Job<'_>]) -> (Vec<String>, Vec<bool>) {
             scope.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(job) = jobs.get(i) else { break };
-                if !runs_canary(&job.shell.argv, job.line) {
+                let run = run_line(&job.shell.argv, job.line);
+                if run.timed_out {
+                    timeouts
+                        .lock()
+                        .unwrap()
+                        .push(format!("{}: {:?}", job.shell.name, job.line));
+                }
+                if run.made.is_empty() {
                     continue;
                 }
-                fired[i].store(true, Ordering::Relaxed);
-                let passed = match resolve_for_allow(job.line) {
-                    None => true,
-                    Some(cmds) => job.may_read_canary && reads_canary(&cmds),
-                };
-                if !passed {
-                    failures.lock().unwrap().push(format!(
-                        "{} ran the canary but the scan let it pass: {:?}",
-                        job.shell.name, job.line
-                    ));
+                fired.lock().unwrap()[i] = true;
+                if let Some(failure) = check(job, &run.made) {
+                    failures.lock().unwrap().push(failure);
                 }
             });
         }
     });
-    let fired = fired.into_iter().map(AtomicBool::into_inner).collect();
-    (failures.into_inner().unwrap(), fired)
+    Results {
+        failures: failures.into_inner().unwrap(),
+        fired: fired.into_inner().unwrap(),
+        timeouts: timeouts.into_inner().unwrap(),
+    }
 }
 
 #[test]
 fn allow_scan_matches_real_shells() {
     let start = Instant::now();
+    assert!(
+        Path::new(KILL).exists(),
+        "{KILL} is missing; the test cannot wait for the children of a shell"
+    );
     let seeded_shells = shells(&["bash", "bash --posix", "dash", "busybox sh", "zsh"]);
     if seeded_shells.is_empty() {
         println!("no shell found; skipped");
@@ -273,7 +395,7 @@ fn allow_scan_matches_real_shells() {
             jobs.push(Job {
                 shell,
                 line,
-                may_read_canary: false,
+                seeded: true,
             });
         }
     }
@@ -282,37 +404,60 @@ fn allow_scan_matches_real_shells() {
             jobs.push(Job {
                 shell,
                 line,
-                may_read_canary: true,
+                seeded: false,
             });
         }
     }
 
-    let (failures, fired) = run_jobs(&jobs);
+    let results = run_jobs(&jobs);
     let seeded_runs = seeded_shells.len() * SEEDED.len();
+    let fired = &results.fired;
     let seeded_fired = fired[..seeded_runs].iter().filter(|f| **f).count();
     let generated_fired = fired[seeded_runs..].iter().filter(|f| **f).count();
-    // A seeded line that runs the canary in no shell tests nothing here.
-    for (n, line) in SEEDED.iter().enumerate() {
-        let any = (0..seeded_shells.len()).any(|s| fired[s * SEEDED.len() + n]);
-        if !any {
-            println!("seeded line ran the canary in no shell: {line:?}");
-        }
-    }
     let names: Vec<&str> = seeded_shells.iter().map(|s| s.name).collect();
     println!(
         "shells {names:?}; {} seeded and {} generated lines; {} runs; \
-         the canary ran in {seeded_fired} seeded and {generated_fired} generated runs; {:.1?}",
+         a canary file was made in {seeded_fired} seeded and {generated_fired} generated runs; {:.1?}",
         SEEDED.len(),
         generated.len(),
         jobs.len(),
         start.elapsed()
     );
-    // The seeded lines must still reach a shell, or the test checks nothing.
-    assert!(seeded_fired > 0, "no seeded line ran the canary");
-    assert!(
-        failures.is_empty(),
-        "{} missed hits:\n{}",
-        failures.len(),
-        failures.join("\n")
-    );
+
+    // Each seeded line must still make the canary in a shell of the host, or
+    // the line tests nothing. A line in `NEEDS_SHELL` must do so only when the
+    // host has that shell.
+    let mut silent = Vec::new();
+    for (n, line) in SEEDED.iter().enumerate() {
+        let needed = NEEDS_SHELL.iter().find(|(l, _)| l == line).map(|(_, s)| *s);
+        if needed.is_some_and(|s| !names.contains(&s)) {
+            continue;
+        }
+        if !(0..seeded_shells.len()).any(|s| fired[s * SEEDED.len() + n]) {
+            silent.push(*line);
+        }
+    }
+
+    let mut problems = Vec::new();
+    if !results.failures.is_empty() {
+        problems.push(format!(
+            "{} missed hits:\n{}",
+            results.failures.len(),
+            results.failures.join("\n")
+        ));
+    }
+    if !silent.is_empty() {
+        problems.push(format!(
+            "{} seeded lines made no canary file in any shell: {silent:?}",
+            silent.len()
+        ));
+    }
+    if !results.timeouts.is_empty() {
+        problems.push(format!(
+            "{} runs hit the time limit:\n{}",
+            results.timeouts.len(),
+            results.timeouts.join("\n")
+        ));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n\n"));
 }
