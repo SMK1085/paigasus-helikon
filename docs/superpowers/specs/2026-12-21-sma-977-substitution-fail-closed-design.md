@@ -1,0 +1,245 @@
+# SMA-977: an allow rule does not match a line that can run a command it did not read
+
+## Intent
+
+An allow rule skips the mode and `canUseTool`. Today `AllowRule::bash_command("echo")`
+and a `BashTool` allow list with `echo` allow `echo $(rm -rf ~)` in every mode. The
+parser reads `$(rm -rf ~)` as an argument word, so it sees only `echo`. This change
+makes the allow checks fail closed for each such form that this spec lists.
+
+The issue table (each line runs `env`; the parser gives only `echo`):
+
+| Command | Programs from the parser | Programs that the shell runs |
+| -- | -- | -- |
+| `echo $(env)` | `echo` | `env`, `echo` |
+| `` echo `env` `` | `echo` | `env`, `echo` |
+| `echo "$(env)"` | `echo` | `env`, `echo` |
+| `echo a; A=$(env)` | `echo` | `echo`, `env` |
+| `` echo a; A=`env` `` | `echo` | `echo`, `env` |
+
+## Goals
+
+- An allow rule or an allow list does not match a line in which the shell can run a
+  command that the parser did not read, for each form in "The scan" and
+  "Programs that read a name".
+- No allow rule gets wider. No deny rule match and no guard match is lost.
+- The limits page in the mdBook, the rustdoc and the `paigasus-helikon-tools` README
+  agree with the new behaviour.
+
+## Non-goals
+
+- Deny rules do not read the commands in a substitution. A deny rule for `env` does not
+  match `echo $(env)`. The limits page says why (see "Deny rules").
+- The guards do not change.
+- No change to `resolve_all`, `command_names` or `split_operators`.
+- These holes stay open. Each gets a Linear follow-up issue and a line on the limits
+  page:
+  - an environment prefix that names a command, for example
+    `GIT_SSH_COMMAND='sh -c …' git fetch` under a rule for `git`;
+  - `cmd.exe` syntax on Windows, for example `echo ' & del x & '` under a rule for
+    `echo`;
+  - a `BashTool` allow list accepts a line with no program, for example `X=1`. After
+    this change such a line cannot hold a substitution, so it cannot run a command.
+
+## Anti-goals
+
+- A scan that a quote trick can desynchronise, so that it misses a form that the shell
+  runs. When the scan is not sure, it reports a hit.
+- A claim that an allow rule is now safe. The docs say which forms are closed.
+
+## Approaches
+
+1. **Fail-closed for allow, deny limit documented (chosen).** A scan finds each form
+   that can run an unread command. The allow checks refuse a line with a hit.
+2. **Approach 1, and also read the commands in a substitution for deny rules.** This
+   needs a nested, quote-aware extractor, and a change to `split_operators`, which
+   splits `echo $(a; b)` into `echo $(a` and `b)`. It is best-effort only, because
+   `eval "$(printf …)"` always gets past it. Rejected.
+
+Sven chose approach 1 on 2026-12-21.
+
+## The principle
+
+The scan closes **sinks**, not payloads. A payload can hide from any scan: it can be
+in single quotes (`x='a[$(env)]'`), escaped (`x=a\[\$\(env\)\]`) or read from a file.
+bash then runs it when it evaluates the variable as arithmetic, and a subscript in that
+arithmetic goes through command substitution. So the scan reports each place where
+the shell starts a command or evaluates arithmetic, and not the text of a payload.
+
+A second rule keeps the scan in step with the shell: **a construct is a hit when bash,
+`bash --posix` and dash read it differently, or when it can contain a quote.** Then the
+quote state of the scan cannot drift before the first hit.
+
+A false hit only sends a line to the mode or to `canUseTool`. A missed hit is a
+security bug.
+
+**Decided on 2026-12-21 (recommendation accepted, scope is one PR):**
+
+- **More lines ask.** The scan does not try to find which `${x:-…}`, `$'…'` or heredoc
+  is safe. That decision is the place where a quote desync starts. The limits page
+  lists the forms that now ask, and the plain form that still matches, for example
+  `echo "$HOME"` in place of `echo ${HOME:-/tmp}`. In `DontAsk` mode such a line is
+  denied, and the agent can write it again in the plain form.
+- **Shells.** The differential test runs bash, `bash --posix` and dash, which CI has.
+  It also runs `busybox sh` when that is installed, but CI does not install it.
+  busybox ash has no arrays, and its substitution forms are a subset of the bash
+  forms, so the superset rule covers it.
+
+## Design
+
+### The entry point
+
+Add to `paigasus_helikon_core::command_match`:
+
+```rust
+pub fn resolve_for_allow(command: &str) -> Option<Vec<ResolvedCommand>>
+```
+
+It returns `None` when the line has a hit (see "The scan", "Programs that read a name"
+and "Shell payloads"). Otherwise it returns `resolve_all(command)`. The rustdoc says
+that the function over-reports, and that a later version can add hits. The scan itself
+stays crate-private.
+
+### The scan
+
+The scan reads the text once, left to right, with four states. It is linear in the
+length of the input.
+
+| State | Escape | Hits |
+| -- | -- | -- |
+| unquoted | `\` escapes the next character | `(`; a backtick; `$'`; `$"`; `$[`; a non-bare `${`; `<<` that is not `<<<`; `}` directly before `<` or `>`; an assignment word whose name has a `[`; an assignment to `RANDOM`, `SRANDOM`, `OPTIND` or `HISTCMD` |
+| single (`'…'`) | none | none. Only `'` ends the state. |
+| double (`"…"`) | `\` escapes `$`, a backtick, `"`, `\` and a newline | `$(`; a backtick; `$[`; a non-bare `${` |
+| comment | none | none. A newline ends the state. |
+
+Definitions and rules:
+
+1. **Bare `${`.** A `${` is bare when its body is a name, digits, or one of
+   `@ * # ? $ ! -`, followed directly by `}`. Each other `${` is a hit. This covers
+   `${x#'…'}` (bash reads quotes in that pattern also inside double quotes),
+   `${x:x}` and `${!x}` (arithmetic or indirection), `${x@P}`, `${a[x]}`,
+   `${x:-$(env)}` and the bash 5.3 forms `${ cmd; }` and `${|cmd;}`.
+2. **`(`.** Each unquoted `(` is a hit. This covers `$(`, `$((`, `((`, `<(`, `>(`,
+   a subshell, an array assignment `a=(…)`, a function definition such as
+   `echo () ( env ); echo x`, and zsh `=(…)`.
+3. **`$'` and `$"`.** Each unquoted one is a hit. dash 0.5.12 has no `$'…'`, and bash
+   reads `$$'` as `$$` and a plain quote, so the scan never decides how `$'` quotes.
+   Inside double quotes, `$'` and `$"` are ordinary text.
+4. **Line continuation.** In the unquoted and double states, a `\` followed by a
+   newline is skipped, and the skip does not end a pending `$`, `<`, `>` or `}`. So
+   `$\`+newline+`(env)` is a hit. An escaped backslash before a newline (`\\`+newline)
+   is a backslash and then a newline. Do not use a pre-pass and do not reuse
+   `join_continued_lines`: each fails open on one of these two cases.
+5. **Comments.** An unquoted `#` at the start of a word starts a comment. A word
+   starts at the start of the text or after a space, a tab, a newline, `;`, `&`, `|`,
+   `(`, `)`, `<` or `>`. The scan reads the text twice, once with comments and once
+   with `#` as ordinary text, and reports a hit if either reading has one. This
+   follows the parser (`Comments::Read` and `Comments::Ignore`).
+6. **Heredocs.** `<<` is always a hit, also with a quoted delimiter. The quotes in a
+   body are not shell quotes, so a scan of the body can lose its place.
+7. **Assignment words.** A word is an assignment when it starts with a name and then
+   `=`, `+=`, or a `[` … `]` subscript and then `=` or `+=`. `a[x]=1` and `y[x]+=1`
+   are hits. So are `RANDOM=…`, `SRANDOM=…`, `OPTIND=…` and `HISTCMD=…`, which bash
+   evaluates as arithmetic. The probe found these four. The builder adds any other
+   name that the differential test finds.
+8. **End of text.** An unclosed quote at the end does not hide a hit before it.
+
+### Programs that read a name
+
+Some bash builtins read a word as a variable name or as arithmetic, and so expand a
+subscript in it. The probe ran `env` through each of these: `printf -v 'a[$(env)]' x`,
+`test -v 'a[$(env)]'`, `[ -v 'a[$(env)]' ]`, `read 'a[$(env)]'`, `let x`,
+`[[ x -eq 0 ]]`, `declare -i y=x`, `declare y[x]=1` and `typeset -i y=x`, each with
+`x='a[$(env)]'`.
+
+- A line with the program `let`, `[[`, `declare`, `typeset` or `local` is a hit. They
+  can evaluate a variable as arithmetic without a `[` on the line.
+- A line with the program `printf`, `test`, `[`, `read`, `mapfile`, `readarray`,
+  `getopts`, `wait`, `unset`, `export` or `readonly` is a hit when the line has a `[`
+  other than a word that is only `[`. So `[ -f x ]` and `printf '%s\n' x` still match
+  an allow rule, and `printf '[%s]' x` asks.
+
+### Shell payloads
+
+`resolve_all` follows `bash -c`, `sh -c`, `dash -c` and `zsh -c` payloads. The scan and
+the program check also apply to each payload that it follows. So a `BashTool` allow
+list of `bash` and `echo` does not run `bash -c 'echo $(env)'`. The builder can find the
+payloads with `shell_c_payload` on the shell entries of `resolve_all`.
+
+### The allow checks
+
+- `AllowRule::matches` for `AllowMatcher::BashProgram`: keep the wrapper check first.
+  Then use `resolve_for_allow` in place of `resolve_all`. `None` gives `false`.
+- `BashTool::check_command_allowed`: the deny list runs first, without change. With an
+  allow list, the per-program check runs next, with `resolve_all`, so that its more
+  specific reason stays. Then, when `resolve_for_allow` gives `None`, refuse with
+  `ToolError::Denied` and a reason such as "the command has a substitution, a
+  here-document or another form that the allow list cannot check" (the final wording
+  is the builder's call).
+- When the scan blocks an allow match, emit a `tracing::debug!` with a `target:` (the
+  workspace lint requires it), so an operator can see why a call now asks.
+- `AllowRule::tool("Bash")` does not change. It allows every Bash call by design.
+
+### Deny rules
+
+A deny rule and the `BashTool` deny list keep their present behaviour. The limits page
+says that a deny rule does not see a program in a substitution, and why: a reliable
+reading needs a full shell parser, and `eval` or a `bash -c "$(…)"` payload gets past
+any reading. It says to use an allow rule, a guard or a sandbox when this matters.
+
+### Documentation
+
+- `docs/book/src/concepts/permissions-guardrails-hooks.md`: replace the sentence "An
+  allow rule for `echo` also allows `echo $(env)` … See SMA-977." with the new
+  behaviour. Add the deny limit, the open holes from "Non-goals", and the new false
+  positives, for example `echo ${HOME:-/tmp}`, `echo $'\n'` and `cat <<EOF`.
+- Rustdoc of `AllowRule::bash_command`, `DenyRule::bash_command`,
+  `BashToolBuilder::allow_commands`, `BashToolBuilder::deny_commands` and
+  `resolve_for_allow`.
+- The "Safety" section of `crates/paigasus-helikon-tools/README.md`.
+
+### Release
+
+`paigasus-helikon-tools` uses a new `core` function, so this PR hand-bumps `core`
+(0.9.8 to 0.9.9 if the registry still has 0.9.8: its `Cargo.toml`, the
+`[workspace.dependencies]` pin and its CHANGELOG) and the facade (0.14.3 to 0.14.4:
+version, self-pin and CHANGELOG), as CLAUDE.md requires. The core and tools CHANGELOG
+entries say that in `DontAsk` mode, a line that an allow rule allowed before can now be
+denied. Just before the merge, check `main` and any open `chore: release` PR again,
+because a parallel release can take the same version.
+
+## Tests
+
+- **Differential test against real shells.** This is the main test, because the
+  unit tests can only repeat the scan's own rules. In
+  `crates/paigasus-helikon-core/tests/`:
+  - Each corpus line hides a canary, `$(touch c)` or a variable that holds
+    `a[$(touch c)]`, in a different way.
+  - Run each line with `bash -c`, `bash --posix -c`, `dash -c` and `busybox sh -c`,
+    for each shell that is installed, in a temp directory, with a timeout. Skip the test, with a message,
+    when no shell is installed (Windows).
+  - Assert: when the canary file exists after a run, `resolve_for_allow` gives `None`.
+  - Seed the corpus with each line of the issue table, each example in this spec, and
+    each line of the spec challenge. Add a generated corpus with a fixed seed over the
+    characters `$ ' " \ <NL> # ( ) { } [ ] < > | ; &`, a backtick, a space, and the
+    fragment `touch c`. The generated lines cannot name any other command.
+- Unit tests for the scan: each hit in the table, with a case that must be a hit and a
+  case that must not (`echo '$(env)'`, `echo \$(env)`, `echo ${HOME}`, `echo "$'"`).
+  A linear-time test with a long input of many `$'`, many `\`+newline and many `${`.
+- `AllowRule::bash_command("echo")` does not match any row of the issue table, or any
+  line of the differential corpus that runs the canary. It still matches `echo x`,
+  `echo '$(env)'` and `echo \$(env)`.
+- A test that a deny rule for `env` still does not match `echo $(env)`, so that a later
+  change of that limit is a conscious one. The existing deny and guard tests pass
+  without change.
+- `crates/paigasus-helikon-tools/tests/bash.rs`: `BashTool` with an allow list of `echo`
+  and the mock backend refuses each row of the issue table and `X=$(env)`, and does not
+  call the backend. It still runs `echo '$(env)'`. With an allow list of `bash` and
+  `echo`, it refuses `bash -c 'echo $(env)'`.
+
+## Left to the builder
+
+- The exact wording of the refusal reason.
+- The internal structure of the scan, if it obeys the state table and stays linear.
+- How the differential test finds the shells and how many generated lines it runs, if
+  CI time stays reasonable.
