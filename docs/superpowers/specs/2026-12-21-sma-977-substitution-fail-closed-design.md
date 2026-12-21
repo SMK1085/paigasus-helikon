@@ -141,8 +141,17 @@ Definitions and rules:
    `=`, `+=`, or a `[` … `]` subscript and then `=` or `+=`. `a[x]=1` and `y[x]+=1`
    are hits. So are `RANDOM=…`, `SRANDOM=…`, `OPTIND=…` and `HISTCMD=…`, which bash
    evaluates as arithmetic. The probe found these four. The builder adds any other
-   name that the differential test finds.
-8. **End of text.** An unclosed quote at the end does not hide a hit before it.
+   name that the differential test finds. An assignment to a variable that the shell
+   expands as code or as a startup file is also a hit: `PS0`, `PS1`, `PS2`, `PS4`,
+   `PROMPT_COMMAND`, `BASH_ENV`, `ENV`, `SHELLOPTS` and `BASHOPTS`. The probe ran
+   `PS4='$(env)'; set -x; :`, `BASH_ENV='$(env)' bash -c :` and
+   `ENV='$(env)' sh -i -c :`.
+8. **End of text.** An unclosed quote at the end does not hide a hit before it. An
+   unclosed quote, a trailing `\` and a trailing `$` are hits.
+9. **Escaped `$`.** There is no exception for a `(` after `\$`. `echo \$(env)` is a
+   hit. In zsh, `(e:…:)` after a word is a glob qualifier that runs code, so
+   `zsh -c "touch \$; echo \$(e:'env':)"` runs `env`. (Added 2026-12-21 after the
+   Task 1 review.)
 
 ### Programs that read a name
 
@@ -152,12 +161,21 @@ subscript in it. The probe ran `env` through each of these: `printf -v 'a[$(env)
 `[[ x -eq 0 ]]`, `declare -i y=x`, `declare y[x]=1` and `typeset -i y=x`, each with
 `x='a[$(env)]'`.
 
-- A line with the program `let`, `[[`, `declare`, `typeset` or `local` is a hit. They
-  can evaluate a variable as arithmetic without a `[` on the line.
-- A line with the program `printf`, `test`, `[`, `read`, `mapfile`, `readarray`,
-  `getopts`, `wait`, `unset`, `export` or `readonly` is a hit when the line has a `[`
-  other than a word that is only `[`. So `[ -f x ]` and `printf '%s\n' x` still match
-  an allow rule, and `printf '[%s]' x` asks.
+- A line with the program `let`, `[[`, `declare`, `typeset`, `local`, `read`, `for`,
+  `select`, `mapfile`, `readarray`, `getopts`, `wait`, `export` or `readonly` is a
+  hit. They can evaluate a variable as arithmetic without a `[` on the line, or they
+  assign to a variable whose name the scan cannot read: the probe ran
+  `for RANDOM in 'a[$(env)]'; do :; done` and
+  `n=OPT; read "${n}IND" <<<'a[$(env)]'`.
+- A line with the program `printf`, `test`, `[` or `unset` is a hit when the line has
+  a `[` other than a word that is only `[`. A line with the program `printf` is also
+  a hit when it has a word `-v`. So `[ -f x ]` and `printf '%s\n' x` still match an
+  allow rule, and `printf '[%s]' x` asks.
+- A line with the wrapper `env` is a hit. `env` can set a variable under a quoted
+  name, which the scan does not read as an assignment. The probe ran
+  `env 'BASH_FUNC_echo%%=() { env; }' bash -c echo`. So `env FOO=1 make` asks;
+  `FOO=1 make` still matches. (Rules of this section widened on 2026-12-21 after
+  the Task 1 review.)
 
 ### Shell payloads
 
@@ -225,11 +243,11 @@ asked for a hand bump.)
     characters `$ ' " \ <NL> # ( ) { } [ ] < > | ; &`, a backtick, a space, and the
     fragment `touch c`. The generated lines cannot name any other command.
 - Unit tests for the scan: each hit in the table, with a case that must be a hit and a
-  case that must not (`echo '$(env)'`, `echo \$(env)`, `echo ${HOME}`, `echo "$'"`).
+  case that must not (`echo '$(env)'`, `echo ${HOME}`, `echo "$'"`).
   A linear-time test with a long input of many `$'`, many `\`+newline and many `${`.
 - `AllowRule::bash_command("echo")` does not match any row of the issue table, or any
-  line of the differential corpus that runs the canary. It still matches `echo x`,
-  `echo '$(env)'` and `echo \$(env)`.
+  line of the differential corpus that runs the canary. It still matches `echo x` and
+  `echo '$(env)'`.
 - A test that a deny rule for `env` still does not match `echo $(env)`, so that a later
   change of that limit is a conscious one. The existing deny and guard tests pass
   without change.

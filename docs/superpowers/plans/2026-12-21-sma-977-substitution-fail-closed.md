@@ -68,7 +68,9 @@ fn hits() {
         "a[x]=1", "y[x]+=1", "RANDOM=x", "SRANDOM=x", "OPTIND=x", "HISTCMD=x", "x=1 RANDOM=2 echo",
         // rule 8 and Review Focus
         "echo é$(env)", "echo \"€${x:x}\"", "echo $", "echo \"abc", "echo \\", "echo $'",
-        "echo x \\\r\n$(env)",
+        "echo x \\\r\n$(env)", "echo \\$(env)",
+        "PS4=x", "PS0=x", "PS1=x", "PS2=x", "PROMPT_COMMAND=x", "BASH_ENV=x bash -c :", "ENV=x sh -i -c :",
+        "SHELLOPTS=xtrace", "BASHOPTS=x",
     ] {
         assert!(has_unread_form(line), "must be a hit: {line:?}");
     }
@@ -77,7 +79,7 @@ fn hits() {
 #[test]
 fn not_hits() {
     for line in [
-        "echo x", "echo '$(env)'", "echo \\$(env)", "echo ${HOME}", "echo \"${HOME}\"", "echo $HOME",
+        "echo x", "echo '$(env)'", "echo ${HOME}", "echo \"${HOME}\"", "echo $HOME",
         "echo ${1} ${@} ${*} ${#} ${?} ${$} ${!} ${-}", "echo \"$'\"", "echo \"<(x)\"",
         "echo \"a<<b\"", "cat <<<word", "echo '<<EOF'", "ls -la | grep x && echo ok; echo done",
         "git log --format='%h (%s)'", "FOO=1 make", "echo a=b[1]",
@@ -151,8 +153,10 @@ fn resolve_for_allow_refuses_unread_forms() {
         "echo $(env)", "echo a; A=`env`", "bash -c 'echo $(env)'", "sh -c \"bash -c 'echo \\$(env)'\"",
         "let x", "[[ x -eq 0 ]]", "declare -i y=x", "typeset -i y=x", "local y",
         "printf -v 'a[$(env)]' x", "test -v 'a[$(env)]'", "[ -v 'a[$(env)]' ]", "read 'a[$(env)]'",
-        "printf '[%s]' x", "unset 'a[1]'", "export 'a[1]'", "readonly 'a[1]'",
-        "mapfile 'a[1]'", "readarray 'a[1]'", "getopts a 'a[1]'", "wait -p 'a[1]'",
+        "printf '[%s]' x", "unset 'a[1]'", "export x", "readonly x",
+        "mapfile x", "readarray x", "getopts a x", "wait -p x", "read x", "printf -v x %s y",
+        "for RANDOM in 1; do :; done", "select x in a; do :; done", "n=OPT; read \"${n}IND\"",
+        "env 'BASH_FUNC_echo%%=() { env; }' bash -c echo", "env FOO=1 echo x",
     ] {
         assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
     }
@@ -179,7 +183,7 @@ Expected: compile error, `resolve_for_allow` not found.
 Order:
 1. `has_unread_form(command)` → `None`.
 2. `let cmds = resolve_all(command)`.
-3. For each entry: if `program` is one of `let`, `[[`, `declare`, `typeset`, `local` → `None`. If `program` is one of `printf`, `test`, `[`, `read`, `mapfile`, `readarray`, `getopts`, `wait`, `unset`, `export`, `readonly`, and `command` has a `[` byte that is not a whole word `[` (a word is bounded by whitespace or the ends of the text) → `None`.
+3. For each entry: if `program` is one of `let`, `[[`, `declare`, `typeset`, `local`, `read`, `for`, `select`, `mapfile`, `readarray`, `getopts`, `wait`, `export`, `readonly` → `None`. If `program` is one of `printf`, `test`, `[`, `unset`, and `command` has a `[` byte that is not a whole word `[` (a word is bounded by whitespace or the ends of the text) → `None`. If `program` is `printf` and `command` has a whole word `-v` → `None`. If `command_names(command)` contains `env` (a removed wrapper) → `None`. (Widened after the Task 1 review; see the spec section "Programs that read a name".)
 4. For each entry with `shell_c_payload(&cmd) == Some(p)` → if `has_unread_form(p)` → `None`. Nested payloads are already entries of `resolve_all`, so one loop covers them.
 5. Else `Some(cmds)`.
 
@@ -254,6 +258,11 @@ echo x \\<NL>$(touch c)
 echo x # it's<NL>echo $(touch c)
 cat <<EOF<NL>it's $(touch c)<NL>EOF
 bash -c 'echo $(touch c)'
+for RANDOM in 'a[$(touch c)]'; do :; done
+n=OPT; read "${n}IND" <<<'a[$(touch c)]'
+PS4='$(touch c)'; set -x; :
+BASH_ENV='$(touch c)' bash -c :
+env 'BASH_FUNC_echo%%=() { touch c; }' bash -c echo
 ```
 
 (`<NL>` is a real newline in the Rust string.)
@@ -299,7 +308,7 @@ fn allow_rule_does_not_match_an_unread_form() {
                  "echo ${x:x}", "echo $'x'", "cat <<EOF\nx\nEOF"] {
         assert!(!echo.matches("Bash", &cmd(line)), "{line:?}");
     }
-    for line in ["echo x", "echo '$(env)'", "echo \\$(env)"] {
+    for line in ["echo x", "echo '$(env)'", "FOO=1 echo x"] {
         assert!(echo.matches("Bash", &cmd(line)), "{line:?}");
     }
     assert!(!AllowRule::bash_command("bash").matches("Bash", &cmd("bash -c 'bash $(env)'")));
