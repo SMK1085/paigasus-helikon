@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_018YY4pKhXgZN5enRrATdqZA",
+  "agent_id": "ae9e852cc7c957e6f",
+  "subagent_type": "general-purpose",
+  "task_description": "Final-review fix wave SMA-979",
+  "token_usage": {
+    "input_tokens": 70,
+    "cache_creation_tokens": 121975,
+    "cache_read_tokens": 3693038,
+    "output_tokens": 19034,
+    "api_call_count": 35
+  },
+  "started_at": "2026-12-21T23:47:49.030343+01:00",
+  "completed_at": "2026-12-21T23:53:59.19904+01:00"
+}

@@ -1,0 +1,51 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "b654bcbd7685",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-979-parallelagent-records-the-events-of-its",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "crates/paigasus-helikon-core/CHANGELOG.md",
+    "crates/paigasus-helikon-core/src/workflow.rs",
+    "crates/paigasus-helikon-core/tests/workflow_parallel.rs",
+    "docs/book/src/concepts/multi-agent-patterns.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/b6/54bcbd7685/0/metadata.json",
+      "transcript": "/b6/54bcbd7685/0/full.jsonl",
+      "compact_transcript": "/b6/54bcbd7685/0/transcript.jsonl",
+      "content_hash": "/b6/54bcbd7685/0/content_hash.txt",
+      "prompt": "/b6/54bcbd7685/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 2,
+    "cache_creation_tokens": 1496,
+    "cache_read_tokens": 220238,
+    "output_tokens": 106,
+    "api_call_count": 1,
+    "subagent_tokens": {
+      "input_tokens": 134,
+      "cache_creation_tokens": 808133,
+      "cache_read_tokens": 6364648,
+      "output_tokens": 45278,
+      "api_call_count": 62
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 302,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 302,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

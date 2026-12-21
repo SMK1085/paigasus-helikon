@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01EzX1yVMWgEB6xZL19pr5dn",
+  "agent_id": "a351721d74b68e78a",
+  "subagent_type": "general-purpose",
+  "task_description": "Fix local CodeRabbit findings SMA-979",
+  "token_usage": {
+    "input_tokens": 20,
+    "cache_creation_tokens": 81361,
+    "cache_read_tokens": 768620,
+    "output_tokens": 5136,
+    "api_call_count": 10
+  },
+  "started_at": "2026-12-22T00:12:37.158201+01:00",
+  "completed_at": "2026-12-22T00:14:21.473634+01:00"
+}
