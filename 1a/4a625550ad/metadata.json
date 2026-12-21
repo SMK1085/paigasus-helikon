@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "1a4a625550ad",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-977-an-allow-rule-for-bash-does-not-see-a",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "crates/paigasus-helikon-core/src/permission.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/1a/4a625550ad/0/metadata.json",
+      "transcript": "/1a/4a625550ad/0/full.jsonl",
+      "compact_transcript": "/1a/4a625550ad/0/transcript.jsonl",
+      "content_hash": "/1a/4a625550ad/0/content_hash.txt",
+      "prompt": "/1a/4a625550ad/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 24,
+    "cache_creation_tokens": 19058,
+    "cache_read_tokens": 3777858,
+    "output_tokens": 7185,
+    "api_call_count": 12,
+    "subagent_tokens": {
+      "input_tokens": 58,
+      "cache_creation_tokens": 255574,
+      "cache_read_tokens": 2381505,
+      "output_tokens": 35134,
+      "api_call_count": 27
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 71,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 71,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
