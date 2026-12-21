@@ -179,8 +179,12 @@ recommends `DenyRule::bash_command("sudo")` to block shell mode.
     sudo runs a shell or an editor.
   - The allow list text (line 163) names `sudo -s X` as a line that needs `sudo`.
   - A new known limit in "Scope & limitations": the shell of `sudo -s` and `sudo -i`
-    expands `$` words again, with the `rm$IFS-rf$IFS/` example and the advice to deny
-    `sudo`.
+    expands `$` words again, with the `rm$IFS-rf$IFS/` example.
+  - The text calls `sudo` and `doas` privilege escalation, and it recommends
+    `DenyRule::bash_command("sudo")` and `DenyRule::bash_command("doas")` (Sven's
+    decision at the spec gate, 2026-12-21). The SDK has no default rule for them. A
+    default privilege-escalation guard is SMA-998, because it changes
+    the behaviour for every user.
 - `crates/paigasus-helikon-tools/README.md` (Safety section) and the rustdoc of
   `BashToolBuilder::allow_commands` in `crates/paigasus-helikon-tools/src/bash.rs`:
   add that `sudo -s X` needs `sudo` in the allow list.
