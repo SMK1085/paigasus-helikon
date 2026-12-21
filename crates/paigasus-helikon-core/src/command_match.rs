@@ -590,7 +590,7 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
         };
         return (vec![cmd], Some(0));
     };
-    if !is_wrapper(&words[first].text) {
+    let Some(wrapper) = wrapper_name(&words[first].text) else {
         let program = words[first].text.clone();
         let args: Vec<&Word> = words[first + 1..]
             .iter()
@@ -611,9 +611,9 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
             extra_candidates: Vec::new(),
         };
         return (vec![cmd], Some(0));
-    }
+    };
     let texts: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
-    let walk = wrapper_walk::walk(&texts, first);
+    let walk = wrapper_walk::walk(&texts, first, wrapper);
     let readings = walk.readings;
     let n = readings.len();
     // Which readings get all their arguments, the redirects and the enclosed
@@ -1581,6 +1581,18 @@ mod resolve_tests {
         let all = resolve_all(&line);
         let first = all.iter().find(|c| c.program == "rm").unwrap();
         assert_eq!(first.args.len(), 2 * 100_000 + 1);
+    }
+
+    #[test]
+    fn many_wrappers_in_split_values_give_linear_arguments() {
+        let line = format!("env {}y", "-S 'sudo rm -x' ".repeat(100_000));
+        let guard = resolve_all_for_guard(&line);
+        assert!(guard.iter().any(|g| g.command.program == "rm"));
+        let total: usize = guard
+            .iter()
+            .map(|g| g.arg_candidates.len() + g.extra_candidates.len())
+            .sum();
+        assert!(total <= 8 * 100_000, "{total}");
     }
 
     #[test]

@@ -238,17 +238,15 @@ fn is_number(word: &str) -> bool {
 }
 
 /// Walk `words` (texts, empty words included) from `first_wrapper`, the index of
-/// the first wrapper. The words before it are assignments or empty.
-pub(super) fn walk(words: &[&str], first_wrapper: usize) -> Walk {
+/// the first wrapper. `name` is the [`wrapper_name`] of that word. The words
+/// before it are assignments or empty.
+pub(super) fn walk(words: &[&str], first_wrapper: usize, name: &'static str) -> Walk {
     let mut walker = Walker {
         readings: Vec::new(),
         seen: HashMap::new(),
         removed: vec![first_wrapper],
     };
-    let mut states: Vec<State> = wrapper_name(words[first_wrapper])
-        .map(|name| start(first_wrapper, name, true))
-        .into_iter()
-        .collect();
+    let mut states = vec![start(first_wrapper, name, true)];
     let mut next = Vec::new();
     for (i, &word) in words.iter().enumerate().skip(first_wrapper + 1) {
         if states.is_empty() {
@@ -442,7 +440,7 @@ fn step(
             // The reading with the wrapper as the program stays. The new state
             // reads the next parts as this wrapper does. It is not main, so
             // the main reading does not change.
-            program(walker, state.main);
+            program(walker, false);
             push(next, start(i, name, false));
         } else {
             if walker.removed.last() != Some(&i) {
@@ -460,12 +458,15 @@ fn step(
 
 #[cfg(test)]
 mod tests {
-    use super::super::is_wrapper;
     use super::*;
 
     fn run(words: &[&str]) -> Walk {
-        let first = words.iter().position(|w| is_wrapper(w)).expect("a wrapper");
-        walk(words, first)
+        let (first, name) = words
+            .iter()
+            .enumerate()
+            .find_map(|(i, w)| wrapper_name(w).map(|name| (i, name)))
+            .expect("a wrapper");
+        walk(words, first, name)
     }
 
     fn progs(words: &[&str]) -> Vec<String> {
