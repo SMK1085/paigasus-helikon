@@ -16,6 +16,7 @@ use futures_core::stream::BoxStream;
 use futures_util::StreamExt as _;
 use tracing::Instrument as _;
 
+use crate::branch_floor::BranchFloor;
 use crate::{
     Agent, AgentError, AgentEvent, AgentInput, ContentPart, Item, RunConfig, RunContext,
     TokenUsage, TracerHandle,
@@ -374,8 +375,9 @@ where
                 return;
             }
 
-            // Start every branch; tag its stream with the branch index.
-            let mut tagged: Vec<BoxStream<'static, (usize, AgentEvent)>> = Vec::new();
+            // Start every branch; tag its stream with the branch index. The
+            // `(i, None)` item after the last event is the end marker of branch `i`.
+            let mut tagged: Vec<BoxStream<'static, (usize, Option<AgentEvent>)>> = Vec::new();
             let mut failures: Vec<crate::FailureSlot> = Vec::new();
             // Branch keys must be unique: parallel branches write concurrently, so
             // a duplicate key would be clobbered by completion order (nondeterministic).
@@ -407,7 +409,11 @@ where
                     return;
                 }
                 match agent.run(child, input.clone()).instrument(span.clone()).await {
-                    Ok(s) => tagged.push(Box::pin(s.map(move |ev| (i, ev)))),
+                    Ok(s) => tagged.push(Box::pin(
+                        s.map(move |ev| (i, Some(ev))).chain(futures_util::stream::once(
+                            futures_util::future::ready((i, None)),
+                        )),
+                    )),
                     Err(e) => {
                         let msg = e.to_string();
                         parent_failure.set(e);
@@ -425,13 +431,24 @@ where
                 std::collections::BTreeMap::new();
             let mut saw_failure = false;
             let mut terminal_seen = vec![false; branches.len()];
+            // The floor keeps each tool round of a branch together in the
+            // output. The bookkeeping below happens on arrival; the floor only
+            // decides when an event is yielded.
+            let mut floor = BranchFloor::new(branches.len());
+            let mut out: Vec<(usize, AgentEvent)> = Vec::new();
 
-            while let Some((i, ev)) = merged.next().instrument(span.clone()).await {
+            while let Some((i, item)) = merged.next().instrument(span.clone()).await {
+                let Some(ev) = item else {
+                    floor.end(i, &mut out);
+                    for (_, e) in out.drain(..) {
+                        yield e;
+                    }
+                    continue;
+                };
                 terminal_seen[i] |= ev.is_terminal();
-                match ev {
-                    AgentEvent::RunStarted { .. } => {}
+                match &ev {
                     AgentEvent::RunCompleted { usage } => {
-                        total.add(usage);
+                        total.add(*usage);
                         let key = branches[i].0.clone();
                         ctx.state().set(key.clone(), finals[i].clone());
                         completed.insert(key, finals[i].clone());
@@ -457,14 +474,18 @@ where
                         }
                     }
                     AgentEvent::MessageOutput { item } => {
-                        if let Some(t) = assistant_text(&item) {
+                        if let Some(t) = assistant_text(item) {
                             finals[i] = t;
                         }
-                        yield AgentEvent::MessageOutput { item };
                     }
-                    other => yield other,
+                    _ => {}
+                }
+                floor.offer(i, ev, &mut out);
+                for (_, e) in out.drain(..) {
+                    yield e;
                 }
             }
+            debug_assert!(floor.is_idle(), "the parallel floor is empty at the end of the merge");
 
             // Same rule as `AgentAsTool`: a cancelled branch with no terminal
             // event ends this run with no terminal event too.

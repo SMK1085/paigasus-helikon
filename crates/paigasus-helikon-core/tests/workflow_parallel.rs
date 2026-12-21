@@ -7,8 +7,8 @@ mod common;
 use common::{msg_and_complete, MockAgent};
 use futures_util::StreamExt as _;
 use paigasus_helikon_core::{
-    Agent, AgentError, AgentEvent, AgentInput, ParallelAgent, RunContext, RunError,
-    RunResultStreaming,
+    project, Agent, AgentError, AgentEvent, AgentInput, ContentPart, Item, ParallelAgent,
+    RunContext, RunError, RunResultStreaming, SessionRecorder,
 };
 use serde_json::json;
 
@@ -271,4 +271,348 @@ async fn duplicate_key_with_prefired_token_still_fails() {
         Some(AgentEvent::RunFailed { error }) if error == "duplicate parallel branch key: dup"
     ));
     assert!(common::agent_updated_names(&events).is_empty());
+}
+
+// --- SMA-979: the tool round of each branch stays together ---
+
+/// The text of a synthetic cancel result (core's `CANCELLED_TOOL_CALL_TEXT`).
+const CANCELLED_TOOL_CALL_TEXT: &str = "tool call did not complete (run cancelled/timed out)";
+
+/// The kind of one semantic item, for the round checks.
+#[derive(Debug, Clone, PartialEq)]
+enum Kind {
+    Msg,
+    Call(String),
+    Result(String),
+}
+
+/// The owner of a call id: the part before the first `_`.
+fn call_owner(call_id: &str) -> String {
+    call_id.split('_').next().unwrap_or(call_id).to_owned()
+}
+
+/// The owner and kind of each message, call and result, in order. Other
+/// events are skipped.
+fn owner_seq_events(events: &[AgentEvent]) -> Vec<(String, Kind)> {
+    events
+        .iter()
+        .filter_map(|ev| match ev {
+            AgentEvent::MessageOutput { item } => owner_kind(item),
+            AgentEvent::ToolCallItem { item } => owner_kind(item),
+            AgentEvent::ToolOutputItem { item } => owner_kind(item),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The owner and kind of each message, call and result of a projected log.
+fn owner_seq_items(items: &[Item]) -> Vec<(String, Kind)> {
+    items.iter().filter_map(owner_kind).collect()
+}
+
+fn owner_kind(item: &Item) -> Option<(String, Kind)> {
+    match item {
+        Item::AssistantMessage { agent, .. } => {
+            Some((agent.clone().unwrap_or_else(|| "?".to_owned()), Kind::Msg))
+        }
+        Item::ToolCall { call_id, .. } => Some((call_owner(call_id), Kind::Call(call_id.clone()))),
+        Item::ToolResult { call_id, .. } => {
+            Some((call_owner(call_id), Kind::Result(call_id.clone())))
+        }
+        _ => None,
+    }
+}
+
+/// G1: for each owner, no item of another owner comes inside a round of
+/// that owner. A round starts at a message or a call of the owner (with no
+/// open calls) and ends at the result that answers its last open call. A
+/// round that starts at a message with no call after it is the message only.
+fn assert_rounds_contiguous(seq: &[(String, Kind)]) {
+    let mut owners: Vec<&String> = seq.iter().map(|(o, _)| o).collect();
+    owners.sort();
+    owners.dedup();
+    for owner in owners {
+        let positions: Vec<usize> = seq
+            .iter()
+            .enumerate()
+            .filter(|(_, (o, _))| o == owner)
+            .map(|(p, _)| p)
+            .collect();
+        let mut spans: Vec<(usize, usize)> = Vec::new();
+        let mut open: Vec<String> = Vec::new();
+        let mut start: Option<usize> = None;
+        for (k, &p) in positions.iter().enumerate() {
+            let kind = &seq[p].1;
+            match (start, kind) {
+                (None, Kind::Msg) => {
+                    let next_is_call = positions
+                        .get(k + 1)
+                        .is_some_and(|&q| matches!(seq[q].1, Kind::Call(_)));
+                    if next_is_call {
+                        start = Some(p);
+                    } else {
+                        spans.push((p, p));
+                    }
+                }
+                (None, Kind::Call(id)) => {
+                    start = Some(p);
+                    open.push(id.clone());
+                }
+                (None, Kind::Result(_)) => {}
+                (Some(_), Kind::Msg) => {}
+                (Some(_), Kind::Call(id)) => open.push(id.clone()),
+                (Some(s), Kind::Result(id)) => {
+                    if let Some(at) = open.iter().position(|c| c == id) {
+                        open.remove(at);
+                    }
+                    if open.is_empty() {
+                        spans.push((s, p));
+                        start = None;
+                    }
+                }
+            }
+        }
+        if let (Some(s), Some(&last)) = (start, positions.last()) {
+            spans.push((s, last));
+        }
+        for (s, e) in spans {
+            assert!(
+                seq[s..=e].iter().all(|(o, _)| o == owner),
+                "a round of {owner} at {s}..={e} holds an item of another owner: {seq:#?}"
+            );
+        }
+    }
+}
+
+/// A short label of a message, call or result.
+fn label(ev: &AgentEvent) -> Option<String> {
+    match ev {
+        AgentEvent::MessageOutput {
+            item: Item::AssistantMessage { agent, content },
+        } => {
+            let text: String = content
+                .iter()
+                .filter_map(|p| match p {
+                    ContentPart::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            Some(format!("msg:{}:{text}", agent.as_deref().unwrap_or("?")))
+        }
+        AgentEvent::ToolCallItem {
+            item: Item::ToolCall { call_id, .. },
+        } => Some(format!("call:{call_id}")),
+        AgentEvent::ToolOutputItem {
+            item: Item::ToolResult { call_id, .. },
+        } => Some(format!("res:{call_id}")),
+        _ => None,
+    }
+}
+
+/// G2/G3: the messages, calls and results of `owner` come out once each, in
+/// the branch order.
+fn assert_per_branch_order(events: &[AgentEvent], owner: &str, expected: &[&str]) {
+    let got: Vec<String> = events
+        .iter()
+        .filter(|ev| {
+            owner_seq_events(std::slice::from_ref(*ev))
+                .first()
+                .is_some_and(|(o, _)| o == owner)
+        })
+        .filter_map(label)
+        .collect();
+    assert_eq!(
+        got, expected,
+        "the order of branch {owner}; all: {events:#?}"
+    );
+}
+
+fn call_ev(call_id: &str) -> AgentEvent {
+    AgentEvent::ToolCallItem {
+        item: Item::ToolCall {
+            call_id: call_id.to_owned(),
+            name: "t".to_owned(),
+            args: json!({}),
+        },
+    }
+}
+
+fn result_ev(call_id: &str) -> AgentEvent {
+    AgentEvent::ToolOutputItem {
+        item: Item::ToolResult {
+            call_id: call_id.to_owned(),
+            content: vec![ContentPart::Text {
+                text: format!("out {call_id}"),
+            }],
+        },
+    }
+}
+
+/// A head message and a parallel batch of two calls, then the results.
+fn long_round(owner: &str) -> Vec<AgentEvent> {
+    vec![
+        AgentEvent::RunStarted {
+            agent: owner.to_owned(),
+        },
+        AgentEvent::ModelUsage {
+            usage: common::usage_total(1),
+        },
+        common::assistant_msg(owner, &format!("{owner} head")),
+        call_ev(&format!("{owner}_1")),
+        call_ev(&format!("{owner}_2")),
+        result_ev(&format!("{owner}_1")),
+        result_ev(&format!("{owner}_2")),
+        AgentEvent::RunCompleted {
+            usage: common::usage_total(1),
+        },
+    ]
+}
+
+/// One round with a single call.
+fn short_round(owner: &str) -> Vec<AgentEvent> {
+    vec![
+        AgentEvent::RunStarted {
+            agent: owner.to_owned(),
+        },
+        AgentEvent::ModelUsage {
+            usage: common::usage_total(1),
+        },
+        common::assistant_msg(owner, &format!("{owner} head")),
+        call_ev(&format!("{owner}_1")),
+        result_ev(&format!("{owner}_1")),
+        AgentEvent::RunCompleted {
+            usage: common::usage_total(1),
+        },
+    ]
+}
+
+/// Four messages `b1` to `b4` of `b`.
+fn four_messages() -> Vec<AgentEvent> {
+    let mut v = vec![AgentEvent::RunStarted {
+        agent: "b".to_owned(),
+    }];
+    for t in ["b1", "b2", "b3", "b4"] {
+        v.push(common::assistant_msg("b", t));
+    }
+    v.push(AgentEvent::RunCompleted {
+        usage: common::usage_total(0),
+    });
+    v
+}
+
+async fn run_all(agent: &ParallelAgent<()>, ctx: RunContext<()>) -> Vec<AgentEvent> {
+    agent
+        .run(ctx, AgentInput::from_user_text("go"))
+        .await
+        .unwrap()
+        .collect()
+        .await
+}
+
+fn a_and_b() -> ParallelAgent<()> {
+    ParallelAgent::new("par", "")
+        .add(MockAgent::new("a", |_| long_round("a")))
+        .add(MockAgent::new("b", |_| four_messages()))
+}
+
+fn projected_items(events: &[AgentEvent]) -> Vec<Item> {
+    let mut recorder = SessionRecorder::new("par");
+    for ev in events {
+        recorder.observe(ev);
+    }
+    let stored = recorder.drain();
+    project(&stored).messages
+}
+
+#[tokio::test]
+async fn branch_round_is_not_split_by_a_sibling() {
+    let events = run_all(&a_and_b(), ctx()).await;
+
+    assert_rounds_contiguous(&owner_seq_events(&events));
+    assert_per_branch_order(
+        &events,
+        "a",
+        &["msg:a:a head", "call:a_1", "call:a_2", "res:a_1", "res:a_2"],
+    );
+    assert_per_branch_order(
+        &events,
+        "b",
+        &["msg:b:b1", "msg:b:b2", "msg:b:b3", "msg:b:b4"],
+    );
+    let n = events.len();
+    assert!(
+        matches!(events[n - 1], AgentEvent::RunCompleted { .. }),
+        "{events:#?}"
+    );
+    assert_eq!(
+        label(&events[n - 2]).as_deref(),
+        Some(r#"msg:par:{"a":"a head","b":"b4"}"#),
+        "the aggregate JSON"
+    );
+}
+
+#[tokio::test]
+async fn recorded_log_keeps_each_round_together() {
+    let events = run_all(&a_and_b(), ctx()).await;
+    let items = projected_items(&events);
+
+    assert_rounds_contiguous(&owner_seq_items(&items));
+    let cancelled = items.iter().any(|it| {
+        matches!(it, Item::ToolResult { content, .. }
+            if content.iter().any(|p| matches!(p, ContentPart::Text { text } if text == CANCELLED_TOOL_CALL_TEXT)))
+    });
+    assert!(!cancelled, "no synthetic cancel result: {items:#?}");
+}
+
+#[tokio::test]
+async fn nested_parallel_keeps_every_round_together() {
+    let inner = ParallelAgent::new("inner", "")
+        .add(MockAgent::new("a1", |_| short_round("a1")))
+        .add(MockAgent::new("a2", |_| short_round("a2")));
+    let outer = ParallelAgent::new("par", "")
+        .add(inner)
+        .add(MockAgent::new("b", |_| four_messages()));
+
+    let events = run_all(&outer, ctx()).await;
+    assert_rounds_contiguous(&owner_seq_events(&events));
+    assert_per_branch_order(&events, "a1", &["msg:a1:a1 head", "call:a1_1", "res:a1_1"]);
+    assert_per_branch_order(&events, "a2", &["msg:a2:a2 head", "call:a2_1", "res:a2_1"]);
+    assert_per_branch_order(
+        &events,
+        "b",
+        &["msg:b:b1", "msg:b:b2", "msg:b:b3", "msg:b:b4"],
+    );
+
+    let items = projected_items(&events);
+    assert_rounds_contiguous(&owner_seq_items(&items));
+}
+
+#[tokio::test]
+async fn waiting_branch_state_is_set_before_its_events() {
+    let pa = ParallelAgent::new("par", "")
+        .add(MockAgent::new("a", |_| long_round("a")))
+        .add(MockAgent::new("b", |_| msg_and_complete("b", "B", 0)));
+    let ctx = ctx();
+    let state = ctx.state().clone();
+    let mut stream = pa.run(ctx, AgentInput::from_user_text("go")).await.unwrap();
+
+    let mut seen_b = false;
+    let mut checked = false;
+    while let Some(ev) = stream.next().await {
+        if let Some((owner, kind)) = owner_seq_events(std::slice::from_ref(&ev)).pop() {
+            if owner == "b" {
+                seen_b = true;
+            }
+            if owner == "a" && matches!(kind, Kind::Result(_)) && !checked {
+                checked = true;
+                assert_eq!(
+                    state.get("b"),
+                    Some(json!("B")),
+                    "B's state is set on arrival"
+                );
+                assert!(!seen_b, "no B event comes inside A's round");
+            }
+        }
+    }
+    assert!(checked, "A's round has a result");
 }
