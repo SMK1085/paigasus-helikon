@@ -1,0 +1,7 @@
+<task-notification>
+<task-id>bbhkvapqn</task-id>
+<tool-use-id>toolu_01J2pxWvxVgHiwdUU26JKTfN</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-smaschek-dev-paigasus-paigasus-helikon/82fd09bb-e590-4947-8611-638c0061e4a2/tasks/bbhkvapqn.output</output-file>
+<status>completed</status>
+<summary>Background command "Wait in the background for the CodeRabbit review of the head commit" completed (exit code 0)</summary>
+</task-notification>
