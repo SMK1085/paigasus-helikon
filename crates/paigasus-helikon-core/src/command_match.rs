@@ -258,7 +258,8 @@ pub struct ResolvedCommand {
     /// The effective program token (unquoted/unescaped, wrappers removed). If
     /// only wrappers remain, it is the last wrapper. A wrapper can also be the
     /// program of an extra entry after an unknown option, as `sudo` in
-    /// `sudo --x rm`.
+    /// `sudo --x rm`, or after an action option (`sudo -e`, `sudo -R`,
+    /// `sudo -s`, `sudo -i`).
     pub program: String,
     /// Remaining argument tokens (unquoted), redirections excluded. It can be
     /// empty when the command has arguments. See [`resolve_all`].
@@ -434,7 +435,7 @@ fn push_command(
 
 /// Add the commands that only dash runs in `segment`: the ones after each `&>`,
 /// and the part before the first `&>` when it has only a wrapper. For
-/// `sudo -s &>f echo x`, the bash reading gives only `echo`. In all other cases
+/// `sudo -u root &>f echo x`, the bash reading gives only `echo`. In all other cases
 /// the bash reading has the first part. It always has the redirects. For the
 /// first part, each entry with a wrapper as the program is added.
 fn resolve_dash_parts(
@@ -1805,7 +1806,7 @@ mod resolve_all_tests {
             ("echo x # c &>f rm y", &["echo", "rm"]),
             // A wrapper alone before the `&>` is a command in dash. Both
             // readings give the program after it.
-            ("sudo -s &>f echo x", &["echo", "sudo", "echo"]),
+            ("sudo -s &>f echo x", &["sudo", "echo", "sudo", "echo"]),
             ("sudo &>f rm x", &["rm", "sudo", "rm"]),
             ("sudo rm x &>f", &["rm"]),
             ("env FOO=1 &>f", &["env", "env"]),
