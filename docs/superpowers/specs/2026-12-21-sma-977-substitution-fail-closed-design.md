@@ -152,6 +152,10 @@ Definitions and rules:
    hit. In zsh, `(e:…:)` after a word is a glob qualifier that runs code, so
    `zsh -c "touch \$; echo \$(e:'env':)"` runs `env`. (Added 2026-12-21 after the
    Task 1 review.)
+10. **Unbraced subscript (zsh).** `$` followed by a name and then `[`, in the
+    unquoted or the double state, is a hit. zsh reads `$a[x]` as a subscript and
+    evaluates `x` as arithmetic: `x='a[$(env)]'; a=(1 2); echo $a[x]` runs `env` in
+    zsh. In bash, `echo $a[1]` now asks. (Added 2026-12-21 from a zsh probe.)
 
 ### Programs that read a name
 
@@ -171,6 +175,15 @@ subscript in it. The probe ran `env` through each of these: `printf -v 'a[$(env)
   a `[` other than a word that is only `[`. A line with the program `printf` is also
   a hit when it has a word `-v`. So `[ -f x ]` and `printf '%s\n' x` still match an
   allow rule, and `printf '[%s]' x` asks.
+- A line with the program `printf`, `test`, `[` or `unset` is also a hit when its text
+  has `$`, `*`, `?` or `{`, or (for `printf`) a `-v` after quote removal. An
+  expansion or a glob can give an option or a name with a subscript: bash ran
+  `test -v *` with a file named `a[$(env)]`, and `printf -vRANDOM '…'`. So
+  `[ -f "$x" ]` and `printf '%s\n' "$HOME"` ask.
+- A shell with a `c` in an option cluster (`bash -lc`, `bash -ce`) is a hit, because
+  `shell_c_payload` does not find that payload. This over-reports, for example
+  `bash -c 'ls -lc'`. (These two rules were added on 2026-12-21 by the Task 2
+  implementer from bash 5.3 probes.)
 - A line with the wrapper `env` is a hit. `env` can set a variable under a quoted
   name, which the scan does not read as an assignment. The probe ran
   `env 'BASH_FUNC_echo%%=() { env; }' bash -c echo`. So `env FOO=1 make` asks;
