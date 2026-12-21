@@ -261,7 +261,8 @@ pub struct ResolvedCommand {
     /// only wrappers remain, it is the last wrapper. A wrapper can also be the
     /// program of an extra entry. This happens after an unknown option, as
     /// `sudo` in `sudo --x rm`. It also happens after an action option, such
-    /// as `sudo -e`, `sudo -R`, `sudo -s` or `sudo -i`.
+    /// as `sudo -e`, `sudo -R`, `sudo -s` or `sudo -i`. It also happens for a
+    /// wrapper in an `env -S` value, as `sudo` in `env -S 'sudo rm x'`.
     pub program: String,
     /// Remaining argument tokens (unquoted), redirections excluded. It can be
     /// empty when the command has arguments. See [`resolve_all`].
