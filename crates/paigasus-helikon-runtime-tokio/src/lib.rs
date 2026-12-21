@@ -18,8 +18,11 @@ use paigasus_helikon_core::{
     SessionWriteSlot, StopReason,
 };
 
+mod ready_now;
 pub mod retry;
 pub use retry::{RetryPolicy, RetryingModel};
+
+use ready_now::ReadyNow;
 
 /// Read handle for the interrupt committed by [`controlled`], if any.
 struct InterruptHandle(Arc<Mutex<Option<RunInterrupt>>>);
@@ -32,16 +35,29 @@ impl InterruptHandle {
 
 /// Wrap an agent event stream with cancel/deadline control.
 ///
-/// Passes agent events through. On cancellation or deadline it commits the
-/// reason into the returned handle and ends the stream (dropping the inner
-/// stream cancels nested in-flight awaits within one poll). The interrupt, if
-/// any, is committed *before* the terminating `None`, so a caller reading the
-/// handle after draining never sees a stale value. A run that ends naturally
-/// commits nothing and the handle stays `None`. A stream that ends
-/// after the token fired commits `Cancelled`.
+/// Passes agent events through. `agent_cancel` is the agent's token, a child
+/// of `caller_cancel`. On a cancel or at the deadline, this function commits
+/// the reason into the returned handle. Then it yields the events that the
+/// agent has ready at once, and ends the stream. Dropping the inner stream
+/// cancels the nested awaits that are still in flight.
+///
+/// - At the deadline, it commits `TimedOut` and fires `agent_cancel`, so the
+///   agent can flush. It never fires `caller_cancel`.
+/// - When `agent_cancel` fires and it is not the deadline, it commits
+///   `Cancelled` and fires `caller_cancel`. So an in-run cancel (a hook, a
+///   permission policy, a turn checkpoint) reaches the caller's token, as
+///   before the agent got a child token.
+///
+/// The interrupt, if any, is committed *before* the terminating `None`, so a
+/// caller reading the handle after draining never sees a stale value. A run
+/// that ends naturally commits nothing and the handle stays `None`. A stream
+/// that ends after the agent token fired commits `Cancelled`. A terminal event
+/// among the drained events wins over the interrupt in the caller
+/// (`effective_interrupt`).
 fn controlled(
     mut stream: BoxStream<'static, AgentEvent>,
-    cancel: CancellationToken,
+    agent_cancel: CancellationToken,
+    caller_cancel: CancellationToken,
     timeout: Option<Duration>,
 ) -> (BoxStream<'static, AgentEvent>, InterruptHandle) {
     let cell = Arc::new(Mutex::new(None));
@@ -54,6 +70,7 @@ fn controlled(
             }
         };
         tokio::pin!(sleep);
+        let mut drain = false;
         loop {
             tokio::select! {
                 biased;
@@ -65,21 +82,34 @@ fn controlled(
                             // agent ended early because of the cancel (a model
                             // must not emit `Finish` on cancel), so record it.
                             // A real terminal event still wins in `run`.
-                            if cancel.is_cancelled() {
+                            if agent_cancel.is_cancelled() {
                                 *cell.lock().unwrap() = Some(RunInterrupt::Cancelled);
+                                caller_cancel.cancel();
                             }
                             break;
                         }
                     }
                 }
-                () = cancel.cancelled() => {
+                () = agent_cancel.cancelled() => {
                     *cell.lock().unwrap() = Some(RunInterrupt::Cancelled);
+                    caller_cancel.cancel();
+                    drain = true;
                     break;
                 }
                 () = &mut sleep => {
                     *cell.lock().unwrap() = Some(RunInterrupt::TimedOut);
+                    agent_cancel.cancel();
+                    drain = true;
                     break;
                 }
+            }
+        }
+        // Yield the events that the agent has ready at once after the cancel,
+        // for example the flush of a `ParallelAgent`. Stop at the first poll
+        // that is not ready: the stream is then dropped.
+        if drain {
+            while let ReadyNow::Item(ev) = ready_now::poll_ready_now(&mut stream) {
+                yield ev;
             }
         }
     };
@@ -228,6 +258,7 @@ where
         let max_agent_depth = config.max_agent_depth;
         let ctx = ctx.with_run_config(config);
         let cancel = ctx.cancel().clone();
+        let agent_cancel = cancel.child_token();
         let session = ctx.session().clone();
         let failure = ctx.failure_handle();
 
@@ -249,8 +280,13 @@ where
         )
         .await?;
 
-        let stream = agent.run(ctx, input).await?;
-        let (controlled_stream, interrupt) = controlled(stream, cancel, timeout);
+        // The agent gets a child token. A timeout fires only the child, so the
+        // agent can flush and the caller's token stays as it is. A cancel of
+        // the caller's token reaches the child at once.
+        let stream = agent
+            .run(ctx.with_cancel(agent_cancel.clone()), input)
+            .await?;
+        let (controlled_stream, interrupt) = controlled(stream, agent_cancel, cancel, timeout);
         let rec_inspect = Arc::clone(&recorder);
         let recorded = controlled_stream
             .inspect(move |ev| {
@@ -308,6 +344,7 @@ where
         let max_agent_depth = config.max_agent_depth;
         let ctx = ctx.with_run_config(config);
         let cancel = ctx.cancel().clone();
+        let agent_cancel = cancel.child_token();
         let session = ctx.session().clone();
         let failure = ctx.failure_handle();
 
@@ -327,8 +364,13 @@ where
         )
         .await?;
 
-        let stream = agent.run(ctx, input).await?;
-        let (controlled_stream, interrupt) = controlled(stream, cancel, timeout);
+        // The agent gets a child token. A timeout fires only the child, so the
+        // agent can flush and the caller's token stays as it is. A cancel of
+        // the caller's token reaches the child at once.
+        let stream = agent
+            .run(ctx.with_cancel(agent_cancel.clone()), input)
+            .await?;
+        let (controlled_stream, interrupt) = controlled(stream, agent_cancel, cancel, timeout);
         let rec_inspect = Arc::clone(&recorder);
         let mut recorded = controlled_stream
             .inspect(move |ev| {

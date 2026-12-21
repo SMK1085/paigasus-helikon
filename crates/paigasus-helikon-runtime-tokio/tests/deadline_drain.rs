@@ -1,0 +1,273 @@
+//! The deadline fires the agent's token, and the events that are ready at once
+//! after a deadline or a cancel are kept (SMA-979).
+
+#[path = "common/mod.rs"]
+mod common;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures_core::stream::BoxStream;
+use futures_util::StreamExt;
+use paigasus_helikon_core::{
+    Agent, AgentError, AgentEvent, AgentInput, CancellationToken, ContentPart, FinishReason, Hook,
+    HookDecision, HookEvent, Item, MemorySession, ModelEvent, RunConfig, RunContext, RunError,
+    Runner, Session, SessionEvent, StopReason, TokenUsage, Tool, ToolContext, ToolError,
+    ToolOutput,
+};
+use paigasus_helikon_runtime_tokio::TokioRunner;
+
+use common::{
+    run_context_with_cancel_and_hooks, run_context_with_session_and_cancel, text_agent, MockModel,
+    PendingModel,
+};
+
+const CANCELLED: &str = "tool call did not complete (run cancelled/timed out)";
+const LIMIT: Duration = Duration::from_secs(5);
+const DEADLINE: Duration = Duration::from_millis(50);
+
+/// A tool that waits for its cancel token, then returns a real result.
+struct TokenAwareTool {
+    schema: serde_json::Value,
+}
+
+impl TokenAwareTool {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            schema: serde_json::json!({"type": "object"}),
+        })
+    }
+}
+
+#[async_trait]
+impl Tool<()> for TokenAwareTool {
+    fn name(&self) -> &str {
+        "wait"
+    }
+    fn description(&self) -> &str {
+        "waits for the cancel token"
+    }
+    fn schema(&self) -> &serde_json::Value {
+        &self.schema
+    }
+    async fn invoke(
+        &self,
+        ctx: &ToolContext<()>,
+        _args: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        ctx.cancel().cancelled().await;
+        Ok(ToolOutput::new(serde_json::json!({"stopped": "by token"})))
+    }
+}
+
+/// An agent that waits for its token, then yields a message and
+/// `RunCompleted` with no other wait.
+struct LateTerminalAgent;
+
+#[async_trait]
+impl Agent<()> for LateTerminalAgent {
+    fn name(&self) -> &str {
+        "late"
+    }
+    fn description(&self) -> &str {
+        "yields its terminal event after the cancel"
+    }
+    async fn run(
+        &self,
+        ctx: RunContext<()>,
+        _input: AgentInput,
+    ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
+        let cancel = ctx.cancel().clone();
+        let out = async_stream::stream! {
+            yield AgentEvent::RunStarted { agent: "late".into() };
+            cancel.cancelled().await;
+            yield AgentEvent::MessageOutput {
+                item: Item::AssistantMessage {
+                    content: vec![ContentPart::Text { text: "late".into() }],
+                    agent: Some("late".into()),
+                },
+            };
+            yield AgentEvent::RunCompleted { usage: TokenUsage::default() };
+        };
+        Ok(Box::pin(out))
+    }
+}
+
+/// Fires the run token on the first turn start.
+struct CancelOnTurnStart;
+
+#[async_trait]
+impl Hook<()> for CancelOnTurnStart {
+    async fn on_event(&self, ctx: &RunContext<()>, event: &HookEvent) -> HookDecision {
+        if matches!(event, HookEvent::OnTurnStart { .. }) {
+            ctx.cancel().cancel();
+        }
+        HookDecision::Allow
+    }
+}
+
+/// The text of each `ToolReturned` for `call_id` in `events`, in log order.
+fn returned_texts(events: &[SessionEvent], call_id: &str) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            SessionEvent::ToolReturned {
+                call_id: id,
+                content,
+                ..
+            } if id == call_id => Some(
+                content
+                    .iter()
+                    .filter_map(|p| match p {
+                        ContentPart::Text { text } => Some(text.clone()),
+                        _ => None,
+                    })
+                    .collect::<String>(),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+fn timeout_config() -> RunConfig {
+    RunConfig::new().with_timeout(DEADLINE)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn timeout_keeps_the_real_result_of_a_token_aware_tool() {
+    let model = MockModel::with_scripts(vec![vec![
+        ModelEvent::ToolCallDelta {
+            call_id: "c0".into(),
+            name: Some("wait".into()),
+            args_delta: "{}".into(),
+        },
+        ModelEvent::Finish {
+            reason: FinishReason::ToolCalls,
+        },
+    ]]);
+    let agent = text_agent(model, vec![TokenAwareTool::new() as Arc<dyn Tool<()>>]);
+    let session = Arc::new(MemorySession::new());
+    let caller = CancellationToken::new();
+    let ctx = run_context_with_session_and_cancel(session.clone(), caller.clone());
+    let res = tokio::time::timeout(
+        LIMIT,
+        TokioRunner.run(
+            &agent,
+            ctx,
+            AgentInput::from_user_text("go"),
+            timeout_config(),
+        ),
+    )
+    .await
+    .expect("the run must end");
+    assert!(matches!(res, Err(RunError::Timeout)), "got {res:?}");
+    let events = session.events(None).await.unwrap();
+    let texts = returned_texts(&events, "c0");
+    assert_eq!(texts.len(), 1, "one stored result for c0: {texts:?}");
+    assert!(texts[0].contains("stopped"), "got {texts:?}");
+    assert!(!texts[0].contains(CANCELLED), "got {texts:?}");
+    assert!(
+        !caller.is_cancelled(),
+        "a timeout must not fire the caller token"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn timeout_does_not_fire_the_caller_token() {
+    let agent = text_agent(Arc::new(PendingModel), Vec::new());
+    let caller = CancellationToken::new();
+    let ctx = run_context_with_cancel_and_hooks(caller.clone(), Vec::new());
+    let res = tokio::time::timeout(
+        LIMIT,
+        TokioRunner.run(
+            &agent,
+            ctx,
+            AgentInput::from_user_text("go"),
+            timeout_config(),
+        ),
+    )
+    .await
+    .expect("the run must end");
+    assert!(matches!(res, Err(RunError::Timeout)), "got {res:?}");
+    assert!(
+        !caller.is_cancelled(),
+        "a timeout must not fire the caller token"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn in_run_cancel_reaches_the_caller_token() {
+    let agent = text_agent(Arc::new(PendingModel), Vec::new());
+    let caller = CancellationToken::new();
+    let ctx = run_context_with_cancel_and_hooks(
+        caller.clone(),
+        vec![Arc::new(CancelOnTurnStart) as Arc<dyn Hook<()>>],
+    );
+    let res = tokio::time::timeout(
+        LIMIT,
+        TokioRunner.run(
+            &agent,
+            ctx,
+            AgentInput::from_user_text("go"),
+            RunConfig::default(),
+        ),
+    )
+    .await
+    .expect("the run must end");
+    assert!(matches!(res, Err(RunError::Cancelled)), "got {res:?}");
+    assert!(
+        caller.is_cancelled(),
+        "an in-run cancel must fire the caller token"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn terminal_in_the_drain_after_the_deadline_wins() {
+    let caller = CancellationToken::new();
+    let ctx = run_context_with_cancel_and_hooks(caller.clone(), Vec::new());
+    let res = tokio::time::timeout(
+        LIMIT,
+        TokioRunner.run(
+            &LateTerminalAgent,
+            ctx,
+            AgentInput::from_user_text("go"),
+            timeout_config(),
+        ),
+    )
+    .await
+    .expect("the run must end");
+    let r = res.expect("the terminal event in the drain must win");
+    assert_eq!(r.final_output, "late");
+    assert_eq!(r.stop_reason, StopReason::Completed);
+    assert!(
+        !caller.is_cancelled(),
+        "a timeout must not fire the caller token"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn terminal_in_the_drain_after_the_deadline_wins_streamed() {
+    let caller = CancellationToken::new();
+    let ctx = run_context_with_cancel_and_hooks(caller.clone(), Vec::new());
+    let events: Vec<AgentEvent> = tokio::time::timeout(LIMIT, async {
+        let rs = TokioRunner
+            .run_streamed(
+                &LateTerminalAgent,
+                ctx,
+                AgentInput::from_user_text("go"),
+                timeout_config(),
+            )
+            .await
+            .expect("the stream must start");
+        rs.events.collect().await
+    })
+    .await
+    .expect("the run must end");
+    let terminals = events.iter().filter(|e| e.is_terminal()).count();
+    assert_eq!(terminals, 1, "exactly one terminal event: {events:?}");
+    assert!(
+        matches!(events.last(), Some(AgentEvent::RunCompleted { .. })),
+        "got {events:?}"
+    );
+}
