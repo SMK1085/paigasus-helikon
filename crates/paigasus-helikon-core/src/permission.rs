@@ -1423,6 +1423,7 @@ mod tests {
         for (program, line) in [
             ("echo", "env -S 'sudo echo' echo"),
             ("rm", "env -S 'sudo rm x'"),
+            ("echo", "env -S '-Secho -u' x echo"),
         ] {
             assert!(
                 !AllowRule::bash_command(program).matches("Bash", &cmd(line)),

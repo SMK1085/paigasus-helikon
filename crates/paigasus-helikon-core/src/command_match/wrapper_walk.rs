@@ -99,6 +99,18 @@ impl State {
         };
         State { kind, ..self }
     }
+
+    /// The state that reads a `-S` value of a part again. `env` puts such a
+    /// value in the place of `-S` and reads it again. This state is not main,
+    /// so the main reading does not change. `env` starts its options again, so
+    /// the state has no operand.
+    fn again(self) -> State {
+        State {
+            main: false,
+            operand: false,
+            ..self
+        }
+    }
 }
 
 /// Where a word comes from.
@@ -174,13 +186,8 @@ impl Walker {
     fn add_value(&mut self, place: Place<'_>, value: &str, role: ValueRole) {
         match role {
             ValueRole::Plain => {}
-            ValueRole::Argv0 => {
-                if !value.is_empty() {
-                    self.add(place, value, false);
-                }
-            }
-            ValueRole::Split => {
-                // A part has no space or tab, so it is one word.
+            ValueRole::Argv0 | ValueRole::Split => {
+                // A part has no space or tab, so a `Split` value is one word.
                 if !value.is_empty() {
                     self.add(place, value, false);
                 }
@@ -316,6 +323,11 @@ fn read_parts(walker: &mut Walker, next: &mut Vec<State>, state: State, value: &
 /// Apply the word `word` to one state. Push the states that come after it to
 /// `next`. For a part of a split value, `done` gets the states that found the
 /// program; for a word, `done` is `None` and such a state ends.
+///
+/// For a nested split value, `step` calls itself to read the value again. The
+/// depth of these calls is constant, because [`innermost_split_value`] first
+/// removes all the joined levels. One call for each level would use the stack
+/// for a long chain.
 fn step(
     walker: &mut Walker,
     next: &mut Vec<State>,
@@ -341,15 +353,7 @@ fn step(
                 walker.add_value(place, word, role);
                 push(next, state.to(after));
                 if role == ValueRole::Split {
-                    // `env` puts the value in the place of `-S` and reads it
-                    // again. The new state is not main, so the main reading
-                    // does not change.
-                    let again = State {
-                        main: false,
-                        operand: false,
-                        ..state.to(after)
-                    };
-                    step(walker, next, done, again, word, place);
+                    step(walker, next, done, state.to(after).again(), word, place);
                 }
             }
             return;
@@ -407,12 +411,7 @@ fn step(
                 // As above, `env` reads the value again.
                 let value = innermost_split_value(wrapper, joined);
                 if !value.is_empty() {
-                    let again = State {
-                        main: false,
-                        operand: false,
-                        ..state
-                    };
-                    step(walker, next, done, again, value, place);
+                    step(walker, next, done, state.again(), value, place);
                 }
                 return;
             }

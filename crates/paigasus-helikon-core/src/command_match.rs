@@ -1468,6 +1468,11 @@ mod resolve_tests {
         let last = all.last().unwrap();
         assert_eq!(last.program, "git");
         assert_eq!(last.args, strings(&["push", "--force"]));
+        // A nested `-S` gives the same last entry.
+        let all = resolve_all("env -S '-Stimeout 5 git push --force'");
+        let last = all.last().unwrap();
+        assert_eq!(last.program, "git");
+        assert_eq!(last.args, strings(&["push", "--force"]));
     }
 
     #[test]
