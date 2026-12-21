@@ -274,7 +274,9 @@ struct Translator {
 /// assistant message, sends no thinking block. When a rule fails, the
 /// thinking blocks are dropped, and the item builds as if it had no
 /// Anthropic part. A thinking block must not go into a round that a
-/// different response made.
+/// different response made. An item that joins an open round is treated as
+/// the same response (SMA-834, SMA-836); SMA-978 tracks the cost of this
+/// under `drop_block`.
 ///
 /// - The thinking blocks of an item that joins an open round are removed in
 ///   the final pass when the rule fails. These blocks change no other
@@ -355,21 +357,25 @@ impl Translator {
                 // leaves the flag as it is (a drop of the user turn before
                 // it still counts). A kept assistant message ends the drop.
                 //
-                // A message of only tool uses and thinking blocks is the
-                // nested form of `Item::ToolCall`, or the accumulator form of
-                // a thinking round (SMA-834, SMA-840). Inside an open round it
-                // joins that round, as a call does. A flush would put a user
-                // turn that lacks some results right after the open assistant
-                // turn. On this path the last message is an assistant message
-                // (`round_is_answered` is `true` for an empty trailing
-                // assistant run). `pending_tool_use` is empty, because each
-                // `ToolResult` flushes it. So the append keeps the order.
+                // Any other message inside an open round (results pending, not
+                // all calls answered) joins that round, as a call does. These
+                // are the nested form of `Item::ToolCall`, the accumulator
+                // form of a thinking round, and a message with text (SMA-834,
+                // SMA-836). The join runs only where a flush would put a user
+                // turn that lacks a result right after the open assistant
+                // turn. The API rejects that turn (SMA-836 probe), so no
+                // accepted request changes. A thinking block of a joined
+                // message stays when its own block is in the same wire
+                // message. With `drop_block` this can cost the reasoning
+                // after the join point (SMA-978). On this path the last
+                // message is an assistant message (`round_is_answered` is
+                // `true` for an empty trailing assistant run).
+                // `pending_tool_use` is empty, because each `ToolResult`
+                // flushes it. So the append keeps the order.
                 // Setting `last_item_dropped` here is for symmetry. The flag
                 // is already `false`, because a `ToolResult` came after any
                 // dropped user message.
-                let only_tool_uses =
-                    !blocks.is_empty() && blocks.iter().all(|b| b.is_tool_use() || b.is_thinking());
-                let joins = only_tool_uses
+                let joins = !blocks.is_empty()
                     && !self.pending_tool_results.is_empty()
                     && !round_is_answered(&self.messages, &self.pending_tool_results);
                 let thinking_only = !blocks.is_empty() && blocks.iter().all(WireBlock::is_thinking);
@@ -384,7 +390,13 @@ impl Translator {
                     if let Some(source) = &mut self.source {
                         source.wire = Some(target);
                     }
-                    self.push_tool_uses(blocks);
+                    tracing::debug!(
+                        target: "paigasus::anthropic::translate",
+                        item = i,
+                        blocks = blocks.len(),
+                        "assistant message inside an open tool round joins that round",
+                    );
+                    self.push_to_open_turn(blocks);
                 } else if !blocks.is_empty() {
                     self.flush_pending_assistant()?;
                     self.flush_pending_user()?;
@@ -431,7 +443,7 @@ impl Translator {
                     "name": name,
                     "input": args,
                 });
-                self.push_tool_uses(vec![WireBlock {
+                self.push_to_open_turn(vec![WireBlock {
                     value,
                     slot,
                     pieces: Vec::new(),
@@ -509,7 +521,7 @@ impl Translator {
         self.push_message("user", content)
     }
 
-    /// The index of the wire message that `push_tool_uses` adds to now.
+    /// The index of the wire message that `push_to_open_turn` adds to now.
     fn tool_use_target(&self) -> usize {
         match self.messages.last() {
             Some(m) if m.role == "assistant" => self.messages.len() - 1,
@@ -518,9 +530,9 @@ impl Translator {
         }
     }
 
-    /// Add `tool_use` blocks to the open assistant turn. When the last
-    /// message is an assistant message, extend it. Otherwise queue them.
-    fn push_tool_uses(&mut self, blocks: Vec<WireBlock>) {
+    /// Add blocks to the open assistant turn. When the last message is an
+    /// assistant message, extend it. Otherwise queue them.
+    fn push_to_open_turn(&mut self, blocks: Vec<WireBlock>) {
         match self.messages.last_mut() {
             Some(last) if last.role == "assistant" => last.content.extend(blocks),
             _ => self.pending_tool_use.extend(blocks),
@@ -1739,10 +1751,72 @@ mod tests {
         );
     }
 
-    /// A message with text inside an open round still flushes, in both forms.
-    /// The test pins today's shape, which the API rejects (known gap, SMA-836).
-    /// It also pins the parity between the two forms.
-    /// SMA-836 must update the expected array.
+    /// A text message inside an open round joins the round.
+    #[test]
+    fn text_only_assistant_inside_open_round_joins_it() {
+        let items = vec![
+            user("q"),
+            nested(vec![use_part("t1"), use_part("t2")]),
+            result("t1"),
+            asst("b"),
+            result("t2"),
+        ];
+        assert_eq!(
+            translate_messages(&items).messages,
+            json!([
+                utext("q"),
+                {"role": "assistant", "content": [tu("t1"), tu("t2"), {"type": "text", "text": "b"}]},
+                {"role": "user", "content": [tr("t1"), tr("t2")]},
+            ])
+        );
+    }
+
+    #[test]
+    fn text_assistant_after_answered_round_starts_new_turn() {
+        let items = vec![
+            user("q"),
+            nested(vec![use_part("t1")]),
+            result("t1"),
+            asst("b"),
+            user("next"),
+        ];
+        assert_eq!(
+            translate_messages(&items).messages,
+            json!([
+                utext("q"),
+                {"role": "assistant", "content": [tu("t1")]},
+                {"role": "user", "content": [tr("t1")]},
+                atext("b"),
+                utext("next"),
+            ])
+        );
+    }
+
+    #[test]
+    fn text_inside_open_round_then_blank_user() {
+        let items = vec![
+            user("q"),
+            nested(vec![use_part("t1"), use_part("t2")]),
+            result("t1"),
+            asst("b"),
+            user(""),
+        ];
+        let out = translate_messages(&items);
+        assert_eq!(
+            out.messages,
+            json!([
+                utext("q"),
+                {"role": "assistant", "content": [tu("t1"), tu("t2"), {"type": "text", "text": "b"}]},
+                {"role": "user", "content": [tr("t1")]},
+            ])
+        );
+        assert!(!out.trailing_message_dropped);
+    }
+
+    /// A mixed message inside an open round joins the round, in both forms.
+    /// The test pins the joined shape and the parity between the two forms.
+    /// The shape assertion is needed because parity alone does not catch a
+    /// top-level message that fails to join.
     #[test]
     fn mixed_assistant_inside_open_round_matches_top_level_form() {
         let head = vec![
@@ -1758,15 +1832,13 @@ mod tests {
         top_level.push(asst("b"));
         top_level.push(call("t3"));
         top_level.extend(tail);
-        // Pin the shape too: both forms must flush, not join the open round.
+        // Pin the shape too: both forms must join the open round.
         assert_eq!(
             translate_messages(&nested_form).messages,
             json!([
                 utext("q"),
-                {"role": "assistant", "content": [tu("t1"), tu("t2")]},
-                {"role": "user", "content": [tr("t1")]},
-                {"role": "assistant", "content": [{"type": "text", "text": "b"}, tu("t3")]},
-                {"role": "user", "content": [tr("t2"), tr("t3")]},
+                {"role": "assistant", "content": [tu("t1"), tu("t2"), {"type": "text", "text": "b"}, tu("t3")]},
+                {"role": "user", "content": [tr("t1"), tr("t2"), tr("t3")]},
             ])
         );
         assert_eq!(
@@ -3750,6 +3822,99 @@ mod thinking_round_trip_tests {
         assert_eq!(out.messages, base.messages);
         assert_eq!(out.messages, json!([utext("q"), amsg(vec![wtext("AB")])]));
         assert_eq!(out.trailing_message_dropped, base.trailing_message_dropped);
+    }
+
+    #[test]
+    fn text_joins_tentative_thinking_message() {
+        let items = vec![
+            user("q"),
+            asst(vec![use_part("t1"), use_part("t2")]),
+            asst(vec![reasoning("r"), thinking(0, "r", "SIG_FAKE_1")]),
+            result("t1"),
+            asst(vec![text("b")]),
+            result("t2"),
+        ];
+        let out = messages(&items);
+        assert_eq!(out, messages(&without_anthropic(&items)));
+        assert_eq!(
+            out,
+            json!([
+                utext("q"),
+                amsg(vec![tu("t1"), tu("t2"), wtext("b")]),
+                umsg(vec![tr("t1"), tr("t2")]),
+            ])
+        );
+    }
+
+    #[test]
+    fn mixed_join_with_thinking_both_forms() {
+        let head = vec![
+            user("q"),
+            asst(vec![use_part("t1"), use_part("t2")]),
+            result("t1"),
+        ];
+        let mut nested_form = head.clone();
+        nested_form.push(asst(vec![
+            text("b"),
+            thinking(0, "T", "SIG_FAKE_1"),
+            text_pos(1),
+            tool_pos(2, "t3"),
+            use_part("t3"),
+        ]));
+        nested_form.extend([result("t2"), result("t3")]);
+        let mut accumulator_form = head;
+        accumulator_form.push(asst(vec![
+            reasoning("T"),
+            text("b"),
+            thinking(0, "T", "SIG_FAKE_1"),
+            text_pos(1),
+            tool_pos(2, "t3"),
+        ]));
+        accumulator_form.extend([call("t3"), result("t2"), result("t3")]);
+        let expected = json!([
+            utext("q"),
+            amsg(vec![
+                tu("t1"),
+                tu("t2"),
+                wthinking("T", "SIG_FAKE_1"),
+                wtext("b"),
+                tu("t3")
+            ]),
+            umsg(vec![tr("t1"), tr("t2"), tr("t3")]),
+        ]);
+        assert_eq!(messages(&nested_form), expected);
+        assert_eq!(messages(&accumulator_form), expected);
+    }
+
+    #[test]
+    fn mixed_join_whose_call_lands_after_the_round_drops_thinking() {
+        let items = vec![
+            user("q"),
+            asst(vec![use_part("t1"), use_part("t2")]),
+            result("t1"),
+            asst(vec![
+                reasoning("T"),
+                text("b"),
+                thinking(0, "T", "SIG_FAKE_1"),
+                text_pos(1),
+                tool_pos(2, "t3"),
+            ]),
+            result("t2"),
+            call("t3"),
+            result("t3"),
+        ];
+        let out = messages(&items);
+        assert_eq!(out, messages(&without_anthropic(&items)));
+        assert_eq!(
+            out,
+            json!([
+                utext("q"),
+                amsg(vec![tu("t1"), tu("t2"), wtext("b")]),
+                umsg(vec![tr("t1"), tr("t2")]),
+                amsg(vec![tu("t3")]),
+                umsg(vec![tr("t3")]),
+            ])
+        );
     }
 }
 

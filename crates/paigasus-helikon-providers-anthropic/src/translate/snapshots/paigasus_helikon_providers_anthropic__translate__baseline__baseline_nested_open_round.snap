@@ -27,22 +27,7 @@ expression: "baseline_body(&default_cfg(), items)"
           "input": {},
           "name": "ping",
           "type": "tool_use"
-        }
-      ],
-      "role": "assistant"
-    },
-    {
-      "content": [
-        {
-          "content": "pong",
-          "tool_use_id": "t1",
-          "type": "tool_result"
-        }
-      ],
-      "role": "user"
-    },
-    {
-      "content": [
+        },
         {
           "text": "b",
           "type": "text"
@@ -58,6 +43,11 @@ expression: "baseline_body(&default_cfg(), items)"
     },
     {
       "content": [
+        {
+          "content": "pong",
+          "tool_use_id": "t1",
+          "type": "tool_result"
+        },
         {
           "content": "pong",
           "tool_use_id": "t2",

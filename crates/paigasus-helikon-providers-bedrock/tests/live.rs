@@ -112,6 +112,22 @@
 //!   -- --ignored --nocapture
 //! ```
 //!
+//! ## Open tool round with text (SMA-836)
+//!
+//! A text or mixed assistant message can sit inside an open tool round. These
+//! tests send that history. Run them on an Anthropic model and on a Nova model:
+//!
+//! ```sh
+//! AWS_PROFILE=maip-dev-admin AWS_DEFAULT_REGION=us-east-1 \
+//! BEDROCK_MODEL_ID=us.anthropic.claude-sonnet-4-6 \
+//! cargo test -p paigasus-helikon-providers-bedrock --test live inside_open_round \
+//!   -- --ignored --nocapture
+//! AWS_PROFILE=maip-dev-admin AWS_DEFAULT_REGION=us-east-1 \
+//! BEDROCK_MODEL_ID=us.amazon.nova-lite-v1:0 \
+//! cargo test -p paigasus-helikon-providers-bedrock --test live inside_open_round \
+//!   -- --ignored --nocapture
+//! ```
+//!
 //! ## Required environment variables
 //!
 //! | Variable | Description |
@@ -1244,6 +1260,64 @@ async fn whitespace_assistant_before_tool_round_keeps_order() {
         vec![ping_tool()],
     )
     .await;
+}
+
+/// Build a history with two parallel calls and `middle` between the results.
+fn open_round_history(middle: Item) -> Vec<Item> {
+    let tool_use = |id: &str| ContentPart::ToolUse {
+        call_id: id.to_owned(),
+        name: "ping".to_owned(),
+        args: serde_json::json!({}),
+    };
+    vec![
+        user("Ping three hosts."),
+        Item::AssistantMessage {
+            content: vec![tool_use("tu_1"), tool_use("tu_2")],
+            agent: None,
+        },
+        tool_result("tu_1", "pong"),
+        middle,
+        tool_result("tu_2", "pong"),
+    ]
+}
+
+/// SMA-836: a mixed text and tool-use message joins an open tool round.
+#[tokio::test]
+#[ignore]
+async fn mixed_assistant_inside_open_round_is_accepted() {
+    let Some(model_id) = skip_if_missing_env() else {
+        return;
+    };
+    let mut msgs = open_round_history(Item::AssistantMessage {
+        content: vec![
+            ContentPart::Text {
+                text: "One more.".to_owned(),
+            },
+            ContentPart::ToolUse {
+                call_id: "tu_3".to_owned(),
+                name: "ping".to_owned(),
+                args: serde_json::json!({}),
+            },
+        ],
+        agent: None,
+    });
+    msgs.push(tool_result("tu_3", "pong"));
+    msgs.push(assistant("done"));
+    msgs.push(user("Reply ok."));
+    send_and_assert_ok(&model_id, msgs, vec![ping_tool()]).await;
+}
+
+/// SMA-836: a text-only assistant message joins an open tool round.
+#[tokio::test]
+#[ignore]
+async fn text_only_assistant_inside_open_round_is_accepted() {
+    let Some(model_id) = skip_if_missing_env() else {
+        return;
+    };
+    let mut msgs = open_round_history(assistant("Waiting for the second host."));
+    msgs.push(assistant("done"));
+    msgs.push(user("Reply ok."));
+    send_and_assert_ok(&model_id, msgs, vec![ping_tool()]).await;
 }
 
 /// Spec case (d): an assistant-first conversation is sent without a

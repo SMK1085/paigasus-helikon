@@ -1389,6 +1389,8 @@ mod cache_hint {
 
 /// Request bodies recorded from the code before SMA-840.
 /// Each history has no Anthropic provider data, so its body must not change.
+/// Exception: SMA-836 changed `baseline_nested_open_round`, because the API
+/// rejected the old body (a user turn without the result of `t2`).
 #[cfg(test)]
 mod baseline {
     use super::*;
@@ -1486,6 +1488,7 @@ mod baseline {
 
     #[test]
     fn baseline_nested_open_round() {
+        // SMA-836 changed this snapshot: the API rejected the old body.
         let items = vec![
             user("q"),
             asst_parts(vec![use_part("t1"), use_part("t2")]),

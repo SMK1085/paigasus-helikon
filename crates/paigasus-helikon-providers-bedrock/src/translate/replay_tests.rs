@@ -228,7 +228,7 @@ fn main_histories() -> Vec<Vec<Item>> {
             }]),
             user(vec![text("next")]),
         ],
-        // assistant_message_flushes_calls_before_results
+        // text_assistant_inside_open_round_joins_it
         vec![
             user(vec![text("q")]),
             assistant(vec![text("a")]),
@@ -594,10 +594,11 @@ fn dropped_assistant_inside_open_round_with_reasoning_builds_as_main() {
 
 #[test]
 fn sma824_shapes_keep_reasoning_beside_their_tool_use() {
-    // assistant_message_flushes_calls_before_results: the calls are items
+    // text_assistant_inside_open_round_joins_it: the calls are items
     // after `a`. The text has no position, so it goes just before the first
-    // keyed call; the reasoning block (index 0) goes before both.
-    let flushes = vec![
+    // keyed call; the reasoning block (index 0) goes before both. The text
+    // `b` now joins the open round.
+    let text_joins = vec![
         user(vec![text("q")]),
         assistant(vec![text("a"), block(0, "SIG_FAKE_1"), tool_pos(1, "t1")]),
         call_item("t1"),
@@ -609,16 +610,21 @@ fn sma824_shapes_keep_reasoning_beside_their_tool_use() {
         res("t3"),
     ];
     assert_eq!(
-        replay(&flushes).unwrap(),
+        replay(&text_joins).unwrap(),
         json!([
             msg("user", vec![tx("q")]),
             msg(
                 "assistant",
-                vec![rs("SIG_FAKE_1"), tx("a"), tu("t1"), tu("t2"), tu("t3")]
+                vec![
+                    rs("SIG_FAKE_1"),
+                    tx("a"),
+                    tu("t1"),
+                    tu("t2"),
+                    tu("t3"),
+                    tx("b")
+                ]
             ),
-            msg("user", vec![tr("t1")]),
-            msg("assistant", vec![tx("b")]),
-            msg("user", vec![tr("t2"), tr("t3")]),
+            msg("user", vec![tr("t1"), tr("t2"), tr("t3")]),
         ])
     );
 
@@ -1494,4 +1500,56 @@ mod round_trip {
                 .contains("reasoningContent"));
         }
     }
+}
+
+#[test]
+fn joined_text_keeps_its_reasoning_block() {
+    let items = vec![
+        user(vec![text("q")]),
+        assistant(vec![tool_use_part("t1"), tool_use_part("t2")]),
+        res("t1"),
+        assistant(vec![block(0, "SIG_FAKE_1"), text("b"), text_pos(1, 1)]),
+        res("t2"),
+    ];
+    assert_eq!(
+        replay(&items).unwrap(),
+        json!([
+            msg("user", vec![tx("q")]),
+            msg(
+                "assistant",
+                vec![tu("t1"), tu("t2"), rs("SIG_FAKE_1"), tx("b")]
+            ),
+            msg("user", vec![tr("t1"), tr("t2")]),
+        ])
+    );
+}
+
+#[test]
+fn joined_text_whose_call_lands_after_the_round_drops_reasoning() {
+    let items = vec![
+        user(vec![text("q")]),
+        assistant(vec![tool_use_part("t1"), tool_use_part("t2")]),
+        res("t1"),
+        assistant(vec![
+            block(0, "SIG_FAKE_1"),
+            text("b"),
+            text_pos(1, 1),
+            tool_pos(2, "t3"),
+        ]),
+        res("t2"),
+        call_item("t3"),
+        res("t3"),
+    ];
+    let out = replay(&items).unwrap();
+    assert_eq!(out, main_of(&items).unwrap());
+    assert_eq!(
+        out,
+        json!([
+            msg("user", vec![tx("q")]),
+            msg("assistant", vec![tu("t1"), tu("t2"), tx("b")]),
+            msg("user", vec![tr("t1"), tr("t2")]),
+            msg("assistant", vec![tu("t3")]),
+            msg("user", vec![tr("t3")]),
+        ])
+    );
 }
