@@ -1,0 +1,1 @@
+approved and yes sudo should be denied as privilege escalation
