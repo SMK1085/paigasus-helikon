@@ -1349,7 +1349,7 @@ mod tests {
                 "allow echo: {line}"
             );
         }
-        // These two rows are not allowed also without the sudo reading. So
+        // The allow rule rejects these two rows also with the old tables. So
         // check directly that `resolve_all` gives the program `sudo`.
         for line in ["sudo '' -s echo", "bash -c 'sudo -s echo'"] {
             assert!(
