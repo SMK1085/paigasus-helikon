@@ -1,0 +1,34 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "d88cf3283793",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-978-thinking-blocks-of-an-item-that-joins-an",
+  "checkpoints_count": 11,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-anthropic/src/translate/request.rs",
+    "crates/paigasus-helikon-providers-bedrock/src/translate/request.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/d8/8cf3283793/0/metadata.json",
+      "transcript": "/d8/8cf3283793/0/full.jsonl",
+      "compact_transcript": "/d8/8cf3283793/0/transcript.jsonl",
+      "content_hash": "/d8/8cf3283793/0/content_hash.txt",
+      "prompt": "/d8/8cf3283793/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 126,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 126,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
