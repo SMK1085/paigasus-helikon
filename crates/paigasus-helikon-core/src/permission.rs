@@ -2058,6 +2058,9 @@ mod tests {
             out
         }
 
+        /// The names of the shells.
+        pub(super) const SHELL_NAMES: [&str; 4] = ["bash", "sh", "zsh", "dash"];
+
         /// The command strings that a shell can run: the word after each
         /// `-c`, and the first word that is not an option when an option
         /// word holds `c`.
@@ -2090,6 +2093,18 @@ mod tests {
         /// Add to `out` each argument list that can run for `argv`, also
         /// `argv` itself.
         pub(super) fn runs(argv: &[String], depth: usize, out: &mut Vec<Vec<String>>) {
+            add_runs(argv, depth, true, out);
+        }
+
+        /// Like [`runs`], but it follows only the wrappers. It does not read
+        /// the text of a shell.
+        pub(super) fn wrapper_runs(argv: &[String], depth: usize, out: &mut Vec<Vec<String>>) {
+            add_runs(argv, depth, false, out);
+        }
+
+        /// The work of [`runs`] and [`wrapper_runs`]. `shells` tells if it
+        /// reads the text of a shell.
+        fn add_runs(argv: &[String], depth: usize, shells: bool, out: &mut Vec<Vec<String>>) {
             let Some(p) = argv.first() else {
                 return;
             };
@@ -2099,9 +2114,9 @@ mod tests {
             }
             if let Some(next) = wrapper(p, &argv[1..]) {
                 for run in next {
-                    runs(&run, depth + 1, out);
+                    add_runs(&run, depth + 1, shells, out);
                 }
-            } else if ["bash", "sh", "zsh", "dash"].contains(&p.as_str()) {
+            } else if shells && SHELL_NAMES.contains(&p.as_str()) {
                 for payload in shell_payloads(&argv[1..]) {
                     let words: Vec<String> = payload
                         .split_whitespace()
@@ -2113,7 +2128,7 @@ mod tests {
                         })
                         .map(String::from)
                         .collect();
-                    runs(&words, depth + 1, out);
+                    add_runs(&words, depth + 1, shells, out);
                 }
             }
         }
@@ -2293,5 +2308,112 @@ mod tests {
             "the oracle counts changed; review the moved lines:\n{}",
             changed.join("\n")
         );
+    }
+
+    /// The parts of the `-S` values of the generated lines.
+    const SPLIT_PARTS: [&str; 11] = [
+        "-S", "-Ssudo", "-u", "-c", "sudo", "nohup", "env", "timeout", "5", "sh", "rm",
+    ];
+
+    /// The words after the `-S` value of a generated line: the text in the
+    /// line, and the words for the model.
+    const SPLIT_TAILS: [(&str, &[&str]); 4] = [
+        ("", &[]),
+        (" rm -rf /", &["rm", "-rf", "/"]),
+        (" 'rm -rf /'", &["rm -rf /"]),
+        (" root rm -rf /", &["root", "rm", "-rf", "/"]),
+    ];
+
+    /// The line of the words `argv`, with single quotes around a word that
+    /// holds a space.
+    fn plain_line(argv: &[String]) -> String {
+        let words: Vec<String> = argv
+            .iter()
+            .map(|w| {
+                if w.contains(' ') {
+                    format!("'{w}'")
+                } else {
+                    w.clone()
+                }
+            })
+            .collect();
+        words.join(" ")
+    }
+
+    /// The other direction of the oracle: each program that the model of the
+    /// real wrappers runs for an `env -S` line must be a command name of the
+    /// line. The lines have each value of one to four parts.
+    ///
+    /// The test does not read the text of a shell with the model. When a
+    /// wrapper runs a shell, the test compares the line with the plain line of
+    /// the shell and its words, without `env`. Each name and each guard match
+    /// of the plain line must be there for the whole line. Thus the test does
+    /// not depend on how the parser reads shell options.
+    #[test]
+    fn each_program_in_a_split_value_is_found() {
+        let start = std::time::Instant::now();
+        let mut values: Vec<String> = Vec::new();
+        let mut last = vec![String::new()];
+        for _ in 0..4 {
+            last = last
+                .iter()
+                .flat_map(|head| {
+                    SPLIT_PARTS
+                        .iter()
+                        .map(move |part| format!("{head} {part}").trim_start().to_string())
+                })
+                .collect();
+            values.extend_from_slice(&last);
+        }
+        let mut checked = 0;
+        let mut failures = Vec::new();
+        for value in &values {
+            for (text, words) in SPLIT_TAILS {
+                let line = format!("env -S '{value}'{text}");
+                let argv: Vec<String> = ["env", "-S", value]
+                    .iter()
+                    .chain(words)
+                    .map(|w| w.to_string())
+                    .collect();
+                checked += 1;
+                let mut runs = Vec::new();
+                real::wrapper_runs(&argv, 0, &mut runs);
+                let names = crate::command_match::command_names(&line);
+                for r in runs.iter().filter(|r| !r[0].is_empty()) {
+                    if real::SHELL_NAMES.contains(&r[0].as_str()) {
+                        let plain = plain_line(r);
+                        for name in crate::command_match::command_names(&plain) {
+                            if !names.contains(&name) {
+                                failures.push(format!(
+                                    "{line:?}: no program {name:?} of {plain:?} in {names:?}"
+                                ));
+                            }
+                        }
+                        if guard_matches(&plain) && !guard_matches(&line) {
+                            failures.push(format!("{line:?}: no guard match of {plain:?}"));
+                        }
+                    }
+                    if !names.contains(&r[0]) {
+                        failures.push(format!("{line:?}: no program {:?} in {names:?}", r[0]));
+                    }
+                }
+                if runs.iter().any(|r| rm_rf_root(&r[0], &r[1..])) && !guard_matches(&line) {
+                    failures.push(format!("{line:?}: no guard match, names {names:?}"));
+                }
+            }
+        }
+        eprintln!(
+            "split values: {checked} lines, {} failures, {:?}",
+            failures.len(),
+            start.elapsed()
+        );
+        assert!(
+            failures.is_empty(),
+            "{} failures:\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
+        // (11 + 11^2 + 11^3 + 11^4) values, each with each tail.
+        assert_eq!(checked, 64_416);
     }
 }

@@ -308,8 +308,8 @@ Expected: PASS, with the rule of Task 2 Step 5 for the oracle counts.
 **Files:** the oracle test module of `permission.rs`.
 
 - [ ] **Step 1: Write the test** `each_program_in_a_split_value_is_found`. Generate each value of one to four parts from `["-S", "-Ssudo", "-u", "-c", "sudo", "nohup", "env", "timeout", "5", "sh", "rm"]`. Put each value in `env -S '<value>'<tail>` with each tail of: nothing, ` rm -rf /`, ` 'rm -rf /'`, ` root rm -rf /`. Build the argument vector for `real::runs` from the same words. For each line:
-  - each non-empty program `r[0]` of `real::runs(&argv, 0, &mut runs)` is in `command_names(&line)`;
-  - if `rm_rf_root(&r[0], &r[1..])` is true for a run, `guard_matches(&line)` is true.
+  - take the runs that the model reaches through wrappers only (`real::wrapper_runs`, which does not read the text of a shell). Each non-empty program `r[0]` is in `command_names(&line)`, and if `rm_rf_root(&r[0], &r[1..])` is true, `guard_matches(&line)` is true;
+  - for a run whose program is a shell, build the plain line of the same words, without `env`. Each name in `command_names(&plain)` is in `command_names(&line)`, and if `guard_matches(&plain)` is true, `guard_matches(&line)` is true. So the test does not depend on how the parser reads shell options, which is a separate gap (`sh -c -u 'rm -rf /'` is missed without `env` too).
   - Collect the failures, assert that there are none, and assert the exact number of lines: (11 + 11² + 11³ + 11⁴) × 4 = 64 416.
 - [ ] **Step 2: Prove that the test finds the defect.** Remove the push of Task 2 for a moment, run the test and see it fail, then restore the code. Confirm with `git diff` that only the test is new.
 - [ ] **Step 3: Run it.** Expected: PASS. A failure is a missed program. Do not add an exception list. Report the line, and fix it if the cause is in the walk.
