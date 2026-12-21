@@ -787,6 +787,8 @@ async fn slow_subagent_stop_hook_does_not_block_the_flush() {
     let par = hanging_a_cancelling_b(&token);
     let mut hooks = paigasus_helikon_core::HookRegistry::<()>::new();
     hooks.push(std::sync::Arc::new(PendingStopHook));
+    let after = StopCounter::default();
+    hooks.push(std::sync::Arc::new(after.clone()));
     let ctx = RunContext::ephemeral(())
         .with_cancel(token)
         .with_hooks(hooks);
@@ -799,6 +801,124 @@ async fn slow_subagent_stop_hook_does_not_block_the_flush() {
         "no terminal event: {events:#?}"
     );
     assert_eq!(labels(&events), FLUSHED, "{events:#?}");
+    assert_eq!(
+        after.stops(),
+        ["b"],
+        "the hook after the interrupted one fires once, after the flush"
+    );
+}
+
+/// A hook that records the agent of each `OnSubagentStop`.
+#[derive(Clone, Default)]
+struct StopCounter(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl StopCounter {
+    fn stops(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl paigasus_helikon_core::Hook<()> for StopCounter {
+    async fn on_event(
+        &self,
+        _ctx: &RunContext<()>,
+        event: &paigasus_helikon_core::HookEvent,
+    ) -> paigasus_helikon_core::HookDecision {
+        if let paigasus_helikon_core::HookEvent::OnSubagentStop { agent } = event {
+            self.0.lock().unwrap().push(agent.clone());
+        }
+        paigasus_helikon_core::HookDecision::Allow
+    }
+}
+
+/// A stream that wakes itself and returns `Pending` the given number of times,
+/// then ends. `select_all` polls a self-woken branch again in the same poll
+/// while another branch is in the set, so one self-wake can stay hidden. With
+/// two or more, `select_all` itself returns a self-woken `Pending`.
+struct SelfWakeTimes(u8);
+
+impl futures_util::Stream for SelfWakeTimes {
+    type Item = AgentEvent;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<AgentEvent>> {
+        if self.0 == 0 {
+            std::task::Poll::Ready(None)
+        } else {
+            self.0 -= 1;
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }
+    }
+}
+
+/// A branch that fires the token when it starts, yields its head, returns
+/// self-woken `Pending`s, then yields its tail.
+struct CancelThenPauseOnce {
+    name: String,
+    token: paigasus_helikon_core::CancellationToken,
+}
+
+#[async_trait::async_trait]
+impl Agent<()> for CancelThenPauseOnce {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn description(&self) -> &str {
+        "fires the token, then pauses with self-wakes"
+    }
+    async fn run(
+        &self,
+        _ctx: RunContext<()>,
+        _input: AgentInput,
+    ) -> Result<futures_util::stream::BoxStream<'static, AgentEvent>, AgentError> {
+        self.token.cancel();
+        let mut events = msg_and_complete(&self.name, "B", 0);
+        let tail = events.split_off(events.len() - 1);
+        Ok(Box::pin(
+            futures_util::stream::iter(events)
+                .chain(SelfWakeTimes(3))
+                .chain(futures_util::stream::iter(tail)),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn cancel_drain_that_reaches_the_end_completes() {
+    let token = paigasus_helikon_core::CancellationToken::new();
+    let par = ParallelAgent::new("par", "")
+        .add(MockAgent::new("a", |_| msg_and_complete("a", "A", 0)))
+        .add(CancelThenPauseOnce {
+            name: "b".to_owned(),
+            token: token.clone(),
+        });
+    let counter = StopCounter::default();
+    let mut hooks = paigasus_helikon_core::HookRegistry::<()>::new();
+    hooks.push(std::sync::Arc::new(counter.clone()));
+    let ctx = RunContext::ephemeral(())
+        .with_cancel(token)
+        .with_hooks(hooks);
+    // The cancel wins the race at the pause of `b`; the drain then takes the
+    // rest of `b` and reaches the end of the merge.
+    let events = collect_within_5s(&par, ctx).await;
+
+    let n = events.len();
+    assert!(n >= 2, "{events:#?}");
+    assert_eq!(
+        label(&events[n - 2]).as_deref(),
+        Some(r#"msg:par:{"a":"A","b":"B"}"#),
+        "the aggregate output: {events:#?}"
+    );
+    assert!(
+        matches!(events[n - 1], AgentEvent::RunCompleted { .. }),
+        "{events:#?}"
+    );
+    let mut stops = counter.stops();
+    stops.sort();
+    assert_eq!(stops, ["a", "b"], "each branch's stop hook fires once");
 }
 
 /// A hook that cancels the run on `OnSubagentStop` of `b`.

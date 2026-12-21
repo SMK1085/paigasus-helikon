@@ -561,20 +561,26 @@ where
                 // that needs no wait. The hooks of branches that end here fire
                 // after the flush.
                 let mut ended = false;
-                loop {
-                    match poll_ready_now(&mut merged) {
-                        ReadyNow::Item((i, None)) => floor.end(i, &mut out),
-                        ReadyNow::Item((i, Some(ev))) => {
-                            if book.record(i, &branches[i].0, ctx.state(), &ev) {
-                                pending_stops.push((i, 0));
+                {
+                    // The drain polls the branch streams with no await, so the
+                    // span guard does not cross an await. Branch spans and logs
+                    // of the drain keep this span as their parent.
+                    let _g = span.enter();
+                    loop {
+                        match poll_ready_now(&mut merged) {
+                            ReadyNow::Item((i, None)) => floor.end(i, &mut out),
+                            ReadyNow::Item((i, Some(ev))) => {
+                                if book.record(i, &branches[i].0, ctx.state(), &ev) {
+                                    pending_stops.push((i, 0));
+                                }
+                                floor.offer(i, ev, &mut out);
                             }
-                            floor.offer(i, ev, &mut out);
+                            ReadyNow::Ended => {
+                                ended = true;
+                                break;
+                            }
+                            ReadyNow::NotReady => break,
                         }
-                        ReadyNow::Ended => {
-                            ended = true;
-                            break;
-                        }
-                        ReadyNow::NotReady => break,
                     }
                 }
                 if !ended {
