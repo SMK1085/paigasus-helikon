@@ -2116,8 +2116,31 @@ mod tests {
                 .collect();
             handles.into_iter().map(|h| h.join().unwrap()).collect()
         });
+        // The reviewed number of lines and of exceptions for each wrapper.
+        // An exception is a lost result of today that `real` does not run.
+        // A change to the parser or to `real` that moves a line into or out
+        // of the exceptions changes a count here. Then review the moved
+        // lines and update this table.
+        const EXPECTED: [(&str, usize, usize); 8] = [
+            ("timeout", 475_255, 37_503),
+            ("nice", 475_255, 25_353),
+            ("nohup", 475_255, 25_876),
+            ("stdbuf", 475_255, 25_876),
+            ("env", 475_255, 2_266),
+            ("command", 475_255, 25_876),
+            ("sudo", 475_255, 50_059),
+            ("doas", 475_255, 30_289),
+        ];
+        let mut changed = Vec::new();
         let mut total = OracleCount::default();
-        for c in counts {
+        for ((w, c), (ew, lines, exc)) in wrappers.iter().zip(counts).zip(EXPECTED) {
+            assert_eq!(*w, ew, "the order of EXPECTED");
+            if (c.checked, c.exceptions) != (lines, exc) {
+                changed.push(format!(
+                    "{w}: {} lines, {} exceptions (expected {lines}, {exc})",
+                    c.checked, c.exceptions
+                ));
+            }
             total.checked += c.checked;
             total.exceptions += c.exceptions;
             total.failures.extend(c.failures);
@@ -2137,6 +2160,11 @@ mod tests {
             "{} failures:\n{}",
             failures.len(),
             failures.join("\n")
+        );
+        assert!(
+            changed.is_empty(),
+            "the oracle counts changed; review the moved lines:\n{}",
+            changed.join("\n")
         );
     }
 }
