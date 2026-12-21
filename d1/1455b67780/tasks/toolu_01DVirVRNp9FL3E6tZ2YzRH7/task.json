@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01DVirVRNp9FL3E6tZ2YzRH7",
+  "agent_id": "ac8340d9790c37600",
+  "subagent_type": "general-purpose",
+  "task_description": "Fix wave for SMA-985 review",
+  "token_usage": {
+    "input_tokens": 36,
+    "cache_creation_tokens": 87613,
+    "cache_read_tokens": 1550584,
+    "output_tokens": 9288,
+    "api_call_count": 18
+  },
+  "started_at": "2026-12-21T23:22:49.8688+01:00",
+  "completed_at": "2026-12-21T23:28:00.195934+01:00"
+}

@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "d11455b67780",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-985-the-bash-allow-rules-allow-sudo-s-x-and-sudo",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "crates/paigasus-helikon-core/src/permission.rs",
+    "docs/book/src/concepts/permissions-guardrails-hooks.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/d1/1455b67780/0/metadata.json",
+      "transcript": "/d1/1455b67780/0/full.jsonl",
+      "compact_transcript": "/d1/1455b67780/0/transcript.jsonl",
+      "content_hash": "/d1/1455b67780/0/content_hash.txt",
+      "prompt": "/d1/1455b67780/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 10385,
+    "cache_read_tokens": 1838240,
+    "output_tokens": 3877,
+    "api_call_count": 7,
+    "subagent_tokens": {
+      "input_tokens": 10,
+      "cache_creation_tokens": 78872,
+      "cache_read_tokens": 367551,
+      "output_tokens": 4654,
+      "api_call_count": 5
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 47,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 47,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

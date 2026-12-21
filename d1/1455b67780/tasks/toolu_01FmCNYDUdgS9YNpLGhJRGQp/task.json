@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01FmCNYDUdgS9YNpLGhJRGQp",
+  "agent_id": "a8286d0e968ade580",
+  "subagent_type": "general-purpose",
+  "task_description": "Re-review SMA-985 fix wave",
+  "token_usage": {
+    "input_tokens": 6,
+    "cache_creation_tokens": 76878,
+    "cache_read_tokens": 168219,
+    "output_tokens": 2710,
+    "api_call_count": 3
+  },
+  "started_at": "2026-12-21T23:28:19.292277+01:00",
+  "completed_at": "2026-12-21T23:28:42.296703+01:00"
+}
