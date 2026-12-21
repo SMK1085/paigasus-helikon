@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.75](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-cli-v0.1.74...paigasus-helikon-cli-v0.1.75) - 2026-12-21
+
+### Fixed
+
+- *(providers-openai)* SMA-962 move examples, docs and cli off the retired openai models ([#508](https://github.com/SMK1085/paigasus-helikon/pull/508))
+
+### Upgrade notes
+
+- SMA-962: `provider = "openai"` now uses the OpenAI Responses API (`/responses`). Before, it used Chat Completions. A server set with `OPENAI_BASE_URL` must serve `/responses`. A server that serves only Chat Completions no longer works.
+- SMA-962: the CLI does not set `store`. OpenAI therefore stores the CLI responses, because the API default for `store` is `true`.
+
 ## [0.1.74](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-cli-v0.1.73...paigasus-helikon-cli-v0.1.74) - 2026-12-19
 
 ### Other
