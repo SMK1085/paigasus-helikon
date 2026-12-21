@@ -69,8 +69,9 @@ What the probe shows:
    exactly one drop, at the path of `T`.
 3. The result is the same for both sources of `R2`.
 4. Option B (drop `T` in the translator) gives 0 drops. It loses the same
-   block `T`. On a model with the prefix check, the extra cost of keeping `T`
-   compared with option B is zero.
+   block `T`. On a model with the prefix check, keeping `T` caused no
+   additional thinking block to be dropped in the measured requests. The
+   token and caching costs of keeping `T` are not measured (see "Decision").
 
 What the probe does not show:
 
