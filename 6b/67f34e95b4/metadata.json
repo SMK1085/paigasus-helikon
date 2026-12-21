@@ -1,0 +1,50 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "6b67f34e95b4",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-984-the-command-guard-misses-a-wrapper-inside-an",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "crates/paigasus-helikon-core/src/command_match.rs",
+    "crates/paigasus-helikon-core/src/command_match/wrapper_walk.rs",
+    "crates/paigasus-helikon-core/src/permission.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/6b/67f34e95b4/0/metadata.json",
+      "transcript": "/6b/67f34e95b4/0/full.jsonl",
+      "compact_transcript": "/6b/67f34e95b4/0/transcript.jsonl",
+      "content_hash": "/6b/67f34e95b4/0/content_hash.txt",
+      "prompt": "/6b/67f34e95b4/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 4,
+    "cache_creation_tokens": 6818,
+    "cache_read_tokens": 605620,
+    "output_tokens": 2921,
+    "api_call_count": 2,
+    "subagent_tokens": {
+      "input_tokens": 12,
+      "cache_creation_tokens": 111947,
+      "cache_read_tokens": 444054,
+      "output_tokens": 3514,
+      "api_call_count": 6
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 32,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 32,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
