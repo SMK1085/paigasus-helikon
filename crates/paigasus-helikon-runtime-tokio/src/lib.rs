@@ -48,6 +48,9 @@ impl InterruptHandle {
 ///   permission policy, a turn checkpoint) reaches the caller's token, as
 ///   before the agent got a child token.
 ///
+/// An event that is ready when the agent token fires still mirrors the cancel
+/// to `caller_cancel` before it is yielded.
+///
 /// The interrupt, if any, is committed *before* the terminating `None`, so a
 /// caller reading the handle after draining never sees a stale value. A run
 /// that ends naturally commits nothing and the handle stays `None`. A stream
@@ -76,7 +79,17 @@ fn controlled(
                 biased;
                 maybe_ev = stream.next() => {
                     match maybe_ev {
-                        Some(ev) => yield ev,
+                        Some(ev) => {
+                            // The agent fired its own token, and this event
+                            // was ready first. Mirror the cancel now: a
+                            // consumer may stop at a terminal event. A
+                            // timeout never gets here, because the sleep arm
+                            // breaks out of the loop first.
+                            if agent_cancel.is_cancelled() {
+                                caller_cancel.cancel();
+                            }
+                            yield ev;
+                        }
                         None => {
                             // The agent stream ended. If the token fired, the
                             // agent ended early because of the cancel (a model

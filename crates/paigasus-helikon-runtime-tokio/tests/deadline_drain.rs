@@ -300,6 +300,63 @@ impl Agent<()> for CancelThenHangAgent {
     }
 }
 
+/// An agent that fires its own token, then yields `RunStarted` and
+/// `RunCompleted` at once. Both events are ready when the stream is polled.
+struct CancelThenCompleteAgent;
+
+#[async_trait]
+impl Agent<()> for CancelThenCompleteAgent {
+    fn name(&self) -> &str {
+        "cancel-complete"
+    }
+    fn description(&self) -> &str {
+        "fires its token, then completes at once"
+    }
+    async fn run(
+        &self,
+        ctx: RunContext<()>,
+        _input: AgentInput,
+    ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
+        let cancel = ctx.cancel().clone();
+        let out = async_stream::stream! {
+            cancel.cancel();
+            yield AgentEvent::RunStarted { agent: "cancel-complete".into() };
+            yield AgentEvent::RunCompleted { usage: TokenUsage::default() };
+        };
+        Ok(Box::pin(out))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn in_run_cancel_with_ready_terminal_reaches_the_caller_token_streamed() {
+    let caller = CancellationToken::new();
+    let ctx = run_context_with_cancel_and_hooks(caller.clone(), Vec::new());
+    tokio::time::timeout(LIMIT, async {
+        let mut rs = TokioRunner
+            .run_streamed(
+                &CancelThenCompleteAgent,
+                ctx,
+                AgentInput::from_user_text("go"),
+                RunConfig::default(),
+            )
+            .await
+            .expect("the stream must start");
+        // Stop at the terminal event. Do not poll the stream again.
+        while let Some(ev) = rs.events.next().await {
+            if ev.is_terminal() {
+                break;
+            }
+        }
+        drop(rs);
+    })
+    .await
+    .expect("the run must end");
+    assert!(
+        caller.is_cancelled(),
+        "an in-run cancel must fire the caller token even when a terminal event is ready"
+    );
+}
+
 /// A future that wakes itself and returns `Pending` once, then is ready.
 struct SelfWakeOnce(bool);
 
