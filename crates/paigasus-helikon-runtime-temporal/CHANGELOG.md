@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- A run with no new input now adds a "Continue." user message when the
+  history ends with an assistant message or holds only `System` items. The
+  runner adds the message to the model request only. The session never stores
+  it.
+- The message is in `WorkflowInput::conversation`, the workflow start input.
+  A run in progress does not change on replay.
+- See the upgrade notes of `paigasus-helikon-core` for the effects.
+
 ## [0.8.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-temporal-v0.8.7...paigasus-helikon-runtime-temporal-v0.8.8) - 2026-12-19
 
 ### Fixed

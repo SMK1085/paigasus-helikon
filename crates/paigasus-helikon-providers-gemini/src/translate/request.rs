@@ -394,9 +394,10 @@ fn order_responses(parts: &mut [Part], ids: &[String]) {
 /// Text of the `user` turn that follows a trailing `model` turn.
 ///
 /// Gemini rejects a request whose last turn is a model turn. A caller history
-/// can end with a model turn, for example a resumed run, so the translator
-/// appends this turn. The core finalizing request ends with a user message
-/// and does not need it.
+/// can end with a model turn, so the translator appends this turn.
+/// `TokioRunner` and `TemporalRunner` already add a user message for a
+/// resumed run. The core finalizing request ends with a user message and
+/// does not need it.
 pub(crate) const TRAILING_MODEL_TURN_PROMPT: &str = "Continue.";
 
 /// Put [`DUMMY_THOUGHT_SIGNATURE`] on each `functionCall` part of a `model`

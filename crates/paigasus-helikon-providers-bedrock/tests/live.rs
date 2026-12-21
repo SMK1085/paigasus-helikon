@@ -99,6 +99,19 @@
 //!   -- --ignored --nocapture
 //! ```
 //!
+//! ## Resume after an assistant answer (SMA-967)
+//!
+//! These tests seed a `MemorySession` with a question and an answer. Then they
+//! call `TokioRunner::resume` with no new input. The first request ends with
+//! the user message "Continue.". Run them on a model that rejects a prefill:
+//!
+//! ```sh
+//! AWS_PROFILE=maip-dev-admin AWS_DEFAULT_REGION=eu-central-1 \
+//! BEDROCK_MODEL_ID=eu.anthropic.claude-sonnet-5-5 \
+//! cargo test -p paigasus-helikon-providers-bedrock --test live resume_after_assistant_answer_ \
+//!   -- --ignored --nocapture
+//! ```
+//!
 //! ## Required environment variables
 //!
 //! | Variable | Description |
@@ -114,11 +127,12 @@
 use futures_util::StreamExt;
 use paigasus_helikon_core::{
     Agent, AgentEvent, AgentInput, CancellationToken, ContentPart, FinishReason, Item, LlmAgent,
-    Model, ModelEvent, ModelRequest, ModelSettings, ModelTurn, ModelTurnAccumulator,
-    ProviderToolType, ResponseFormat, RunContext, TokenUsage, Tool, ToolChoice, ToolContext,
-    ToolDef, ToolError, ToolOutput,
+    MemorySession, Model, ModelEvent, ModelRequest, ModelSettings, ModelTurn, ModelTurnAccumulator,
+    ProviderToolType, ResponseFormat, RunConfig, RunContext, Runner, Session, SessionEvent,
+    TokenUsage, Tool, ToolChoice, ToolContext, ToolDef, ToolError, ToolOutput,
 };
 use paigasus_helikon_providers_bedrock::{BedrockModel, ExtendedThinking};
+use paigasus_helikon_runtime_tokio::TokioRunner;
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -1059,6 +1073,106 @@ async fn agent_with_output_type_without_tool_round() {
     };
     let results = run_balance_agent(&model_id, prompt).await;
     assert_eq!(results, 0, "the model must not call a tool");
+}
+
+/// Seed a session with a question and an answer. Run the balance agent with
+/// `TokioRunner::resume`. The first request ends with "Continue.". Assert
+/// that the run works, that no repair starts and that the answer is right.
+async fn run_resume_after_answer(model_id: &str, with_output_type: bool) {
+    let max_tokens = if thinking_from_env() == ExtendedThinking::Disabled {
+        512
+    } else {
+        4096
+    };
+    let mut settings = ModelSettings::new();
+    settings.max_output_tokens = Some(max_tokens);
+    let builder = LlmAgent::builder::<()>()
+        .name("balance")
+        .model(live_model(model_id).await)
+        .instructions("You answer questions about a bank account.")
+        .model_settings(settings)
+        .tool(BalanceTool {
+            schema: serde_json::json!({"type": "object", "properties": {}}),
+        });
+    let agent: Box<dyn Agent<()>> = if with_output_type {
+        Box::new(builder.output_type::<AccountBalance>().build())
+    } else {
+        Box::new(builder.build())
+    };
+    let session: std::sync::Arc<dyn Session> = std::sync::Arc::new(MemorySession::new());
+    let text = |s: &str| vec![ContentPart::Text { text: s.into() }];
+    session
+        .append(&[
+            SessionEvent::user_message(text("What is my checking account balance?")),
+            // A failed finalizing call leaves this shape: a tool round, then
+            // the text answer. Without the tool round, Opus 5.5 says that it
+            // made up the number and can refuse the JSON. Mistral needs a call
+            // id of 9 letters or digits.
+            SessionEvent::tool_called("seed12345", "get_balance", serde_json::json!({})),
+            SessionEvent::tool_returned("seed12345", text("1234.56 USD")),
+            SessionEvent::assistant_message(
+                text("Your checking account balance is 1234.56 USD."),
+                "balance",
+            ),
+        ])
+        .await
+        .expect("seed the session");
+    let result = TokioRunner
+        .resume(
+            agent.as_ref(),
+            RunContext::ephemeral(()).with_session(session),
+            RunConfig::default(),
+        )
+        .await;
+    let result = match result {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("[live] SMA-967 {model_id}: error: {e:?}");
+            panic!("{model_id}: resume failed: {e:?}");
+        }
+    };
+    for ev in &result.events {
+        match ev {
+            AgentEvent::RunFailed { error } => {
+                eprintln!("[live] SMA-967 {model_id}: error: {error}");
+                panic!("{model_id}: the run failed: {error}");
+            }
+            AgentEvent::RepairStarted { .. } => {
+                panic!("{model_id}: the finalizing turn needed a repair")
+            }
+            _ => {}
+        }
+    }
+    let out = &result.final_output;
+    if with_output_type {
+        let balance: AccountBalance = serde_json::from_str(out)
+            .unwrap_or_else(|e| panic!("output must be valid JSON ({e}); got: {out}"));
+        assert!((balance.amount - 1234.56).abs() < 1e-9, "{balance:?}");
+        assert_eq!(balance.currency, "USD");
+    } else {
+        assert!(!out.trim().is_empty(), "the final text must not be empty");
+    }
+    eprintln!("[live] SMA-967 {model_id}: ok {out:?}");
+}
+
+/// SMA-967: a resume after an assistant answer works with an output type.
+#[tokio::test]
+#[ignore]
+async fn resume_after_assistant_answer_with_output_type() {
+    let Some(model_id) = skip_if_missing_env() else {
+        return;
+    };
+    run_resume_after_answer(&model_id, true).await;
+}
+
+/// SMA-967: a resume after an assistant answer works without an output type.
+#[tokio::test]
+#[ignore]
+async fn resume_after_assistant_answer_without_output_type() {
+    let Some(model_id) = skip_if_missing_env() else {
+        return;
+    };
+    run_resume_after_answer(&model_id, false).await;
 }
 
 /// Spec case (a): a blank user turn after a tool result must be dropped, not

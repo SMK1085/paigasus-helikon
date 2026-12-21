@@ -69,10 +69,14 @@ where
     ///
     /// **With a `Session`** (always present on [`RunContext`]): the runner loads
     /// persisted history at start and seeds the conversation as
-    /// `history ++ input.messages`, so `input` is the *new turn* — the session
-    /// owns history. The run's events are persisted at exit. To continue with no
-    /// new turn (or to retry a failed run without re-appending the user message),
-    /// use [`Runner::resume`].
+    /// [`seed_conversation`]`(history, input.messages)`, so `input` is the *new
+    /// turn* — the session owns history. When `input` holds no new turn, the
+    /// runner adds the user message "Continue." at the end in two cases. In the
+    /// first case, the history ends with an assistant message. In the second
+    /// case, the history holds only `System` items, for example after a
+    /// `CompactingSession` summary. The run's events are persisted at exit. To
+    /// continue with no new turn (or to retry a failed run without
+    /// re-appending the user message), use [`Runner::resume`].
     ///
     /// **The returned future must be polled to completion for the run's events to
     /// be persisted.** Finalization happens inside this future, so — as with any
@@ -159,6 +163,11 @@ where
     /// re-appending the previous turn's user message. (With a `Session` present,
     /// [`Runner::run`]'s `input` is the *new turn*; the session owns history.)
     ///
+    /// When the history ends with an assistant message, or holds only
+    /// [`Item::System`] items, the first request ends with the user message
+    /// "Continue.". The session does not store this message. See
+    /// [`seed_conversation`].
+    ///
     /// The empty input has no resolutions. So on a session with open deferred
     /// tool calls, this returns [`RunError::InvalidResume`]. To resume deferred
     /// calls, use [`Runner::run`] with an input that resolves each open call.
@@ -176,7 +185,10 @@ where
     /// of an aggregated [`RunResult`].
     ///
     /// As with [`Runner::resume`], a session with open deferred tool calls
-    /// gives [`RunError::InvalidResume`].
+    /// gives [`RunError::InvalidResume`]. When the history ends with an
+    /// assistant message, or holds only [`Item::System`] items, the first
+    /// request ends with the user message "Continue.". The session does not
+    /// store it. See [`seed_conversation`].
     async fn resume_streamed(
         &self,
         agent: &(dyn Agent<Ctx> + '_),
@@ -809,6 +821,223 @@ pub fn effective_interrupt(
         None
     } else {
         interrupt
+    }
+}
+
+/// Text of the user message that [`seed_conversation`] adds.
+const CONTINUE_TEXT: &str = "Continue.";
+
+/// Build the seed conversation of a run from the session history and the new input.
+///
+/// The result is `history` followed by `input`. When the run has no new turn
+/// and the conversation would end on an assistant message, or holds no turn at
+/// all, the function adds the user message "Continue." at the end. Providers
+/// need a conversation that ends with a user message.
+///
+/// The function adds the message when all of these are true:
+///
+/// 1. `input` has no turn item. A turn item is any item except an
+///    [`Item::System`] and except a user message whose parts are all blank text.
+/// 2. The combined list is not empty.
+/// 3. The last turn item of the combined list is an [`Item::AssistantMessage`],
+///    or the combined list has no turn item.
+///
+/// The session does not store the added message. A runner must build its seed
+/// conversation with this function, and must not build `history ++ input`
+/// itself.
+///
+/// ```
+/// use paigasus_helikon_core::{seed_conversation, ContentPart, Item};
+///
+/// let answer = Item::AssistantMessage {
+///     content: vec![ContentPart::Text { text: "Done.".into() }],
+///     agent: None,
+/// };
+/// let seed = seed_conversation(vec![answer], vec![]);
+/// assert_eq!(seed.len(), 2);
+/// assert!(matches!(seed[1], Item::UserMessage { .. }));
+/// ```
+#[must_use]
+pub fn seed_conversation(history: Vec<Item>, input: Vec<Item>) -> Vec<Item> {
+    fn is_turn_item(item: &Item) -> bool {
+        match item {
+            Item::System { .. } => false,
+            Item::UserMessage { content } => !content
+                .iter()
+                .all(|part| matches!(part, ContentPart::Text { text } if text.trim().is_empty())),
+            _ => true,
+        }
+    }
+
+    let input_has_turn = input.iter().any(is_turn_item);
+    let mut conversation = history;
+    conversation.extend(input);
+    if input_has_turn || conversation.is_empty() {
+        return conversation;
+    }
+    let ends_on_assistant = match conversation.iter().rev().find(|item| is_turn_item(item)) {
+        Some(last) => matches!(last, Item::AssistantMessage { .. }),
+        None => true,
+    };
+    if ends_on_assistant {
+        tracing::debug!(
+            target: "paigasus::core::runner",
+            "added a continue message: the history ends with an assistant message or holds no turn"
+        );
+        conversation.push(Item::UserMessage {
+            content: vec![ContentPart::Text {
+                text: CONTINUE_TEXT.into(),
+            }],
+        });
+    }
+    conversation
+}
+
+#[cfg(test)]
+mod seed_tests {
+    use super::*;
+
+    fn text(t: &str) -> Vec<ContentPart> {
+        vec![ContentPart::Text { text: t.into() }]
+    }
+    fn user(t: &str) -> Item {
+        Item::UserMessage { content: text(t) }
+    }
+    fn asst(t: &str) -> Item {
+        Item::AssistantMessage {
+            content: text(t),
+            agent: None,
+        }
+    }
+    fn sys(t: &str) -> Item {
+        Item::System { content: text(t) }
+    }
+    fn cont() -> Item {
+        user("Continue.")
+    }
+    fn call(id: &str) -> Item {
+        Item::ToolCall {
+            call_id: id.into(),
+            name: "t".into(),
+            args: serde_json::json!({}),
+        }
+    }
+    fn result(id: &str) -> Item {
+        Item::ToolResult {
+            call_id: id.into(),
+            content: text("ok"),
+        }
+    }
+    // `Item` has no `PartialEq`: compare through the JSON form.
+    fn json(items: &[Item]) -> serde_json::Value {
+        serde_json::to_value(items).unwrap()
+    }
+    fn assert_seed(history: Vec<Item>, input: Vec<Item>, expected: Vec<Item>) {
+        assert_eq!(json(&seed_conversation(history, input)), json(&expected));
+    }
+
+    #[test]
+    fn empty_gives_empty() {
+        assert!(seed_conversation(vec![], vec![]).is_empty());
+    }
+
+    #[test]
+    fn history_ending_with_user_is_unchanged() {
+        assert_seed(vec![user("q")], vec![], vec![user("q")]);
+    }
+
+    #[test]
+    fn history_ending_with_tool_call_or_result_is_unchanged() {
+        let a = vec![user("q"), call("c1")];
+        assert_seed(a.clone(), vec![], a);
+        let b = vec![user("q"), call("c1"), result("c1")];
+        assert_seed(b.clone(), vec![], b);
+    }
+
+    #[test]
+    fn assistant_history_gets_continue() {
+        assert_seed(
+            vec![user("q"), asst("a")],
+            vec![],
+            vec![user("q"), asst("a"), cont()],
+        );
+    }
+
+    #[test]
+    fn trailing_system_items_are_skipped() {
+        assert_seed(
+            vec![sys("i"), user("q"), asst("a"), sys("x")],
+            vec![],
+            vec![sys("i"), user("q"), asst("a"), sys("x"), cont()],
+        );
+    }
+
+    #[test]
+    fn summary_only_history_gets_continue() {
+        assert_seed(vec![sys("summary")], vec![], vec![sys("summary"), cont()]);
+    }
+
+    #[test]
+    fn reasoning_only_assistant_gets_continue() {
+        let r = Item::AssistantMessage {
+            content: vec![ContentPart::Reasoning { text: "r".into() }],
+            agent: None,
+        };
+        assert_seed(
+            vec![user("q"), r.clone()],
+            vec![],
+            vec![user("q"), r, cont()],
+        );
+    }
+
+    #[test]
+    fn empty_content_user_input_counts_as_no_input() {
+        assert_seed(
+            vec![user("q"), asst("a")],
+            vec![Item::UserMessage { content: vec![] }],
+            vec![
+                user("q"),
+                asst("a"),
+                Item::UserMessage { content: vec![] },
+                cont(),
+            ],
+        );
+    }
+
+    #[test]
+    fn user_input_gets_no_continue() {
+        assert_seed(
+            vec![user("q"), asst("a")],
+            vec![user("n")],
+            vec![user("q"), asst("a"), user("n")],
+        );
+    }
+
+    #[test]
+    fn prefill_input_is_unchanged() {
+        assert_seed(
+            vec![user("q")],
+            vec![asst("pre")],
+            vec![user("q"), asst("pre")],
+        );
+    }
+
+    #[test]
+    fn system_only_input_counts_as_no_input() {
+        assert_seed(
+            vec![user("q"), asst("a")],
+            vec![sys("s")],
+            vec![user("q"), asst("a"), sys("s"), cont()],
+        );
+    }
+
+    #[test]
+    fn blank_user_input_counts_as_no_input() {
+        assert_seed(
+            vec![user("q"), asst("a")],
+            vec![user("  ")],
+            vec![user("q"), asst("a"), user("  "), cont()],
+        );
     }
 }
 

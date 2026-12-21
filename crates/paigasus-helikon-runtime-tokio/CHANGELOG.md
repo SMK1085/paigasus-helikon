@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- A run with no new input now adds a "Continue." user message when the
+  history ends with an assistant message or holds only `System` items. The
+  runner adds the message to the model request only. The session never stores
+  it.
+- This also applies to `runtime-axum`, `runtime-actix` and the HTTP and
+  WebSocket endpoints of `runtime-agentcore`. It does not apply to AG-UI.
+- See the upgrade notes of `paigasus-helikon-core` for the effects.
+
 ## [0.4.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-tokio-v0.4.7...paigasus-helikon-runtime-tokio-v0.4.8) - 2026-12-19
 
 ### Other

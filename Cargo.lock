@@ -4267,6 +4267,7 @@ dependencies = [
  "insta",
  "jsonschema",
  "paigasus-helikon-core",
+ "paigasus-helikon-runtime-tokio",
  "schemars",
  "serde",
  "serde_json",
