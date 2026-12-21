@@ -7,8 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A `BashTool` allow list now refuses a line that can run a command that the parser did not read. Examples are `echo $(env)`, `` echo `env` ``, `X=$(env)`, a here-document and `bash -c 'echo $(env)'`. Before, an allow list of `echo` permitted `echo $(env)`. The deny list does not change.
+
 ### Upgrade notes
 
+- In `DontAsk` mode, a line that an allow list permitted before can now be denied. The reason says that the allow list cannot check the line.
+- The refused lines include `echo ${HOME:-/tmp}`, `cat <<EOF`, `[ -f "$x" ]`, `env FOO=1 make`, `time make` and `bash script.sh`. The plain form still passes, for example `echo "$HOME"` and `FOO=1 make`.
 - The `BashTool` lists now read the options of each wrapper. They use the new readings of `paigasus-helikon-core`.
 - An allow list `echo` now permits `timeout 5s echo x`. Before, it denied it.
 - An allow list `echo` now denies `echo 'id' | sudo -sp echo`. Before, it permitted it.
