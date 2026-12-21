@@ -287,16 +287,18 @@ loop {
 if cancelled {
     // Step 1: drain with poll_ready_now(&mut merged); no-wait bookkeeping
     // only; for a RunCompleted/RunFailed push (i, 0) to pending_stops.
-    // Step 2: on ReadyNow::Ended -> yield out, fire pending_stops (awaited),
-    //   then fall through to the normal end (today's terminal logic).
+    // Step 2: on ReadyNow::Ended -> yield out, fire pending_stops (awaited,
+    //   best-effort), then fall through to the normal end (today's terminal logic).
     // Step 3/4: else floor.cancel(&mut out); yield every event of out with
-    //   no await between; fire pending_stops best-effort (awaited, hooks
-    //   from the recorded index on); return with no terminal event.
+    //   no await between; then fire pending_stops, best-effort and awaited,
+    //   after the flush is yielded; return with no terminal event.
+    //   An entry (i, h + 1) skips the interrupted hook h: it fires only the
+    //   hooks after it. An entry (i, 0) from the drain fires every hook.
 }
 // normal end: debug_assert!(floor.is_idle()), then today's terminal logic.
 ```
 
-Never poll `cancel_fut` again after it returned `Ready`. A re-fired hook starts from the interrupted hook (that hook gets one full call); write this in a code comment.
+Never poll `cancel_fut` again after it returned `Ready`. The interrupted `OnSubagentStop` hook is not fired again. Only the hooks that had not started yet fire, best-effort, after the flush is yielded. This was a ruling during Task 5, so a direct consumer cannot hang on the interrupted hook. Write this in a code comment.
 
 - [ ] **Step 1: Write the failing tests.** Add a test-file helper agent `HangAfter` (a struct that implements `Agent<()>`; its `run` returns `stream::iter(events).chain(stream::pending())`), so a branch can stop in a "tool" with no terminal event.
   - `cancel_flushes_the_queue_without_a_runner` (spec "With no runner"): branch `a` = `HangAfter` with `RunStarted, ModelUsage, msg(a), call a_1, call a_2`; branch `b` = `MockAgent` whose behaviour calls `token.cancel()` and returns `RunStarted, msg(b), RunCompleted`. Run with `RunContext::ephemeral(()).with_cancel(token)`; collect under `tokio::time::timeout(Duration::from_secs(5), ..)`. Assert: the stream ends; no terminal event; the message/call/result sequence is `msg(a), call a_1, call a_2, res a_1 (CANCELLED text), res a_2 (CANCELLED text), msg(b)`.
@@ -306,7 +308,7 @@ Never poll `cancel_fut` again after it returned `Ready`. A re-fired hook starts 
 
 - [ ] **Step 2: Run to verify they fail**
 
-Run: `cargo test -p paigasus-helikon-core --test workflow_parallel cancel_ slow_subagent hook_that`
+Run: `cargo test -p paigasus-helikon-core --test workflow_parallel -- cancel_ slow_subagent hook_that`
 Expected: `cancel_flushes_the_queue_without_a_runner`, `slow_subagent_stop_hook_does_not_block_the_flush` and `hook_that_cancels_flushes_the_queue` FAIL (timeout: the merge loop waits on the hanging branch). `cancel_after_every_branch_ended_still_completes` passes (guard).
 
 - [ ] **Step 3: Implement the race and the cancel path** per the loop shape above. Remove the two `allow(dead_code)` attributes in `lib.rs`.
