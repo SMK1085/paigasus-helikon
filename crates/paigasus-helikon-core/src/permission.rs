@@ -2324,6 +2324,17 @@ mod tests {
         (" root rm -rf /", &["root", "rm", "-rf", "/"]),
     ];
 
+    /// A known limit (SMA-999): `env` removes the double quotes in a `-S`
+    /// value, but the walk splits the value at spaces only. So the shell
+    /// payload keeps a quote, and the guard does not read it. A deny rule for
+    /// `rm` matches. A fix for SMA-999 must change this test.
+    #[test]
+    fn guard_does_not_read_a_quoted_payload_in_a_split_value() {
+        let line = "env -S 'sh -c \"rm -rf /\"'";
+        assert!(!guard_matches(line), "SMA-999: {line}");
+        assert!(DenyRule::bash_command("rm").matches("Bash", &cmd(line)));
+    }
+
     /// The line of the words `argv`, with single quotes around a word that
     /// holds a space.
     fn plain_line(argv: &[String]) -> String {
@@ -2367,6 +2378,9 @@ mod tests {
         }
         let mut checked = 0;
         let mut failures = Vec::new();
+        // The checks that the test does: the runs, the shell runs, the plain
+        // lines with a guard match and the runs that remove the root.
+        let (mut run_count, mut shell_runs, mut plain_matches, mut root_removals) = (0, 0, 0, 0);
         for value in &values {
             for (text, words) in SPLIT_TAILS {
                 let line = format!("env -S '{value}'{text}");
@@ -2380,7 +2394,9 @@ mod tests {
                 real::wrapper_runs(&argv, 0, &mut runs);
                 let names = crate::command_match::command_names(&line);
                 for r in runs.iter().filter(|r| !r[0].is_empty()) {
+                    run_count += 1;
                     if real::SHELL_NAMES.contains(&r[0].as_str()) {
+                        shell_runs += 1;
                         let plain = plain_line(r);
                         for name in crate::command_match::command_names(&plain) {
                             if !names.contains(&name) {
@@ -2389,15 +2405,20 @@ mod tests {
                                 ));
                             }
                         }
-                        if guard_matches(&plain) && !guard_matches(&line) {
-                            failures.push(format!("{line:?}: no guard match of {plain:?}"));
+                        if guard_matches(&plain) {
+                            plain_matches += 1;
+                            if !guard_matches(&line) {
+                                failures.push(format!("{line:?}: no guard match of {plain:?}"));
+                            }
                         }
                     }
                     if !names.contains(&r[0]) {
                         failures.push(format!("{line:?}: no program {:?} in {names:?}", r[0]));
                     }
                 }
-                if runs.iter().any(|r| rm_rf_root(&r[0], &r[1..])) && !guard_matches(&line) {
+                let removals = runs.iter().filter(|r| rm_rf_root(&r[0], &r[1..])).count();
+                root_removals += removals;
+                if removals > 0 && !guard_matches(&line) {
                     failures.push(format!("{line:?}: no guard match, names {names:?}"));
                 }
             }
@@ -2415,5 +2436,11 @@ mod tests {
         );
         // (11 + 11^2 + 11^3 + 11^4) values, each with each tail.
         assert_eq!(checked, 64_416);
+        // A change to the model or to the generator that removes checks
+        // changes a count here.
+        assert_eq!(
+            (run_count, shell_runs, plain_matches, root_removals),
+            (156_837, 11_132, 201, 7_861)
+        );
     }
 }
