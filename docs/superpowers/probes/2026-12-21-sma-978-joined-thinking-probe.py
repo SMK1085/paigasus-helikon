@@ -195,6 +195,7 @@ def run(log, run_no):
         print("R1: no usable first turn; stop this run")
         return
     results1 = [result(c, 20 + 10 * n) for n, c in enumerate(calls(r1))]
+    print(f"R1 block types: {[b['type'] for b in r1]}")
 
     sources = {}
     r2 = second_turn([q, {"role": "assistant", "content": r1},
@@ -217,6 +218,7 @@ def run(log, run_no):
         sources["foreign"] = foreign
 
     for label, r2 in sources.items():
+        print(f"R2 {label} block types: {[b['type'] for b in r2]}")
         results = results1 + [result(c, 99) for c in calls(r2)]
         tail = {"role": "user", "content": results + [{"type": "text", "text": SUMMARY}]}
         keep = [q, {"role": "assistant", "content": r1 + r2}, tail]
