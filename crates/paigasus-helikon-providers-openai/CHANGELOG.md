@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - *(providers-openai)* SMA-962 move examples, docs and cli off the retired openai models ([#508](https://github.com/SMK1085/paigasus-helikon/pull/508))
 
+### Upgrade notes
+
+- SMA-962: `capabilities()` for the retired ids `gpt-5`, `o1`, `o1-mini`, `o3`, `o3-mini` and `gpt-3.5-turbo` now returns the conservative defaults.
+- SMA-962: `OpenAiModel::chat("gpt-6-…")` no longer reports `tools` or parallel tool calls. With this adapter, GPT-6 models need the Responses API for tool calls. Use `OpenAiModel::responses(id)`.
+
 ## [0.6.9](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.8...paigasus-helikon-providers-openai-v0.6.9) - 2026-12-19
 
 ### Fixed
