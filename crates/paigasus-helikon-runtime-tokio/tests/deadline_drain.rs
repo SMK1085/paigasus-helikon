@@ -562,3 +562,194 @@ async fn cancel_in_agent_run_reaches_the_caller_token_before_the_stream_is_polle
     );
     drop(streamed);
 }
+
+/// The drain bound of the runner (`MAX_DRAIN_EVENTS` in the runner).
+const DRAIN_CAP: usize = 4096;
+
+/// More ready events than the drain bound. Finite, so the old code ends.
+const FLOOD: usize = 200_000;
+
+/// An agent that waits for its token, then yields `FLOOD` ready events with
+/// no wait. `pulled` counts the events that the runner took.
+struct FloodAfterCancelAgent {
+    pulled: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait]
+impl Agent<()> for FloodAfterCancelAgent {
+    fn name(&self) -> &str {
+        "flood"
+    }
+    fn description(&self) -> &str {
+        "yields many ready events after the cancel"
+    }
+    async fn run(
+        &self,
+        ctx: RunContext<()>,
+        _input: AgentInput,
+    ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
+        let cancel = ctx.cancel().clone();
+        let pulled = Arc::clone(&self.pulled);
+        let out = async_stream::stream! {
+            yield AgentEvent::RunStarted { agent: "flood".into() };
+            cancel.cancelled().await;
+            for _ in 0..FLOOD {
+                pulled.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                yield AgentEvent::ModelUsage { usage: TokenUsage::default() };
+            }
+        };
+        Ok(Box::pin(out))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn drain_after_the_deadline_stops_at_its_bound() {
+    let pulled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let agent = FloodAfterCancelAgent {
+        pulled: Arc::clone(&pulled),
+    };
+    let caller = CancellationToken::new();
+    let ctx = run_context_with_cancel_and_hooks(caller.clone(), Vec::new());
+    let res = tokio::time::timeout(
+        LIMIT,
+        TokioRunner.run(
+            &agent,
+            ctx,
+            AgentInput::from_user_text("go"),
+            timeout_config(),
+        ),
+    )
+    .await
+    .expect("the run must end");
+    assert!(matches!(res, Err(RunError::Timeout)), "got {res:?}");
+    let n = pulled.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(n <= DRAIN_CAP, "the drain took {n} events");
+    assert!(!caller.is_cancelled());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn drain_after_the_deadline_stops_at_its_bound_streamed() {
+    let pulled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let agent = FloodAfterCancelAgent {
+        pulled: Arc::clone(&pulled),
+    };
+    let caller = CancellationToken::new();
+    let ctx = run_context_with_cancel_and_hooks(caller.clone(), Vec::new());
+    let events: Vec<AgentEvent> = tokio::time::timeout(LIMIT, async {
+        let rs = TokioRunner
+            .run_streamed(
+                &agent,
+                ctx,
+                AgentInput::from_user_text("go"),
+                timeout_config(),
+            )
+            .await
+            .expect("the stream must start");
+        rs.events.collect().await
+    })
+    .await
+    .expect("the run must end");
+    let usage = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::ModelUsage { .. }))
+        .count();
+    assert!(usage <= DRAIN_CAP, "the drain yielded {usage} events");
+    let terminals = events.iter().filter(|e| e.is_terminal()).count();
+    assert_eq!(terminals, 1, "exactly one terminal event");
+    assert!(
+        matches!(events.last(), Some(AgentEvent::RunFailed { .. })),
+        "the run must end with the timeout terminal: {:?}",
+        events.last()
+    );
+    let n = pulled.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(n <= DRAIN_CAP, "the drain took {n} events");
+}
+
+/// An agent whose `run` fires its token, then waits for `release` before it
+/// gives a stream. The test fires `release` only after it sees the caller
+/// token fire.
+struct CancelThenWaitInRunAgent {
+    release: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl Agent<()> for CancelThenWaitInRunAgent {
+    fn name(&self) -> &str {
+        "cancel-wait"
+    }
+    fn description(&self) -> &str {
+        "fires its token in run, then waits"
+    }
+    async fn run(
+        &self,
+        ctx: RunContext<()>,
+        _input: AgentInput,
+    ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
+        ctx.cancel().cancel();
+        self.release.notified().await;
+        let out = async_stream::stream! {
+            yield AgentEvent::RunStarted { agent: "cancel-wait".into() };
+            yield AgentEvent::RunCompleted { usage: TokenUsage::default() };
+        };
+        Ok(Box::pin(out))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_in_pending_agent_run_reaches_the_caller_token_at_once() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let agent = CancelThenWaitInRunAgent {
+        release: Arc::clone(&release),
+    };
+    let caller = CancellationToken::new();
+    let ctx = run_context_with_cancel_and_hooks(caller.clone(), Vec::new());
+    let task = tokio::spawn(async move {
+        let _ = TokioRunner
+            .run(
+                &agent,
+                ctx,
+                AgentInput::from_user_text("go"),
+                RunConfig::default(),
+            )
+            .await;
+    });
+    tokio::time::timeout(LIMIT, caller.cancelled())
+        .await
+        .expect("the cancel must reach the caller token while agent.run waits");
+    release.notify_one();
+    tokio::time::timeout(LIMIT, task)
+        .await
+        .expect("the run must end")
+        .expect("the run task must not panic");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_in_pending_agent_run_reaches_the_caller_token_at_once_streamed() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let agent = CancelThenWaitInRunAgent {
+        release: Arc::clone(&release),
+    };
+    let caller = CancellationToken::new();
+    let ctx = run_context_with_cancel_and_hooks(caller.clone(), Vec::new());
+    let task = tokio::spawn(async move {
+        if let Ok(rs) = TokioRunner
+            .run_streamed(
+                &agent,
+                ctx,
+                AgentInput::from_user_text("go"),
+                RunConfig::default(),
+            )
+            .await
+        {
+            let _: Vec<AgentEvent> = rs.events.collect().await;
+        }
+    });
+    tokio::time::timeout(LIMIT, caller.cancelled())
+        .await
+        .expect("the cancel must reach the caller token while agent.run waits");
+    release.notify_one();
+    tokio::time::timeout(LIMIT, task)
+        .await
+        .expect("the run must end")
+        .expect("the run task must not panic");
+}

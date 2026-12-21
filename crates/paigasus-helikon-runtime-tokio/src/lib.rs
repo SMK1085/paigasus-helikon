@@ -33,6 +33,13 @@ impl InterruptHandle {
     }
 }
 
+/// The most events that the drain after a cancel or a deadline takes.
+///
+/// An agent that stays ready would otherwise keep the drain in its loop, and
+/// the run would not end. The value is the same as the drain bound of the
+/// `ParallelAgent` in `paigasus-helikon-core`.
+const MAX_DRAIN_EVENTS: usize = 4096;
+
 /// Wrap an agent event stream with cancel/deadline control.
 ///
 /// Passes agent events through. `agent_cancel` is the agent's token, a child
@@ -56,7 +63,8 @@ impl InterruptHandle {
 /// that ends naturally commits nothing and the handle stays `None`. A stream
 /// that ends after the agent token fired commits `Cancelled`. A terminal event
 /// among the drained events wins over the interrupt in the caller
-/// (`effective_interrupt`).
+/// (`effective_interrupt`). The drain takes at most `MAX_DRAIN_EVENTS` events
+/// and then ends the stream with the committed interrupt.
 fn controlled(
     mut stream: BoxStream<'static, AgentEvent>,
     agent_cancel: CancellationToken,
@@ -120,9 +128,21 @@ fn controlled(
         // Yield the events that the agent has ready at once after the cancel,
         // for example the flush of a `ParallelAgent`. Stop at the first poll
         // that is not ready: the stream is then dropped.
+        // Take at most `MAX_DRAIN_EVENTS`, so an agent that stays ready cannot
+        // keep the run from its end. The committed interrupt stays.
         if drain {
+            let mut drained = 0usize;
             while let ReadyNow::Item(ev) = ready_now::poll_ready_now(&mut stream) {
                 yield ev;
+                drained += 1;
+                if drained >= MAX_DRAIN_EVENTS {
+                    tracing::debug!(
+                        target: "paigasus::runtime_tokio::runner",
+                        drained,
+                        "drain after a cancel or a deadline stopped at its bound"
+                    );
+                    break;
+                }
             }
         }
     };
@@ -152,6 +172,29 @@ async fn load_unless_cancelled(
         loaded = load => loaded,
         () = cancel.cancelled() => Err(RunError::Cancelled),
     }
+}
+
+/// Await the agent's `run` future and mirror an in-run cancel at once.
+///
+/// While `start` is pending, a fire of `agent_cancel` fires `caller_cancel`
+/// at once. Then this function awaits the same `start` future to its end. It
+/// does not drop or restart it. So an agent that fires its token in `run`
+/// and then waits, for example for its cleanup, does not keep the caller's
+/// token live. No deadline runs here (the timer starts in `controlled`), so a
+/// fired agent token is a cancel. A caller cancel also fires `agent_cancel`,
+/// and the second cancel of the caller's token does nothing.
+async fn start_mirroring_cancel<T>(
+    start: impl std::future::Future<Output = T>,
+    agent_cancel: &CancellationToken,
+    caller_cancel: &CancellationToken,
+) -> T {
+    tokio::pin!(start);
+    tokio::select! {
+        biased;
+        out = &mut start => return out,
+        () = agent_cancel.cancelled() => caller_cancel.cancel(),
+    }
+    start.await
 }
 
 /// What [`load_and_record`] gives the run.
@@ -259,7 +302,8 @@ fn lost_write(slot: &SessionWriteSlot, e: SessionError) -> AgentEvent {
 /// timeout. A cancel from inside the run, for example from a hook, still fires
 /// the caller's token. After a cancel or at the deadline, the runner stores the
 /// events that the agent yields with no wait. A terminal event among them wins
-/// over the cancel or the timeout.
+/// over the cancel or the timeout. The runner takes at most 4096 such events,
+/// so an agent that stays ready cannot keep the run from its end.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TokioRunner;
 
@@ -312,13 +356,16 @@ where
         // The agent gets a child token. A timeout fires only the child, so the
         // agent can flush and the caller's token stays as it is. A cancel of
         // the caller's token reaches the child at once.
-        let started = agent
-            .run(ctx.with_cancel(agent_cancel.clone()), input)
-            .await;
-        // `controlled` does not exist yet, so it cannot see a cancel that the
-        // agent fired inside `run`. No deadline can have fired yet, so a fired
-        // agent token is a cancel, and it must reach the caller's token. This
-        // also applies when `run` failed.
+        let started = start_mirroring_cancel(
+            agent.run(ctx.with_cancel(agent_cancel.clone()), input),
+            &agent_cancel,
+            &cancel,
+        )
+        .await;
+        // `start_mirroring_cancel` lets a finished `run` win over the cancel.
+        // So a cancel that the agent fired in a `run` that ended in the same
+        // poll is mirrored here. No deadline can have fired yet, so a fired
+        // agent token is a cancel. This also applies when `run` failed.
         if agent_cancel.is_cancelled() {
             cancel.cancel();
         }
@@ -409,13 +456,16 @@ where
         // The agent gets a child token. A timeout fires only the child, so the
         // agent can flush and the caller's token stays as it is. A cancel of
         // the caller's token reaches the child at once.
-        let started = agent
-            .run(ctx.with_cancel(agent_cancel.clone()), input)
-            .await;
-        // `controlled` does not exist yet, so it cannot see a cancel that the
-        // agent fired inside `run`. No deadline can have fired yet, so a fired
-        // agent token is a cancel, and it must reach the caller's token. This
-        // also applies when `run` failed.
+        let started = start_mirroring_cancel(
+            agent.run(ctx.with_cancel(agent_cancel.clone()), input),
+            &agent_cancel,
+            &cancel,
+        )
+        .await;
+        // `start_mirroring_cancel` lets a finished `run` win over the cancel.
+        // So a cancel that the agent fired in a `run` that ended in the same
+        // poll is mirrored here. No deadline can have fired yet, so a fired
+        // agent token is a cancel. This also applies when `run` failed.
         if agent_cancel.is_cancelled() {
             cancel.cancel();
         }
