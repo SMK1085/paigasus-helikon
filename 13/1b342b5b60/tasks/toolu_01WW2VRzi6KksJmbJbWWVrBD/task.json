@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01WW2VRzi6KksJmbJbWWVrBD",
+  "agent_id": "a438c641a797b799e",
+  "subagent_type": "general-purpose",
+  "task_description": "Feature pipeline for SMA-979",
+  "token_usage": {
+    "input_tokens": 32,
+    "cache_creation_tokens": 112226,
+    "cache_read_tokens": 1286059,
+    "output_tokens": 12633,
+    "api_call_count": 14
+  },
+  "started_at": "2026-12-21T14:07:11.778622+01:00",
+  "completed_at": "2026-12-21T14:09:29.417679+01:00"
+}
