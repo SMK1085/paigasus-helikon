@@ -345,8 +345,10 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 /// that has no `-c` payload, because the shell then reads a script file or
 /// stdin. The same is true for a shell with a script word, a `--` word or an
 /// `-i` option before the `-c` word. A shell or one of the words above,
-/// written as a path such as `/bin/bash`, also gives `None`. It gives `None` when a payload starts with `-` or `+`, when a `c` is
-/// in an option cluster such as `-lc`, and when shell `-c` payloads are nested
+/// written as a path such as `/bin/bash`, also gives `None`.
+///
+/// It gives `None` when a payload starts with `-` or `+`, when a `c` is in an
+/// option cluster such as `-lc`, and when shell `-c` payloads are nested
 /// deeper than [`MAX_REENTRY_DEPTH`]. The text checks read the text also with
 /// each line continuation (`\` and then a newline) removed.
 ///
@@ -400,13 +402,29 @@ fn resolve_for_allow_at(text: &str, depth: usize) -> Option<Vec<ResolvedCommand>
     let joined = text.replace("\\\n", "");
     let texts = [text, joined.as_str()];
     let cmds = resolve_all(text);
+    // Each text rule reads the whole text, so it runs once for the line, not
+    // once for each entry. A shell entry can keep only its `-c` word and
+    // value, so the script check also reads the words of the text.
+    if cmds.iter().any(|c| SHELLS.contains(&c.program.as_str()))
+        && texts
+            .iter()
+            .any(|t| text_shell_reads_a_file_first(t) || has_c_option_cluster(t))
+    {
+        return None;
+    }
+    // The result of `subscript_reader_hit` for `printf` (index 1) and for the
+    // other programs (index 0).
+    let mut subscript_hit: [Option<bool>; 2] = [None; 2];
     for cmd in &cmds {
         let program = cmd.program.as_str();
-        if NAME_READERS.contains(&program)
-            || (SUBSCRIPT_READERS.contains(&program)
-                && texts.iter().any(|t| subscript_reader_hit(program, t)))
-        {
+        if NAME_READERS.contains(&program) {
             return None;
+        }
+        if SUBSCRIPT_READERS.contains(&program) {
+            let slot = &mut subscript_hit[usize::from(program == "printf")];
+            if *slot.get_or_insert_with(|| texts.iter().any(|t| subscript_reader_hit(program, t))) {
+                return None;
+            }
         }
         if SHELLS.contains(&program) {
             // No payload: the shell reads a script file or stdin. A payload
@@ -418,9 +436,6 @@ fn resolve_for_allow_at(text: &str, depth: usize) -> Option<Vec<ResolvedCommand>
                 Some(_) => {}
             }
             if shell_reads_a_file_first(&cmd.args) {
-                return None;
-            }
-            if texts.iter().any(|t| has_c_option_cluster(t)) {
                 return None;
             }
         }
@@ -479,6 +494,52 @@ fn shell_reads_a_file_first(args: &[String]) -> bool {
         return true;
     }
     true
+}
+
+/// Whether a shell word in `text` has a script word before its `-c` word.
+///
+/// This check does not use the resolved entries, because an entry can keep
+/// only its `-c` word and value. For each whitespace word whose basename (with
+/// quote characters removed) is a shell, the check reads the next words, as
+/// `shell_reads_a_file_first` does. It stops at the first `-` option cluster
+/// with a `c`. A word that is not an option, a `--` word or a `-` option
+/// cluster with `i` before that cluster is a hit. The check over-reports, for
+/// example for `echo bash is -c fun`.
+fn text_shell_reads_a_file_first(text: &str) -> bool {
+    let words: Vec<String> = text
+        .split_ascii_whitespace()
+        .map(without_quote_chars)
+        .collect();
+    for (k, word) in words.iter().enumerate() {
+        let base = word.rsplit('/').next().unwrap_or(word);
+        if !SHELLS.contains(&base) {
+            continue;
+        }
+        let mut it = words[k + 1..].iter().map(String::as_str);
+        while let Some(w) = it.next() {
+            if w == "--" {
+                return true;
+            }
+            if SHELL_VALUE_OPTIONS.contains(&w) {
+                it.next();
+                continue;
+            }
+            if w.starts_with("--") || w.starts_with('+') {
+                continue;
+            }
+            if let Some(cluster) = w.strip_prefix('-') {
+                if cluster.contains('i') {
+                    return true;
+                }
+                if cluster.contains('c') {
+                    break;
+                }
+                continue;
+            }
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether a line with the program `printf`, `test`, `[` or `unset` can give
@@ -2095,6 +2156,25 @@ mod resolve_tests {
     }
 
     #[test]
+    fn resolve_for_allow_text_shell_check_is_not_quadratic() {
+        for unit in [
+            "bash -c x; ",
+            "bash -e ",
+            "bash -O x ",
+            "printf x; ",
+            "test x; ",
+        ] {
+            let line = unit.repeat(5_000);
+            let start = std::time::Instant::now();
+            let _ = resolve_for_allow(&line);
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(5),
+                "slow on {unit:?}"
+            );
+        }
+    }
+
+    #[test]
     fn resolve_for_allow_refuses_a_shell_or_a_hider_written_as_a_path() {
         for line in [
             "/bin/bash -c 'echo $(touch c)'",
@@ -2124,6 +2204,10 @@ mod resolve_tests {
             "bash --rcfile f -i -c true",
             "bash -i -c true",
             "bash -ei -c true",
+            // `resolve_all` keeps only `-c x` for the shell entry here.
+            "sudo -h a -h bash f -c x",
+            "sudo -h a -h bash -- -c x",
+            "sudo -h a -h bash -i -c x",
         ] {
             assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
         }
@@ -2132,6 +2216,8 @@ mod resolve_tests {
             "bash -o pipefail -c 'echo x'",
             "bash +O extglob -c 'echo x'",
             "bash -e -c 'echo x'",
+            "sudo bash -c 'echo x'",
+            "sudo -h a -h bash -c 'echo x'",
         ] {
             let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
             assert_eq!(got, resolve_all(line), "{line:?}");
