@@ -184,6 +184,20 @@ subscript in it. The probe ran `env` through each of these: `printf -v 'a[$(env)
   `shell_c_payload` does not find that payload. This over-reports, for example
   `bash -c 'ls -lc'`. (These two rules were added on 2026-12-21 by the Task 2
   implementer from bash 5.3 probes.)
+- A line with a program that runs or hides another command is a hit: `time`, `!`,
+  `coproc`, `jobs`, `compgen`, `complete`, `exec`, `eval`, `source`, `.`, `trap`,
+  `fc`, `bind`, `enable`, `builtin`, `command`, and the keywords `if`, `then`,
+  `elif`, `else`, `while`, `until`, `do`, `case`, `{` and `function`. bash ran
+  `time touch c`, `coproc touch c; wait`, `jobs -x touch c` and
+  `compgen -W '$(touch c)' x`. The parser does not read the command after a keyword,
+  so an allow rule for such a word would allow any command.
+- A shell program (`bash`, `sh`, `dash`, `zsh` and the others that `resolve_all`
+  follows) is a hit when `shell_c_payload` finds no payload, because the shell then
+  reads a script file or stdin (`echo env | bash`). It is also a hit when the payload
+  starts with `-` or `+` (`bash -c -e 'env'`).
+- The text rules of this section read the text after each `\`+newline pair is
+  removed. The Task 2 review ran `printf -\`+newline+`vRANDOM '…'` and
+  `bash -x\`+newline+`c 'echo $(touch c)'` in bash and dash.
 - A line with the wrapper `env` is a hit. `env` can set a variable under a quoted
   name, which the scan does not read as an assignment. The probe ran
   `env 'BASH_FUNC_echo%%=() { env; }' bash -c echo`. So `env FOO=1 make` asks;
