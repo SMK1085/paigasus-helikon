@@ -275,8 +275,13 @@ struct Translator {
 /// thinking blocks are dropped, and the item builds as if it had no
 /// Anthropic part. A thinking block must not go into a round that a
 /// different response made. An item that joins an open round is treated as
-/// the same response (SMA-834, SMA-836); SMA-978 tracks the cost of this
-/// under `drop_block`.
+/// the same response (SMA-834, SMA-836). Under `drop_block`, a model with
+/// the prefix check drops the thinking block of a joined item
+/// (`prefix_binding_mismatch`), because the response that made it had a
+/// different prefix. It keeps the thinking blocks of later responses made on
+/// the joined history (SMA-978 probe, `claude-sonnet-5-5`, one run). The
+/// translator keeps the block on purpose: a drop here loses the same block,
+/// and a model without the check can still use it.
 ///
 /// - The thinking blocks of an item that joins an open round are removed in
 ///   the final pass when the rule fails. These blocks change no other
@@ -366,8 +371,11 @@ impl Translator {
                 // turn. The API rejects that turn (SMA-836 probe), so no
                 // accepted request changes. A thinking block of a joined
                 // message stays when its own block is in the same wire
-                // message. With `drop_block` this can cost the reasoning
-                // after the join point (SMA-978). On this path the last
+                // message. Under `drop_block` a model with the prefix check
+                // drops that block, but keeps the thinking of later responses
+                // made on the joined history (SMA-978 probe). The block stays
+                // on purpose: a drop here loses the same block, and a model
+                // without the check can still use it. On this path the last
                 // message is an assistant message (`round_is_answered` is
                 // `true` for an empty trailing assistant run).
                 // `pending_tool_use` is empty, because each `ToolResult`
