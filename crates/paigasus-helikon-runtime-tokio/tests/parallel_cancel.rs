@@ -193,13 +193,17 @@ fn gated_agent(name: &str, text: &str, gate: &Arc<Notify>) -> LlmAgent<(), Gated
     agent
 }
 
-/// The test fixture: the session, the caller token, the notice, and the run
-/// context with the `NoticeOnStop("b")` hook.
+/// The test fixture: the session, the caller token, the notices, and the run
+/// context with the `NoticeOnStop("b")` and `NoticeOnStop("a2")` hooks.
 struct Fixture {
     session: Arc<MemorySession>,
     caller: CancellationToken,
     notice: Arc<Notify>,
     seen: Arc<AtomicBool>,
+    notice_a2: Arc<Notify>,
+    seen_a2: Arc<AtomicBool>,
+    /// The canceller also waits for `a2` to stop (the nested tests).
+    wait_a2: bool,
 }
 
 impl Fixture {
@@ -209,6 +213,17 @@ impl Fixture {
             caller: CancellationToken::new(),
             notice: Arc::new(Notify::new()),
             seen: Arc::new(AtomicBool::new(false)),
+            notice_a2: Arc::new(Notify::new()),
+            seen_a2: Arc::new(AtomicBool::new(false)),
+            wait_a2: false,
+        }
+    }
+
+    /// The fixture of the nested tests: the canceller waits for `b` and `a2`.
+    fn nested() -> Self {
+        Self {
+            wait_a2: true,
+            ..Self::new()
         }
     }
 
@@ -219,15 +234,24 @@ impl Fixture {
             notice: self.notice.clone(),
             seen: self.seen.clone(),
         }) as Arc<dyn Hook<()>>);
+        registry.push(Arc::new(NoticeOnStop {
+            target: "a2".into(),
+            notice: self.notice_a2.clone(),
+            seen: self.seen_a2.clone(),
+        }) as Arc<dyn Hook<()>>);
         RunContext::ephemeral(())
             .with_session(self.session.clone() as Arc<dyn Session>)
             .with_hooks(registry)
             .with_cancel(self.caller.clone())
     }
 
-    /// Fires the caller token after the hook saw `b` stop.
+    /// Fires the caller token after the hook saw `b` stop, and also `a2` in
+    /// the nested tests.
     async fn cancel_after_notice(&self) {
         self.notice.notified().await;
+        if self.wait_a2 {
+            self.notice_a2.notified().await;
+        }
         self.caller.cancel();
     }
 
@@ -452,7 +476,7 @@ async fn timeout_stores_the_sibling_round_and_closes_the_open_round_streamed() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nested_parallel_cancel_keeps_every_round_together() {
-    let fx = Fixture::new();
+    let fx = Fixture::nested();
     let res = run_with_cancel(&nested_parallel(), &fx).await;
     assert!(matches!(res, Err(RunError::Cancelled)), "got {res:?}");
     assert_nested_rounds(&fx.labels().await);
@@ -460,12 +484,16 @@ async fn nested_parallel_cancel_keeps_every_round_together() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nested_parallel_timeout_keeps_every_round_together() {
-    let fx = Fixture::new();
+    let fx = Fixture::nested();
     let res = run_with_timeout(&nested_parallel(), &fx).await;
     assert!(matches!(res, Err(RunError::Timeout)), "got {res:?}");
     assert!(
         fx.seen.load(Ordering::SeqCst),
         "b must stop before the deadline"
+    );
+    assert!(
+        fx.seen_a2.load(Ordering::SeqCst),
+        "a2 must stop before the deadline"
     );
     assert_nested_rounds(&fx.labels().await);
     assert!(
