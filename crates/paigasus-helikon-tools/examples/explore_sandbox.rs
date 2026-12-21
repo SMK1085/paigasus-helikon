@@ -49,7 +49,7 @@ async fn main() -> anyhow::Result<()> {
     // it (no `../` escape), but Write/Edit CAN create/overwrite files within
     // it — point this at a throwaway dir if you adapt the prompt to write.
     let sandbox = Sandbox::open(".")?;
-    let model = OpenAiModel::chat("gpt-5-mini").build()?;
+    let model = OpenAiModel::responses("gpt-6-luna").build()?;
 
     let agent = LlmAgent::builder::<()>()
         .name("sandbox-explorer")

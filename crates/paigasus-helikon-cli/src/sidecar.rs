@@ -66,7 +66,7 @@ pub enum InstructionsDef {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "provider", rename_all = "lowercase")]
 pub enum ModelDef {
-    /// An OpenAI model, referenced by model id (e.g. `gpt-5-mini`).
+    /// An OpenAI model, referenced by model id (e.g. `gpt-6-luna`).
     Openai {
         /// The OpenAI model id.
         id: String,

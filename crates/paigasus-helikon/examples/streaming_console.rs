@@ -6,8 +6,8 @@
 //!     --features openai --example streaming_console
 //! ```
 //!
-//! The model id (`gpt-5`) — swap it for any available model if the API
-//! rejects it.
+//! The model id (`gpt-6-luna`, served by the Responses API) is an example. Replace it with any
+//! available model if the API rejects it.
 
 use std::io::Write;
 
@@ -17,7 +17,7 @@ use paigasus_helikon::openai::OpenAiModel;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let model = OpenAiModel::chat("gpt-5").build()?;
+    let model = OpenAiModel::responses("gpt-6-luna").build()?;
 
     let agent = LlmAgent::builder::<()>()
         .name("subscription-coach")

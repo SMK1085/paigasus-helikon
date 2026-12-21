@@ -4,7 +4,7 @@
 //! so `cargo test` doesn't run them by default; opt-in via
 //! `cargo test -p paigasus-helikon-providers-openai -- --ignored`.
 //!
-//! Cost: ~$0.001 per `cargo test --ignored` run.
+//! Cost: a few cents per `cargo test --ignored` run, because the models use reasoning tokens.
 
 use std::sync::Arc;
 
@@ -40,7 +40,7 @@ async fn chat_smoke() {
     if !key_set() {
         return;
     }
-    let model = OpenAiModel::chat("gpt-4o-mini").build().unwrap();
+    let model = OpenAiModel::chat("gpt-5.4-mini").build().unwrap();
     let mut req = ModelRequest::new();
     req.messages = vec![user("Reply with the single word HELLO.")];
     let stream = model.invoke(req, CancellationToken::new()).await.unwrap();
@@ -57,7 +57,7 @@ async fn responses_smoke() {
     if !key_set() {
         return;
     }
-    let model = OpenAiModel::responses("gpt-4o-mini").build().unwrap();
+    let model = OpenAiModel::responses("gpt-6-luna").build().unwrap();
     let mut req = ModelRequest::new();
     req.messages = vec![user("Reply with the single word HELLO.")];
     let stream = model.invoke(req, CancellationToken::new()).await.unwrap();
@@ -95,7 +95,7 @@ async fn responses_zero_arg_tool_streams_a_delta() {
     if !key_set() {
         return;
     }
-    let model = OpenAiModel::responses("gpt-4o-mini").build().unwrap();
+    let model = OpenAiModel::responses("gpt-6-luna").build().unwrap();
     let mut req = ModelRequest::new();
     req.messages = vec![user("What time is it right now? Use the tool.")];
     req.tools = vec![ToolDef::new(
@@ -153,7 +153,7 @@ async fn chat_tool_call_round_trip() {
     if !key_set() {
         return;
     }
-    let model = OpenAiModel::chat("gpt-4o-mini").build().unwrap();
+    let model = OpenAiModel::chat("gpt-5.4-mini").build().unwrap();
     let mut req = ModelRequest::new();
     req.messages = vec![user("Call the `ping` tool with no arguments.")];
     req.tools = vec![ToolDef::new(
@@ -175,7 +175,7 @@ async fn chat_structured_output_round_trip() {
     if !key_set() {
         return;
     }
-    let model = OpenAiModel::chat("gpt-4o-mini").build().unwrap();
+    let model = OpenAiModel::chat("gpt-5.4-mini").build().unwrap();
     let schema = serde_json::json!({
         "type": "object",
         "properties": {"answer": {"type": "string"}},
@@ -214,7 +214,7 @@ async fn streaming_round_trip() {
     if !key_set() {
         return;
     }
-    let model = OpenAiModel::chat("gpt-4o-mini").build().unwrap();
+    let model = OpenAiModel::chat("gpt-5.4-mini").build().unwrap();
     let mut req = ModelRequest::new();
     req.messages = vec![user("Count to 5.")];
     let stream = model.invoke(req, CancellationToken::new()).await.unwrap();
@@ -279,15 +279,19 @@ async fn agent_with_output_type_finalizes() {
     const WITHOUT_TOOL: &str = "My statement shows a balance of 1234.56 USD. \
          Do not call a tool. State the balance in one sentence.";
     let mut failures: Vec<String> = Vec::new();
-    let backends: [(&str, ModelMaker); 2] = [
-        ("openai-chat", |id| OpenAiModel::chat(id)),
-        ("openai-responses", |id| OpenAiModel::responses(id)),
+    let backends: [(&str, ModelMaker, &str); 2] = [
+        ("openai-chat", |id| OpenAiModel::chat(id), "gpt-5.4-mini"),
+        (
+            "openai-responses",
+            |id| OpenAiModel::responses(id),
+            "gpt-6-luna",
+        ),
     ];
-    for (backend, make) in backends {
+    for (backend, make, model_id) in backends {
         for (prompt, wants_tool) in [(WITH_TOOL, true), (WITHOUT_TOOL, false)] {
             let agent = LlmAgent::builder::<()>()
                 .name("balance")
-                .model(make("gpt-4o-mini").build().unwrap())
+                .model(make(model_id).build().unwrap())
                 .instructions("You answer questions about a bank account.")
                 .tool(BalanceTool {
                     schema: serde_json::json!({"type": "object", "properties": {}}),
@@ -358,7 +362,7 @@ async fn responses_two_user_turns() {
     }
     let agent = LlmAgent::builder::<()>()
         .name("savings")
-        .model(OpenAiModel::responses("gpt-4o-mini").build().unwrap())
+        .model(OpenAiModel::responses("gpt-6-luna").build().unwrap())
         .instructions("You answer short questions about the savings of the user.")
         .build();
     let session = Arc::new(MemorySession::new());
@@ -398,7 +402,7 @@ async fn responses_replays_text_with_tool_call() {
     if !key_set() {
         return;
     }
-    let model = OpenAiModel::responses("gpt-4o-mini").build().unwrap();
+    let model = OpenAiModel::responses("gpt-6-luna").build().unwrap();
     let mut req = ModelRequest::new();
     req.messages = vec![
         user("What is my balance?"),

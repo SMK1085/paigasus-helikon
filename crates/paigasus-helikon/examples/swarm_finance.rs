@@ -19,7 +19,7 @@ async fn main() -> anyhow::Result<()> {
     let triage = LlmAgent::builder::<()>()
         .name("triage")
         .description("Routes personal-finance questions to the right specialist.")
-        .model(OpenAiModel::chat("gpt-5-mini").build()?)
+        .model(OpenAiModel::responses("gpt-6-luna").build()?)
         .instructions(
             "Route to the right specialist via transfer; answer yourself only for \
              trivial questions.",
@@ -29,14 +29,14 @@ async fn main() -> anyhow::Result<()> {
     let budgeting = LlmAgent::builder::<()>()
         .name("budgeting")
         .description("Answers questions about monthly budgets and cutting spending.")
-        .model(OpenAiModel::chat("gpt-5-mini").build()?)
+        .model(OpenAiModel::responses("gpt-6-luna").build()?)
         .instructions("You are a budgeting specialist. Give concrete, friendly advice.")
         .build();
 
     let investing = LlmAgent::builder::<()>()
         .name("investing")
         .description("Answers questions about investing, portfolios, and retirement.")
-        .model(OpenAiModel::chat("gpt-5-mini").build()?)
+        .model(OpenAiModel::responses("gpt-6-luna").build()?)
         .instructions("You are an investing specialist. Give concrete, prudent advice.")
         .build();
 

@@ -55,7 +55,7 @@ use paigasus_helikon::openai::OpenAiModel;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let model = OpenAiModel::chat("gpt-5-mini").build()?; // reads OPENAI_API_KEY
+    let model = OpenAiModel::responses("gpt-6-luna").build()?; // reads OPENAI_API_KEY
 
     let agent = LlmAgent::builder::<()>()
         .name("assistant")

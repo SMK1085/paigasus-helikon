@@ -17,21 +17,21 @@ async fn main() -> anyhow::Result<()> {
     let spending = LlmAgent::builder::<()>()
         .name("spending")
         .description("Summarizes the household's monthly spending.")
-        .model(OpenAiModel::chat("gpt-5-mini").build()?)
+        .model(OpenAiModel::responses("gpt-6-luna").build()?)
         .instructions("Summarize the spending side of the user's finances in one or two sentences.")
         .build();
 
     let income = LlmAgent::builder::<()>()
         .name("income")
         .description("Summarizes the household's monthly income.")
-        .model(OpenAiModel::chat("gpt-5-mini").build()?)
+        .model(OpenAiModel::responses("gpt-6-luna").build()?)
         .instructions("Summarize the income side of the user's finances in one or two sentences.")
         .build();
 
     let summary = LlmAgent::builder::<()>()
         .name("summary")
         .description("Combines the spending and income summaries into one report.")
-        .model(OpenAiModel::chat("gpt-5-mini").build()?)
+        .model(OpenAiModel::responses("gpt-6-luna").build()?)
         .instructions(
             "Combine the spending and income summaries you were given into one \
              concise financial report.",

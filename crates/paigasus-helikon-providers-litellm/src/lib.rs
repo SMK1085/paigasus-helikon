@@ -29,7 +29,7 @@
 //! let _model = LiteLlmModel::chat("claude-sonnet-4")
 //!     .base_url("http://litellm:4000")
 //!     .api_key("sk-…")
-//!     .fallbacks(["gpt-4o-mini"])
+//!     .fallbacks(["gpt-5.4-mini"])
 //!     .num_retries(2)
 //!     .build()?;
 //! # Ok(()) }

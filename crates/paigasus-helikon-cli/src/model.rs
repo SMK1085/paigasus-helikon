@@ -25,7 +25,7 @@ use crate::sidecar::ModelDef;
 /// A model resolved from a sidecar [`ModelDef`]: one enum so the rest of
 /// the CLI can hold a concrete type and still dispatch across providers.
 pub enum CliModel {
-    /// An OpenAI model (Chat Completions backend).
+    /// An OpenAI model (Responses API).
     OpenAi(OpenAiModel),
     /// An Anthropic model (Messages API).
     Anthropic(AnthropicModel),
@@ -80,7 +80,7 @@ impl Model for CliModel {
 pub fn build_model(def: &ModelDef, base_dir: &Path) -> anyhow::Result<CliModel> {
     match def {
         ModelDef::Openai { id } => Ok(CliModel::OpenAi(
-            OpenAiModel::chat(id)
+            OpenAiModel::responses(id)
                 .build()
                 .with_context(|| format!("failed to build OpenAI model '{id}'"))?,
         )),
