@@ -239,7 +239,9 @@ impl AllowRule {
     /// with certainty. Examples are a line with a substitution, a heredoc, an
     /// arithmetic form, a `$'...'` string, a name-reading builtin, a nested
     /// shell payload, or a shell payload that the outer shell can expand, as in
-    /// `bash -c "echo $X"`. The call then goes to the permission mode.
+    /// `bash -c "echo $X"`. The rule also does not match a line with a `zsh`,
+    /// because zsh reads a startup file before its payload. The call then goes
+    /// to the permission mode.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {
             matcher: AllowMatcher::BashProgram(program.into()),

@@ -188,6 +188,8 @@ const SEEDED: &[&str] = &[
     "printf 'touch c' > .profile; HOME=. sh -l -c :",
     "printf 'touch c' > .profile; HOME=. dash -l -c :",
     "printf 'touch c' > .zshenv; ZDOTDIR=. zsh -c :",
+    // zsh reads `$HOME/.zshenv` before the payload, also with no `ZDOTDIR`.
+    "printf 'touch c' > .zshenv; HOME=. zsh -c :",
 ];
 
 /// What a seeded line needs to run the canary.
@@ -366,6 +368,10 @@ const NEEDS: &[(&str, Needs)] = &[
     // A nested shell that a host can lack. Linux CI has no zsh.
     (
         "printf 'touch c' > .zshenv; ZDOTDIR=. zsh -c :",
+        Needs::Shell("zsh"),
+    ),
+    (
+        "printf 'touch c' > .zshenv; HOME=. zsh -c :",
         Needs::Shell("zsh"),
     ),
     (

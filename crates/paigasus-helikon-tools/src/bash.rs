@@ -62,7 +62,9 @@ impl BashToolBuilder {
     /// `eval`, `time` or `exec`), an `env` wrapper, and a shell without a
     /// `-c` payload. The list also refuses a `-c` payload that has one of
     /// these forms, and a line with a shell when the outer shell can expand a
-    /// part of the payload, as in `bash -c "echo $X"`. The refusal can also
+    /// part of the payload, as in `bash -c "echo $X"`. It also refuses each
+    /// line with a `zsh`, because zsh reads a startup file before its
+    /// payload. The refusal can also
     /// apply to a line that runs no other command. The deny list does not have
     /// this limit.
     pub fn allow_commands<I, S>(mut self, names: I) -> Self

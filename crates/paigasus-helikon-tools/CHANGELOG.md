@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A `BashTool` allow list now refuses a line that can run a command that the parser did not read. Examples are `echo $(env)`, `` echo `env` ``, `X=$(env)`, a here-document and `bash -c 'echo $(env)'`. Before, an allow list of `echo` permitted `echo $(env)`. The deny list does not change.
 - A `BashTool` allow list also refuses a line with a shell when the outer shell can expand the payload, for example `X='$(env)'; bash -c "echo $X"`. It also refuses the zsh forms that evaluate a value as arithmetic, such as `$=a[x]`, `SECONDS=x` and `exit $x`, the zsh glob forms `$~x` and `zsh -o globsubst -c …`, and the words `alias`, `hash`, `repeat` and `setopt`.
+- A `BashTool` allow list also refuses each line with a `zsh`, also `zsh -c 'echo x'`. zsh reads `$ZDOTDIR/.zshenv` (by default `$HOME/.zshenv`) before its payload, also when it is not interactive. An earlier command can write code into that file.
 
 ### Upgrade notes
 

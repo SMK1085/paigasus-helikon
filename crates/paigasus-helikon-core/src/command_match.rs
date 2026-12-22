@@ -356,9 +356,13 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 /// or a backtick outside single quotes. The outer shell expands these before
 /// the inner shell reads the payload, so the payload text is not the text
 /// that runs. For example, `X='$(env)'; bash -c "echo $X"` gives `None`, and
-/// `bash -c "echo *"` does not. A `zsh` with an option word before `-c`, such
-/// as `zsh -o globsubst -c …`, also gives `None`. The text checks read the
-/// text also with each line continuation (`\` and then a newline) removed.
+/// `bash -c "echo *"` does not. The text checks read the text also with each
+/// line continuation (`\` and then a newline) removed.
+///
+/// Each line with a `zsh` gives `None`, also through a wrapper such as `sudo`.
+/// zsh reads `$ZDOTDIR/.zshenv` (by default `$HOME/.zshenv`) before its
+/// payload, also when it is not interactive. The parser does not read that
+/// file, so an earlier command can write code into it.
 ///
 /// The function over-reports by design: it can give `None` for a line that
 /// runs no other command. A later version can report more forms. An allow
@@ -504,6 +508,10 @@ fn resolve_for_allow_at(text: &str, depth: usize) -> Option<Vec<ResolvedCommand>
                 return None;
             }
         }
+        // zsh reads a startup file before its payload. See below.
+        if program == "zsh" {
+            return None;
+        }
         if SHELLS.contains(&program) {
             // No payload: the shell reads a script file or stdin. A payload
             // that starts with `-` or `+` is an option, and the real payload
@@ -521,10 +529,13 @@ fn resolve_for_allow_at(text: &str, depth: usize) -> Option<Vec<ResolvedCommand>
         }
     }
     // A path such as `/bin/bash` or `/usr/bin/time` is the same program, but
-    // `resolve_all` does not follow the payload of a path shell.
+    // `resolve_all` does not follow the payload of a path shell. zsh reads
+    // `$ZDOTDIR/.zshenv` (by default `$HOME/.zshenv`) before each payload,
+    // also in a non-interactive run, so each zsh is a hit.
     if command_names(text).iter().any(|n| {
         let base = n.rsplit('/').next().unwrap_or(n);
-        COMMAND_HIDERS.contains(&n.as_str())
+        base == "zsh"
+            || COMMAND_HIDERS.contains(&n.as_str())
             || (n.contains('/') && (SHELLS.contains(&base) || COMMAND_HIDERS.contains(&base)))
     }) {
         return None;
@@ -2503,10 +2514,34 @@ mod resolve_tests {
         ] {
             assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
         }
-        for line in ["zsh -c 'echo $1' _ x", "bash -o pipefail -c 'echo x'"] {
-            let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
-            assert_eq!(got, resolve_all(line), "{line:?}");
+        // Each zsh line gives `None` (see the startup file test below), so
+        // only the bash line is permitted here.
+        assert!(resolve_for_allow("zsh -c 'echo $1' _ x").is_none());
+        let line = "bash -o pipefail -c 'echo x'";
+        let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
+        assert_eq!(got, resolve_all(line), "{line:?}");
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_a_zsh_which_reads_a_startup_file_first() {
+        // zsh reads `$ZDOTDIR/.zshenv` (by default `$HOME/.zshenv`) before
+        // its payload, also when it is not interactive. An earlier command can
+        // write code into that file.
+        for line in [
+            "zsh -c 'echo x'",
+            "zsh -c :",
+            "printf 'touch c' > ~/.zshenv; zsh -c :",
+            "printf 'touch c' > .zshenv; HOME=. zsh -c :",
+            "sudo zsh -c 'echo x'",
+            "nice zsh -c 'echo x'",
+            "'zsh' -c :",
+            "bash -c 'zsh -c :'",
+            "echo x | zsh -c 'cat'",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
         }
+        // The word `zsh` as an argument is not a zsh run.
+        assert!(resolve_for_allow("echo zsh").is_some());
     }
 
     #[test]

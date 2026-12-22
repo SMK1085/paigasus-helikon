@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `AllowRule::bash_command` rule also does not match the zsh forms that evaluate a value as arithmetic or run a command: a parameter flag before a subscript (`$=a[x]`), an assignment to a zsh integer variable such as `SECONDS` or `SHLVL`, an assignment to `NULLCMD` or `READNULLCMD`, and `exit`, `shift`, `break`, `continue`, `return`, `logout` or `bye` with an expansion or a `[`. The same applies to `alias`, `hash`, `repeat` and other words that hide a command, and to an assignment with a `[` in its value.
 - An `AllowRule::bash_command` rule also does not match the zsh forms that read a value as a glob with a qualifier that runs code: `$~x`, a `zsh` with an option word before `-c` (such as `zsh -o globsubst -c …`), `setopt` and `unsetopt`.
 - An `AllowRule::bash_command` rule also does not match a shell that reads a file before its `-c` payload: a lone `-` word (`bash - -c echo`), a login shell (`bash -l -c :`, `bash --login -c :`, `sh -l -c :`) and an assignment to `ZDOTDIR` (`ZDOTDIR=. zsh -c :`).
+- An `AllowRule::bash_command` rule also does not match a line with a `zsh`, in any form, also after a wrapper such as `sudo`. zsh reads `$ZDOTDIR/.zshenv` (by default `$HOME/.zshenv`) before its payload, also when it is not interactive. An earlier command can write code into that file, for example `printf 'touch c' > ~/.zshenv; zsh -c :`.
 
 ### Upgrade notes
 
@@ -26,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The lines that now ask include `echo ${HOME:-/tmp}`, `echo $'\n'`, `cat <<EOF`, `printf '[%s]' x`, `[ -f "$x" ]`, `env FOO=1 make`, `time make` and `bash script.sh`. The plain form still matches, for example `echo "$HOME"` and `FOO=1 make`.
 - An allow rule for `eval`, `source`, `.`, `exec`, `time`, `trap`, a shell keyword or another word that hides a command now matches nothing.
 - Some lines that the scan reports run no other command, for example `${HOME}>f` and `echo a[1]=x`.
-- These lines also ask now: `bash -c "echo $HOME"` (use single quotes), `echo $HOME; bash -c 'echo x'`, `x='a[1]'`, `COLUMNS=80`, `exit $x` and `alias ll='ls -l'`. An allow rule for `alias`, `hash`, `repeat`, `noglob`, `emulate`, `zstyle`, `zmodload`, `autoload`, `sched`, `setopt` or `unsetopt` now matches nothing. `zsh -f -c '…'` now asks.
+- These lines also ask now: `bash -c "echo $HOME"` (use single quotes), `echo $HOME; bash -c 'echo x'`, `x='a[1]'`, `COLUMNS=80`, `exit $x` and `alias ll='ls -l'`. An allow rule for `alias`, `hash`, `repeat`, `noglob`, `emulate`, `zstyle`, `zmodload`, `autoload`, `sched`, `setopt` or `unsetopt` now matches nothing. `zsh -f -c '…'` now asks. Each line with a `zsh` now asks, also `zsh -c 'echo x'`.
 - The new function `seed_conversation(history, input)` builds the seed conversation of a run. It adds the user message "Continue." when the run has no new input and the history ends with an assistant message or holds no turn.
 - A custom `Runner` must use `seed_conversation`. It must not build `history ++ input` itself.
 - `resume` now works after a failed finalizing call. It also works after compaction, when the history holds only a summary.
