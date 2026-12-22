@@ -417,6 +417,23 @@ fn shells(names: &[&'static str]) -> Vec<Shell> {
     found
 }
 
+/// The `PATH` for each run: the directories of the shells that the host has,
+/// without duplicates, and then `/usr/bin:/bin`. A seeded line such as
+/// `zsh -c '...'` must find the nested shell.
+fn run_path(shells: &[Shell]) -> String {
+    let mut dirs: Vec<String> = Vec::new();
+    for shell in shells {
+        if let Some(dir) = Path::new(&shell.argv[0]).parent() {
+            let dir = dir.to_string_lossy().into_owned();
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+    }
+    dirs.push("/usr/bin:/bin".to_owned());
+    dirs.join(":")
+}
+
 /// The version (major, minor) of the first `bash` on the `PATH`, or `None`
 /// when the host has no bash.
 fn bash_version() -> Option<(u32, u32)> {
@@ -463,7 +480,7 @@ struct Run {
 
 /// Run `line` in `shell` in a fresh temporary directory, wait until the shell
 /// and each of its children end, and list the canary files.
-fn run_line(shell: &[String], line: &str) -> Run {
+fn run_line(shell: &[String], line: &str, path: &str) -> Run {
     let dir = tempfile::tempdir().expect("make a temporary directory");
     let mut child = Command::new(&shell[0])
         .args(&shell[1..])
@@ -473,7 +490,7 @@ fn run_line(shell: &[String], line: &str) -> Run {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .env_clear()
-        .env("PATH", "/usr/bin:/bin")
+        .env("PATH", path)
         // A new process group, so that the test can wait for the children and
         // stop them. The group id is the shell's process id.
         .process_group(0)
@@ -595,7 +612,7 @@ fn check(job: &Job<'_>, made: &[String]) -> Option<String> {
 }
 
 /// Run all jobs on some threads.
-fn run_jobs(jobs: &[Job<'_>]) -> Results {
+fn run_jobs(jobs: &[Job<'_>], path: &str) -> Results {
     let next = AtomicUsize::new(0);
     let fired = Mutex::new(vec![false; jobs.len()]);
     let failures = Mutex::new(Vec::new());
@@ -609,7 +626,7 @@ fn run_jobs(jobs: &[Job<'_>]) -> Results {
             scope.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(job) = jobs.get(i) else { break };
-                let run = run_line(&job.shell.argv, job.line);
+                let run = run_line(&job.shell.argv, job.line, path);
                 if run.timed_out {
                     timeouts
                         .lock()
@@ -668,7 +685,7 @@ fn allow_scan_matches_real_shells() {
         }
     }
 
-    let results = run_jobs(&jobs);
+    let results = run_jobs(&jobs, &run_path(&seeded_shells));
     let seeded_runs = seeded_shells.len() * SEEDED.len();
     let fired = &results.fired;
     let seeded_fired = fired[..seeded_runs].iter().filter(|f| **f).count();
