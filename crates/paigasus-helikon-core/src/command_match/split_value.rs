@@ -18,7 +18,6 @@ enum Quote {
 /// `env` runs nothing for a value with an error. This function then gives the
 /// parts that are complete at that point, and the current part if it is not
 /// empty, because a guard must see as much as possible.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(super) fn split_exact(value: &str) -> Vec<String> {
     let mut parts = Vec::new();
     // `None` between words. A quote starts a word, which can stay empty.

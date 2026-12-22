@@ -6,6 +6,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
+mod exact_value;
 mod shell_options;
 mod split_value;
 mod unread_scan;
@@ -13,7 +14,7 @@ mod wrapper_options;
 mod wrapper_walk;
 
 use shell_options::{is_followed_shell, ShellTexts, TextPlace};
-use wrapper_walk::last_parts;
+use wrapper_walk::Split;
 
 /// How `join_continued_lines` reads a `#`.
 #[derive(Clone, Copy, PartialEq)]
@@ -308,7 +309,9 @@ pub struct ResolvedCommand {
     pub redirects: Vec<Redirect>,
 }
 
-/// Maximum `bash -c` / `sh -c` re-entry depth the matcher follows.
+/// Maximum `bash -c` / `sh -c` re-entry depth the matcher follows. It is also the
+/// maximum number of nested `env -S` values that need a new split with the quotes
+/// and escapes of `env`.
 pub const MAX_REENTRY_DEPTH: usize = 3;
 
 const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash"];
@@ -358,14 +361,21 @@ pub fn shell_c_payload(cmd: &ResolvedCommand) -> Option<&str> {
 /// nested `-S` in a value also gives entries. For example, `env -S 'sudo rm x'`
 /// gives `env`, `sudo` and `rm`.
 ///
-/// Only some entries have the arguments and the redirects. There are two groups
-/// of entries: the entries whose program is a full word, and the entries whose
-/// program is a part of a word, as in a split `-S` value or a joined option
-/// value. In each group, the first `rm`, the first `tee` and the first `dd` have
-/// them. The entry that [`resolve_command`] gives and the last entry have them
-/// too. Each other shell entry has, at most, its first `-c` word and the value
-/// of it. All other entries have no arguments and no redirects, also when the
-/// command has them.
+/// The function splits an `env -S` value in two ways: at spaces and tabs only,
+/// and with the quotes and escapes that `env` reads. When the parts differ, both
+/// splits give entries. So `env -S 'sh -c "rm x"'` gives `sh` and `rm`. In the
+/// second split, a nested `-S` value is split again, at most
+/// [`MAX_REENTRY_DEPTH`] times. A `${NAME}` in a value stays as text.
+///
+/// Only some entries have the arguments and the redirects. There are three
+/// groups of entries: the entries whose program is a full word, the entries
+/// whose program is a part of a word, as in a split `-S` value or a joined
+/// option value, and the entries that only the second split of a `-S` value
+/// gives. In each group, the first `rm`, the first `tee` and the first `dd` have
+/// them. The entry that [`resolve_command`] gives, the last entry of the third
+/// group and the last entry of the other two groups have them too. Each other
+/// shell entry has, at most, its first `-c` word and the value of it. All other
+/// entries have no arguments and no redirects, also when the command has them.
 pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
     resolve_all_for_guard(command)
         .into_iter()
@@ -784,7 +794,8 @@ pub(crate) struct GuardCommand {
     /// More argument candidates for the guards only, in the form of
     /// `arg_candidates`. They are not in `command.args`. The first `rm`, `tee`
     /// or `dd` reading of a segment gets the parts of each later split value
-    /// that gives the same program. See [`resolve_readings`].
+    /// that gives the same program. The readings of the exact split of a value
+    /// have their own first reading. See [`resolve_readings`].
     pub(crate) extra_candidates: Vec<Vec<String>>,
     /// The possible command texts of a shell after its options. They are not in
     /// `command.args`, because the allow check reads those. The text of an exact
@@ -1109,22 +1120,20 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
     let readings = walk.readings;
     let n = readings.len();
     // Which readings get all their arguments, the redirects and the enclosed
-    // argument. See the spec section "Linear work" of SMA-971.
+    // argument: the main reading, and for each `Split` the first `rm`, `tee` and
+    // `dd`. Also the last reading with the exact split, and the last one without
+    // it. See the spec section "Linear work" of SMA-971.
     let mut full = vec![false; n];
-    let mut first_of: [[bool; 2]; 3] = [[false; 2]; 3];
-    // The index of the first reading of each of `rm`, `tee` and `dd`.
-    let mut first_name: [Option<usize>; 3] = [None; 3];
+    let mut first_of: [[Option<usize>; 3]; 3] = [[None; 3]; 3];
     let arg_name =
         |r: &wrapper_walk::Reading| ["rm", "tee", "dd"].iter().position(|&p| p == r.program);
     for (k, r) in readings.iter().enumerate() {
         let Some(name) = arg_name(r) else {
             continue;
         };
-        first_name[name].get_or_insert(k);
-        let split = r.parts_after != 0 || texts[r.at] != r.program;
-        let seen = &mut first_of[name][usize::from(split)];
-        if !*seen {
-            *seen = true;
+        let first = &mut first_of[r.split as usize][name];
+        if first.is_none() {
+            *first = Some(k);
             full[k] = true;
         }
     }
@@ -1132,24 +1141,49 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
     if let Some(m) = main {
         full[m] = true;
     }
-    if let Some(last) = full.last_mut() {
-        *last = true;
+    for exact in [false, true] {
+        let last = readings
+            .iter()
+            .rposition(|r| (r.split == Split::Exact) == exact);
+        if let Some(last) = last {
+            full[last] = true;
+        }
     }
     // A later `rm`, `tee` or `dd` reading without all its arguments has the
     // parts after it and then `words[args_from..]`. The first reading of the
     // same name has all the words after it, so it has that suffix. It gets the
     // parts for the guards. There is one such reading for each name and word,
     // so the work stays linear.
+    //
+    // The exact split has its own first reading. A later reading there can be in
+    // a nested value, and then it also has the rest of each outer value. The
+    // readings are in source order. So when an earlier reading of the name had
+    // the parts of a value, it had all the later parts too. `has_parts` holds
+    // these values, and thus each part goes to the guards at most once.
     let mut extra: Vec<Vec<Vec<String>>> = vec![Vec::new(); n];
+    let mut has_parts: HashSet<(usize, usize)> = HashSet::new();
     for (k, r) in readings.iter().enumerate() {
         let Some(name) = arg_name(r) else {
             continue;
         };
+        let [none, blanks, exact] = first_of.map(|first| first[name]);
+        if let Some(tail) = &r.tail {
+            for (value, parts) in tail.levels() {
+                if !has_parts.insert((name, value)) || full[k] {
+                    continue;
+                }
+                if let Some(f) = exact {
+                    let parts = parts.iter().filter(|p| !p.is_empty());
+                    extra[f].extend(parts.map(|s| closer_candidates(s, &[])));
+                }
+            }
+            continue;
+        }
         if full[k] || r.parts_after == 0 {
             continue;
         }
-        if let Some(f) = first_name[name] {
-            let parts = last_parts(texts[r.at], r.parts_after);
+        if let Some(f) = none.into_iter().chain(blanks).min() {
+            let parts = r.parts(texts[r.at]);
             extra[f].extend(parts.iter().map(|s| closer_candidates(s, &[])));
         }
     }
@@ -1186,8 +1220,9 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
     // The last `-c` word that a shell reading took from the words. The
     // readings are sorted by `at`, so the next `-c` index never goes down. Many
     // shell readings can share one `-c` word. Only the first of them gets it,
-    // so a long value is copied and followed once.
-    let mut last_c: Option<usize> = None;
+    // so a long value is copied and followed once. The readings of the exact
+    // split have their own index, so they take nothing from the others.
+    let mut last_c: [Option<usize>; 2] = [None; 2];
     for (((k, r), wrappers), extra_candidates) in
         readings.into_iter().enumerate().zip(wrappers_of).zip(extra)
     {
@@ -1201,7 +1236,7 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
         let mut args: Vec<(String, Vec<String>)> = Vec::new();
         let has_redirects = full[k];
         if full[k] {
-            args.extend(last_parts(texts[r.at], r.parts_after).into_iter().map(lead));
+            args.extend(r.parts(texts[r.at]).into_iter().map(lead));
             args.extend(
                 words
                     .get(r.args_from..)
@@ -1213,6 +1248,7 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
         } else if SHELLS.contains(&r.program.as_str()) {
             // Only the `-c` word and its value.
             let start = r.args_from.min(texts.len());
+            let last_c = &mut last_c[usize::from(r.split == Split::Exact)];
             let mut c_parts = r.c_parts.into_iter();
             if let Some(c) = c_parts.next() {
                 let exact = c == "-c";
@@ -1224,8 +1260,8 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
                         args.push(from_word(w));
                     }
                 }
-            } else if let Some(c) = next_c[start].filter(|&c| last_c != Some(c)) {
-                last_c = Some(c);
+            } else if let Some(c) = next_c[start].filter(|&c| r.c_in_words && *last_c != Some(c)) {
+                *last_c = Some(c);
                 args.push(from_word(&words[c]));
                 if texts[c] == "-c" {
                     if let Some(v) = next_word[c + 1] {
@@ -2104,6 +2140,68 @@ mod resolve_tests {
         let all = resolve_all(&line);
         let first = all.iter().find(|c| c.program == "rm").unwrap();
         assert_eq!(first.args.len(), 2 * 100_000 + 1);
+    }
+
+    #[test]
+    fn many_exact_split_values_stay_linear() {
+        let n = 100_000;
+        let long = "a".repeat(1_000_000);
+        let lines = [
+            format!("env {}", "-S '\"rm\" -x' ".repeat(n)),
+            format!("env -S '{}'", "-a \"rm\" ".repeat(n)),
+            format!("env -S \"{}\"", "-S 'rm -x' ".repeat(n)),
+            format!("env -S \"{}\"", "-a rm -S '-a rm -x' ".repeat(n / 2)),
+            // Many shells share one long command text.
+            format!(
+                "env -S \"{}-c 'rm {long}'\"",
+                "-a sh -S '-a sh' ".repeat(n / 2)
+            ),
+            format!(
+                "env -S \"{}\" -c 'rm {long}'",
+                "-a sh -S '-a sh' ".repeat(n / 2)
+            ),
+            // Many shells, each with its own `-c` part.
+            format!("env -S \"{}\"", "-a sh -S '-a sh -c rm' ".repeat(n / 2)),
+            format!("env {} 'rm x'", "-S '-a \"sh\" -c' ".repeat(n)),
+        ];
+        for line in &lines {
+            let shown = &line[..40];
+            let start = std::time::Instant::now();
+            let guard = resolve_all_for_guard(line);
+            let time = start.elapsed();
+            assert!(
+                time < std::time::Duration::from_secs(5),
+                "slow: {time:?} for {shown:?}"
+            );
+            assert!(guard.iter().any(|g| g.command.program == "rm"), "{shown:?}");
+            let total: usize = guard
+                .iter()
+                .map(|g| g.arg_candidates.len() + g.extra_candidates.len())
+                .sum();
+            assert!(total <= 12 * n, "{total} for {shown:?}");
+            let bytes: usize = guard
+                .iter()
+                .flat_map(|g| &g.command.args)
+                .map(String::len)
+                .sum();
+            assert!(bytes <= 12 * line.len(), "{bytes} bytes for {shown:?}");
+        }
+    }
+
+    #[test]
+    fn a_later_exact_reading_gives_its_parts_to_the_first() {
+        // `b` is in the value around the second `rm`, after the first `rm`.
+        let line = r#"env -S "-a rm -S '-S \'-a rm -r\' b' c" d"#;
+        let all = resolve_all_for_guard(line);
+        let rm: Vec<_> = all.iter().filter(|g| g.command.program == "rm").collect();
+        let extra: Vec<&str> = rm
+            .iter()
+            .flat_map(|g| g.extra_candidates.iter().flatten())
+            .map(String::as_str)
+            .collect();
+        let last = all.last().unwrap();
+        assert_eq!(last.command.program, "d", "{line}");
+        assert_eq!(extra, ["-r", "b"], "{line}");
     }
 
     #[test]
