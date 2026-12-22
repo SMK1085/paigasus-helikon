@@ -352,11 +352,13 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 /// It gives `None` when a payload starts with `-` or `+`, when a `c` is in an
 /// option cluster such as `-lc`, and when shell `-c` payloads are nested
 /// deeper than [`MAX_REENTRY_DEPTH`]. It also gives `None` for a line with a
-/// shell when the line has a `$`, a backtick, a glob, a brace or a `~`
-/// outside single quotes. The outer shell expands these before the inner
-/// shell reads the payload, so the payload text is not the text that runs.
-/// For example, `X='$(env)'; bash -c "echo $X"` gives `None`. The text checks read the text also with
-/// each line continuation (`\` and then a newline) removed.
+/// shell when the line has a glob, a brace or a `~` outside quotes, or a `$`
+/// or a backtick outside single quotes. The outer shell expands these before
+/// the inner shell reads the payload, so the payload text is not the text
+/// that runs. For example, `X='$(env)'; bash -c "echo $X"` gives `None`, and
+/// `bash -c "echo *"` does not. A `zsh` with an option word before `-c`, such
+/// as `zsh -o globsubst -c …`, also gives `None`. The text checks read the
+/// text also with each line continuation (`\` and then a newline) removed.
 ///
 /// The function over-reports by design: it can give `None` for a line that
 /// runs no other command. A later version can report more forms. An allow
@@ -401,7 +403,8 @@ const NAME_READERS: &[&str] = &[
 /// `alias` and `hash` change the command that a later name runs. The zsh
 /// words `repeat`, `emulate`, `noglob`, `nocorrect` and `-` run the command
 /// after them. `zstyle -e` and `sched` keep a command that zsh runs later.
-/// `zmodload` and `autoload` load code from a file.
+/// `zmodload` and `autoload` load code from a file. `setopt` and `unsetopt`
+/// can turn on GLOB_SUBST, and then a later expansion runs a glob qualifier.
 const COMMAND_HIDERS: &[&str] = &[
     "time",
     "!",
@@ -441,6 +444,8 @@ const COMMAND_HIDERS: &[&str] = &[
     "zmodload",
     "autoload",
     "sched",
+    "setopt",
+    "unsetopt",
 ];
 
 /// Programs that read a variable name with a subscript only when the name has
@@ -477,9 +482,11 @@ fn resolve_for_allow_at(text: &str, depth: usize) -> Option<Vec<ResolvedCommand>
     // line with a shell must have no expansion outside single quotes.
     if cmds.iter().any(|c| SHELLS.contains(&c.program.as_str()))
         && (unread_scan::has_outer_expansion(text)
-            || texts
-                .iter()
-                .any(|t| text_shell_reads_a_file_first(t) || has_c_option_cluster(t)))
+            || texts.iter().any(|t| {
+                text_shell_reads_a_file_first(t)
+                    || has_c_option_cluster(t)
+                    || text_zsh_has_an_option(t)
+            }))
     {
         return None;
     }
@@ -506,7 +513,9 @@ fn resolve_for_allow_at(text: &str, depth: usize) -> Option<Vec<ResolvedCommand>
                 Some(p) if p.starts_with(['-', '+']) => return None,
                 Some(_) => {}
             }
-            if shell_reads_a_file_first(&cmd.args) {
+            if shell_reads_a_file_first(&cmd.args)
+                || (program == "zsh" && zsh_has_an_option(cmd.args.iter().map(String::as_str)))
+            {
                 return None;
             }
         }
@@ -633,6 +642,36 @@ fn subscript_reader_hit(program: &str, text: &str) -> bool {
         return true;
     }
     takes_v_name(program) && without_quote_chars(text).contains("-v")
+}
+
+/// Whether a zsh has an option word other than `-c` before its payload.
+///
+/// `words` are the words after the `zsh` word. An option can turn on
+/// GLOB_SUBST, as in `-o globsubst`, `+o noglobsubst` or `--glob-subst`. zsh
+/// reads option names without case, without `_` and with a `no` prefix, so the
+/// check does not use a list of names. It refuses each option word. Only the
+/// first word decides: an option other than `-c` is a hit. A first word that
+/// is not an option is a script word, which `shell_reads_a_file_first`
+/// refuses.
+fn zsh_has_an_option<'a>(mut words: impl Iterator<Item = &'a str>) -> bool {
+    words
+        .next()
+        .is_some_and(|w| w != "-c" && w.starts_with(['-', '+']))
+}
+
+/// Whether a `zsh` word in `text` has an option word other than `-c` before
+/// its payload. See `zsh_has_an_option`. The check reads the whitespace words
+/// of the text, with quote characters removed, because a shell entry can keep
+/// only its `-c` word and value.
+fn text_zsh_has_an_option(text: &str) -> bool {
+    let words: Vec<String> = text
+        .split_ascii_whitespace()
+        .map(without_quote_chars)
+        .collect();
+    words.iter().enumerate().any(|(k, word)| {
+        word.rsplit('/').next() == Some("zsh")
+            && zsh_has_an_option(words[k + 1..].iter().map(String::as_str))
+    })
 }
 
 /// Whether `text` has an option word other than `-c` that has a `c`, such as
@@ -2392,6 +2431,36 @@ mod resolve_tests {
             assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
         }
         for line in ["exit", "exit 1", "set -e", "print x", "shift"] {
+            let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
+            assert_eq!(got, resolve_all(line), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_a_zsh_glob_qualifier_from_a_value() {
+        // zsh GLOB_SUBST reads the value as a glob, and the glob qualifier
+        // `(e:…:)` runs code.
+        for line in [
+            "x='/(e:touch c:)'; echo $~x",
+            "x='/(e:touch c:)'; echo $^~x",
+            "x='/(e:touch c:)'; echo \"$~x\"",
+            "zsh -c 'echo $~1' _ '/(e:touch c:)'",
+            "x='/(e:touch c:)' zsh -c 'echo $~x'",
+            "zsh -c 'x=/\\(e:touch\\ c:\\); echo $~x'",
+            "zsh -o globsubst -c 'x=/\\(e:touch\\ c:\\); echo $x'",
+            "zsh -o GLOB_SUBST -c 'echo $1' _ '/(e:touch c:)'",
+            "zsh +o noglobsubst -c 'echo $1' _ '/(e:touch c:)'",
+            "zsh --globsubst -c 'echo $1' _ '/(e:touch c:)'",
+            "zsh --glob-subst -c 'echo $1' _ '/(e:touch c:)'",
+            "zsh -o globsubst -c 'echo $1' _ '/(e:touch c:)'",
+            "zsh -f -c 'echo x'",
+            "sudo zsh -o globsubst -c 'echo x'",
+            "zsh -c 'setopt globsubst; echo $1' _ '/(e:touch c:)'",
+            "zsh -c 'unsetopt noglobsubst; echo $1' _ '/(e:touch c:)'",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+        }
+        for line in ["zsh -c 'echo $1' _ x", "bash -o pipefail -c 'echo x'"] {
             let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
             assert_eq!(got, resolve_all(line), "{line:?}");
         }

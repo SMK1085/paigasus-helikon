@@ -3,8 +3,8 @@
 //! The allow check reads the programs of a Bash line. Some forms start a
 //! command or evaluate arithmetic, and the check cannot read what they run:
 //! `$(…)`, a backtick, `<(…)`, a non-bare `${…}`, a heredoc, an array
-//! subscript, a zsh integer variable, and more. This scan finds these forms. Then an allow rule does
-//! not match the line, and the line asks.
+//! subscript, a zsh integer variable, and more. This scan finds these
+//! forms. Then an allow rule does not match the line, and the line asks.
 //!
 //! The scan closes the places where the shell runs a command (the sinks). It
 //! does not look for the text of a payload. A false hit only makes a line ask.
@@ -142,15 +142,21 @@ fn bare_brace_end(b: &[u8], i: usize) -> Option<usize> {
 ///
 /// `i` is the index of the byte after the `$`. Continuations between the `$`
 /// and the next byte are skipped. A `[` directly after the parameter, or
-/// after a run of zsh flags, is a hit (rule 10). Returns `Err(())` for a hit,
-/// or the index at which the main loop continues.
+/// after a run of zsh flags, is a hit (rule 10). A `~` in that run is a hit
+/// too. Returns `Err(())` for a hit, or the index at which the main loop
+/// continues.
 fn after_dollar(b: &[u8], i: usize, quoted: bool) -> Result<usize, ()> {
     let start = skip_continuations(b, i);
     let mut j = start;
     // Rule 10: zsh reads a run of the flags `=`, `~`, `^`, `+` and `#` before
     // the parameter, as in `$=a[x]`. Skip the run. `$#` is also a special
-    // parameter. A `[` after the run is a hit below.
-    while matches!(b.get(j), Some(b'=' | b'~' | b'^' | b'+' | b'#')) {
+    // parameter. A `[` after the run is a hit below. A `~` in the run is a hit:
+    // it turns on GLOB_SUBST, and a glob qualifier `(e:…:)` in the value runs
+    // code.
+    while let Some(&f @ (b'=' | b'~' | b'^' | b'+' | b'#')) = b.get(j) {
+        if f == b'~' {
+            return Err(());
+        }
         j = skip_continuations(b, j + 1);
     }
     match b.get(j) {
@@ -573,6 +579,14 @@ mod tests {
             "echo \"$+a[x]\"",
             "echo $=\\\na[x]",
             "echo $#[x]",
+            // rule 10: a `~` in the zsh flag run turns on GLOB_SUBST
+            "echo $~x",
+            "echo $^~x",
+            "echo $~^x",
+            "echo \"$~x\"",
+            "echo $~1",
+            "echo $~",
+            "echo $\\\n~x",
             // rule 7: zsh integer parameters and null commands
             "SECONDS=x",
             "SHLVL=x",
