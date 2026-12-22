@@ -68,11 +68,17 @@ fn segment_runs(segment: &str, depth: usize, followed: &mut HashSet<String>) -> 
     })
 }
 
-/// True when the base name of `name` is one of [`PROGRAMS`], without case. The
-/// `)` of a subshell can be joined to the name, as in `(sudo)`.
+/// True when the base name of `name` is one of [`PROGRAMS`], without case.
+///
+/// The `)` of a subshell can be joined to the name, as in `(sudo)`. In
+/// `(sudo)2>&1`, the word is `sudo)2`, so the text before the first `)` is a name
+/// too. The full word stays a name, because a directory can have a `)`.
 fn is_privileged(name: &str) -> bool {
-    let name = base_name(name.trim_end_matches(')'));
-    PROGRAMS.iter().any(|p| name.eq_ignore_ascii_case(p))
+    let before_closer = name.split(')').next().unwrap_or(name);
+    [name.trim_end_matches(')'), before_closer]
+        .into_iter()
+        .map(base_name)
+        .any(|name| PROGRAMS.iter().any(|p| name.eq_ignore_ascii_case(p)))
 }
 
 /// `segment` without each `(` and each of [`LEADING_WORDS`] at its start. It
@@ -165,6 +171,61 @@ mod tests {
             r"\time sudo id",
             "iffy sudo id",
             "echo (sudo",
+        ] {
+            assert!(!runs_privilege_escalation(line), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_closer_can_touch_the_name() {
+        for line in [
+            "(sudo)2>&1",
+            "(su)2>/dev/null",
+            "(sudo id)2>&1",
+            "(bash -c sudo)2>&1",
+            "'/a(b)/sudo' id",
+            "('/a(b)/sudo')",
+        ] {
+            assert!(runs_privilege_escalation(line), "{line:?}");
+        }
+        for line in ["(echo)2>&1", "'/sudo(b)/x' id", "(sudoku)2>&1"] {
+            assert!(!runs_privilege_escalation(line), "{line:?}");
+        }
+    }
+
+    /// Here the word is not the first word after the options of the shell, so
+    /// only the reading of the exact `-c` word gives it.
+    #[test]
+    fn the_text_of_an_exact_c_word_is_read() {
+        for line in [
+            "bash x -c 'sudo id'",
+            "/bin/bash x -c 'sudo id'",
+            "bash -c'sudo id'",
+        ] {
+            assert!(runs_privilege_escalation(line), "{line:?}");
+        }
+    }
+
+    /// Named limits. See `GuardRule::privilege_escalation_defaults`.
+    #[test]
+    fn forms_that_the_guard_does_not_read() {
+        for line in [
+            "exec -a x sudo id",
+            "exec -c sudo id",
+            "FOO=1 exec sudo id",
+            ">f exec sudo id",
+            "nohup exec sudo id",
+            "FOO=1 time sudo id",
+            ">f time sudo id",
+            "timeout 5 time sudo id",
+            "time -p sudo id",
+            "time -- sudo id",
+            "/usr/bin/time sudo id",
+            "coproc sudo id",
+            "eval sudo id",
+            "builtin command sudo id",
+            "xargs sudo id",
+            "find . -exec sudo id ';'",
         ] {
             assert!(!runs_privilege_escalation(line), "{line:?}");
         }

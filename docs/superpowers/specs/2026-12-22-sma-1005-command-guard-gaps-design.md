@@ -237,9 +237,17 @@ to `command_names`, it also:
 
 It does not see `sudo` in `$(sudo id)` or in backticks, as for the other guards. It asks
 without need for a here-document line that starts with `sudo`, for example when an agent
-writes an install guide with `cat <<EOF`. It does not read `time -p sudo id`, a `case`
-branch such as `Linux) sudo id`, or a function body `f() { sudo id; }`. All of these are
-named limits.
+writes an install guide with `cat <<EOF`. It does not read these forms:
+
+- a `case` branch such as `Linux) sudo id`, or a function body `f() { sudo id; }`;
+- `exec` with an option, as in `exec -a x sudo id`;
+- `exec` or `time` after an assignment, a redirect or a wrapper, as in
+  `FOO=1 exec sudo id`;
+- `time` with an option or as a path, as in `time -p sudo id` and
+  `/usr/bin/time sudo id`;
+- a command after `coproc`, `eval`, `builtin`, `xargs` or `find -exec`.
+
+All of these are named limits.
 
 - `RunContext` runs it with the built-in guards, after the destructive set.
 - `without_default_guards()` turns off both sets. A host that must run `sudo` without

@@ -452,9 +452,17 @@ impl GuardRule {
     /// `exec`. It does not match `command -v sudo`, which only looks for the
     /// program.
     ///
-    /// The guard is not a sandbox. It does not read a command substitution
-    /// (`$(sudo id)`), `time -p sudo id`, a `case` branch or a function body. It
-    /// can ask without need, for example for a here-document line that starts
+    /// The guard is not a sandbox. It does not read these forms:
+    ///
+    /// - a command substitution (`$(sudo id)`), a `case` branch or a function body;
+    /// - `exec` with an option (`exec -a x sudo id`);
+    /// - `exec` or `time` after an assignment, a redirect or a wrapper
+    ///   (`FOO=1 exec sudo id`);
+    /// - `time` with an option or as a path (`time -p sudo id`,
+    ///   `/usr/bin/time sudo id`);
+    /// - a command after `coproc`, `eval`, `builtin`, `xargs` or `find -exec`.
+    ///
+    /// It can ask without need, for example for a here-document line that starts
     /// with `sudo`.
     ///
     /// [`RunContext`] runs this guard after the destructive guards. Without an
