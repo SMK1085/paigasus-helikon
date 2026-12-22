@@ -118,6 +118,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   called again. Hooks that had not started fire after the flush, best-effort.
   These hooks do not race the cancel token. A hook that never returns can hold
   a direct caller of `run`.
+- Under `TokioRunner`, a cancel or a timeout can come after the last node of a
+  graph gave `RunCompleted`, while that node still waits, for example in
+  `OnRunComplete`. If no node failed, the run now ends `Completed`. Before, it
+  gave `RunError::Cancelled` or the timeout error.
+- The cancel flush of `GraphAgent` and `ParallelAgent` polls each node or branch
+  at least once, also one that has no wake yet. So after a cancel from another
+  thread, the finished events of a nested agent are in the stream.
 - A graph in a `ParallelAgent` branch can hold the outer floor for longer. It
   swallows the `RunCompleted` of a node that ends with text only. The outer
   floor then stays held until the graph yields its next event.

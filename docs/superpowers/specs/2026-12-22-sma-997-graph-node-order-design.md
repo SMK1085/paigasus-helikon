@@ -36,8 +36,10 @@ sees one branch, so it cannot separate the nodes of the inner graph.
   the bound of the runner (see "Limits and non-goals").
 - G6. G1 and G5 also hold for a graph in a `ParallelAgent` branch, for a
   `ParallelAgent` as a graph node, and for a graph as a graph node.
-- G7. No node starts after a cancel. A cancel after the last node's
-  `RunCompleted` still does not change the result (see "Terminal rule").
+- G7. No node starts after a cancel. For a direct `run` caller, a cancel after
+  the last node's `RunCompleted` still does not change the result, if no node
+  failed (see "Terminal rule"). Under `TokioRunner`, such a run now ends
+  `Completed` (see "Behaviour changes to document").
 
 ## Approaches
 
@@ -145,7 +147,8 @@ point and drops the ready events of the siblings.
 ### The cancel path
 
 1. Drain `running` with `poll_ready_now`, inside the span guard, with the bound
-   `MAX_DRAIN_EVENTS` (4096). Do the bookkeeping that needs no wait. Record the
+   `MAX_DRAIN_EVENTS` (4096). Before the first poll, make a new `SelectAll`
+   from the same streams (see "Streams with no wake"). Do the bookkeeping that needs no wait. Record the
    hooks to fire. An end marker of a node with no terminal event sets `cut`.
    A successor can go into `ready`, but no node starts.
 2. If the floor is not idle: `floor.cancel(&mut out)`.
@@ -156,6 +159,20 @@ point and drops the ready events of the siblings.
 5. Apply the terminal rule.
 
 An empty `running` counts as ended.
+
+### Streams with no wake
+
+`SelectAll` polls only the streams that got a wake.
+`CancellationToken::cancel` on another thread sets the flag first and sends the
+wakes later. So the outer loop can see the flag before a nested agent gets its
+wake. The drain then got `NotReady`, the outer agent ended, and the finished
+events in the queue of the nested agent were lost.
+
+So `drain_ready` first makes a new `SelectAll` from the same streams. A new
+`SelectAll` polls each of its streams at least once. An ended stream is not in
+the old set, so no stream gets a poll after its end. `ParallelAgent` also gets
+this change, because it uses the same drain. This is necessary for G6, for a
+graph in a `ParallelAgent` branch.
 
 ### Deltas in the flush
 
@@ -196,7 +213,7 @@ The results:
 
 | Case | Result |
 |---|---|
-| A cancel after the last node's terminal event | Aggregate output and `RunCompleted` |
+| A cancel after the last node's `RunCompleted`, with no failed node | Aggregate output and `RunCompleted` |
 | A cancel in a node whose successor waits | No terminal event; the successor does not start |
 | A node cut by the cancel, with no terminal event | No terminal event |
 | A cancel, then each started node stream ends at once, one with `RunFailed`; all other nodes are skipped | Aggregate `RunFailed` |
@@ -231,6 +248,10 @@ floor do not change. The trace target stays `paigasus::core::workflow`.
 - After a cancel, the graph yields no deltas. A direct `run` caller sees this
   also for the node that holds the floor.
 - A cancel can skip `OnSubagentStop`.
+- Under `TokioRunner`, a cancel or a timeout can come after the last node gave
+  `RunCompleted`, while that node still waits (for example in `OnRunComplete`).
+  If no node failed, the run now ends `Completed`. Before, it gave
+  `RunError::Cancelled` or the timeout error.
 - `RunResult.last_call_usage` follows the yield order.
 - A graph in a `ParallelAgent` branch can hold the outer floor for longer. It
   swallows the `RunCompleted` of a text-only node, so the outer floor stays held
@@ -249,7 +270,8 @@ floor do not change. The trace target stays `paigasus::core::workflow`.
   `RunStopped`, the queue size, and the bound of "ready at once".
 - No repair of stored logs. No change to a translator, to
   `SessionRecorder::drain`, to a runner, or to the floor rules.
-- No change to the behaviour of `ParallelAgent`.
+- No change to the behaviour of `ParallelAgent`, with one exception: its cancel
+  drain polls each branch at least once (see "Streams with no wake").
 - No change to the result of a node that ends with no terminal event and no
   cancel. Its successors do not start and the graph completes, as today.
 
@@ -360,3 +382,9 @@ Not folded in: none.
 
 - The delta rule applies to each yield point and not only to the flush (see
   "Deltas in the flush"). This is necessary for G5.
+- The cancel drain lost the finished events of a nested agent that had no wake
+  yet. `drain_ready` now polls each stream once, for `GraphAgent` and for
+  `ParallelAgent` (see "Streams with no wake").
+- A cancel or a timeout after the last `RunCompleted` can now give `Completed`
+  under `TokioRunner`. "Behaviour changes to document", G7 and the terminal rule
+  table now say this.
