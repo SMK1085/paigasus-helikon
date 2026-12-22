@@ -1,0 +1,31 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "9394f952c65c",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1005-command-guard-gaps",
+  "checkpoints_count": 9,
+  "files_touched": null,
+  "sessions": [
+    {
+      "metadata": "/93/94f952c65c/0/metadata.json",
+      "transcript": "/93/94f952c65c/0/full.jsonl",
+      "compact_transcript": "/93/94f952c65c/0/transcript.jsonl",
+      "content_hash": "/93/94f952c65c/0/content_hash.txt",
+      "prompt": "/93/94f952c65c/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 210,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 2,
+      "credentialed_uri": 0,
+      "entropy": 208,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
