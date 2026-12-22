@@ -49,7 +49,8 @@ sees one branch, so it cannot separate the nodes of the inner graph.
   `pub(crate)` parts from `workflow.rs`: the loop bounds, `YieldOnce`, the
   drain of the ready events, and the `OnSubagentStop` calls (the race with the
   token, and the calls after the flush). These are the parts where two copies
-  can become different by mistake. `ParallelAgent` changes only to call them.
+  can become different by mistake. `ParallelAgent` changes only to
+  call them, and its cancel drain polls each branch at least once.
   Cost: the two loops have a similar structure.
 - **B. One merge driver for both agents.** This removes the similar code. But
   the start of a node occurs inside the loop only in `GraphAgent`, and the
@@ -388,3 +389,6 @@ Not folded in: none.
 - A cancel or a timeout after the last `RunCompleted` can now give `Completed`
   under `TokioRunner`. "Behaviour changes to document", G7 and the terminal rule
   table now say this.
+- New tests: a unit test of `drain_ready`, one graph test and one
+  `ParallelAgent` test with a child that has no wake, and a runner test for a
+  cancel after the last `RunCompleted`.
