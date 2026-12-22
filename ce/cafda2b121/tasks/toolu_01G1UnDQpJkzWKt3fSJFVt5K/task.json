@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01G1UnDQpJkzWKt3fSJFVt5K",
+  "agent_id": "a9f52ee1b2e4fe04b",
+  "subagent_type": "Explore",
+  "task_description": "Find Model impls and cancel-rule text",
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 145376,
+    "cache_read_tokens": 645543,
+    "output_tokens": 15277,
+    "api_call_count": 8
+  },
+  "started_at": "2026-12-23T00:06:55.559434+01:00",
+  "completed_at": "2026-12-23T00:08:55.314236+01:00"
+}

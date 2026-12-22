@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "cecafda2b121",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-959-core-modelinvoke-doc-say-that-no-item-comes",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-23-sma-959-no-item-after-cancel-contract-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/ce/cafda2b121/0/metadata.json",
+      "transcript": "/ce/cafda2b121/0/full.jsonl",
+      "compact_transcript": "/ce/cafda2b121/0/transcript.jsonl",
+      "content_hash": "/ce/cafda2b121/0/content_hash.txt",
+      "prompt": "/ce/cafda2b121/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 131621,
+    "cache_read_tokens": 924335,
+    "output_tokens": 6310,
+    "api_call_count": 8,
+    "subagent_tokens": {
+      "input_tokens": 16,
+      "cache_creation_tokens": 145376,
+      "cache_read_tokens": 645543,
+      "output_tokens": 15277,
+      "api_call_count": 8
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 3,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 3,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
