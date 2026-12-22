@@ -375,7 +375,7 @@ For three programs, only some arguments are a hit:
   can make an option.
 - `git`: fail closed, with a safe list of subcommands. A line is a hit when:
   - a global option is not one of `-C`, `--namespace` (each
-    with a value), `-p`, `-P`, `--paginate`, `--no-pager`, `--bare`, `--literal-pathspecs`,
+    with a value), `-p`, `-P`, `--paginate`, `--no-pager`, `--literal-pathspecs`,
     `--no-optional-locks`, `--version` or `--help`. So `-c`, `--config-env` and
     `--exec-path` are hits, and so are `--git-dir` and `--work-tree`;
   - a word after `git` names a path with a `.git` component, without case, also as the last
