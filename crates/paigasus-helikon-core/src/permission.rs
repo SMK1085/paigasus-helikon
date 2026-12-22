@@ -2452,6 +2452,51 @@ mod tests {
         assert!(!DenyRule::bash_command("rm").matches("Bash", &cmd("env -S '${P} x'")));
     }
 
+    /// macOS `env` reads `-` as an option letter, the old form of `-i`. Each of
+    /// these forms ran its value there, with `echo` in the place of `rm`.
+    #[test]
+    fn guard_and_deny_read_a_dash_as_an_option_letter_of_env() {
+        for line in [
+            "env --S 'rm -rf /'",
+            "env '--Srm -rf /'",
+            "env --iS 'rm -rf /'",
+            "env '--iSrm -rf /'",
+            "env ---S 'rm -rf /'",
+            "env --i-S 'rm -rf /'",
+            "env -i-S 'rm -rf /'",
+            "env '-i-Srm -rf /'",
+            "env -v-S 'rm -rf /'",
+            "env --vS 'rm -rf /'",
+            "env --S rm -rf /",
+            "env '--SA=1 rm -rf /'",
+            "env --S '\"rm\" -rf /'",
+            "env --S 'sh -c \"rm -rf /\"'",
+            // In a value: with the same parts in the two splits, and nested.
+            "env -S '--S rm -rf /'",
+            "env -S '-i --Srm -rf /'",
+            "env -S '-S--Srm -rf /'",
+            "env --S--S-S--Srm -rf /",
+            "env -S '--S \"rm -rf /\"'",
+            "env --S \"--S 'rm -rf /'\"",
+            "sudo env --S 'rm -rf /'",
+            // No split value. The program after the option is still found.
+            "env --uA rm -rf /",
+            "env --u A rm -rf /",
+            "env --i rm -rf /",
+            "env --P /bin rm -rf /",
+            "env --- rm -rf /",
+            "env -i- rm -rf /",
+        ] {
+            assert!(guard_matches(line), "guard: {line:?}");
+            assert!(
+                DenyRule::bash_command("rm").matches("Bash", &cmd(line)),
+                "deny: {line:?}"
+            );
+        }
+        // Only `env` has this letter.
+        assert!(!DenyRule::bash_command("rm").matches("Bash", &cmd("sudo --S 'rm x'")));
+    }
+
     #[test]
     fn each_shell_option_form_is_read() {
         for line in [

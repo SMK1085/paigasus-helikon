@@ -262,6 +262,22 @@ pub(super) fn parse_option<'a>(wrapper: &str, word: &'a str) -> OptionWord<'a> {
     }
 }
 
+/// The joined `-S` value of an `env` word that has a `-` as an option letter, as
+/// in `--S'rm x'` and `-i-S'rm x'`. It is empty when the value is the next word.
+/// `None` for another word.
+///
+/// macOS `env` has no long options, and it reads a `-` in a cluster as the old
+/// form of `-i`. GNU `env` gives an error for these words, so [`parse_option`]
+/// gives an unknown option for them. No other option of macOS `env` needs this
+/// function: for an unknown option, the walk reads the next word as a value and
+/// also as the program.
+pub(super) fn dash_split_value<'a>(wrapper: &str, word: &'a str) -> Option<&'a str> {
+    let letters = word.strip_prefix('-').filter(|_| wrapper == "env")?;
+    let rest = letters.trim_start_matches(['-', '0', 'i', 'v']);
+    let flags = &letters[..letters.len() - rest.len()];
+    rest.strip_prefix('S').filter(|_| flags.contains('-'))
+}
+
 /// True for the old form of `nice`: `-10`, `--10`, `-+10`, `--+10`.
 fn is_old_nice(word: &str) -> bool {
     let rest = word.strip_prefix("--").or_else(|| word.strip_prefix('-'));
@@ -529,6 +545,31 @@ mod tests {
         let got = opt("env", "-Secho");
         assert_eq!(got.joined, Some("echo"));
         assert_eq!(got.role, ValueRole::Split);
+    }
+
+    #[test]
+    fn a_dash_can_be_a_letter_of_env() {
+        for (word, value) in [
+            ("--S", Some("")),
+            ("--Srm x", Some("rm x")),
+            ("-i-S", Some("")),
+            ("-v-Srm", Some("rm")),
+            ("--iS-S", Some("-S")),
+            ("---S", Some("")),
+            ("-S", None),
+            ("-iS", None),
+            ("--", None),
+            ("--split-string", None),
+            ("--uS", None),
+            ("--xS", None),
+        ] {
+            assert_eq!(dash_split_value("env", word), value, "{word}");
+            // The other reading of such a word is an unknown option.
+            if value.is_some() {
+                assert!(opt("env", word).wrapper_reading, "{word}");
+            }
+        }
+        assert_eq!(dash_split_value("sudo", "--S"), None);
     }
 
     #[test]

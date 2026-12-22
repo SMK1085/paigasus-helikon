@@ -124,6 +124,13 @@ that gives the arguments to the first `rm`, `tee` and `dd` and to the last entry
 to each of the two splits separately. For an error, the exact splitter gives the parts
 that it has at that point.
 
+- macOS `env` has no long options. It reads a `-` in a short cluster as an option
+  letter, the old form of `-i`. So `env --S 'x'`, `env --S'x'`, `env --iS 'x'`,
+  `env -i-S 'x'` and `env -v-S 'x'` run the value. We ran each of them. The exact
+  reading also reads these forms. `env --uA x` and `env --u A x` run `x`, and the
+  present reading finds it. GNU `env` gives an error for `--S`. A word that is a long
+  option of GNU `env` keeps only the GNU reading. For example, macOS reads
+  `env --unset x y` as `-u nset` and runs `x`. This is a named limit.
 - `${NAME}` stays as literal text, as `$NAME` does elsewhere in the matcher. So
   `env -S '${P} x'` gives the program `${P}`. This is a named limit.
 - A part can now hold a space, for example in `env -S "-S 'rm -rf /'"`. So the comment

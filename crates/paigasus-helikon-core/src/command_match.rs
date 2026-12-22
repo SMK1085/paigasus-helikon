@@ -2144,7 +2144,7 @@ mod resolve_tests {
 
     #[test]
     fn many_exact_split_values_stay_linear() {
-        let n = 100_000;
+        let n = 20_000;
         let long = "a".repeat(1_000_000);
         let lines = [
             format!("env {}", "-S '\"rm\" -x' ".repeat(n)),

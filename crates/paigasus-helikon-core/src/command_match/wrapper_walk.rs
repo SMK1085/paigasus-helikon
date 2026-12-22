@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use super::exact_value::{ExactText, ExactValue, PartPlace, Tail};
 use super::shell_options::{is_followed_shell, ShellTexts, TextPlace};
 use super::split_value::split_exact;
-use super::wrapper_options::{is_duration, parse_option, Takes, ValueRole};
+use super::wrapper_options::{dash_split_value, is_duration, parse_option, Takes, ValueRole};
 use super::{is_c_word, is_env_assignment, wrapper_name, MAX_REENTRY_DEPTH, SHELLS};
 
 /// The split of an `env -S` value that gives a reading.
@@ -490,6 +490,9 @@ pub(super) fn walk(words: &[&str], first_wrapper: usize, name: &'static str) -> 
         // and the readings without it keep their sequence.
         read_exact(&mut walker, &mut next, &splits, i, None, 0);
         std::mem::swap(&mut states, &mut next);
+        // An unknown option can give an exact state before the last state
+        // without the flag. The sort is stable, and there are few states.
+        states.sort_by_key(|s| s.exact);
     }
     // When the words end, each live state gives its wrapper.
     for &state in &states {
@@ -591,8 +594,9 @@ fn read_exact(
         let mut value = value;
         let mut parts = split_exact(value);
         // When the two splits give the same parts, the states without the exact
-        // split have read them.
+        // split have read them. But they do not read a `-` as an option letter.
         let is_read = outer.is_none()
+            && !parts.iter().any(|p| has_dash_letter(p))
             && value
                 .split([' ', '\t'])
                 .filter(|p| !p.is_empty())
@@ -611,12 +615,12 @@ fn read_exact(
         if let Some((outer, from)) = outer {
             let is_one = |parts: &[String], value: &str| matches!(parts, [p] if p == value);
             if depth > MAX_REENTRY_DEPTH {
-                value = innermost_split_value("env", value);
+                value = innermost_exact_value(value);
                 parts = vec![value.to_string()];
                 parts.retain(|p| !p.is_empty());
             } else if is_one(&parts, value) {
                 // The value needs no new split, and so its joined values do not.
-                value = innermost_split_value("env", value);
+                value = innermost_exact_value(value);
                 parts = split_exact(value);
             }
             if is_one(&parts, value) {
@@ -778,6 +782,20 @@ fn step<'a>(
         if option.wrapper_reading {
             walker.add_wrapper(state, false);
         }
+        // Only the exact split reads a `-` as an option letter, so this adds no
+        // reading to the other split.
+        if let Some(value) = dash_split_value(wrapper, word).filter(|_| !in_blanks) {
+            let state = State {
+                exact: true,
+                ..state.again()
+            };
+            if value.is_empty() {
+                let kind = Kind::Value(after, ValueRole::Split);
+                push(next, State { kind, ..state });
+            } else {
+                splits.push((state, value));
+            }
+        }
         if let Some(joined) = option.joined {
             if option.role == ValueRole::Split {
                 // A joined value takes no next word.
@@ -873,6 +891,24 @@ fn innermost_split_value<'a>(wrapper: &str, mut value: &'a str) -> &'a str {
         }
     }
     value
+}
+
+/// Like [`innermost_split_value`], but it also reads a `-` as an option letter.
+fn innermost_exact_value(mut value: &str) -> &str {
+    while value.starts_with('-') {
+        let inner = innermost_split_value("env", value);
+        value = match dash_split_value("env", inner) {
+            Some(dash) if !dash.is_empty() => dash,
+            _ => return inner,
+        };
+    }
+    value
+}
+
+/// True when `part`, or a joined `-S` value in it, has a `-S` that comes after a
+/// `-` as an option letter.
+fn has_dash_letter(part: &str) -> bool {
+    dash_split_value("env", innermost_split_value("env", part)).is_some()
 }
 
 #[cfg(test)]
@@ -1479,6 +1515,8 @@ mod tests {
             format!("\"{}rm x\"", "-S".repeat(n)),
             format!("{}'rm x'", "-S".repeat(n)),
             format!("{}\\\\\\\\_rm", "-S".repeat(n)),
+            format!("{}rm", "--S".repeat(n)),
+            format!("{}rm", "-S-i-S".repeat(n)),
         ];
         for value in &values {
             let w = run(&["env", "-S", value.as_str(), "y"]);
@@ -1488,6 +1526,8 @@ mod tests {
         }
         assert!(has(&["env", "-S", &values[2]], "rm"));
         assert!(has(&["env", "-S", &values[3]], "rm"));
+        assert!(has(&["env", "-S", &values[5]], "rm"));
+        assert!(has(&["env", "-S", &values[6]], "rm"));
     }
 
     #[test]
