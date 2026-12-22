@@ -7,6 +7,7 @@
 
 use std::collections::HashSet;
 
+use super::wrapper_walk::base_name;
 use super::{c_payload, is_env_assignment, segment_readings, SegmentReading, MAX_REENTRY_DEPTH};
 
 /// The variables that a line can set. They do not change which program runs and
@@ -35,6 +36,139 @@ const SAFE_NAMES: &[&str] = &[
     "PYTHONDONTWRITEBYTECODE",
 ];
 
+/// The programs that run a command from their arguments (SMA-1004), and each
+/// shell except `bash`, `sh` and `dash`.
+const RUNNERS: &[&str] = &[
+    "xargs",
+    "parallel",
+    "watch",
+    "entr",
+    "script",
+    "expect",
+    "flock",
+    "setsid",
+    "chroot",
+    "unshare",
+    "nsenter",
+    "ionice",
+    "taskset",
+    "chrt",
+    "setarch",
+    "strace",
+    "ltrace",
+    "caffeinate",
+    "systemd-run",
+    "start-stop-daemon",
+    "at",
+    "batch",
+    "crontab",
+    "ssh",
+    "gxargs",
+    "arch",
+    "prlimit",
+    "setpriv",
+    "numactl",
+    "tmux",
+    "screen",
+    "fakeroot",
+    "su",
+    "pkexec",
+    "run0",
+    "runuser",
+    "busybox",
+    "toybox",
+    "zsh",
+    "ksh",
+    "mksh",
+    "ash",
+    "rbash",
+    "csh",
+    "tcsh",
+    "fish",
+    "pwsh",
+    "powershell",
+];
+
+/// The global options of `git` that have no value.
+const GIT_FLAGS: &[&str] = &[
+    "-p",
+    "-P",
+    "--paginate",
+    "--no-pager",
+    "--bare",
+    "--literal-pathspecs",
+    "--no-optional-locks",
+    "--version",
+    "--help",
+];
+
+/// The global options of `git` that have a value in the next word.
+const GIT_VALUE_OPTIONS: &[&str] = &["-C", "--git-dir", "--work-tree", "--namespace"];
+
+/// The subcommands of `git` that the allow check permits. Each other word, such
+/// as `config`, `bisect`, `submodule` or an alias, is a hit.
+const GIT_SUBCOMMANDS: &[&str] = &[
+    "add",
+    "am",
+    "apply",
+    "blame",
+    "branch",
+    "cat-file",
+    "checkout",
+    "cherry-pick",
+    "clean",
+    "clone",
+    "commit",
+    "describe",
+    "diff",
+    "fetch",
+    "grep",
+    "init",
+    "log",
+    "ls-files",
+    "ls-remote",
+    "ls-tree",
+    "merge",
+    "merge-base",
+    "mv",
+    "name-rev",
+    "pull",
+    "push",
+    "rebase",
+    "reflog",
+    "remote",
+    "reset",
+    "restore",
+    "rev-list",
+    "rev-parse",
+    "revert",
+    "rm",
+    "shortlog",
+    "show",
+    "show-ref",
+    "stash",
+    "status",
+    "switch",
+    "tag",
+    "worktree",
+];
+
+/// The long options of `git` that name a program, or a file that can name one.
+/// `git` also reads each prefix of such a name.
+const GIT_RUNNER_OPTIONS: &[&str] = &[
+    "--exec",
+    "--config",
+    "--template",
+    "--upload-pack",
+    "--receive-pack",
+    "--open-files-in-pager",
+];
+
+/// The short options of a `git` subcommand that name a program or a
+/// configuration value.
+const GIT_RUNNER_LETTERS: &[(&str, &[char])] =
+    &[("rebase", &['x']), ("grep", &['O']), ("clone", &['c', 'u'])];
+
 /// True when a rule of the allow check refuses `text`.
 ///
 /// The function also reads the command text of each shell that the parser
@@ -57,7 +191,8 @@ fn refuses_at(text: &str, depth: usize, followed: &mut HashSet<String>) -> bool 
             || sets_an_unsafe_variable(segment)
             // The shell can make the program of the wrapper from such a word.
             || segment.wrapper_words.iter().any(|w| can_make_an_option(w))
-            || has_number_glob(segment.text, segment.program_end);
+            || has_number_glob(segment.text, segment.program_end)
+            || runs_its_arguments(segment);
         if hit {
             return;
         }
@@ -78,6 +213,124 @@ fn refuses_at(text: &str, depth: usize, followed: &mut HashSet<String>) -> bool 
     hit || texts
         .iter()
         .any(|text| refuses_at(text, depth + 1, followed))
+}
+
+/// True when the segment has a program that can run another command from its
+/// arguments (SMA-1004). Names are compared by base name.
+///
+/// A program of [`RUNNERS`] is always a hit. For `find`, `fd` and `git`, only
+/// some arguments are a hit, and a segment from which the shell can make an
+/// option is a hit too.
+fn runs_its_arguments(segment: &SegmentReading<'_>) -> bool {
+    // The words of the first `find` and `fd` of the segment have the words of
+    // each later one. So one check for each is sufficient.
+    let (mut find, mut fd) = (None::<usize>, None::<usize>);
+    let mut gits = Vec::new();
+    for entry in &segment.entries {
+        let program = base_name(&entry.command.program);
+        let wrappers = entry.wrappers.iter().map(|w| base_name(w));
+        if wrappers.chain([program]).any(|n| RUNNERS.contains(&n)) {
+            return true;
+        }
+        if !matches!(program, "find" | "gfind" | "fd" | "fdfind" | "git") {
+            continue;
+        }
+        // The words of this program are not known.
+        let Some(word) = entry.word else {
+            return true;
+        };
+        match program {
+            "git" => gits.push(word),
+            "fd" | "fdfind" => fd = Some(fd.map_or(word, |first| first.min(word))),
+            _ => find = Some(find.map_or(word, |first| first.min(word))),
+        }
+    }
+    if find.is_none() && fd.is_none() && gits.is_empty() {
+        return false;
+    }
+    // The words have the empty words, because an empty word can be the value of
+    // an option.
+    let after = |word: usize| segment.words.get(word + 1..).unwrap_or_default();
+    // `-exec` also finds `-execdir`, and `-ok` also finds `-okdir`.
+    let find_runs = |w: &String| w.contains("-exec") || w.contains("-ok");
+    let fd_runs = |w: &String| w.starts_with("--exec") || is_cluster_with(w, &['x', 'X']);
+    can_make_an_option(segment.text)
+        || find.is_some_and(|word| after(word).iter().any(find_runs))
+        || fd.is_some_and(|word| after(word).iter().any(fd_runs))
+        || git_runs_its_arguments(&segment.words, &gits)
+}
+
+/// True for a word of short options that has one of `letters`.
+fn is_cluster_with(word: &str, letters: &[char]) -> bool {
+    !word.starts_with("--") && word.starts_with('-') && word.contains(letters)
+}
+
+/// True when `word` is one of [`GIT_RUNNER_OPTIONS`] or a prefix of one of them
+/// with at least one letter, with or without a value after a `=`.
+fn is_git_runner_option(word: &str) -> bool {
+    let name = word.split('=').next().unwrap_or(word);
+    name.len() > 2 && GIT_RUNNER_OPTIONS.iter().any(|o| o.starts_with(name))
+}
+
+/// True when a `git` at one of the places `gits` in `words` can run another
+/// command. The rule refuses each form that it does not know.
+///
+/// Each place of a global option is read once, and the words after a subcommand
+/// are read once for each rule. So the work stays linear when the walk gives
+/// many `git` programs for one segment.
+fn git_runs_its_arguments(words: &[String], gits: &[usize]) -> bool {
+    let Some(&first) = gits.iter().min() else {
+        return false;
+    };
+    // A `--` can be the value of an option, so each word is read.
+    if words
+        .iter()
+        .skip(first + 1)
+        .any(|w| is_git_runner_option(w))
+    {
+        return true;
+    }
+    // A later `git` that comes to a word that was read continues in the same
+    // way as the earlier one.
+    let mut read = vec![false; words.len()];
+    // For each item of `GIT_RUNNER_LETTERS`, the first place of its subcommand.
+    let mut places = [None::<usize>; GIT_RUNNER_LETTERS.len()];
+    for &git in gits {
+        let mut i = git + 1;
+        while i < words.len() && !std::mem::replace(&mut read[i], true) {
+            let word = words[i].as_str();
+            if GIT_VALUE_OPTIONS.contains(&word) {
+                if i + 1 == words.len() {
+                    return true;
+                }
+                i += 2;
+                continue;
+            }
+            // A long option can have its value after a `=`.
+            let joined = word.split_once('=').is_some_and(|(name, _)| {
+                name.starts_with("--") && GIT_VALUE_OPTIONS.contains(&name)
+            });
+            if joined || GIT_FLAGS.contains(&word) {
+                i += 1;
+                continue;
+            }
+            // Each other option, such as `-c` or `--exec-path`, is not a
+            // subcommand of the list.
+            if !GIT_SUBCOMMANDS.contains(&word) {
+                return true;
+            }
+            if let Some(k) = GIT_RUNNER_LETTERS.iter().position(|&(s, _)| s == word) {
+                places[k] = Some(places[k].map_or(i, |place| place.min(i)));
+            }
+            break;
+        }
+    }
+    GIT_RUNNER_LETTERS
+        .iter()
+        .zip(places)
+        .any(|(&(_, letters), place)| {
+            place.is_some_and(|i| words[i + 1..].iter().any(|w| is_cluster_with(w, letters)))
+        })
 }
 
 /// True when the segment has an assignment word that is not safe (SMA-1002).
@@ -578,17 +831,137 @@ mod tests {
         assert!(!some("timeout TZ=UTC ls"));
     }
 
-    /// `ksh` is not one of the shells that `resolve_for_allow` follows itself.
+    /// `refuses` reads the shell texts itself, up to the maximum depth.
     #[test]
     fn a_shell_text_is_read_up_to_the_maximum_depth() {
         let nested = |levels: usize, inner: &str| {
             (0..levels).fold(inner.to_owned(), |line, _| {
-                format!("ksh -c '{}'", line.replace('\'', r"'\''"))
+                format!("bash -c '{}'", line.replace('\'', r"'\''"))
             })
         };
-        assert!(some(&nested(MAX_REENTRY_DEPTH, "ls")));
-        assert!(!some(&nested(MAX_REENTRY_DEPTH, "PATH=. ls")));
-        assert!(!some(&nested(MAX_REENTRY_DEPTH + 1, "ls")));
+        for (levels, inner, refused) in [
+            (MAX_REENTRY_DEPTH, "ls", false),
+            (MAX_REENTRY_DEPTH, "PATH=. ls", true),
+            (MAX_REENTRY_DEPTH + 1, "ls", true),
+        ] {
+            let line = nested(levels, inner);
+            assert_eq!(refuses(&line), refused, "{line:?}");
+            assert_eq!(some(&line), !refused, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_program_that_runs_its_arguments_is_refused() {
+        for line in [
+            "xargs touch c",
+            "echo c | xargs touch",
+            "/usr/bin/xargs touch c",
+            "sudo xargs touch c",
+            "busybox sh -c x",
+            "ksh -c x",
+            "su -c x",
+            "ssh h x",
+            "watch ls",
+            "tmux new x",
+            "find . -exec touch c ;",
+            "find . -execdir touch c ;",
+            "find . -ok touch c ;",
+            "find . '-ex'ec touch c ;",
+            "find . -ex\\\nec touch c ;",
+            "find . \"${TZ}ec\" touch c ;",
+            "find . $x",
+            "find . {-exec,touch,c}",
+            "fd -x touch c",
+            "fd . -Hx touch",
+            "fd --exec-batch x",
+            "git -c core.pager=x log",
+            "git --config-env=a=b log",
+            "git --exec-path=. log",
+            "git -C . bisect run x",
+            "git config x y",
+            "git submodule foreach x",
+            "git archive x",
+            "git xyz",
+            "git grep -nOx y",
+            "git grep --open y",
+            "git clone -qu x r",
+            "git clone --upl=x r",
+            "git clone --template=x r",
+            "git rebase -fx x",
+            "git rebase --exec x",
+            "git push --exec=x",
+            "git ls-remote -o -- --upload-pack=x .",
+            "git \"$TZ\" status",
+            "git add *.rs",
+            "git status {x{y}z,-c}",
+            "timeout 5 git -c a=b log",
+            "/usr/bin/git -c a=b log",
+            "git -C",
+            "git status &>f git -c a=b log",
+        ] {
+            assert!(!some(line), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_plain_line_of_these_programs_still_matches() {
+        for line in [
+            "find . -name '*.rs'",
+            "find . -type f",
+            "fd rs src",
+            "git",
+            "git --version",
+            "git status",
+            "git -C sub status",
+            "git --no-pager log --oneline",
+            "git commit -m \"fix: a (b), c\"",
+            "git log --oneline | head -5",
+            "git diff HEAD~1 -- src/a.rs",
+            "git push -u origin x",
+            "git stash drop stash@{0}",
+            "[ -d .git ] && git status",
+            "git status && ls *.rs",
+            "git commit --amend --no-edit",
+            "git checkout -b x",
+            "timeout 5 git status",
+            "git clone https://h/r",
+            "git rebase main",
+            "git grep -n x",
+        ] {
+            assert!(some(line), "{line:?}");
+        }
+    }
+
+    /// The other parts of the `git` rule, and more common options.
+    #[test]
+    fn the_git_rule_reads_each_word() {
+        for line in [
+            "git '' status",
+            "git -Csub status",
+            "git --git-dir",
+            "git -C sub -c a=b log",
+            "git clone -c a=b r",
+            "git log -- --e",
+            "git fetch --receive-pack=x",
+            "git -C a -C b bisect",
+            // A later `git` of the same segment.
+            "nice -a git -C git -c a=b log",
+            "env -S 'git status'",
+        ] {
+            assert!(!some(line), "{line:?}");
+        }
+        for line in [
+            "git --git-dir=a --work-tree b status",
+            "git -C '' status",
+            "git -p -P --paginate --bare --literal-pathspecs --no-optional-locks log",
+            "git diff --cached --exit-code",
+            "git rebase --continue",
+            "git checkout --ours a",
+            "git log -x -O -u",
+            "git log -- -",
+        ] {
+            assert!(some(line), "{line:?}");
+        }
     }
 
     #[test]
@@ -613,6 +986,15 @@ mod tests {
             "ls <&0 ".repeat(n),
             "TZ=UTC <&0 ls &>f x; ".repeat(n),
             format!("ksh '{}'", "TZ=UTC ls; ".repeat(n)),
+            "git status; ".repeat(n),
+            "git log ".to_owned() + &"-n5 ".repeat(n),
+            "git ".to_owned() + &"-C git ".repeat(n) + "status",
+            "find . ".to_owned() + &"-name x ".repeat(n),
+            "fd a ".to_owned() + &"-H ".repeat(n),
+            "nice ".to_owned() + &"-a git ".repeat(n),
+            "nice ".to_owned() + &"-a git -C ".repeat(n),
+            "nice ".to_owned() + &"-a find ".repeat(n),
+            "nice ".to_owned() + &"-a git rebase ".repeat(n),
         ] {
             let start = std::time::Instant::now();
             let _ = some(&line);

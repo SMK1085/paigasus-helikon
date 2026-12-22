@@ -428,6 +428,19 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 /// not. It also gives `None` for a `<5-6>` or `<->` before the end of the program,
 /// because zsh reads it as a glob, as in `<5-6> x ls`.
 ///
+/// It gives `None` for a program that runs a command from its arguments, such as
+/// `xargs`, `watch`, `ssh`, `su`, `busybox`, or a shell other than `bash`, `sh`
+/// and `dash`. For three programs, only some lines give `None`:
+///
+/// - `find`: a word with `-exec` or `-ok`;
+/// - `fd`: a `--exec…` word, or a short option with `x` or `X`;
+/// - `git`: a global option or a subcommand that is not on a list, such as `-c`,
+///   `config` or an alias, and an option that names a program, such as
+///   `--upload-pack` or `git rebase -x`.
+///
+/// For these three, a segment from which the shell can make an option, such as
+/// `git add *.rs` or `find . $x`, also gives `None`.
+///
 /// The function also gives `None` for a shell (`bash`, `sh`, `dash` or `zsh`)
 /// that has no `-c` payload, because the shell then reads a script file or
 /// stdin. The same is true for a shell with a script word, a `--` word or an
@@ -847,8 +860,6 @@ struct SegmentReading<'t> {
     /// The source text.
     text: &'t str,
     /// The words without quotes. Empty words stay. Redirect targets are not there.
-    // Only the tests read it now.
-    #[cfg_attr(not(test), allow(dead_code))]
     words: Vec<String>,
     /// The assignment words before the program, also after a wrapper. For an
     /// assignment in an `env -S` value, it is the word that holds the value.

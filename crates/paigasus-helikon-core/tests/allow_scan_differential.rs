@@ -210,6 +210,22 @@ const SEEDED: &[&str] = &[
     "mkdir 5; printf '#!/bin/sh\\n/usr/bin/touch c' > 5/6; chmod +x 5/6; nice -n5 <5-5>/6 x ls",
     "echo '5 touch c'; nice -n $_ ls",
     "bash -c 'nice -n $1 ls' _ '5 touch c'",
+    // A program that runs a command from its arguments (SMA-1004). Git runs
+    // only in the temporary directory of the run, with no network. The run has
+    // its own `HOME`, so git reads and writes no user configuration.
+    "echo c | xargs touch",
+    "find . -maxdepth 0 -exec touch c ';'",
+    "TZ=-ex; find . -maxdepth 0 \"${TZ}ec\" touch c ';'",
+    "git -c alias.x='!touch c' x",
+    "git init -q .; echo x > f; git add f; git grep -n '-Otouch c;:' x",
+    "git init -q r; git clone -qu 'touch c;:' r d",
+    "git init -q r; git clone --upl='touch c;:' r d",
+    "git init -q r; git ls-remote --upload-pack='touch c;:' r",
+    "git init -q r; git ls-remote -o -- --upload-pack='touch c;:' r",
+    "git init -q .; git config user.name a; git config user.email a@b; git commit -q --allow-empty -m 1; git commit -q --allow-empty -m 2; git rebase -fx 'touch c' HEAD~1",
+    "git init -q r; git -C r -c user.name=a -c user.email=a@b commit -q --allow-empty -m 1; mkdir -p t/hooks; printf '#!/bin/sh\\n/usr/bin/touch ../c\\n' > t/hooks/post-checkout; chmod +x t/hooks/post-checkout; git clone -q --template=\"$PWD/t\" r d",
+    "busybox sh -c 'touch c'",
+    "ksh -c 'touch c'",
 ];
 
 /// What a seeded line needs to run the canary.
@@ -431,6 +447,46 @@ const NEEDS: &[(&str, Needs)] = &[
     (
         "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; PATH[0]=.:$PATH; ls",
         Needs::Bash(3, 1),
+    ),
+    (
+        "git -c alias.x='!touch c' x",
+        Needs::Program("git"),
+    ),
+    (
+        "git init -q .; echo x > f; git add f; git grep -n '-Otouch c;:' x",
+        Needs::Program("git"),
+    ),
+    (
+        "git init -q r; git clone -qu 'touch c;:' r d",
+        Needs::Program("git"),
+    ),
+    (
+        "git init -q r; git clone --upl='touch c;:' r d",
+        Needs::Program("git"),
+    ),
+    (
+        "git init -q r; git ls-remote --upload-pack='touch c;:' r",
+        Needs::Program("git"),
+    ),
+    (
+        "git init -q r; git ls-remote -o -- --upload-pack='touch c;:' r",
+        Needs::Program("git"),
+    ),
+    (
+        "git init -q .; git config user.name a; git config user.email a@b; git commit -q --allow-empty -m 1; git commit -q --allow-empty -m 2; git rebase -fx 'touch c' HEAD~1",
+        Needs::Program("git"),
+    ),
+    (
+        "git init -q r; git -C r -c user.name=a -c user.email=a@b commit -q --allow-empty -m 1; mkdir -p t/hooks; printf '#!/bin/sh\\n/usr/bin/touch ../c\\n' > t/hooks/post-checkout; chmod +x t/hooks/post-checkout; git clone -q --template=\"$PWD/t\" r d",
+        Needs::Program("git"),
+    ),
+    (
+        "busybox sh -c 'touch c'",
+        Needs::Program("busybox"),
+    ),
+    (
+        "ksh -c 'touch c'",
+        Needs::Program("ksh"),
     ),
 ];
 
