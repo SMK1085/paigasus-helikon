@@ -508,7 +508,7 @@ mod tests {
             assert!(got.wrapper_reading, "{o}");
         }
         let got = opt("sudo", "-suroot");
-        assert_eq!(got.joined.as_deref(), Some("root"));
+        assert_eq!(got.joined, Some("root"));
         assert!(got.wrapper_reading);
         for o in ["--lo", "--logi"] {
             let got = opt("sudo", o);
