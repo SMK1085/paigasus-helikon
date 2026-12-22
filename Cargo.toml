@@ -107,7 +107,7 @@ url                   = "2"
 utoipa                = { version = "6.0.0", default-features = false, features = ["macros", "axum_extras"] }
 uuid                  = { version = "1.23.4", default-features = false, features = ["v4"] }
 dom_smoothie          = "0.20"
-htmd                  = "0.7"
+htmd                  = "0.8"
 wiremock              = "0.6"
 rcgen                 = "0.14"
 tokio-rustls          = "0.26"
