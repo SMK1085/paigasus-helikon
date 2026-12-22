@@ -704,23 +704,25 @@ async fn cancel_in_pending_agent_run_reaches_the_caller_token_at_once() {
     let caller = CancellationToken::new();
     let ctx = run_context_with_cancel_and_hooks(caller.clone(), Vec::new());
     let task = tokio::spawn(async move {
-        let _ = TokioRunner
+        TokioRunner
             .run(
                 &agent,
                 ctx,
                 AgentInput::from_user_text("go"),
                 RunConfig::default(),
             )
-            .await;
+            .await
     });
     tokio::time::timeout(LIMIT, caller.cancelled())
         .await
         .expect("the cancel must reach the caller token while agent.run waits");
     release.notify_one();
-    tokio::time::timeout(LIMIT, task)
+    let res = tokio::time::timeout(LIMIT, task)
         .await
         .expect("the run must end")
         .expect("the run task must not panic");
+    let r = res.expect("the run must finish after the cancel in agent.run");
+    assert_eq!(r.stop_reason, StopReason::Completed);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -732,7 +734,7 @@ async fn cancel_in_pending_agent_run_reaches_the_caller_token_at_once_streamed()
     let caller = CancellationToken::new();
     let ctx = run_context_with_cancel_and_hooks(caller.clone(), Vec::new());
     let task = tokio::spawn(async move {
-        if let Ok(rs) = TokioRunner
+        let rs = TokioRunner
             .run_streamed(
                 &agent,
                 ctx,
@@ -740,16 +742,20 @@ async fn cancel_in_pending_agent_run_reaches_the_caller_token_at_once_streamed()
                 RunConfig::default(),
             )
             .await
-        {
-            let _: Vec<AgentEvent> = rs.events.collect().await;
-        }
+            .expect("the stream must start");
+        rs.events.collect::<Vec<AgentEvent>>().await
     });
     tokio::time::timeout(LIMIT, caller.cancelled())
         .await
         .expect("the cancel must reach the caller token while agent.run waits");
     release.notify_one();
-    tokio::time::timeout(LIMIT, task)
+    let events = tokio::time::timeout(LIMIT, task)
         .await
         .expect("the run must end")
         .expect("the run task must not panic");
+    assert!(
+        matches!(events.last(), Some(AgentEvent::RunCompleted { .. })),
+        "the stream must end with RunCompleted: {:?}",
+        events.last()
+    );
 }
