@@ -506,8 +506,14 @@ fn translate_pass(items: &[Item], replay: bool, stripped: &HashSet<usize>) -> Pa
                 // call does. These are the nested form of `Item::ToolCall`
                 // and a message with text (SMA-824, SMA-836). A reasoning
                 // block of a joined message stays when its own block is in
-                // the same wire message. With `drop_block` this can cost the
-                // reasoning after the join point (SMA-978). The join runs
+                // the same wire message. On the Anthropic API, `drop_block`
+                // drops only that block, because the response that made it
+                // had a different prefix, and keeps the reasoning of later
+                // responses made on the joined history (SMA-978 probe). The
+                // SMA-846 probe saw no prefix check on Bedrock (it checked the
+                // signature, not the order). The block stays on purpose: a
+                // drop here loses the same block, and a model without the
+                // check can still use it. The join runs
                 // only where a flush would put a user turn that lacks a
                 // result right after the open assistant turn. Converse
                 // rejects that turn (SMA-836 probe), so no accepted request
