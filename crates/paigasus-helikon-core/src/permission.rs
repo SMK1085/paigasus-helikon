@@ -237,8 +237,9 @@ impl AllowRule {
     /// `sudo -h host echo x`. A rule for `echo` does not match `sudo -s echo x` either.
     /// There, sudo runs a shell. The rule does not match a line that it cannot read
     /// with certainty. Examples are a line with a substitution, a heredoc, an
-    /// arithmetic form, a `$'...'` string, a name-reading builtin, or a nested
-    /// shell payload. The call then goes to the permission mode.
+    /// arithmetic form, a `$'...'` string, a name-reading builtin, a nested
+    /// shell payload, or a shell payload that the outer shell can expand, as in
+    /// `bash -c "echo $X"`. The call then goes to the permission mode.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {
             matcher: AllowMatcher::BashProgram(program.into()),
@@ -1268,6 +1269,21 @@ mod tests {
         assert!(echo.matches("Bash", &cmd("echo a; FOO=1")));
         assert!(echo.matches("Bash", &cmd("echo a; >out.txt")));
         assert!(AllowRule::bash_command("rm").matches("Bash", &cmd("sudo rm x")));
+    }
+
+    #[test]
+    fn allow_rule_for_a_hider_or_a_shell_without_a_payload_matches_nothing() {
+        for (program, line) in [
+            ("time", "time echo x"),
+            ("eval", "eval echo x"),
+            ("alias", "alias x=y"),
+            ("hash", "hash -r"),
+            ("repeat", "repeat 1 echo x"),
+            ("bash", "bash script.sh"),
+        ] {
+            let rule = AllowRule::bash_command(program);
+            assert!(!rule.matches("Bash", &cmd(line)), "{program}: {line:?}");
+        }
     }
 
     #[test]

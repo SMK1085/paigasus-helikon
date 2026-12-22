@@ -338,7 +338,9 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 /// `read`, `declare` and `printf -v`, read a word as a variable name. Some
 /// programs and keywords run or hide another command, such as `time`, `eval`,
 /// `exec`, `builtin`, `command`, `if`, `while` and `{`. The `env` wrapper can
-/// set a function under a quoted name. When the line has one of these forms,
+/// set a function under a quoted name. zsh also evaluates the value of its
+/// integer variables, such as `SECONDS`, and the argument of `exit` or `shift`
+/// as arithmetic. When the line has one of these forms,
 /// or when a shell `-c` payload has one, the function gives `None`.
 ///
 /// The function also gives `None` for a shell (`bash`, `sh`, `dash` or `zsh`)
@@ -349,7 +351,11 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 ///
 /// It gives `None` when a payload starts with `-` or `+`, when a `c` is in an
 /// option cluster such as `-lc`, and when shell `-c` payloads are nested
-/// deeper than [`MAX_REENTRY_DEPTH`]. The text checks read the text also with
+/// deeper than [`MAX_REENTRY_DEPTH`]. It also gives `None` for a line with a
+/// shell when the line has a `$`, a backtick, a glob, a brace or a `~`
+/// outside single quotes. The outer shell expands these before the inner
+/// shell reads the payload, so the payload text is not the text that runs.
+/// For example, `X='$(env)'; bash -c "echo $X"` gives `None`. The text checks read the text also with
 /// each line continuation (`\` and then a newline) removed.
 ///
 /// The function over-reports by design: it can give `None` for a line that
@@ -377,20 +383,82 @@ const NAME_READERS: &[&str] = &[
     "wait",
     "export",
     "readonly",
+    // zsh builtins that assign to a name.
+    "integer",
+    "float",
+    "private",
+    "vared",
+    "getln",
+    "zformat",
+    "zparseopts",
+    "zregexparse",
 ];
 
 /// Programs and keywords that run or hide another command. The parser does not
 /// read the command after them. Each line with one of them is a hit. The list
 /// is checked against the wrappers too, because `command` is a wrapper.
+///
+/// `alias` and `hash` change the command that a later name runs. The zsh
+/// words `repeat`, `emulate`, `noglob`, `nocorrect` and `-` run the command
+/// after them. `zstyle -e` and `sched` keep a command that zsh runs later.
+/// `zmodload` and `autoload` load code from a file.
 const COMMAND_HIDERS: &[&str] = &[
-    "time", "!", "coproc", "jobs", "compgen", "complete", "exec", "eval", "source", ".", "trap",
-    "fc", "bind", "enable", "builtin", "command", "if", "then", "elif", "else", "while", "until",
-    "do", "case", "{", "function", "env",
+    "time",
+    "!",
+    "coproc",
+    "jobs",
+    "compgen",
+    "complete",
+    "exec",
+    "eval",
+    "source",
+    ".",
+    "trap",
+    "fc",
+    "bind",
+    "enable",
+    "builtin",
+    "command",
+    "if",
+    "then",
+    "elif",
+    "else",
+    "while",
+    "until",
+    "do",
+    "case",
+    "{",
+    "function",
+    "env",
+    "alias",
+    "hash",
+    "repeat",
+    "emulate",
+    "noglob",
+    "nocorrect",
+    "-",
+    "zstyle",
+    "zmodload",
+    "autoload",
+    "sched",
 ];
 
 /// Programs that read a variable name with a subscript only when the name has
-/// a `[`. See [`subscript_reader_hit`].
-const SUBSCRIPT_READERS: &[&str] = &["printf", "test", "[", "unset"];
+/// a `[`. zsh `set -A` and `print -v` assign to a name. See
+/// [`subscript_reader_hit`].
+const SUBSCRIPT_READERS: &[&str] = &["printf", "print", "test", "[", "unset", "set"];
+
+/// zsh builtins that evaluate their argument as arithmetic. The text check of
+/// [`subscript_reader_hit`] applies to them too, because a `[` in the text or
+/// an expansion can give a subscript.
+const ARITHMETIC_READERS: &[&str] = &[
+    "exit", "shift", "break", "continue", "return", "logout", "bye",
+];
+
+/// The programs that take `-v NAME`: `printf` in bash and zsh, `print` in zsh.
+fn takes_v_name(program: &str) -> bool {
+    matches!(program, "printf" | "print")
+}
 
 /// The check of [`resolve_for_allow`] for `text` at shell `-c` nesting `depth`.
 fn resolve_for_allow_at(text: &str, depth: usize) -> Option<Vec<ResolvedCommand>> {
@@ -404,24 +472,27 @@ fn resolve_for_allow_at(text: &str, depth: usize) -> Option<Vec<ResolvedCommand>
     let cmds = resolve_all(text);
     // Each text rule reads the whole text, so it runs once for the line, not
     // once for each entry. A shell entry can keep only its `-c` word and
-    // value, so the script check also reads the words of the text.
+    // value, so the script check also reads the words of the text. The outer
+    // shell expands a payload word before the inner shell parses it, so a
+    // line with a shell must have no expansion outside single quotes.
     if cmds.iter().any(|c| SHELLS.contains(&c.program.as_str()))
-        && texts
-            .iter()
-            .any(|t| text_shell_reads_a_file_first(t) || has_c_option_cluster(t))
+        && (unread_scan::has_outer_expansion(text)
+            || texts
+                .iter()
+                .any(|t| text_shell_reads_a_file_first(t) || has_c_option_cluster(t)))
     {
         return None;
     }
-    // The result of `subscript_reader_hit` for `printf` (index 1) and for the
-    // other programs (index 0).
+    // The result of `subscript_reader_hit` for `printf` and `print` (index 1)
+    // and for the other programs (index 0).
     let mut subscript_hit: [Option<bool>; 2] = [None; 2];
     for cmd in &cmds {
         let program = cmd.program.as_str();
         if NAME_READERS.contains(&program) {
             return None;
         }
-        if SUBSCRIPT_READERS.contains(&program) {
-            let slot = &mut subscript_hit[usize::from(program == "printf")];
+        if SUBSCRIPT_READERS.contains(&program) || ARITHMETIC_READERS.contains(&program) {
+            let slot = &mut subscript_hit[usize::from(takes_v_name(program))];
             if *slot.get_or_insert_with(|| texts.iter().any(|t| subscript_reader_hit(program, t))) {
                 return None;
             }
@@ -542,14 +613,15 @@ fn text_shell_reads_a_file_first(text: &str) -> bool {
     false
 }
 
-/// Whether a line with the program `printf`, `test`, `[` or `unset` can give
-/// that program a variable name with a subscript.
+/// Whether a line with a program of [`SUBSCRIPT_READERS`] or
+/// [`ARITHMETIC_READERS`] can give that program a variable name with a
+/// subscript, or arithmetic with a subscript.
 ///
 /// The text gives a hit when it has a `[` other than a word that is only `[`.
 /// A `$`, a glob (`*`, `?`) or a brace (`{`) can make a name with a `[` that is
-/// not in the text, so each of them is a hit too. For `printf`, a `-v` in the
-/// text without quotes and backslashes is a hit. bash reads `-vNAME` as
-/// `-v NAME`, and the format can make a `[` from `\x5b`.
+/// not in the text, so each of them is a hit too. For `printf` and `print`, a
+/// `-v` in the text without quotes and backslashes is a hit. bash reads
+/// `-vNAME` as `-v NAME`, and the format can make a `[` from `\x5b`.
 fn subscript_reader_hit(program: &str, text: &str) -> bool {
     if text
         .split_ascii_whitespace()
@@ -560,7 +632,7 @@ fn subscript_reader_hit(program: &str, text: &str) -> bool {
     if text.contains(['$', '*', '?', '{']) {
         return true;
     }
-    program == "printf" && without_quote_chars(text).contains("-v")
+    takes_v_name(program) && without_quote_chars(text).contains("-v")
 }
 
 /// Whether `text` has an option word other than `-c` that has a `c`, such as
@@ -2221,6 +2293,126 @@ mod resolve_tests {
         ] {
             let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
             assert_eq!(got, resolve_all(line), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_a_payload_that_the_outer_shell_expands() {
+        // The outer shell expands the payload word before the inner shell
+        // parses it. The text of the payload is then not the text that runs.
+        for line in [
+            "X='$(touch c)'; bash -c \"echo $X\"",
+            "echo x > 'echo $(touch c)'; bash -c echo\\ *",
+            "bash -c \"$@\"",
+            "bash -c \"$1\"",
+            "set -- -c 'touch c'; bash \"$@\"",
+            "bash -c echo\\ ?",
+            "bash -c echo\\ [a]",
+            "bash -c {echo,x}",
+            "bash -c ~/x",
+            "bash -c \"echo ${HOME}\"",
+            "bash -c \"echo '$X'\"",
+            "echo x # it's\nbash -c \"echo $X\"",
+            "sh -c 'bash -c \"echo $X\"'",
+            "sudo bash -c \"echo $X\"",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+        }
+        for line in [
+            "bash -c 'echo $HOME'",
+            "bash -c 'echo *'",
+            "bash -c \"echo x\"",
+            "bash -c \"echo *\"",
+            "bash -c 'echo \"$HOME\"'",
+        ] {
+            let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
+            assert_eq!(got, resolve_all(line), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_the_zsh_arithmetic_sinks() {
+        for line in [
+            // zsh parameter flags before a subscript.
+            "x='a[$(touch c)]'; a=12; echo $=a[x]",
+            "x='a[$(touch c)]'; a=12; echo $~a[x]",
+            "x='a[$(touch c)]'; a=12; echo $^a[x]",
+            "x='a[$(touch c)]'; a=12; echo $+a[x]",
+            "x='a[$(touch c)]'; a=12; echo $#a[x]",
+            "x='a[$(touch c)]'; a=12; echo \"$=a[x]\"",
+            // zsh integer specials evaluate the value as arithmetic.
+            "a=12; SHLVL='a[$(touch c)]'; echo",
+            "a=12; x='a[$(touch c)]'; SECONDS=x",
+            "set -- 'a[$(touch c)]'; a=12; SECONDS=$1",
+            "SECONDS=x",
+            "SHLVL=x",
+            "COLUMNS=x",
+            "LINES=x",
+            "HISTSIZE=x",
+            "SAVEHIST=x",
+            "KEYTIMEOUT=x",
+            "LISTMAX=x",
+            "MAILCHECK=x",
+            "ERRNO=x",
+            "TRY_BLOCK_ERROR=x",
+            "TRY_BLOCK_INTERRUPT=x",
+            "ZLE_RPROMPT_INDENT=x",
+            "FUNCNEST=x",
+            "EGID=x",
+            "EUID=x",
+            "GID=x",
+            "UID=x",
+            // zsh evaluates the argument of these builtins as arithmetic.
+            "a=12; exit 'a[$(touch c)]'",
+            "set -- 'a[$(touch c)]'; a=12; exit $1",
+            "shift 'a[1]'",
+            "break 'a[1]'",
+            "continue 'a[1]'",
+            "return 'a[1]'",
+            "logout 'a[1]'",
+            "bye 'a[1]'",
+            "exit $x",
+            "exit *",
+            // zsh runs `$READNULLCMD` for a redirect with no command.
+            "echo 'touch c' > f; READNULLCMD=sh; < f",
+            "NULLCMD=sh",
+            // zsh builtins that assign to a name.
+            "integer y=x",
+            "float y=x",
+            "private y=x",
+            "vared x",
+            "getln x",
+            "zformat -a x y z:w",
+            "zparseopts -a x y",
+            "zregexparse x y z",
+            "set -A 'a[$(touch c)]' 1",
+            "print -v 'a[$(touch c)]' x",
+            "print -vRANDOM x",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+        }
+        for line in ["exit", "exit 1", "set -e", "print x", "shift"] {
+            let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
+            assert_eq!(got, resolve_all(line), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_more_programs_that_hide_a_command() {
+        for line in [
+            "alias echo='touch c'\necho x",
+            "hash -p /usr/bin/touch ls; ls c",
+            "repeat 1 touch c",
+            "emulate sh -c 'touch c'",
+            "noglob touch c",
+            "nocorrect touch c",
+            "- touch c",
+            "zstyle -e x y 'touch c'",
+            "zmodload zsh/datetime",
+            "autoload -U x",
+            "sched +0 touch c",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
         }
     }
 }

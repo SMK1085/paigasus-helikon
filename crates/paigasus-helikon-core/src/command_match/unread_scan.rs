@@ -3,7 +3,7 @@
 //! The allow check reads the programs of a Bash line. Some forms start a
 //! command or evaluate arithmetic, and the check cannot read what they run:
 //! `$(…)`, a backtick, `<(…)`, a non-bare `${…}`, a heredoc, an array
-//! subscript, and more. This scan finds these forms. Then an allow rule does
+//! subscript, a zsh integer variable, and more. This scan finds these forms. Then an allow rule does
 //! not match the line, and the line asks.
 //!
 //! The scan closes the places where the shell runs a command (the sinks). It
@@ -33,7 +33,11 @@ enum State {
 /// The shell expands the prompt variables (`PS0`, `PS1`, `PS2`, `PS4`), runs
 /// `PROMPT_COMMAND`, reads the file in `BASH_ENV` or `ENV`, and sets options
 /// from `SHELLOPTS` or `BASHOPTS`. Each of these can run a command.
-const SINK_NAMES: [&[u8]; 13] = [
+///
+/// zsh evaluates the value of each of its integer parameters as arithmetic,
+/// from `SECONDS` to `UID`. zsh runs the command in `NULLCMD` or
+/// `READNULLCMD` for a redirect that has no command.
+const SINK_NAMES: &[&[u8]] = &[
     b"RANDOM",
     b"SRANDOM",
     b"OPTIND",
@@ -47,10 +51,32 @@ const SINK_NAMES: [&[u8]; 13] = [
     b"ENV",
     b"SHELLOPTS",
     b"BASHOPTS",
+    // zsh integer parameters.
+    b"SECONDS",
+    b"SHLVL",
+    b"COLUMNS",
+    b"LINES",
+    b"HISTSIZE",
+    b"SAVEHIST",
+    b"KEYTIMEOUT",
+    b"LISTMAX",
+    b"MAILCHECK",
+    b"ERRNO",
+    b"TRY_BLOCK_ERROR",
+    b"TRY_BLOCK_INTERRUPT",
+    b"ZLE_RPROMPT_INDENT",
+    b"FUNCNEST",
+    b"EGID",
+    b"EUID",
+    b"GID",
+    b"UID",
+    // zsh commands for a redirect without a command.
+    b"NULLCMD",
+    b"READNULLCMD",
 ];
 
-/// The length of the longest name in [`SINK_NAMES`] (`PROMPT_COMMAND`).
-const SINK_NAME_MAX: usize = 14;
+/// The length of the longest name in [`SINK_NAMES`] (`TRY_BLOCK_INTERRUPT`).
+const SINK_NAME_MAX: usize = 19;
 
 /// Returns `true` when `text` has a form that the allow check cannot read.
 ///
@@ -115,12 +141,21 @@ fn bare_brace_end(b: &[u8], i: usize) -> Option<usize> {
 /// Reads the bytes after a `$` at `i - 1` and finds a hit.
 ///
 /// `i` is the index of the byte after the `$`. Continuations between the `$`
-/// and the next byte are skipped. A `[` directly after the parameter is a hit
-/// (rule 10). Returns `Err(())` for a hit, or the index
-/// at which the main loop continues.
+/// and the next byte are skipped. A `[` directly after the parameter, or
+/// after a run of zsh flags, is a hit (rule 10). Returns `Err(())` for a hit,
+/// or the index at which the main loop continues.
 fn after_dollar(b: &[u8], i: usize, quoted: bool) -> Result<usize, ()> {
-    let j = skip_continuations(b, i);
+    let start = skip_continuations(b, i);
+    let mut j = start;
+    // Rule 10: zsh reads a run of the flags `=`, `~`, `^`, `+` and `#` before
+    // the parameter, as in `$=a[x]`. Skip the run. `$#` is also a special
+    // parameter. A `[` after the run is a hit below.
+    while matches!(b.get(j), Some(b'=' | b'~' | b'^' | b'+' | b'#')) {
+        j = skip_continuations(b, j + 1);
+    }
     match b.get(j) {
+        // `$#` at the end of the text is the special parameter.
+        None if j > start => Ok(j),
         // `$(` and `$((`. In the unquoted state, each `(` is a hit also.
         Some(b'(' | b'[') => Err(()),
         // `$'` and `$"` in the unquoted state (rule 3).
@@ -170,9 +205,21 @@ fn subscript_check(b: &[u8], i: usize) -> Result<usize, ()> {
 fn scan(b: &[u8], comments: bool) -> bool {
     let mut state = State::Unquoted;
     let mut word_start = true;
+    // Whether the scan is in the value of an assignment word (rule 11).
+    let mut in_value = false;
     let mut i = 0;
     while i < b.len() {
         let c = b[i];
+        if in_value {
+            match state {
+                State::Unquoted if ends_word(c) => in_value = false,
+                State::Comment => in_value = false,
+                // Rule 11: a `[` in the value, also in quotes or after a `\`.
+                _ if c == b'[' => return true,
+                State::Unquoted if c == b'\\' && b.get(i + 1) == Some(&b'[') => return true,
+                _ => {}
+            }
+        }
         match state {
             State::Single => {
                 if c == b'\'' {
@@ -214,8 +261,9 @@ fn scan(b: &[u8], comments: bool) -> bool {
                 }
                 if word_start && is_name_start(c) {
                     match assignment(b, i) {
-                        Ok(next) => {
+                        Ok((next, is_assignment)) => {
                             word_start = false;
+                            in_value = is_assignment;
                             i = next;
                             continue;
                         }
@@ -292,9 +340,11 @@ fn scan(b: &[u8], comments: bool) -> bool {
 ///
 /// A word is an assignment when the name is followed by `=`, `+=` or a `[`
 /// subscript. A subscript is a hit (rule 7). An assignment to a name in
-/// [`SINK_NAMES`] is a hit also. Returns `Err(())` for a hit,
-/// or the index of the first byte after the name.
-fn assignment(b: &[u8], i: usize) -> Result<usize, ()> {
+/// [`SINK_NAMES`] is a hit also. The main loop then reads the value: a `[` in
+/// the value, also in quotes, is a hit (rule 11), because zsh can evaluate the
+/// value as arithmetic later. Returns `Err(())` for a hit, or the index of the
+/// first byte after the name and whether the word is an assignment.
+fn assignment(b: &[u8], i: usize) -> Result<(usize, bool), ()> {
     // Keep the name in a fixed buffer, with no allocation. A name that is
     // longer than the buffer is not a sink name, and the walk does not copy it.
     let mut name = [0u8; SINK_NAME_MAX];
@@ -319,12 +369,107 @@ fn assignment(b: &[u8], i: usize) -> Result<usize, ()> {
     if after && name.get(..len).is_some_and(|n| SINK_NAMES.contains(&n)) {
         return Err(());
     }
-    Ok(j)
+    Ok((j, after))
+}
+
+/// Returns `true` when the outer shell can expand a part of `text`.
+///
+/// A shell payload must be literal text. The outer shell expands each `$`,
+/// backtick, glob (`*`, `?`, `[`), brace (`{`) and `~` before the inner shell
+/// parses the payload. Then the inner shell parses text that the check did
+/// not read. This function finds each of these bytes outside single quotes.
+/// In double quotes, only `$` and a backtick expand. A `\` does not make the
+/// next byte safe, because the check is not sure what the outer shell keeps.
+///
+/// The function reads the text twice, with and without `#` comments, as
+/// [`has_unread_form`] does. An unclosed quote is a hit.
+pub(crate) fn has_outer_expansion(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    expansion_scan(bytes, true) || expansion_scan(bytes, false)
+}
+
+/// Returns `true` when the byte expands outside quotes.
+fn expands_unquoted(c: u8) -> bool {
+    matches!(c, b'$' | b'`' | b'*' | b'?' | b'[' | b'{' | b'~')
+}
+
+/// One reading of [`has_outer_expansion`], with or without `#` comments.
+fn expansion_scan(b: &[u8], comments: bool) -> bool {
+    let mut state = State::Unquoted;
+    let mut word_start = true;
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        match state {
+            State::Single => {
+                if c == b'\'' {
+                    state = State::Unquoted;
+                }
+                i += 1;
+            }
+            State::Comment => {
+                if c == b'\n' {
+                    state = State::Unquoted;
+                    word_start = true;
+                }
+                i += 1;
+            }
+            State::Double => match c {
+                b'"' => {
+                    state = State::Unquoted;
+                    i += 1;
+                }
+                b'$' | b'`' => return true,
+                b'\\' => match b.get(i + 1) {
+                    Some(b'$' | b'`') => return true,
+                    Some(_) => i += 2,
+                    None => return true,
+                },
+                _ => i += 1,
+            },
+            State::Unquoted => {
+                if expands_unquoted(c) {
+                    return true;
+                }
+                match c {
+                    b'#' if word_start && comments => {
+                        state = State::Comment;
+                        i += 1;
+                    }
+                    b'\\' => match b.get(i + 1) {
+                        Some(&n) if expands_unquoted(n) => return true,
+                        // A continuation does not change the word start.
+                        Some(b'\n') => i += 2,
+                        Some(_) => {
+                            word_start = false;
+                            i += 2;
+                        }
+                        None => return true,
+                    },
+                    b'\'' => {
+                        state = State::Single;
+                        word_start = false;
+                        i += 1;
+                    }
+                    b'"' => {
+                        state = State::Double;
+                        word_start = false;
+                        i += 1;
+                    }
+                    _ => {
+                        word_start = ends_word(c);
+                        i += 1;
+                    }
+                }
+            }
+        }
+    }
+    matches!(state, State::Single | State::Double)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::has_unread_form;
+    use super::{has_outer_expansion, has_unread_form, SINK_NAMES, SINK_NAME_MAX};
 
     #[test]
     fn hits() {
@@ -413,6 +558,51 @@ mod tests {
             "echo $@[x]",
             "echo \"$*[x]\"",
             "echo ${a}[x]",
+            // rule 10: zsh flags before the parameter
+            "echo $=a[x]",
+            "echo $~a[x]",
+            "echo $^a[x]",
+            "echo $+a[x]",
+            "echo $#a[x]",
+            "echo $^^a[x]",
+            "echo $~=a[x]",
+            "echo $#@[x]",
+            "echo $#*[x]",
+            "echo $=@[x]",
+            "echo \"$=a[x]\"",
+            "echo \"$+a[x]\"",
+            "echo $=\\\na[x]",
+            "echo $#[x]",
+            // rule 7: zsh integer parameters and null commands
+            "SECONDS=x",
+            "SHLVL=x",
+            "COLUMNS=x",
+            "LINES=x",
+            "HISTSIZE=x",
+            "SAVEHIST=x",
+            "KEYTIMEOUT=x",
+            "LISTMAX=x",
+            "MAILCHECK=x",
+            "ERRNO=x",
+            "TRY_BLOCK_ERROR=x",
+            "TRY_BLOCK_INTERRUPT=x",
+            "ZLE_RPROMPT_INDENT=x",
+            "FUNCNEST=x",
+            "EGID=x",
+            "EUID=x",
+            "GID=x",
+            "UID=x",
+            "SECONDS=$1",
+            "NULLCMD=sh",
+            "READNULLCMD=sh",
+            // rule 11: a `[` in the value of an assignment word
+            "x='a[$(env)]'",
+            "x=\"a[1]\"",
+            "x=a\\[1]",
+            "x=a[1]",
+            "x+='[1]'",
+            "x=a\\\n[1]",
+            "echo a=b[1]",
         ] {
             assert!(has_unread_form(line), "must be a hit: {line:?}");
         }
@@ -435,7 +625,7 @@ mod tests {
             "ls -la | grep x && echo ok; echo done",
             "git log --format='%h (%s)'",
             "FOO=1 make",
-            "echo a=b[1]",
+            "echo --a=b[1]",
             "echo x > f 2>&1",
             "echo a}b",
             // rule 10: no `[` directly after the name
@@ -443,8 +633,57 @@ mod tests {
             "echo ${a}",
             "echo $a \"[x]\"",
             "echo $a/x",
+            "echo $#",
+            "echo \"$#\"",
+            // rule 7: a longer name that starts with a sink name
+            "PS44=x",
+            "ENVX=x",
+            "PROMPT_COMMANDX=x",
+            "TRY_BLOCK_INTERRUPTX=x",
+            // rule 11: the value ends at the end of the word
+            "x=1 echo [x]",
+            "x=1; echo [x]",
         ] {
             assert!(!has_unread_form(line), "must not be a hit: {line:?}");
+        }
+    }
+
+    #[test]
+    fn sink_name_max_is_the_longest_sink_name() {
+        let longest = SINK_NAMES.iter().map(|n| n.len()).max();
+        assert_eq!(longest, Some(SINK_NAME_MAX));
+    }
+
+    #[test]
+    fn outer_expansion_hits() {
+        for line in [
+            "bash -c \"echo $X\"",
+            "bash -c echo\\ *",
+            "bash -c echo\\ ?",
+            "bash -c echo\\ [a]",
+            "bash -c {echo,x}",
+            "bash -c ~/x",
+            "bash -c \"$@\"",
+            "bash -c \"echo `x`\"",
+            "bash -c \"echo \\$X\"",
+            "bash -c echo\\$X",
+            "bash -c \"echo '$X'\"",
+            "echo x # it's\nbash -c \"echo $X\"",
+            "echo x #'\nbash -c \"echo $X\" '",
+            "bash -c 'echo",
+            "bash -c \"echo",
+            "bash -c \\",
+        ] {
+            assert!(has_outer_expansion(line), "must be a hit: {line:?}");
+        }
+        for line in [
+            "bash -c 'echo $X'",
+            "bash -c 'echo * ? [a] {a,b} ~'",
+            "bash -c \"echo * ? [a] {a,b} ~\"",
+            "bash -c 'echo \"$X\"'",
+            "bash -c echo\\ x",
+        ] {
+            assert!(!has_outer_expansion(line), "must not be a hit: {line:?}");
         }
     }
 
@@ -454,6 +693,7 @@ mod tests {
             let line = unit.repeat(100_000);
             let start = std::time::Instant::now();
             let _ = has_unread_form(&line);
+            let _ = has_outer_expansion(&line);
             assert!(
                 start.elapsed() < std::time::Duration::from_secs(1),
                 "slow on {unit:?}"
