@@ -196,7 +196,6 @@ async fn bash_lists_apply_to_wrappers() {
         (Some(&["echo"]), &[], "echo 'id' | sudo -s", Some("sudo")),
         (Some(&["echo"]), &[], "echo a; env", Some("env")),
         (Some(&["grep"]), &[], "env | grep X", Some("env")),
-        (Some(&["echo"]), &[], "echo ok; >out.txt", None),
         (Some(&["rm"]), &[], "sudo rm x", None),
         // An `env` wrapper is an unread form, so an allow list refuses it
         // even when `env` is listed.
@@ -230,9 +229,10 @@ async fn bash_lists_apply_to_wrappers() {
             Some("rm"),
         ),
     ];
-    // These lines have an assignment word or a quote, so `cmd.exe` can read them
-    // in another way (SMA-1003).
+    // These lines have a `;`, an assignment word or a quote, so `cmd.exe` can
+    // read them in another way (SMA-1003).
     let sh_cases: &[Case] = &[
+        (Some(&["echo"]), &[], "echo ok; >out.txt", None),
         (Some(&["echo"]), &[], "TZ=UTC echo x", None),
         // An option value of a shell is not a program.
         (
@@ -248,7 +248,12 @@ async fn bash_lists_apply_to_wrappers() {
             None,
         ),
     ];
-    let sh_cases = if cfg!(windows) { &[] } else { sh_cases };
+    let windows_cases: &[Case] = &[(Some(&["echo"]), &[], "echo ok && >out.txt", None)];
+    let sh_cases = if cfg!(windows) {
+        windows_cases
+    } else {
+        sh_cases
+    };
     for (allow, deny, line, denied) in cases.iter().chain(sh_cases) {
         let (result, seen) = run_with_lists(*allow, deny, line).await;
         match denied {

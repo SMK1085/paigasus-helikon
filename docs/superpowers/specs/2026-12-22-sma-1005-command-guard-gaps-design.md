@@ -476,41 +476,55 @@ quotes in a different way from sh. Put the check in an inner function that takes
 platform as a parameter. The public function gives it the platform of the host. So the
 tests can check the Windows rules on each host. On Windows, a line is a hit when:
 
-- the text has one of `'`, `"`, `\`, `^`, `%`, `!`, a carriage return or a newline; or
+- the text has one of `'`, `"`, `\`, `^`, `%`, `!` or `;`, U+00A0, or a control
+  character other than the tab, such as a newline; or
 - it has an assignment word, also for a name on the safe list. `cmd.exe` ends a command
   name at `=`, so `CI=1 echo y` runs `CI`, which can be a file `CI.bat`; or
-- a program is `cmd`, `start`, `call`, `if`, `for`, `forfiles`, `powershell`, `pwsh`
-  or `wmic`.
+- a program is `cmd`, `start`, `call`, `if`, `for`, `forfiles`, `powershell`, `pwsh`,
+  `wmic`, `wsl`, `runas`, `schtasks` or `conhost`.
 
 The `\` is in the list because `cmd.exe` does not read it as an escape. In
 `dir C:\& del x`, sh sees one command, and `cmd.exe` runs `del x`.
+
+The `;` is in the list because it separates no commands in `cmd.exe`. The words after it
+go to the first program, so `git fetch . ;echo --upload-pack=calc` gives `git` the option.
 
 On Windows, these are also hits:
 
 - a program `set`, `setx` or `path`. Each of them changes a variable, as an assignment
   does, and `path` changes `PATH`. `set PATH=.&& git status` has no assignment word for sh;
-- the redirect forms `>|` and `<>`, and a `>&` or `<&` without a digit directly after it,
-  in the original line. sh reads the word after `>&` as a file or a descriptor. So
-  `2>&1` is permitted, and `echo x >& del y` is a hit;
-- a `.git` component of 5d or of the `git` rule in another spelling. Each component is cut
-  at its first `:`, each `.` and blank at its end is removed, and it is compared with
-  `.git` without case. A component that starts with `git~`, without case, is a hit too.
-  So `.git./x`, `git~1/x` and `.git::$INDEX_ALLOCATION/x` are hits. `.github`,
+- the redirect forms `>|` and `<>`, and a `>&` or `<&` that is not followed by one digit
+  and then a blank, an operator (`&`, `|`, `<`, `>`, `(`, `)`) or the end, in the
+  original line. sh reads the word after `>&` as a file or a descriptor. So `2>&1` is
+  permitted, and `echo x >& del y` and `>&2del echo` are hits;
+- a `,` or a `=` in the word after a `<` or a `>`, in the original line. The word starts
+  after the blanks and ends at the next blank or operator. `cmd.exe` ends a redirect
+  target at a delimiter, and the rest is the command, so `>f,del echo` runs `del`.
+  `echo x > a,b` and `echo x > a=b` ask without need;
+- a `.git` component of 5d or of the `git` rule in another spelling. Each component is
+  split at each `:`. Each `.` and blank at the end of a part is removed, and the part is
+  compared with `.git` without case. A part that starts with `git~`, without case, is a
+  hit too. So `.git./x`, `git~1/x`, `C:.git/x` and `.git::$INDEX_ALLOCATION/x` are hits. `.github`,
   `.gitignore`, `x.git` and `git` are not hits. A branch or a file such as `git~1` asks
   without need.
 
 `cmd.exe` also reads `&>f` as `&` and then `>f`, so `echo x &>f del y` runs `del y`. The
 dash readings already give the program `del`.
 
-These rules for `set`, the redirect forms and the `.git` spellings, and the statements
-about `cmd.exe` and NTFS in them, come from the documentation of Windows and from reading.
+The rules for `;`, `set`, the redirect forms and targets, the control characters and the
+`.git` spellings, and the statements about `cmd.exe` and NTFS in them, come from the documentation of Windows and from reading.
 They do not come from a run.
 
-A named limit: `cmd.exe` ends a command name at `,` and `;`, and it removes an `@` before
+A named limit: `cmd.exe` ends a command name at `,`, and it removes an `@` before
 a command. sh does not. So the check gives the one program `@cmd` for `@cmd /c del x`,
 `@del` for `@del x`, `@start` for `@start x`, `start,x` for `start,x` and `git,-c,a=b,log`
 for `git,-c,a=b,log`. An allow rule compares the exact name, so only a list that has such
-a name permits the line. For `echo;del x`, the check gives `echo` and `del`.
+a name permits the line. In the same class, `cmd.exe` reads a `/` after a name as the
+start of a switch: the check gives `cmd/c` for `cmd/c del x`, `start/b` for `start/b x`
+and `if/i` for `if/i x`.
+
+A named limit: NTFS can give a short name with a hash, such as `gi7eba~1` for `.git`. The
+`git~` rule does not find such a name.
 
 So on Windows each line with a quote or a `\` asks, for example `git commit -m "x"` and
 `type src\a.rs`. `echo ok && dir` and `type src/a.rs` still match. The book and the

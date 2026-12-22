@@ -474,15 +474,17 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 /// On Windows, the backend runs `cmd /C`, and `cmd.exe` reads a line in another
 /// way than sh. So on Windows the function also gives `None`:
 ///
-/// - for a line with `'`, `"`, `\`, `^`, `%`, `!`, a carriage return or a
-///   newline. For example, `git commit -m "x"` and `type src\a.rs` give `None`;
+/// - for a line with `'`, `"`, `\`, `^`, `%`, `!` or `;`, with U+00A0, or with
+///   a control character other than the tab, such as a newline. For example,
+///   `git commit -m "x"` and `type src\a.rs` give `None`;
 /// - for a line with an assignment word, also for a safe name, as in
 ///   `CI=1 echo y`, because `cmd.exe` ends a command name at `=`;
 /// - for the programs `cmd`, `start`, `call`, `if`, `for`, `forfiles`,
-///   `powershell`, `pwsh` and `wmic`;
+///   `powershell`, `pwsh`, `wmic`, `wsl`, `runas`, `schtasks` and `conhost`;
 /// - for the programs `set`, `setx` and `path`, which change a variable;
-/// - for a line with `>|` or `<>`, or with a `>&` or `<&` without a digit
-///   directly after it. `2>&1` is permitted;
+/// - for a line with `>|` or `<>`, or with a `>&` or `<&` that is not followed
+///   by one digit and then a blank, an operator or the end. `2>&1` is permitted;
+/// - for a redirect target with a `,` or a `=`, as in `>f,del x`;
 /// - for a `.git` component in another spelling, in a redirect or in a word of
 ///   `git`, such as `.git./x`, `git~1/x` or `.git::$INDEX_ALLOCATION/x`.
 ///
@@ -685,6 +687,9 @@ fn resolve_for_allow_at(
     }
     // `resolve_all` follows payloads only to `MAX_REENTRY_DEPTH`, so check each
     // payload again with its own depth. A payload can appear more than once.
+    // [`allow_rules::refuses`] also follows each payload, with the same
+    // platform. So for the platform, each of the two is a second check for the
+    // other, and a test can only find the loss of both.
     let mut checked = HashSet::new();
     for payload in cmds.iter().filter_map(shell_c_payload) {
         if checked.insert(payload) {
@@ -2810,7 +2815,7 @@ mod resolve_tests {
             "timeout 5 CI=1 echo y",
             "nice CI=1 echo y",
             ">f CI=1 echo y",
-            "echo a; TZ=UTC",
+            "echo a && TZ=UTC",
             "echo x #& CI=1 echo y",
             "echo x &>f CI=1 echo y",
             "bash -c CI=1",
@@ -2870,9 +2875,115 @@ mod resolve_tests {
             Some(vec!["git,-c,a=b,log".into()])
         );
         assert_eq!(programs("@del x"), Some(vec!["@del".into()]));
-        assert_eq!(
-            programs("echo;del x"),
-            Some(vec!["echo".into(), "del".into()])
+        assert_eq!(programs("echo;del x"), None);
+        // A `/` that joins a switch to a name is a named limit too.
+        assert_eq!(programs("cmd/c del x"), Some(vec!["cmd/c".into()]));
+        assert_eq!(programs("start/b x"), Some(vec!["start/b".into()]));
+        assert_eq!(programs("if/i x"), Some(vec!["if/i".into()]));
+    }
+
+    /// `cmd.exe` ends a word and a redirect target at other places than sh.
+    #[test]
+    fn the_separators_of_cmd_exe() {
+        let win = |l: &str| resolve_for_allow_on(l, Platform::Windows);
+        let other = |l: &str| resolve_for_allow_on(l, Platform::Other);
+        // A delimiter ends a redirect target, and the rest is the command.
+        for line in [
+            ">f,del echo",
+            ">f=del echo x",
+            "2>f,del echo",
+            "<f,del echo",
+            "> f,del echo",
+            ">\tf,del echo",
+            ">>f,del echo",
+            "echo a & >f,calc",
+            "echo a & >f,echo x>c",
+            "echo x > a,b",
+            "echo x > a=b",
+            ">&2,del echo",
+            ">&2del echo",
+            "echo x <&0,del",
+            "echo x >&12",
+            "echo x 2>&1-",
+            ">f\u{b}del echo",
+            ">f\u{c}del echo",
+            ">f\u{a0}del echo",
+            "echo\u{a0}x",
+            "echo a\u{1}b",
+            "echo a\u{7f}",
+            "echo a\u{85}b",
+        ] {
+            assert!(win(line).is_none(), "{line:?}");
+        }
+        for line in [
+            "cut -d , -f 1,2 f > out",
+            "git log --format=x > out",
+            "echo x 2>&1",
+            "echo a 2>&1 | sort",
+            "echo x >&2&echo y",
+            "echo x 2>&1>out",
+            "echo\tx >\tout",
+            "echo a,b c=d >out",
+        ] {
+            assert!(win(line).is_some(), "{line:?}");
+        }
+        for line in [">f,del echo", "echo x > a=b", ">&2,del echo", "echo\u{a0}x"] {
+            assert!(other(line).is_some(), "{line:?}");
+        }
+        // `;` is no command separator: the words after it go to the first
+        // program.
+        for line in [
+            "git fetch . ;echo --upload-pack=calc",
+            "git clone . ;echo --upload-pack=calc",
+            "git ls-remote -o ;echo --upload-pack=calc .",
+            "find . ;echo -exec del x",
+            "echo a; echo b",
+            "echo x ;",
+        ] {
+            assert!(win(line).is_none(), "{line:?}");
+            assert!(other(line).is_some(), "{line:?}");
+        }
+        // The other programs of Windows that run a command.
+        for line in [
+            "wsl x",
+            "WSL.EXE x",
+            "runas x",
+            "schtasks x",
+            "conhost x",
+            "Conhost.exe x",
+        ] {
+            assert!(win(line).is_none(), "{line:?}");
+            assert!(other(line).is_some(), "{line:?}");
+        }
+        // A part after a `:` can name `.git`, as in a path of a drive.
+        for line in ["echo x >C:.git/hooks/x", "echo x >C:.git./hooks/x"] {
+            assert!(win(line).is_none(), "{line:?}");
+            assert!(other(line).is_some(), "{line:?}");
+        }
+    }
+
+    /// The redirect check reads each part of the line once.
+    #[test]
+    fn the_redirect_check_for_cmd_exe_is_not_quadratic() {
+        let many = 200_000;
+        let lines = [
+            format!("echo x {}", ">".repeat(many)),
+            format!("echo x {}f", "> ".repeat(many)),
+            format!("echo x {}", ">          ".repeat(many / 10)),
+            format!("echo x {}", ">&1 ".repeat(many / 4)),
+            format!("echo x >{}", "f".repeat(many)),
+        ];
+        let start = std::time::Instant::now();
+        for line in &lines {
+            assert!(!cmd_exe::reads_the_text_in_another_way(
+                line,
+                Platform::Windows
+            ));
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
         );
     }
 

@@ -19,6 +19,8 @@ const CORPUS: &[&str] = &[
     "nosuchprogram ' || echo x>c '",
     "echo '^' & echo x>c & '",
     r"echo C:\& echo x>c",
+    // `cmd.exe` ends a redirect target at `,`.
+    "echo a & >f,echo x>c",
     // `cmd.exe` ends a command name at `=`, so this line runs `CI.bat`.
     "CI=1 echo y",
 ];

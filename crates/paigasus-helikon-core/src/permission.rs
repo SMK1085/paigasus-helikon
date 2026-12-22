@@ -1226,7 +1226,14 @@ mod tests {
     #[test]
     fn program_rules_ignore_a_segment_without_a_program() {
         let allow = AllowRule::bash_command("ls");
-        assert!(allow.matches("Bash", &json!({ "command": "ls; >out.txt" })));
+        // On Windows, a `;` is refused (SMA-1003).
+        if cfg!(not(windows)) {
+            assert!(allow.matches("Bash", &json!({ "command": "ls; >out.txt" })));
+        }
+        if cfg!(windows) {
+            assert!(!allow.matches("Bash", &json!({ "command": "ls; >out.txt" })));
+            assert!(allow.matches("Bash", &json!({ "command": "ls && >out.txt" })));
+        }
         assert!(!allow.matches("Bash", &json!({ "command": ">out.txt" })));
         let deny = DenyRule::bash_command("");
         assert!(!deny.matches("Bash", &json!({ "command": ">out.txt" })));
@@ -1418,7 +1425,14 @@ mod tests {
         assert!(!echo.matches("Bash", &cmd("echo 'id' | sudo -s")));
         assert!(!echo.matches("Bash", &cmd("echo a; env")));
         assert!(!echo.matches("Bash", &cmd("echo a; FOO=1")));
-        assert!(echo.matches("Bash", &cmd("echo a; >out.txt")));
+        // On Windows, a `;` is refused (SMA-1003).
+        if cfg!(not(windows)) {
+            assert!(echo.matches("Bash", &cmd("echo a; >out.txt")));
+        }
+        if cfg!(windows) {
+            assert!(!echo.matches("Bash", &cmd("echo a; >out.txt")));
+            assert!(echo.matches("Bash", &cmd("echo a && >out.txt")));
+        }
         assert!(AllowRule::bash_command("rm").matches("Bash", &cmd("sudo rm x")));
     }
 

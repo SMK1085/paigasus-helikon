@@ -250,6 +250,8 @@ fn refuses_at(
             }
         }
     });
+    // [`super::resolve_for_allow_at`] also follows each payload, with the same
+    // platform. So each of the two recursions is a second check for the other.
     hit || texts
         .iter()
         .any(|text| refuses_at(text, platform, depth + 1, followed))

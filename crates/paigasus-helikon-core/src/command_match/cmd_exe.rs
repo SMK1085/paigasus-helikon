@@ -58,8 +58,13 @@ const EXTENSIONS: &[&str] = &[".exe", ".cmd", ".bat", ".com"];
 
 /// The characters that sh and `cmd.exe` read in different ways. `cmd.exe` does
 /// not read `'` as a quote, or `\` as an escape. It reads `^` as an escape, and
-/// `%` and `!` as variables.
-const UNSHARED_CHARS: &[char] = &['\'', '"', '\\', '^', '%', '!', '\r', '\n'];
+/// `%` and `!` as variables. A `;` separates no commands there, so the words
+/// after it go to the program before it, as in `git log ;echo --output=x`.
+const UNSHARED_CHARS: &[char] = &['\'', '"', '\\', '^', '%', '!', ';'];
+
+/// The characters that end a word in sh and in `cmd.exe`: the blanks and the
+/// operators.
+const WORD_ENDS: &[char] = &[' ', '\t', '&', '|', '<', '>', '(', ')'];
 
 /// The programs and keywords of Windows that run another command.
 const CMD_RUNNERS: &[&str] = &[
@@ -72,6 +77,10 @@ const CMD_RUNNERS: &[&str] = &[
     "powershell",
     "pwsh",
     "wmic",
+    "wsl",
+    "runas",
+    "schtasks",
+    "conhost",
 ];
 
 /// The programs of Windows that change a variable, as an assignment does.
@@ -82,40 +91,69 @@ const CMD_SETTERS: &[&str] = &["set", "setx", "path"];
 /// in another way than sh. `line` is the full line, before a reading removes a
 /// comment or joins lines.
 pub(super) fn reads_the_text_in_another_way(line: &str, platform: Platform) -> bool {
-    platform == Platform::Windows && (line.contains(UNSHARED_CHARS) || has_unshared_redirect(line))
+    platform == Platform::Windows
+        && (line.contains(UNSHARED_CHARS)
+            || line.contains(is_unshared_blank)
+            || has_unshared_redirect(line)
+            || has_a_cut_redirect_target(line))
 }
 
-/// True when `line` has `>|`, `<>`, or a `>&` or `<&` without a digit directly
-/// after it. So `2>&1` is permitted. sh reads the word after `>&` as a file or a
-/// descriptor, and the text after `>|` as a file. It is not known that `cmd.exe`
-/// does the same.
+/// True for U+00A0 and for each control character except the tab, such as a
+/// newline or U+000B. `cmd.exe` can end a word there, and sh does not do this
+/// for all of them.
+fn is_unshared_blank(c: char) -> bool {
+    c == '\u{a0}' || (c.is_control() && c != '\t')
+}
+
+/// True when the word after a `<` or a `>` has a `,` or a `=`. `cmd.exe` ends a
+/// redirect target there, and the rest is the command, as in `>f,del x`.
+///
+/// The word ends at the next `<` or `>` at the latest, so each part of the line
+/// is read once.
+fn has_a_cut_redirect_target(line: &str) -> bool {
+    line.match_indices(['<', '>']).any(|(at, _)| {
+        line[at + 1..]
+            .trim_start_matches([' ', '\t'])
+            .chars()
+            .take_while(|c| !WORD_ENDS.contains(c))
+            .any(|c| matches!(c, ',' | '='))
+    })
+}
+
+/// True when `line` has `>|`, `<>`, or a `>&` or `<&` that is not followed by
+/// one digit and then the end of the word. So `2>&1` is permitted, and
+/// `>&2del x` is not, because `cmd.exe` runs `del` there. sh reads the word
+/// after `>&` as a file or a descriptor, and the text after `>|` as a file. It
+/// is not known that `cmd.exe` does the same.
 fn has_unshared_redirect(line: &str) -> bool {
-    let copy_without_a_digit = |operator: &str| {
-        line.match_indices(operator)
-            .any(|(at, _)| !line[at + operator.len()..].starts_with(|c: char| c.is_ascii_digit()))
+    let unshared_copy = |operator: &str| {
+        line.match_indices(operator).any(|(at, _)| {
+            let mut rest = line[at + operator.len()..].chars();
+            !rest.next().is_some_and(|c| c.is_ascii_digit())
+                || rest.next().is_some_and(|c| !WORD_ENDS.contains(&c))
+        })
     };
-    line.contains(">|")
-        || line.contains("<>")
-        || copy_without_a_digit(">&")
-        || copy_without_a_digit("<&")
+    line.contains(">|") || line.contains("<>") || unshared_copy(">&") || unshared_copy("<&")
 }
 
 /// True when Windows can read the path component `component` as `.git`.
 ///
 /// NTFS reads the text after a `:` as the name of a stream, so `.git::$DATA` is
-/// `.git`. Windows removes each `.` and each blank at the end of a name. `git~1`
-/// can be the short name of `.git`. On each other platform, only `.git` itself
-/// counts. Case does not count on a platform.
+/// `.git`. `C:.git` is `.git` on the drive `C`. So each part between the `:`
+/// signs is tested. Windows removes each `.` and each blank at the end of a
+/// name. `git~1` can be the short name of `.git`. On each other platform, only
+/// `.git` itself counts. Case does not count on a platform.
 pub(super) fn is_git_dir(component: &str, platform: Platform) -> bool {
     if platform == Platform::Other {
         return component.eq_ignore_ascii_case(".git");
     }
-    let name = component.split(':').next().unwrap_or(component);
-    name.trim_end_matches(['.', ' ', '\t'])
-        .eq_ignore_ascii_case(".git")
-        || name
-            .get(.."git~".len())
-            .is_some_and(|start| start.eq_ignore_ascii_case("git~"))
+    component.split(':').any(|name| {
+        name.trim_end_matches(['.', ' ', '\t'])
+            .eq_ignore_ascii_case(".git")
+            || name
+                .get(.."git~".len())
+                .is_some_and(|start| start.eq_ignore_ascii_case("git~"))
+    })
 }
 
 /// True when the program or wrapper `name` can run a command that the allow
@@ -157,6 +195,9 @@ mod tests {
             ".git::$INDEX_ALLOCATION",
             ".git:stream",
             ".git. :x",
+            "x:.git",
+            "C:.git.",
+            "c:git~1",
             "git~1",
             "GIT~12",
         ] {
@@ -176,7 +217,7 @@ mod tests {
             "git.",
             ". git",
             "https:",
-            "x:.git",
+            "x:git",
             "",
         ] {
             assert!(!is_git_dir(component, Platform::Windows), "{component:?}");
