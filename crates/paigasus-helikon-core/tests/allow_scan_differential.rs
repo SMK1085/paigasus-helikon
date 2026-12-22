@@ -555,8 +555,6 @@ const CANARY_FORMS: &[&str] = &[
     "${x:-$(touch {})}",
 ];
 
-/// The version (major, minor) of the first `bash` on the `PATH`, or `None`
-/// when the host has no bash.
 /// Whether a seeded line has a word that is `bash` or a path that ends in
 /// `/bash`, without quote characters. The line then starts a nested bash.
 fn starts_a_nested_bash(line: &str) -> bool {
@@ -565,6 +563,8 @@ fn starts_a_nested_bash(line: &str) -> bool {
         .any(|w| w.rsplit('/').next() == Some("bash"))
 }
 
+/// The version (major, minor) of the first `bash` on the `PATH`, or `None`
+/// when the host has no bash.
 fn bash_version() -> Option<(u32, u32)> {
     let bash = find_on_path("bash")?;
     let out = Command::new(bash)

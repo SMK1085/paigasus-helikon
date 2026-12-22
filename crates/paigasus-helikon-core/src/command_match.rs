@@ -425,9 +425,10 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 /// The function also gives `None` when the shell can expand a word between a
 /// wrapper and its program, because the expansion can give another program. For
 /// example, `nice -n {5,x} ls` runs `x`. This applies to a `$` or a backtick
-/// outside single quotes, a glob without quotes, and a brace with a `,` or a `..`
-/// without quotes. A `{x}`, as in `@{u}..`, is no brace when the word has no other
-/// `}` after it. So `timeout "$T" ls` gives `None`, and `timeout 5 ls *.rs` does
+/// outside single quotes, a glob without quotes, and a `{` without quotes with a
+/// `,` or a `..` after it in the same word. Quotes around the `,` or the `..` do
+/// not change this, so `nice -n {'a,b'} ls` gives `None`. A `{x}`, as in
+/// `@{u}..`, is no brace when the word has no other `}` after it. So `timeout "$T" ls` gives `None`, and `timeout 5 ls *.rs` does
 /// not. It also gives `None` for a `<5-6>` or `<->` before the end of the program,
 /// because zsh reads it as a glob, as in `<5-6> x ls`.
 ///

@@ -364,7 +364,8 @@ of these programs is a hit, so an allow rule for it matches nothing:
 - `xargs`, `parallel`, `watch`, `entr`, `script`, `expect`, `flock`, `setsid`,
   `chroot`, `unshare`, `nsenter`, `ionice`, `taskset`, `chrt`, `setarch`, `strace`,
   `ltrace`, `caffeinate`, `systemd-run`, `start-stop-daemon`, `at`, `batch`,
-  `crontab`, `ssh`, `gxargs`, `arch`, `prlimit`, `setpriv`, `numactl`, `tmux`,
+  `crontab`, `ssh`, `gxargs`, `gtimeout`, `gnice`, `genv`, `gnohup`, `gstdbuf`,
+  `sg`, `arch`, `prlimit`, `setpriv`, `numactl`, `tmux`,
   `screen`, `fakeroot`;
 - `su`, `pkexec`, `run0`, `runuser`;
 - `busybox`, `toybox`, and each shell except `bash`, `sh` and `dash`: `zsh`, `ksh`,

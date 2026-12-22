@@ -68,6 +68,13 @@ const RUNNERS: &[&str] = &[
     "crontab",
     "ssh",
     "gxargs",
+    // Homebrew installs the GNU tools with a `g` before the name.
+    "gtimeout",
+    "gnice",
+    "genv",
+    "gnohup",
+    "gstdbuf",
+    "sg",
     "arch",
     "prlimit",
     "setpriv",
@@ -1043,6 +1050,8 @@ mod tests {
             "{a,b}",
             "a{1..2}",
             "{a,'b'}",
+            "{'a,b'}",
+            "{'a..b'}",
             "'a'*",
             "\"a\"*",
             "\\\\*",
@@ -1469,9 +1478,25 @@ mod tests {
             "fish",
             "pwsh",
             "powershell",
+            "gtimeout",
+            "gnice",
+            "genv",
+            "gnohup",
+            "gstdbuf",
+            "sg",
         ];
         for program in runners {
             assert!(!some(&format!("{program} x")), "{program:?}");
+        }
+        for line in [
+            "gtimeout 5 touch c",
+            "gnice -n 5 x",
+            "genv X=1 y",
+            "gnohup x",
+            "gstdbuf -o0 x",
+            "sg group x",
+        ] {
+            assert!(!some(line), "{line:?}");
         }
     }
 
