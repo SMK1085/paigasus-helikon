@@ -1329,8 +1329,17 @@ mod tests {
         ] {
             assert!(!echo.matches("Bash", &cmd(line)), "{line:?}");
         }
-        for line in ["echo x", "echo '$(env)'", "TZ=UTC echo x"] {
-            assert!(echo.matches("Bash", &cmd(line)), "{line:?}");
+        assert!(echo.matches("Bash", &cmd("echo x")));
+        // On Windows, `cmd.exe` does not read a quote or an assignment as sh
+        // does (SMA-1003).
+        if cfg!(not(windows)) {
+            for line in ["echo '$(env)'", "TZ=UTC echo x"] {
+                assert!(echo.matches("Bash", &cmd(line)), "{line:?}");
+            }
+        }
+        if cfg!(windows) {
+            assert!(!echo.matches("Bash", &cmd("echo ' & del x & '")));
+            assert!(echo.matches("Bash", &cmd("echo ok && echo b")));
         }
         assert!(!AllowRule::bash_command("bash").matches("Bash", &cmd("bash -c 'bash $(env)'")));
     }
@@ -1344,11 +1353,14 @@ mod tests {
     #[test]
     fn program_rules_read_a_continued_line() {
         let echo = AllowRule::bash_command("echo");
-        assert!(echo.matches("Bash", &cmd("echo a && \\\necho b")));
+        let docker = AllowRule::bash_command("docker");
+        // On Windows, a line with a `\` or a newline is refused (SMA-1003).
+        if cfg!(not(windows)) {
+            assert!(echo.matches("Bash", &cmd("echo a && \\\necho b")));
+            assert!(docker.matches("Bash", &cmd("docker run \\\n  -v a:b \\\n  img")));
+        }
         assert!(!echo.matches("Bash", &cmd("echo a # c\\\nrm x")));
         assert!(!echo.matches("Bash", &cmd("echo a # c\\\\\nrm x")));
-        let docker = AllowRule::bash_command("docker");
-        assert!(docker.matches("Bash", &cmd("docker run \\\n  -v a:b \\\n  img")));
         let rm = DenyRule::bash_command("rm");
         assert!(rm.matches("Bash", &cmd("cd x && \\\nrm y")));
         assert!(rm.matches("Bash", &cmd("echo a # c\\\nrm y")));

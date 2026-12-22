@@ -147,9 +147,20 @@ async fn bash_allow_list_refuses_an_unread_form() {
         run_with_lists(Some(&["bash", "echo"]), &[], "bash -c 'echo $(env)'").await;
     assert!(matches!(result, Err(ToolError::Denied { .. })));
     assert!(seen.is_empty());
-    let (result, seen) = run_with_lists(Some(&["echo"]), &[], "echo '$(env)'").await;
-    assert!(result.is_ok());
-    assert_eq!(seen, vec!["echo '$(env)'".to_string()]);
+    // On Windows, `cmd.exe` does not read `'` as a quote (SMA-1003).
+    if cfg!(not(windows)) {
+        let (result, seen) = run_with_lists(Some(&["echo"]), &[], "echo '$(env)'").await;
+        assert!(result.is_ok());
+        assert_eq!(seen, vec!["echo '$(env)'".to_string()]);
+    }
+    if cfg!(windows) {
+        let (result, seen) = run_with_lists(Some(&["echo"]), &[], "echo ' & del x & '").await;
+        assert!(matches!(result, Err(ToolError::Denied { .. })));
+        assert!(seen.is_empty());
+        let (result, seen) = run_with_lists(Some(&["echo"]), &[], "echo ok && echo b").await;
+        assert!(result.is_ok());
+        assert_eq!(seen, vec!["echo ok && echo b".to_string()]);
+    }
     // A variable that is not on the safe list can change the program that runs.
     let (result, seen) = run_with_lists(Some(&["echo"]), &[], "echo ok; FOO=1").await;
     assert!(
@@ -185,7 +196,6 @@ async fn bash_lists_apply_to_wrappers() {
         (Some(&["echo"]), &[], "echo 'id' | sudo -s", Some("sudo")),
         (Some(&["echo"]), &[], "echo a; env", Some("env")),
         (Some(&["grep"]), &[], "env | grep X", Some("env")),
-        (Some(&["echo"]), &[], "TZ=UTC echo x", None),
         (Some(&["echo"]), &[], "echo ok; >out.txt", None),
         (Some(&["rm"]), &[], "sudo rm x", None),
         // An `env` wrapper is an unread form, so an allow list refuses it
@@ -219,6 +229,11 @@ async fn bash_lists_apply_to_wrappers() {
             "env -S 'sudo rm x'",
             Some("rm"),
         ),
+    ];
+    // These lines have an assignment word or a quote, so `cmd.exe` can read them
+    // in another way (SMA-1003).
+    let sh_cases: &[Case] = &[
+        (Some(&["echo"]), &[], "TZ=UTC echo x", None),
         // An option value of a shell is not a program.
         (
             Some(&["bash", "echo"]),
@@ -233,7 +248,8 @@ async fn bash_lists_apply_to_wrappers() {
             None,
         ),
     ];
-    for (allow, deny, line, denied) in cases {
+    let sh_cases = if cfg!(windows) { &[] } else { sh_cases };
+    for (allow, deny, line, denied) in cases.iter().chain(sh_cases) {
         let (result, seen) = run_with_lists(*allow, deny, line).await;
         match denied {
             Some(program) => {

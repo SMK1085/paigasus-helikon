@@ -8,9 +8,8 @@
 
 use std::collections::HashSet;
 
-use super::wrapper_walk::base_name;
 use super::{
-    c_payload, is_env_assignment, segment_readings, without_quote_chars, SegmentReading,
+    c_payload, is_env_assignment, segment_readings, without_quote_chars, Platform, SegmentReading,
     MAX_REENTRY_DEPTH,
 };
 
@@ -204,13 +203,18 @@ const GIT_STRATEGIES: &[&str] = &["ort", "recursive", "resolve", "octopus", "our
 /// The function also reads the command text of each shell that the parser
 /// follows. It refuses a text that is nested deeper than [`MAX_REENTRY_DEPTH`],
 /// because the parser does not read it.
-pub(super) fn refuses(text: &str) -> bool {
-    refuses_at(text, 0, &mut HashSet::new())
+pub(super) fn refuses(text: &str, platform: Platform) -> bool {
+    refuses_at(text, platform, 0, &mut HashSet::new())
 }
 
 /// `followed` has each command text that the check found. Each of them is read
 /// once, so the work stays linear.
-fn refuses_at(text: &str, depth: usize, followed: &mut HashSet<String>) -> bool {
+fn refuses_at(
+    text: &str,
+    platform: Platform,
+    depth: usize,
+    followed: &mut HashSet<String>,
+) -> bool {
     if depth > MAX_REENTRY_DEPTH || names_a_network_path(text) {
         return true;
     }
@@ -219,12 +223,15 @@ fn refuses_at(text: &str, depth: usize, followed: &mut HashSet<String>) -> bool 
     segment_readings(text, &mut |segment| {
         hit = hit
             || sets_an_unsafe_variable(segment)
+            // `cmd.exe` ends a command name at `=`, so each assignment word
+            // can name a program there, as in `CI=1 echo y`.
+            || (platform == Platform::Windows && !segment.assignments.is_empty())
             // The shell can make the program of the wrapper from such a word.
             || segment.wrapper_words.iter().any(|w| can_make_an_option(w))
             || has_number_glob(segment.text, segment.program_end)
             || writes_into_git_dir(segment)
-            || has_a_refused_program(segment)
-            || runs_its_arguments(segment);
+            || has_a_refused_program(segment, platform)
+            || runs_its_arguments(segment, platform);
         if hit {
             return;
         }
@@ -244,7 +251,7 @@ fn refuses_at(text: &str, depth: usize, followed: &mut HashSet<String>) -> bool 
     });
     hit || texts
         .iter()
-        .any(|text| refuses_at(text, depth + 1, followed))
+        .any(|text| refuses_at(text, platform, depth + 1, followed))
 }
 
 /// True when `text` has `/dev/tcp/` or `/dev/udp/` (SMA-1015). bash opens a
@@ -260,11 +267,11 @@ fn names_a_network_path(text: &str) -> bool {
 
 /// True when a program of the segment is one of [`REFUSED_PROGRAMS`], by base
 /// name.
-fn has_a_refused_program(segment: &SegmentReading<'_>) -> bool {
+fn has_a_refused_program(segment: &SegmentReading<'_>, platform: Platform) -> bool {
     segment
         .entries
         .iter()
-        .any(|e| REFUSED_PROGRAMS.contains(&base_name(&e.command.program)))
+        .any(|e| REFUSED_PROGRAMS.contains(&platform.base_name(&e.command.program).as_ref()))
 }
 
 /// True when an output redirect of the segment has a target with a `.git`
@@ -285,19 +292,23 @@ fn writes_into_git_dir(segment: &SegmentReading<'_>) -> bool {
 /// A program of [`RUNNERS`] is always a hit. For `find`, `fd` and `git`, only
 /// some arguments are a hit, and a segment from which the shell can make an
 /// option is a hit too.
-fn runs_its_arguments(segment: &SegmentReading<'_>) -> bool {
+fn runs_its_arguments(segment: &SegmentReading<'_>, platform: Platform) -> bool {
     // The words of the first `find` and `fd` of the segment have the words of
     // each later one. So one check for each is sufficient.
     let (mut find, mut fd) = (None::<usize>, None::<usize>);
     let mut gits = Vec::new();
     for entry in &segment.entries {
-        let program = base_name(&entry.command.program);
-        let wrappers = entry.wrappers.iter().map(|w| base_name(w));
+        let program = platform.base_name(&entry.command.program);
+        let wrappers = entry.wrappers.iter().map(|w| platform.base_name(w));
         // No wrapper is in `RUNNERS`, so no known line needs the wrappers. The
         // check of them is fail-closed code.
-        if wrappers.chain([program]).any(|n| RUNNERS.contains(&n)) {
+        if wrappers
+            .chain([program.clone()])
+            .any(|n| RUNNERS.contains(&n.as_ref()))
+        {
             return true;
         }
+        let program = program.as_ref();
         if !matches!(program, "find" | "gfind" | "fd" | "fdfind" | "git") {
             continue;
         }
@@ -678,10 +689,11 @@ fn can_name_another_program(word: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command_match::resolve_for_allow;
+    use crate::command_match::{resolve_for_allow_on, Platform};
 
+    /// The result of the sh rules. The rules for `cmd.exe` have their own test.
     fn some(line: &str) -> bool {
-        resolve_for_allow(line).is_some()
+        resolve_for_allow_on(line, Platform::Other).is_some()
     }
 
     #[test]
@@ -1056,7 +1068,7 @@ mod tests {
             (MAX_REENTRY_DEPTH + 1, "ls", true),
         ] {
             let line = nested(levels, inner);
-            assert_eq!(refuses(&line), refused, "{line:?}");
+            assert_eq!(refuses(&line, Platform::Other), refused, "{line:?}");
             assert_eq!(some(&line), !refused, "{line:?}");
         }
     }

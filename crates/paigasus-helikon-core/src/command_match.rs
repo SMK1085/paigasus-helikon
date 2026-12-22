@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 mod allow_rules;
+mod cmd_exe;
 mod exact_value;
 mod privilege;
 mod shell_options;
@@ -15,6 +16,7 @@ mod unread_scan;
 mod wrapper_options;
 mod wrapper_walk;
 
+pub(crate) use cmd_exe::Platform;
 pub(crate) use privilege::runs_privilege_escalation;
 use shell_options::{ShellTexts, TextPlace};
 use wrapper_walk::{Names, Split};
@@ -469,12 +471,40 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 /// payload, also when it is not interactive. The parser does not read that
 /// file, so an earlier command can write code into it.
 ///
+/// On Windows, the backend runs `cmd /C`, and `cmd.exe` reads a line in another
+/// way than sh. So on Windows the function also gives `None`:
+///
+/// - for a line with `'`, `"`, `\`, `^`, `%`, `!`, a carriage return or a
+///   newline. For example, `git commit -m "x"` and `type src\a.rs` give `None`;
+/// - for a line with an assignment word, also for a safe name, as in
+///   `CI=1 echo y`, because `cmd.exe` ends a command name at `=`;
+/// - for the programs `cmd`, `start`, `call`, `if`, `for`, `forfiles`,
+///   `powershell`, `pwsh` and `wmic`.
+///
+/// On Windows, the function compares a program name without its path, without
+/// case and without `.exe`, `.cmd`, `.bat` or `.com`. So `Git.exe -c a=b log`
+/// gives `None`. It also gives `None` for a shell or a wrapper that is written
+/// in such another way, such as `bash.exe` or `NICE`. The rules use the platform
+/// for which the crate is compiled, not the platform of a custom backend.
+///
 /// The function over-reports by design: it can give `None` for a line that
 /// runs no other command. A later version can report more forms. An allow
 /// check must treat `None` as "no match". For a deny check, use
 /// [`command_names`].
 pub fn resolve_for_allow(command: &str) -> Option<Vec<ResolvedCommand>> {
-    resolve_for_allow_at(command, 0)
+    resolve_for_allow_on(command, Platform::HOST)
+}
+
+/// The check of [`resolve_for_allow`] for a backend of `platform`.
+pub(crate) fn resolve_for_allow_on(
+    command: &str,
+    platform: Platform,
+) -> Option<Vec<ResolvedCommand>> {
+    // The full line is read once. Each payload is a part of it.
+    if cmd_exe::reads_the_text_in_another_way(command, platform) {
+        return None;
+    }
+    resolve_for_allow_at(command, 0, platform)
 }
 
 /// Programs that can read a word as a variable name or as arithmetic without a
@@ -575,8 +605,14 @@ fn takes_v_name(program: &str) -> bool {
 }
 
 /// The check of [`resolve_for_allow`] for `text` at shell `-c` nesting `depth`.
-fn resolve_for_allow_at(text: &str, depth: usize) -> Option<Vec<ResolvedCommand>> {
-    if depth > MAX_REENTRY_DEPTH || unread_scan::has_unread_form(text) || allow_rules::refuses(text)
+fn resolve_for_allow_at(
+    text: &str,
+    depth: usize,
+    platform: Platform,
+) -> Option<Vec<ResolvedCommand>> {
+    if depth > MAX_REENTRY_DEPTH
+        || unread_scan::has_unread_form(text)
+        || allow_rules::refuses(text, platform)
     {
         return None;
     }
@@ -605,12 +641,14 @@ fn resolve_for_allow_at(text: &str, depth: usize) -> Option<Vec<ResolvedCommand>
     let mut subscript_hit: [Option<bool>; 2] = [None; 2];
     for cmd in &cmds {
         let program = cmd.program.as_str();
-        if NAME_READERS.contains(&program) {
+        let name = platform.program(program);
+        let name = name.as_ref();
+        if NAME_READERS.contains(&name) {
             return None;
         }
-        if SUBSCRIPT_READERS.contains(&program) || ARITHMETIC_READERS.contains(&program) {
-            let slot = &mut subscript_hit[usize::from(takes_v_name(program))];
-            if *slot.get_or_insert_with(|| texts.iter().any(|t| subscript_reader_hit(program, t))) {
+        if SUBSCRIPT_READERS.contains(&name) || ARITHMETIC_READERS.contains(&name) {
+            let slot = &mut subscript_hit[usize::from(takes_v_name(name))];
+            if *slot.get_or_insert_with(|| texts.iter().any(|t| subscript_reader_hit(name, t))) {
                 return None;
             }
         }
@@ -634,16 +672,10 @@ fn resolve_for_allow_at(text: &str, depth: usize) -> Option<Vec<ResolvedCommand>
             }
         }
     }
-    // A path such as `/bin/bash` or `/usr/bin/time` is the same program, but
-    // `resolve_all` does not follow the payload of a path shell. zsh reads
-    // `$ZDOTDIR/.zshenv` (by default `$HOME/.zshenv`) before each payload,
-    // also in a non-interactive run, so each zsh is a hit.
-    if command_names(text).iter().any(|n| {
-        let base = n.rsplit('/').next().unwrap_or(n);
-        base == "zsh"
-            || COMMAND_HIDERS.contains(&n.as_str())
-            || (n.contains('/') && (SHELLS.contains(&base) || COMMAND_HIDERS.contains(&base)))
-    }) {
+    if command_names(text)
+        .iter()
+        .any(|n| cmd_exe::hides_a_command(n, platform))
+    {
         return None;
     }
     // `resolve_all` follows payloads only to `MAX_REENTRY_DEPTH`, so check each
@@ -651,7 +683,7 @@ fn resolve_for_allow_at(text: &str, depth: usize) -> Option<Vec<ResolvedCommand>
     let mut checked = HashSet::new();
     for payload in cmds.iter().filter_map(shell_c_payload) {
         if checked.insert(payload) {
-            resolve_for_allow_at(payload, depth + 1)?;
+            resolve_for_allow_at(payload, depth + 1, platform)?;
         }
     }
     Some(cmds)
@@ -1920,6 +1952,11 @@ fn read_word_marked(s: &str, start: usize) -> Word {
 mod resolve_tests {
     use super::*;
 
+    /// The result of the sh rules. The rules for `cmd.exe` have their own test.
+    fn sh_allow(command: &str) -> Option<Vec<ResolvedCommand>> {
+        resolve_for_allow_on(command, Platform::Other)
+    }
+
     fn prog(seg: &str) -> String {
         resolve_command(seg).unwrap().program
     }
@@ -2705,6 +2742,136 @@ mod resolve_tests {
     }
 
     #[test]
+    fn the_rules_for_cmd_exe() {
+        let some = |l: &str| resolve_for_allow_on(l, Platform::Windows).is_some();
+        for line in [
+            "echo ' & del x & '",
+            "echo \"a\"",
+            r"dir C:\& del x",
+            r"type src\a.rs",
+            "echo ^& del x",
+            "echo %PATH%",
+            "echo !x!",
+            "echo a\rdel x",
+            "echo a\ndel x",
+            "CI=1 echo y",
+            "TZ=UTC",
+            "cmd /c del x",
+            "CMD.EXE /c x",
+            "start x",
+            "call x",
+            "if exist x del x",
+            "for %i in (x) do del x",
+            "forfiles /c x",
+            "powershell x",
+            "pwsh x",
+            "wmic x",
+            "XARGS.EXE x",
+            "Git.exe -c a=b log",
+            // Each name of the list, also without a character of the list.
+            "start.exe x",
+            "CALL x",
+            "IF x",
+            "FOR x",
+            "forfiles.exe x",
+            "PowerShell.exe x",
+            "PWSH x",
+            "wmic.EXE x",
+            "cmd.com x",
+            "cmd.bat x",
+            "start.cmd x",
+            "echo a && cmd /c del",
+            "sudo cmd /c del",
+            // Each other rule compares the program name in the same way.
+            "SUDO -s",
+            "Sudo.exe -s",
+            "DOAS x",
+            "UNSET x",
+            "FIND.EXE . -delete -exec x",
+            "Fd.exe -x y",
+            "READ x",
+            "Declare x",
+            "PRINTF -v x y",
+            "Exit a[1]",
+            "EVAL x",
+            "eval.exe x",
+            "BASH -c x",
+            "bash.exe script",
+            "Zsh.exe -c x",
+            // A wrapper that is written in another way hides its program.
+            "NICE xargs x",
+            "Timeout.exe 5 xargs x",
+            // An assignment word at each place, and in each comment reading.
+            "timeout 5 CI=1 echo y",
+            "nice CI=1 echo y",
+            ">f CI=1 echo y",
+            "echo a; TZ=UTC",
+            "echo x #& CI=1 echo y",
+            "echo x &>f CI=1 echo y",
+            "bash -c CI=1",
+            // The character check reads the line before a comment is removed.
+            "echo x # it's",
+        ] {
+            assert!(!some(line), "{line:?}");
+        }
+        for line in [
+            "echo ok && dir",
+            "type src/a.rs",
+            "git status",
+            "echo a | sort",
+            "git.exe log",
+            "echo a=b",
+            "make CC=gcc",
+        ] {
+            assert!(some(line), "{line:?}");
+        }
+        // The same text on another host is not changed by these rules.
+        assert!(resolve_for_allow_on("echo ' & del x & '", Platform::Other).is_some());
+        assert!(resolve_for_allow_on("CI=1 echo y", Platform::Other).is_some());
+        for line in [
+            "start x",
+            "cmd /c x",
+            "SUDO -s",
+            "XARGS.EXE x",
+            "EVAL x",
+            "NICE xargs x",
+            "Git.exe -c a=b log",
+        ] {
+            assert!(
+                resolve_for_allow_on(line, Platform::Other).is_some(),
+                "{line:?}"
+            );
+        }
+    }
+
+    /// The programs that the Windows check gives for a line in which `cmd.exe`
+    /// splits words in another way than sh. Each program that `cmd.exe` runs
+    /// after a separator must be in the list, or the result must be `None`.
+    #[test]
+    fn the_programs_that_the_windows_check_gives() {
+        let programs = |l: &str| {
+            resolve_for_allow_on(l, Platform::Windows)
+                .map(|c| c.into_iter().map(|c| c.program).collect::<Vec<_>>())
+        };
+        // `cmd.exe` does not read `#` as a comment.
+        let got = programs("echo x # & del x");
+        assert!(
+            got.as_ref().is_none_or(|p| p.iter().any(|p| p == "del")),
+            "{got:?}"
+        );
+        // `,`, `;`, `=` and `@`: see the report of SMA-1003.
+        assert_eq!(
+            programs("git,-c,a=b,log"),
+            Some(vec!["git,-c,a=b,log".into()])
+        );
+        assert_eq!(programs("@del x"), Some(vec!["@del".into()]));
+        assert_eq!(
+            programs("echo;del x"),
+            Some(vec!["echo".into(), "del".into()])
+        );
+    }
+
+    #[test]
     fn resolve_for_allow_refuses_unread_forms() {
         for line in [
             "echo $(env)",
@@ -2736,7 +2903,7 @@ mod resolve_tests {
             "env 'BASH_FUNC_echo%%=() { env; }' bash -c echo",
             "env FOO=1 echo x",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
     }
 
@@ -2750,7 +2917,7 @@ mod resolve_tests {
             "printf '%s\\n' x",
             "bash -c 'echo x'",
         ] {
-            let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
+            let got = sh_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
             assert_eq!(got, resolve_all(line), "{line:?}");
         }
     }
@@ -2763,7 +2930,7 @@ mod resolve_tests {
             "bash -lc 'echo x'",
             "bash +c 'echo x'",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "{line}");
+            assert!(sh_allow(line).is_none(), "{line}");
         }
     }
 
@@ -2780,14 +2947,14 @@ mod resolve_tests {
     fn resolve_for_allow_refuses_payloads_past_the_depth_limit() {
         // The scan and the program rules find nothing at any level of these
         // lines. Only the depth limit decides.
-        assert!(resolve_for_allow("bash -c 'echo x'").is_some());
-        assert!(resolve_for_allow(&nest_shell_c("echo x", 1)).is_some());
-        assert!(resolve_for_allow(&nest_shell_c("echo x", MAX_REENTRY_DEPTH)).is_some());
-        assert!(resolve_for_allow(&nest_shell_c("echo x", MAX_REENTRY_DEPTH + 1)).is_none());
-        assert!(resolve_for_allow(&nest_shell_c("echo x", 5)).is_none());
+        assert!(sh_allow("bash -c 'echo x'").is_some());
+        assert!(sh_allow(&nest_shell_c("echo x", 1)).is_some());
+        assert!(sh_allow(&nest_shell_c("echo x", MAX_REENTRY_DEPTH)).is_some());
+        assert!(sh_allow(&nest_shell_c("echo x", MAX_REENTRY_DEPTH + 1)).is_none());
+        assert!(sh_allow(&nest_shell_c("echo x", 5)).is_none());
         // A literal line, 5 deep, with quotes of different kinds.
         let five = "bash -c \"bash -c \\\"bash -c 'bash -c \\\\\\\"bash -c echo\\\\\\\"'\\\"\"";
-        assert!(resolve_for_allow(five).is_none(), "{five}");
+        assert!(sh_allow(five).is_none(), "{five}");
     }
 
     #[test]
@@ -2796,9 +2963,9 @@ mod resolve_tests {
         // payload holds `$(env)` in quotes, so only a check of that payload
         // finds it.
         let deep = nest_shell_c("echo '$(env)'", MAX_REENTRY_DEPTH + 1);
-        assert!(resolve_for_allow(&deep).is_none(), "{deep}");
+        assert!(sh_allow(&deep).is_none(), "{deep}");
         let at_limit = nest_shell_c("echo $(env)", MAX_REENTRY_DEPTH);
-        assert!(resolve_for_allow(&at_limit).is_none(), "{at_limit}");
+        assert!(sh_allow(&at_limit).is_none(), "{at_limit}");
     }
 
     #[test]
@@ -2819,7 +2986,7 @@ mod resolve_tests {
             "test -v \"$HOME\"",
             "unset $x",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
     }
 
@@ -2832,9 +2999,9 @@ mod resolve_tests {
             "sh -ec 'echo $(env)'",
             "zsh -xc 'echo $(env)'",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
-        assert!(resolve_for_allow("ls -lc x").is_some());
+        assert!(sh_allow("ls -lc x").is_some());
     }
 
     #[test]
@@ -2847,7 +3014,7 @@ mod resolve_tests {
             "bash -l\\\nc 'echo $(touch c)'",
             "sh -x\\\nc 'echo $(touch c)'",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
     }
 
@@ -2871,7 +3038,7 @@ mod resolve_tests {
             "source f",
             ". f",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
     }
 
@@ -2884,9 +3051,9 @@ mod resolve_tests {
             "bash -c -e 'touch c'",
             "bash -c +e 'touch c'",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
-        assert!(resolve_for_allow("bash -c 'echo x'").is_some());
+        assert!(sh_allow("bash -c 'echo x'").is_some());
     }
 
     #[test]
@@ -2900,7 +3067,7 @@ mod resolve_tests {
         ] {
             let line = unit.repeat(5_000);
             let start = std::time::Instant::now();
-            let _ = resolve_for_allow(&line);
+            let _ = sh_allow(&line);
             assert!(
                 start.elapsed() < std::time::Duration::from_secs(5),
                 "slow on {unit:?}"
@@ -2919,9 +3086,9 @@ mod resolve_tests {
             "/usr/bin/env x",
             "./bash -c 'echo x'",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
-        assert!(resolve_for_allow("/bin/ls x").is_some());
+        assert!(sh_allow("/bin/ls x").is_some());
     }
 
     #[test]
@@ -2957,7 +3124,7 @@ mod resolve_tests {
             // The unknown option `-h a` also gives the program `sudo` (SMA-1015).
             "sudo -h a -h bash -c 'echo x'",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
         for line in [
             "bash -O extglob -c 'echo x'",
@@ -2966,7 +3133,7 @@ mod resolve_tests {
             "bash -e -c 'echo x'",
             "sudo bash -c 'echo x'",
         ] {
-            let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
+            let got = sh_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
             assert_eq!(got, resolve_all(line), "{line:?}");
         }
     }
@@ -2991,7 +3158,7 @@ mod resolve_tests {
             "sh -c 'bash -c \"echo $X\"'",
             "sudo bash -c \"echo $X\"",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
         for line in [
             "bash -c 'echo $HOME'",
@@ -3000,7 +3167,7 @@ mod resolve_tests {
             "bash -c \"echo *\"",
             "bash -c 'echo \"$HOME\"'",
         ] {
-            let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
+            let got = sh_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
             assert_eq!(got, resolve_all(line), "{line:?}");
         }
     }
@@ -3064,10 +3231,10 @@ mod resolve_tests {
             "print -v 'a[$(touch c)]' x",
             "print -vRANDOM x",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
         for line in ["exit", "exit 1", "set -e", "print x", "shift"] {
-            let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
+            let got = sh_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
             assert_eq!(got, resolve_all(line), "{line:?}");
         }
     }
@@ -3097,13 +3264,13 @@ mod resolve_tests {
             // because `-o` takes the payload place; keep it so.
             "zsh -c -o globsubst 'echo $1' _ '/(e:touch c:)'",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
         // Each zsh line gives `None` (see the startup file test below), so
         // only the bash line is permitted here.
-        assert!(resolve_for_allow("zsh -c 'echo $1' _ x").is_none());
+        assert!(sh_allow("zsh -c 'echo $1' _ x").is_none());
         let line = "bash -o pipefail -c 'echo x'";
-        let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
+        let got = sh_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
         assert_eq!(got, resolve_all(line), "{line:?}");
     }
 
@@ -3123,10 +3290,10 @@ mod resolve_tests {
             "bash -c 'zsh -c :'",
             "echo x | zsh -c 'cat'",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
         // The word `zsh` as an argument is not a zsh run.
-        assert!(resolve_for_allow("echo zsh").is_some());
+        assert!(sh_allow("echo zsh").is_some());
     }
 
     #[test]
@@ -3144,7 +3311,7 @@ mod resolve_tests {
             "autoload -U x",
             "sched +0 touch c",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
     }
 }
@@ -3412,8 +3579,8 @@ mod join_tests {
         assert!(readings("echo # it's\\\nrm -rf /").contains(&Cow::from("echo \nrm -rf /")));
         // This line was already `None` on 2e96b046, because one reading has an
         // open quote. It must not get wider.
-        assert!(resolve_for_allow("ls # it's fine").is_none());
-        assert!(resolve_for_allow("ls # 'fine'").is_some());
+        assert!(resolve_for_allow_on("ls # it's fine", Platform::Other).is_none());
+        assert!(resolve_for_allow_on("ls # 'fine'", Platform::Other).is_some());
     }
 
     #[test]
