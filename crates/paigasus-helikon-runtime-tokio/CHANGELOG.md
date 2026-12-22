@@ -25,9 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - After a cancel or at the deadline, the runner now stores the events that the
   agent yields with no wait. A terminal event among them wins over the cancel
   or the timeout.
-- The runner takes at most 4096 events after a cancel or at the deadline.
-  Then it ends the run with the cancel or the timeout. So an agent that stays
-  ready after its token fires cannot keep the run from its end.
+- The runner takes at most 4096 events after it takes the cancel or the
+  deadline branch. Then it ends the run with the cancel or the timeout. The
+  runner still polls the agent stream first. A stream that stays ready can
+  delay that branch, as before.
 
 ## [0.4.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-tokio-v0.4.7...paigasus-helikon-runtime-tokio-v0.4.8) - 2026-12-19
 

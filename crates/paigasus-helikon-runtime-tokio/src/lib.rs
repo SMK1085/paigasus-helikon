@@ -63,7 +63,9 @@ const MAX_DRAIN_EVENTS: usize = 4096;
 /// that ends naturally commits nothing and the handle stays `None`. A stream
 /// that ends after the agent token fired commits `Cancelled`. A terminal event
 /// among the drained events wins over the interrupt in the caller
-/// (`effective_interrupt`). The drain takes at most `MAX_DRAIN_EVENTS` events
+/// (`effective_interrupt`). The select polls the agent stream first, so a
+/// stream that stays ready can delay the cancel or deadline branch. After the
+/// runner takes that branch, the drain takes at most `MAX_DRAIN_EVENTS` events
 /// and then ends the stream with the committed interrupt.
 fn controlled(
     mut stream: BoxStream<'static, AgentEvent>,
@@ -129,7 +131,8 @@ fn controlled(
         // for example the flush of a `ParallelAgent`. Stop at the first poll
         // that is not ready: the stream is then dropped.
         // Take at most `MAX_DRAIN_EVENTS`, so an agent that stays ready cannot
-        // keep the run from its end. The committed interrupt stays.
+        // keep this drain from its end. The committed interrupt stays. The
+        // cap does not apply before the interrupt branch is taken.
         if drain {
             let mut drained = 0usize;
             while let ReadyNow::Item(ev) = ready_now::poll_ready_now(&mut stream) {
@@ -302,8 +305,9 @@ fn lost_write(slot: &SessionWriteSlot, e: SessionError) -> AgentEvent {
 /// timeout. A cancel from inside the run, for example from a hook, still fires
 /// the caller's token. After a cancel or at the deadline, the runner stores the
 /// events that the agent yields with no wait. A terminal event among them wins
-/// over the cancel or the timeout. The runner takes at most 4096 such events,
-/// so an agent that stays ready cannot keep the run from its end.
+/// over the cancel or the timeout. After the runner takes the cancel or
+/// deadline branch, it takes at most 4096 such events. A stream that stays
+/// ready can still delay that branch, as before.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TokioRunner;
 
