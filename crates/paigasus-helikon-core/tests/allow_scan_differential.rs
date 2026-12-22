@@ -363,6 +363,15 @@ const NEEDS: &[(&str, Needs)] = &[
         r"printf -vRANDOM 'a\x5b\x24\x28touch c\x29]'",
         Needs::Bash(5, 1),
     ),
+    // A nested shell that a host can lack. Linux CI has no zsh.
+    (
+        "printf 'touch c' > .zshenv; ZDOTDIR=. zsh -c :",
+        Needs::Shell("zsh"),
+    ),
+    (
+        "printf 'touch c' > .profile; HOME=. dash -l -c :",
+        Needs::Shell("dash"),
+    ),
 ];
 
 /// The plain tokens of the generated lines.
