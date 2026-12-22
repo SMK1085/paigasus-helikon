@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01Lrg6ku1CBDNeYmBoqt1fVa",
+  "agent_id": "a59f150ff7879add8",
+  "subagent_type": "feature-factory:spec-challenger",
+  "task_description": "Challenge the SMA-997 spec",
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 245143,
+    "cache_read_tokens": 1093653,
+    "output_tokens": 47340,
+    "api_call_count": 8
+  },
+  "started_at": "2026-12-22T19:48:25.360387+01:00",
+  "completed_at": "2026-12-22T19:55:04.960427+01:00"
+}
