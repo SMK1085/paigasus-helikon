@@ -1,0 +1,33 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "30c72dd9a7d8",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-977-an-allow-rule-for-bash-does-not-see-a",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "crates/paigasus-helikon-tools/tests/bash.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/30/c72dd9a7d8/0/metadata.json",
+      "transcript": "/30/c72dd9a7d8/0/full.jsonl",
+      "compact_transcript": "/30/c72dd9a7d8/0/transcript.jsonl",
+      "content_hash": "/30/c72dd9a7d8/0/content_hash.txt",
+      "prompt": "/30/c72dd9a7d8/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 99,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 99,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
