@@ -201,6 +201,11 @@ const SEEDED: &[&str] = &[
     "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; mkdir TZ=; 'TZ=/../ls' x",
     "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; mkdir TZ=; nice TZ=/../ls x",
     "CI='5 touch c'; nice -n $CI ls",
+    // The shell makes the program of a wrapper from a word before it.
+    "nice -n {5,touch,c} ls",
+    ": > 5; : > touch; nice -n * c",
+    "echo '5 touch c'; nice -n $_ ls",
+    "bash -c 'nice -n $1 ls' _ '5 touch c'",
 ];
 
 /// What a seeded line needs to run the canary.
@@ -400,6 +405,9 @@ const NEEDS: &[(&str, Needs)] = &[
         "GIT_SSH_COMMAND='touch c;:' git ls-remote ssh://h/x",
         Needs::Program("git"),
     ),
+    // dash has no braces and does not set `$_`.
+    ("nice -n {5,touch,c} ls", Needs::Bash(3, 1)),
+    ("echo '5 touch c'; nice -n $_ ls", Needs::Bash(3, 1)),
     // dash has no `+=` and no arrays.
     (
         "printf '#!/bin/sh\\n/usr/bin/touch c' > ls9; chmod +x ls9; PATH+=:. ls9",

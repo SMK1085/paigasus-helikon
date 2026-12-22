@@ -407,9 +407,24 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 /// It gives `None` for a line that sets a variable, as in `PATH=. ls` or `X=1`,
 /// because a variable can change the program that runs. Only some names are
 /// safe: `LANG`, most `LC_*` names, `TZ`, `CI`, `RUST_LOG`, `RUST_BACKTRACE`
-/// and some names for colors and for Python output. A blank in the value of a
-/// safe name gives `None` too, and so does a `/`, `$` or `~` in a locale value.
-/// An argument such as `CC=gcc` in `make CC=gcc` sets no variable of the shell.
+/// and some names for colors and for Python output. An argument such as `CC=gcc`
+/// in `make CC=gcc` sets no variable of the shell. Some assignments to a safe name
+/// also give `None`:
+///
+/// - `NAME+=value`;
+/// - a value with a blank, as in `RUST_LOG='a b' ls`;
+/// - a locale value (`LANG`, `LC_*`) with a `/`, `$` or `~`;
+/// - a word after a wrapper, or a word with a quote in its name, when it has a
+///   `/`, `~`, `$`, `*`, `?`, `[` or `{`. The system can run such a word as a
+///   program. So `sudo TZ=Europe/Berlin date` gives `None`, and
+///   `TZ=Europe/Berlin date` does not.
+///
+/// The function also gives `None` when the shell can expand a word between a
+/// wrapper and its program, because the expansion can give another program. For
+/// example, `nice -n {5,x} ls` runs `x`. This applies to a `$` or a backtick
+/// outside single quotes, a glob without quotes, and a brace with a `,` or a `..`
+/// without quotes. So `timeout "$T" ls` gives `None`, and `timeout 5 ls *.rs` does
+/// not.
 ///
 /// The function also gives `None` for a shell (`bash`, `sh`, `dash` or `zsh`)
 /// that has no `-c` payload, because the shell then reads a script file or
@@ -820,16 +835,15 @@ pub(crate) struct GuardCommand {
     shell_texts: Vec<String>,
     /// The index of the program in the words of the segment without the redirect
     /// targets, as in [`SegmentReading::words`]. `None` when the program is a part
-    /// of a word, or when there is no program.
-    // Only the tests read it now. The program rules of the allow check use it.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// of a word, or when there is no program. Only the allow check reads it, so a
+    /// wrapper that [`Names::Base`] finds in a path has `None`.
     word: Option<usize>,
 }
 
 /// One segment, or one dash part, of one reading of the text.
 struct SegmentReading<'t> {
     /// The source text.
-    // Only the tests read this and `words` now, as `GuardCommand::word`.
+    // Only the tests read this and `words` now.
     #[cfg_attr(not(test), allow(dead_code))]
     text: &'t str,
     /// The words without quotes. Empty words stay. Redirect targets are not there.
@@ -842,6 +856,12 @@ struct SegmentReading<'t> {
     /// with a quote or a `\` before its value, and each word after a wrapper,
     /// because only `env` and `sudo` read an assignment.
     program_like: Vec<String>,
+    /// The source text of each word from the first wrapper to the last program.
+    /// The two are not in the list, and redirect targets are not there. When no
+    /// program comes after the last wrapper, the list has all the words after the
+    /// first wrapper. When a program is a part of a word, the only item is the
+    /// text of the segment.
+    wrapper_words: Vec<&'t str>,
     entries: Vec<GuardCommand>,
 }
 
@@ -952,8 +972,33 @@ fn segment_reading(text: &str) -> SegmentReading<'_> {
         assignments: before.clone().chain(after.clone()).map(texts).collect(),
         program_like: program_like.map(texts).collect(),
         words: read.words.iter().map(texts).collect(),
+        wrapper_words: wrapper_words(text, &read),
         entries: read.entries,
     }
+}
+
+/// See [`SegmentReading::wrapper_words`]. `read` is the reading of `text`.
+fn wrapper_words<'t>(text: &'t str, read: &SegmentParts) -> Vec<&'t str> {
+    let has_wrapper = read
+        .words
+        .get(read.first)
+        .is_some_and(|w| is_wrapper(&w.text));
+    if !has_wrapper {
+        return Vec::new();
+    }
+    let programs: Option<Vec<usize>> = read.entries.iter().map(|e| e.word).collect();
+    let Some(last) = programs.and_then(|p| p.into_iter().max()) else {
+        return vec![text];
+    };
+    let end = if is_wrapper(&read.words[last].text) {
+        read.words.len()
+    } else {
+        last
+    };
+    read.words[read.first + 1..end]
+        .iter()
+        .map(|w| &text[w.start..w.end])
+        .collect()
 }
 
 fn resolve_into(command: &str, depth: usize, out: &mut Vec<GuardCommand>) {
@@ -1416,11 +1461,8 @@ fn read_segment(segment: &str, names: Names) -> SegmentParts {
             }
         }
         let (args, arg_candidates) = args.into_iter().unzip();
-        // A program that is a part of a word is not equal to the word. The walk
-        // gives a wrapper by its name, and the word can be a path of it.
-        let is_word = r.tail.is_none()
-            && r.parts_after == 0
-            && (texts[r.at] == r.program || names.wrapper(texts[r.at]) == Some(r.program.as_str()));
+        // A program that is a part of a word is not equal to the word.
+        let is_word = texts[r.at] == r.program;
         out.push(GuardCommand {
             command: ResolvedCommand {
                 program: r.program,
@@ -2017,6 +2059,7 @@ mod resolve_tests {
             ("nice 5 ls", &[("5", Some(1)), ("ls", Some(2))]),
             (">f", &[("", None)]),
             ("env -S 'ls x' y", &[("ls", None), ("y", Some(3))]),
+            ("env -Sls y", &[("ls", None), ("y", Some(2))]),
         ];
         for (segment, want) in cases {
             let read = segment_reading(segment);
@@ -2032,8 +2075,23 @@ mod resolve_tests {
                 }
             }
         }
-        let (all, _) = resolve_readings("/usr/bin/sudo -s", Names::Base);
-        assert_eq!(all[0].word, Some(0));
+    }
+
+    #[test]
+    fn wrapper_words_are_the_words_before_the_last_program() {
+        let cases: &[(&str, &[&str])] = &[
+            ("ls 'a' b", &[]),
+            ("TZ=UTC ls a", &[]),
+            ("TZ=$x nice -n '5' >$f ls *", &["-n", "'5'"]),
+            ("sudo -h a ls *", &["-h", "a"]),
+            ("timeout 5 nice ls *", &["5", "nice"]),
+            ("timeout 5 nice -n $x", &["5", "nice", "-n", "$x"]),
+            ("nice", &[]),
+            ("env -S 'ls x' $y", &["env -S 'ls x' $y"]),
+        ];
+        for (segment, want) in cases {
+            assert_eq!(segment_reading(segment).wrapper_words, *want, "{segment}");
+        }
     }
 
     #[test]

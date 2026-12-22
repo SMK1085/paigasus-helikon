@@ -287,6 +287,22 @@ a `,` or `..` later in the same word. We ran
 `git add *.rs` asks, because a file name can start with `-`. Do not use
 `has_outer_expansion` for this: it reports `~` and each `{`.
 
+**Words before the program of a wrapper (SMA-1002).** The shell can make another program
+from a word between a wrapper and its program. We ran `nice -n {5,x} ls`,
+`nice -n * ls` with the files `5` and `x`, `echo '5 x'; nice -n $_ ls` and
+`bash -c 'nice -n $1 ls' _ '5 x'`, and each ran `x`. So a segment (or a dash part) is a hit
+when such a word can make an option. Only this term applies, and only to these words:
+
+- The words go from the first wrapper to the last possible program. When no program comes
+  after the last wrapper, all the words after the first wrapper count. When a program is a
+  part of a word, the whole segment counts.
+- The program, the words after it, an assignment before the wrapper and a redirect target
+  do not count. So `timeout 5 ls *.rs` and `nice ls $x` still match.
+- `timeout $T ls` and `timeout "$T" ls` ask.
+- The other glob forms of zsh need no rule. A `(` is an unread form. `nice -n =x ls`,
+  `nice -n 5# ls` and `nice -n <5-6> ls` did not run `x`. `nice -n ^ls ls` ran `x` only with
+  `extendedglob`, which is off by default. This is a named limit.
+
 **5a. Variable assignments (SMA-1002).** An assignment word before the program, or in
 a segment with no program, is a hit when its name is not on the safe list:
 
@@ -303,6 +319,19 @@ a segment with no program, is a hit when its name is not on the safe list:
 - An argument such as `dd if=x`, `make CC=gcc` or `echo a=b` is not an assignment here.
   The present rule for sink names still reads each word.
 - The rule applies to each `-c` payload too.
+- `NAME+=value` is a hit for each name. bash and zsh read it as an assignment, and we ran
+  `PATH+=:. ls9`.
+- A blank in the value of a safe name is a hit, because an expansion without quotes splits
+  the value. So `RUST_LOG='a b' ls` asks. A `~` at each place of a locale value is a hit,
+  because the shell also expands it after a `:`.
+- The system can run an assignment word as a program: a word with a quote in its name, as
+  `'TZ=/../x' ls`, and a word after a wrapper that reads no assignments, as
+  `nice TZ=/../x ls`. We ran both with a directory `TZ=`. Such a word is a hit when it has a
+  `/`, `~`, `$`, `*`, `?`, `[` or `{`. The rule does not look at the wrapper, so
+  `sudo TZ=Europe/Berlin date` asks. An assignment in the place of the duration of
+  `timeout`, as `timeout TZ=UTC ls`, is a hit too.
+- The parser reads `<&0 x` as the program `0`. The rules of this section also read the text
+  after the descriptor. So `<&0 PATH=. ls` is a hit.
 - `FOO=1 make`, `X=1` and `HOME=.; git status` now ask. This also closes the open point
   of SMA-977 that an allow list accepts a line with no program.
 
