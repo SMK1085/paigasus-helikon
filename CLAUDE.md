@@ -138,7 +138,7 @@ Hooks are managed via `cargo-husky` (user-hooks mode) and live in `.cargo-husky/
 Three rules here are easy to get wrong, and each has already cost a debugging session:
 
 - **The re-install silently does nothing inside a git worktree** — cargo-husky searches for a `.git` *directory* and a worktree's is a file, so it installs nothing and the old hook keeps running. Run the re-install from the **main checkout**, and verify with `grep` against the installed copy rather than assuming.
-- **Never hand-copy a hook onto `.git/hooks/<name>`** — on this machine the Entire CLI owns `pre-push` and chains to `.git/hooks/pre-push.pre-entire`, which is where the cargo-husky hook actually lives. Check for a `.pre-entire` sibling first and install into that slot.
+- **Never hand-copy a hook onto `.git/hooks/<name>`** — on this machine the Entire CLI owns `pre-push` and chains to `.git/hooks/pre-push.pre-entire`. The cargo-husky hook is at the end of that chain. Follow the chain to its end first and install into that slot. A push without clippy output means that the chain is broken; the runbook has a test command.
 - **The convco baseline must be a merge-base, not a branch tip** — `convco check A..B` silently falls back to walking the entire history when `A` is not an ancestor of `B`, rejecting correct branches with failures the author did not write.
 
 Mechanics and the SMA-547 postmortem: `docs/runbooks/local-hooks.md`.

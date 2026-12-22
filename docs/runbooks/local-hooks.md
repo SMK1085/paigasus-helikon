@@ -1,7 +1,7 @@
 # Local Git Hooks Reference
 
 > **Scope:** cargo-husky hook installation mechanics, the git-worktree silent-failure
-> mode, hook-manager chaining, and the convco merge-base fix (SMA-547).
+> mode, hook-manager chaining, the broken pre-push chain of December 2026, and the convco merge-base fix (SMA-547).
 > This runbook is **not** linked from the public mdBook — it lives standalone under
 > `docs/runbooks/` to avoid linkcheck coupling. It holds the *rationale and incident
 > history*; the operative rules stay in `CLAUDE.md`.
@@ -16,7 +16,32 @@ Hooks are managed via `cargo-husky` (user-hooks mode) and live in `.cargo-husky/
 
 ## Do not hand-copy a hook
 
-**Do not hand-copy a hook onto `.git/hooks/<name>`.** On this machine the Entire CLI owns `.git/hooks/pre-push`: its wrapper pushes session logs, then chains to the previous hook at `.git/hooks/pre-push.pre-entire`, which is where the cargo-husky hook actually lives. Overwriting `pre-push` silently destroys the Entire integration while still appearing to work, because the cargo-husky body runs either way. Check for a `.pre-entire` sibling first and install into that slot, preserving cargo-husky's three-line `# This hook was set by cargo-husky` banner. Any hook manager that chains this way (Entire, lefthook, pre-commit) has the same shape.
+**Do not hand-copy a hook onto `.git/hooks/<name>`.** On this machine the Entire CLI owns `.git/hooks/pre-push`: its wrapper pushes session logs, then chains to the previous hook at `.git/hooks/pre-push.pre-entire`. The cargo-husky hook is at the end of that chain (see the next section). Overwriting `pre-push` silently destroys the Entire integration while still appearing to work, because the cargo-husky body runs either way. Follow the chain to its end first and install into that slot, preserving cargo-husky's three-line `# This hook was set by cargo-husky` banner. Any hook manager that chains this way (Entire, lefthook, pre-commit) has the same shape.
+
+## The pre-push chain can break without an error
+
+The Entire CLI and its brain plugin each install a `pre-push` hook. The chain on this machine has three files in `.git/hooks/`:
+
+1. `pre-push`: the Entire CLI hook. It runs `pre-push.pre-entire`.
+2. `pre-push.pre-entire`: the brain hook. It runs `"$0.pre-entire-brain"`, so the name of the next file depends on its own file name.
+3. `pre-push.pre-entire.pre-entire-brain`: the cargo-husky hook, which runs convco, fmt and clippy.
+
+**If a file in the chain gets a new name, the next hook does not run, and there is no error.** This occurred on 2026-12-15, when the Entire hooks were installed again. The cargo-husky hook stayed only as `pre-push.pre-entire.20261215T231520Z`, and no hook runs a file with that name. Until 2026-12-22, a push ran no local check. A clippy error reached CI on PR #516 in this way.
+
+A push of a branch that prints no clippy output is a sign of a broken chain. This command tests the chain from the second file, without a push:
+
+```bash
+HOOKS="$(git rev-parse --git-common-dir)/hooks"
+echo "refs/heads/x $(git rev-parse HEAD) refs/heads/x 0000000000000000000000000000000000000000" |
+  "$HOOKS/pre-push.pre-entire" origin url
+```
+
+It must print clippy output. If it prints nothing, the cargo-husky hook did not run:
+
+1. Find the cargo-husky hook: `grep -l "cargo clippy" "$HOOKS"/pre-push*`.
+2. Read each hook in the chain to find the file name that it runs next.
+3. Copy the cargo-husky hook to the name that the last hook runs. Do not change the other hooks.
+4. Run the test again.
 
 ## The convco baseline must be a merge-base
 
