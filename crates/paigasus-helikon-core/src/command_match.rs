@@ -590,13 +590,23 @@ fn text_shell_reads_a_file_first(text: &str) -> bool {
         .split_ascii_whitespace()
         .map(without_quote_chars)
         .collect();
+    // A scan from word `k` ends at word `end` (the `-c` word) or at the end of
+    // the words. A word before `end` that an earlier scan read, as an option or
+    // as an option value, would start a scan in the same state as the earlier
+    // scan has at the next word. That scan cannot give a hit, so the check
+    // skips it. This keeps the work linear.
+    let mut skip_until = 0;
     for (k, word) in words.iter().enumerate() {
+        if k < skip_until {
+            continue;
+        }
         let base = word.rsplit('/').next().unwrap_or(word);
         if !SHELLS.contains(&base) {
             continue;
         }
-        let mut it = words[k + 1..].iter().map(String::as_str);
-        while let Some(w) = it.next() {
+        let mut it = words[k + 1..].iter().map(String::as_str).enumerate();
+        skip_until = words.len();
+        while let Some((i, w)) = it.next() {
             if w == "--" {
                 return true;
             }
@@ -612,6 +622,7 @@ fn text_shell_reads_a_file_first(text: &str) -> bool {
                     return true;
                 }
                 if cluster.contains('c') {
+                    skip_until = k + 1 + i;
                     break;
                 }
                 continue;
@@ -1973,6 +1984,18 @@ mod resolve_tests {
             .map(|g| g.arg_candidates.len() + g.extra_candidates.len())
             .sum();
         assert!(total <= 8 * 100_000, "{total}");
+    }
+
+    #[test]
+    fn many_shell_option_values_stay_linear() {
+        let line = format!("{}bash -c 'echo x'", "bash -o ".repeat(50_000));
+        let start = std::time::Instant::now();
+        assert!(!text_shell_reads_a_file_first(&line));
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "slow: {:?}",
+            start.elapsed()
+        );
     }
 
     #[test]
