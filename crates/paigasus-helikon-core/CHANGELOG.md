@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `AllowRule::bash_command` rule also does not match a line with a shell when the outer shell can expand the payload, for example `X='$(env)'; bash -c "echo $X"` or `bash -c "$1"`. Before, the rule read only the text of the payload, and the inner shell ran the expanded text.
 - An `AllowRule::bash_command` rule also does not match the zsh forms that evaluate a value as arithmetic or run a command: a parameter flag before a subscript (`$=a[x]`), an assignment to a zsh integer variable such as `SECONDS` or `SHLVL`, an assignment to `NULLCMD` or `READNULLCMD`, and `exit`, `shift`, `break`, `continue`, `return`, `logout` or `bye` with an expansion or a `[`. The same applies to `alias`, `hash`, `repeat` and other words that hide a command, and to an assignment with a `[` in its value.
 - An `AllowRule::bash_command` rule also does not match the zsh forms that read a value as a glob with a qualifier that runs code: `$~x`, a `zsh` with an option word before `-c` (such as `zsh -o globsubst -c …`), `setopt` and `unsetopt`.
+- An `AllowRule::bash_command` rule also does not match a shell that reads a file before its `-c` payload: a lone `-` word (`bash - -c echo`), a login shell (`bash -l -c :`, `bash --login -c :`, `sh -l -c :`) and an assignment to `ZDOTDIR` (`ZDOTDIR=. zsh -c :`).
 
 ### Upgrade notes
 
