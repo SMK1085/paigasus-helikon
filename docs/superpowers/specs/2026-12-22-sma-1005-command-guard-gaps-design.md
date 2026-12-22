@@ -394,8 +394,8 @@ For three programs, only some arguments are a hit:
     `--config`, `--template`, `--upload-pack`, `--receive-pack`,
     `--open-files-in-pager` or `--output`,
   - a word is `--separate-git-dir` or a prefix of it from `--sep`, because it puts the hooks
-    into a directory with another name. `--se` stays permitted, because `git push --se` is
-    `--set-upstream`, or a prefix of one of them with at least one letter. Read
+    into a directory with another name. `--se` is a hit too, except when the subcommand is
+    `push` or `branch`, where it is `--set-upstream`, or a prefix of one of them with at least one letter. Read
     each word, also after a `--`, because a `--` can be an option value. We ran
     `git ls-remote -o -- --upload-pack=… .`, and it ran the other program;
   - a short cluster has an `x` for `rebase`, an `O` for `grep`, or a `c` or `u` for
@@ -429,10 +429,19 @@ For three programs, only some arguments are a hit:
 
   **Limits.** We close the direct forms only. A repository that is prepared in files or with
   a symbolic link runs programs through a permitted `git` line, for example a bare
-  repository in the tree with its own `config` or `hooks`. A redirect is not a word of the
-  line, so `git log > .git/config` is not a hit. `git init --se=g .` is not a hit, and `git`
-  reads it as `--separate-git-dir`. We ran it, then `git mv post-checkout g/hooks/`, and the
-  hook ran. ksh makes two words from `\{,}{a}`, and the rule permits it.
+  repository in the tree with its own `config` or `hooks`. ksh makes two words from `\{,}{a}`, and the rule permits it.
+
+**Output redirects.** For each program, an output redirect (`>`, `>>`, `>|`, `&>`,
+`&>>`, `>&file`, `<>`) is a hit when its target has a `.git` component, by the same test.
+This applies also in a payload, in a dash part and in a segment with no program. So
+`git log > .git/config` and `echo x >> .git/hooks/post-checkout` are hits. We ran
+`git log -1 --format='[core]…' > .git/config; git status`, and it ran the other program. An
+input redirect, as `cat < .git/HEAD`, is not a hit. A target with a `$`, a backtick or a
+glob keeps its result, so `echo x > .git/$x` is not a hit.
+
+**Limit: other redirect targets.** An allow rule does not check other redirect targets. So
+`cd .git; git log --format=… > config` and `echo … > Makefile` stay permitted. This is an
+older design choice. The general question goes to the user.
 
 **5c. `sudo` without a readable command (SMA-1015, part 1).** A line is a hit when
 `sudo` or `doas` is itself a program of the line. This is the case for `sudo -s`,

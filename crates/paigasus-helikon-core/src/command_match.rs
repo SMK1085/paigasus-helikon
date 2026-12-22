@@ -441,6 +441,9 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 ///   have, `--output`, `--git-dir`, `--work-tree`, `--separate-git-dir`, and a
 ///   word that names a path with a `.git` component.
 ///
+/// An output redirect into a path with a `.git` component gives `None` too, for
+/// each program. The function checks no other redirect target.
+///
 /// For these three, a segment from which the shell can make an option, such as
 /// `git add *.rs` or `find . $x`, also gives `None`.
 ///

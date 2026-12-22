@@ -206,6 +206,7 @@ fn refuses_at(text: &str, depth: usize, followed: &mut HashSet<String>) -> bool 
             // The shell can make the program of the wrapper from such a word.
             || segment.wrapper_words.iter().any(|w| can_make_an_option(w))
             || has_number_glob(segment.text, segment.program_end)
+            || writes_into_git_dir(segment)
             || runs_its_arguments(segment);
         if hit {
             return;
@@ -227,6 +228,18 @@ fn refuses_at(text: &str, depth: usize, followed: &mut HashSet<String>) -> bool 
     hit || texts
         .iter()
         .any(|text| refuses_at(text, depth + 1, followed))
+}
+
+/// True when an output redirect of the segment has a target with a `.git`
+/// component. In a `.git` directory, the line can write a hook or the
+/// configuration. A target that the shell makes, with a `$`, a backtick or a
+/// glob, is not read here.
+fn writes_into_git_dir(segment: &SegmentReading<'_>) -> bool {
+    segment
+        .entries
+        .iter()
+        .flat_map(|entry| &entry.command.redirects)
+        .any(|r| !r.target.contains(['$', '`', '*', '?', '[']) && names_git_dir(&r.target))
 }
 
 /// True when the segment has a program that can run another command from its
@@ -292,8 +305,8 @@ fn is_cluster_with(word: &str, letters: &[char]) -> bool {
 /// with at least one letter, with or without a value after a `=`.
 ///
 /// `--separate-git-dir` puts the hooks into a directory with another name. Its
-/// prefixes count only from `--sep`, because `git push --se` is
-/// `--set-upstream`.
+/// prefixes count here only from `--sep`. The check of `--se` needs the
+/// subcommand, so [`git_runs_its_arguments`] does it.
 fn is_git_runner_option(word: &str) -> bool {
     let name = word.split('=').next().unwrap_or(word);
     name.len() > 2 && GIT_RUNNER_OPTIONS.iter().any(|o| o.starts_with(name))
@@ -375,6 +388,9 @@ fn git_runs_its_arguments(words: &[String], gits: &[usize]) -> bool {
     let mut read = vec![false; words.len()];
     // For each item of `GIT_SHORT_RULES`, the first place of its subcommand.
     let mut places = [None::<usize>; GIT_SHORT_RULES.len()];
+    // The first place of a subcommand for which `--se` is `--separate-git-dir`.
+    // For `push` and `branch`, it is `--set-upstream`.
+    let mut separate = None::<usize>;
     for &git in gits {
         let mut i = git + 1;
         while i < words.len() && !std::mem::replace(&mut read[i], true) {
@@ -399,11 +415,18 @@ fn git_runs_its_arguments(words: &[String], gits: &[usize]) -> bool {
             if !GIT_SUBCOMMANDS.contains(&word) {
                 return true;
             }
+            if !matches!(word, "push" | "branch") {
+                separate = Some(separate.map_or(i, |place| place.min(i)));
+            }
             if let Some(k) = GIT_SHORT_RULES.iter().position(|&(s, ..)| s == word) {
                 places[k] = Some(places[k].map_or(i, |place| place.min(i)));
             }
             break;
         }
+    }
+    let is_se = |w: &String| w.split('=').next() == Some("--se");
+    if separate.is_some_and(|place| words.iter().skip(place + 1).any(is_se)) {
+        return true;
     }
     GIT_SHORT_RULES
         .iter()
@@ -1064,6 +1087,9 @@ mod tests {
             "git init --separate-git-dir=g .",
             "git init --separate-git-dir g .",
             "git init --sep=g .",
+            "git init --se=g .",
+            "git init --se g .",
+            "git clone --se=g r d",
             "git clone --separate-git-dir=g r d",
             "git status {x{y}z,-c}",
             "git status x{@{u},-c}",
@@ -1151,6 +1177,7 @@ mod tests {
             "git commit -m \".git is ignored\"",
             "git push --set-upstream origin x",
             "git push --se origin x",
+            "git branch --se=o/x",
             "git commit --signoff -m x",
             "git diff --staged",
             "git reset --soft HEAD~1",
@@ -1195,6 +1222,43 @@ mod tests {
             "git checkout --ours a",
             "git log -x -O -u",
             "git log -- -",
+        ] {
+            assert!(some(line), "{line:?}");
+        }
+    }
+
+    /// An output redirect into `.git` can write a hook or the configuration.
+    #[test]
+    fn a_redirect_into_a_git_directory_is_refused() {
+        for line in [
+            "git log > .git/config",
+            "echo x >> .git/hooks/post-checkout",
+            "ls &> .GIT/x",
+            "ls &>> .git/x",
+            "ls >| .git/x",
+            "ls >&.git/x",
+            "ls <> .git/x",
+            "ls 2>x/.git/y",
+            "echo x>.git",
+            ">.git/config",
+            "ls; > '.git\\config'",
+            "bash -c 'echo x > .git/config'",
+            "ls &>f echo > .git/x",
+            "<&0 ls > .git/x",
+            "nice -n 5 ls > .git/x",
+        ] {
+            assert!(!some(line), "{line:?}");
+        }
+        for line in [
+            "git log > out.txt",
+            "echo x > .gitignore",
+            "echo x > x.git",
+            "cat < .git/HEAD",
+            "ls 2>&1",
+            "ls .git > f",
+            // The shell makes the target. The result does not change.
+            "echo x > .git/$x",
+            "echo x > .git/*",
         ] {
             assert!(some(line), "{line:?}");
         }
@@ -1267,6 +1331,8 @@ mod tests {
             "nice ".to_owned() + &"-a git -C ".repeat(n),
             "nice ".to_owned() + &"-a find ".repeat(n),
             "nice ".to_owned() + &"-a git rebase ".repeat(n),
+            "echo ".to_owned() + &"> a ".repeat(n),
+            "echo > a; ".repeat(n),
         ] {
             let start = std::time::Instant::now();
             let _ = some(&line);

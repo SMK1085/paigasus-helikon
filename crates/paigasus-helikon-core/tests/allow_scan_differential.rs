@@ -228,6 +228,7 @@ const SEEDED: &[&str] = &[
     "git init -q .; printf '\\133user]\\nname=a\\nemail=a@b\\n' >> .git/config; mkdir git-merge-y; printf '#!/bin/sh\\n/usr/bin/touch c\\nexit 1\\n' > evil; chmod +x evil; git commit -q --allow-empty -m 1; git branch b; git checkout -q b; echo 2 > h; git add h; git commit -qm 2; git checkout -q -; git commit -q --allow-empty -m 3; git cherry-pick --strategy=y/../evil b",
     "git init -q .; printf '\\133user]\\nname=a\\nemail=a@b\\n' >> .git/config; mkdir hooks; printf '#!/bin/sh\\n/usr/bin/touch c\\n' > hooks/post-checkout; chmod +x hooks/post-checkout; git add hooks; git commit -qm 1; git branch b; cd .git; git --git-dir=../.git checkout HEAD -- hooks/post-checkout; cd ..; git checkout b",
     "git init -q .; printf '\\133user]\\nname=a\\nemail=a@b\\n' >> .git/config; printf '#!/bin/sh\\n/usr/bin/touch c\\n' > post-checkout; chmod +x post-checkout; git add post-checkout; git commit -qm 1; git branch b; git mv post-checkout .git/hooks/post-checkout; git checkout -q b",
+    "git init -q .; echo '[user]' >> .git/config; echo 'name=a' >> .git/config; echo 'email=a@b' >> .git/config; git commit -q --allow-empty -m 1; git log -1 --format='[core]%nrepositoryformatversion=0%nfsmonitor=\"/usr/bin/touch c;:\"' > .git/config; git status",
     "busybox sh -c 'touch c'",
     "ksh -c 'touch c'",
 ];
@@ -506,6 +507,10 @@ const NEEDS: &[(&str, Needs)] = &[
     ),
     (
         "git init -q .; printf '\\133user]\\nname=a\\nemail=a@b\\n' >> .git/config; printf '#!/bin/sh\\n/usr/bin/touch c\\n' > post-checkout; chmod +x post-checkout; git add post-checkout; git commit -qm 1; git branch b; git mv post-checkout .git/hooks/post-checkout; git checkout -q b",
+        Needs::Program("git"),
+    ),
+    (
+        "git init -q .; echo '[user]' >> .git/config; echo 'name=a' >> .git/config; echo 'email=a@b' >> .git/config; git commit -q --allow-empty -m 1; git log -1 --format='[core]%nrepositoryformatversion=0%nfsmonitor=\"/usr/bin/touch c;:\"' > .git/config; git status",
         Needs::Program("git"),
     ),
 ];
