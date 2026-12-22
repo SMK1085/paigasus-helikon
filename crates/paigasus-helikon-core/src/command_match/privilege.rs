@@ -351,6 +351,8 @@ mod tests {
             assert!(runs_on(line, Platform::Windows), "{line:?}");
         }
         assert!(!runs_on("sudoedit.exe f", Platform::Windows));
+        // The public function reads the line for the host.
+        assert_eq!(runs_privilege_escalation("sudo.exe id"), cfg!(windows));
     }
 
     #[test]
