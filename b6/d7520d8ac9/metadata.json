@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "b6d7520d8ac9",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1005-command-guard-gaps",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "crates/paigasus-helikon-core/src/command_match/shell_options.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/b6/d7520d8ac9/0/metadata.json",
+      "transcript": "/b6/d7520d8ac9/0/full.jsonl",
+      "compact_transcript": "/b6/d7520d8ac9/0/transcript.jsonl",
+      "content_hash": "/b6/d7520d8ac9/0/content_hash.txt",
+      "prompt": "/b6/d7520d8ac9/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 23248,
+    "cache_read_tokens": 1644210,
+    "output_tokens": 7820,
+    "api_call_count": 9,
+    "subagent_tokens": {
+      "input_tokens": 92,
+      "cache_creation_tokens": 882323,
+      "cache_read_tokens": 7446786,
+      "output_tokens": 87194,
+      "api_call_count": 44
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 90,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 2,
+      "credentialed_uri": 0,
+      "entropy": 88,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
