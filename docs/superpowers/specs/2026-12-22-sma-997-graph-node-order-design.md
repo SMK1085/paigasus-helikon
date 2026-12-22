@@ -171,6 +171,12 @@ The recorder does not store deltas. So the flush does not yield them. The
 finished messages hold the same text. A live consumer loses the deltas of the
 waiting nodes, but only after a cancel.
 
+The implementation showed that the flush is not the only place. The token can
+fire while the loop yields a large `out`, or in the same poll as the last result
+of node A. So the graph checks the token for each event at each yield point.
+After a cancel it yields no delta. An event that is not yielded does not reset
+the quiet counter. Else a node that is always ready could hide the cancel.
+
 ### Terminal rule
 
 After the flush, the graph leaves through its normal end (aggregate
@@ -221,7 +227,8 @@ floor do not change. The trace target stays `paigasus::core::workflow`.
   `TokioRunner` already drops a stream that is not ready.
 - A cancel drops a `run(..)` future of a node that is not ready. Today the graph
   waits for it.
-- After a cancel, the flush does not yield the deltas of the waiting nodes.
+- After a cancel, the graph yields no deltas. A direct `run` caller sees this
+  also for the node that holds the floor.
 - A cancel can skip `OnSubagentStop`.
 - `RunResult.last_call_usage` follows the yield order.
 - A graph in a `ParallelAgent` branch can hold the outer floor for longer. It
@@ -347,3 +354,8 @@ Folded in:
   drain and the hook calls become shared parts.
 
 Not folded in: none.
+
+## Changelog (implementation, 2026-12-22)
+
+- The delta rule applies to each yield point and not only to the flush (see
+  "Deltas in the flush"). This is necessary for G5.
