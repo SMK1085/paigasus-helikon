@@ -12,11 +12,6 @@ use std::rc::Rc;
 /// `shell_c_payload` does not.
 pub(super) const MORE_SHELLS: &[&str] = &["ksh", "mksh", "ash", "rbash"];
 
-/// True for a name in `SHELLS` or in `MORE_SHELLS`.
-pub(super) fn is_followed_shell(name: &str) -> bool {
-    super::SHELLS.contains(&name) || MORE_SHELLS.contains(&name)
-}
-
 /// The long options of bash, without the dashes. bash also reads them with one
 /// dash, so `-norc` is not a cluster with a `c`. It does so only before the first
 /// short option word. After one, the same word is a cluster: bash 5.3 runs

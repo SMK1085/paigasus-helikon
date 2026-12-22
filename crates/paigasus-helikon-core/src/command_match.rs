@@ -7,14 +7,16 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 mod exact_value;
+mod privilege;
 mod shell_options;
 mod split_value;
 mod unread_scan;
 mod wrapper_options;
 mod wrapper_walk;
 
-use shell_options::{is_followed_shell, ShellTexts, TextPlace};
-use wrapper_walk::Split;
+pub(crate) use privilege::runs_privilege_escalation;
+use shell_options::{ShellTexts, TextPlace};
+use wrapper_walk::{Names, Split};
 
 /// How `join_continued_lines` reads a `#`.
 #[derive(Clone, Copy, PartialEq)]
@@ -323,7 +325,12 @@ pub fn shell_c_payload(cmd: &ResolvedCommand) -> Option<&str> {
     if !SHELLS.contains(&cmd.program.as_str()) {
         return None;
     }
-    let mut it = cmd.args.iter();
+    c_payload(&cmd.args)
+}
+
+/// The text of the first `-c` word in `args`, the arguments of a shell.
+fn c_payload(args: &[String]) -> Option<&str> {
+    let mut it = args.iter();
     while let Some(a) = it.next() {
         if a == "-c" {
             return it.next().map(String::as_str);
@@ -926,27 +933,34 @@ fn resolve_dash_parts(
     followed: &mut HashSet<String>,
     out: &mut Vec<GuardCommand>,
 ) {
+    for (is_first, text) in dash_texts(segment) {
+        for cmd in resolve_segment(text) {
+            let is_new = if is_first {
+                is_wrapper(&cmd.command.program)
+            } else {
+                cmd.has_program()
+            };
+            if is_new {
+                push_command(cmd, depth, followed, out);
+            }
+        }
+    }
+}
+
+/// The texts that dash runs as commands in `segment`, which has an `&>`: the
+/// part before the first `&>`, with `true`, and the text after each `&>`.
+fn dash_texts(segment: &str) -> Vec<(bool, &str)> {
+    let mut texts = Vec::new();
     let mut ticks = 0; // unquoted backticks in the parts before
     for (k, part) in split_on(segment, AmpRedirect::Operator)
         .into_iter()
         .enumerate()
     {
         let (words, _) = tokenize(part);
-        let cmds: Vec<GuardCommand> = if k == 0 {
-            resolve_segment(part)
-                .into_iter()
-                .filter(|c| is_wrapper(&c.command.program))
-                .collect()
-        } else {
-            dash_command(part, &words, ticks % 2 == 1)
-                .map(resolve_segment)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(GuardCommand::has_program)
-                .collect()
-        };
-        for cmd in cmds {
-            push_command(cmd, depth, followed, out);
+        if k == 0 {
+            texts.push((true, part));
+        } else if let Some(text) = dash_command(part, &words, ticks % 2 == 1) {
+            texts.push((false, text));
         }
         ticks += words
             .iter()
@@ -954,6 +968,7 @@ fn resolve_dash_parts(
             .filter(|&&m| part.as_bytes()[m] == b'`')
             .count();
     }
+    texts
 }
 
 /// The text of `part` that dash runs as a command. `part` starts at the `>` of
@@ -1023,7 +1038,10 @@ pub(crate) fn wrapper_name(word: &str) -> Option<&'static str> {
 /// or redirects, such as `>out.txt`. A segment with only wrappers gives the
 /// last wrapper.
 pub fn resolve_command(segment: &str) -> Option<ResolvedCommand> {
-    let (mut all, main) = resolve_readings(&join_continued_lines(segment, Comments::Ignore));
+    let (mut all, main) = resolve_readings(
+        &join_continued_lines(segment, Comments::Ignore),
+        Names::Exact,
+    );
     let k = main.unwrap_or(all.len().checked_sub(1)?);
     all.swap_remove(k).into_public()
 }
@@ -1031,7 +1049,7 @@ pub fn resolve_command(segment: &str) -> Option<ResolvedCommand> {
 /// All the entries of one segment, one for each possible program, in source
 /// order.
 fn resolve_segment(segment: &str) -> Vec<GuardCommand> {
-    resolve_readings(segment).0
+    resolve_readings(segment, Names::Exact).0
 }
 
 /// True for a word that gives the shell its command: `-c`, or `-c` with the
@@ -1042,13 +1060,13 @@ fn is_c_word(word: &str) -> bool {
 
 /// The possible command texts of the shell `program`, when `words` are the words
 /// after it. Empty for a program that is not a shell.
-fn shell_texts(program: &str, words: &[Word]) -> Vec<String> {
-    if !is_followed_shell(program) {
+fn shell_texts(program: &str, words: &[Word], names: Names) -> Vec<String> {
+    let Some(shell) = names.shell(program) else {
         return Vec::new();
-    }
+    };
     let words: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
     ShellTexts::new(&words, None)
-        .places(program, 0)
+        .places(shell, 0)
         .into_iter()
         .filter_map(|place| match place {
             TextPlace::Here(i) => Some(words[i]),
@@ -1061,8 +1079,8 @@ fn shell_texts(program: &str, words: &[Word]) -> Vec<String> {
 }
 
 /// Like [`resolve_segment`]. Also gives the index of the entry of the main
-/// reading, if there is one.
-fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
+/// reading, if there is one. `names` tells which words are a wrapper or a shell.
+fn resolve_readings(segment: &str, names: Names) -> (Vec<GuardCommand>, Option<usize>) {
     let (mut words, redirects) = tokenize(segment);
     let enclosed_arg = text_before_enclosing_closer(&words);
     let is_markup = looks_like_markup(segment, &words);
@@ -1091,9 +1109,9 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
         };
         return (vec![cmd], Some(0));
     };
-    let Some(wrapper) = wrapper_name(&words[first].text) else {
+    let Some(wrapper) = names.wrapper(&words[first].text) else {
         let program = words[first].text.clone();
-        let shell_texts = shell_texts(&program, &words[first + 1..]);
+        let shell_texts = shell_texts(&program, &words[first + 1..], names);
         let args: Vec<&Word> = words[first + 1..]
             .iter()
             .filter(|w| !w.text.is_empty())
@@ -1116,7 +1134,7 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
         return (vec![cmd], Some(0));
     };
     let texts: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
-    let walk = wrapper_walk::walk(&texts, first, wrapper);
+    let walk = wrapper_walk::walk(&texts, first, wrapper, names);
     let readings = walk.readings;
     let n = readings.len();
     // Which readings get all their arguments, the redirects and the enclosed
@@ -1245,7 +1263,7 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
                     .filter(|w| !w.text.is_empty())
                     .map(from_word),
             );
-        } else if SHELLS.contains(&r.program.as_str()) {
+        } else if names.is_c_shell(&r.program) {
             // Only the `-c` word and its value.
             let start = r.args_from.min(texts.len());
             let last_c = &mut last_c[usize::from(r.split == Split::Exact)];

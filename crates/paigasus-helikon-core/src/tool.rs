@@ -153,7 +153,8 @@ where
     pub(crate) approval_handler: Option<Arc<dyn ApprovalHandler>>,
     /// Carrier: user guard rules from the parent [`crate::RunContext`].
     pub(crate) guard_rules: Vec<crate::GuardRule>,
-    /// Carrier: whether built-in destructive guards are active.
+    /// Carrier: whether the built-in guards (destructive and privilege
+    /// escalation) are active.
     pub(crate) default_guards: bool,
     /// Carrier: whether tool-output redaction is active.
     pub(crate) redact_output: bool,

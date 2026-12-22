@@ -8,13 +8,63 @@
 use std::collections::{HashMap, HashSet};
 
 use super::exact_value::{ExactText, ExactValue, PartPlace, Tail};
-use super::shell_options::{is_followed_shell, ShellTexts, TextPlace};
+use super::shell_options::{ShellTexts, TextPlace, MORE_SHELLS};
 use super::split_value::split_exact;
 use super::wrapper_options::{
     dash_split_value, is_duration, is_long_unset, joined_split_value, parse_option, Takes,
     ValueRole,
 };
-use super::{is_c_word, is_env_assignment, wrapper_name, MAX_REENTRY_DEPTH, SHELLS};
+use super::{is_c_word, is_env_assignment, wrapper_name, MAX_REENTRY_DEPTH, SHELLS, WRAPPERS};
+
+/// How a word is compared with the names of the wrappers and the shells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Names {
+    /// The word is equal to the name. The deny rules, the allow rules and the
+    /// destructive guards use this mode.
+    Exact,
+    /// The base name of the word is equal to the name, without case. So
+    /// `/usr/bin/env` is `env`. Only the privilege guard uses this mode.
+    Base,
+}
+
+impl Names {
+    /// The wrapper that `word` names, if it is one.
+    pub(super) fn wrapper(self, word: &str) -> Option<&'static str> {
+        match self {
+            Names::Exact => wrapper_name(word),
+            Names::Base => find_base(WRAPPERS, word),
+        }
+    }
+
+    /// The shell that `word` names, if the matcher follows its command text.
+    pub(super) fn shell(self, word: &str) -> Option<&'static str> {
+        [SHELLS, MORE_SHELLS]
+            .into_iter()
+            .find_map(|shells| match self {
+                Names::Exact => shells.iter().copied().find(|&s| s == word),
+                Names::Base => find_base(shells, word),
+            })
+    }
+
+    /// True when `word` names a shell of `SHELLS`. Only these shells have a
+    /// reading for an exact `-c` word.
+    pub(super) fn is_c_shell(self, word: &str) -> bool {
+        self.shell(word).is_some_and(|s| SHELLS.contains(&s))
+    }
+}
+
+/// The part of `word` after its last `/`.
+pub(super) fn base_name(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
+}
+
+fn find_base(names: &[&'static str], word: &str) -> Option<&'static str> {
+    let base = base_name(word);
+    names
+        .iter()
+        .copied()
+        .find(|name| base.eq_ignore_ascii_case(name))
+}
 
 /// The split of an `env -S` value that gives a reading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,6 +260,7 @@ struct Key {
 
 /// The data that the walk collects.
 struct Walker<'w> {
+    names: Names,
     words: &'w [&'w str],
     /// The command texts of a shell for each index of `words`.
     texts: ShellTexts,
@@ -238,7 +289,7 @@ impl Walker<'_> {
     ///
     /// A word that gives a reading without the exact split needs no second one.
     fn add(&mut self, place: Place<'_>, program: &str, main: bool) {
-        let is_shell = SHELLS.contains(&program);
+        let is_shell = self.names.is_c_shell(program);
         let (value, parts_after, c_part) = match place.source {
             Source::Word => (0, 0, None),
             Source::Blanks { rest, next_c, .. } => {
@@ -316,9 +367,9 @@ impl Walker<'_> {
     /// can share one text. Only the first of them gets it, so a long text is
     /// copied once.
     fn add_shell_texts(&mut self, k: usize, place: Place<'_>, program: &str) {
-        if !is_followed_shell(program) {
+        let Some(shell) = self.names.shell(program) else {
             return;
-        }
+        };
         let after = place.at + 1;
         // The word at index `i` of `words`.
         let word = |i: usize| ((i, 0), self.words[i]);
@@ -326,7 +377,7 @@ impl Walker<'_> {
         let texts: Vec<((usize, usize), &str)> = match place.source {
             Source::Word => self
                 .texts
-                .places(program, after)
+                .places(shell, after)
                 .into_iter()
                 .map(|text| match text {
                     TextPlace::Here(i) => word(i),
@@ -334,7 +385,7 @@ impl Walker<'_> {
                 })
                 .collect(),
             Source::Blanks { rest, texts, .. } => texts
-                .places(program, texts.len() - rest.len())
+                .places(shell, texts.len() - rest.len())
                 .into_iter()
                 .map(|text| match text {
                     TextPlace::Here(i) => {
@@ -346,7 +397,7 @@ impl Walker<'_> {
                 .collect(),
             Source::Exact(value, from) => {
                 let mut words = Vec::new();
-                for text in value.shell_texts(program, from) {
+                for text in value.shell_texts(shell, from) {
                     match text {
                         ExactText::Part(at, text) => {
                             if !text.is_empty() && self.taken_parts.insert(at) {
@@ -454,10 +505,11 @@ fn is_number(word: &str) -> bool {
 }
 
 /// Walk `words` (texts, empty words included) from `first_wrapper`, the index of
-/// the first wrapper. `name` is the [`wrapper_name`] of that word. The words
+/// the first wrapper. `name` is the [`Names::wrapper`] of that word. The words
 /// before it are assignments or empty.
-pub(super) fn walk(words: &[&str], first_wrapper: usize, name: &'static str) -> Walk {
+pub(super) fn walk(words: &[&str], first_wrapper: usize, name: &'static str, names: Names) -> Walk {
     let mut walker = Walker {
+        names,
         words,
         texts: ShellTexts::new(words, None),
         taken: HashSet::new(),
@@ -886,7 +938,7 @@ fn step<'a>(
                 ..state
             },
         );
-    } else if let Some(name) = wrapper_name(word) {
+    } else if let Some(name) = walker.names.wrapper(word) {
         let i = place.at;
         if is_part {
             // The reading with the wrapper as the program stays. The new state
@@ -948,7 +1000,7 @@ mod tests {
             .enumerate()
             .find_map(|(i, w)| wrapper_name(w).map(|name| (i, name)))
             .expect("a wrapper");
-        walk(words, first, name)
+        walk(words, first, name, Names::Exact)
     }
 
     fn progs(words: &[&str]) -> Vec<String> {

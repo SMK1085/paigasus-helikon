@@ -92,7 +92,8 @@ where
     approval_handler: Option<Arc<dyn ApprovalHandler>>,
     /// User-supplied guard rules, evaluated before mode (can Ask or Deny).
     guard_rules: Vec<crate::GuardRule>,
-    /// Whether the always-on destructive default guards are consulted.
+    /// Whether the built-in guards (destructive and privilege escalation) are
+    /// consulted.
     default_guards: bool,
     /// Whether tool output is redacted before re-entering context.
     redact_output: bool,
@@ -548,12 +549,22 @@ where
     }
 
     /// Install user guard rules (evaluated before mode; can Ask or Deny).
+    ///
+    /// This replaces the list of an earlier call. Put all your guards in one
+    /// `Vec`. It does not change the built-in guards, which run first. See
+    /// [`RunContext::without_default_guards`].
     pub fn with_guard_rules(mut self, rules: Vec<crate::GuardRule>) -> Self {
         self.guard_rules = rules;
         self
     }
 
-    /// Disable the always-on built-in destructive guard set (power-user opt-out).
+    /// Disable all the built-in guards (power-user opt-out): the destructive
+    /// guards and the privilege escalation guard.
+    ///
+    /// To disable only one set, add the other set again with
+    /// [`RunContext::with_guard_rules`]. See
+    /// [`GuardRule::privilege_escalation_defaults`](crate::GuardRule::privilege_escalation_defaults)
+    /// for an example.
     pub fn without_default_guards(mut self) -> Self {
         self.default_guards = false;
         self
@@ -577,7 +588,8 @@ where
         &self.guard_rules
     }
 
-    /// Whether built-in destructive guards are active.
+    /// Whether the built-in guards (destructive and privilege escalation) are
+    /// active.
     pub fn default_guards(&self) -> bool {
         self.default_guards
     }
@@ -725,13 +737,14 @@ where
                 reason: format!("denied by deny rule: {tool}"),
             };
         }
-        // 2. Guard rules — built-in destructive defaults (unless opted out)
-        // then user guard rules. Run before mode, so they beat Bypass; may Ask.
-        let builtin = if self.default_guards() {
-            crate::GuardRule::destructive_defaults()
-        } else {
-            Vec::new()
-        };
+        // 2. Guard rules — the built-in destructive guards and the privilege
+        // escalation guard (unless opted out), then user guard rules. Run before
+        // mode, so they beat Bypass; may Ask.
+        let mut builtin = Vec::new();
+        if self.default_guards() {
+            builtin = crate::GuardRule::destructive_defaults();
+            builtin.extend(crate::GuardRule::privilege_escalation_defaults());
+        }
         for guard in builtin.iter().chain(self.guard_rules()) {
             if guard.matches(tool, args) {
                 match guard.action() {
@@ -748,7 +761,7 @@ where
                         // approval itself is not a blanket authorization.
                         if let Err(reason) = self
                             .resolve_ask_point(tool, prompt, args, asks, mark, || {
-                                format!("destructive command requires approval: {prompt}")
+                                format!("guarded command requires approval: {prompt}")
                             })
                             .await
                         {
@@ -1251,6 +1264,105 @@ mod runcontext_tests {
         .without_default_guards();
         assert!(!ctx.default_guards());
         assert!(!ctx.subagent_child().default_guards());
+    }
+
+    /// Records each prompt and approves the call.
+    #[derive(Default)]
+    struct RecordAndAllow(std::sync::Mutex<Vec<String>>);
+
+    #[async_trait::async_trait]
+    impl crate::ApprovalHandler for RecordAndAllow {
+        async fn decide(
+            &self,
+            _tool: &str,
+            prompt: &str,
+            _args: &serde_json::Value,
+        ) -> crate::ApprovalOutcome {
+            self.0.lock().unwrap().push(prompt.to_owned());
+            crate::ApprovalOutcome::Allow
+        }
+    }
+
+    fn bypass() -> RunContext<()> {
+        RunContext::ephemeral(()).with_permission_mode(crate::PermissionMode::Bypass)
+    }
+
+    /// The context without the privilege guard, as the rustdoc of
+    /// `privilege_escalation_defaults` shows.
+    fn bypass_with_the_opt_out() -> RunContext<()> {
+        bypass()
+            .without_default_guards()
+            .with_guard_rules(crate::GuardRule::destructive_defaults())
+    }
+
+    async fn authorize_bash(ctx: &RunContext<()>, line: &str) -> PermissionDecision {
+        let args = serde_json::json!({ "command": line });
+        ctx.authorize_tool("Bash", ToolEffect::SideEffect, &args)
+            .await
+    }
+
+    #[tokio::test]
+    async fn the_privilege_guard_denies_without_a_handler_in_each_copy() {
+        let ctx = bypass();
+        for ctx in [ctx.handoff_child(), ctx.subagent_child(), ctx] {
+            let decision = authorize_bash(&ctx, "sudo id").await;
+            let PermissionDecision::Deny { reason } = decision else {
+                panic!("{decision:?}");
+            };
+            assert!(
+                reason.contains("guarded command requires approval: privilege escalation"),
+                "{reason}"
+            );
+            assert!(ctx.to_tool_context().default_guards);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_approval_clears_only_the_privilege_guard() {
+        let handler = Arc::new(RecordAndAllow::default());
+        let ctx = bypass().with_approval_handler(Arc::clone(&handler) as Arc<_>);
+        let decision = authorize_bash(&ctx, "sudo id").await;
+        assert!(matches!(decision, PermissionDecision::Allow));
+        assert_eq!(std::mem::take(&mut *handler.0.lock().unwrap()).len(), 1);
+
+        let decision = authorize_bash(&ctx, "sudo rm -rf /").await;
+        assert!(matches!(decision, PermissionDecision::Allow));
+        let prompts = handler.0.lock().unwrap();
+        assert_eq!(prompts.len(), 2, "{prompts:?}");
+        assert!(prompts[0].starts_with("destructive command"), "{prompts:?}");
+        assert!(
+            prompts[1].starts_with("privilege escalation"),
+            "{prompts:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn without_default_guards_turns_off_the_privilege_guard() {
+        let decision = authorize_bash(&bypass().without_default_guards(), "sudo id").await;
+        assert!(matches!(decision, PermissionDecision::Allow));
+    }
+
+    #[tokio::test]
+    async fn the_opt_out_keeps_the_destructive_guards_in_each_copy() {
+        let ctx = bypass_with_the_opt_out();
+        for ctx in [ctx.handoff_child(), ctx.subagent_child(), ctx] {
+            let decision = authorize_bash(&ctx, "sudo id").await;
+            assert!(matches!(decision, PermissionDecision::Allow));
+            let decision = authorize_bash(&ctx, "rm -rf /").await;
+            assert!(matches!(decision, PermissionDecision::Deny { .. }));
+
+            let tool_ctx = ctx.to_tool_context();
+            assert!(!tool_ctx.default_guards);
+            let hit = |line: &str| {
+                let args = serde_json::json!({ "command": line });
+                tool_ctx
+                    .guard_rules()
+                    .iter()
+                    .any(|g| g.matches("Bash", &args))
+            };
+            assert!(!hit("sudo id"));
+            assert!(hit("rm -rf /"));
+        }
     }
 
     #[test]

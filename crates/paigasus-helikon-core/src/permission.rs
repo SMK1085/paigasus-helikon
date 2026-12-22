@@ -351,10 +351,16 @@ enum GuardMatcher {
     /// A write whose target has a `.git`/`.ssh` path component or a `.env`(`.env.*`)
     /// final component (Bash redirects, `tee`/`dd`, or the Write/Edit `path` arg).
     ProtectedDotPathWrite,
+    /// A Bash line that runs `sudo`, `doas`, `su`, `pkexec` or `run0`.
+    PrivilegeEscalation,
 }
 
 /// A pre-mode safety rule. Like [`DenyRule`] it runs before permission mode and
 /// beats `Bypass`, but it may **ask** a human instead of hard-denying.
+///
+/// The built-in guards are [`GuardRule::destructive_defaults`] and then
+/// [`GuardRule::privilege_escalation_defaults`]. An approval clears only one
+/// guard. So `sudo rm -rf /` asks two times, one time for each guard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuardRule {
     matcher: GuardMatcher,
@@ -397,6 +403,8 @@ impl GuardRule {
             }
             GuardMatcher::ProtectedPathWrite => protected_path_write(tool, args),
             GuardMatcher::ProtectedDotPathWrite => protected_dotpath_write(tool, args),
+            GuardMatcher::PrivilegeEscalation => bash_command_str(tool, args)
+                .is_some_and(crate::command_match::runs_privilege_escalation),
         }
     }
 
@@ -432,6 +440,50 @@ impl GuardRule {
                 },
             },
         ]
+    }
+
+    /// The default guard for privilege escalation. It asks before a Bash line that
+    /// runs `sudo`, `doas`, `su`, `pkexec` or `run0`.
+    ///
+    /// The guard compares base names without case, so it also matches
+    /// `/usr/bin/sudo id`. It reads the command after a wrapper (`timeout 5 sudo
+    /// id`), in a shell command text (`bash -lc 'sudo id'`), and after `(`, `{`,
+    /// `!`, `time`, `if`, `then`, `elif`, `else`, `while`, `until`, `do` and
+    /// `exec`. It does not match `command -v sudo`, which only looks for the
+    /// program.
+    ///
+    /// The guard is not a sandbox. It does not read a command substitution
+    /// (`$(sudo id)`), `time -p sudo id`, a `case` branch or a function body. It
+    /// can ask without need, for example for a here-document line that starts
+    /// with `sudo`.
+    ///
+    /// [`RunContext`] runs this guard after the destructive guards. Without an
+    /// [`ApprovalHandler`], the call is denied, also in
+    /// [`PermissionMode::Bypass`]. To run these programs without a question, and to
+    /// keep the destructive guards, write:
+    ///
+    /// ```
+    /// use paigasus_helikon_core::{GuardRule, RunContext};
+    ///
+    /// let ctx = RunContext::ephemeral(())
+    ///     .without_default_guards()
+    ///     .with_guard_rules(GuardRule::destructive_defaults());
+    /// # assert!(!ctx.default_guards());
+    /// ```
+    ///
+    /// [`RunContext::with_guard_rules`] replaces the list. Put your own guards and
+    /// these guards in one `Vec`.
+    ///
+    /// [`RunContext`]: crate::RunContext
+    /// [`RunContext::with_guard_rules`]: crate::RunContext::with_guard_rules
+    pub fn privilege_escalation_defaults() -> Vec<GuardRule> {
+        vec![GuardRule {
+            matcher: GuardMatcher::PrivilegeEscalation,
+            action: GuardAction::Ask {
+                prompt: "privilege escalation: the command runs sudo, doas, su, pkexec or run0"
+                    .to_owned(),
+            },
+        }]
     }
 }
 
@@ -1182,6 +1234,75 @@ mod tests {
 
     fn cmd(c: &str) -> serde_json::Value {
         json!({ "command": c })
+    }
+
+    #[test]
+    fn the_privilege_guard_reads_each_form() {
+        let guard = GuardRule::privilege_escalation_defaults();
+        assert_eq!(guard.len(), 1);
+        assert_eq!(
+            guard[0].action(),
+            &GuardAction::Ask {
+                prompt: "privilege escalation: the command runs sudo, doas, su, pkexec or run0"
+                    .to_owned(),
+            }
+        );
+        let hit = |line: &str| guard[0].matches("Bash", &cmd(line));
+        for line in [
+            "sudo",
+            "sudo -s",
+            "sudo rm x",
+            "doas id",
+            "su -",
+            "pkexec id",
+            "run0 id",
+            "SUDO id",
+            "timeout 5 sudo id",
+            "bash -lc 'sudo id'",
+            "/usr/bin/sudo id",
+            "ls; sudo id",
+            "echo x | sudo tee f",
+            "(sudo id)",
+            "(sudo)",
+            "{ sudo id; }",
+            "! sudo id",
+            "time sudo id",
+            "exec sudo id",
+            "if true; then sudo id; fi",
+            "if ! sudo -n true; then echo x; fi",
+            "while sudo id; do :; done",
+            "/bin/bash -c 'sudo id'",
+            "/usr/bin/env sudo id",
+            "timeout 5 /bin/bash -c 'sudo id'",
+            "env -S '/bin/sh -c \"sudo id\"'",
+            "make # it's\nsudo id",
+            "FOO=1 sudo id",
+            "sudo command -v x",
+        ] {
+            assert!(hit(line), "{line:?}");
+        }
+        for line in [
+            "echo \"use sudo\"",
+            "grep -r sudo .",
+            "git commit -m 'add sudo guard'",
+            "command -v sudo",
+            "command -V sudo",
+            "command -pv sudo",
+            "command -v sudo >/dev/null 2>&1 && echo yes",
+            "if command -v sudo; then echo x; fi",
+            "command -v sudo &>/dev/null",
+            "man sudo",
+            "ls /usr/bin/sudo",
+            "sudoku",
+            "",
+            // Named limits.
+            "echo $(sudo id)",
+            "time -p sudo id",
+            "f() { sudo id; }",
+        ] {
+            assert!(!hit(line), "{line:?}");
+        }
+        assert!(!guard[0].matches("Write", &serde_json::json!({ "path": "sudo" })));
     }
 
     #[test]
