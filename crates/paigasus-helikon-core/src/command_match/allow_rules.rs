@@ -290,9 +290,14 @@ fn is_cluster_with(word: &str, letters: &[char]) -> bool {
 
 /// True when `word` is one of [`GIT_RUNNER_OPTIONS`] or a prefix of one of them
 /// with at least one letter, with or without a value after a `=`.
+///
+/// `--separate-git-dir` puts the hooks into a directory with another name. Its
+/// prefixes count only from `--sep`, because `git push --se` is
+/// `--set-upstream`.
 fn is_git_runner_option(word: &str) -> bool {
     let name = word.split('=').next().unwrap_or(word);
     name.len() > 2 && GIT_RUNNER_OPTIONS.iter().any(|o| o.starts_with(name))
+        || name.len() >= "--sep".len() && "--separate-git-dir".starts_with(name)
 }
 
 /// True when the merge strategy `value` is not one of [`GIT_STRATEGIES`], or
@@ -334,6 +339,18 @@ fn names_git_dir(path: &str) -> bool {
         .any(|p| p.eq_ignore_ascii_case(".git"))
 }
 
+/// True when `word` names a path with a `.git` component. The path can be the
+/// word, the text after its first `=`, or the text after its last `:`, as in
+/// `HEAD:.git/x`.
+fn word_names_git_dir(word: &str) -> bool {
+    let value = word.split_once('=').map(|(_, value)| value);
+    let path = word.rsplit_once(':').map(|(_, path)| path);
+    [Some(word), value, path]
+        .into_iter()
+        .flatten()
+        .any(names_git_dir)
+}
+
 /// True when a `git` at one of the places `gits` in `words` can run another
 /// command. The rule refuses each form that it does not know.
 ///
@@ -347,7 +364,10 @@ fn git_runs_its_arguments(words: &[String], gits: &[usize]) -> bool {
     let next = |i: usize| words.get(i + 1).map(String::as_str);
     // A `--` can be the value of an option, so each word is read.
     let mut rest = words.iter().enumerate().skip(first + 1);
-    if rest.any(|(i, w)| is_git_runner_option(w) || names_a_long_strategy(w, next(i))) {
+    // In a `.git` directory, `git` can write a hook.
+    if rest.any(|(i, w)| {
+        is_git_runner_option(w) || word_names_git_dir(w) || names_a_long_strategy(w, next(i))
+    }) {
         return true;
     }
     // A later `git` that comes to a word that was read continues in the same
@@ -360,11 +380,7 @@ fn git_runs_its_arguments(words: &[String], gits: &[usize]) -> bool {
         while i < words.len() && !std::mem::replace(&mut read[i], true) {
             let word = words[i].as_str();
             if GIT_VALUE_OPTIONS.contains(&word) {
-                let Some(value) = next(i) else {
-                    return true;
-                };
-                // In a `.git` directory, `git` can write a hook.
-                if word == "-C" && names_git_dir(value) {
+                if next(i).is_none() {
                     return true;
                 }
                 i += 2;
@@ -1034,6 +1050,21 @@ mod tests {
             "git --git-dir x/.git status",
             "git --git-dir=a status",
             "git log {a},a}",
+            // A path in `.git`, and a git directory with another name.
+            "git mv x .git/hooks/x",
+            "git mv x .GIT/hooks",
+            "git mv x '.git\\hooks'",
+            "git mv x .git//hooks",
+            "git worktree add .git/hooks/y",
+            "git clone r .git/x",
+            "git add a=.git/x",
+            "git log --x=.git",
+            "git show HEAD:.git/x",
+            "git commit -m \".git/ is ignored\"",
+            "git init --separate-git-dir=g .",
+            "git init --separate-git-dir g .",
+            "git init --sep=g .",
+            "git clone --separate-git-dir=g r d",
             "git status {x{y}z,-c}",
             "git status x{@{u},-c}",
             "git log HEAD@{2}..HEAD@{1}",
@@ -1112,6 +1143,17 @@ mod tests {
             "git -C .gitx/hooks status",
             "git -C x.git status",
             "git -C .github status",
+            "git add x.git",
+            "git add .github/workflows/a.yml",
+            "git add .gitignore",
+            "git clone https://h/r.git",
+            "git commit -m \"fix the .git/hooks docs\"",
+            "git commit -m \".git is ignored\"",
+            "git push --set-upstream origin x",
+            "git push --se origin x",
+            "git commit --signoff -m x",
+            "git diff --staged",
+            "git reset --soft HEAD~1",
             "git log @{u}..",
             "git log @{u}..HEAD",
             "git log HEAD@{1}..HEAD",

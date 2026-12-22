@@ -438,8 +438,8 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 /// - `git`: a global option or a subcommand that is not on a list, such as `-c`,
 ///   `config` or an alias, an option that names a program, such as
 ///   `--upload-pack` or `git rebase -x`, a merge strategy that `git` does not
-///   have, `--output`, `--git-dir`, `--work-tree`, and a `-C` value with a
-///   `.git` component.
+///   have, `--output`, `--git-dir`, `--work-tree`, `--separate-git-dir`, and a
+///   word that names a path with a `.git` component.
 ///
 /// For these three, a segment from which the shell can make an option, such as
 /// `git add *.rs` or `find . $x`, also gives `None`.

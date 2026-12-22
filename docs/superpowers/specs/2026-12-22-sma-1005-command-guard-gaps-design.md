@@ -378,9 +378,11 @@ For three programs, only some arguments are a hit:
     with a value), `-p`, `-P`, `--paginate`, `--no-pager`, `--bare`, `--literal-pathspecs`,
     `--no-optional-locks`, `--version` or `--help`. So `-c`, `--config-env` and
     `--exec-path` are hits, and so are `--git-dir` and `--work-tree`;
-  - a value of `-C` has a `.git` component, without case, also as the last component, such
-    as `.git`, `x/.GIT/hooks` or `.git//x`. A `\` also ends a component. `x.git` and
-    `.github` are not hits;
+  - a word after `git` names a path with a `.git` component, without case, also as the last
+    component, such as `.git`, `x/.GIT/hooks` or `.git//x`. A `\` also ends a component. The
+    rule reads the word, the text after its first `=` and the text after its last `:`, as in
+    `HEAD:.git/x`. `x.git`, `.github`, `.gitignore`, `https://h/r.git` and the message
+    `fix the .git/hooks docs` are not hits. A message that starts with `.git/` is a hit;
   - the subcommand is not one of `add`, `am`, `apply`, `blame`, `branch`, `cat-file`,
     `checkout`, `cherry-pick`, `clean`, `clone`, `commit`, `describe`, `diff`, `fetch`,
     `grep`, `init`, `log`, `ls-files`, `ls-remote`, `ls-tree`, `merge`, `merge-base`,
@@ -390,7 +392,10 @@ For three programs, only some arguments are a hit:
     `archive`, an alias and an unknown subcommand are hits;
   - a word is a long option whose name, before a `=`, is `--exec`,
     `--config`, `--template`, `--upload-pack`, `--receive-pack`,
-    `--open-files-in-pager` or `--output`, or a prefix of one of them with at least one letter. Read
+    `--open-files-in-pager` or `--output`,
+  - a word is `--separate-git-dir` or a prefix of it from `--sep`, because it puts the hooks
+    into a directory with another name. `--se` stays permitted, because `git push --se` is
+    `--set-upstream`, or a prefix of one of them with at least one letter. Read
     each word, also after a `--`, because a `--` can be an option value. We ran
     `git ls-remote -o -- --upload-pack=… .`, and it ran the other program;
   - a short cluster has an `x` for `rebase`, an `O` for `grep`, or a `c` or `u` for
@@ -419,9 +424,15 @@ For three programs, only some arguments are a hit:
   `cd .git; git checkout HEAD -- hooks/x` and `cd .git/hooks; git checkout HEAD -- x` wrote
   no hook, because `git` wants a work tree.
 
-  **Open form.** `git mv post-checkout .git/hooks/post-checkout` is not a hit. We ran it: it
-  moved the file into `.git/hooks`, gave an error for the index, and the next
-  `git checkout b` ran the hook.
+  We ran `git mv post-checkout .git/hooks/post-checkout; git checkout b`: it moved the file
+  into `.git/hooks`, gave an error for the index, and ran the hook.
+
+  **Limits.** We close the direct forms only. A repository that is prepared in files or with
+  a symbolic link runs programs through a permitted `git` line, for example a bare
+  repository in the tree with its own `config` or `hooks`. A redirect is not a word of the
+  line, so `git log > .git/config` is not a hit. `git init --se=g .` is not a hit, and `git`
+  reads it as `--separate-git-dir`. We ran it, then `git mv post-checkout g/hooks/`, and the
+  hook ran. ksh makes two words from `\{,}{a}`, and the rule permits it.
 
 **5c. `sudo` without a readable command (SMA-1015, part 1).** A line is a hit when
 `sudo` or `doas` is itself a program of the line. This is the case for `sudo -s`,
