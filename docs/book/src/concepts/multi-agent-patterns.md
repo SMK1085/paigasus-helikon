@@ -205,6 +205,30 @@ aggregate `RunFailed` is emitted. The `final_output` is deterministic — a term
 `MessageOutput` carrying a sorted-key JSON object `{key: branch_output}`. Read
 individual branch results from `state[key]`.
 
+The branches run at the same time, but the event stream keeps the tool round of
+each branch together. One branch at a time holds the floor. It takes the floor
+with the first event of a model response. It keeps the floor until the last
+result of its tool calls. The events of the other branches wait, token deltas
+included. So the live output of a branch can wait while another branch holds the
+floor.
+
+A waiting branch keeps running. Its tools and handoffs can run before its
+events reach the consumer. A cancel when such an event arrives does not stop
+the tools of that branch. To stop a tool call, use a `PreToolUse` hook or a
+permission rule (see
+[Permissions, Guardrails & Hooks](permissions-guardrails-hooks.md)), not the
+event stream. The queue has no size limit. All events of a waiting branch stay
+in memory, token deltas included.
+
+Outside a response, the deltas of two branches can still interleave. A
+branch that ends with an open tool call gets a synthetic result in the stream.
+On a cancel, the agent flushes the queued events and closes each open round,
+then ends with no terminal event. If every branch already ended during the
+flush, the agent ends by the same rule as with no cancel. A host must not make tool progress wait on a
+stream event of a sibling branch, because all branches run in one task.
+After 64 queued events in a row with no output, the agent gives control back
+to the executor once and checks the cancel token.
+
 ```rust
 use paigasus_helikon::core::ParallelAgent;
 

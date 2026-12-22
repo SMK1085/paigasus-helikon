@@ -34,6 +34,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `resolve_command` gives the main reading. This reading reads each unknown wrapper option as a flag. For an unknown option, this is the result of the earlier release. There are exceptions. The earlier release read these options with a value: `sudo -h`, and `doas -c`, `-g`, `-h`, `-p`, `-r`, `-R`, `-t` and `-U`. They are unknown now, so the main reading reads them as a flag. For example, `resolve_command("sudo -h host rm x")` now gives `host`, and the earlier release gave `rm`. `resolve_all` gives both.
 - An `AllowRule::bash_command("echo")` no longer allows `sudo -s echo`, `sudo -i echo`, `sudo --shell echo`, `sudo --login echo`, `sudo -su root echo` and `doas -s echo`. With `-s` or `-i`, sudo (or doas) runs a shell, and the shell runs the command. Deny rules and the guard still match `echo` in these lines.
 - `resolve_all` now also gives the program `sudo` (or `doas`) for these lines. `resolve_command` does not change. `command_names` now gives `sudo` two times for them, as it does for `sudo -e`.
+- `ParallelAgent` now keeps the tool round of each branch together. One branch
+  at a time holds the floor, from the first event of a model response to the
+  last result of its tool calls. The events of the other branches wait,
+  token deltas included. The live output of a branch can wait while another
+  branch holds the floor.
+- `state[key]` and `OnSubagentStop` of a waiting branch can come before its
+  events reach the consumer. `RunResult.last_call_usage` follows the order of
+  the yielded events.
+- A branch that ends with an open tool call now yields a synthetic
+  `ToolOutputItem` with the cancel text in the live stream. This also occurs
+  with no cancel, for example after an `OnHandoff` deny. Before, the text was
+  only in the stored log.
+- On a cancel, `ParallelAgent` now flushes the queued events of the other
+  branches and closes each open round. A cancel can skip `OnSubagentStop`.
+  The hook that a cancel interrupts is not called again. Hooks that had not
+  started fire after the flush, best-effort.
+- A host must not make tool progress wait on a stream event of a sibling
+  branch. All branches run in the one task that polls the stream.
+- A waiting branch keeps running. Its tools and handoffs can run before its
+  events reach the consumer. A cancel when such an event arrives does not
+  stop the tools of that branch. Before, the consumer saw each event before
+  the agent polled that branch again. To stop a tool call, use a `PreToolUse`
+  hook or a permission rule, not the event stream.
+- The queue has no size limit. All events of a waiting branch stay in memory,
+  token deltas included.
+- After 64 queued events in a row with no output, `ParallelAgent` gives
+  control back to the executor once and checks the cancel token. A branch
+  that is always ready can no longer hold the task and hide a cancel. On a
+  cancel, the flush takes at most 4096 more events from the branch streams.
+- Sessions that were stored before this change keep their old shape.
 
 ## [0.9.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.7...paigasus-helikon-core-v0.9.8) - 2026-12-19
 

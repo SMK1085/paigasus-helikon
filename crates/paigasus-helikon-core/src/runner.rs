@@ -71,11 +71,11 @@ where
     /// persisted history at start and seeds the conversation as
     /// [`seed_conversation`]`(history, input.messages)`, so `input` is the *new
     /// turn* — the session owns history. When `input` holds no new turn, the
-    /// runner adds the user message "Continue." at the end in two cases. In the
-    /// first case, the history ends with an assistant message. In the second
-    /// case, the history holds only `System` items, for example after a
-    /// `CompactingSession` summary. The run's events are persisted at exit. To
-    /// continue with no new turn (or to retry a failed run without
+    /// runner adds the user message "Continue." at the end in two cases.
+    /// In the first case, the history ends with an assistant message.
+    /// In the second case, the history holds only `System` items, for example
+    /// after a `CompactingSession` summary. The run's events are persisted at
+    /// exit. To continue with no new turn (or to retry a failed run without
     /// re-appending the user message), use [`Runner::resume`].
     ///
     /// **The returned future must be polled to completion for the run's events to
@@ -116,7 +116,9 @@ where
     /// timeout, the runner reports that real outcome (`Ok`, or the structured
     /// `Err(RunError::Agent(..))`), not `Err(RunError::Cancelled)` /
     /// `Err(RunError::Timeout)`. The cancel/timeout wins only when it aborted the
-    /// run in-flight, before any terminal event. A caller therefore cannot assume
+    /// run in-flight, before any terminal event. A terminal event that the agent
+    /// yields with no wait after the deadline or the cancel also wins. A caller
+    /// therefore cannot assume
     /// "I called `cancel()` ⇒ I get `Cancelled`".
     /// Implementors must apply this rule via [`effective_interrupt`] rather
     /// than re-deriving it; [`RunInterrupt`] names the two boundary interrupts.

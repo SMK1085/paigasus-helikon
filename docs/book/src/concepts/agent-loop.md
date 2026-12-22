@@ -186,6 +186,8 @@ These steps still run after a cancel: the `OnRunStart` hooks and the input guard
 
 A model turn and a workflow child each give a completion signal. A tool gives none. So the outcome depends on the step. A cancel during the final text turn can still end `Completed`, if the model sends `Finish`. A cancel during a tool batch always ends `Cancelled`. A cancel during the last workflow child can still end with the workflow's own terminal event. A cancel during an earlier child ends the run as `Cancelled`. Timeout stays best-effort: a genuine terminal event that already occurred wins over a late timeout.
 
+`TokioRunner` gives the agent a child of the caller's token. A timeout fires the token of the agent, so models and tools see a cancel at the deadline. It does not fire the caller's token. A cancel from inside the run, for example from a hook, still fires the caller's token. After a cancel or at the deadline, the runner stores the events that the agent yields with no wait, for example the flush of a `ParallelAgent`. A terminal event among them wins over the cancel or the timeout.
+
 ## Turn-boundary checkpoint
 
 A host can talk to a run while the run is in progress. For this, set a `TurnCheckpoint<Ctx>` on the `RunContext`. The loop calls it at each turn boundary. The checkpoint is optional. A `RunContext` without a checkpoint behaves as before.

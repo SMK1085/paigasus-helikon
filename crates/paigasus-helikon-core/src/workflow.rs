@@ -13,9 +13,12 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures_core::stream::BoxStream;
+use futures_util::future::Either;
 use futures_util::StreamExt as _;
 use tracing::Instrument as _;
 
+use crate::branch_floor::BranchFloor;
+use crate::ready_now::{poll_ready_now, ReadyNow};
 use crate::{
     Agent, AgentError, AgentEvent, AgentInput, ContentPart, Item, RunConfig, RunContext,
     TokenUsage, TracerHandle,
@@ -270,8 +273,8 @@ where
 }
 
 /// Runs sub-agents concurrently (cooperative `futures::stream::select_all` — core
-/// has no tokio runtime), interleaving their events live. Each branch is keyed;
-/// on completion its final text is written to `state[key]` (disjoint keys → safe).
+/// has no tokio runtime). Each branch is keyed; on completion its final text is
+/// written to `state[key]` (disjoint keys → safe).
 ///
 /// `final_output` is deterministic: a synthesized terminal `MessageOutput` carrying
 /// a sorted-key JSON object `{key: branch_output}` is emitted before the outer
@@ -282,8 +285,66 @@ where
 /// Cooperative concurrency suits IO-bound `model.invoke`; a CPU-bound branch would
 /// starve siblings between `.await` points. This is not OS-thread parallelism.
 ///
-/// A cancel stops the next child from starting; the run then ends with no
-/// terminal event.
+/// **Event order.** The branches run at the same time, but their events do not
+/// interleave inside a model response. One branch at a time holds the floor. A
+/// branch takes the floor with the first event of a model response. It keeps
+/// the floor until the last result of the tool calls of that response. The
+/// events of the other branches wait in a queue, token deltas included. They
+/// come out when the floor is free. So the live output of a branch can wait
+/// while another branch holds the floor.
+///
+/// A nested `ParallelAgent` can hold the floor of the outer agent for longer.
+/// It swallows the `RunCompleted` of an inner branch that ends with text only.
+/// The outer floor then stays held until the inner agent yields its next event.
+/// Outside a response, the deltas of two branches can still interleave. The
+/// agent does not promise one block of
+/// events for each branch. The events of a branch that come out keep the order
+/// of that branch.
+///
+/// **Bookkeeping on arrival.** The agent writes `state[key]` and calls the
+/// `OnSubagentStop` hook when the branch ends, not when its events reach the
+/// consumer. For a branch that waits in the queue, this can come before its
+/// events. `RunResult.last_call_usage` follows the order of the yielded events.
+/// It can name the last call of a different branch than before.
+///
+/// A waiting branch keeps running. Its tools and handoffs can run before its
+/// events reach the consumer. The branch can even end before then. A cancel
+/// when such an event arrives does not stop the tools of that branch. A host
+/// that must stop a tool call uses a `PreToolUse` hook or a permission rule,
+/// not the event stream.
+///
+/// The queue has no size limit. A waiting branch can do its full run while
+/// another branch holds the floor. All its events then wait in memory, token
+/// deltas included.
+///
+/// **Synthetic results.** A branch can end with a tool call that has no
+/// result. The agent then yields a synthetic `ToolOutputItem` with the cancel
+/// text for each open call, directly after the events of the branch. This also
+/// happens with no cancel. Examples are an `OnHandoff` deny,
+/// `MaxHandoffsExceeded`, the depth limit and an unknown handoff target.
+/// Before, this text was only in the stored log.
+///
+/// **Stream polling.** All branches run in the one task that polls the stream
+/// of the `ParallelAgent`. A host must not make the progress of a tool wait
+/// for a stream event of a sibling branch. After 64 queued events in a row
+/// with no output, the agent gives control back to the executor once. Then
+/// it checks the cancel token.
+///
+/// **Cancel.** A cancel during the start of the branches stops the next branch
+/// from starting. There is nothing to flush then. A cancel while the agent
+/// merges the branch events flushes the queued events of the other branches. The
+/// agent also closes each open round with synthetic results. Then it ends with
+/// no terminal event. The flush takes at most 4096 more events from the
+/// branch streams. If every branch already ended during the flush, the agent
+/// ends by the same rule as with no cancel. A branch with no terminal event
+/// then ends the agent with no terminal event. A failed branch gives the
+/// aggregate `RunFailed`. Else the agent yields the aggregate output and
+/// `RunCompleted`.
+///
+/// A cancel can skip `OnSubagentStop`. The hook that the cancel interrupts is
+/// not called again. A hook that had not started fires after the flush, if the
+/// host still polls the stream.
+///
 /// After the last branch's terminal event, the agent emits its own `RunCompleted`.
 /// A cancel after that point does not change the result, because no check comes
 /// before it.
@@ -325,6 +386,103 @@ where
         let key = agent.name().to_owned();
         self.branches.push((key, agent));
         self
+    }
+}
+
+/// The most events in a row that the `ParallelAgent` merge loop takes with
+/// no output before it gives control back to the executor once.
+///
+/// A queued event gives no output. While one branch holds the floor and
+/// another branch stays ready, the loop could otherwise run for ever in one
+/// poll: the consumer gets no control, and the loop does not see a cancel.
+const MAX_QUIET_EVENTS: usize = 64;
+
+/// The most events that the cancel drain of the `ParallelAgent` merge loop
+/// takes.
+///
+/// A branch that stays ready would otherwise keep the drain in its loop. At
+/// the bound the drain stops, as if no event were ready. The floor then
+/// closes the open rounds with synthetic results. The events that the branch
+/// streams did not give yet are not taken.
+const MAX_DRAIN_EVENTS: usize = 4096;
+
+/// A future that returns `Pending` once, with a wake, and then `Ready`.
+///
+/// It gives control back to the executor with no runtime dependency.
+#[derive(Default)]
+struct YieldOnce(bool);
+
+impl std::future::Future for YieldOnce {
+    type Output = ();
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        if self.0 {
+            std::task::Poll::Ready(())
+        } else {
+            self.0 = true;
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }
+    }
+}
+
+/// The bookkeeping of the `ParallelAgent` merge loop. It happens when an event
+/// arrives, before the floor decides when the event is yielded.
+struct MergeBook {
+    total: TokenUsage,
+    finals: Vec<String>,
+    completed: std::collections::BTreeMap<String, String>,
+    saw_failure: bool,
+    terminal_seen: Vec<bool>,
+}
+
+impl MergeBook {
+    fn new(branches: usize) -> Self {
+        Self {
+            total: TokenUsage::default(),
+            finals: vec![String::new(); branches],
+            completed: std::collections::BTreeMap::new(),
+            saw_failure: false,
+            terminal_seen: vec![false; branches],
+        }
+    }
+
+    /// Record the event `ev` of branch `i` (state key `key`). Returns `true`
+    /// if the branch ended (`RunCompleted` or `RunFailed`), so that its
+    /// `OnSubagentStop` hooks must fire.
+    fn record(
+        &mut self,
+        i: usize,
+        key: &str,
+        state: &crate::SessionState,
+        ev: &AgentEvent,
+    ) -> bool {
+        self.terminal_seen[i] |= ev.is_terminal();
+        match ev {
+            AgentEvent::RunCompleted { usage } => {
+                self.total.add(*usage);
+                state.set(key.to_owned(), self.finals[i].clone());
+                self.completed
+                    .insert(key.to_owned(), self.finals[i].clone());
+                // Each branch emits exactly one RunCompleted.
+                true
+            }
+            AgentEvent::RunFailed { .. } => {
+                // A failed branch's sub-run is still complete; report it.
+                self.saw_failure = true;
+                true
+            }
+            AgentEvent::MessageOutput { item } => {
+                if let Some(t) = assistant_text(item) {
+                    self.finals[i] = t;
+                }
+                false
+            }
+            _ => false,
+        }
     }
 }
 
@@ -374,8 +532,9 @@ where
                 return;
             }
 
-            // Start every branch; tag its stream with the branch index.
-            let mut tagged: Vec<BoxStream<'static, (usize, AgentEvent)>> = Vec::new();
+            // Start every branch; tag its stream with the branch index. The
+            // `(i, None)` item after the last event is the end marker of branch `i`.
+            let mut tagged: Vec<BoxStream<'static, (usize, Option<AgentEvent>)>> = Vec::new();
             let mut failures: Vec<crate::FailureSlot> = Vec::new();
             // Branch keys must be unique: parallel branches write concurrently, so
             // a duplicate key would be clobbered by completion order (nondeterministic).
@@ -407,7 +566,11 @@ where
                     return;
                 }
                 match agent.run(child, input.clone()).instrument(span.clone()).await {
-                    Ok(s) => tagged.push(Box::pin(s.map(move |ev| (i, ev)))),
+                    Ok(s) => tagged.push(Box::pin(
+                        s.map(move |ev| (i, Some(ev))).chain(futures_util::stream::once(
+                            futures_util::future::ready((i, None)),
+                        )),
+                    )),
                     Err(e) => {
                         let msg = e.to_string();
                         parent_failure.set(e);
@@ -419,52 +582,166 @@ where
             }
 
             let mut merged = futures_util::stream::select_all(tagged);
-            let mut total = TokenUsage::default();
-            let mut finals: Vec<String> = vec![String::new(); branches.len()];
-            let mut completed: std::collections::BTreeMap<String, String> =
-                std::collections::BTreeMap::new();
-            let mut saw_failure = false;
-            let mut terminal_seen = vec![false; branches.len()];
+            let mut book = MergeBook::new(branches.len());
+            // The floor keeps each tool round of a branch together in the
+            // output. The bookkeeping happens on arrival; the floor only
+            // decides when an event is yielded.
+            let mut floor = BranchFloor::new(branches.len());
+            let mut out: Vec<(usize, AgentEvent)> = Vec::new();
 
-            while let Some((i, ev)) = merged.next().instrument(span.clone()).await {
-                terminal_seen[i] |= ev.is_terminal();
-                match ev {
-                    AgentEvent::RunStarted { .. } => {}
-                    AgentEvent::RunCompleted { usage } => {
-                        total.add(usage);
-                        let key = branches[i].0.clone();
-                        ctx.state().set(key.clone(), finals[i].clone());
-                        completed.insert(key, finals[i].clone());
-                        // Each branch emits exactly one RunCompleted; fire
-                        // OnSubagentStop for that branch's sub-agent here.
-                        for hook in ctx.hooks().iter() {
-                            let _ = hook
-                                .on_event(&ctx, &crate::HookEvent::OnSubagentStop {
-                                    agent: branches[i].1.name().to_owned(),
-                                })
+            // The merge loop also waits on the cancel token. Once this future
+            // returned `Ready`, it is not polled again.
+            let cancel_fut = ctx.cancel().clone().cancelled_owned();
+            let mut cancel_fut = std::pin::pin!(cancel_fut);
+            let mut cancelled = false;
+            // The `OnSubagentStop` hooks that a cancel skipped:
+            // (branch index, index of the first hook still to fire). The hook
+            // whose await lost the race to the cancel is not called again: its
+            // call was dropped, and a cancel can skip `OnSubagentStop`. Only
+            // the hooks that did not start yet fire after the flush.
+            let mut pending_stops: Vec<(usize, usize)> = Vec::new();
+            // The events in a row that gave no output.
+            let mut quiet = 0usize;
+
+            loop {
+                // `merged` is polled first: an event that is ready wins over
+                // the cancel.
+                let next = match futures_util::future::select(
+                    merged.next().instrument(span.clone()),
+                    cancel_fut.as_mut(),
+                )
+                .await
+                {
+                    Either::Left((next, _)) => next,
+                    Either::Right(((), _)) => {
+                        cancelled = true;
+                        break;
+                    }
+                };
+                let Some((i, item)) = next else { break };
+                match item {
+                    None => floor.end(i, &mut out),
+                    Some(ev) => {
+                        if book.record(i, &branches[i].0, ctx.state(), &ev) {
+                            // A branch ended (`RunCompleted` or `RunFailed`): fire
+                            // `OnSubagentStop` for its sub-agent. Each hook races the
+                            // cancel token, so a slow hook cannot hold the queue.
+                            let event = crate::HookEvent::OnSubagentStop {
+                                agent: branches[i].1.name().to_owned(),
+                            };
+                            for (h, hook) in ctx.hooks().iter().enumerate() {
+                                let fired = futures_util::future::select(
+                                    hook.on_event(&ctx, &event),
+                                    cancel_fut.as_mut(),
+                                )
                                 .await;
+                                if let Either::Right(((), _)) = fired {
+                                    // Skip the interrupted hook `h`; fire the hooks after it.
+                                    pending_stops.push((i, h + 1));
+                                    cancelled = true;
+                                    break;
+                                }
+                            }
                         }
+                        floor.offer(i, ev, &mut out);
                     }
-                    AgentEvent::RunFailed { .. } => {
-                        saw_failure = true;
-                        // A failed branch's sub-run is still complete; report it.
-                        for hook in ctx.hooks().iter() {
-                            let _ = hook
-                                .on_event(&ctx, &crate::HookEvent::OnSubagentStop {
-                                    agent: branches[i].1.name().to_owned(),
-                                })
-                                .await;
-                        }
+                }
+                if out.is_empty() {
+                    quiet += 1;
+                } else {
+                    quiet = 0;
+                    for (_, e) in out.drain(..) {
+                        yield e;
                     }
-                    AgentEvent::MessageOutput { item } => {
-                        if let Some(t) = assistant_text(&item) {
-                            finals[i] = t;
-                        }
-                        yield AgentEvent::MessageOutput { item };
+                }
+                if cancelled {
+                    break;
+                }
+                if quiet >= MAX_QUIET_EVENTS {
+                    // A branch that stays ready can fill the queue with no
+                    // output and no `Pending`. Give control back to the
+                    // executor once, then look at the token: `cancel_fut` is
+                    // not polled while `merged` stays ready.
+                    quiet = 0;
+                    YieldOnce::default().await;
+                    if ctx.cancel().is_cancelled() {
+                        cancelled = true;
+                        break;
                     }
-                    other => yield other,
                 }
             }
+
+            if cancelled {
+                // Take the events that are ready at once, with the bookkeeping
+                // that needs no wait. The hooks of branches that end here fire
+                // after the flush.
+                let mut ended = false;
+                {
+                    // The drain polls the branch streams with no await, so the
+                    // span guard does not cross an await. Branch spans and logs
+                    // of the drain keep this span as their parent.
+                    let _g = span.enter();
+                    let mut drained = 0usize;
+                    loop {
+                        if drained >= MAX_DRAIN_EVENTS {
+                            // A branch that stays ready: stop as if no event
+                            // were ready.
+                            tracing::debug!(
+                                target: "paigasus::core::workflow",
+                                drained,
+                                "parallel cancel drain stopped at its bound"
+                            );
+                            break;
+                        }
+                        drained += 1;
+                        match poll_ready_now(&mut merged) {
+                            ReadyNow::Item((i, None)) => floor.end(i, &mut out),
+                            ReadyNow::Item((i, Some(ev))) => {
+                                if book.record(i, &branches[i].0, ctx.state(), &ev) {
+                                    pending_stops.push((i, 0));
+                                }
+                                floor.offer(i, ev, &mut out);
+                            }
+                            ReadyNow::Ended => {
+                                ended = true;
+                                break;
+                            }
+                            ReadyNow::NotReady => break,
+                        }
+                    }
+                }
+                if !ended {
+                    // Close the open rounds with synthetic results and release
+                    // the queue. The events are yielded with no wait between
+                    // them, so a runner that polls this stream first gets all
+                    // of them before it drops the stream.
+                    floor.cancel(&mut out);
+                }
+                for (_, e) in out.drain(..) {
+                    yield e;
+                }
+                // Best-effort: a runner can drop the stream while a hook waits.
+                for (b, from) in std::mem::take(&mut pending_stops) {
+                    let event = crate::HookEvent::OnSubagentStop {
+                        agent: branches[b].1.name().to_owned(),
+                    };
+                    for hook in ctx.hooks().iter().skip(from) {
+                        let _ = hook.on_event(&ctx, &event).await;
+                    }
+                }
+                if !ended {
+                    return;
+                }
+                // Each branch ended: leave through the normal end below.
+            }
+            debug_assert!(floor.is_idle(), "the parallel floor is empty at the end of the merge");
+            let MergeBook {
+                total,
+                completed,
+                saw_failure,
+                terminal_seen,
+                ..
+            } = book;
 
             // Same rule as `AgentAsTool`: a cancelled branch with no terminal
             // event ends this run with no terminal event too.
