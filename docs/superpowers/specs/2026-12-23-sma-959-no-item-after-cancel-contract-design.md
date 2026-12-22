@@ -33,8 +33,10 @@ In the event-ordering list, a new bullet after the `Err` bullet:
 /// - After the `cancel` token fires, the stream MUST NOT yield any item: no
 ///   `Ok` event (`Usage` and `Finish` included) and no `Err`. The `Usage`
 ///   exception after an `Err` does not apply after a cancel. The rule applies
-///   to each poll of the stream that starts after the token fires. A poll that
-///   was in progress when the token fired can still return its item.
+///   to each `poll_next` call that starts after the token fires. Only a
+///   `poll_next` call that was in progress when the token fired can still
+///   return its item, also a `Finish`. A `next().await` that was pending when
+///   the token fired polls again, so the rule applies to it.
 ```
 
 The `Finish` bullet stays as it is. This text replaces the last paragraph
@@ -43,38 +45,74 @@ The `Finish` bullet stays as it is. This text replaces the last paragraph
 ```rust
 /// When the token fires, implementations MUST end the stream, also when the
 /// provider has no cancel operation. In that case, drop the underlying
-/// connection. These rules cover the stream only. If the token fires before
-/// `invoke` returns, `invoke` can return an `Err` or a stream with no items.
+/// connection. A stream that waits for the provider MUST wake and end, so a
+/// token check only before each yield is not sufficient. These rules cover the
+/// stream only. If the token fires before `invoke` returns, `invoke` can return
+/// an `Err` or a stream with no items.
 ```
 
-Why "each poll that starts after the token fires":
+Why the limit is one `poll_next` call:
 
 - A cancel can come from another thread between the last token check and the
   return of the item. No implementation can prevent that.
-- The conformance suite tests exactly this form: the consumer cancels on receipt
-  of an item, and the next poll must give no item.
+- The conformance suite tests this form. `CancelOnItem` cancels on receipt of an
+  item, and the next poll must give no item. `CancelMidGeneration` cancels a
+  parked stream, and the stream must end.
 
-The book replaces its cancel sentences with the same rule in prose. It keeps the
-statement that it restates the contract of `Model::invoke`.
+### Book text
+
+In `docs/book/src/concepts/model-providers.md`, this text replaces the sentence
+"Implementations that cannot honor cancellation MUST still terminate ...". The
+`Finish` and `Err` sentences before it and the "restate" sentence after it stay.
+
+```markdown
+  After the `CancellationToken` fires, the stream MUST NOT yield any item: no
+  `Ok` event (`Usage` and `Finish` included) and no `Err`. The `Usage`
+  exception after an `Err` does not apply after a cancel. Only a `poll_next`
+  call that was in progress when the token fired can still return its item.
+  Implementations MUST end the stream when the token fires, also when the
+  provider has no cancel operation. A stream that waits for the provider MUST
+  wake and end, so a token check only before each yield is not sufficient.
+```
 
 ## `RetryingModel`
 
-In `crates/paigasus-helikon-runtime-tokio/src/retry.rs`, the inner `invoke` is
-not raced with the token. When it returns `Err` and the policy gives no retry,
-the stream yields the `Err` with no token check. Example: Gemini with
-`Auth::Token` returns `Err(Unavailable)` when the token fired, and
-`max_attempts(1)` then yields it.
+In `crates/paigasus-helikon-runtime-tokio/src/retry.rs`, the inner
+`invoke(...).await` runs inside the stream with no token race. This breaks the
+contract in two ways:
 
-Fix: in that `None` arm, return if `cancel.is_cancelled()`, before the yield.
-The attempt count does not change: the inner `invoke` still runs once with a
-token that already fired. The other yields follow a `biased` select that checks
-the token first, so they do not change.
+1. **An item after a cancel.** When the inner `invoke` returns `Err` and the
+   policy gives no retry, the stream yields the `Err` with no token check.
+   Example: Gemini with `Auth::Token` returns `Err(Unavailable)` when the token
+   fired, and `max_attempts(1)` then yields it.
+2. **No end after a cancel.** While the inner `invoke` is pending, the stream
+   does not see the token. No provider in this repository causes this, but a
+   third-party `Model` can.
 
-Test: `prefired_cancel_hides_an_invoke_error`. The script is
-`Resp::InvokeErr` with an error that the policy does not retry. The test cancels
-the token before the first poll. It asserts that the stream ends with no item
-and that the inner model had one call. The test must fail before the fix. An
-existing or new control shows that the same error is yielded with no cancel.
+Fix:
+
+- Race the inner `invoke` with the token in a `biased` select. The `invoke` arm
+  is **first**. So a token that already fired still lets the inner `invoke` run
+  once, and the attempt count does not change. A pending `invoke` ends the
+  stream when the token fires.
+- In the `None` arm of the policy match, return if `cancel.is_cancelled()`,
+  before the yield.
+- Rewrite the comment above the call. It says that the call is not raced and
+  that a cancel is honoured at two points.
+
+The other yields follow a `biased` select that checks the token first, in the
+same poll. They do not change.
+
+Tests (each must fail before the fix):
+
+- `prefired_cancel_hides_an_invoke_error`: `Resp::InvokeErr(QuotaExceeded)`,
+  token fired before the first poll. The stream ends with no item, and
+  `calls() == 1`. The control is the existing
+  `quota_exceeded_from_invoke_is_not_retried`.
+- `cancel_during_a_pending_invoke_ends_stream`: the inner `invoke` never
+  returns. The token fires while the stream waits. The stream ends with no item,
+  and `calls() == 1`. A timeout limits the test, so that it fails and does not
+  hang.
 
 ## `EventAfterCancel` doc
 
@@ -94,7 +132,9 @@ stricter than the core contract text. Replace this with: the rule is the
 ## Release and docs
 
 - No hand-made version bump. release-plz gives patch bumps.
-- PR title: `fix(core): SMA-959 state that no stream item follows a cancel`.
+- PR title: `fix(core): SMA-959 state that no stream item follows a cancel and fix
+  RetryingModel`. The title becomes the changelog line of each touched crate, so
+  it names the behavior change.
 - No README edit: the public API and the usage do not change.
 
 ## Verification
@@ -104,3 +144,18 @@ stricter than the core contract text. Replace this with: the rule is the
   `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps`
 - `mdbook build docs/book`, `scripts/check-book-sync.sh`, and markdownlint with
   explicit paths (a worktree path is excluded from the default glob)
+
+## Challenge log (Stage 2, 2026-12-23)
+
+Verdict: APPROVE WITH CHANGES. No BLOCKER. All findings are folded in:
+
+- MAJOR: the rule names `poll_next`, covers a pending `next().await`, and says
+  that a waiting stream must wake.
+- MAJOR: `RetryingModel` also races the inner `invoke`, with a second test.
+- MINOR: the comment above the inner `invoke` changes.
+- MINOR: the spec gives the exact book text.
+- MINOR: the PR title names `RetryingModel`.
+
+One difference from the proposal: the token check stays in the `None` arm. The
+challenger proposed it directly after the select. The result is the same, and
+the comment in `prefired_cancel_ends_stream_before_backoff` stays correct.
