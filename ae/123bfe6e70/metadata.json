@@ -1,0 +1,46 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "ae123bfe6e70",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1005-command-guard-gaps",
+  "checkpoints_count": 4,
+  "files_touched": null,
+  "sessions": [
+    {
+      "metadata": "/ae/123bfe6e70/0/metadata.json",
+      "transcript": "/ae/123bfe6e70/0/full.jsonl",
+      "compact_transcript": "/ae/123bfe6e70/0/transcript.jsonl",
+      "content_hash": "/ae/123bfe6e70/0/content_hash.txt",
+      "prompt": "/ae/123bfe6e70/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 32247,
+    "cache_read_tokens": 1903231,
+    "output_tokens": 9359,
+    "api_call_count": 9,
+    "subagent_tokens": {
+      "input_tokens": 88,
+      "cache_creation_tokens": 716943,
+      "cache_read_tokens": 7217470,
+      "output_tokens": 77955,
+      "api_call_count": 43
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 104,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 2,
+      "credentialed_uri": 0,
+      "entropy": 102,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
