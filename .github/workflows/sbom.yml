@@ -45,7 +45,7 @@ jobs:
         with:
           prefix-key: v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-cyclonedx
 
@@ -77,7 +77,7 @@ jobs:
             "paigasus-helikon-${REF_NAME}-cyclonedx.json"
 
       - name: Upload SBOM to release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           files: "paigasus-helikon-${{ github.ref_name }}-cyclonedx.json"
           fail_on_unmatched_files: true
