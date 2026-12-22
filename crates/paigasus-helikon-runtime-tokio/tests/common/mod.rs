@@ -2,19 +2,23 @@
 #![allow(dead_code)]
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_core::stream::BoxStream;
-use futures_util::stream;
+use futures_util::{stream, StreamExt};
 
 use paigasus_helikon_core::{
-    CancellationToken, ConversationSnapshot, Hook, HookDecision, HookEvent, HookRegistry,
-    Instructions, LlmAgent, Model, ModelCapabilities, ModelError, ModelEvent, ModelRequest,
-    ModelSettings, RunConfig, RunContext, SequenceId, Session, SessionError, SessionEvent, Tool,
-    ToolContext, ToolError, ToolOutput,
+    Agent, AgentEvent, AgentInput, CancellationToken, ContentPart, ConversationSnapshot,
+    FinishReason, Hook, HookDecision, HookEvent, HookRegistry, Instructions, LlmAgent,
+    MemorySession, Model, ModelCapabilities, ModelError, ModelEvent, ModelRequest, ModelSettings,
+    RunConfig, RunContext, RunError, RunInterrupt, Runner, SequenceId, Session, SessionError,
+    SessionEvent, Tool, ToolContext, ToolError, ToolOutput,
 };
+use paigasus_helikon_runtime_tokio::TokioRunner;
+use tokio::sync::Notify;
 
 /// Scripted model: one `Vec<ModelEvent>` per `invoke`; empty queue => error.
 pub struct MockModel {
@@ -334,4 +338,341 @@ impl Model for CancelScriptModel {
     fn capabilities(&self) -> ModelCapabilities {
         ModelCapabilities::default()
     }
+}
+
+/// The text of a synthetic result of an open call.
+pub const CANCELLED: &str = "tool call did not complete (run cancelled/timed out)";
+/// The longest time that a cancel or timeout test can run.
+pub const LIMIT: Duration = Duration::from_secs(10);
+/// The run timeout of the timeout tests.
+pub const DEADLINE: Duration = Duration::from_millis(200);
+
+/// A tool (name `"hang"`) that sends a signal when it starts, then never
+/// returns. It ignores its token.
+pub struct SignalThenHang {
+    started: Arc<Notify>,
+    schema: serde_json::Value,
+}
+
+impl SignalThenHang {
+    pub fn new(started: Arc<Notify>) -> Arc<Self> {
+        Arc::new(Self {
+            started,
+            schema: serde_json::json!({"type": "object"}),
+        })
+    }
+}
+
+#[async_trait]
+impl Tool<()> for SignalThenHang {
+    fn name(&self) -> &str {
+        "hang"
+    }
+    fn description(&self) -> &str {
+        "sends a signal, then never returns"
+    }
+    fn schema(&self) -> &serde_json::Value {
+        &self.schema
+    }
+    async fn invoke(
+        &self,
+        _ctx: &ToolContext<()>,
+        _args: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        self.started.notify_one();
+        std::future::pending::<()>().await;
+        unreachable!("the hang tool never returns")
+    }
+}
+
+/// A model that returns one script per call. Only the first call waits for
+/// the gate.
+///
+/// After it wakes, it sends the signal on to the next waiter. So two gated
+/// models on one gate both wake, also when the tool signals before they wait
+/// (`notify_one` keeps only one permit).
+pub struct GatedModel {
+    gate: Arc<Notify>,
+    scripts: Mutex<VecDeque<Vec<ModelEvent>>>,
+    waited: AtomicBool,
+}
+
+impl GatedModel {
+    pub fn new(gate: Arc<Notify>, scripts: Vec<Vec<ModelEvent>>) -> Arc<Self> {
+        Arc::new(Self {
+            gate,
+            scripts: Mutex::new(VecDeque::from(scripts)),
+            waited: AtomicBool::new(false),
+        })
+    }
+}
+
+#[async_trait]
+impl Model for GatedModel {
+    async fn invoke(
+        &self,
+        _request: ModelRequest,
+        _cancel: CancellationToken,
+    ) -> Result<BoxStream<'static, Result<ModelEvent, ModelError>>, ModelError> {
+        if !self.waited.swap(true, Ordering::SeqCst) {
+            self.gate.notified().await;
+            self.gate.notify_one();
+        }
+        let script = self
+            .scripts
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or_else(|| ModelError::Other(anyhow::anyhow!("no more scripted responses")))?;
+        Ok(Box::pin(stream::iter(script.into_iter().map(Ok))))
+    }
+
+    fn capabilities(&self) -> ModelCapabilities {
+        ModelCapabilities::default()
+    }
+}
+
+/// On `OnSubagentStop` for `target`: record it and send the notice.
+#[derive(Clone)]
+pub struct NoticeOnStop {
+    target: String,
+    notice: Arc<Notify>,
+    seen: Arc<AtomicBool>,
+}
+
+#[async_trait]
+impl Hook<()> for NoticeOnStop {
+    async fn on_event(&self, _ctx: &RunContext<()>, event: &HookEvent) -> HookDecision {
+        if let HookEvent::OnSubagentStop { agent } = event {
+            if *agent == self.target {
+                self.seen.store(true, Ordering::SeqCst);
+                self.notice.notify_one();
+            }
+        }
+        HookDecision::Allow
+    }
+}
+
+/// The fixture of a cancel or timeout test: the session, the caller token, and
+/// one `NoticeOnStop` hook for each target agent. The canceller waits for all
+/// targets.
+pub struct Fixture {
+    pub session: Arc<MemorySession>,
+    pub caller: CancellationToken,
+    notices: Vec<NoticeOnStop>,
+}
+
+impl Fixture {
+    pub fn new(targets: &[&str]) -> Self {
+        Self {
+            session: Arc::new(MemorySession::new()),
+            caller: CancellationToken::new(),
+            notices: targets
+                .iter()
+                .map(|target| NoticeOnStop {
+                    target: (*target).to_owned(),
+                    notice: Arc::new(Notify::new()),
+                    seen: Arc::new(AtomicBool::new(false)),
+                })
+                .collect(),
+        }
+    }
+
+    pub fn ctx(&self) -> RunContext<()> {
+        let mut registry = HookRegistry::new();
+        for notice in &self.notices {
+            registry.push(Arc::new(notice.clone()) as Arc<dyn Hook<()>>);
+        }
+        RunContext::ephemeral(())
+            .with_session(self.session.clone() as Arc<dyn Session>)
+            .with_hooks(registry)
+            .with_cancel(self.caller.clone())
+    }
+
+    /// Fires the caller token after the hooks saw each target stop.
+    pub async fn cancel_after_notice(&self) {
+        for notice in &self.notices {
+            notice.notice.notified().await;
+        }
+        self.caller.cancel();
+    }
+
+    /// `true` if the target agent stopped.
+    pub fn seen(&self, target: &str) -> bool {
+        self.notices
+            .iter()
+            .find(|n| n.target == target)
+            .expect("the target has a hook")
+            .seen
+            .load(Ordering::SeqCst)
+    }
+
+    pub async fn labels(&self) -> Vec<String> {
+        rounds(&self.session.events(None).await.unwrap())
+    }
+}
+
+/// A branch that starts a round of two `hang` calls and never ends it.
+pub fn hanging_agent(
+    name: &str,
+    head: &str,
+    ids: [&str; 2],
+    started: &Arc<Notify>,
+) -> LlmAgent<(), MockModel> {
+    let call = |id: &str| ModelEvent::ToolCallDelta {
+        call_id: id.into(),
+        name: Some("hang".into()),
+        args_delta: "{}".into(),
+    };
+    let model = MockModel::with_scripts(vec![vec![
+        ModelEvent::TokenDelta { text: head.into() },
+        call(ids[0]),
+        call(ids[1]),
+        ModelEvent::Finish {
+            reason: FinishReason::ToolCalls,
+        },
+    ]]);
+    let mut agent = text_agent(
+        model,
+        vec![SignalThenHang::new(started.clone()) as Arc<dyn Tool<()>>],
+    );
+    agent.name = name.into();
+    agent
+}
+
+/// A text branch whose model answers only after the gate opens.
+pub fn gated_agent(name: &str, text: &str, gate: &Arc<Notify>) -> LlmAgent<(), GatedModel> {
+    let model = GatedModel::new(
+        gate.clone(),
+        vec![vec![
+            ModelEvent::TokenDelta { text: text.into() },
+            ModelEvent::Finish {
+                reason: FinishReason::Stop,
+            },
+        ]],
+    );
+    let mut agent = text_agent(model, Vec::new());
+    agent.name = name.into();
+    agent
+}
+
+/// Labels for the stored `AssistantMessage`, `ToolCalled` and `ToolReturned`
+/// events: `msg:<agent>:<text>`, `call:<id>`, and `res:<id>` or
+/// `res:<id>:cancel`.
+pub fn rounds(events: &[SessionEvent]) -> Vec<String> {
+    let text = |content: &[ContentPart]| {
+        content
+            .iter()
+            .filter_map(|p| match p {
+                ContentPart::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<String>()
+    };
+    events
+        .iter()
+        .filter_map(|e| match e {
+            SessionEvent::AssistantMessage { content, agent, .. } => {
+                Some(format!("msg:{agent}:{}", text(content)))
+            }
+            SessionEvent::ToolCalled { call_id, .. } => Some(format!("call:{call_id}")),
+            SessionEvent::ToolReturned {
+                call_id, content, ..
+            } => {
+                if text(content) == CANCELLED {
+                    Some(format!("res:{call_id}:cancel"))
+                } else {
+                    Some(format!("res:{call_id}"))
+                }
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The error text of the last event, which must be a `RunFailed`.
+pub fn last_failure(events: &[AgentEvent]) -> &str {
+    match events.last() {
+        Some(AgentEvent::RunFailed { error }) => error,
+        other => panic!("the last event must be RunFailed, got {other:?} in {events:?}"),
+    }
+}
+
+pub fn interrupt_text(i: RunInterrupt) -> String {
+    match i.terminal_event() {
+        AgentEvent::RunFailed { error } => error,
+        other => panic!("terminal_event must be RunFailed, got {other:?}"),
+    }
+}
+
+pub async fn run_with_cancel(agent: &dyn Agent<()>, fx: &Fixture) -> Result<(), RunError> {
+    let (res, ()) = tokio::time::timeout(LIMIT, async {
+        tokio::join!(
+            TokioRunner.run(
+                agent,
+                fx.ctx(),
+                AgentInput::from_user_text("go"),
+                RunConfig::default(),
+            ),
+            fx.cancel_after_notice(),
+        )
+    })
+    .await
+    .expect("the run must end");
+    res.map(|_| ())
+}
+
+pub async fn streamed_with_cancel(agent: &dyn Agent<()>, fx: &Fixture) -> Vec<AgentEvent> {
+    let (events, ()) = tokio::time::timeout(LIMIT, async {
+        tokio::join!(
+            async {
+                let rs = TokioRunner
+                    .run_streamed(
+                        agent,
+                        fx.ctx(),
+                        AgentInput::from_user_text("go"),
+                        RunConfig::default(),
+                    )
+                    .await
+                    .expect("the stream must start");
+                rs.events.collect::<Vec<_>>().await
+            },
+            fx.cancel_after_notice(),
+        )
+    })
+    .await
+    .expect("the run must end");
+    events
+}
+
+pub async fn run_with_timeout(agent: &dyn Agent<()>, fx: &Fixture) -> Result<(), RunError> {
+    let res = tokio::time::timeout(
+        LIMIT,
+        TokioRunner.run(
+            agent,
+            fx.ctx(),
+            AgentInput::from_user_text("go"),
+            RunConfig::new().with_timeout(DEADLINE),
+        ),
+    )
+    .await
+    .expect("the run must end");
+    res.map(|_| ())
+}
+
+pub async fn streamed_with_timeout(agent: &dyn Agent<()>, fx: &Fixture) -> Vec<AgentEvent> {
+    tokio::time::timeout(LIMIT, async {
+        let rs = TokioRunner
+            .run_streamed(
+                agent,
+                fx.ctx(),
+                AgentInput::from_user_text("go"),
+                RunConfig::new().with_timeout(DEADLINE),
+            )
+            .await
+            .expect("the stream must start");
+        rs.events.collect::<Vec<_>>().await
+    })
+    .await
+    .expect("the run must end")
 }
