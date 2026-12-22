@@ -143,7 +143,7 @@ Definitions and rules:
    evaluates as arithmetic. The probe found these four. The builder adds any other
    name that the differential test finds. An assignment to a variable that the shell
    expands as code or as a startup file is also a hit: `PS0`, `PS1`, `PS2`, `PS4`,
-   `PROMPT_COMMAND`, `BASH_ENV`, `ENV`, `SHELLOPTS` and `BASHOPTS`. The probe ran
+   `PROMPT_COMMAND`, `BASH_ENV`, `ENV`, `ZDOTDIR`, `SHELLOPTS` and `BASHOPTS`. zsh reads `$ZDOTDIR/.zshenv` before a `-c` payload. The probe ran
    `PS4='$(env)'; set -x; :`, `BASH_ENV='$(env)' bash -c :` and
    `ENV='$(env)' sh -i -c :`.
 8. **End of text.** An unclosed quote at the end does not hide a hit before it. An
