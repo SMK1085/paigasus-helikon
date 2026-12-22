@@ -74,6 +74,8 @@ const RUNNERS: &[&str] = &[
     "genv",
     "gnohup",
     "gstdbuf",
+    "gchroot",
+    "gtime",
     "sg",
     "arch",
     "prlimit",
@@ -1483,6 +1485,8 @@ mod tests {
             "genv",
             "gnohup",
             "gstdbuf",
+            "gchroot",
+            "gtime",
             "sg",
         ];
         for program in runners {
