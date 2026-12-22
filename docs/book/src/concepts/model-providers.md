@@ -442,7 +442,8 @@ SSO, web identity and assume role. It does not apply to environment
 variables, static keys or `credential_process`. If Bedrock rejects credentials
 as expired, the SDK asks the credential source for new credentials and
 retries the request. The retry uses new credentials only if the source gives
-them. See
+them. For refreshable credentials that are already expired, the provider stops
+the retry if the cache has no new credentials. See
 [credential refresh](https://docs.aws.amazon.com/sdkref/latest/guide/feature-credential-refresh.html)
 in the AWS reference.
 
@@ -469,7 +470,7 @@ in the AWS reference.
   ```
 
   The waits are 5, 10, 20, 40 and 60 seconds, 135 seconds in total. This bridges an outage that ends within about 75 seconds after the call starts, not an outage of 135 seconds. With jitter on, the waits can be too short. Without jitter, parallel callers also retry at the same time after throttling. You can also use more attempts. The policy also applies to throttling, 5xx errors and other `Transport` errors.
-- With behavior version `v2026_12_14`, one call sends 1 request with the rejected credential, for each retry policy. Later calls on the handle send none. A forced tool choice on an Anthropic model can add one request.
+- For refreshable credentials and a client with an identity cache, as from `from_env`: one call sends 1 request with the rejected credential. This is true for each retry policy. Later calls on the handle send none. A forced tool choice on an Anthropic model can add one request.
 - The SDK starts a refresh up to 60 minutes before the credentials expire. If
   the source refuses the refresh permanently, for example because of a denied
   assume role, requests fail at once, also when the cached credentials are

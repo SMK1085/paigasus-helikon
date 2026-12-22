@@ -672,6 +672,22 @@ async fn later_calls_and_clones_send_no_request() {
     assert_eq!(sent_keys(&http), ["AKIDSTALE"]);
 }
 
+#[tokio::test]
+async fn a_new_key_on_the_sdk_retry_is_sent() {
+    let creds = Scripted::new(vec![
+        Some(marked("AKIDSTALE", Some(at(1)))),
+        Some(marked("AKIDNEW", Some(at(FAR_FUTURE_SECS)))),
+    ]);
+    let http = Switchable::new(ok_200).first(expired_token());
+    let sdk = sdk_loader(creds.clone(), &http).load().await;
+    let model = model_from(&sdk).await;
+
+    assert_no_error(&invoke_once(&model, hi()).await);
+
+    assert_eq!(sent_keys(&http), ["AKIDSTALE", "AKIDNEW"]);
+    assert_eq!(creds.calls(), 2);
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_default_retry_policy_sends_one_request() {
     let http = Switchable::new(expired_token);

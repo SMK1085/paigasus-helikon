@@ -184,8 +184,12 @@ credential.
 - **Parallel calls.** Calls that resolve the credential before the first
   rejection arrives each send one request.
 - **One attempt less.** The SDK stops after the refusal and does not make its
-  third attempt. The cache backoff is at least 60 seconds, so that attempt would
-  get the same credential.
+  third attempt. Usually, that attempt would get the same credential. But the
+  cache backoff starts at the last failed refresh, not at the rejection. Thus
+  the backoff can end between SDK attempts 2 and 3. In that case, the call fails
+  where it succeeded before. The next call or the next `RetryingModel` attempt
+  recovers. The same applies to a lazy cache or `no_cache()` with a marked
+  source, because it asks the source at each attempt.
 - **Lazy cache.** With a marked source, a lazy cache asks the source at each
   resolve of an expired credential. The refusal then occurs only if the source
   gives the same expired credential again.
