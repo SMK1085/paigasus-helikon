@@ -166,6 +166,18 @@ const SEEDED: &[&str] = &[
     "zsh -c 'a=12; SECONDS=$1' _ 'a[$(touch c)]'",
     "zsh -c 'a=12; COLUMNS=$1' _ 'a[$(touch c)]'",
     "zsh -c 'a=12; exit $1' _ 'a[$(touch c)]'",
+    // zsh GLOB_SUBST reads a value as a glob, and the qualifier `(e:…:)` runs
+    // code (the scoped re-review).
+    "x='/(e:touch c:)'; echo $~x",
+    "x='/(e:touch c:)'; echo $^~x",
+    "zsh -c 'echo $~1' _ '/(e:touch c:)'",
+    "x='/(e:touch c:)' zsh -c 'echo $~x'",
+    r"zsh -o globsubst -c 'x=/\(e:touch\ c:\); echo $x'",
+    "zsh -o globsubst -c 'echo $1' _ '/(e:touch c:)'",
+    "zsh +o noglobsubst -c 'echo $1' _ '/(e:touch c:)'",
+    "zsh --glob-subst -c 'echo $1' _ '/(e:touch c:)'",
+    "zsh -c 'setopt globsubst; echo $1' _ '/(e:touch c:)'",
+    "zsh -c 'unsetopt noglobsubst; echo $1' _ '/(e:touch c:)'",
 ];
 
 /// What a seeded line needs to run the canary.
@@ -288,6 +300,34 @@ const NEEDS: &[(&str, Needs)] = &[
     ),
     (
         "zsh -c 'a=12; exit $1' _ 'a[$(touch c)]'",
+        Needs::Shell("zsh"),
+    ),
+    ("x='/(e:touch c:)'; echo $~x", Needs::Shell("zsh")),
+    ("x='/(e:touch c:)'; echo $^~x", Needs::Shell("zsh")),
+    ("zsh -c 'echo $~1' _ '/(e:touch c:)'", Needs::Shell("zsh")),
+    ("x='/(e:touch c:)' zsh -c 'echo $~x'", Needs::Shell("zsh")),
+    (
+        r"zsh -o globsubst -c 'x=/\(e:touch\ c:\); echo $x'",
+        Needs::Shell("zsh"),
+    ),
+    (
+        "zsh -o globsubst -c 'echo $1' _ '/(e:touch c:)'",
+        Needs::Shell("zsh"),
+    ),
+    (
+        "zsh +o noglobsubst -c 'echo $1' _ '/(e:touch c:)'",
+        Needs::Shell("zsh"),
+    ),
+    (
+        "zsh --glob-subst -c 'echo $1' _ '/(e:touch c:)'",
+        Needs::Shell("zsh"),
+    ),
+    (
+        "zsh -c 'setopt globsubst; echo $1' _ '/(e:touch c:)'",
+        Needs::Shell("zsh"),
+    ),
+    (
+        "zsh -c 'unsetopt noglobsubst; echo $1' _ '/(e:touch c:)'",
         Needs::Shell("zsh"),
     ),
     // bash 3.2 does not have these forms. The version is the newest that
