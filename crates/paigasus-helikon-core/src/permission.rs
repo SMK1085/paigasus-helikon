@@ -2479,6 +2479,11 @@ mod tests {
             "env -S '--S \"rm -rf /\"'",
             "env --S \"--S 'rm -rf /'\"",
             "sudo env --S 'rm -rf /'",
+            // The part after `-S` is also an unknown option, which can take `A`.
+            "env -S \"'-S--SA' \\\"rm\\\" -rf /\"",
+            "env -S \"'-S--S-v' A \\\"rm\\\" -rf /\"",
+            "env -S \"\\\"-S--S-i\\\" A rm -rf /\"",
+            "env -S \"-S--S-v A \\\"rm\\\" -rf /\"",
             // No split value. The program after the option is still found.
             "env --uA rm -rf /",
             "env --u A rm -rf /",

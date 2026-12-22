@@ -2193,6 +2193,36 @@ mod resolve_tests {
     }
 
     #[test]
+    fn a_chain_of_joined_split_forms_stays_linear() {
+        for (form, n) in [
+            ("--S", 100_000),
+            ("-S--S", 100_000),
+            ("-i-S", 100_000),
+            ("-S", 100_000),
+            // Long enough that quadratic work is more than the time limit.
+            ("-S--S", 400_000),
+        ] {
+            let chain = form.repeat(n);
+            for line in [
+                format!("env '{chain}rm -rf /'"),
+                format!("env -S '{chain}rm -rf /'"),
+                format!("env -S '{chain}rm' -rf /"),
+                format!("env -S '\"{chain}rm -rf /\"'"),
+            ] {
+                let start = std::time::Instant::now();
+                let guard = resolve_all_for_guard(&line);
+                let time = start.elapsed();
+                assert!(
+                    time < std::time::Duration::from_secs(5),
+                    "slow: {time:?} for {:?}",
+                    &line[..20]
+                );
+                assert!(guard.iter().any(|g| g.command.program == "rm"), "{form}");
+            }
+        }
+    }
+
+    #[test]
     fn a_later_exact_reading_gives_its_parts_to_the_first() {
         // `b` is in the value around the second `rm`, after the first `rm`.
         let line = r#"env -S "-a rm -S '-S \'-a rm -r\' b' c" d"#;

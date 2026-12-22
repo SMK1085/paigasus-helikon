@@ -11,7 +11,8 @@ use super::exact_value::{ExactText, ExactValue, PartPlace, Tail};
 use super::shell_options::{is_followed_shell, ShellTexts, TextPlace};
 use super::split_value::split_exact;
 use super::wrapper_options::{
-    dash_split_value, is_duration, is_long_unset, parse_option, Takes, ValueRole,
+    dash_split_value, is_duration, is_long_unset, joined_split_value, parse_option, Takes,
+    ValueRole,
 };
 use super::{is_c_word, is_env_assignment, wrapper_name, MAX_REENTRY_DEPTH, SHELLS};
 
@@ -620,21 +621,33 @@ fn read_exact(
         }
         if let Some((outer, from)) = outer {
             let is_one = |parts: &[String], value: &str| matches!(parts, [p] if p == value);
-            if depth > MAX_REENTRY_DEPTH {
-                value = innermost_exact_value(value);
-                parts = vec![value.to_string()];
-                parts.retain(|p| !p.is_empty());
-            } else if is_one(&parts, value) {
-                // The value needs no new split, and so its joined values do not.
-                value = innermost_exact_value(value);
-                parts = split_exact(value);
+            let place = Place {
+                at,
+                exact: true,
+                source: Source::Exact(outer, from),
+            };
+            // When the value needs no new split, its joined values do not. The
+            // value is one part then, and also below the maximum depth.
+            let too_deep = depth > MAX_REENTRY_DEPTH;
+            if too_deep || is_one(&parts, value) {
+                let word = innermost_split_value("env", value);
+                value = innermost_exact_value(word);
+                if value != word {
+                    // `word` has a `-` as an option letter before a joined `-S`
+                    // value. It is also an unknown option, and that reading
+                    // stays. The value that `step` puts in `splits` is read
+                    // below, without a call for each level of a chain.
+                    for &state in &states {
+                        step(walker, next, None, &mut Vec::new(), state, word, place);
+                    }
+                }
+                parts = if too_deep && !value.is_empty() {
+                    vec![value.to_string()]
+                } else {
+                    split_exact(value)
+                };
             }
             if is_one(&parts, value) {
-                let place = Place {
-                    at,
-                    exact: true,
-                    source: Source::Exact(outer, from),
-                };
                 for state in states {
                     // `value` is not a joined `-S` value, so it puts nothing in
                     // `splits`.
@@ -900,12 +913,8 @@ fn step<'a>(
 /// function removes each such level. It is a loop, so a long chain does not use
 /// the stack. Each level borrows from `value`, so the work stays linear.
 fn innermost_split_value<'a>(wrapper: &str, mut value: &'a str) -> &'a str {
-    while value.starts_with('-') {
-        let option = parse_option(wrapper, value);
-        match (option.role, option.joined) {
-            (ValueRole::Split, Some(inner)) => value = inner,
-            _ => break,
-        }
+    while let Some(inner) = joined_split_value(wrapper, value) {
+        value = inner;
     }
     value
 }

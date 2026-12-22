@@ -67,6 +67,9 @@ struct Table {
     long: &'static [(&'static str, Kind)],
 }
 
+/// The length of the longest name in a table, or more.
+const MAX_LONG_NAME: usize = 32;
+
 const NONE: Table = Table {
     short: &[],
     long: &[("help", Flag), ("version", Flag)],
@@ -260,6 +263,31 @@ pub(super) fn parse_option<'a>(wrapper: &str, word: &'a str) -> OptionWord<'a> {
         Some(long) => parse_long(&table, long),
         None => parse_short(&table, &word[1..]),
     }
+}
+
+/// The joined value of `word`, when the word is an option that the wrapper
+/// splits, such as `-S'rm x'` and `--split-string='rm x'`. It gives the same
+/// value as [`parse_option`], but it does not read the rest of the word. So a
+/// caller can remove each level of a long chain in linear time. `None` for a word
+/// that is not an option.
+pub(super) fn joined_split_value<'a>(wrapper: &str, word: &'a str) -> Option<&'a str> {
+    if !word.starts_with('-') {
+        return None;
+    }
+    if let Some(long) = word.strip_prefix("--") {
+        // `parse_long` looks for a `=` in all of the word. A long option has a
+        // joined value only when the `=` comes directly after its name.
+        let is_name = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+        let end = long
+            .bytes()
+            .take(MAX_LONG_NAME + 1)
+            .position(|b| !is_name(b))?;
+        if long.as_bytes()[end] != b'=' {
+            return None;
+        }
+    }
+    let option = parse_option(wrapper, word);
+    option.joined.filter(|_| option.role == ValueRole::Split)
 }
 
 /// The joined `-S` value of an `env` word that has a `-` as an option letter, as
@@ -552,6 +580,53 @@ mod tests {
         let got = opt("env", "-Secho");
         assert_eq!(got.joined, Some("echo"));
         assert_eq!(got.role, ValueRole::Split);
+    }
+
+    #[test]
+    fn the_joined_split_value_is_that_of_parse_option() {
+        let long_words = [
+            "--split-string=rm x",
+            "--split=a=b",
+            "--s=x",
+            "--split-string=",
+            "--split-string",
+            "--Split=x",
+            "--S=x",
+            "--SA=1",
+            "--argv0=x",
+            "--unset=x",
+            "--=x",
+            "--",
+            "-",
+            "-S",
+            "-Sx=1",
+            "-ivSx",
+            "-ax",
+            "-i-Sx",
+            "--split-string-with-a-name-that-is-much-too-long=x",
+        ];
+        for wrapper in ["env", "sudo", "nice"] {
+            for word in long_words {
+                let option = opt(wrapper, word);
+                let want = option.joined.filter(|_| option.role == ValueRole::Split);
+                assert_eq!(joined_split_value(wrapper, word), want, "{wrapper} {word}");
+            }
+        }
+        for word in ["", "rm", "xSy", "éS"] {
+            assert_eq!(joined_split_value("env", word), None, "{word}");
+        }
+        for wrapper in [
+            "sudo", "doas", "timeout", "nice", "stdbuf", "env", "nohup", "command",
+        ] {
+            for (name, _) in table(wrapper).unwrap().long {
+                assert!(name.len() <= MAX_LONG_NAME, "{name}");
+                assert!(
+                    name.bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
+                    "{name}"
+                );
+            }
+        }
     }
 
     #[test]
