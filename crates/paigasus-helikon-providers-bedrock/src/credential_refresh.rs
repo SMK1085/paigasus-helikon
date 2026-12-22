@@ -1,6 +1,8 @@
 //! Offline tests for the pinned behavior version. Rejected credentials are
 //! replaced on retry. The same rejected key stops after three requests. An
 //! expired token that follows a credential source outage is a transport error.
+//! After Bedrock rejects an expired cached credential, the provider does not
+//! send it again.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -384,13 +386,13 @@ async fn outage_with_marked_expired_credentials_gives_transport() {
 
     match events.as_slice() {
         [Err(ModelError::Transport(t))] => {
-            assert!(t.contains("ExpiredTokenException"), "{t}");
+            assert!(t.contains("was not sent"), "{t}");
             assert!(!t.contains("AKIDSTALE"), "{t}");
         }
         other => panic!("expected one Transport error, got {other:?}"),
     }
     let auth = http.authorization_headers();
-    assert_eq!(auth.len(), 3, "{auth:?}");
+    assert_eq!(auth.len(), 1, "{auth:?}");
     assert!(
         auth.iter().all(|a| a.contains("Credential=AKIDSTALE/")),
         "{auth:?}"
@@ -428,7 +430,7 @@ async fn outage_after_the_clock_passes_the_expiry_gives_transport() {
         matches!(second.as_slice(), [Err(ModelError::Transport(_))]),
         "{second:?}"
     );
-    assert_eq!(http.authorization_headers().len(), 4, "1 + 3 requests");
+    assert_eq!(http.authorization_headers().len(), 2, "1 + 1 requests");
 }
 
 #[tokio::test]
@@ -549,7 +551,7 @@ async fn the_fallback_send_is_probed() {
         "{events:?}"
     );
     let auth = http.authorization_headers();
-    assert_eq!(auth.len(), 4, "1 + 3 requests: {auth:?}");
+    assert_eq!(auth.len(), 2, "1 + 1 requests: {auth:?}");
     assert!(auth[0].contains("Credential=AKIDOK/"), "{auth:?}");
     let bodies = http.bodies.lock().unwrap();
     assert_ne!(

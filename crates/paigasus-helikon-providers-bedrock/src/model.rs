@@ -19,7 +19,7 @@ use aws_sdk_bedrockruntime::Client;
 use aws_smithy_types::Document;
 
 use crate::builder::Config;
-use crate::credential_source::StaleIdentityProbe;
+use crate::credential_source::{RejectedCredentials, StaleIdentityProbe};
 use crate::document::value_to_document;
 use crate::error::{map_stream_error, send_failure, SendFailure};
 use crate::fallback::{send_with_fallback, Sent};
@@ -35,11 +35,14 @@ use crate::translate::{build_request, PreparedConverse};
 /// [`BedrockModel::from_env`] (async, loads AWS config from the environment).
 ///
 /// The handle is `Clone + Send + Sync` because it holds only `Arc` values.
-/// Clones share the state that the handle learns at run time.
+/// Clones share the state that the handle learns at run time. This state
+/// includes the expired credential that Bedrock rejected. Reuse one handle, so
+/// that it does not send that credential again.
 #[derive(Debug, Clone)]
 pub struct BedrockModel {
     pub(crate) config: Arc<Config>,
     pub(crate) policy: Arc<ForcedChoicePolicy>,
+    pub(crate) rejected: Arc<RejectedCredentials>,
 }
 
 /// The `additionalModelRequestFields` document of a request, if it needs one.
@@ -52,8 +55,11 @@ fn additional_fields(p: &PreparedConverse) -> Option<Document> {
 /// The error keeps the flag that tells the fallback whether the service
 /// rejected a forced tool choice. Each call has its own probe, so the
 /// fallback send does not share the stale identity flag of the first send.
+/// The flag is for each send. The record of the rejected credential
+/// (`rejected`) is for the model handle, so all its sends share it.
 fn send_converse_stream(
     client: &Client,
+    rejected: &Arc<RejectedCredentials>,
     p: PreparedConverse,
 ) -> impl Future<Output = Result<ConverseStreamOutput, SendFailure>> {
     let additional = additional_fields(&p);
@@ -73,7 +79,7 @@ fn send_converse_stream(
     let probe = client
         .config()
         .identity_cache()
-        .map(StaleIdentityProbe::new);
+        .map(|cache| StaleIdentityProbe::new(cache, Arc::clone(rejected)));
     let flag = probe.as_ref().map(StaleIdentityProbe::served_expired);
     // fluent.send() returns SdkError<_, HttpResponse>, so send_failure can
     // read the Retry-After header.
@@ -124,6 +130,7 @@ impl Model for BedrockModel {
         let config = Arc::clone(&self.config);
         let policy = Arc::clone(&self.policy);
         let client = self.config.client.clone();
+        let rejected = Arc::clone(&self.rejected);
 
         let s = stream! {
             // The rebuild closure owns the request. It makes the native
@@ -146,7 +153,7 @@ impl Model for BedrockModel {
                     &config.model_id,
                     first,
                     rebuild,
-                    |p| send_converse_stream(&client, p),
+                    |p| send_converse_stream(&client, &rejected, p),
                 ) => result,
             };
             let sent = match sent {

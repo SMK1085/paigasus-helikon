@@ -494,6 +494,7 @@ impl BedrockModelBuilder {
                 reasoning: self.reasoning,
             }),
             policy: Arc::new(policy),
+            rejected: Arc::default(),
         })
     }
 }
