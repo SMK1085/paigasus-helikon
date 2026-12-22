@@ -9,7 +9,8 @@ use common::{
     assert_per_branch_order, assert_rounds_contiguous, call_ev, collect_within_5s, four_messages,
     label, labels, long_round, msg_and_complete, open_round, owner_seq_items,
     owner_seq_with_updates, projected_items, result_ev, short_round, usage_total, AlwaysReady,
-    CancelThenPauseOnce, MockAgent, PendingStopHook, StopCounter, DRAIN_BOUND, QUIET_BOUND,
+    CancelThenPauseOnce, CancelWhenParked, MockAgent, ParkedAgent, PendingStopHook, StopCounter,
+    DRAIN_BOUND, QUIET_BOUND,
 };
 use futures_util::StreamExt as _;
 use paigasus_helikon_core::{
@@ -1711,4 +1712,31 @@ async fn graph_prefired_token_starts_no_node() {
         "{events:#?}"
     );
     assert_did_not_run(&a_runs);
+}
+
+/// A node can have no wake yet when the graph sees the cancel. The drain must
+/// still poll it.
+#[tokio::test]
+async fn graph_drain_polls_a_node_that_has_no_wake() {
+    let parked = Arc::new(Notify::new());
+    let graph = GraphAgent::builder()
+        .name("g")
+        .node(
+            "n",
+            ParkedAgent {
+                parked: parked.clone(),
+            },
+        )
+        .node("c", CancelWhenParked { parked })
+        .build()
+        .unwrap();
+
+    let events = collect_within_5s(&graph, RunContext::ephemeral(())).await;
+
+    assert_eq!(
+        labels(&events),
+        ["msg:n:late"],
+        "the finished message of the parked node is in the stream"
+    );
+    assert_no_terminal(&events);
 }

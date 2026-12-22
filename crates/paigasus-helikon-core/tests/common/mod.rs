@@ -968,3 +968,82 @@ impl Agent<()> for AlwaysReady {
         }))
     }
 }
+
+/// A stream whose first poll gives `Pending` with no wake. It sends `parked` in
+/// that poll. The next poll, if one comes, gives the events.
+///
+/// It is the state of a nested agent after a cancel from another thread: the
+/// token is set, but the wake of the agent did not come yet.
+struct ParkedStream {
+    parked: Option<Arc<tokio::sync::Notify>>,
+    events: VecDeque<AgentEvent>,
+}
+
+impl futures_util::Stream for ParkedStream {
+    type Item = AgentEvent;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<AgentEvent>> {
+        if let Some(parked) = self.parked.take() {
+            parked.notify_one();
+            std::task::Poll::Pending
+        } else {
+            std::task::Poll::Ready(self.events.pop_front())
+        }
+    }
+}
+
+/// The agent `n` with a `ParkedStream` that gives the message `late` and
+/// `RunCompleted`.
+pub struct ParkedAgent {
+    pub parked: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl Agent<()> for ParkedAgent {
+    fn name(&self) -> &str {
+        "n"
+    }
+    fn description(&self) -> &str {
+        "parks with no wake, then has a finished message"
+    }
+    async fn run(
+        &self,
+        _ctx: RunContext<()>,
+        _input: AgentInput,
+    ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
+        Ok(Box::pin(ParkedStream {
+            parked: Some(self.parked.clone()),
+            events: msg_and_complete("n", "late", 0).into(),
+        }))
+    }
+}
+
+/// The agent `c` that waits for `parked`, fires the token and then hangs.
+pub struct CancelWhenParked {
+    pub parked: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl Agent<()> for CancelWhenParked {
+    fn name(&self) -> &str {
+        "c"
+    }
+    fn description(&self) -> &str {
+        "fires the token after its sibling parked"
+    }
+    async fn run(
+        &self,
+        ctx: RunContext<()>,
+        _input: AgentInput,
+    ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
+        let parked = self.parked.clone();
+        Ok(Box::pin(stream::once(async move {
+            parked.notified().await;
+            ctx.cancel().cancel();
+            std::future::pending::<AgentEvent>().await
+        })))
+    }
+}

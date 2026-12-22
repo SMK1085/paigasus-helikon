@@ -7,8 +7,9 @@ mod common;
 use common::{
     assert_per_branch_order, assert_rounds_contiguous, collect_within_5s, four_messages, label,
     labels, long_round, msg_and_complete, open_round, owner_seq_events, owner_seq_items,
-    projected_items, run_all, short_round, AlwaysReady, CancelThenPauseOnce, HangAfter, Kind,
-    MockAgent, PendingStopHook, StopCounter, DRAIN_BOUND, QUIET_BOUND,
+    projected_items, run_all, short_round, AlwaysReady, CancelThenPauseOnce, CancelWhenParked,
+    HangAfter, Kind, MockAgent, ParkedAgent, PendingStopHook, StopCounter, DRAIN_BOUND,
+    QUIET_BOUND,
 };
 use futures_util::StreamExt as _;
 use paigasus_helikon_core::{
@@ -685,4 +686,28 @@ async fn cancel_drain_of_an_always_ready_branch_is_bounded() {
         "a cancelled run ends with no terminal event"
     );
     assert_eq!(labels(&events), A_FLUSHED);
+}
+
+/// A branch can have no wake yet when the agent sees the cancel. The drain must
+/// still poll it.
+#[tokio::test]
+async fn cancel_drain_polls_a_branch_that_has_no_wake() {
+    let parked = std::sync::Arc::new(tokio::sync::Notify::new());
+    let par = ParallelAgent::new("par", "")
+        .add(ParkedAgent {
+            parked: parked.clone(),
+        })
+        .add(CancelWhenParked { parked });
+
+    let events = collect_within_5s(&par, ctx()).await;
+
+    assert_eq!(
+        labels(&events),
+        ["msg:n:late"],
+        "the finished message of the parked branch is in the stream: {events:#?}"
+    );
+    assert!(
+        !events.iter().any(AgentEvent::is_terminal),
+        "a cancelled run ends with no terminal event: {events:#?}"
+    );
 }

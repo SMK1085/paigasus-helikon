@@ -9,12 +9,15 @@
 mod common;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use paigasus_helikon_core::{
-    FinishReason, GraphAgent, LlmAgent, ModelEvent, ParallelAgent, RunError, RunInterrupt, Tool,
-    ToolContext, ToolError, ToolOutput,
+    AgentInput, CancellationToken, FinishReason, GraphAgent, Hook, HookDecision, HookEvent,
+    HookRegistry, LlmAgent, ModelEvent, ParallelAgent, RunConfig, RunContext, RunError,
+    RunInterrupt, Runner, Tool, ToolContext, ToolError, ToolOutput,
 };
+use paigasus_helikon_runtime_tokio::TokioRunner;
 use tokio::sync::Notify;
 
 use common::{
@@ -45,7 +48,7 @@ const A_ROUND: [&str; 5] = [
     "res:a_2:cancel",
 ];
 
-/// The finished round of `b`, then its answer and the answer of its successor.
+/// The finished round of `b`.
 const B_ROUND: [&str; 3] = ["msg:b:b-head", "call:b_1", "res:b_1"];
 
 /// A tool (name `"ok"`) that returns at once.
@@ -294,4 +297,52 @@ async fn parallel_in_graph_timeout_keeps_every_round_together() {
         !fx.caller.is_cancelled(),
         "a timeout must not fire the caller token"
     );
+}
+
+/// A hook that fires the caller token in `OnRunComplete` and then never
+/// returns.
+struct CancelInRunComplete(CancellationToken);
+
+#[async_trait]
+impl Hook<()> for CancelInRunComplete {
+    async fn on_event(&self, _ctx: &RunContext<()>, event: &HookEvent) -> HookDecision {
+        if matches!(event, HookEvent::OnRunComplete) {
+            self.0.cancel();
+            std::future::pending::<()>().await;
+        }
+        HookDecision::Allow
+    }
+}
+
+/// The cancel comes after the last node gave `RunCompleted`, while that node
+/// still waits. The result of the run does not change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn graph_cancel_after_the_last_run_completed_is_completed() {
+    let caller = CancellationToken::new();
+    let mut hooks = HookRegistry::new();
+    hooks.push(Arc::new(CancelInRunComplete(caller.clone())) as Arc<dyn Hook<()>>);
+    let ctx = RunContext::ephemeral(())
+        .with_hooks(hooks)
+        .with_cancel(caller.clone());
+    let graph = GraphAgent::builder()
+        .name("g")
+        .node("c", successor_agent())
+        .build()
+        .unwrap();
+
+    let res = tokio::time::timeout(
+        Duration::from_secs(5),
+        TokioRunner.run(
+            &graph,
+            ctx,
+            AgentInput::from_user_text("go"),
+            RunConfig::default(),
+        ),
+    )
+    .await
+    .expect("the run must end");
+
+    assert!(caller.is_cancelled(), "the hook fired the token");
+    let output = res.expect("the run is Completed").final_output;
+    assert_eq!(output, "c-text");
 }

@@ -14,6 +14,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use futures_core::stream::BoxStream;
 use futures_util::future::Either;
+use futures_util::stream::SelectAll;
 use futures_util::StreamExt as _;
 use tracing::Instrument as _;
 
@@ -405,7 +406,7 @@ pub(crate) const MAX_QUIET_EVENTS: usize = 64;
 /// the bound the drain stops, as if no event were ready. The floor then
 /// closes the open rounds with synthetic results. The events that the branch
 /// streams did not give yet are not taken.
-pub(crate) const MAX_DRAIN_EVENTS: usize = 4096;
+const MAX_DRAIN_EVENTS: usize = 4096;
 
 /// A future that returns `Pending` once, with a wake, and then `Ready`.
 ///
@@ -470,9 +471,12 @@ where
 /// Give the events that `merged` has ready at once to `floor`, at most
 /// `MAX_DRAIN_EVENTS`. `on_item` does the bookkeeping before the floor takes
 /// the item; `None` is the end marker. `true` if `merged` ended.
+///
+/// The drain polls each stream of `merged` at least once, also a stream that
+/// has no wake.
 pub(crate) fn drain_ready<S>(
     span: &tracing::Span,
-    merged: &mut S,
+    merged: &mut SelectAll<S>,
     floor: &mut BranchFloor,
     out: &mut Vec<(usize, AgentEvent)>,
     mut on_item: impl FnMut(usize, Option<&AgentEvent>),
@@ -484,6 +488,12 @@ where
     // does not cross an await. Branch spans and logs of the drain keep this
     // span as their parent.
     let _g = span.enter();
+    // `SelectAll` polls only the streams that got a wake. A cancel from another
+    // thread sets the token first and sends the wakes later. So a nested agent
+    // can have no wake here, but finished events in its queue. A new
+    // `SelectAll` polls each of its streams once. An ended stream is not in the
+    // old set, so no stream gets a poll after its end.
+    *merged = std::mem::take(merged).into_iter().collect();
     let mut drained = 0usize;
     loop {
         if drained >= MAX_DRAIN_EVENTS {
@@ -1059,5 +1069,57 @@ mod assistant_text_tests {
     #[test]
     fn empty_message_keeps_an_empty_text() {
         assert_eq!(assistant_text(&message(vec![])), Some(String::new()));
+    }
+}
+
+#[cfg(test)]
+mod drain_ready_tests {
+    use super::*;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    /// The first poll gives `Pending` with no wake. The next poll gives the item.
+    struct ParkOnce {
+        parked: bool,
+        item: Option<(usize, Option<AgentEvent>)>,
+    }
+
+    impl futures_core::Stream for ParkOnce {
+        type Item = (usize, Option<AgentEvent>);
+
+        fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            if self.parked {
+                Poll::Ready(self.item.take())
+            } else {
+                self.parked = true;
+                Poll::Pending
+            }
+        }
+    }
+
+    #[test]
+    fn drain_polls_a_child_that_has_no_wake() {
+        let delta = AgentEvent::TokenDelta {
+            text: "late".to_owned(),
+        };
+        let mut merged = futures_util::stream::select_all([ParkOnce {
+            parked: false,
+            item: Some((0, Some(delta))),
+        }]);
+        // The child parks, as in the merge loop before the cancel.
+        assert!(matches!(poll_ready_now(&mut merged), ReadyNow::NotReady));
+        let mut floor = BranchFloor::new(1);
+        let mut out = Vec::new();
+
+        let ended = drain_ready(
+            &tracing::Span::none(),
+            &mut merged,
+            &mut floor,
+            &mut out,
+            |_, _| {},
+        );
+
+        assert_eq!(out.len(), 1, "the drain takes the item of the parked child");
+        assert!(ended, "the child ends after its item");
     }
 }
