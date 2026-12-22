@@ -546,27 +546,31 @@ const SHELL_VALUE_OPTIONS: &[&str] = &["-O", "+O", "-o", "+o", "--rcfile", "--in
 /// Whether a shell can read a file before its `-c` payload.
 ///
 /// The shell reads a word that is not an option, before the `-c` word, as a
-/// script file. A `--` word ends the options. A `-` option cluster with `i`
-/// makes the shell interactive, and then it reads an rc file. Each of these is
-/// a hit. The value words of the options in `SHELL_VALUE_OPTIONS` are skipped.
+/// script file. A `--` word or a lone `-` word ends the options. A `-` option
+/// cluster with `i` makes the shell interactive, and then it reads an rc file.
+/// A `--login` word or a cluster with `l` makes a login shell, and then it
+/// reads a profile file. Each of these is a hit. The value words of the options in `SHELL_VALUE_OPTIONS` are skipped.
 fn shell_reads_a_file_first(args: &[String]) -> bool {
     let mut it = args.iter().map(String::as_str);
     while let Some(w) = it.next() {
         if w.starts_with("-c") {
             return false;
         }
-        if w == "--" {
+        if w == "--" || w == "-" {
             return true;
         }
         if SHELL_VALUE_OPTIONS.contains(&w) {
             it.next();
             continue;
         }
+        if w == "--login" || w == "--interactive" {
+            return true;
+        }
         if w.starts_with("--") || w.starts_with('+') {
             continue;
         }
         if w.starts_with('-') {
-            if w.contains('i') {
+            if w.contains(['i', 'l']) {
                 return true;
             }
             continue;
@@ -582,8 +586,9 @@ fn shell_reads_a_file_first(args: &[String]) -> bool {
 /// only its `-c` word and value. For each whitespace word whose basename (with
 /// quote characters removed) is a shell, the check reads the next words, as
 /// `shell_reads_a_file_first` does. It stops at the first `-` option cluster
-/// with a `c`. A word that is not an option, a `--` word or a `-` option
-/// cluster with `i` before that cluster is a hit. The check over-reports, for
+/// with a `c`. A word that is not an option, a `--` word, a lone `-` word, a
+/// `--login` word or a `-` option cluster with `i` or `l` before that cluster
+/// is a hit. The check over-reports, for
 /// example for `echo bash is -c fun`.
 fn text_shell_reads_a_file_first(text: &str) -> bool {
     let words: Vec<String> = text
@@ -607,7 +612,7 @@ fn text_shell_reads_a_file_first(text: &str) -> bool {
         let mut it = words[k + 1..].iter().map(String::as_str).enumerate();
         skip_until = words.len();
         while let Some((i, w)) = it.next() {
-            if w == "--" {
+            if w == "--" || w == "-" || w == "--login" || w == "--interactive" {
                 return true;
             }
             if SHELL_VALUE_OPTIONS.contains(&w) {
@@ -618,7 +623,7 @@ fn text_shell_reads_a_file_first(text: &str) -> bool {
                 continue;
             }
             if let Some(cluster) = w.strip_prefix('-') {
-                if cluster.contains('i') {
+                if cluster.contains(['i', 'l']) {
                     return true;
                 }
                 if cluster.contains('c') {
@@ -2333,6 +2338,18 @@ mod resolve_tests {
             "sh f -c x",
             "bash -- f -c x",
             "bash -- -c x",
+            // A lone `-` ends the options, as `--` does.
+            "bash - -c echo",
+            "sh - -c echo",
+            "dash - -c echo",
+            // A login shell reads a profile file before the payload.
+            "bash -l -c :",
+            "bash --login -c :",
+            "bash --interactive -c :",
+            "bash -lc :",
+            "sh -l -c :",
+            "dash -l -c :",
+            "sudo -h a -h bash -l -c x",
             "sudo -u x bash f -c x",
             // `-i` reads the rc file, also an `--rcfile` file.
             "bash --rcfile f -i -c true",

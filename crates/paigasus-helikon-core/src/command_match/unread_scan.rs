@@ -32,7 +32,8 @@ enum State {
 /// bash evaluates `RANDOM`, `SRANDOM`, `OPTIND` and `HISTCMD` as arithmetic.
 /// The shell expands the prompt variables (`PS0`, `PS1`, `PS2`, `PS4`), runs
 /// `PROMPT_COMMAND`, reads the file in `BASH_ENV` or `ENV`, and sets options
-/// from `SHELLOPTS` or `BASHOPTS`. Each of these can run a command.
+/// from `SHELLOPTS` or `BASHOPTS`. Each of these can run a command. zsh reads
+/// `$ZDOTDIR/.zshenv` before a `-c` payload, so `ZDOTDIR` is a hit too.
 ///
 /// zsh evaluates the value of each of its integer parameters as arithmetic,
 /// from `SECONDS` to `UID`. zsh runs the command in `NULLCMD` or
@@ -49,6 +50,8 @@ const SINK_NAMES: &[&[u8]] = &[
     b"PROMPT_COMMAND",
     b"BASH_ENV",
     b"ENV",
+    // zsh reads `$ZDOTDIR/.zshenv` before the payload.
+    b"ZDOTDIR",
     b"SHELLOPTS",
     b"BASHOPTS",
     // zsh integer parameters.
@@ -550,6 +553,7 @@ mod tests {
             "PS2=x",
             "PROMPT_COMMAND=x",
             "BASH_ENV=x bash -c :",
+            "ZDOTDIR=. zsh -c :",
             "ENV=x sh -i -c :",
             "SHELLOPTS=xtrace",
             "BASHOPTS=x",
@@ -652,6 +656,7 @@ mod tests {
             // rule 7: a longer name that starts with a sink name
             "PS44=x",
             "ENVX=x",
+            "ZDOTDIRX=x",
             "PROMPT_COMMANDX=x",
             "TRY_BLOCK_INTERRUPTX=x",
             // rule 11: the value ends at the end of the word
