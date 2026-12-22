@@ -9,8 +9,8 @@ use common::{
     assert_per_branch_order, assert_rounds_contiguous, call_ev, collect_within_5s, four_messages,
     label, labels, long_round, msg_and_complete, open_round, owner_seq_items,
     owner_seq_with_updates, projected_items, result_ev, short_round, usage_total, AlwaysReady,
-    CancelThenPauseOnce, CancelWhenParked, MockAgent, ParkedAgent, PendingStopHook, StopCounter,
-    DRAIN_BOUND, QUIET_BOUND,
+    CancelThenPauseOnce, CancelWhenParked, Kind, MockAgent, ParkedAgent, PendingStopHook,
+    StopCounter, DRAIN_BOUND, QUIET_BOUND,
 };
 use futures_util::StreamExt as _;
 use paigasus_helikon_core::{
@@ -579,7 +579,25 @@ async fn graph_recorded_log_keeps_each_round_together() {
     let events = collect_within_5s(&graph_a_and_b(), RunContext::ephemeral(())).await;
 
     let items = projected_items("g", &events);
-    assert_rounds_contiguous(&owner_seq_items(&items));
+    let seq = owner_seq_items(&items);
+    assert_rounds_contiguous(&seq);
+    // The round check skips a result with no open call, so check that the log
+    // holds the full round of `a`.
+    let round_a: Vec<Kind> = seq
+        .into_iter()
+        .filter(|(owner, _)| owner == "a")
+        .map(|(_, kind)| kind)
+        .collect();
+    assert_eq!(
+        round_a,
+        [
+            Kind::Msg,
+            Kind::Call("a_1".to_owned()),
+            Kind::Call("a_2".to_owned()),
+            Kind::Result("a_1".to_owned()),
+            Kind::Result("a_2".to_owned()),
+        ]
+    );
     let results: Vec<(&str, &str)> = items
         .iter()
         .filter_map(|item| match item {
