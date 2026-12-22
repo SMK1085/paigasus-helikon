@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01E6GfbGNiqKLLBXaQACZiTz",
+  "agent_id": "a85ddc9c709fec020",
+  "subagent_type": "general-purpose",
+  "task_description": "Final fix wave SMA-977",
+  "token_usage": {
+    "input_tokens": 162,
+    "cache_creation_tokens": 462086,
+    "cache_read_tokens": 14948784,
+    "output_tokens": 102260,
+    "api_call_count": 80
+  },
+  "started_at": "2026-12-22T00:48:49.24801+01:00",
+  "completed_at": "2026-12-22T01:10:13.987851+01:00"
+}
