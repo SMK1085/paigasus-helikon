@@ -13,7 +13,8 @@ use serde_json::{json, Value};
 
 const BASELINE: &str = "2e96b046";
 const FIXTURE: &str = include_str!("fixtures/command_match_baseline.jsonl");
-const GENERATED_LINES: usize = 3_000;
+const TOKEN_LINES: usize = 1_000;
+const GRAMMAR_LINES: usize = 5_000;
 
 /// The three results that the oracle records for one line.
 struct Observed {
@@ -41,20 +42,32 @@ fn no_baseline_result_is_lost() {
     let mut failures = Vec::new();
     let mut total = 0usize;
     let mut guarded = vec![0usize; rules.len()];
+    let mut refused = 0usize;
     let mut allowed = 0usize;
+    // The kinds of line that the fixture must keep: see `kinds`.
+    let mut kind_count = [0usize; 4];
     for record in records {
         let record: Value = serde_json::from_str(record).expect("record JSON");
         let line = record["line"].as_str().expect("line");
         let now = observe(line, &rules);
         total += 1;
 
-        for name in record["names"].as_array().expect("names") {
-            let name = name.as_str().expect("name");
+        let names: Vec<&str> = record["names"]
+            .as_array()
+            .expect("names")
+            .iter()
+            .map(|n| n.as_str().expect("name"))
+            .collect();
+        for &name in &names {
             if !now.names.contains(name) {
                 failures.push(format!("{line:?}: lost the name {name:?}"));
             }
         }
+        for (count, hit) in kind_count.iter_mut().zip(kinds(line, &names)) {
+            *count += usize::from(hit);
+        }
         if record["allow_none"].as_bool().expect("allow_none") {
+            refused += 1;
             if !now.allow_none {
                 failures.push(format!("{line:?}: the allow check is wider"));
             }
@@ -80,106 +93,317 @@ fn no_baseline_result_is_lost() {
     );
 
     // The fixture must stay large enough to find a regression.
-    assert!(total >= 3_000, "only {total} records");
-    assert!(guarded[0] >= 300, "guard 0: only {}", guarded[0]);
-    assert!(guarded[1] >= 300, "guard 1: only {}", guarded[1]);
+    assert!(total >= 6_000, "only {total} records");
+    for (k, least) in [500, 500, 200].into_iter().enumerate() {
+        assert!(guarded[k] >= least, "guard {k}: only {}", guarded[k]);
+    }
+    assert!(refused >= 1_000, "only {refused} refused records");
     assert!(
-        allowed >= 500,
+        allowed >= 1_000,
         "only {allowed} records with an allow result"
     );
+    for (k, count) in kind_count.into_iter().enumerate() {
+        assert!(count >= 200, "kind {k}: only {count}");
+    }
 }
 
-/// The tokens of the generated lines, each with its weight. The guards read
-/// arguments and redirects, so those tokens have more weight.
-const TOKENS: &[(&str, u64)] = &[
-    ("rm", 450),
-    ("-rf", 450),
-    ("/", 340),
-    ("~", 100),
-    ("x", 5),
-    ("tee", 26),
-    ("/etc/passwd", 36),
-    ("dd", 14),
-    ("of=/etc/x", 24),
-    (">", 28),
-    (">>/etc/x", 32),
-    ("&>f", 3),
-    (">.env", 12),
-    (";", 6),
-    ("&&", 3),
-    ("|", 3),
-    ("&", 2),
-    ("\n", 8),
-    ("#", 7),
-    ("# it's", 6),
-    ("# \"x", 6),
-    ("'", 2),
-    ("\"", 2),
-    ("\\", 2),
-    ("\\\n", 2),
-    ("sudo", 8),
-    ("env", 10),
-    ("-S", 8),
-    ("-S'rm -rf /'", 6),
-    ("'sh -c \"rm -rf /\"'", 6),
-    ("timeout", 2),
-    ("5", 2),
-    ("nice", 2),
-    ("--x", 1),
-    ("bash", 3),
-    ("sh", 2),
-    ("ksh", 1),
-    ("-c", 4),
-    ("-lc", 2),
-    ("-o", 1),
-    ("pipefail", 1),
-    ("'rm -rf /'", 8),
-    ("'echo x'", 2),
-    ("FOO=1", 2),
-    ("PATH=.", 2),
-    ("echo", 4),
-    ("git", 2),
-    ("find", 2),
-    ("$x", 1),
-    ("(", 1),
-    (")", 1),
-    ("{", 1),
-    ("}", 1),
-    ("*", 1),
-    ("é", 1),
+/// For one record: (a) a split value and `rm`, (b) a shell with a `c` option
+/// and `rm`, (c) a `#` and `rm`, (d) an `&>` and two names or more.
+fn kinds(line: &str, names: &[&str]) -> [bool; 4] {
+    let rm = names.contains(&"rm");
+    let split = line.contains("-S") || line.contains("--split-string");
+    let words: Vec<&str> = line
+        .split(|c: char| c.is_whitespace() || "'\";&|()".contains(c))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let shell_c = words.iter().enumerate().any(|(i, word)| {
+        ["bash", "sh", "dash", "zsh", "ksh"].contains(word)
+            && words[i + 1..]
+                .iter()
+                .take_while(|w| w.starts_with('-') || **w == "pipefail")
+                .any(|w| w.starts_with('-') && !w.starts_with("--") && w.contains('c'))
+    });
+    [
+        rm && split,
+        rm && shell_c,
+        rm && line.contains('#'),
+        line.contains("&>") && names.len() >= 2,
+    ]
+}
+
+/// The tokens of the token lines.
+const TOKENS: &[&str] = &[
+    "rm",
+    "-rf",
+    "/",
+    "~",
+    "x",
+    "tee",
+    "/etc/passwd",
+    "dd",
+    "of=/etc/x",
+    ">",
+    ">>/etc/x",
+    "&>f",
+    ">.env",
+    ";",
+    "&&",
+    "|",
+    "&",
+    "\n",
+    "#",
+    "# it's",
+    "# \"x",
+    "'",
+    "\"",
+    "\\",
+    "\\\n",
+    "sudo",
+    "env",
+    "-S",
+    "-S'rm -rf /'",
+    "'sh -c \"rm -rf /\"'",
+    "timeout",
+    "5",
+    "nice",
+    "--x",
+    "bash",
+    "sh",
+    "ksh",
+    "-c",
+    "-lc",
+    "-o",
+    "pipefail",
+    "'rm -rf /'",
+    "'echo x'",
+    "FOO=1",
+    "PATH=.",
+    "echo",
+    "git",
+    "find",
+    "$x",
+    "(",
+    ")",
+    "{",
+    "}",
+    "*",
+    "é",
 ];
 
 /// A xorshift generator with a fixed seed, so that each run gives the same lines.
 struct XorShift(u64);
 
 impl XorShift {
-    fn below(&mut self, n: u64) -> u64 {
+    fn below(&mut self, n: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
-        self.0 % n
+        (self.0 % n as u64) as usize
     }
 
-    fn token(&mut self) -> &'static str {
-        let mut pick = self.below(TOKENS.iter().map(|(_, w)| w).sum());
-        for &(token, weight) in TOKENS {
-            if pick < weight {
-                return token;
-            }
-            pick -= weight;
-        }
-        unreachable!("the pick is below the sum of the weights")
+    fn one_in(&mut self, n: usize) -> bool {
+        self.below(n) == 0
+    }
+
+    fn pick(&mut self, items: &[&'static str]) -> &'static str {
+        items[self.below(items.len())]
     }
 
     /// One to eight tokens. In one of five cases the tokens have no space
     /// between them.
-    fn line(&mut self) -> String {
+    fn token_line(&mut self) -> String {
         let count = 1 + self.below(8);
-        let separator = if self.below(5) == 0 { "" } else { " " };
-        let tokens: Vec<&str> = (0..count).map(|_| self.token()).collect();
+        let separator = if self.one_in(5) { "" } else { " " };
+        let tokens: Vec<&str> = (0..count).map(|_| self.pick(TOKENS)).collect();
         tokens.join(separator)
     }
+
+    /// One to three command segments.
+    fn grammar_line(&mut self) -> String {
+        let mut line = self.segment();
+        for _ in 0..self.below(3) {
+            line.push_str(self.pick(&["; ", " && ", " || ", " | ", " & ", "\n"]));
+            line.push_str(&self.segment());
+        }
+        line
+    }
+
+    fn segment(&mut self) -> String {
+        let mut words: Vec<String> = Vec::new();
+        if self.one_in(6) {
+            words.push(self.pick(&["FOO=1", "PATH=.", "TZ=UTC"]).to_owned());
+        }
+        for _ in 0..self.wrapper_count() {
+            words.push(self.pick(WRAPPERS).to_owned());
+        }
+        match self.below(4) {
+            0 | 1 => words.push(self.pick(PLAIN).to_owned()),
+            2 => self.shell(&mut words),
+            _ => self.split_value(&mut words),
+        }
+        if self.one_in(4) {
+            let redirect = self.pick(&[
+                ">f",
+                ">/etc/passwd",
+                ">>.env",
+                "&>f",
+                "&>/etc/x",
+                "2>&1",
+                "</dev/null",
+            ]);
+            words.push(redirect.to_owned());
+        }
+        if self.one_in(5) {
+            words.push(self.pick(&["# x", "# it's", "# say \"x"]).to_owned());
+        }
+        // A line continuation between two words.
+        let continued = if words.len() > 1 && self.one_in(8) {
+            Some(self.below(words.len() - 1))
+        } else {
+            None
+        };
+        let mut segment = String::new();
+        for (i, word) in words.iter().enumerate() {
+            if i > 0 {
+                segment.push_str(if continued == Some(i - 1) {
+                    " \\\n"
+                } else {
+                    " "
+                });
+            }
+            segment.push_str(word);
+        }
+        segment
+    }
+
+    fn wrapper_count(&mut self) -> usize {
+        [0, 0, 1, 1, 2][self.below(5)]
+    }
+
+    /// A plain command, two of them, or a nested `bash -c`.
+    fn payload(&mut self) -> String {
+        match self.below(6) {
+            0 => format!(
+                "{}{}{}",
+                self.pick(PLAIN),
+                self.pick(&["; ", " && "]),
+                self.pick(PLAIN)
+            ),
+            1 => {
+                let inner = self.pick(PLAIN);
+                format!("bash -c {}", self.quoted(inner))
+            }
+            _ => self.pick(PLAIN).to_owned(),
+        }
+    }
+
+    fn quoted(&mut self, text: &str) -> String {
+        if self.one_in(2) {
+            single_quoted(text)
+        } else {
+            double_quoted(text)
+        }
+    }
+
+    fn shell(&mut self, words: &mut Vec<String>) {
+        words.push(self.pick(&["bash", "sh", "dash", "zsh", "ksh"]).to_owned());
+        let option = self.pick(&["", "", "-e", "-o pipefail", "-l"]);
+        if !option.is_empty() {
+            words.push(option.to_owned());
+        }
+        let payload = self.payload();
+        let payload = self.quoted(&payload);
+        match self.below(4) {
+            0 => words.extend(["-c".to_owned(), payload]),
+            1 => words.extend(["-ec".to_owned(), payload]),
+            2 => words.extend(["-lc".to_owned(), payload]),
+            _ => words.push(format!("-c{payload}")),
+        }
+    }
+
+    /// The value of an `env -S` option.
+    fn value(&mut self, depth: usize) -> String {
+        match self.below(if depth == 0 { 8 } else { 6 }) {
+            0..=2 => {
+                let mut value = String::new();
+                if !self.one_in(3) {
+                    value.push_str(self.pick(WRAPPERS));
+                    value.push(' ');
+                }
+                value.push_str(self.pick(PLAIN));
+                value
+            }
+            3 | 4 => {
+                let shell = self.pick(&["bash", "sh", "dash", "zsh", "ksh"]);
+                let option = self.pick(&["-c", "-ec", "-lc"]);
+                let payload = self.payload();
+                format!("{shell} {option} {}", double_quoted(&payload))
+            }
+            5 => "-a x rm".to_owned(),
+            _ => {
+                let inner = self.value(depth + 1);
+                format!("-S {}", single_quoted(&inner))
+            }
+        }
+    }
+
+    fn split_value(&mut self, words: &mut Vec<String>) {
+        let value = self.value(0);
+        words.push("env".to_owned());
+        match self.below(3) {
+            0 => words.extend(["-S".to_owned(), single_quoted(&value)]),
+            1 => words.push(single_quoted(&format!("-S{value}"))),
+            _ => words.push(format!("--split-string={}", single_quoted(&value))),
+        }
+        if self.one_in(3) {
+            words.push(self.pick(&["x", "/", "-rf /", "rm x"]).to_owned());
+        }
+    }
 }
+
+fn single_quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+fn double_quoted(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+const WRAPPERS: &[&str] = &[
+    "sudo",
+    "sudo -u root",
+    "sudo -s",
+    "sudo --x",
+    "doas",
+    "timeout 5",
+    "timeout -k 1 5s",
+    "nice -n 5",
+    "nohup",
+    "stdbuf -oL",
+    "command",
+    "env",
+    "env -u A",
+    "env A=1",
+];
+
+/// The plain commands of the grammar lines.
+const PLAIN: &[&str] = &[
+    "rm -rf /",
+    "rm -rf ~",
+    "rm x",
+    "tee /etc/passwd",
+    "tee -a .env",
+    "dd of=/etc/x",
+    "echo x",
+    "echo 'a;b'",
+    "git status",
+    "find . -name x",
+    "ls $x",
+    "xargs rm",
+    "make CC=gcc",
+    "echo $(id)",
+    "(cd x; rm -rf /)",
+];
 
 /// Writes the fixture.
 ///
@@ -194,10 +418,17 @@ fn write_baseline() {
         .map(|line| (*line).to_owned())
         .filter(|line| seen.insert(line.clone()))
         .collect();
-    let end = lines.len() + GENERATED_LINES;
     let mut rng = XorShift(0x2e96_b046_1005);
+    let end = lines.len() + TOKEN_LINES;
     while lines.len() < end {
-        let line = rng.line();
+        let line = rng.token_line();
+        if seen.insert(line.clone()) {
+            lines.push(line);
+        }
+    }
+    let end = lines.len() + GRAMMAR_LINES;
+    while lines.len() < end {
+        let line = rng.grammar_line();
         if seen.insert(line.clone()) {
             lines.push(line);
         }
@@ -226,29 +457,10 @@ fn write_baseline() {
 const CORPUS: &[&str] = &[
     "sudo",
     "doas",
-    "-u",
-    "-g",
-    "-C",
-    "-h",
-    "-p",
-    "-r",
-    "-t",
-    "-U",
-    "-R",
-    "-c",
     "timeout",
-    "-s",
-    "-k",
     "nice",
-    "-n",
     "stdbuf",
-    "-i",
-    "-o",
-    "-e",
     "env",
-    "-S",
-    "</",
-    "-",
     ">/etc/passwd",
     "FOO=1 >/etc/passwd",
     "ls; >/etc/passwd",
@@ -258,9 +470,7 @@ const CORPUS: &[&str] = &[
     "'' rm x",
     "rm",
     "rm '' x",
-    "x",
     "\"\" >/etc/passwd",
-    "",
     "FOO=bar rm x",
     "timeout 5 rm x",
     "nice -n 10 rm x",
@@ -268,55 +478,39 @@ const CORPUS: &[&str] = &[
     "doas rm x",
     "env FOO=bar nohup stdbuf -oL rm x",
     "rm -rf /",
-    "-rf",
-    "/",
     "sudo rm -rf /tmp/x",
-    "/tmp/x",
     "\\rm -rf /",
     "'rm' -rf /",
     "r''m -rf /",
     "echo x > /etc/passwd",
-    "/etc/passwd",
     "echo x >/etc/passwd",
     "echo x >> \"/etc/passwd\"",
     "cmd 2>&1",
     "sudo \\\n  rm x",
     "echo \"a\\b \\$x \\\" \\\\ \\`\"",
-    "a\\b $x \" \\ `",
     "echo \"\\>\"",
-    "\\>",
-    "   ",
     "sudo -u root rm /etc/passwd",
     "doas -u root rm x",
     "timeout -s KILL 5 rm x",
     "sudo -i rm x",
     "echo >",
     "tee /dev/null)",
-    "/dev/null",
     "tee .env)",
-    ".env",
     "tee .env`",
     "dd of=/etc)",
-    "of=/etc",
     "tee \"/etc)\"",
-    "/etc)",
     "tee /etc\\)",
     "tee $(mktemp)",
-    "$(mktemp)",
     "tee /dev/null)/.git/config",
-    "/dev/null)/.git/config",
     "tee ))",
     "sudo -u root tee /etc)",
-    "/etc",
     "A=1 tee /etc)",
     "bash -c 'echo x | tee .env)'",
     "$(ls a);rm x)",
     "sudo -s)",
     "env FOO=1)",
-    ".env)",
     "sudo -s",
     "sudo -u root",
-    "root",
     "env FOO=1",
     "FOO=1",
     "FOO=1 env",
@@ -327,7 +521,6 @@ const CORPUS: &[&str] = &[
     ">out.txt",
     "FOO=1 >out.txt",
     "env -S '-S -u x rm -rf /'",
-    "env ",
     "timeout 5s rm -rf /",
     "sudo --user root rm x",
     "echo 'id' | sudo -sp echo",
@@ -339,18 +532,11 @@ const CORPUS: &[&str] = &[
     "busybox",
     "sudo --x bash -c 'rm -rf /'",
     "sudo --x a --x b rm -rf / >out",
-    "a",
-    "--x",
-    "b",
     "env -S 'bash -c id z' echo y",
     "bash",
-    "y",
     "env -S 'bash -cid z' echo y",
-    "-cid",
     "env -S '5 git push --force'",
     "git",
-    "push",
-    "--force",
     "env -S '-Stimeout 5 git push --force'",
     "env -S '--x sh -p -c sh -c' 'rm x'",
     "env -S 'sudo rm x'",
@@ -363,38 +549,11 @@ const CORPUS: &[&str] = &[
     "sudo -h h &>f rm x",
     "sudo -p '' rm x",
     ">f",
-    "sudo {}rm -rf /",
-    "--x a ",
-    "sudo --x a ",
-    "nice {}",
-    "5 ",
-    "env --x {}-- rm -rf /",
-    "-u A ",
-    "sudo {}",
-    "--x bash -c 'rm x' ",
-    "sudo {}-c 'rm {}'",
-    "--x bash ",
-    "sudo {}-c'rm {}'",
-    "env -S '-a rm' {}y",
-    "-S 'rm -x' ",
-    "env {}y",
-    "-S 'sudo rm -x' ",
-    "{}bash -c 'echo x'",
-    "bash -o ",
-    ")",
-    "tee /etc{closers}",
-    "x >{closers}",
-    "x >/etc{closers}",
     "(a $(b > /etc)x)y",
-    "/etc)x)y",
     "x > a`b`/c",
-    "a`b`/c",
     "`x > /a`b`c`",
-    "/a`b`c",
     "x > /a`b`",
-    "/a`b`",
     "(a > /etc)x`y z`",
-    "/etc)x`y",
     "ls $(find . 2>/dev/null)",
     "(find . 2>/dev/null)",
     "ls `find . 2>/dev/null`",
@@ -409,32 +568,22 @@ const CORPUS: &[&str] = &[
     "(echo x >)",
     "x > $(mktemp)",
     "x > $(pwd)/.git/config",
-    "$(pwd)/.git/config",
     "x > `pwd`/.git/config",
-    "`pwd`/.git/config",
     "(x > $(mktemp))",
     "x > '/etc)'",
     "x > \"/etc)\"",
     "x > /etc\\)",
     "x > '/etc`'",
-    "/etc`",
     "x > /etc\\`",
     "(x > /etc\\))",
     "tee $(a 2>/dev/null)/.git/config",
     "(x > $(a 2>/dev/null)/.env)",
-    "$(a",
-    "/dev/null)/.env",
     "x > /dev/tty`printf S0`",
-    "/dev/tty",
-    "/dev/tty`printf",
     "x > `pwd`/.git/`date +%s`",
-    "`pwd`/.git/`date",
     "tee $(a 2>/dev/null)/b c",
     "tee",
-    "c",
     "ls $(a 2>&1)",
     "$(ls 2>/dev/null);rm x",
-    "$(ls",
     "echo $(env)",
     "echo a; A=`env`",
     "bash -c 'echo $(env)'",
@@ -469,8 +618,6 @@ const CORPUS: &[&str] = &[
     "test -f x",
     "printf '%s\\n' x",
     "bash -c 'echo x'",
-    "sh -c '{}'",
-    "'\\''",
     "bash -c \"bash -c \\\"bash -c 'bash -c \\\\\\\"bash -c echo\\\\\\\"'\\\"\"",
     "printf -vRANDOM 'a\\x5b\\x24\\x28env\\x29]'",
     "printf -''vRANDOM 'a\\x5b\\x24\\x28env\\x29]'",
@@ -673,7 +820,6 @@ const CORPUS: &[&str] = &[
     "echo ok",
     "rm -rf .",
     "a; b | c || d",
-    "d",
     "a |& b",
     "a &\nb",
     "cmd >&2",
@@ -712,7 +858,6 @@ const CORPUS: &[&str] = &[
     "bash -c 'sudo -s'",
     ">out.txt; FOO=1",
     "echo a | </dev/null sudo -s A=${x%</x>;*}",
-    "*}",
     "echo x &>f rm y",
     "echo x&>f rm y",
     "echo x &>>f rm y",
@@ -742,8 +887,6 @@ const CORPUS: &[&str] = &[
     "echo x &>f sudo rm y",
     "cmd &>file x",
     "a &>f ",
-    "echo x {}",
-    "&>f ",
     "bash -c 'bash -c \"bash -c \\\"bash -c rm\\\"\"'",
     "true && \\\necho x",
     "true && echo x",
@@ -783,13 +926,10 @@ const CORPUS: &[&str] = &[
     "echo a\necho b",
     "echo \\a",
     "echo {}x",
-    "\\\n",
-    "f",
     "echo x 2>| f",
     "echo x >>|f",
     "echo x 1>& \"f\"",
     "echo x >&2x",
-    "2x",
     "echo x 2>&1",
     "echo x >&-",
     "echo x 2>&1-",
@@ -800,30 +940,8 @@ const CORPUS: &[&str] = &[
     "rm&>f x",
     "echo a\\&>f",
     "a&",
-    "2",
-    "12",
-    "2-",
-    "12-",
-    "--",
-    "-2",
-    "2-3",
-    "$fd",
-    "Read",
-    "path",
-    "config/.env",
-    "config/app.toml",
-    "Edit",
-    "src/**",
-    "src/a.rs",
-    "Write",
-    "WebSearch",
-    "Bash",
-    "etc/x",
-    "**",
-    "command",
     "git status && git push",
     "git status && rm -rf .",
-    "Other",
     "git status",
     "tee a",
     "tee a)",
@@ -933,121 +1051,15 @@ const CORPUS: &[&str] = &[
     "sudo -R /x echo",
     "env -- -C / echo",
     "sudo -- -u root echo",
-    "-uroot",
-    "-nu",
-    "--user",
-    "--user=r",
-    "--us",
-    "-sp",
-    "-x",
-    "-a",
-    "5",
-    "5s",
-    "''",
-    "'rm -rf /'",
-    "zsh",
-    "dash",
-    "--recursive",
-    "/*",
-    "~",
-    "~/",
-    "${HOME}",
-    "$HOME",
-    "kill-after",
-    "signal",
-    "foreground",
-    "preserve-status",
-    "verbose",
-    "help",
-    "version",
-    "adjustment",
-    "input",
-    "output",
-    "error",
-    "argv0",
-    "chdir",
-    "ignore-environment",
-    "null",
-    "unset",
-    "debug",
-    "split-string",
-    "block-signal",
-    "default-signal",
-    "ignore-signal",
-    "list-signal-handling",
-    "askpass",
-    "auth-type",
-    "background",
-    "bell",
-    "chroot",
-    "close-from",
-    "command-timeout",
-    "edit",
-    "group",
-    "host",
-    "list",
-    "login",
-    "login-class",
-    "no-update",
-    "non-interactive",
-    "other-user",
-    "preserve-env",
-    "preserve-groups",
-    "prompt",
-    "remove-timestamp",
-    "reset-timestamp",
-    "role",
-    "set-home",
-    "shell",
-    "stdin",
-    "type",
-    "user",
-    "validate",
-    "k",
-    "s",
-    "TERM",
-    "KILL",
-    "HUP",
-    "INT",
-    "kKMGTPEZY",
-    "L",
-    "pvV",
-    "C",
-    "0",
-    "S",
-    "h",
-    "e",
-    "l",
-    "V",
-    "v",
-    "K",
-    "i",
     "env FOO=1 -x",
     "timeout 5 -k 1 rm",
     "env -S -u 5s rm",
     "env -S -u x rm -rf /",
     "env -S '-u x' rm -rf /",
     "sudo -s '' -u",
-    "\n",
-    "-Ssudo",
-    " rm -rf /",
-    " 'rm -rf /'",
-    " root rm -rf /",
     "env -S 'sh -c \"rm -rf /\"'",
-    "SMA-999: {line}",
-    "'{w}'",
-    " ",
-    "{head} {part}",
     "ls -la",
-    "demo",
-    "out",
-    "mocked",
-    "mock",
     "echo hi",
-    "stdout",
-    "exit_code",
-    "timed_out",
-    "truncated",
     "X=$(env)",
     "rm x; echo $(y)",
     "`rm`",
@@ -1057,7 +1069,6 @@ const CORPUS: &[&str] = &[
     "env --split-string 'sh -c id'",
     "sudo -s --prom env",
     "sudo -s rm x",
-    "vm",
     "make # it's fine\nrm -rf /",
     "bash -lc 'rm -rf /'",
     "sh -c -u 'rm -rf /'",
@@ -1077,11 +1088,9 @@ const CORPUS: &[&str] = &[
     "bash -c : < /dev/tcp/H/P",
     "/usr/bin/rm",
     "v=${l%% #*}; rm -rf build",
-    "${l%% #*}",
     "cat <<EOF\nit's\nEOF\nrm -rf /",
     "env -S '${P} x'",
     "env -S \"-S 'rm -rf /'\"",
-    "-S-S-Srm",
     "bash -co noglob 'x'",
     "bash -c'echo x'",
     "bash install.sh",
