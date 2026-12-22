@@ -26,7 +26,7 @@
 //! `:exception-type` header of a stream exception frame when the payload has no
 //! code.
 //!
-//! The SDK can stop a send before the request, because the credentials are
+//! The provider can stop a send before the request, when the credentials are
 //! the ones that Bedrock already rejected. `map_sdk_http_error` finds that
 //! refusal in a `DispatchFailure` and maps it to [`ModelError::Transport`]
 //! with a fixed text.

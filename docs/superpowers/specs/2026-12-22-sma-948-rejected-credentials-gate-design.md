@@ -189,6 +189,9 @@ credential.
 - **Lazy cache.** With a marked source, a lazy cache asks the source at each
   resolve of an expired credential. The refusal then occurs only if the source
   gives the same expired credential again.
+- **Late rejection.** A parallel call can get a late rejection of an older
+  credential. It can replace the entry of a newer one. The cost is one more
+  request with the newer credential.
 
 ## Tests
 

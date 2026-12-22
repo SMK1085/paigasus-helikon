@@ -749,7 +749,7 @@ async fn the_same_key_with_a_new_expiry_stays_refused() {
 async fn a_lazy_cache_with_a_marked_source_stops_after_one_request() {
     let creds = Scripted::new(vec![Some(marked("AKIDSTALE", Some(at(1))))]);
     let http = Switchable::new(expired_token);
-    let sdk = sdk_loader(creds, &http)
+    let sdk = sdk_loader(creds.clone(), &http)
         .identity_cache(IdentityCache::lazy().build())
         .load()
         .await;
@@ -758,6 +758,8 @@ async fn a_lazy_cache_with_a_marked_source_stops_after_one_request() {
     assert_refused(&invoke_once(&model, hi()).await);
 
     assert_eq!(sent_keys(&http), ["AKIDSTALE"]);
+    // The lazy cache asked the source again.
+    assert_eq!(creds.calls(), 2);
 }
 
 #[tokio::test]

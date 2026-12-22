@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- *(providers)* SMA-948: a model handle does not send an expired AWS credential again after Bedrock rejected it. The clones of the handle do not send it again.
+
+### Upgrade notes
+
+- During an outage of the credential source, one call now sends 1 request with the rejected credential. Before, it sent up to 9 requests with the default `RetryPolicy`. Later calls on the handle send none. A forced tool choice on an Anthropic model can add one request.
+- A call that sends no request gives this error text: `bedrock: the request was not sent. Bedrock already rejected the cached credentials as expired, and the credential cache has no new ones yet`
+- The error stays `ModelError::Transport`, so `RetryingModel` retries it.
+- Separate handles have separate records. Each handle sends one request. Reuse a handle or its clones.
+
 ## [0.5.10](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-bedrock-v0.5.9...paigasus-helikon-providers-bedrock-v0.5.10) - 2026-12-19
 
 ### Fixed
