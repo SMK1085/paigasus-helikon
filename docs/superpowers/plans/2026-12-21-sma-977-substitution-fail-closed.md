@@ -325,8 +325,11 @@ fn deny_rule_still_does_not_read_a_substitution() {
 
 - [ ] **Step 2: Run them to make sure that the first one fails**
 
-Run: `cargo test -p paigasus-helikon-core --lib allow_rule_does_not_match_an_unread_form deny_rule_still_does_not_read_a_substitution`
-Expected: the first FAILS (`echo $(env)` matches), the second PASSES.
+Run: `cargo test -p paigasus-helikon-core --lib allow_rule_does_not_match_an_unread_form`
+Expected: it FAILS (`echo $(env)` matches).
+
+Run: `cargo test -p paigasus-helikon-core --lib deny_rule_still_does_not_read_a_substitution`
+Expected: it PASSES.
 
 - [ ] **Step 3: Implement**
 
