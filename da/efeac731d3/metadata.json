@@ -1,0 +1,16 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "daefeac731d3",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-997-graphagent-records-the-events-of-its",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-22-sma-997-graph-node-order-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/da/efeac731d3/0/metadata.json",
+      "prompt": "/da/efeac731d3/0/prompt.txt"
+    }
+  ]
+}
