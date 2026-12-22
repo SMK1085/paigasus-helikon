@@ -432,11 +432,13 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 /// `xargs`, `watch`, `ssh`, `su`, `busybox`, or a shell other than `bash`, `sh`
 /// and `dash`. For three programs, only some lines give `None`:
 ///
-/// - `find`: a word with `-exec` or `-ok`;
+/// - `find`: a word with `-exec` or `-ok`, or a `-fprint…` or `-fls` word;
 /// - `fd`: a `--exec…` word, or a short option with `x` or `X`;
 /// - `git`: a global option or a subcommand that is not on a list, such as `-c`,
-///   `config` or an alias, and an option that names a program, such as
-///   `--upload-pack` or `git rebase -x`.
+///   `config` or an alias, an option that names a program, such as
+///   `--upload-pack` or `git rebase -x`, a merge strategy that `git` does not
+///   have, `--output`, `--work-tree`, and a `-C` or `--git-dir` value below
+///   `.git`.
 ///
 /// For these three, a segment from which the shell can make an option, such as
 /// `git add *.rs` or `find . $x`, also gives `None`.

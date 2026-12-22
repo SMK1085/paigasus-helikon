@@ -120,6 +120,9 @@ pub fn run_line(shell: &[String], line: &str, path: &str) -> Run {
         .env("PATH", path)
         // A login shell must not read the startup files of the developer.
         .env("HOME", dir.path())
+        // `git` must not read a configuration of the host.
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         // A new process group, so that the test can wait for the children and
         // stop them. The group id is the shell's process id.
         .process_group(0)

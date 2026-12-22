@@ -103,7 +103,8 @@ const GIT_FLAGS: &[&str] = &[
 ];
 
 /// The global options of `git` that have a value in the next word.
-const GIT_VALUE_OPTIONS: &[&str] = &["-C", "--git-dir", "--work-tree", "--namespace"];
+/// `--work-tree` is not here, because it can put files into `.git/hooks`.
+const GIT_VALUE_OPTIONS: &[&str] = &["-C", "--git-dir", "--namespace"];
 
 /// The subcommands of `git` that the allow check permits. Each other word, such
 /// as `config`, `bisect`, `submodule` or an alias, is a hit.
@@ -153,8 +154,9 @@ const GIT_SUBCOMMANDS: &[&str] = &[
     "worktree",
 ];
 
-/// The long options of `git` that name a program, or a file that can name one.
-/// `git` also reads each prefix of such a name.
+/// The long options of `git` that name a program or a file that can name one,
+/// or that write a file, such as `.git/config`. `git` also reads each prefix of
+/// such a name.
 const GIT_RUNNER_OPTIONS: &[&str] = &[
     "--exec",
     "--config",
@@ -162,12 +164,23 @@ const GIT_RUNNER_OPTIONS: &[&str] = &[
     "--upload-pack",
     "--receive-pack",
     "--open-files-in-pager",
+    "--output",
 ];
 
-/// The short options of a `git` subcommand that name a program or a
-/// configuration value.
-const GIT_RUNNER_LETTERS: &[(&str, &[char])] =
-    &[("rebase", &['x']), ("grep", &['O']), ("clone", &['c', 'u'])];
+/// The `git` subcommands that have a rule for their short options: the name,
+/// the letters that are a hit, and whether `-s` gives a merge strategy. For
+/// `cherry-pick`, `revert`, `commit` and `am`, `-s` is the sign-off.
+const GIT_SHORT_RULES: &[(&str, &[char], bool)] = &[
+    ("rebase", &['x'], true),
+    ("grep", &['O'], false),
+    ("clone", &['c', 'u'], false),
+    ("merge", &[], true),
+    ("pull", &[], true),
+];
+
+/// The merge strategies of `git`. For another name, `git` runs the program
+/// `git-merge-<name>`, and the name can be a path.
+const GIT_STRATEGIES: &[&str] = &["ort", "recursive", "resolve", "octopus", "ours", "subtree"];
 
 /// True when a rule of the allow check refuses `text`.
 ///
@@ -252,7 +265,13 @@ fn runs_its_arguments(segment: &SegmentReading<'_>) -> bool {
     // an option.
     let after = |word: usize| segment.words.get(word + 1..).unwrap_or_default();
     // `-exec` also finds `-execdir`, and `-ok` also finds `-okdir`.
-    let find_runs = |w: &String| w.contains("-exec") || w.contains("-ok");
+    // `-fprint…` and `-fls` write a file, such as `.git/config`.
+    let find_runs = |w: &String| {
+        w.contains("-exec")
+            || w.contains("-ok")
+            || w.starts_with("-fprint")
+            || w.starts_with("-fls")
+    };
     let fd_runs = |w: &String| w.starts_with("--exec") || is_cluster_with(w, &['x', 'X']);
     can_make_an_option(segment.text)
         || find.is_some_and(|word| after(word).iter().any(find_runs))
@@ -272,6 +291,45 @@ fn is_git_runner_option(word: &str) -> bool {
     name.len() > 2 && GIT_RUNNER_OPTIONS.iter().any(|o| o.starts_with(name))
 }
 
+/// True when the merge strategy `value` is not one of [`GIT_STRATEGIES`], or
+/// when there is no value.
+fn is_unknown_strategy(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| GIT_STRATEGIES.contains(&v))
+}
+
+/// True when `word` is `--strategy`, or a prefix of it from `--st`, and the
+/// strategy is unknown. The value is after a `=`, or it is the word `next`.
+/// `--stat` and `--strategy-option` are not prefixes of `--strategy`.
+fn names_a_long_strategy(word: &str, next: Option<&str>) -> bool {
+    let (name, value) = match word.split_once('=') {
+        Some((name, value)) => (name, Some(value)),
+        None => (word, next),
+    };
+    name.len() >= 4 && "--strategy".starts_with(name) && is_unknown_strategy(value)
+}
+
+/// True when `word` has the short option `-s` and the strategy is unknown. The
+/// value is the rest of the word, or it is the word `next`. The text after an
+/// `X` or an `S` is the value of that option.
+fn names_a_short_strategy(word: &str, next: Option<&str>) -> bool {
+    let Some(letters) = word.strip_prefix('-').filter(|l| !l.starts_with('-')) else {
+        return false;
+    };
+    let Some(at) = letters.find(['s', 'X', 'S']) else {
+        return false;
+    };
+    let (letter, rest) = letters[at..].split_at(1);
+    let value = Some(rest).filter(|v| !v.is_empty()).or(next);
+    letter == "s" && is_unknown_strategy(value)
+}
+
+/// True when a component of `path` is below a `.git` directory, as in
+/// `x/.git/hooks`. The case is not important.
+fn is_below_git_dir(path: &str) -> bool {
+    let mut parts = path.split('/').filter(|p| !p.is_empty() && *p != ".");
+    parts.any(|p| p.eq_ignore_ascii_case(".git")) && parts.next().is_some()
+}
+
 /// True when a `git` at one of the places `gits` in `words` can run another
 /// command. The rule refuses each form that it does not know.
 ///
@@ -282,35 +340,39 @@ fn git_runs_its_arguments(words: &[String], gits: &[usize]) -> bool {
     let Some(&first) = gits.iter().min() else {
         return false;
     };
+    let next = |i: usize| words.get(i + 1).map(String::as_str);
     // A `--` can be the value of an option, so each word is read.
-    if words
-        .iter()
-        .skip(first + 1)
-        .any(|w| is_git_runner_option(w))
-    {
+    let mut rest = words.iter().enumerate().skip(first + 1);
+    if rest.any(|(i, w)| is_git_runner_option(w) || names_a_long_strategy(w, next(i))) {
         return true;
     }
     // A later `git` that comes to a word that was read continues in the same
     // way as the earlier one.
     let mut read = vec![false; words.len()];
-    // For each item of `GIT_RUNNER_LETTERS`, the first place of its subcommand.
-    let mut places = [None::<usize>; GIT_RUNNER_LETTERS.len()];
+    // For each item of `GIT_SHORT_RULES`, the first place of its subcommand.
+    let mut places = [None::<usize>; GIT_SHORT_RULES.len()];
     for &git in gits {
         let mut i = git + 1;
         while i < words.len() && !std::mem::replace(&mut read[i], true) {
             let word = words[i].as_str();
             if GIT_VALUE_OPTIONS.contains(&word) {
-                if i + 1 == words.len() {
+                let Some(value) = next(i) else {
+                    return true;
+                };
+                if word != "--namespace" && is_below_git_dir(value) {
                     return true;
                 }
                 i += 2;
                 continue;
             }
             // A long option can have its value after a `=`.
-            let joined = word.split_once('=').is_some_and(|(name, _)| {
-                name.starts_with("--") && GIT_VALUE_OPTIONS.contains(&name)
-            });
-            if joined || GIT_FLAGS.contains(&word) {
+            let joined = word
+                .split_once('=')
+                .filter(|(name, _)| name.starts_with("--") && GIT_VALUE_OPTIONS.contains(name));
+            if joined.is_some_and(|(name, value)| name == "--git-dir" && is_below_git_dir(value)) {
+                return true;
+            }
+            if joined.is_some() || GIT_FLAGS.contains(&word) {
                 i += 1;
                 continue;
             }
@@ -319,17 +381,21 @@ fn git_runs_its_arguments(words: &[String], gits: &[usize]) -> bool {
             if !GIT_SUBCOMMANDS.contains(&word) {
                 return true;
             }
-            if let Some(k) = GIT_RUNNER_LETTERS.iter().position(|&(s, _)| s == word) {
+            if let Some(k) = GIT_SHORT_RULES.iter().position(|&(s, ..)| s == word) {
                 places[k] = Some(places[k].map_or(i, |place| place.min(i)));
             }
             break;
         }
     }
-    GIT_RUNNER_LETTERS
+    GIT_SHORT_RULES
         .iter()
         .zip(places)
-        .any(|(&(_, letters), place)| {
-            place.is_some_and(|i| words[i + 1..].iter().any(|w| is_cluster_with(w, letters)))
+        .any(|(&(_, letters, strategy), place)| {
+            place.is_some_and(|place| {
+                words.iter().enumerate().skip(place + 1).any(|(i, w)| {
+                    is_cluster_with(w, letters) || strategy && names_a_short_strategy(w, next(i))
+                })
+            })
         })
 }
 
@@ -898,6 +964,34 @@ mod tests {
             "/usr/bin/git -c a=b log",
             "git -C",
             "git status &>f git -c a=b log",
+            // `git` writes a file, as a configuration or a hook.
+            "git log -1 --format='x' --output=.git/config",
+            "git diff --output .git/config",
+            "git log --ou=x",
+            "git --work-tree=.git/hooks checkout HEAD -- post-checkout",
+            "git --work-tree b status",
+            "git -C .git/hooks status",
+            "git -C x/.GIT/hooks status",
+            "git -C ../.git/x status",
+            "git --git-dir .git/x status",
+            "git --git-dir=a/.git/./x status",
+            // `find` writes a file.
+            "find . -fprint .git/config",
+            "find . -fprint0 x",
+            "find . -fprintf x y",
+            "gfind . -fls x",
+            // A merge strategy names a program.
+            "git cherry-pick --strategy=y/../evil b",
+            "git rebase --strategy y/../evil b",
+            "git merge --st=x b",
+            "git revert --strat x b",
+            "git merge b --strategy",
+            "git rebase -s x/../evil",
+            "git pull --rebase -s x/../evil . master",
+            "git merge -sx/../evil b",
+            "git rebase -ms x/../evil b",
+            "git merge -s",
+            "git pull -s '' . b",
         ] {
             assert!(!some(line), "{line:?}");
         }
@@ -927,6 +1021,35 @@ mod tests {
             "git clone https://h/r",
             "git rebase main",
             "git grep -n x",
+            "git log --pretty=format:'%h %s'",
+            "git diff --stat",
+            "git show HEAD:a.rs",
+            "git restore --staged .",
+            "git checkout -- .",
+            "git branch -vv",
+            "git push --force-with-lease",
+            "git commit -s -m x",
+            "git commit --only a",
+            "git clone --origin o r",
+            "git cherry-pick -s a",
+            "git revert -s a",
+            "git am -s a",
+            "git merge -s ours x",
+            "git merge -sort x",
+            "git merge --strategy=recursive --strategy-option=theirs x",
+            "git merge --strategy resolve x",
+            "git rebase -s octopus x",
+            "git pull -s subtree",
+            "git merge -Xsubtree=a x",
+            "git rebase -X theirs a",
+            "git rebase --onto a b",
+            "git --git-dir=.git status",
+            "git --git-dir x/.git status",
+            "git -C .gitx/hooks status",
+            "find . -print",
+            "find . -print0",
+            "find . -printf '%p'",
+            "find . -ls",
         ] {
             assert!(some(line), "{line:?}");
         }
@@ -951,7 +1074,7 @@ mod tests {
             assert!(!some(line), "{line:?}");
         }
         for line in [
-            "git --git-dir=a --work-tree b status",
+            "git --git-dir=a status",
             "git -C '' status",
             "git -p -P --paginate --bare --literal-pathspecs --no-optional-locks log",
             "git diff --cached --exit-code",

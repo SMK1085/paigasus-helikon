@@ -359,15 +359,21 @@ of these programs is a hit, so an allow rule for it matches nothing:
 For three programs, only some arguments are a hit:
 
 - `find` and `gfind`: the segment without quote characters has `-exec` or `-ok` (this
-  includes `-execdir` and `-okdir`), or it can make an option. So
-  `find . -name '*.rs'` still matches a rule for `find`.
+  includes `-execdir` and `-okdir`), or it can make an option. A word that starts with
+  `-fprint` or `-fls` is a hit too, because it writes a file, for example `.git/config`.
+  `-print`, `-print0`, `-printf` and `-ls` are not hits. So `find . -name '*.rs'` still
+  matches a rule for `find`. We did not run `-fprint` or `-fls`, because the `find` of
+  macOS does not have them.
 - `fd` and `fdfind`: a word `--exec…`, or a short cluster with `x` or `X`, or the segment
   can make an option.
 - `git`: fail closed, with a safe list of subcommands. A line is a hit when:
-  - a global option is not one of `-C`, `--git-dir`, `--work-tree`, `--namespace` (each
+  - a global option is not one of `-C`, `--git-dir`, `--namespace` (each
     with a value), `-p`, `-P`, `--paginate`, `--no-pager`, `--bare`, `--literal-pathspecs`,
     `--no-optional-locks`, `--version` or `--help`. So `-c`, `--config-env` and
-    `--exec-path` are hits;
+    `--exec-path` are hits, and so is `--work-tree`;
+  - a value of `-C` or `--git-dir` has a path component below a `.git` component, without
+    case, such as `.git/hooks`, `x/.GIT/hooks` or `../.git/x`. `--git-dir=.git` and
+    `--git-dir x/.git` are not hits;
   - the subcommand is not one of `add`, `am`, `apply`, `blame`, `branch`, `cat-file`,
     `checkout`, `cherry-pick`, `clean`, `clone`, `commit`, `describe`, `diff`, `fetch`,
     `grep`, `init`, `log`, `ls-files`, `ls-remote`, `ls-tree`, `merge`, `merge-base`,
@@ -376,14 +382,32 @@ For three programs, only some arguments are a hit:
     `status`, `switch`, `tag` or `worktree`. So `config`, `bisect`, `submodule`,
     `archive`, an alias and an unknown subcommand are hits;
   - a word is a long option whose name, before a `=`, is `--exec`,
-    `--config`, `--template`, `--upload-pack`, `--receive-pack` or
-    `--open-files-in-pager`, or a prefix of one of them with at least one letter. Read
+    `--config`, `--template`, `--upload-pack`, `--receive-pack`,
+    `--open-files-in-pager` or `--output`, or a prefix of one of them with at least one letter. Read
     each word, also after a `--`, because a `--` can be an option value. We ran
     `git ls-remote -o -- --upload-pack=… .`, and it ran the other program;
   - a short cluster has an `x` for `rebase`, an `O` for `grep`, or a `c` or `u` for
     `clone`. We ran `git grep -nO…`, `git clone -qu …`, `git clone --upl=…`,
     `git clone --template=…` and `git rebase -fx …`, and each ran the other program;
+  - a merge strategy is not `ort`, `recursive`, `resolve`, `octopus`, `ours` or `subtree`,
+    or it is missing. For another name, `git` runs the program `git-merge-<name>`, and the
+    name can be a path. The strategy is the value of `--strategy`, or of a prefix of it
+    from `--st`, for each subcommand. It is also the value of `-s` for `merge`, `rebase`
+    and `pull`, also in a short cluster. `--strategy-option` and `--stat` are not hits.
+    For `cherry-pick`, `revert`, `commit` and `am`, `-s` is the sign-off;
   - the segment can make an option.
+
+  A line can also write the configuration or a hook of the repository, and then run it.
+  That is the reason for the `--output`, `--work-tree` and `.git` rules. We ran
+  `git log -1 --format='[core]…fsmonitor="…"' --output=.git/config; git status` and
+  `git --work-tree=.git/hooks checkout HEAD -- post-checkout; git checkout b`, and each ran
+  the other program. With a directory `git-merge-x` or `git-merge-y`, we ran
+  `git cherry-pick --strategy=y/../evil b`, `git rebase -s x/../evil b` and
+  `git pull --rebase -s x/../evil . b`, and each ran `./evil`.
+
+  **Open form.** The `.git` rule reads each value alone. So
+  `git -C .git --git-dir=. checkout HEAD -- hooks/post-checkout` is not a hit. We ran it
+  with a committed file `hooks/post-checkout`, and it wrote and then ran that hook.
 
 **5c. `sudo` without a readable command (SMA-1015, part 1).** A line is a hit when
 `sudo` or `doas` is itself a program of the line. This is the case for `sudo -s`,
