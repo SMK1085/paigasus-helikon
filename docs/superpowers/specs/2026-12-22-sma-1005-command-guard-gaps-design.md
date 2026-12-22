@@ -299,9 +299,18 @@ when such a word can make an option. Only this term applies, and only to these w
 - The program, the words after it, an assignment before the wrapper and a redirect target
   do not count. So `timeout 5 ls *.rs` and `nice ls $x` still match.
 - `timeout $T ls` and `timeout "$T" ls` ask.
-- The other glob forms of zsh need no rule. A `(` is an unread form. `nice -n =x ls`,
-  `nice -n 5# ls` and `nice -n <5-6> ls` did not run `x`. `nice -n ^ls ls` ran `x` only with
-  `extendedglob`, which is off by default. This is a named limit.
+- zsh and ksh remove the quote characters before they read a `..`, and zsh also removes a
+  `\`. We ran `nice -n {5\..6} ls`, and it ran `6`. So the term reads the rest of the word
+  after the `{` without `'`, `"` and `\`.
+- zsh reads `<5-6>` and `<->` as a glob for file names with numbers, also without
+  `extendedglob`. The parser reads two redirects. We ran `nice -n <5-6> x 5 ls`,
+  `<6-6> x ls`, `ls<6-6> x` and `<6-6> x`, and each ran the file `6` or `ls6`. So an
+  unquoted `<`, optional digits, `-`, optional digits and `>` is a hit in the term. It is
+  also a hit in each segment, with or without a wrapper, when it starts before the program
+  or touches the end of the program. After the program, as in `ls <5-6> x`, it is not a hit.
+- The other glob forms of zsh need no rule. A `(` is an unread form. `nice -n =x ls` and
+  `nice -n 5# ls` did not run `x`. `nice -n ^ls ls` ran `x` only with `extendedglob`, which
+  is off by default. This is a named limit.
 
 **5a. Variable assignments (SMA-1002).** An assignment word before the program, or in
 a segment with no program, is a hit when its name is not on the safe list:

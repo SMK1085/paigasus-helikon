@@ -417,14 +417,16 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 /// - a word after a wrapper, or a word with a quote in its name, when it has a
 ///   `/`, `~`, `$`, `*`, `?`, `[` or `{`. The system can run such a word as a
 ///   program. So `sudo TZ=Europe/Berlin date` gives `None`, and
-///   `TZ=Europe/Berlin date` does not.
+///   `TZ=Europe/Berlin date` does not;
+/// - a word in the place of the duration of `timeout`, as in `timeout TZ=UTC ls`.
 ///
 /// The function also gives `None` when the shell can expand a word between a
 /// wrapper and its program, because the expansion can give another program. For
 /// example, `nice -n {5,x} ls` runs `x`. This applies to a `$` or a backtick
 /// outside single quotes, a glob without quotes, and a brace with a `,` or a `..`
 /// without quotes. So `timeout "$T" ls` gives `None`, and `timeout 5 ls *.rs` does
-/// not.
+/// not. It also gives `None` for a `<5-6>` or `<->` before the end of the program,
+/// because zsh reads it as a glob, as in `<5-6> x ls`.
 ///
 /// The function also gives `None` for a shell (`bash`, `sh`, `dash` or `zsh`)
 /// that has no `-c` payload, because the shell then reads a script file or
@@ -843,10 +845,9 @@ pub(crate) struct GuardCommand {
 /// One segment, or one dash part, of one reading of the text.
 struct SegmentReading<'t> {
     /// The source text.
-    // Only the tests read this and `words` now.
-    #[cfg_attr(not(test), allow(dead_code))]
     text: &'t str,
     /// The words without quotes. Empty words stay. Redirect targets are not there.
+    // Only the tests read it now.
     #[cfg_attr(not(test), allow(dead_code))]
     words: Vec<String>,
     /// The assignment words before the program, also after a wrapper. For an
@@ -862,6 +863,9 @@ struct SegmentReading<'t> {
     /// first wrapper. When a program is a part of a word, the only item is the
     /// text of the segment.
     wrapper_words: Vec<&'t str>,
+    /// The end of the last program in `text`. It is the end of `text` in the cases
+    /// where `wrapper_words` has all the words, and when there is no program.
+    program_end: usize,
     entries: Vec<GuardCommand>,
 }
 
@@ -967,38 +971,38 @@ fn segment_reading(text: &str) -> SegmentReading<'_> {
     };
     let program_like = before.clone().filter(has_quoted_name).chain(after.clone());
     let texts = |w: &Word| w.text.clone();
+    let (wrapper_words, program_end) = before_program(text, &read);
     SegmentReading {
         text,
         assignments: before.clone().chain(after.clone()).map(texts).collect(),
         program_like: program_like.map(texts).collect(),
         words: read.words.iter().map(texts).collect(),
-        wrapper_words: wrapper_words(text, &read),
+        wrapper_words,
+        program_end,
         entries: read.entries,
     }
 }
 
-/// See [`SegmentReading::wrapper_words`]. `read` is the reading of `text`.
-fn wrapper_words<'t>(text: &'t str, read: &SegmentParts) -> Vec<&'t str> {
-    let has_wrapper = read
-        .words
-        .get(read.first)
-        .is_some_and(|w| is_wrapper(&w.text));
-    if !has_wrapper {
-        return Vec::new();
-    }
+/// The [`SegmentReading::wrapper_words`] and the [`SegmentReading::program_end`]
+/// of `text`. `read` is the reading of `text`.
+fn before_program<'t>(text: &'t str, read: &SegmentParts) -> (Vec<&'t str>, usize) {
+    let Some(first) = read.words.get(read.first) else {
+        return (Vec::new(), text.len());
+    };
     let programs: Option<Vec<usize>> = read.entries.iter().map(|e| e.word).collect();
     let Some(last) = programs.and_then(|p| p.into_iter().max()) else {
-        return vec![text];
+        return (vec![text], text.len());
     };
-    let end = if is_wrapper(&read.words[last].text) {
-        read.words.len()
+    if !is_wrapper(&first.text) {
+        return (Vec::new(), read.words[last].end);
+    }
+    let (count, program_end) = if is_wrapper(&read.words[last].text) {
+        (read.words.len(), text.len())
     } else {
-        last
+        (last, read.words[last].end)
     };
-    read.words[read.first + 1..end]
-        .iter()
-        .map(|w| &text[w.start..w.end])
-        .collect()
+    let words = read.words[read.first + 1..count].iter();
+    (words.map(|w| &text[w.start..w.end]).collect(), program_end)
 }
 
 fn resolve_into(command: &str, depth: usize, out: &mut Vec<GuardCommand>) {

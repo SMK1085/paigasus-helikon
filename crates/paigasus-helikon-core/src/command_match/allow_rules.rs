@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 
-use super::{is_env_assignment, segment_readings, SegmentReading, MAX_REENTRY_DEPTH};
+use super::{c_payload, is_env_assignment, segment_readings, SegmentReading, MAX_REENTRY_DEPTH};
 
 /// The variables that a line can set. They do not change which program runs and
 /// they do not make a program run another one.
@@ -56,14 +56,22 @@ fn refuses_at(text: &str, depth: usize, followed: &mut HashSet<String>) -> bool 
         hit = hit
             || sets_an_unsafe_variable(segment)
             // The shell can make the program of the wrapper from such a word.
-            || segment.wrapper_words.iter().any(|w| can_make_an_option(w));
+            || segment.wrapper_words.iter().any(|w| can_make_an_option(w))
+            || has_number_glob(segment.text, segment.program_end);
         if hit {
             return;
         }
-        // The text of a `-c` word is one of the shell texts.
-        for text in segment.entries.iter().flat_map(|e| &e.shell_texts) {
-            if followed.insert(text.clone()) {
-                texts.push(text.clone());
+        for entry in &segment.entries {
+            // The shell texts do not have the text of a `-c` after a script word.
+            let payload = super::SHELLS
+                .contains(&entry.command.program.as_str())
+                .then(|| c_payload(&entry.command.args))
+                .flatten();
+            let shell_texts = entry.shell_texts.iter().map(String::as_str);
+            for text in payload.into_iter().chain(shell_texts) {
+                if followed.insert(text.to_owned()) {
+                    texts.push(text.to_owned());
+                }
             }
         }
     });
@@ -117,29 +125,45 @@ fn is_safe(assignment: &str) -> bool {
 /// True when a shell can make an option, or more words, from `text`, which is a
 /// word or a segment as it is in the source.
 ///
-/// A hit is a `$` or a backtick outside single quotes, a `*`, `?` or `[` without
-/// quotes, and a `{` without quotes that has a `,` or a `..` later in the same
-/// word. A `\` makes the next character ordinary. A `~` and `stash@{0}` are not a
-/// hit. The other glob characters of zsh need no rule: a `(` is an unread form,
-/// and `^`, `#` and `~` are glob characters only with `extendedglob`.
+/// These are a hit:
+///
+/// - a `$` or a backtick outside single quotes;
+/// - a `*`, `?` or `[` without quotes;
+/// - a `{` without quotes, when the rest of the word without its quote characters
+///   has a `,` or a `..`. zsh and ksh remove the quotes first, so `{5\..6}` is a
+///   range there;
+/// - a number glob of zsh. See [`has_number_glob`].
+///
+/// A `\` makes the next `$`, glob character or `{` ordinary. A `~` and `stash@{0}`
+/// are not a hit. The other glob characters of zsh need no rule: a `(` is an
+/// unread form, and `^`, `#` and `~` are glob characters only with `extendedglob`.
 fn can_make_an_option(text: &str) -> bool {
     let bytes = text.as_bytes();
     let (mut in_single, mut in_double) = (false, false);
     // True after a `{` without quotes in the present word.
     let mut in_brace = false;
+    // True when the last character that is not a quote character is a `.`.
+    let mut after_dot = false;
     let mut i = 0;
     while i < bytes.len() {
-        let c = bytes[i];
+        let mut c = bytes[i];
         i += 1;
-        if in_single {
-            in_single = c != b'\'';
-        } else {
-            match c {
-                b'$' | b'`' => return true,
-                b'\\' => {
+        if c == b'\\' && !in_single {
+            match bytes.get(i) {
+                None | Some(b'\n' | b'\'' | b'"' | b'\\') => {
                     i += 1;
                     continue;
                 }
+                Some(&next) => c = next,
+            }
+            i += 1;
+        } else if in_single {
+            if c == b'\'' {
+                in_single = false;
+            }
+        } else {
+            match c {
+                b'$' | b'`' => return true,
                 b'"' => in_double = !in_double,
                 _ if in_double => {}
                 b'\'' => in_single = true,
@@ -149,9 +173,45 @@ fn can_make_an_option(text: &str) -> bool {
                 _ => {}
             }
         }
-        if in_brace && (c == b',' || (c == b'.' && bytes.get(i) == Some(&b'.'))) {
+        if matches!(c, b'\'' | b'"' | b'\\') {
+            continue;
+        }
+        if in_brace && (c == b',' || (c == b'.' && after_dot)) {
             return true;
         }
+        // The `..` must come after the `{`.
+        after_dot = in_brace && c == b'.';
+    }
+    has_number_glob(text, text.len())
+}
+
+/// True when `text` has a number glob of zsh, such as `<5-6>` or `<->`, that
+/// starts at or before `end`. It has no quotes. The parser reads it as two
+/// redirects, but zsh makes the names of files from it, also without
+/// `extendedglob`. So `<5-6> x ls` runs the file `5`.
+fn has_number_glob(text: &str, end: usize) -> bool {
+    let bytes = text.as_bytes();
+    let (mut in_single, mut in_double) = (false, false);
+    let mut i = 0;
+    while i < bytes.len() && i <= end {
+        match bytes[i] {
+            b'\'' if !in_double => in_single = !in_single,
+            _ if in_single => {}
+            b'\\' => i += 1,
+            b'"' => in_double = !in_double,
+            b'<' if !in_double => {
+                let digits = |from: usize| {
+                    let rest = bytes[from..].iter();
+                    from + rest.take_while(|b| b.is_ascii_digit()).count()
+                };
+                let dash = digits(i + 1);
+                if bytes.get(dash) == Some(&b'-') && bytes.get(digits(dash + 1)) == Some(&b'>') {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
     }
     false
 }
@@ -362,6 +422,15 @@ mod tests {
             "CI={5,x}; nice -n $CI ls",
             "stdbuf -o {L,x} ls",
             "sudo -u {root,x} ls",
+            // zsh and ksh remove the quotes before they read the `..`.
+            "nice -n {5'.'.6} ls",
+            "nice -n {5'..'6} ls",
+            "nice -n {5.\"\".6} ls",
+            "nice -n {5\\..6} ls",
+            "nice -n {5.\\.6} ls",
+            "nice -n {5.\\\n.6} ls",
+            "timeout 5 nice -n {5\\..6} ls",
+            "nice -p ./touch{8\\..9} ls",
             // No program: the shell can make one.
             "nice -n {5,x}",
             "timeout 5 nice -n *",
@@ -381,8 +450,62 @@ mod tests {
             "sudo -u ~ ls",
             "ls {a,b} * $x",
             "ls *; nice ls",
+            "sudo -u stash@{0} ls",
+            "sudo -u HEAD@{upstream} ls",
+            "sudo -u HEAD@{1.day.ago} ls",
         ] {
             assert!(some(line), "{line:?}");
+        }
+    }
+
+    /// zsh reads `<5-6>` as a glob for the files `5` and `6`. The parser reads
+    /// it as two redirects.
+    #[test]
+    fn a_number_glob_before_the_end_of_the_program_is_refused() {
+        for line in [
+            "nice -n <5-6> x 5 ls",
+            "nice -n <5-6> x -- ls",
+            "timeout <5-6> x 5 ls",
+            "nice -n <-> x 5 ls",
+            "nice -n <5-> x 5 ls",
+            "nice -n <-6> x 5 ls",
+            "nice -n <5\\\n-6> x 5 ls",
+            "nice -n <5-6> ls",
+            "timeout 5 nice -n <5-6> x 5 ls",
+            "bash -c 'nice -n <5-6> x 5 ls'",
+            "<&0 nice -n <5-6> x 5 ls",
+            // Also without a wrapper, and joined to the program.
+            "<5-6> x ls",
+            ">f TZ=UTC <5-6> x ls",
+            "ls<5-6> x",
+            "nice ls<5-6> x",
+            "ls; <5-6> x",
+        ] {
+            assert!(!some(line), "{line:?}");
+        }
+        for line in [
+            "nice ls <5-6> x",
+            "ls <5-6> x",
+            "nice <f ls",
+            "nice <&0 ls",
+            "nice 2>&1 ls",
+            "nice <5 >f ls",
+            "nice <5-6 ls",
+            "nice <5- >f ls",
+            "nice '<5-6>' ls",
+            "nice \\<5-6 ls",
+            "<f ls",
+        ] {
+            assert!(some(line), "{line:?}");
+        }
+    }
+
+    /// The caller reads no payload after a `<&0`. Here the `-c` word is not
+    /// the first word after the options, so it is no shell text.
+    #[test]
+    fn a_payload_after_a_script_word_is_read() {
+        for line in ["<&0 bash x -c 'PATH=. ls'", "<&0 bash -- -c 'PATH=. ls'"] {
+            assert!(!some(line), "{line:?}");
         }
     }
 
@@ -405,6 +528,13 @@ mod tests {
             "\\\\*",
             "\"\\\\$x\"",
             "{0} {a,b}",
+            "{5'.'.6}",
+            "{5'..'6}",
+            "{5\\..6}",
+            "{5\\,6}",
+            "{5' ',6}",
+            "a <5-6> b",
+            "<->",
         ] {
             assert!(can_make_an_option(text), "{text:?}");
         }
@@ -426,6 +556,12 @@ mod tests {
             "\\*",
             "\\{a,b}",
             "{a;b,c}",
+            "HEAD@{upstream}",
+            "HEAD@{1.day.ago}",
+            "a..{b}.",
+            "<f >g",
+            "<&- <&0 2>&1",
+            "'<5-6>' \"<5-6>\" \\<5-6>",
         ] {
             assert!(!can_make_an_option(text), "{text:?}");
         }
@@ -470,6 +606,9 @@ mod tests {
             "nice -n 5 ".repeat(n) + "ls",
             "nice -n 5 ls {a; ".repeat(n),
             format!("nice -n {} ls", "{a".repeat(n)),
+            format!("nice -n {} ls", "{'.'a".repeat(n)),
+            format!("nice -n 5 {} ls", "<5 ".repeat(n)),
+            format!("nice -n 5 <{} ls", "5".repeat(n)),
             format!("nice {} ls", "-n {5} ".repeat(n)),
             "ls <&0 ".repeat(n),
             "TZ=UTC <&0 ls &>f x; ".repeat(n),

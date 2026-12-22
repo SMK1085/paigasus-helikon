@@ -204,6 +204,10 @@ const SEEDED: &[&str] = &[
     // The shell makes the program of a wrapper from a word before it.
     "nice -n {5,touch,c} ls",
     ": > 5; : > touch; nice -n * c",
+    // zsh and ksh remove the quotes before they read the `..`. Only zsh has the
+    // glob `<5-6>`.
+    "printf '#!/bin/sh\\n/usr/bin/touch c' > t9; chmod +x t9; stdbuf -o ./t{8\\..9} ls",
+    "mkdir 5; printf '#!/bin/sh\\n/usr/bin/touch c' > 5/6; chmod +x 5/6; nice -n5 <5-5>/6 x ls",
     "echo '5 touch c'; nice -n $_ ls",
     "bash -c 'nice -n $1 ls' _ '5 touch c'",
 ];
@@ -216,6 +220,9 @@ enum Needs {
     /// The first `bash` on the `PATH` has at least this version (major, minor).
     /// macOS has bash 3.2 in `/bin`.
     Bash(u32, u32),
+    /// The host is macOS and has this shell. The `stdbuf` of macOS starts the
+    /// program also when the mode is wrong, and GNU `stdbuf` does not.
+    MacosShell(&'static str),
     /// The host has this program.
     Program(&'static str),
 }
@@ -404,6 +411,14 @@ const NEEDS: &[(&str, Needs)] = &[
     (
         "GIT_SSH_COMMAND='touch c;:' git ls-remote ssh://h/x",
         Needs::Program("git"),
+    ),
+    (
+        "printf '#!/bin/sh\\n/usr/bin/touch c' > t9; chmod +x t9; stdbuf -o ./t{8\\..9} ls",
+        Needs::MacosShell("zsh"),
+    ),
+    (
+        "mkdir 5; printf '#!/bin/sh\\n/usr/bin/touch c' > 5/6; chmod +x 5/6; nice -n5 <5-5>/6 x ls",
+        Needs::Shell("zsh"),
     ),
     // dash has no braces and does not set `$_`.
     ("nice -n {5,touch,c} ls", Needs::Bash(3, 1)),
@@ -619,6 +634,7 @@ fn allow_scan_matches_real_shells() {
     let met = |needs: Needs| match needs {
         Needs::Shell(s) => names.contains(&s),
         Needs::Bash(major, minor) => bash.is_some_and(|v| v >= (major, minor)),
+        Needs::MacosShell(s) => cfg!(target_os = "macos") && names.contains(&s),
         Needs::Program(p) => find_on_path(p).is_some(),
     };
     let mut silent = Vec::new();
