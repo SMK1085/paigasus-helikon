@@ -2411,6 +2411,8 @@ mod tests {
             "bash -e -rcfile 'rm -rf /'",
             "bash -c -posix noglob 'rm -rf /'",
             "env -S 'bash -e' -rcfile 'rm -rf /'",
+            "zsh -rcfile 'rm -rf /'",
+            "ksh -rcfile 'rm -rf /'",
             // The first `sh` has no command text, and the second has one.
             "env -S '--x sh --x sh -c' -u 'rm -rf /'",
         ] {

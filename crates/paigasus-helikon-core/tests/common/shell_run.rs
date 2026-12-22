@@ -118,6 +118,8 @@ pub fn run_line(shell: &[String], line: &str, path: &str) -> Run {
         .stderr(Stdio::null())
         .env_clear()
         .env("PATH", path)
+        // A login shell must not read the startup files of the developer.
+        .env("HOME", dir.path())
         // A new process group, so that the test can wait for the children and
         // stop them. The group id is the shell's process id.
         .process_group(0)

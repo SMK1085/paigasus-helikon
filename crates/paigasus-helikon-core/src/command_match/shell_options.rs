@@ -20,7 +20,8 @@ pub(super) fn is_followed_shell(name: &str) -> bool {
 /// The long options of bash, without the dashes. bash also reads them with one
 /// dash, so `-norc` is not a cluster with a `c`. It does so only before the first
 /// short option word. After one, the same word is a cluster: bash 5.3 runs
-/// `touch c` for `bash -e -rcfile 'touch c'`.
+/// `touch c` for `bash -e -rcfile 'touch c'`. zsh, dash and ksh have no such rule:
+/// there the word is always a cluster. See [`ShellTexts::places`].
 const LONG_OPTIONS: &[&str] = &[
     "debug",
     "debugger",
@@ -248,14 +249,22 @@ impl ShellTexts {
     /// for `ksh`. The ksh of AT&T (93u+) runs its first operand as a command when
     /// no file has that name: `ksh 'touch c'` makes the file `c`. So for `ksh`,
     /// the first word after the options is always a possible command text.
+    ///
+    /// Only bash reads a long name with one dash, such as `-rcfile`, as a long
+    /// option. zsh and ksh read a cluster, so `zsh -rcfile 'x'` runs `x`. For a
+    /// name other than `bash` and `rbash`, the scan starts in each [`Phase`],
+    /// because `sh` can be bash or another shell.
     pub(super) fn places(&self, name: &str, start: usize) -> Vec<TextPlace> {
-        let tables = match name {
-            "bash" | "rbash" => BASH_TABLES,
-            _ => ALL_TABLES,
+        let (phases, tables): (&[Phase], _) = match name {
+            "bash" | "rbash" => (&[Phase::Start], BASH_TABLES),
+            _ => (&[Phase::Start, Phase::AfterShort], ALL_TABLES),
         };
+        let scans = phases
+            .iter()
+            .flat_map(|&phase| tables.iter().map(move |&table| (phase, table)));
         let mut places = Vec::new();
-        for &table in tables {
-            let entry = self.entry(Phase::Start, table, start);
+        for (phase, table) in scans {
+            let entry = self.entry(phase, table, start);
             let Some(i) = entry.text.filter(|_| entry.c || name == "ksh") else {
                 continue;
             };
@@ -359,6 +368,15 @@ mod tests {
             (&["-c", "-posix", "noglob", "T"], "bash", &["T", "noglob"]),
             (&["-norc", "-c", "T"], "bash", &["T"]),
             (&["--norc", "-rcfile", "f", "-c", "T"], "bash", &["T"]),
+            // Only bash has long names with one dash. `sh` can be bash or dash.
+            (&["-rcfile", "T"], "bash", &[]),
+            (&["-rcfile", "T"], "rbash", &[]),
+            (&["-rcfile", "T"], "zsh", &["T"]),
+            (&["-restricted", "T"], "zsh", &["T"]),
+            (&["-rcfile", "-e", "T"], "zsh", &["T"]),
+            (&["-rcfile", "T"], "ksh", &["T"]),
+            (&["-rcfile", "T"], "sh", &["T"]),
+            (&["-rcfile", "f", "-c", "T"], "sh", &["T", "f"]),
             // ksh runs its first operand as a command, also without a `c`.
             (&["T"], "ksh", &["T"]),
             (&["-e", "T"], "ksh", &["T"]),

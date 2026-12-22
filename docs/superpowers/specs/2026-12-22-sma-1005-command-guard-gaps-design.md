@@ -143,8 +143,11 @@ We ran 22 forms in bash 5.3, dash, `sh` and zsh 5.9. The rule:
   `-init-file f`, and the other names of `bash --help`. Such a word is a long option
   only while no short option word (`-x` or `+x`) came before it. After the first short
   option word, the same word is a cluster. We ran `bash -e -rcfile 'touch c'` and
-  `bash -c -posix noglob 'touch c'` in bash 5.3, and both made the file `c`. The matcher
-  uses this rule for each shell name.
+  `bash -c -posix noglob 'touch c'` in bash 5.3, and both made the file `c`. Only
+  bash has this rule. In zsh and ksh, the word is always a cluster: `zsh -rcfile 'echo RAN'`,
+  `zsh -restricted 'echo RAN'`, `zsh -rcfile -e 'echo RAN'` and `ksh -rcfile 'echo RAN'`
+  each printed `RAN`. So for `bash` and `rbash` the matcher uses only the bash rule. For
+  each other name it uses both readings, because `sh` can be bash or dash.
 - A `c` in a short cluster, with `-` or with `+`, means "the command text follows".
 - Each `o` or `O` in a cluster takes one later word as its value, as in
   `-co noglob 'x'`. `--rcfile`, `--init-file` and the zsh option `--emulate` take the
@@ -168,6 +171,10 @@ without a `c`. We ran `ksh 'echo hi'` and `ksh 'touch c'` in the ksh of macOS (A
 a file as a command. So `ksh install.sh` also gives the program `install.sh`. The condition of text 2 matters: a `BashTool` allow list
 of `bash` and `echo` permits `bash -o pipefail -c 'echo x'` and
 `bash -O extglob -c 'echo x'` today, and `pipefail` must not become a program there.
+
+Two forms of ksh are named limits, and the matcher misses them. `ksh -T 1 'x'`: `-T` takes
+a number as its value. `ksh -fo -o noglob 'x'`: in ksh, an `o` does not take a word that
+starts with `-` as its value.
 
 Text 3 keeps each present match. `bash -c'echo x'` is an error in all four shells, but
 the result stays. Equal texts are followed once. The matcher follows each text.

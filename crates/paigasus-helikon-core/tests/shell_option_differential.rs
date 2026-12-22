@@ -16,11 +16,17 @@ use std::sync::Mutex;
 use paigasus_helikon_core::command_match::command_names;
 use shell_run::{run_line, run_path, shells, XorShift, KILL};
 
-/// The seed of the line generator. A fixed seed gives the same lines on each run.
-const SEED: u64 = 0x5DEE_CE66_1005_0002;
+/// The seed for `shell`. It comes from the name only (FNV-1a), so that a missing
+/// shell does not change the lines of another shell. The lines are the same on
+/// each run.
+fn seed(shell: &str) -> u64 {
+    shell.bytes().fold(0xCBF2_9CE4_8422_2325, |hash, b| {
+        (hash ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3)
+    })
+}
 
 /// The number of lines for each shell.
-const LINES: usize = 400;
+const LINES: usize = 800;
 
 /// The number of lines that must run the command text, for each shell.
 const MIN_RUNS: usize = 100;
@@ -56,33 +62,56 @@ const BASH_OPTIONS: &[&str] = &[
     "-posix noglob",
 ];
 
-/// Whether bash is interactive with these option words. After a short option,
-/// `-rcfile` and `-posix` are clusters, and they have an `i`.
-fn makes_bash_interactive(words: &[&str]) -> bool {
-    let is_long_name = |w: &str| w.starts_with("-rcfile") || w.starts_with("-posix");
-    let is_short =
-        |w: &str| w.len() > 1 && !w.starts_with("--") && w != "-norc" && !is_long_name(w);
-    words
-        .iter()
-        .position(|w| is_short(w))
-        .is_some_and(|k| words[k..].iter().any(|w| is_long_name(w)))
+/// More option words for zsh. It has no long names with one dash, so these are
+/// clusters with a `c`.
+const ZSH_OPTIONS: &[&str] = &["-rcfile", "-restricted"];
+
+/// More option words for ksh. See `ZSH_OPTIONS`.
+const KSH_OPTIONS: &[&str] = &["-rcfile"];
+
+/// Whether an interactive `shell` can stop itself with these option words, when
+/// the test has a controlling terminal. `-rcfile`, `-posix` and `-restricted`
+/// have an `i` as clusters. In bash they are clusters only after a short option.
+/// ksh runs these lines to the end.
+fn stops_at_a_terminal(shell: &str, words: &[&str]) -> bool {
+    let is_name = |w: &&str| {
+        ["-rcfile", "-posix", "-restricted"]
+            .iter()
+            .any(|n| w.starts_with(n))
+    };
+    let is_short = |w: &&str| w.len() > 1 && !w.starts_with("--") && *w != "-norc" && !is_name(w);
+    let clusters = match shell {
+        "zsh" => words,
+        "bash" => match words.iter().position(is_short) {
+            Some(k) => &words[k..],
+            None => &[],
+        },
+        _ => &[],
+    };
+    clusters.iter().any(is_name)
 }
 
 /// Make the lines for `shell`: 0 to 4 option words and then the command text.
 ///
 /// `has_terminal` tells that the test has a controlling terminal. Then an
-/// interactive bash in a new process group stops itself, and the run hits the
-/// time limit. So the generator makes another line in its place. A CI job has no
-/// controlling terminal and runs these lines too.
-fn lines(shell: &str, has_terminal: bool, rng: &mut XorShift) -> Vec<String> {
-    let more = if shell == "bash" { BASH_OPTIONS } else { &[] };
+/// interactive shell in a new process group stops itself, and the run hits the
+/// time limit. So the generator makes another line in the place of such a line. A
+/// host without a controlling terminal runs these lines too.
+fn lines(shell: &str, has_terminal: bool) -> Vec<String> {
+    let more = match shell {
+        "bash" => BASH_OPTIONS,
+        "zsh" => ZSH_OPTIONS,
+        "ksh" => KSH_OPTIONS,
+        _ => &[],
+    };
     let options: Vec<&str> = OPTIONS.iter().chain(more).copied().collect();
+    let mut rng = XorShift(seed(shell));
     let mut lines = Vec::new();
     while lines.len() < LINES {
         let words: Vec<&str> = (0..rng.below(5))
             .map(|_| options[rng.below(options.len())])
             .collect();
-        if has_terminal && shell == "bash" && makes_bash_interactive(&words) {
+        if has_terminal && stops_at_a_terminal(shell, &words) {
             continue;
         }
         let mut line = shell.to_owned();
@@ -110,14 +139,9 @@ fn shell_options_match_real_shells() {
     };
     let path = run_path(&tested);
     let has_terminal = std::fs::File::open("/dev/tty").is_ok();
-    let mut rng = XorShift(SEED);
     let jobs: Vec<(&str, String)> = tested
         .iter()
-        .flat_map(|s| {
-            lines(s.name, has_terminal, &mut rng)
-                .into_iter()
-                .map(|l| (s.name, l))
-        })
+        .flat_map(|s| lines(s.name, has_terminal).into_iter().map(|l| (s.name, l)))
         .collect();
 
     let next = AtomicUsize::new(0);
