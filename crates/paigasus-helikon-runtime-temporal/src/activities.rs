@@ -756,6 +756,61 @@ mod tests {
         assert_eq!(ctx.deny_rules().len(), 1);
     }
 
+    // ---- the privilege guard in a worker (SMA-998) -----------------------
+
+    /// The decision of a worker with `posture` for the Bash line `command`. The
+    /// call only authorizes the line. No command runs.
+    async fn bash_decision(
+        posture: crate::worker::WorkerPosture<()>,
+        command: &str,
+    ) -> paigasus_helikon_core::PermissionDecision {
+        let rt = TypedRuntime::<()> {
+            registry: Arc::new(HashMap::new()),
+            ctx_factory: Arc::new(|_seed| Ok(())),
+            posture,
+        };
+        rt.run_context(None, CancellationToken::new())
+            .expect("factory never rejects a seed here")
+            .authorize_tool(
+                "Bash",
+                paigasus_helikon_core::ToolEffect::SideEffect,
+                &json!({ "command": command }),
+            )
+            .await
+    }
+
+    #[tokio::test]
+    async fn the_default_posture_has_the_privilege_guard() {
+        use crate::worker::WorkerPosture;
+        use paigasus_helikon_core::PermissionDecision;
+        let decision = bash_decision(WorkerPosture::default(), "sudo id").await;
+        assert!(
+            matches!(&decision, PermissionDecision::Deny { reason } if reason.contains("privilege escalation")),
+            "{decision:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_opt_out_keeps_the_destructive_guards() {
+        use crate::worker::WorkerPosture;
+        use paigasus_helikon_core::{GuardRule, PermissionDecision};
+        let posture = || {
+            WorkerPosture::default()
+                .without_default_guards()
+                .with_guard_rules(GuardRule::destructive_defaults())
+        };
+        let decision = bash_decision(posture(), "sudo id").await;
+        assert!(
+            matches!(decision, PermissionDecision::Allow),
+            "{decision:?}"
+        );
+        let decision = bash_decision(posture(), "rm -rf /").await;
+        assert!(
+            matches!(&decision, PermissionDecision::Deny { reason } if reason.contains("destructive command")),
+            "{decision:?}"
+        );
+    }
+
     // ---- run_context: fallible seeded ctx factory (SMA-455) --------------
 
     #[tokio::test]

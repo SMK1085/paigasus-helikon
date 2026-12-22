@@ -741,6 +741,58 @@ mod tests {
         }
     }
 
+    /// The names of the spec (SMA-1002). They are written here, so that a name
+    /// that leaves [`SAFE_NAMES`] is found.
+    #[test]
+    fn each_safe_name_of_the_spec_is_permitted() {
+        let names = [
+            "LANG",
+            "LC_ALL",
+            "LC_COLLATE",
+            "LC_CTYPE",
+            "LC_MESSAGES",
+            "LC_MONETARY",
+            "LC_NUMERIC",
+            "LC_TIME",
+            "TZ",
+            "NO_COLOR",
+            "FORCE_COLOR",
+            "CLICOLOR",
+            "CLICOLOR_FORCE",
+            "COLORTERM",
+            "CARGO_TERM_COLOR",
+            "CI",
+            "RUST_BACKTRACE",
+            "RUST_LOG",
+            "SOURCE_DATE_EPOCH",
+            "PYTHONUNBUFFERED",
+            "PYTHONDONTWRITEBYTECODE",
+        ];
+        assert_eq!(names.len(), 21);
+        for name in names {
+            assert!(some(&format!("{name}=1 ls")), "{name:?}");
+        }
+    }
+
+    /// Debian names `fd` as `fdfind` (SMA-1004).
+    #[test]
+    fn fdfind_has_the_rule_of_fd() {
+        for line in [
+            "fdfind -x touch c",
+            "fdfind -X touch",
+            "fdfind . -Hx touch",
+            "fdfind --exec touch c",
+            "fdfind --exec-batch x",
+            "/usr/bin/fdfind -x touch c",
+            "fdfind $x",
+        ] {
+            assert!(!some(line), "{line:?}");
+        }
+        for line in ["fdfind rs src", "fdfind -H rs", "fdfind --extension rs"] {
+            assert!(some(line), "{line:?}");
+        }
+    }
+
     /// Bash also reads `NAME+=value` and `NAME[index]=value` as assignments.
     #[test]
     fn the_other_assignment_forms_of_bash_are_refused() {
