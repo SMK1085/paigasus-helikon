@@ -1,0 +1,33 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "aa2db069e3ef",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-997-graphagent-records-the-events-of-its",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "crates/paigasus-helikon-core/tests/graph.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/aa/2db069e3ef/0/metadata.json",
+      "transcript": "/aa/2db069e3ef/0/full.jsonl",
+      "compact_transcript": "/aa/2db069e3ef/0/transcript.jsonl",
+      "content_hash": "/aa/2db069e3ef/0/content_hash.txt",
+      "prompt": "/aa/2db069e3ef/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 32,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 32,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
