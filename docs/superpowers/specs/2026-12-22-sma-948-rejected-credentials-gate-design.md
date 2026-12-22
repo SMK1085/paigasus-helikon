@@ -17,8 +17,14 @@ not send requests that cannot succeed.
 - After Bedrock rejects an expired cached credential, the model handle does not
   send that credential again.
 - This is true for each `RetryPolicy` and also without `RetryingModel`.
-- A handle recovers without help when the source gives new credentials.
-- The documented longer policy bridges the outage.
+- A handle recovers without help when the cache gets new credentials.
+- The documented longer policy bridges an outage that ends within about 75
+  seconds after the call starts.
+
+The first request is not useless in advance, because AWS can accept an expired
+credential during an outage (fact 6). Only a rejection shows that a repeat
+cannot succeed. Thus one request for each handle, and one for each parallel
+call, agree with the ticket.
 
 ## Non-goals
 
@@ -61,11 +67,16 @@ tests below must confirm them.
    response, timeout and connector errors, and there is no HTTP response or
    error code for the other classifiers.
 4. The error reaches the provider as `SdkError::DispatchFailure`
-   (`orchestrator.rs:205-209` in `aws-smithy-runtime-api`). Its source chain
-   holds the original error.
+   (`client/orchestrator.rs:205-209` and `convert_dispatch_error`, lines
+   261-275, in `aws-smithy-runtime-api`). Before each retry, `rewind` clears the
+   earlier response (`client/interceptors/context.rs:380-387`), so the result is
+   not a `ResponseError`. The source chain holds the original error.
 5. During the backoff, `StaticStabilityCache` returns the old identity and does
    not call the source (`static_stability.rs`, `classify`). When the backoff
-   ends, the next resolve calls the source.
+   ends, the next resolve calls the source. After a rejection, the cache treats
+   a refresh that returns the same access key ID as a failed refresh, also when
+   the expiry is new (`static_stability.rs:546-554`). For this cache, "new
+   credentials" thus means a new access key ID.
 6. An expired credential is not always useless. AWS services can accept it
    during an outage. This is the purpose of static stability. Thus the first
    send must stay, and only a rejection can stop later sends.
@@ -83,8 +94,10 @@ credential. It is behind a `std::sync::Mutex`, which is never held across an
 
 - One entry is sufficient, because one client cache serves one credential at a
   time for a handle.
-- The key is the pair (access key ID, expiry). If the source gives the same key
-  with a new expiry, the pair is different and the send is permitted.
+- The key is the pair (access key ID, expiry). The expiry part has an effect only
+  with a lazy cache or `no_cache()`, which can give the same key with a new
+  expiry. The default cache does not give such a credential after a rejection
+  (fact 5).
 - The entry holds no secret key and no session token. The `Debug` output does
   not show the access key ID.
 
@@ -99,7 +112,11 @@ stays one object for each send.
 
 - `invalidate`: if the rejected identity is marked `StaticStabilityEligible`, is
   expired by the time source, and holds `Credentials`, the probe writes the
-  entry. It then always calls the inner `invalidate`, as now.
+  entry. It then always calls the inner `invalidate`, as now. When the entry is
+  new, the probe logs one `tracing::warn!` with the target
+  `paigasus::bedrock::credentials`. The text says that Bedrock rejected the
+  expired cached credentials, and that the handle does not send them again. It
+  contains no key.
 - `resolve_cached_identity`: it calls the inner cache first, always. Thus the
   cache can ask the source when its backoff has ended. If the result is a
   marked, expired identity that equals the entry, the probe returns the error
@@ -108,19 +125,26 @@ stays one object for each send.
 - The `served_expired` flag keeps its meaning. It is set only when the probe
   gives an expired marked identity to the SDK.
 - The check for "marked and expired" is one shared function for the flag, the
-  record and the refusal.
-- The entry has no timer and needs no reset. A new credential does not match it.
+  record and the refusal. It uses `expiry <= now`, as the SDK does. The current
+  probe uses `<`.
+- The entry has no timer and no reset. A new credential does not match it. See
+  "Decision: no timer".
 
 ### 3. The error
 
 `RejectedCredentialsError` is a `pub(crate)` unit error type. In `error.rs`,
-`map_sdk_http_error` looks for it in the source chain of a `DispatchFailure`.
+`map_sdk_http_error` looks for it in a `DispatchFailure`. It starts from
+`as_connector_error()` and walks the sources, because the function has no
+`E: Error` bound.
 If it is there, the result is `ModelError::Transport` with this text:
 
-> bedrock: the request was not sent, because Bedrock already rejected the
-> expired cached credentials (ExpiredToken) and the credential source has not given new ones
+> bedrock: the request was not sent. Bedrock already rejected the cached
+> credentials as expired, and the credential cache has no new ones yet
 
-If it is not there, the mapping does not change. A `tracing::debug!` with the
+If it is not there, the mapping does not change. The
+current text for a served expired credential also stays. It is the final error
+when the SDK makes no retry: an older behavior version, `max_attempts(1)`, or no
+retry quota. A `tracing::debug!` with the
 target `paigasus::bedrock::credentials` records that the request was not sent. It
 contains no key.
 
@@ -129,6 +153,8 @@ retry is now cheap, because it calls only the local cache until the backoff ends
 
 ### 4. Result
 
+The table is for one sequential caller with behavior version `v2026_12_14`.
+
 | Case during the outage | Before | After |
 |---|---|---|
 | First call, no `RetryingModel` | 3 requests | 1 |
@@ -136,13 +162,27 @@ retry is now cheap, because it calls only the local cache until the backoff ends
 | Later calls on the same handle | up to 9 each | 0 |
 | First call with a forced tool choice that Bedrock rejects first | up to 10 | up to 2 |
 
+## Decision: no timer
+
+Sven selected option 1 at Gate 1 (2026-12-22).
+
+If Bedrock rejects an expired credential and would accept the same one later in
+the outage, the handle does not find out. It recovers when the cache gets a new
+credential.
+
+- **Option 1 (selected): no timer.** The rule is simple. The SDK also
+  treats a rejected credential as invalid until the key changes.
+- **Option 2 (rejected): a timer.** The handle sends the credential again, one time, for
+  example every 5 minutes. This covers the case, but sends about one request
+  for each interval that will almost always fail.
+
 ## Limits
 
+- **Scope of the record.** The record belongs to a handle and its clones. An
+  application that builds a `BedrockModel` for each call gets one request for
+  each call. The docs tell users to reuse the handle.
 - **Parallel calls.** Calls that resolve the credential before the first
   rejection arrives each send one request.
-- **A credential that Bedrock would accept later.** If Bedrock rejects an expired
-  credential and later accepts the same one, the handle does not find out. It
-  recovers when the source gives new credentials.
 - **One attempt less.** The SDK stops after the refusal and does not make its
   third attempt. The cache backoff is at least 60 seconds, so that attempt would
   get the same credential.
@@ -152,7 +192,8 @@ retry is now cheap, because it calls only the local cache until the backoff ends
 
 ## Tests
 
-Unit tests in `credential_source.rs`:
+Unit tests in `credential_source.rs`. They need a new helper for an identity that
+holds `Credentials`, because the present helper stores a `String`:
 
 - A rejected, marked, expired credential is refused at the next resolve, and the
   inner cache is still called.
@@ -169,14 +210,24 @@ Offline tests in `credential_refresh.rs`, through the real SDK stack:
 - Change the existing outage tests to the new counts:
   `outage_with_marked_expired_credentials_gives_transport` (3 to 1),
   `outage_after_the_clock_passes_the_expiry_gives_transport` (4 to 2) and
-  `the_fallback_send_is_probed` (4 to 2).
+  `the_fallback_send_is_probed` (4 to 2). The first test also asserts the text
+  `ExpiredTokenException`. Change that to the new text.
 - A second call on the same handle, and a call on a clone, send no request and
   give `Transport`.
 - With `RetryingModel` and the default attempts, one call sends 1 request.
-- Recovery: after the clock passes the backoff and the source gives a new
-  credential, the next call sends one request with the new key.
-- Bridge: `RetryingModel` with a longer policy succeeds in one call when the
-  source recovers. The test must not wait in real time.
+- Recovery: the source script is stale, outage, new. After the clock moves by
+  more than 90 seconds, the next call sends one request. The exact list of sent
+  keys is `[STALE, NEW]`.
+- Bridge: `RetryingModel` with the documented policy and the same script. One
+  call gives the exact list `[STALE, NEW]`. The test uses
+  `#[tokio::test(start_paused = true)]` and a small `TimeSource` that follows the
+  tokio clock. The `tokio` dev-dependency needs the feature `test-util`.
+- Same key: the source returns the rejected key with a future expiry. The call
+  through the default cache sends 1 request and gives the refusal.
+- Lazy cache with a marked source that repeats the same expired credential: 1
+  request, then the refusal.
+- SDK retries off: the first call gives the current text and 1 request. The
+  second call gives the refusal and no request.
 - `the_same_rejected_key_stops_after_three_requests`,
   `rejected_credentials_are_replaced_on_retry`,
   `a_client_without_an_identity_cache_stays_other` and
@@ -185,15 +236,27 @@ Offline tests in `credential_refresh.rs`, through the real SDK stack:
 Unit test in `error.rs`: the refusal in a `DispatchFailure` gives the new text,
 and another `DispatchFailure` keeps the current text.
 
+Mutation checks. Each mutation must make at least one test fail:
+
+- Refuse before the call to the inner cache.
+- Remove the marker check from the record.
+- Give each clone its own record.
+
 ## Documentation
 
 - `crates/paigasus-helikon-providers-bedrock/README.md` and
   `docs/book/src/concepts/model-providers.md`: replace the request counts with
-  the new behavior and add the parallel-call limit. Add `.jitter(false)` to the
+  the new behavior. Add the parallel-call limit and the advice to reuse the
+  handle or its clones. Add `.jitter(false)` to the
   policy example, and state the waits of 5, 10, 20, 40 and 60 seconds, 135
-  seconds in total. Say that jitter can make the wait shorter than the backoff.
+  seconds in total. Say that this bridges an outage that ends within
+  about 75 seconds after the call starts, not one of 135 seconds. Say that jitter
+  can make the wait too short, and that without jitter parallel callers also
+  retry at the same time after throttling.
 - The `from_env` rustdoc in `builder.rs`: add one sentence about the refusal.
-- `CHANGELOG.md` of the Bedrock crate: a "Fixed" entry under `[Unreleased]`.
+- `CHANGELOG.md` of the Bedrock crate: a "Fixed" entry and an
+  "Upgrade notes" entry under `[Unreleased]`. The notes give the new error text
+  and the new request counts.
 - No other README changes. The public API, the features and the crate roster do
   not change.
 
