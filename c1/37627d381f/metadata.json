@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "c137627d381f",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-948-default-retry-policy-credential-outage",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-bedrock/Cargo.toml",
+    "crates/paigasus-helikon-providers-bedrock/src/credential_refresh.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/c1/37627d381f/0/metadata.json",
+      "transcript": "/c1/37627d381f/0/full.jsonl",
+      "compact_transcript": "/c1/37627d381f/0/transcript.jsonl",
+      "content_hash": "/c1/37627d381f/0/content_hash.txt",
+      "prompt": "/c1/37627d381f/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 10,
+    "cache_creation_tokens": 16763,
+    "cache_read_tokens": 1456505,
+    "output_tokens": 3925,
+    "api_call_count": 5,
+    "subagent_tokens": {
+      "input_tokens": 28,
+      "cache_creation_tokens": 207173,
+      "cache_read_tokens": 1248385,
+      "output_tokens": 16205,
+      "api_call_count": 14
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 14,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 14,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
