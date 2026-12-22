@@ -1,0 +1,50 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "57c6d3dc4504",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-948-default-retry-policy-credential-outage",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-bedrock/CHANGELOG.md",
+    "crates/paigasus-helikon-providers-bedrock/README.md",
+    "docs/book/src/concepts/model-providers.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/57/c6d3dc4504/0/metadata.json",
+      "transcript": "/57/c6d3dc4504/0/full.jsonl",
+      "compact_transcript": "/57/c6d3dc4504/0/transcript.jsonl",
+      "content_hash": "/57/c6d3dc4504/0/content_hash.txt",
+      "prompt": "/57/c6d3dc4504/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 21127,
+    "cache_read_tokens": 3119975,
+    "output_tokens": 5879,
+    "api_call_count": 9,
+    "subagent_tokens": {
+      "input_tokens": 22,
+      "cache_creation_tokens": 112177,
+      "cache_read_tokens": 1017945,
+      "output_tokens": 10423,
+      "api_call_count": 11
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 34,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 34,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

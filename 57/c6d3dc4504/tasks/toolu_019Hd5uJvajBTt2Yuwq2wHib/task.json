@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_019Hd5uJvajBTt2Yuwq2wHib",
+  "agent_id": "a85c2c31de5389d70",
+  "subagent_type": "general-purpose",
+  "task_description": "Fix SMA-948 review findings",
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 87418,
+    "cache_read_tokens": 459805,
+    "output_tokens": 5408,
+    "api_call_count": 6
+  },
+  "started_at": "2026-12-23T00:00:30.53371+01:00",
+  "completed_at": "2026-12-23T00:01:33.477837+01:00"
+}
