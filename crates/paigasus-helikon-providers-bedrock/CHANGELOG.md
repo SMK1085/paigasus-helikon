@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - This change applies to refreshable credentials and a client with an identity cache. Static keys, environment variables, `credential_process` and a client without an identity cache do not change.
 - For such a client, during an outage of the credential source, one call now sends 1 request with the rejected credential. Before, it sent up to 9 requests with the default `RetryPolicy`. Later calls on the handle send none. A forced tool choice on an Anthropic model can add one request.
 - When the provider stops a send, the call gives this error text: `bedrock: the request was not sent. Bedrock already rejected the cached credentials as expired, and the credential cache has no new ones yet`
-- With the default SDK retries, this includes the first call, which sends one request before the refusal. The text no longer contains `ExpiredTokenException`. That code stays in the error only when the SDK makes no retry.
+- With behavior version `v2026_12_14` and the default SDK retries, this includes the first call, which sends one request before the refusal. The text no longer contains `ExpiredTokenException`. That code stays in the error only when the SDK makes no retry.
 - The error stays `ModelError::Transport`, so `RetryingModel` retries it.
 - Separate handles have separate records. Each handle sends one request. Reuse a handle or its clones.
 
