@@ -84,7 +84,9 @@ pub enum HookEvent {
     /// post-run cleanup must not rely solely on `OnRunComplete`.
     OnRunComplete,
     /// Fired when a subagent sub-run completes — a handoff target, an
-    /// agent-as-tool sub-run, or a workflow sub-agent (Sequential/Parallel/Loop).
+    /// agent-as-tool sub-run, or a workflow sub-agent
+    /// (Sequential/Parallel/Loop/Graph). In a `ParallelAgent` or a
+    /// `GraphAgent`, a cancel can skip this hook.
     OnSubagentStop {
         /// Name of the subagent that completed.
         agent: String,

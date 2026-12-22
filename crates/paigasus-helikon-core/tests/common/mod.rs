@@ -10,14 +10,15 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use futures_core::stream::BoxStream;
-use futures_util::stream;
+use futures_util::{stream, StreamExt as _};
 
 use paigasus_helikon_core::{
-    Agent, AgentError, AgentEvent, AgentInput, CancellationToken, ContentPart,
+    project, Agent, AgentError, AgentEvent, AgentInput, CancellationToken, ContentPart,
     ConversationSnapshot, Item, Model, ModelCapabilities, ModelError, ModelEvent, ModelRequest,
     PermissionDecision, PermissionPolicy, RunContext, SequenceId, Session, SessionError,
-    SessionEvent, TokenUsage, Tool, ToolContext, ToolError, ToolOutput,
+    SessionEvent, SessionRecorder, TokenUsage, Tool, ToolContext, ToolError, ToolOutput,
 };
+use serde_json::json;
 
 /// A scripted [`Model`] that emits a pre-recorded sequence of
 /// [`ModelEvent`]s per call to [`Model::invoke`]. Pop one script per
@@ -398,7 +399,6 @@ pub async fn collect_cancel_on_agent_updated(
     mut stream: BoxStream<'static, AgentEvent>,
     token: &CancellationToken,
 ) -> Vec<AgentEvent> {
-    use futures_util::StreamExt as _;
     let mut events = Vec::new();
     while let Some(ev) = stream.next().await {
         if matches!(ev, AgentEvent::AgentUpdated { .. }) {
@@ -418,4 +418,632 @@ pub fn agent_updated_names(events: &[AgentEvent]) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+// --- SMA-979 / SMA-997: helpers for the merge tests ---
+
+/// The text of a synthetic cancel result (core's `CANCELLED_TOOL_CALL_TEXT`).
+pub const CANCELLED_TOOL_CALL_TEXT: &str = "tool call did not complete (run cancelled/timed out)";
+
+/// The kind of one semantic item, for the round checks.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Kind {
+    Msg,
+    Call(String),
+    Result(String),
+    /// An `AgentUpdated` of the agent.
+    Updated,
+}
+
+/// The owner of a call id: the part before the first `_`.
+pub fn call_owner(call_id: &str) -> String {
+    call_id.split('_').next().unwrap_or(call_id).to_owned()
+}
+
+/// The owner and kind of each message, call and result, in order. Other
+/// events are skipped.
+pub fn owner_seq_events(events: &[AgentEvent]) -> Vec<(String, Kind)> {
+    events
+        .iter()
+        .filter_map(|ev| match ev {
+            AgentEvent::MessageOutput { item } => owner_kind(item),
+            AgentEvent::ToolCallItem { item } => owner_kind(item),
+            AgentEvent::ToolOutputItem { item } => owner_kind(item),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Like `owner_seq_events`, and an `AgentUpdated` is an item of its agent
+/// with `Kind::Updated`.
+pub fn owner_seq_with_updates(events: &[AgentEvent]) -> Vec<(String, Kind)> {
+    events
+        .iter()
+        .filter_map(|ev| match ev {
+            AgentEvent::AgentUpdated { agent } => Some((agent.clone(), Kind::Updated)),
+            other => owner_seq_events(std::slice::from_ref(other)).pop(),
+        })
+        .collect()
+}
+
+/// The owner and kind of each message, call and result of a projected log.
+pub fn owner_seq_items(items: &[Item]) -> Vec<(String, Kind)> {
+    items.iter().filter_map(owner_kind).collect()
+}
+
+pub fn owner_kind(item: &Item) -> Option<(String, Kind)> {
+    match item {
+        Item::AssistantMessage { agent, .. } => {
+            Some((agent.clone().unwrap_or_else(|| "?".to_owned()), Kind::Msg))
+        }
+        Item::ToolCall { call_id, .. } => Some((call_owner(call_id), Kind::Call(call_id.clone()))),
+        Item::ToolResult { call_id, .. } => {
+            Some((call_owner(call_id), Kind::Result(call_id.clone())))
+        }
+        _ => None,
+    }
+}
+
+/// G1: for each owner, no item of another owner comes inside a round of
+/// that owner. A round starts at a message or a call of the owner (with no
+/// open calls) and ends at the result that answers its last open call. A
+/// round that starts at a message with no call after it is the message only.
+/// A `Kind::Updated` item never opens, extends or closes a round of its own
+/// agent. Inside a round of another owner it fails the check.
+pub fn assert_rounds_contiguous(seq: &[(String, Kind)]) {
+    let mut owners: Vec<&String> = seq.iter().map(|(o, _)| o).collect();
+    owners.sort();
+    owners.dedup();
+    for owner in owners {
+        let positions: Vec<usize> = seq
+            .iter()
+            .enumerate()
+            .filter(|(_, (o, kind))| o == owner && *kind != Kind::Updated)
+            .map(|(p, _)| p)
+            .collect();
+        let mut spans: Vec<(usize, usize)> = Vec::new();
+        let mut open: Vec<String> = Vec::new();
+        let mut start: Option<usize> = None;
+        for (k, &p) in positions.iter().enumerate() {
+            let kind = &seq[p].1;
+            match (start, kind) {
+                (None, Kind::Msg) => {
+                    let next_is_call = positions
+                        .get(k + 1)
+                        .is_some_and(|&q| matches!(seq[q].1, Kind::Call(_)));
+                    if next_is_call {
+                        start = Some(p);
+                    } else {
+                        spans.push((p, p));
+                    }
+                }
+                (None, Kind::Call(id)) => {
+                    start = Some(p);
+                    open.push(id.clone());
+                }
+                (None, Kind::Result(_)) => {}
+                // Not in `positions`.
+                (_, Kind::Updated) => {}
+                (Some(_), Kind::Msg) => {}
+                (Some(_), Kind::Call(id)) => open.push(id.clone()),
+                (Some(s), Kind::Result(id)) => {
+                    if let Some(at) = open.iter().position(|c| c == id) {
+                        open.remove(at);
+                    }
+                    if open.is_empty() {
+                        spans.push((s, p));
+                        start = None;
+                    }
+                }
+            }
+        }
+        if let (Some(s), Some(&last)) = (start, positions.last()) {
+            spans.push((s, last));
+        }
+        for (s, e) in spans {
+            assert!(
+                seq[s..=e].iter().all(|(o, _)| o == owner),
+                "a round of {owner} at {s}..={e} holds an item of another owner: {seq:#?}"
+            );
+        }
+    }
+}
+
+/// A short label of a message, call or result.
+pub fn label(ev: &AgentEvent) -> Option<String> {
+    match ev {
+        AgentEvent::MessageOutput {
+            item: Item::AssistantMessage { agent, content },
+        } => {
+            let text: String = content
+                .iter()
+                .filter_map(|p| match p {
+                    ContentPart::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            Some(format!("msg:{}:{text}", agent.as_deref().unwrap_or("?")))
+        }
+        AgentEvent::ToolCallItem {
+            item: Item::ToolCall { call_id, .. },
+        } => Some(format!("call:{call_id}")),
+        AgentEvent::ToolOutputItem {
+            item: Item::ToolResult { call_id, .. },
+        } => Some(format!("res:{call_id}")),
+        _ => None,
+    }
+}
+
+/// G2/G3: the messages, calls and results of `owner` come out once each, in
+/// the branch order.
+pub fn assert_per_branch_order(events: &[AgentEvent], owner: &str, expected: &[&str]) {
+    let got: Vec<String> = events
+        .iter()
+        .filter(|ev| {
+            owner_seq_events(std::slice::from_ref(*ev))
+                .first()
+                .is_some_and(|(o, _)| o == owner)
+        })
+        .filter_map(label)
+        .collect();
+    assert_eq!(
+        got, expected,
+        "the order of branch {owner}; all: {events:#?}"
+    );
+}
+
+pub fn call_ev(call_id: &str) -> AgentEvent {
+    AgentEvent::ToolCallItem {
+        item: Item::ToolCall {
+            call_id: call_id.to_owned(),
+            name: "t".to_owned(),
+            args: json!({}),
+        },
+    }
+}
+
+pub fn result_ev(call_id: &str) -> AgentEvent {
+    AgentEvent::ToolOutputItem {
+        item: Item::ToolResult {
+            call_id: call_id.to_owned(),
+            content: vec![ContentPart::Text {
+                text: format!("out {call_id}"),
+            }],
+        },
+    }
+}
+
+/// A head message and a parallel batch of two calls, then the results.
+pub fn long_round(owner: &str) -> Vec<AgentEvent> {
+    vec![
+        AgentEvent::RunStarted {
+            agent: owner.to_owned(),
+        },
+        AgentEvent::ModelUsage {
+            usage: usage_total(1),
+        },
+        assistant_msg(owner, &format!("{owner} head")),
+        call_ev(&format!("{owner}_1")),
+        call_ev(&format!("{owner}_2")),
+        result_ev(&format!("{owner}_1")),
+        result_ev(&format!("{owner}_2")),
+        AgentEvent::RunCompleted {
+            usage: usage_total(1),
+        },
+    ]
+}
+
+/// One round with a single call.
+pub fn short_round(owner: &str) -> Vec<AgentEvent> {
+    vec![
+        AgentEvent::RunStarted {
+            agent: owner.to_owned(),
+        },
+        AgentEvent::ModelUsage {
+            usage: usage_total(1),
+        },
+        assistant_msg(owner, &format!("{owner} head")),
+        call_ev(&format!("{owner}_1")),
+        result_ev(&format!("{owner}_1")),
+        AgentEvent::RunCompleted {
+            usage: usage_total(1),
+        },
+    ]
+}
+
+/// Four messages `b1` to `b4` of `b`.
+pub fn four_messages() -> Vec<AgentEvent> {
+    let mut v = vec![AgentEvent::RunStarted {
+        agent: "b".to_owned(),
+    }];
+    for t in ["b1", "b2", "b3", "b4"] {
+        v.push(assistant_msg("b", t));
+    }
+    v.push(AgentEvent::RunCompleted {
+        usage: usage_total(0),
+    });
+    v
+}
+
+pub async fn run_all(agent: &dyn Agent<()>, ctx: RunContext<()>) -> Vec<AgentEvent> {
+    agent
+        .run(ctx, AgentInput::from_user_text("go"))
+        .await
+        .unwrap()
+        .collect()
+        .await
+}
+
+/// The items that the session log of a run of `root` gives.
+pub fn projected_items(root: &str, events: &[AgentEvent]) -> Vec<Item> {
+    let mut recorder = SessionRecorder::new(root);
+    for ev in events {
+        recorder.observe(ev);
+    }
+    let stored = recorder.drain();
+    project(&stored).messages
+}
+
+/// A branch that yields its events, then waits for ever with no terminal
+/// event (as a branch that waits in a tool).
+pub struct HangAfter {
+    pub name: String,
+    pub events: Vec<AgentEvent>,
+}
+
+impl HangAfter {
+    pub fn new(name: &str, events: Vec<AgentEvent>) -> Self {
+        Self {
+            name: name.to_owned(),
+            events,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Agent<()> for HangAfter {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn description(&self) -> &str {
+        "yields its events, then hangs"
+    }
+    async fn run(
+        &self,
+        _ctx: RunContext<()>,
+        _input: AgentInput,
+    ) -> Result<futures_util::stream::BoxStream<'static, AgentEvent>, AgentError> {
+        Ok(Box::pin(
+            futures_util::stream::iter(self.events.clone()).chain(futures_util::stream::pending()),
+        ))
+    }
+}
+
+/// A head message and two calls of `owner`, with no results.
+pub fn open_round(owner: &str) -> Vec<AgentEvent> {
+    vec![
+        AgentEvent::RunStarted {
+            agent: owner.to_owned(),
+        },
+        AgentEvent::ModelUsage {
+            usage: usage_total(1),
+        },
+        assistant_msg(owner, &format!("{owner} head")),
+        call_ev(&format!("{owner}_1")),
+        call_ev(&format!("{owner}_2")),
+    ]
+}
+
+/// The labels of the messages, calls and results, in order. A synthetic
+/// cancel result has the label `cancelled:<call id>`.
+pub fn labels(events: &[AgentEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|ev| match ev {
+            AgentEvent::ToolOutputItem {
+                item: Item::ToolResult { call_id, content },
+            } if matches!(content.as_slice(), [ContentPart::Text { text }] if text == CANCELLED_TOOL_CALL_TEXT) => {
+                Some(format!("cancelled:{call_id}"))
+            }
+            other => label(other),
+        })
+        .collect()
+}
+
+pub async fn collect_within_5s(agent: &dyn Agent<()>, ctx: RunContext<()>) -> Vec<AgentEvent> {
+    tokio::time::timeout(std::time::Duration::from_secs(5), run_all(agent, ctx))
+        .await
+        .expect("the stream ends within 5 s")
+}
+
+/// A hook that never returns on `OnSubagentStop`.
+pub struct PendingStopHook;
+
+#[async_trait::async_trait]
+impl paigasus_helikon_core::Hook<()> for PendingStopHook {
+    async fn on_event(
+        &self,
+        _ctx: &RunContext<()>,
+        event: &paigasus_helikon_core::HookEvent,
+    ) -> paigasus_helikon_core::HookDecision {
+        if matches!(
+            event,
+            paigasus_helikon_core::HookEvent::OnSubagentStop { .. }
+        ) {
+            std::future::pending::<()>().await;
+        }
+        paigasus_helikon_core::HookDecision::Allow
+    }
+}
+
+/// A hook that records the agent of each `OnSubagentStop`.
+#[derive(Clone, Default)]
+pub struct StopCounter(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl StopCounter {
+    pub fn stops(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl paigasus_helikon_core::Hook<()> for StopCounter {
+    async fn on_event(
+        &self,
+        _ctx: &RunContext<()>,
+        event: &paigasus_helikon_core::HookEvent,
+    ) -> paigasus_helikon_core::HookDecision {
+        if let paigasus_helikon_core::HookEvent::OnSubagentStop { agent } = event {
+            self.0.lock().unwrap().push(agent.clone());
+        }
+        paigasus_helikon_core::HookDecision::Allow
+    }
+}
+
+/// A stream that wakes itself and returns `Pending` the given number of times,
+/// then ends. `select_all` polls a self-woken branch again in the same poll
+/// while another branch is in the set, so one self-wake can stay hidden. With
+/// two or more, `select_all` itself returns a self-woken `Pending`.
+pub struct SelfWakeTimes(pub u8);
+
+impl futures_util::Stream for SelfWakeTimes {
+    type Item = AgentEvent;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<AgentEvent>> {
+        if self.0 == 0 {
+            std::task::Poll::Ready(None)
+        } else {
+            self.0 -= 1;
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }
+    }
+}
+
+/// A branch that fires the token when it starts, yields its head, returns
+/// self-woken `Pending`s, then yields its tail.
+pub struct CancelThenPauseOnce {
+    pub name: String,
+    pub token: paigasus_helikon_core::CancellationToken,
+}
+
+#[async_trait::async_trait]
+impl Agent<()> for CancelThenPauseOnce {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn description(&self) -> &str {
+        "fires the token, then pauses with self-wakes"
+    }
+    async fn run(
+        &self,
+        _ctx: RunContext<()>,
+        _input: AgentInput,
+    ) -> Result<futures_util::stream::BoxStream<'static, AgentEvent>, AgentError> {
+        self.token.cancel();
+        let mut events = msg_and_complete(&self.name, "B", 0);
+        let tail = events.split_off(events.len() - 1);
+        Ok(Box::pin(
+            futures_util::stream::iter(events)
+                .chain(SelfWakeTimes(3))
+                .chain(futures_util::stream::iter(tail)),
+        ))
+    }
+}
+
+/// The most items that `AlwaysReady` gives. The bound lets the code before
+/// the fix end the test with a failed assertion, not a hang.
+pub const READY_ITEMS: usize = 200_000;
+
+/// The merge loop yields to the consumer after this many events in a row
+/// that give no output (the private const of the merge loop).
+pub const QUIET_BOUND: usize = 64;
+
+/// The most items that the cancel drain takes (the private const of the
+/// merge loop).
+pub const DRAIN_BOUND: usize = 4096;
+
+/// A branch stream that is always ready: `RunStarted`, then token deltas, up
+/// to `READY_ITEMS` items. It counts the items it gave. At item `cancel_at`
+/// it fires the token. With `pause`, it then returns self-woken `Pending`
+/// three times, so that the merge loop sees the cancel at once.
+pub struct ReadyStream {
+    pub given: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    pub cancel_at: Option<(usize, paigasus_helikon_core::CancellationToken)>,
+    pub pause: bool,
+    pub pauses: u8,
+}
+
+impl futures_util::Stream for ReadyStream {
+    type Item = AgentEvent;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<AgentEvent>> {
+        if self.pauses > 0 {
+            self.pauses -= 1;
+            cx.waker().wake_by_ref();
+            return std::task::Poll::Pending;
+        }
+        let n = self.given.load(std::sync::atomic::Ordering::SeqCst);
+        if n >= READY_ITEMS {
+            return std::task::Poll::Ready(None);
+        }
+        let ev = if n == 0 {
+            AgentEvent::RunStarted {
+                agent: "b".to_owned(),
+            }
+        } else {
+            AgentEvent::TokenDelta {
+                text: "x".to_owned(),
+            }
+        };
+        self.given.store(n + 1, std::sync::atomic::Ordering::SeqCst);
+        let fire = matches!(&self.cancel_at, Some((at, _)) if *at == n + 1);
+        if fire {
+            if let Some((_, token)) = &self.cancel_at {
+                token.cancel();
+            }
+            if self.pause {
+                self.pauses = 3;
+            }
+        }
+        std::task::Poll::Ready(Some(ev))
+    }
+}
+
+/// A branch agent with a `ReadyStream`.
+pub struct AlwaysReady {
+    pub given: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    pub cancel_at: Option<(usize, paigasus_helikon_core::CancellationToken)>,
+    pub pause: bool,
+}
+
+impl AlwaysReady {
+    pub fn new(given: &std::sync::Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        Self {
+            given: given.clone(),
+            cancel_at: None,
+            pause: false,
+        }
+    }
+
+    pub fn cancel_at(
+        mut self,
+        at: usize,
+        token: &paigasus_helikon_core::CancellationToken,
+    ) -> Self {
+        self.cancel_at = Some((at, token.clone()));
+        self
+    }
+
+    pub fn pause_after_cancel(mut self) -> Self {
+        self.pause = true;
+        self
+    }
+}
+
+#[async_trait::async_trait]
+impl Agent<()> for AlwaysReady {
+    fn name(&self) -> &str {
+        "b"
+    }
+    fn description(&self) -> &str {
+        "always ready"
+    }
+    async fn run(
+        &self,
+        _ctx: RunContext<()>,
+        _input: AgentInput,
+    ) -> Result<futures_util::stream::BoxStream<'static, AgentEvent>, AgentError> {
+        Ok(Box::pin(ReadyStream {
+            given: self.given.clone(),
+            cancel_at: self.cancel_at.clone(),
+            pause: self.pause,
+            pauses: 0,
+        }))
+    }
+}
+
+/// A stream whose first poll gives `Pending` with no wake. It sends `parked` in
+/// that poll. The next poll, if one comes, gives the events.
+///
+/// It is the state of a nested agent after a cancel from another thread: the
+/// token is set, but the wake of the agent did not come yet.
+struct ParkedStream {
+    parked: Option<Arc<tokio::sync::Notify>>,
+    events: VecDeque<AgentEvent>,
+}
+
+impl futures_util::Stream for ParkedStream {
+    type Item = AgentEvent;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<AgentEvent>> {
+        if let Some(parked) = self.parked.take() {
+            parked.notify_one();
+            std::task::Poll::Pending
+        } else {
+            std::task::Poll::Ready(self.events.pop_front())
+        }
+    }
+}
+
+/// The agent `n` with a `ParkedStream` that gives the message `late` and
+/// `RunCompleted`.
+pub struct ParkedAgent {
+    pub parked: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl Agent<()> for ParkedAgent {
+    fn name(&self) -> &str {
+        "n"
+    }
+    fn description(&self) -> &str {
+        "parks with no wake, then has a finished message"
+    }
+    async fn run(
+        &self,
+        _ctx: RunContext<()>,
+        _input: AgentInput,
+    ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
+        Ok(Box::pin(ParkedStream {
+            parked: Some(self.parked.clone()),
+            events: msg_and_complete("n", "late", 0).into(),
+        }))
+    }
+}
+
+/// The agent `c` that waits for `parked`, fires the token and then hangs.
+pub struct CancelWhenParked {
+    pub parked: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl Agent<()> for CancelWhenParked {
+    fn name(&self) -> &str {
+        "c"
+    }
+    fn description(&self) -> &str {
+        "fires the token after its sibling parked"
+    }
+    async fn run(
+        &self,
+        ctx: RunContext<()>,
+        _input: AgentInput,
+    ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
+        let parked = self.parked.clone();
+        Ok(Box::pin(stream::once(async move {
+            parked.notified().await;
+            ctx.cancel().cancel();
+            std::future::pending::<AgentEvent>().await
+        })))
+    }
 }

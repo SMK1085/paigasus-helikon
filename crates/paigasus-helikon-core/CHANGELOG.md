@@ -83,6 +83,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that is always ready can no longer hold the task and hide a cancel. On a
   cancel, the flush takes at most 4096 more events from the branch streams.
 - Sessions that were stored before this change keep their old shape.
+- `GraphAgent` now keeps the tool round of each node together. One node at a
+  time holds the floor, from the first event of a model response to the last
+  result of its tool calls. The events of the other nodes wait, token deltas
+  included. The live output of a node can wait while another node holds the
+  floor.
+- The `AgentUpdated` event of a node can also wait. The node then starts before
+  the consumer sees the event, so a cancel on it does not always stop the node.
+- A waiting node keeps running. Its tools can run, and even finish, before the
+  consumer sees its `ToolCallItem`. Before, a consumer could cancel on
+  `ToolCallItem` and stop the tool. To stop a tool call, use a `PreToolUse` hook
+  or a permission rule, not the event stream.
+- `state[<node name>]`, `OnSubagentStop` and the start of a successor can come
+  before the consumer sees the events of the node.
+  `RunResult.last_call_usage` follows the order of the yielded events.
+- A node that ends with an open tool call now yields a synthetic
+  `ToolOutputItem` with the cancel text in the live stream. This also occurs
+  with no cancel, for example after an `OnHandoff` deny.
+- After a cancel, `GraphAgent` no longer waits for nodes that are not ready. It
+  takes the events that are ready at once, flushes and ends. Before, it could
+  wait until a node ended. So a node that ends a moment after the cancel no
+  longer gives the graph a terminal event. A direct `run` caller, a workflow
+  parent and `AgentAsTool` can see this.
+- If a cancel comes and the `run` call of a node is not ready, the agent now
+  drops the call. Before, the agent waited for it. The stream can still hold
+  the `AgentUpdated` of that node.
+- After a cancel, `GraphAgent` yields no `TokenDelta`, `ReasoningDelta` or
+  `ToolCallDelta`. A direct `run` caller sees this also for the node that holds
+  the floor. A finished message holds the same text. The text of a response that
+  did not finish is lost.
+- `TokioRunner` takes at most 4096 events of a flush. A larger flush loses the
+  rest.
+- A cancel can skip `OnSubagentStop`. The hook that a cancel interrupts is not
+  called again. Hooks that had not started fire after the flush, best-effort.
+  These hooks do not race the cancel token. A hook that never returns can hold
+  a direct caller of `run`.
+- Under `TokioRunner`, a cancel or a timeout can come after the last node of a
+  graph gave `RunCompleted`, while that node still waits, for example in
+  `OnRunComplete`. If no node failed, the run now ends `Completed`. Before, it
+  gave `RunError::Cancelled` or the timeout error.
+- The cancel flush of `GraphAgent` and `ParallelAgent` polls each node or branch
+  at least once, also one that has no wake yet. So after a cancel from another
+  thread, the finished events of a nested agent are in the stream.
+- A graph in a `ParallelAgent` branch can hold the outer floor for longer. It
+  swallows the `RunCompleted` of a node that ends with text only. The outer
+  floor then stays held until the graph yields its next event.
+- The queue has no size limit. A waiting node and all its descendants can do
+  their full run in the queue.
+- A host must not make tool progress wait on a stream event of a sibling node.
+  All nodes run in the one task that polls the stream.
 - The guard and a deny rule now find the program after a wrapper or a nested `-S` in an `env -S` value. For example, they now find `rm` in `env -S 'sudo rm -rf /'`.
 - `resolve_all` and `command_names` give more entries for such a line. For example, `env -S 'sudo rm x'` gives the programs `env`, `sudo` and `rm`.
 - In `env -S 'sudo git push --force'`, the last entry of `resolve_all` is `git` with its arguments. The `sudo` entry has none.

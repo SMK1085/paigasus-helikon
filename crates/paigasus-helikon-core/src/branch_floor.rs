@@ -1,4 +1,5 @@
-//! The floor that keeps each tool round of a `ParallelAgent` branch together.
+//! The floor that keeps each tool round of a branch together. A branch is a
+//! `ParallelAgent` branch or a `GraphAgent` node.
 //!
 //! The floor is a synchronous state machine. It takes the events of the
 //! branches in arrival order and gives them back in yield order. One branch
@@ -20,7 +21,8 @@ enum Entry {
     End,
 }
 
-/// The floor state of a `ParallelAgent` merge.
+/// The floor state of a merge of `ParallelAgent` branches or of `GraphAgent`
+/// nodes.
 #[derive(Debug)]
 pub(crate) struct BranchFloor {
     /// The branch index that holds the floor.
@@ -70,7 +72,7 @@ impl BranchFloor {
         tracing::debug!(
             target: "paigasus::core::workflow",
             queued = self.queued_len(),
-            "parallel floor flushed on cancel"
+            "floor flushed on cancel"
         );
         loop {
             match self.floor {
@@ -207,7 +209,7 @@ impl BranchFloor {
                     from = ?self.last_holder,
                     to = i,
                     queued = self.queued_len(),
-                    "parallel floor moved to another branch"
+                    "floor moved to another branch"
                 );
             }
             self.floor = Some(i);
