@@ -389,28 +389,29 @@ where
     }
 }
 
-/// The most events in a row that the `ParallelAgent` merge loop takes with
-/// no output before it gives control back to the executor once.
+/// The most events in a row that a merge loop takes with no output before it
+/// gives control back to the executor once. The loops merge the streams of
+/// `ParallelAgent` branches or of `GraphAgent` nodes.
 ///
 /// A queued event gives no output. While one branch holds the floor and
 /// another branch stays ready, the loop could otherwise run for ever in one
 /// poll: the consumer gets no control, and the loop does not see a cancel.
-const MAX_QUIET_EVENTS: usize = 64;
+pub(crate) const MAX_QUIET_EVENTS: usize = 64;
 
-/// The most events that the cancel drain of the `ParallelAgent` merge loop
-/// takes.
+/// The most events that the cancel drain of a merge loop takes. The loops
+/// merge the streams of `ParallelAgent` branches or of `GraphAgent` nodes.
 ///
 /// A branch that stays ready would otherwise keep the drain in its loop. At
 /// the bound the drain stops, as if no event were ready. The floor then
 /// closes the open rounds with synthetic results. The events that the branch
 /// streams did not give yet are not taken.
-const MAX_DRAIN_EVENTS: usize = 4096;
+pub(crate) const MAX_DRAIN_EVENTS: usize = 4096;
 
 /// A future that returns `Pending` once, with a wake, and then `Ready`.
 ///
 /// It gives control back to the executor with no runtime dependency.
 #[derive(Default)]
-struct YieldOnce(bool);
+pub(crate) struct YieldOnce(bool);
 
 impl std::future::Future for YieldOnce {
     type Output = ();
@@ -425,6 +426,86 @@ impl std::future::Future for YieldOnce {
             self.0 = true;
             cx.waker().wake_by_ref();
             std::task::Poll::Pending
+        }
+    }
+}
+
+/// Fire `OnSubagentStop` for `agent`. Each hook call races `cancel`, and the
+/// hook is polled first. Gives `Some(h + 1)` if the token won at hook `h`:
+/// the index of the first hook that did not start.
+pub(crate) async fn fire_stop_hooks<Ctx, C>(
+    ctx: &RunContext<Ctx>,
+    agent: &str,
+    mut cancel: std::pin::Pin<&mut C>,
+) -> Option<usize>
+where
+    Ctx: Send + Sync + 'static,
+    C: std::future::Future<Output = ()>,
+{
+    let event = crate::HookEvent::OnSubagentStop {
+        agent: agent.to_owned(),
+    };
+    for (h, hook) in ctx.hooks().iter().enumerate() {
+        let fired = futures_util::future::select(hook.on_event(ctx, &event), cancel.as_mut()).await;
+        if let Either::Right(((), _)) = fired {
+            return Some(h + 1);
+        }
+    }
+    None
+}
+
+/// Fire `OnSubagentStop` for `agent` from hook index `from`, with no race.
+pub(crate) async fn fire_stop_hooks_from<Ctx>(ctx: &RunContext<Ctx>, agent: &str, from: usize)
+where
+    Ctx: Send + Sync + 'static,
+{
+    let event = crate::HookEvent::OnSubagentStop {
+        agent: agent.to_owned(),
+    };
+    for hook in ctx.hooks().iter().skip(from) {
+        let _ = hook.on_event(ctx, &event).await;
+    }
+}
+
+/// Give the events that `merged` has ready at once to `floor`, at most
+/// `MAX_DRAIN_EVENTS`. `on_item` does the bookkeeping before the floor takes
+/// the item; `None` is the end marker. `true` if `merged` ended.
+pub(crate) fn drain_ready<S>(
+    span: &tracing::Span,
+    merged: &mut S,
+    floor: &mut BranchFloor,
+    out: &mut Vec<(usize, AgentEvent)>,
+    mut on_item: impl FnMut(usize, Option<&AgentEvent>),
+) -> bool
+where
+    S: futures_core::Stream<Item = (usize, Option<AgentEvent>)> + Unpin,
+{
+    // The drain polls the branch streams with no await, so the span guard
+    // does not cross an await. Branch spans and logs of the drain keep this
+    // span as their parent.
+    let _g = span.enter();
+    let mut drained = 0usize;
+    loop {
+        if drained >= MAX_DRAIN_EVENTS {
+            // A branch that stays ready: stop as if no event were ready.
+            tracing::debug!(
+                target: "paigasus::core::workflow",
+                drained,
+                "cancel drain stopped at its bound"
+            );
+            return false;
+        }
+        drained += 1;
+        match poll_ready_now(merged) {
+            ReadyNow::Item((i, item)) => {
+                on_item(i, item.as_ref());
+                match item {
+                    None => floor.end(i, out),
+                    Some(ev) => floor.offer(i, ev, out),
+                }
+            }
+            ReadyNow::Ended => return true,
+            ReadyNow::NotReady => return false,
         }
     }
 }
@@ -626,21 +707,13 @@ where
                             // A branch ended (`RunCompleted` or `RunFailed`): fire
                             // `OnSubagentStop` for its sub-agent. Each hook races the
                             // cancel token, so a slow hook cannot hold the queue.
-                            let event = crate::HookEvent::OnSubagentStop {
-                                agent: branches[i].1.name().to_owned(),
-                            };
-                            for (h, hook) in ctx.hooks().iter().enumerate() {
-                                let fired = futures_util::future::select(
-                                    hook.on_event(&ctx, &event),
-                                    cancel_fut.as_mut(),
-                                )
-                                .await;
-                                if let Either::Right(((), _)) = fired {
-                                    // Skip the interrupted hook `h`; fire the hooks after it.
-                                    pending_stops.push((i, h + 1));
-                                    cancelled = true;
-                                    break;
-                                }
+                            if let Some(from) =
+                                fire_stop_hooks(&ctx, branches[i].1.name(), cancel_fut.as_mut())
+                                    .await
+                            {
+                                // Skip the interrupted hook; fire the hooks after it.
+                                pending_stops.push((i, from));
+                                cancelled = true;
                             }
                         }
                         floor.offer(i, ev, &mut out);
@@ -675,41 +748,13 @@ where
                 // Take the events that are ready at once, with the bookkeeping
                 // that needs no wait. The hooks of branches that end here fire
                 // after the flush.
-                let mut ended = false;
-                {
-                    // The drain polls the branch streams with no await, so the
-                    // span guard does not cross an await. Branch spans and logs
-                    // of the drain keep this span as their parent.
-                    let _g = span.enter();
-                    let mut drained = 0usize;
-                    loop {
-                        if drained >= MAX_DRAIN_EVENTS {
-                            // A branch that stays ready: stop as if no event
-                            // were ready.
-                            tracing::debug!(
-                                target: "paigasus::core::workflow",
-                                drained,
-                                "parallel cancel drain stopped at its bound"
-                            );
-                            break;
-                        }
-                        drained += 1;
-                        match poll_ready_now(&mut merged) {
-                            ReadyNow::Item((i, None)) => floor.end(i, &mut out),
-                            ReadyNow::Item((i, Some(ev))) => {
-                                if book.record(i, &branches[i].0, ctx.state(), &ev) {
-                                    pending_stops.push((i, 0));
-                                }
-                                floor.offer(i, ev, &mut out);
-                            }
-                            ReadyNow::Ended => {
-                                ended = true;
-                                break;
-                            }
-                            ReadyNow::NotReady => break,
+                let ended = drain_ready(&span, &mut merged, &mut floor, &mut out, |i, ev| {
+                    if let Some(ev) = ev {
+                        if book.record(i, &branches[i].0, ctx.state(), ev) {
+                            pending_stops.push((i, 0));
                         }
                     }
-                }
+                });
                 if !ended {
                     // Close the open rounds with synthetic results and release
                     // the queue. The events are yielded with no wait between
@@ -722,12 +767,7 @@ where
                 }
                 // Best-effort: a runner can drop the stream while a hook waits.
                 for (b, from) in std::mem::take(&mut pending_stops) {
-                    let event = crate::HookEvent::OnSubagentStop {
-                        agent: branches[b].1.name().to_owned(),
-                    };
-                    for hook in ctx.hooks().iter().skip(from) {
-                        let _ = hook.on_event(&ctx, &event).await;
-                    }
+                    fire_stop_hooks_from(&ctx, branches[b].1.name(), from).await;
                 }
                 if !ended {
                     return;
