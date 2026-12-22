@@ -2457,6 +2457,9 @@ mod resolve_tests {
             "sudo zsh -o globsubst -c 'echo x'",
             "zsh -c 'setopt globsubst; echo $1' _ '/(e:touch c:)'",
             "zsh -c 'unsetopt noglobsubst; echo $1' _ '/(e:touch c:)'",
+            // An option after `-c` also turns on GLOB_SUBST. This line asks
+            // because `-o` takes the payload place; keep it so.
+            "zsh -c -o globsubst 'echo $1' _ '/(e:touch c:)'",
         ] {
             assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
         }
