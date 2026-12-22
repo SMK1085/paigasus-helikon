@@ -382,7 +382,8 @@ For three programs, only some arguments are a hit:
     component, such as `.git`, `x/.GIT/hooks` or `.git//x`. A `\` also ends a component. The
     rule reads the word, the text after its first `=` and the text after its last `:`, as in
     `HEAD:.git/x`. `x.git`, `.github`, `.gitignore`, `https://h/r.git` and the message
-    `fix the .git/hooks docs` are not hits. A message that starts with `.git/` is a hit;
+    `fix the .git/hooks docs` are not hits. A message with `/.git/` at any place is a hit, and
+    so is a message that starts with `.git/`;
   - the subcommand is not one of `add`, `am`, `apply`, `blame`, `branch`, `cat-file`,
     `checkout`, `cherry-pick`, `clean`, `clone`, `commit`, `describe`, `diff`, `fetch`,
     `grep`, `init`, `log`, `ls-files`, `ls-remote`, `ls-tree`, `merge`, `merge-base`,
@@ -392,12 +393,17 @@ For three programs, only some arguments are a hit:
     `archive`, an alias and an unknown subcommand are hits;
   - a word is a long option whose name, before a `=`, is `--exec`,
     `--config`, `--template`, `--upload-pack`, `--receive-pack`,
-    `--open-files-in-pager` or `--output`,
+    `--open-files-in-pager` or `--output`, or a prefix of one of them with at least one
+    letter. Read each word, also after a `--`, because a `--` can be an option value. We ran
+    `git ls-remote -o -- --upload-pack=… .`, and it ran the other program;
   - a word is `--separate-git-dir` or a prefix of it from `--sep`, because it puts the hooks
     into a directory with another name. `--se` is a hit too, except when the subcommand is
-    `push` or `branch`, where it is `--set-upstream`, or a prefix of one of them with at least one letter. Read
-    each word, also after a `--`, because a `--` can be an option value. We ran
-    `git ls-remote -o -- --upload-pack=… .`, and it ran the other program;
+    `push` or `branch`, where it is `--set-upstream`;
+  - `--bare` as a global option, and for `init` and `clone` the options `--bare` and
+    `--mirror` and each prefix of them with at least one letter. A bare repository has its
+    `config` and its hooks outside `.git`. `--branch` and `git push --mirror` are not hits.
+    We ran `git init -q --bare g; git log -1 --format=… > g/config; git -C g ls-remote x`,
+    and it ran the other program;
   - a short cluster has an `x` for `rebase`, an `O` for `grep`, or a `c` or `u` for
     `clone`. We ran `git grep -nO…`, `git clone -qu …`, `git clone --upl=…`,
     `git clone --template=…` and `git rebase -fx …`, and each ran the other program;
@@ -406,7 +412,9 @@ For three programs, only some arguments are a hit:
     name can be a path. The strategy is the value of `--strategy`, or of a prefix of it
     from `--st`, for each subcommand. It is also the value of `-s` for `merge`, `rebase`
     and `pull`, also in a short cluster. `--strategy-option` and `--stat` are not hits.
-    For `cherry-pick`, `revert`, `commit` and `am`, `-s` is the sign-off;
+    For `cherry-pick`, `revert`, `commit` and `am`, `-s` is the sign-off. A cluster stops at
+    `X` and `S`, and for `merge` also at `m` and `F`, because the rest is their value. So
+    `git merge -mfixes x` is not a hit. `git rebase -m` has no value;
   - the segment can make an option.
 
   A line can also write the configuration or a hook of the repository, and then run it.
@@ -429,15 +437,17 @@ For three programs, only some arguments are a hit:
 
   **Limits.** We close the direct forms only. A repository that is prepared in files or with
   a symbolic link runs programs through a permitted `git` line, for example a bare
-  repository in the tree with its own `config` or `hooks`. ksh makes two words from `\{,}{a}`, and the rule permits it.
+  repository in the tree with its own `config` or `hooks`. ksh makes two words from `\{,}{a}`. The rule permits it, and the rule before the `{x}`
+  exception permitted it too.
 
 **Output redirects.** For each program, an output redirect (`>`, `>>`, `>|`, `&>`,
 `&>>`, `>&file`, `<>`) is a hit when its target has a `.git` component, by the same test.
 This applies also in a payload, in a dash part and in a segment with no program. So
 `git log > .git/config` and `echo x >> .git/hooks/post-checkout` are hits. We ran
 `git log -1 --format='[core]…' > .git/config; git status`, and it ran the other program. An
-input redirect, as `cat < .git/HEAD`, is not a hit. A target with a `$`, a backtick or a
-glob keeps its result, so `echo x > .git/$x` is not a hit.
+input redirect, as `cat < .git/HEAD`, is not a hit. A literal `.git` component counts
+also when the target has a `$`, a backtick or a glob, as in `> .git/config$x`. The zsh
+forms `>!`, `>>!`, `>>&`, `>&!` and `&>!` are a limit of this rule.
 
 **Limit: other redirect targets.** An allow rule does not check other redirect targets. So
 `cd .git; git log --format=… > config` and `echo … > Makefile` stay permitted. This is an

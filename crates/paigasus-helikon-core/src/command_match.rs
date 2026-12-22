@@ -438,14 +438,15 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 /// - `git`: a global option or a subcommand that is not on a list, such as `-c`,
 ///   `config` or an alias, an option that names a program, such as
 ///   `--upload-pack` or `git rebase -x`, a merge strategy that `git` does not
-///   have, `--output`, `--git-dir`, `--work-tree`, `--separate-git-dir`, and a
-///   word that names a path with a `.git` component.
-///
-/// An output redirect into a path with a `.git` component gives `None` too, for
-/// each program. The function checks no other redirect target.
+///   have, `--output`, `--git-dir`, `--work-tree`, `--separate-git-dir`, `--bare`,
+///   `init` or `clone` with `--mirror`, and a word that names a path with a
+///   `.git` component.
 ///
 /// For these three, a segment from which the shell can make an option, such as
 /// `git add *.rs` or `find . $x`, also gives `None`.
+///
+/// An output redirect into a path with a `.git` component gives `None` too, for
+/// each program. The function checks no other redirect target.
 ///
 /// The function also gives `None` for a shell (`bash`, `sh`, `dash` or `zsh`)
 /// that has no `-c` payload, because the shell then reads a script file or

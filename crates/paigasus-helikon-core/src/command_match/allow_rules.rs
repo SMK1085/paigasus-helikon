@@ -89,13 +89,13 @@ const RUNNERS: &[&str] = &[
     "powershell",
 ];
 
-/// The global options of `git` that have no value.
+/// The global options of `git` that have no value. `--bare` is not here, because
+/// a bare repository has its configuration and its hooks outside `.git`.
 const GIT_FLAGS: &[&str] = &[
     "-p",
     "-P",
     "--paginate",
     "--no-pager",
-    "--bare",
     "--literal-pathspecs",
     "--no-optional-locks",
     "--version",
@@ -168,15 +168,19 @@ const GIT_RUNNER_OPTIONS: &[&str] = &[
     "--output",
 ];
 
+/// One item of [`GIT_SHORT_RULES`].
+type ShortRule = (&'static str, &'static [char], Option<&'static [char]>);
+
 /// The `git` subcommands that have a rule for their short options: the name,
-/// the letters that are a hit, and whether `-s` gives a merge strategy. For
-/// `cherry-pick`, `revert`, `commit` and `am`, `-s` is the sign-off.
-const GIT_SHORT_RULES: &[(&str, &[char], bool)] = &[
-    ("rebase", &['x'], true),
-    ("grep", &['O'], false),
-    ("clone", &['c', 'u'], false),
-    ("merge", &[], true),
-    ("pull", &[], true),
+/// the letters that are a hit, and, when `-s` gives a merge strategy, the other
+/// letters that have a value. For `cherry-pick`, `revert`, `commit` and `am`,
+/// `-s` is the sign-off. `-m` has a value for `merge` and none for `rebase`.
+const GIT_SHORT_RULES: &[ShortRule] = &[
+    ("rebase", &['x'], Some(&['X', 'S'])),
+    ("grep", &['O'], None),
+    ("clone", &['c', 'u'], None),
+    ("merge", &[], Some(&['X', 'S', 'm', 'F'])),
+    ("pull", &[], Some(&['X', 'S'])),
 ];
 
 /// The merge strategies of `git`. For another name, `git` runs the program
@@ -232,14 +236,14 @@ fn refuses_at(text: &str, depth: usize, followed: &mut HashSet<String>) -> bool 
 
 /// True when an output redirect of the segment has a target with a `.git`
 /// component. In a `.git` directory, the line can write a hook or the
-/// configuration. A target that the shell makes, with a `$`, a backtick or a
-/// glob, is not read here.
+/// configuration. A literal `.git` component counts also when the target has a
+/// `$`, a backtick or a glob.
 fn writes_into_git_dir(segment: &SegmentReading<'_>) -> bool {
     segment
         .entries
         .iter()
         .flat_map(|entry| &entry.command.redirects)
-        .any(|r| !r.target.contains(['$', '`', '*', '?', '[']) && names_git_dir(&r.target))
+        .any(|r| names_git_dir(&r.target))
 }
 
 /// True when the segment has a program that can run another command from its
@@ -313,6 +317,14 @@ fn is_git_runner_option(word: &str) -> bool {
         || name.len() >= "--sep".len() && "--separate-git-dir".starts_with(name)
 }
 
+/// True when `word` is `--bare` or `--mirror`, or a prefix of one of them with
+/// at least one letter. `--branch` is not such a prefix. Only `init` and `clone`
+/// make a repository with these options.
+fn is_bare_option(word: &str) -> bool {
+    let name = word.split('=').next().unwrap_or(word);
+    name.len() > 2 && ["--bare", "--mirror"].iter().any(|o| o.starts_with(name))
+}
+
 /// True when the merge strategy `value` is not one of [`GIT_STRATEGIES`], or
 /// when there is no value.
 fn is_unknown_strategy(value: Option<&str>) -> bool {
@@ -331,13 +343,13 @@ fn names_a_long_strategy(word: &str, next: Option<&str>) -> bool {
 }
 
 /// True when `word` has the short option `-s` and the strategy is unknown. The
-/// value is the rest of the word, or it is the word `next`. The text after an
-/// `X` or an `S` is the value of that option.
-fn names_a_short_strategy(word: &str, next: Option<&str>) -> bool {
+/// value is the rest of the word, or it is the word `next`. The text after a
+/// letter of `valued` is the value of that letter.
+fn names_a_short_strategy(word: &str, next: Option<&str>, valued: &[char]) -> bool {
     let Some(letters) = word.strip_prefix('-').filter(|l| !l.starts_with('-')) else {
         return false;
     };
-    let Some(at) = letters.find(['s', 'X', 'S']) else {
+    let Some(at) = letters.find(|c| c == 's' || valued.contains(&c)) else {
         return false;
     };
     let (letter, rest) = letters[at..].split_at(1);
@@ -391,6 +403,8 @@ fn git_runs_its_arguments(words: &[String], gits: &[usize]) -> bool {
     // The first place of a subcommand for which `--se` is `--separate-git-dir`.
     // For `push` and `branch`, it is `--set-upstream`.
     let mut separate = None::<usize>;
+    // The first place of `init` or `clone`.
+    let mut creates = None::<usize>;
     for &git in gits {
         let mut i = git + 1;
         while i < words.len() && !std::mem::replace(&mut read[i], true) {
@@ -418,6 +432,9 @@ fn git_runs_its_arguments(words: &[String], gits: &[usize]) -> bool {
             if !matches!(word, "push" | "branch") {
                 separate = Some(separate.map_or(i, |place| place.min(i)));
             }
+            if matches!(word, "init" | "clone") {
+                creates = Some(creates.map_or(i, |place| place.min(i)));
+            }
             if let Some(k) = GIT_SHORT_RULES.iter().position(|&(s, ..)| s == word) {
                 places[k] = Some(places[k].map_or(i, |place| place.min(i)));
             }
@@ -428,13 +445,17 @@ fn git_runs_its_arguments(words: &[String], gits: &[usize]) -> bool {
     if separate.is_some_and(|place| words.iter().skip(place + 1).any(is_se)) {
         return true;
     }
+    if creates.is_some_and(|place| words.iter().skip(place + 1).any(|w| is_bare_option(w))) {
+        return true;
+    }
     GIT_SHORT_RULES
         .iter()
         .zip(places)
-        .any(|(&(_, letters, strategy), place)| {
+        .any(|(&(_, letters, valued), place)| {
             place.is_some_and(|place| {
                 words.iter().enumerate().skip(place + 1).any(|(i, w)| {
-                    is_cluster_with(w, letters) || strategy && names_a_short_strategy(w, next(i))
+                    is_cluster_with(w, letters)
+                        || valued.is_some_and(|v| names_a_short_strategy(w, next(i), v))
                 })
             })
         })
@@ -1090,6 +1111,15 @@ mod tests {
             "git init --se=g .",
             "git init --se g .",
             "git clone --se=g r d",
+            // A bare repository has no `.git` directory.
+            "git --bare init",
+            "git -C sub --bare init -q",
+            "git init -q --bare g",
+            "git init --ba g",
+            "git clone -q --bare . g",
+            "git clone --mirror . g",
+            "git clone --m . g",
+            "git init -q --bare g; git log -1 --format='x' > g/config; git -C g ls-remote x",
             "git clone --separate-git-dir=g r d",
             "git status {x{y}z,-c}",
             "git status x{@{u},-c}",
@@ -1178,6 +1208,13 @@ mod tests {
             "git push --set-upstream origin x",
             "git push --se origin x",
             "git branch --se=o/x",
+            "git push --mirror",
+            "git push --mirror origin",
+            "git clone --branch main r",
+            "git clone --branch=main r",
+            "git init -q",
+            "git merge -mfixes x",
+            "git merge -Fsome x",
             "git commit --signoff -m x",
             "git diff --staged",
             "git reset --soft HEAD~1",
@@ -1216,7 +1253,7 @@ mod tests {
         }
         for line in [
             "git -C '' status",
-            "git -p -P --paginate --bare --literal-pathspecs --no-optional-locks log",
+            "git -p -P --paginate --literal-pathspecs --no-optional-locks log",
             "git diff --cached --exit-code",
             "git rebase --continue",
             "git checkout --ours a",
@@ -1246,6 +1283,13 @@ mod tests {
             "ls &>f echo > .git/x",
             "<&0 ls > .git/x",
             "nice -n 5 ls > .git/x",
+            // A literal `.git` component counts, whatever the shell adds.
+            "echo x > .git/config$x",
+            "echo x > .git/config*",
+            "echo x > '.git/a$b'",
+            "echo x > .git/$x",
+            "echo x > .git/*",
+            "echo x > .git/`x`",
         ] {
             assert!(!some(line), "{line:?}");
         }
@@ -1256,9 +1300,6 @@ mod tests {
             "cat < .git/HEAD",
             "ls 2>&1",
             "ls .git > f",
-            // The shell makes the target. The result does not change.
-            "echo x > .git/$x",
-            "echo x > .git/*",
         ] {
             assert!(some(line), "{line:?}");
         }
