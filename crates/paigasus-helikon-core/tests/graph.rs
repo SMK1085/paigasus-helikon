@@ -1279,10 +1279,18 @@ async fn graph_successor_released_in_the_drain_does_not_start() {
         .build()
         .unwrap();
 
-    let events = collect_within_5s(&graph, RunContext::ephemeral(()).with_cancel(token)).await;
+    let stops = StopCounter::default();
+    let ctx = ctx_with_hooks(vec![Arc::new(stops.clone())]).with_cancel(token);
+
+    let events = collect_within_5s(&graph, ctx).await;
 
     assert_did_not_run(&s_runs);
     assert_eq!(common::agent_updated_names(&events), ["p"]);
+    assert_eq!(
+        stops.stops(),
+        ["p"],
+        "a node that ends in the drain fires its stop hook"
+    );
     assert_no_terminal(&events);
 }
 
