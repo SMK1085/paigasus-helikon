@@ -2393,6 +2393,24 @@ mod tests {
         assert!(DenyRule::bash_command("rm").matches("Bash", &cmd(line)));
     }
 
+    #[test]
+    fn a_quote_in_a_comment_does_not_hide_the_next_command() {
+        for line in [
+            "make # it's fine\nrm -rf /",
+            "make # say \"x\nrm -rf /",
+            "echo a # it's\necho b # it's\nrm -rf /",
+            "bash -c 'make # say \"x\nrm -rf /'",
+        ] {
+            assert!(guard_matches(line), "guard: {line:?}");
+            assert!(
+                DenyRule::bash_command("rm").matches("Bash", &cmd(line)),
+                "deny: {line:?}"
+            );
+        }
+        // A `#` that starts no comment still gives the later command.
+        assert!(DenyRule::bash_command("rm").matches("Bash", &cmd("v=${l%% #*}; rm -rf build")));
+    }
+
     /// The line of the words `argv`, with single quotes around a word that
     /// holds a space.
     fn plain_line(argv: &[String]) -> String {

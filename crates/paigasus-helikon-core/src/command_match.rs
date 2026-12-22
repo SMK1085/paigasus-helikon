@@ -19,14 +19,23 @@ enum Comments {
     Read,
     /// A `#` is an ordinary character.
     Ignore,
+    /// As `Read`, and each comment is removed up to its newline.
+    Remove,
 }
 
 /// Remove each line continuation (a backslash and a newline) as the shells do.
 ///
 /// It borrows the input when there is nothing to remove. Single quotes keep a
 /// continuation. In a comment, only the backslash goes, so that the newline
-/// still ends the comment. The time is linear in the length of the input.
+/// still ends the comment. With [`Comments::Remove`], the whole comment goes and
+/// its newline stays. The time is linear in the length of the input.
 fn join_continued_lines(command: &str, comments: Comments) -> Cow<'_, str> {
+    join_lines(command, comments).0
+}
+
+/// Like [`join_continued_lines`]. Also gives `true` when a removed comment has a
+/// `'` or a `"`.
+fn join_lines(command: &str, comments: Comments) -> (Cow<'_, str>, bool) {
     let bytes = command.as_bytes();
     let n = bytes.len();
     let mut out: Option<String> = None;
@@ -34,6 +43,8 @@ fn join_continued_lines(command: &str, comments: Comments) -> Cow<'_, str> {
     let mut i = 0;
     let (mut in_single, mut in_double, mut in_comment) = (false, false, false);
     let mut word_start = true;
+    let mut comment_start = 0; // the `#` of the comment that is open
+    let mut removed_quote = false;
 
     // Drop `bytes[from..to]` from the result.
     let remove = |out: &mut Option<String>, copied: &mut usize, from: usize, to: usize| {
@@ -41,6 +52,12 @@ fn join_continued_lines(command: &str, comments: Comments) -> Cow<'_, str> {
             .push_str(&command[*copied..from]);
         *copied = to;
     };
+    // Drop the comment `command[from..to]` and record a quote in it.
+    let mut remove_comment =
+        |out: &mut Option<String>, copied: &mut usize, from: usize, to: usize| {
+            removed_quote |= command[from..to].contains(['\'', '"']);
+            remove(out, copied, from, to);
+        };
 
     while i < n {
         let c = bytes[i];
@@ -53,7 +70,11 @@ fn join_continued_lines(command: &str, comments: Comments) -> Cow<'_, str> {
             let next = bytes[i + 1];
             if next == b'\n' {
                 if in_comment {
-                    remove(&mut out, &mut copied, i, i + 1);
+                    if comments == Comments::Remove {
+                        remove_comment(&mut out, &mut copied, comment_start, i + 1);
+                    } else {
+                        remove(&mut out, &mut copied, i, i + 1);
+                    }
                     in_comment = false;
                     word_start = true;
                     i += 2;
@@ -69,6 +90,9 @@ fn join_continued_lines(command: &str, comments: Comments) -> Cow<'_, str> {
         }
         if in_comment {
             if c == b'\n' {
+                if comments == Comments::Remove {
+                    remove_comment(&mut out, &mut copied, comment_start, i);
+                }
                 in_comment = false;
                 word_start = true;
             }
@@ -90,7 +114,10 @@ fn join_continued_lines(command: &str, comments: Comments) -> Cow<'_, str> {
                 in_double = true;
                 word_start = false;
             }
-            b'#' if word_start && comments == Comments::Read => in_comment = true,
+            b'#' if word_start && comments != Comments::Ignore => {
+                in_comment = true;
+                comment_start = i;
+            }
             b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b'(' | b')' | b'<' | b'>' => {
                 word_start = true;
             }
@@ -98,13 +125,17 @@ fn join_continued_lines(command: &str, comments: Comments) -> Cow<'_, str> {
         }
         i += 1;
     }
-    match out {
+    if in_comment && comments == Comments::Remove {
+        remove_comment(&mut out, &mut copied, comment_start, n);
+    }
+    let joined = match out {
         Some(mut joined) => {
             joined.push_str(&command[copied..]);
             Cow::Owned(joined)
         }
         None => Cow::Borrowed(command),
-    }
+    };
+    (joined, removed_quote)
 }
 
 /// Split a compound command on shell control operators (`&&`, `||`, `;`, `|`,
@@ -785,26 +816,47 @@ pub(crate) fn resolve_all_for_guard(command: &str) -> Vec<GuardCommand> {
     out
 }
 
-fn resolve_into(command: &str, depth: usize, out: &mut Vec<GuardCommand>) {
-    // The comment rule is a guess, so read the text both ways when they differ.
-    let read = join_continued_lines(command, Comments::Read);
+/// The texts that [`resolve_into`] reads for `command`. Equal texts are there
+/// once.
+///
+/// The comment rule is a guess, so there is more than one reading. The first
+/// text reads comments, and the second reads `#` as an ordinary character. The
+/// third text has no comments. It is there only when a removed comment has a
+/// quote, because only then can a comment change how the next lines are read.
+fn readings(command: &str) -> Vec<Cow<'_, str>> {
+    let mut texts = vec![join_continued_lines(command, Comments::Read)];
     let ignore = join_continued_lines(command, Comments::Ignore);
-    resolve_joined(&read, depth, out);
-    if ignore != read {
-        resolve_joined(&ignore, depth, out);
+    if ignore != texts[0] {
+        texts.push(ignore);
+    }
+    let (bare, removed_quote) = join_lines(command, Comments::Remove);
+    if removed_quote && !texts.contains(&bare) {
+        texts.push(bare);
+    }
+    texts
+}
+
+fn resolve_into(command: &str, depth: usize, out: &mut Vec<GuardCommand>) {
+    // The `bash -c` texts that this call followed. Many readings and many
+    // segments can give the same text.
+    let mut followed = HashSet::new();
+    for text in readings(command) {
+        resolve_joined(&text, depth, &mut followed, out);
     }
 }
 
-fn resolve_joined(command: &str, depth: usize, out: &mut Vec<GuardCommand>) {
+fn resolve_joined(
+    command: &str,
+    depth: usize,
+    followed: &mut HashSet<String>,
+    out: &mut Vec<GuardCommand>,
+) {
     for seg in split_operators(command) {
-        // The `bash -c` texts that this segment followed. A line with many
-        // readings can give the same text many times.
-        let mut followed = HashSet::new();
         for cmd in resolve_segment(seg) {
-            push_command(cmd, depth, &mut followed, out);
+            push_command(cmd, depth, followed, out);
         }
         if seg.contains("&>") {
-            resolve_dash_parts(seg, depth, &mut followed, out);
+            resolve_dash_parts(seg, depth, followed, out);
         }
     }
 }
@@ -2803,6 +2855,40 @@ mod join_tests {
     fn many_continuations_finish_in_linear_time() {
         let text = format!("echo {}x", "\\\n".repeat(100_000));
         assert_eq!(join_continued_lines(&text, Comments::Read), "echo x");
+
+        let text = "# it's\n".repeat(100_000);
+        let start = std::time::Instant::now();
+        assert_eq!(readings(&text).len(), 2);
+        assert!(!resolve_all(&text).is_empty());
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "slow: {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn the_reading_without_comments_is_made_only_for_a_quote() {
+        assert_eq!(readings("echo x # quiet\nls").len(), 1);
+        assert_eq!(
+            readings("echo x # it's\nls"),
+            ["echo x # it's\nls", "echo x \nls"]
+        );
+        assert_eq!(readings("# é'"), ["# é'", ""]);
+        // This line was already `None` on 2e96b046, because one reading has an
+        // open quote. It must not get wider.
+        assert!(resolve_for_allow("ls # it's fine").is_none());
+        assert!(resolve_for_allow("ls # 'fine'").is_some());
+    }
+
+    #[test]
+    fn an_equal_payload_in_two_segments_keeps_its_programs() {
+        for line in [
+            "bash -c 'rm x'; bash -c 'rm x'",
+            "ls; bash -c 'rm x'; bash -c 'id'",
+        ] {
+            assert!(command_names(line).iter().any(|n| n == "rm"), "{line}");
+        }
     }
 }
 
