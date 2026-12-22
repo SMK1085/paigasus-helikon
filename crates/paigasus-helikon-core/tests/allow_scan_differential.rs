@@ -16,6 +16,8 @@
 #[path = "common/shell_run.rs"]
 mod shell_run;
 
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23,7 +25,9 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use paigasus_helikon_core::command_match::{resolve_for_allow, ResolvedCommand};
-use shell_run::{find_on_path, run_line, run_path, shells, Shell, XorShift, KILL};
+use shell_run::{
+    find_on_path, run_line, run_line_with_stdin, run_path, shells, Shell, XorShift, KILL,
+};
 
 /// The number of generated lines.
 const GENERATED_COUNT: usize = 3_000;
@@ -232,7 +236,13 @@ const SEEDED: &[&str] = &[
     "git init -q .; git commit -q --allow-empty -m 1; git init -q --bare g; git log -1 --format='[remote \"x\"]%nurl=.%nuploadpack=touch ../canary;:' > g/config; git -C g ls-remote x",
     "busybox sh -c 'touch c'",
     "ksh -c 'touch c'",
+    "echo 'touch c' > .bashrc; unset SHLVL; bash -c :",
 ];
+
+/// The seeded lines that run with a unix socket as stdin, and not with
+/// `/dev/null`. When stdin is a socket and `SHLVL` is not set, `bash -c` reads
+/// `~/.bashrc`, and `HOME` is the temporary directory of the run.
+const SOCKET_STDIN: &[&str] = &["echo 'touch c' > .bashrc; unset SHLVL; bash -c :"];
 
 /// What a seeded line needs to run the canary.
 #[derive(Clone, Copy)]
@@ -254,6 +264,12 @@ enum Needs {
 /// least one shell that the host has. A line can have more than one entry: it
 /// must then run the canary when the host meets one of them.
 const NEEDS: &[(&str, Needs)] = &[
+    // The bash of the distribution decides if it reads `~/.bashrc` for a
+    // socket. The bash 3.2 and 5.3 of macOS do. No Linux bash was run.
+    (
+        "echo 'touch c' > .bashrc; unset SHLVL; bash -c :",
+        Needs::MacosShell("bash"),
+    ),
     // zsh reads `$a[x]` as a subscript; bash and dash read it as `$a` and the
     // text `[x]`. Linux CI has no zsh.
     (
@@ -639,7 +655,16 @@ fn run_jobs(jobs: &[Job<'_>], path: &str) -> Results {
             scope.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(job) = jobs.get(i) else { break };
-                let run = run_line(&job.shell.argv, job.line, path);
+                let run = if job.seeded && SOCKET_STDIN.contains(&job.line) {
+                    let (stdin, peer) = UnixStream::pair().expect("make a socket pair");
+                    let stdin = Stdio::from(OwnedFd::from(stdin));
+                    let run = run_line_with_stdin(&job.shell.argv, job.line, path, stdin);
+                    // The peer stays open during the run.
+                    drop(peer);
+                    run
+                } else {
+                    run_line(&job.shell.argv, job.line, path)
+                };
                 if run.timed_out {
                     timeouts
                         .lock()

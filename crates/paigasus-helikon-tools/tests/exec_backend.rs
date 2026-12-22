@@ -156,6 +156,13 @@ async fn bash_allow_list_refuses_an_unread_form() {
         matches!(result, Err(ToolError::Denied { reason }) if reason.contains("the allow list cannot check"))
     );
     assert!(seen.is_empty());
+    // `sudo` as a program has a shell that the list cannot check (SMA-1015). So
+    // an entry `sudo` does not permit it.
+    let (result, seen) = run_with_lists(Some(&["sudo"]), &[], "sudo -s").await;
+    assert!(
+        matches!(result, Err(ToolError::Denied { reason }) if reason.contains("the allow list cannot check"))
+    );
+    assert!(seen.is_empty());
     // The per-program reason comes first.
     let (result, _) = run_with_lists(Some(&["echo"]), &[], "rm x; echo $(y)").await;
     assert!(matches!(result, Err(ToolError::Denied { reason }) if reason.contains("`rm`")));
@@ -182,8 +189,7 @@ async fn bash_lists_apply_to_wrappers() {
         (Some(&["echo"]), &[], "echo ok; >out.txt", None),
         (Some(&["rm"]), &[], "sudo rm x", None),
         // An `env` wrapper is an unread form, so an allow list refuses it
-        // even when `env` is listed. A `sudo` wrapper alone stays permitted.
-        (Some(&["sudo"]), &[], "sudo -s", None),
+        // even when `env` is listed.
         (None, &["sudo"], "sudo -s", Some("sudo")),
         (None, &["sudo"], "sudo rm x", Some("sudo")),
         (None, &["env"], "env FOO=1 make", Some("env")),

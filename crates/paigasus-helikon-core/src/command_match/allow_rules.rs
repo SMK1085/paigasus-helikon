@@ -2,13 +2,17 @@
 //!
 //! [`super::unread_scan`] reads the bytes of a text. It does not know the
 //! position of a word. The rules here read the segments that the parser makes,
-//! in each reading of the text. A rule can only refuse a line. A false hit only
-//! makes a line ask.
+//! in each reading of the text. One rule, for the network paths of bash, reads
+//! the text of each command without its quotes. A rule can only refuse a line.
+//! A false hit only makes a line ask.
 
 use std::collections::HashSet;
 
 use super::wrapper_walk::base_name;
-use super::{c_payload, is_env_assignment, segment_readings, SegmentReading, MAX_REENTRY_DEPTH};
+use super::{
+    c_payload, is_env_assignment, segment_readings, without_quote_chars, SegmentReading,
+    MAX_REENTRY_DEPTH,
+};
 
 /// The variables that a line can set. They do not change which program runs and
 /// they do not make a program run another one.
@@ -88,6 +92,14 @@ const RUNNERS: &[&str] = &[
     "pwsh",
     "powershell",
 ];
+
+/// The programs that are a hit when one of them is a program of the line
+/// (SMA-1015). As a wrapper, as in `sudo rm x`, `sudo` is no hit.
+///
+/// `sudo` or `doas` as a program has no command that the check can read, as in
+/// `sudo -s`: the shell that it starts reads stdin or a startup file. `unset`
+/// can remove `SHLVL`, and then `bash -c` can read a startup file.
+const REFUSED_PROGRAMS: &[&str] = &["sudo", "doas", "unset"];
 
 /// The global options of `git` that have no value. `--bare` is not here, because
 /// a bare repository has its configuration and its hooks outside `.git`.
@@ -199,7 +211,7 @@ pub(super) fn refuses(text: &str) -> bool {
 /// `followed` has each command text that the check found. Each of them is read
 /// once, so the work stays linear.
 fn refuses_at(text: &str, depth: usize, followed: &mut HashSet<String>) -> bool {
-    if depth > MAX_REENTRY_DEPTH {
+    if depth > MAX_REENTRY_DEPTH || names_a_network_path(text) {
         return true;
     }
     let mut hit = false;
@@ -211,6 +223,7 @@ fn refuses_at(text: &str, depth: usize, followed: &mut HashSet<String>) -> bool 
             || segment.wrapper_words.iter().any(|w| can_make_an_option(w))
             || has_number_glob(segment.text, segment.program_end)
             || writes_into_git_dir(segment)
+            || has_a_refused_program(segment)
             || runs_its_arguments(segment);
         if hit {
             return;
@@ -232,6 +245,26 @@ fn refuses_at(text: &str, depth: usize, followed: &mut HashSet<String>) -> bool 
     hit || texts
         .iter()
         .any(|text| refuses_at(text, depth + 1, followed))
+}
+
+/// True when `text` has `/dev/tcp/` or `/dev/udp/` (SMA-1015). bash opens a
+/// network connection for a redirect from or to such a path. When stdin is a
+/// socket, `bash -c` can read a startup file.
+///
+/// The rule reads the text without escaped newlines, quote characters and `\`.
+/// It does not find a path that an expansion makes.
+fn names_a_network_path(text: &str) -> bool {
+    let bare = without_quote_chars(&text.replace("\\\n", ""));
+    bare.contains("/dev/tcp/") || bare.contains("/dev/udp/")
+}
+
+/// True when a program of the segment is one of [`REFUSED_PROGRAMS`], by base
+/// name.
+fn has_a_refused_program(segment: &SegmentReading<'_>) -> bool {
+    segment
+        .entries
+        .iter()
+        .any(|e| REFUSED_PROGRAMS.contains(&base_name(&e.command.program)))
 }
 
 /// True when an output redirect of the segment has a target with a `.git`
@@ -1412,6 +1445,52 @@ mod tests {
     }
 
     #[test]
+    fn sudo_as_a_program_and_the_bash_startup_paths_are_refused() {
+        for line in [
+            "sudo",
+            "sudo -s",
+            "sudo -i",
+            "sudo -s echo",
+            "sudo -e f",
+            "echo x | sudo -s",
+            "doas -s",
+            "/usr/bin/sudo rm x",
+            "/usr/bin/doas rm x",
+            "sudo -h host echo x",
+            "nice sudo",
+            "sudo -u root &>f echo x",
+            "bash -c 'sudo -s'",
+            "unset SHLVL",
+            "unset SHLVL; bash -c :",
+            "bash -c 'unset X'",
+            "/bin/unset X",
+            "command unset X",
+            "builtin unset X",
+            "bash -c : < /dev/tcp/h/1",
+            "cat < /dev/udp/h/1",
+            "cat < '/dev/t'cp/h/1",
+            "cat < \"/dev/u\"dp/h/1",
+            "cat < /dev/t\\cp/h/1",
+            "cat < /dev/t\\\ncp/h/1",
+            "bash -c 'cat < /dev/t\\cp/h/1'",
+            "echo \"see /dev/tcp/ docs\"",
+        ] {
+            assert!(!some(line), "{line:?}");
+        }
+        for line in [
+            "sudo rm x",
+            "sudo -u root rm x",
+            "doas rm x",
+            "ls /dev/null",
+            "ls /dev/tcp",
+            "echo unset",
+            "echo sudo",
+        ] {
+            assert!(some(line), "{line:?}");
+        }
+    }
+
+    #[test]
     fn long_lines_finish_in_linear_time() {
         let n = 20_000;
         for line in [
@@ -1444,6 +1523,9 @@ mod tests {
             "nice ".to_owned() + &"-a git rebase ".repeat(n),
             "echo ".to_owned() + &"> a ".repeat(n),
             "echo > a; ".repeat(n),
+            "ls ".to_owned() + &"/dev/ ".repeat(n),
+            "ls ".to_owned() + &"/dev/t\\\n".repeat(n),
+            "sudo ".repeat(n) + "ls",
         ] {
             let start = std::time::Instant::now();
             let _ = some(&line);

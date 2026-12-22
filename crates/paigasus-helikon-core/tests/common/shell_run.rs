@@ -108,12 +108,17 @@ pub struct Run {
 /// Run `line` in `shell` in a fresh temporary directory, wait until the shell
 /// and each of its children end, and list the canary files.
 pub fn run_line(shell: &[String], line: &str, path: &str) -> Run {
+    run_line_with_stdin(shell, line, path, Stdio::null())
+}
+
+/// [`run_line`] with another stdin for the shell.
+pub fn run_line_with_stdin(shell: &[String], line: &str, path: &str, stdin: Stdio) -> Run {
     let dir = tempfile::tempdir().expect("make a temporary directory");
     let mut child = Command::new(&shell[0])
         .args(&shell[1..])
         .arg(line)
         .current_dir(dir.path())
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .env_clear()

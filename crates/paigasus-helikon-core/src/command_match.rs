@@ -2954,6 +2954,8 @@ mod resolve_tests {
             "sudo -h a -h bash f -c x",
             "sudo -h a -h bash -- -c x",
             "sudo -h a -h bash -i -c x",
+            // The unknown option `-h a` also gives the program `sudo` (SMA-1015).
+            "sudo -h a -h bash -c 'echo x'",
         ] {
             assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
         }
@@ -2963,7 +2965,6 @@ mod resolve_tests {
             "bash +O extglob -c 'echo x'",
             "bash -e -c 'echo x'",
             "sudo bash -c 'echo x'",
-            "sudo -h a -h bash -c 'echo x'",
         ] {
             let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
             assert_eq!(got, resolve_all(line), "{line:?}");
