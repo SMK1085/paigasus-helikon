@@ -11,8 +11,9 @@ enum Quote {
 
 /// Gives the parts that `env -S` makes from `value`.
 ///
-/// `${NAME}` stays as literal text. `\` and a space is a space, as in macOS
-/// `env`.
+/// `${NAME}` stays as literal text. Outside single quotes, `\` before a space,
+/// a tab, a newline, `\v`, `\f` or `\r` keeps that character in the word, as in
+/// macOS `env`. GNU `env` gives an error there.
 ///
 /// `env` runs nothing for a value with an error. This function then gives the
 /// parts that are complete at that point, and the current part if it is not
@@ -65,7 +66,10 @@ pub(super) fn split_exact(value: &str) -> Vec<String> {
                     Some('v') => '\u{b}',
                     Some('f') => '\u{c}',
                     Some('r') => '\r',
-                    Some(next @ ('#' | '$' | '"' | '\'' | '\\' | ' ')) => next,
+                    Some(
+                        next @ ('#' | '$' | '"' | '\'' | '\\' | ' ' | '\t' | '\n' | '\u{b}'
+                        | '\u{c}' | '\r'),
+                    ) => next,
                     _ => {
                         error = true;
                         break;
@@ -130,6 +134,16 @@ mod tests {
             (r"'a\'b\\c\nd'", &[r"a'b\c\nd"]),
             (r"a\ b", &["a b"]),
             (r"é\", &["é"]),
+            ("a\\\tb c", &["a\tb", "c"]),
+            ("\"a\\\tb\" c", &["a\tb", "c"]),
+            ("a\\\nb c", &["a\nb", "c"]),
+            ("\"a\\\nb\" c", &["a\nb", "c"]),
+            ("a\\\u{b}b c", &["a\u{b}b", "c"]),
+            ("\"a\\\u{b}b\" c", &["a\u{b}b", "c"]),
+            ("a\\\u{c}b c", &["a\u{c}b", "c"]),
+            ("\"a\\\u{c}b\" c", &["a\u{c}b", "c"]),
+            ("a\\\rb c", &["a\rb", "c"]),
+            ("\"a\\\rb\" c", &["a\rb", "c"]),
             ("a 'b", &["a", "b"]),
             ("", &[]),
         ];
@@ -172,9 +186,10 @@ mod tests {
         let script = dir.path().join("p.sh");
         std::fs::write(&script, "for a in \"$@\"; do printf '%s\\0' \"$a\"; done\n").unwrap();
 
-        const TOKENS: [&str; 18] = [
+        const TOKENS: [&str; 27] = [
             "a", "-S", " ", "\t", "\n", "'", "\"", r"\_", r"\n", r"\t", r"\c", r"\#", r"\$",
-            r#"\""#, r"\'", r"\\", "#", "é",
+            r#"\""#, r"\'", r"\\", "#", "é", r"\v", r"\f", r"\r", "\u{b}", "\u{c}", "\r", "\\ ",
+            "\\\t", "\\\n",
         ];
         // A xorshift generator with a fixed seed.
         let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
@@ -203,7 +218,7 @@ mod tests {
             assert_eq!(ours, real, "{value:?}");
         }
         assert!(
-            compared >= 300,
+            compared >= 400,
             "only {compared} values had the exit code 0"
         );
     }

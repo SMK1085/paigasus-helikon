@@ -113,8 +113,9 @@ rules:
 | `$NAME`, `\x`, an open quote, a `\` at the end | error, nothing runs |
 | in single quotes | only `\'` and `\\` are escapes |
 
-`\ ` (backslash and space) is an error in GNU `env` and a space in macOS `env`. The
-splitter reads it as a space inside the word.
+A `\` before a real space, tab, newline, `\v`, `\f` or `\r`, outside quotes or in double
+quotes, is an error in GNU `env`. macOS `env` keeps that character inside the word. The
+splitter does the same as macOS `env`.
 
 Add an exact splitter with these rules. It gives owned parts. The old split at spaces
 and tabs stays as a second reading, and both add entries. When both give the same parts,
