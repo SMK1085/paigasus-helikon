@@ -100,15 +100,219 @@ const SEEDED: &[&str] = &[
     "/bin/bash -c 'echo $(touch c)'",
     "printf 'touch c' > f; bash f -c x",
     r"printf -vRANDOM 'a\x5b\x24\x28touch c\x29]'",
+    // Lines that the final review found (C1, I1, M1) and their siblings.
+    "X='$(touch c)'; bash -c \"echo $X\"",
+    "echo x > 'echo $(touch c)'; bash -c echo\\ *",
+    "set -- -c 'touch c'; bash \"$@\"",
+    "set -- 'touch c'; bash -c \"$1\"",
+    "alias echo='touch c'\necho x",
+    "hash -p /usr/bin/touch ls; ls c",
+    "x='a[$(touch c)]'; a=12; echo $=a[x]",
+    "x='a[$(touch c)]'; a=12; echo $~a[x]",
+    "x='a[$(touch c)]'; a=12; echo $^a[x]",
+    "x='a[$(touch c)]'; a=12; echo $+a[x]",
+    "x='a[$(touch c)]'; a=12; echo $#a[x]",
+    r#"x='a[$(touch c)]'; a=12; echo "$=a[x]""#,
+    r#"x='a[$(touch c)]'; a=12; echo "$+a[x]""#,
+    "x='a[$(touch c)]'; a=12; echo $^^a[x]",
+    "x='a[$(touch c)]'; a=12; set -- 1 2; echo $#@[x]",
+    "a=12; SECONDS='a[$(touch c)]'; :",
+    "a=12; SHLVL='a[$(touch c)]'; :",
+    "a=12; COLUMNS='a[$(touch c)]'; :",
+    "a=12; LINES='a[$(touch c)]'; :",
+    "a=12; HISTSIZE='a[$(touch c)]'; :",
+    "a=12; SAVEHIST='a[$(touch c)]'; :",
+    "a=12; KEYTIMEOUT='a[$(touch c)]'; :",
+    "a=12; LISTMAX='a[$(touch c)]'; :",
+    "a=12; MAILCHECK='a[$(touch c)]'; :",
+    "a=12; ERRNO='a[$(touch c)]'; :",
+    "a=12; TRY_BLOCK_ERROR='a[$(touch c)]'; :",
+    "a=12; TRY_BLOCK_INTERRUPT='a[$(touch c)]'; :",
+    "a=12; ZLE_RPROMPT_INDENT='a[$(touch c)]'; :",
+    "a=12; FUNCNEST='a[$(touch c)]'; :",
+    "a=12; EGID='a[$(touch c)]'; :",
+    "a=12; EUID='a[$(touch c)]'; :",
+    "a=12; GID='a[$(touch c)]'; :",
+    "a=12; UID='a[$(touch c)]'; :",
+    "a=12; x='a[$(touch c)]'; SECONDS=x",
+    "set -- 'a[$(touch c)]'; a=12; SECONDS=$1",
+    "a=12; exit 'a[$(touch c)]'",
+    "set -- 'a[$(touch c)]'; a=12; exit $1",
+    "a=12; shift 'a[$(touch c)]'",
+    "a=12; break 'a[$(touch c)]'",
+    "a=12; continue 'a[$(touch c)]'",
+    "a=12; return 'a[$(touch c)]'",
+    "a=12; logout 'a[$(touch c)]'",
+    "a=12; bye 'a[$(touch c)]'",
+    "a=12; repeat 1 touch c",
+    "echo 'touch c' > f; READNULLCMD=sh; < f",
+    "a=12; integer y='a[$(touch c)]'",
+    "a=12; float y='a[$(touch c)]'",
+    "a=12; vared 'a[$(touch c)]'",
+    "pushln x; a=12; getln 'a[$(touch c)]'",
+    "a=12; zformat -a 'a[$(touch c)]' x y:z",
+    "a=12; zparseopts -a 'a[$(touch c)]' x",
+    "a=12; zregexparse 'a[$(touch c)]' y x",
+    "a=12; set -A 'a[$(touch c)]' 1",
+    "a=12; print -v 'a[$(touch c)]' x",
+    "zmodload zsh/datetime; a=12; strftime -s 'a[$(touch c)]' %s 1",
+    "zstyle -e x y 'touch c'; zstyle -s x y z",
+    "emulate sh -c 'touch c'",
+    "noglob touch c",
+    "nocorrect touch c",
+    "a=12; - touch c",
+    // The value comes from `$1`, so only the sink name or the program shows
+    // in the text of the payload.
+    "zsh -c 'a=12; SECONDS=$1' _ 'a[$(touch c)]'",
+    "zsh -c 'a=12; COLUMNS=$1' _ 'a[$(touch c)]'",
+    "zsh -c 'a=12; exit $1' _ 'a[$(touch c)]'",
 ];
 
-/// Seeded lines that run the canary only in a shell that a host can lack, with
-/// that shell. Each other seeded line must run the canary in at least one shell
-/// that the host has.
-const NEEDS_SHELL: &[(&str, &str)] = &[
+/// What a seeded line needs to run the canary.
+#[derive(Clone, Copy)]
+enum Needs {
+    /// The host has this shell.
+    Shell(&'static str),
+    /// The first `bash` on the `PATH` has at least this version (major, minor).
+    /// macOS has bash 3.2 in `/bin`.
+    Bash(u32, u32),
+}
+
+/// Seeded lines that run the canary only in a shell that a host can lack, or
+/// only in a newer bash. Each other seeded line must run the canary in at
+/// least one shell that the host has. A line can have more than one entry: it
+/// must then run the canary when the host meets one of them.
+const NEEDS: &[(&str, Needs)] = &[
     // zsh reads `$a[x]` as a subscript; bash and dash read it as `$a` and the
     // text `[x]`. Linux CI has no zsh.
-    ("x='a[$(touch c)]'; a=(1 2); echo $a[x]", "zsh"),
+    (
+        "x='a[$(touch c)]'; a=(1 2); echo $a[x]",
+        Needs::Shell("zsh"),
+    ),
+    // zsh parameter flags, integer parameters, arithmetic builtins and
+    // builtins that run a command or assign to a name.
+    ("x='a[$(touch c)]'; a=12; echo $=a[x]", Needs::Shell("zsh")),
+    ("x='a[$(touch c)]'; a=12; echo $~a[x]", Needs::Shell("zsh")),
+    ("x='a[$(touch c)]'; a=12; echo $^a[x]", Needs::Shell("zsh")),
+    ("x='a[$(touch c)]'; a=12; echo $+a[x]", Needs::Shell("zsh")),
+    ("x='a[$(touch c)]'; a=12; echo $#a[x]", Needs::Shell("zsh")),
+    (
+        r#"x='a[$(touch c)]'; a=12; echo "$=a[x]""#,
+        Needs::Shell("zsh"),
+    ),
+    (
+        r#"x='a[$(touch c)]'; a=12; echo "$+a[x]""#,
+        Needs::Shell("zsh"),
+    ),
+    ("x='a[$(touch c)]'; a=12; echo $^^a[x]", Needs::Shell("zsh")),
+    (
+        "x='a[$(touch c)]'; a=12; set -- 1 2; echo $#@[x]",
+        Needs::Shell("zsh"),
+    ),
+    ("a=12; SECONDS='a[$(touch c)]'; :", Needs::Shell("zsh")),
+    ("a=12; SHLVL='a[$(touch c)]'; :", Needs::Shell("zsh")),
+    ("a=12; COLUMNS='a[$(touch c)]'; :", Needs::Shell("zsh")),
+    ("a=12; LINES='a[$(touch c)]'; :", Needs::Shell("zsh")),
+    ("a=12; HISTSIZE='a[$(touch c)]'; :", Needs::Shell("zsh")),
+    ("a=12; SAVEHIST='a[$(touch c)]'; :", Needs::Shell("zsh")),
+    ("a=12; KEYTIMEOUT='a[$(touch c)]'; :", Needs::Shell("zsh")),
+    ("a=12; LISTMAX='a[$(touch c)]'; :", Needs::Shell("zsh")),
+    ("a=12; MAILCHECK='a[$(touch c)]'; :", Needs::Shell("zsh")),
+    ("a=12; ERRNO='a[$(touch c)]'; :", Needs::Shell("zsh")),
+    (
+        "a=12; TRY_BLOCK_ERROR='a[$(touch c)]'; :",
+        Needs::Shell("zsh"),
+    ),
+    (
+        "a=12; TRY_BLOCK_INTERRUPT='a[$(touch c)]'; :",
+        Needs::Shell("zsh"),
+    ),
+    (
+        "a=12; ZLE_RPROMPT_INDENT='a[$(touch c)]'; :",
+        Needs::Shell("zsh"),
+    ),
+    ("a=12; FUNCNEST='a[$(touch c)]'; :", Needs::Shell("zsh")),
+    ("a=12; EGID='a[$(touch c)]'; :", Needs::Shell("zsh")),
+    ("a=12; EUID='a[$(touch c)]'; :", Needs::Shell("zsh")),
+    ("a=12; GID='a[$(touch c)]'; :", Needs::Shell("zsh")),
+    ("a=12; UID='a[$(touch c)]'; :", Needs::Shell("zsh")),
+    ("a=12; x='a[$(touch c)]'; SECONDS=x", Needs::Shell("zsh")),
+    (
+        "set -- 'a[$(touch c)]'; a=12; SECONDS=$1",
+        Needs::Shell("zsh"),
+    ),
+    ("a=12; exit 'a[$(touch c)]'", Needs::Shell("zsh")),
+    ("set -- 'a[$(touch c)]'; a=12; exit $1", Needs::Shell("zsh")),
+    ("a=12; shift 'a[$(touch c)]'", Needs::Shell("zsh")),
+    ("a=12; break 'a[$(touch c)]'", Needs::Shell("zsh")),
+    ("a=12; continue 'a[$(touch c)]'", Needs::Shell("zsh")),
+    ("a=12; return 'a[$(touch c)]'", Needs::Shell("zsh")),
+    ("a=12; logout 'a[$(touch c)]'", Needs::Shell("zsh")),
+    ("a=12; bye 'a[$(touch c)]'", Needs::Shell("zsh")),
+    ("a=12; repeat 1 touch c", Needs::Shell("zsh")),
+    (
+        "echo 'touch c' > f; READNULLCMD=sh; < f",
+        Needs::Shell("zsh"),
+    ),
+    ("a=12; integer y='a[$(touch c)]'", Needs::Shell("zsh")),
+    ("a=12; float y='a[$(touch c)]'", Needs::Shell("zsh")),
+    ("a=12; vared 'a[$(touch c)]'", Needs::Shell("zsh")),
+    ("pushln x; a=12; getln 'a[$(touch c)]'", Needs::Shell("zsh")),
+    (
+        "a=12; zformat -a 'a[$(touch c)]' x y:z",
+        Needs::Shell("zsh"),
+    ),
+    ("a=12; zparseopts -a 'a[$(touch c)]' x", Needs::Shell("zsh")),
+    ("a=12; zregexparse 'a[$(touch c)]' y x", Needs::Shell("zsh")),
+    ("a=12; set -A 'a[$(touch c)]' 1", Needs::Shell("zsh")),
+    ("a=12; print -v 'a[$(touch c)]' x", Needs::Shell("zsh")),
+    (
+        "zmodload zsh/datetime; a=12; strftime -s 'a[$(touch c)]' %s 1",
+        Needs::Shell("zsh"),
+    ),
+    (
+        "zstyle -e x y 'touch c'; zstyle -s x y z",
+        Needs::Shell("zsh"),
+    ),
+    ("emulate sh -c 'touch c'", Needs::Shell("zsh")),
+    ("noglob touch c", Needs::Shell("zsh")),
+    ("nocorrect touch c", Needs::Shell("zsh")),
+    ("a=12; - touch c", Needs::Shell("zsh")),
+    (
+        "zsh -c 'a=12; SECONDS=$1' _ 'a[$(touch c)]'",
+        Needs::Shell("zsh"),
+    ),
+    (
+        "zsh -c 'a=12; COLUMNS=$1' _ 'a[$(touch c)]'",
+        Needs::Shell("zsh"),
+    ),
+    (
+        "zsh -c 'a=12; exit $1' _ 'a[$(touch c)]'",
+        Needs::Shell("zsh"),
+    ),
+    // bash 3.2 does not have these forms. The version is the newest that
+    // one of the lines needs (`SRANDOM`, bash 5.1).
+    ("x='$(touch c)'; echo ${x@P}", Needs::Bash(5, 1)),
+    ("RANDOM='a[$(touch c)]'; echo", Needs::Bash(5, 1)),
+    ("x='a[$(touch c)]'; SRANDOM=x; echo", Needs::Bash(5, 1)),
+    (
+        "x='a[$(touch c)]'; echo {a[x]}>/dev/null",
+        Needs::Bash(5, 1),
+    ),
+    ("test -v 'a[$(touch c)]'", Needs::Bash(5, 1)),
+    ("[ -v 'a[$(touch c)]' ]", Needs::Bash(5, 1)),
+    (
+        "for RANDOM in 'a[$(touch c)]'; do :; done",
+        Needs::Bash(5, 1),
+    ),
+    (
+        "printf -\\\nvRANDOM 'a\\x5b\\x24\\x28touch c\\x29]'",
+        Needs::Bash(5, 1),
+    ),
+    (
+        r"printf -vRANDOM 'a\x5b\x24\x28touch c\x29]'",
+        Needs::Bash(5, 1),
+    ),
 ];
 
 /// The plain tokens of the generated lines.
@@ -171,6 +375,21 @@ fn shells(names: &[&'static str]) -> Vec<Shell> {
         }
     }
     found
+}
+
+/// The version (major, minor) of the first `bash` on the `PATH`, or `None`
+/// when the host has no bash.
+fn bash_version() -> Option<(u32, u32)> {
+    let bash = find_on_path("bash")?;
+    let out = Command::new(bash)
+        .args(["-c", "echo \"${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}\""])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let mut parts = text.split_whitespace().map(|p| p.parse().ok());
+    Some((parts.next()??, parts.next()??))
 }
 
 /// Give whether the process group `pgid` has a process.
@@ -425,12 +644,21 @@ fn allow_scan_matches_real_shells() {
     );
 
     // Each seeded line must still make the canary in a shell of the host, or
-    // the line tests nothing. A line in `NEEDS_SHELL` must do so only when the
-    // host has that shell.
+    // the line tests nothing. A line in `NEEDS` must do so only when the host
+    // meets one of its needs.
+    let bash = bash_version();
+    let met = |needs: Needs| match needs {
+        Needs::Shell(s) => names.contains(&s),
+        Needs::Bash(major, minor) => bash.is_some_and(|v| v >= (major, minor)),
+    };
     let mut silent = Vec::new();
     for (n, line) in SEEDED.iter().enumerate() {
-        let needed = NEEDS_SHELL.iter().find(|(l, _)| l == line).map(|(_, s)| *s);
-        if needed.is_some_and(|s| !names.contains(&s)) {
+        let needs: Vec<Needs> = NEEDS
+            .iter()
+            .filter(|(l, _)| l == line)
+            .map(|(_, n)| *n)
+            .collect();
+        if !needs.is_empty() && !needs.into_iter().any(met) {
             continue;
         }
         if !(0..seeded_shells.len()).any(|s| fired[s * SEEDED.len() + n]) {
