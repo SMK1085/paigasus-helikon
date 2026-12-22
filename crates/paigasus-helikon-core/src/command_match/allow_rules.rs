@@ -242,13 +242,16 @@ fn runs_its_arguments(segment: &SegmentReading<'_>) -> bool {
     for entry in &segment.entries {
         let program = base_name(&entry.command.program);
         let wrappers = entry.wrappers.iter().map(|w| base_name(w));
+        // No wrapper is in `RUNNERS`, so no known line needs the wrappers. The
+        // check of them is fail-closed code.
         if wrappers.chain([program]).any(|n| RUNNERS.contains(&n)) {
             return true;
         }
         if !matches!(program, "find" | "gfind" | "fd" | "fdfind" | "git") {
             continue;
         }
-        // The words of this program are not known.
+        // The words of this program are not known. No known line comes here: this
+        // is fail-closed code.
         let Some(word) = entry.word else {
             return true;
         };
@@ -1021,6 +1024,7 @@ mod tests {
             "git clone https://h/r",
             "git rebase main",
             "git grep -n x",
+            "git clone --recurse-submodules r",
             "git log --pretty=format:'%h %s'",
             "git diff --stat",
             "git show HEAD:a.rs",
@@ -1046,6 +1050,9 @@ mod tests {
             "git --git-dir=.git status",
             "git --git-dir x/.git status",
             "git -C .gitx/hooks status",
+            "git --help",
+            "git --namespace a status",
+            "git --namespace=a log",
             "find . -print",
             "find . -print0",
             "find . -printf '%p'",
@@ -1085,6 +1092,42 @@ mod tests {
         ] {
             assert!(some(line), "{line:?}");
         }
+    }
+
+    #[test]
+    fn each_runner_is_refused() {
+        for program in RUNNERS {
+            assert!(!some(&format!("{program} x")), "{program:?}");
+        }
+    }
+
+    /// Rows for the branches of the rules that the other tests do not read.
+    #[test]
+    fn the_runner_rules_read_each_program_of_a_segment() {
+        for line in [
+            "fd -X touch",
+            "git --help config",
+            "git log --config=x",
+            "git clone --config a=b r",
+            // Only a later `git` of the segment is a hit.
+            "timeout -C git status git -n fd log",
+            // Only the `-x` after the first `fd` of the segment is a hit.
+            "nice -ufd fd -x nice -S fd",
+        ] {
+            assert!(!some(line), "{line:?}");
+        }
+    }
+
+    /// The walk gives a `git` program at each second word, and each of them
+    /// reads the global options after it. Without the record of the places that
+    /// were read, this line needs a quadratic time.
+    #[test]
+    fn many_git_programs_read_each_option_once() {
+        let line = "nice -a git ".to_owned() + &"-C git ".repeat(100_000) + "log";
+        let start = std::time::Instant::now();
+        assert!(some(&line));
+        let time = start.elapsed();
+        assert!(time < std::time::Duration::from_secs(10), "slow: {time:?}");
     }
 
     #[test]
