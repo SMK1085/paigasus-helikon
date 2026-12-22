@@ -325,22 +325,33 @@ completion), then one aggregate `RunFailed` names both the failed and the
 skipped nodes. No new `AgentEvent` variant is added for a skip — it's
 surfaced only in that aggregate error.
 
-**Event order** follows the rule of `ParallelAgent`. The event stream keeps the
-tool round of each node together. The events of the other nodes wait, token
-deltas and `AgentUpdated` included. So a consumer that cancels on
-`AgentUpdated` does not always stop that node. A successor can start, and
-`state[key]` can be set, before the consumer sees the events of a node. A node
-that ends with an open tool call gets a synthetic result in the stream. The
-queue has no size limit. A host must not make tool progress wait on a stream
-event of a sibling node, because all nodes run in one task.
+**Event order** follows the rule of `ParallelAgent`. The event stream keeps
+the tool round of each node together. While one node holds the floor, the
+events of the other nodes wait, token deltas and `AgentUpdated` included. So a
+consumer that cancels on `AgentUpdated` does not always stop that node. A
+waiting node keeps running, so its tools can finish before you see its
+`ToolCallItem`. To stop a tool call, use a `PreToolUse` hook or a permission
+rule, not the event stream. A successor can start, and `state[key]` can be
+set, before the consumer sees the events of a node. A node that ends with an
+open tool call gets a synthetic result in the stream. The queue has no size
+limit. A host must not make tool progress wait on a stream event of a sibling
+node, because all nodes run in one task.
 
 **Cancel.** After a cancel, no node starts. The graph does not wait for nodes
 that are not ready. It yields the queued events and closes each open round. It
-yields no more token, reasoning or tool call deltas, but the finished messages
-hold the same text. `TokioRunner` takes a limited number of events of this
-flush. A cancel can skip `OnSubagentStop`. The graph ends with no terminal
-event if the cancel cut a node or a successor still waits to start. A cancel after the last
-node completed does not change the result, if no node failed.
+yields no more token, reasoning or tool call deltas. A finished message holds
+the same text. The text of a response that did not finish is lost.
+`TokioRunner` takes a limited number of events of this flush. A cancel can
+skip `OnSubagentStop`.
+
+After a cancel, the graph has a terminal event only if the cancel stopped no
+node from starting and no successor waits to start. In addition, one of two
+conditions must be true. In the first, each node stream ended, and the cancel
+stopped no node before its terminal event. In the second, each started node
+gave `RunCompleted`, and none failed. So a cancel after the last node
+completed does not change the result of the graph, if no node failed. Under
+`TokioRunner`, the `OnSubagentStop` hooks that fire after the flush must also
+return at once.
 
 ```rust
 use paigasus_helikon::core::GraphAgent;

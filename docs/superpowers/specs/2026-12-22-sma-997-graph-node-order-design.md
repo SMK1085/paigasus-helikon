@@ -167,9 +167,10 @@ A flush with these deltas can reach the bound. The runner then loses finished
 rounds of B, or records a cancel result for a call that did complete. On `main`
 these events are stored, because each event is yielded when it arrives.
 
-The recorder does not store deltas. So the flush does not yield them. The
-finished messages hold the same text. A live consumer loses the deltas of the
-waiting nodes, but only after a cancel.
+The recorder does not store deltas. So the flush does not yield them. A
+finished message holds the same text. The text of a response that did not finish
+is lost. A live consumer loses the deltas of the waiting nodes, but only after a
+cancel.
 
 The implementation showed that the flush is not the only place. The token can
 fire while the loop yields a large `out`, or in the same poll as the last result

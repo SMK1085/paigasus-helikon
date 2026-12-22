@@ -173,8 +173,8 @@ where
 /// `OnSubagentStop` hook and starts successors when the events of a node arrive.
 /// It does not wait until the consumer gets those events. For a node that waits
 /// in the queue, all three can come before its events.
-/// `RunResult.last_call_usage` follows the order of the yielded events. It can
-/// name the last call of a different node than before.
+/// `RunResult.last_call_usage` follows the order of the yielded events, not the
+/// order of arrival.
 ///
 /// A waiting node keeps running. Its tools and handoffs can run before its events
 /// reach the consumer. The node can even end before then, and its successors can
@@ -199,30 +199,38 @@ where
 ///
 /// **Cancel.** After a cancel, no node starts. If the `run` call of a node is
 /// not ready, the agent drops it. The stream can still hold the `AgentUpdated`
-/// of that node. The agent does not wait for nodes that are not ready. It
-/// takes the events that are ready at once, at most 4096 from the node streams.
-/// Then it yields the queued events and closes each open round with synthetic results.
+/// of that node. The agent does not wait for nodes that are not ready. So a
+/// node that ends just after the cancel does not give the graph a terminal
+/// event. A direct `run` caller, a workflow parent and `AgentAsTool` see this.
+/// The agent takes the events that are ready at once, at most 4096 from the
+/// node streams. Then it yields the queued events and closes each open round
+/// with synthetic results.
 ///
 /// After a cancel, the stream holds no `TokenDelta`, `ReasoningDelta` or
-/// `ToolCallDelta`, also not for the node that holds the floor. The finished
-/// messages hold the same text. `TokioRunner` takes at most 4096 events of this
-/// flush and loses the rest.
+/// `ToolCallDelta`, also not for the node that holds the floor. A finished
+/// message holds the same text. The text of a response that did not finish is
+/// lost. `TokioRunner` takes at most 4096 events of this flush and loses the
+/// rest.
 ///
-/// A cancel can skip `OnSubagentStop`. The hook that the cancel interrupts is not
-/// called again. A hook that had not started fires after the flush, if the host
-/// still polls the stream. These later hooks do not race the cancel token. So a
-/// hook that never returns can hold a direct caller of `run`. `TokioRunner`
-/// drops a stream that is not ready.
+/// A cancel can skip `OnSubagentStop`. The hook that the cancel interrupts is
+/// not called again. A hook that had not started fires after the flush, if the
+/// host still polls the stream. These later hooks do not race the cancel token.
+/// So a hook that never returns can hold a direct caller of `run`.
+/// `TokioRunner` drops a stream that is not ready.
 ///
 /// **Terminal event after a cancel.** The agent gives no terminal event if the
-/// cancel stopped a node from starting, or cut a node before its terminal event.
-/// It also gives none if a successor still waits to start. Else it ends as with
-/// no cancel in two cases. In the first case, each node stream ended before the
-/// end of the flush. In the second case, each started node gave
-/// `RunCompleted`, and no node failed. It then yields the aggregate `RunFailed`, or the synthesized message
-/// and `RunCompleted`. In all other cases there is no terminal event. So a cancel
-/// after the last node's `RunCompleted` does not change the result, if no node
-/// failed.
+/// cancel stopped a node from starting, or cut a node before its terminal
+/// event. It also gives none if a successor still waits to start. Else it ends
+/// as with no cancel in two cases. In the first case, each node stream ended
+/// before the end of the flush. In the second case, each started node gave
+/// `RunCompleted`, and no node failed. It then yields the aggregate
+/// `RunFailed`, or the synthesized message and `RunCompleted`. In all other
+/// cases there is no terminal event.
+///
+/// So a cancel after the last node's `RunCompleted` does not change the result
+/// of the agent, if no node failed. Under `TokioRunner`, this also needs each
+/// hook that fires after the flush to return at once. Else the runner drops the
+/// stream before the terminal event.
 pub struct GraphAgent<Ctx> {
     /// The name of the graph.
     name: String,

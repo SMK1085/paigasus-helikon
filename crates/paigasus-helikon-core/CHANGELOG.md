@@ -90,6 +90,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   floor.
 - The `AgentUpdated` event of a node can also wait. The node then starts before
   the consumer sees the event, so a cancel on it does not always stop the node.
+- A waiting node keeps running. Its tools can run, and even finish, before the
+  consumer sees its `ToolCallItem`. Before, a consumer could cancel on
+  `ToolCallItem` and stop the tool. To stop a tool call, use a `PreToolUse` hook
+  or a permission rule, not the event stream.
 - `state[<node name>]`, `OnSubagentStop` and the start of a successor can come
   before the consumer sees the events of the node.
   `RunResult.last_call_usage` follows the order of the yielded events.
@@ -106,7 +110,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the `AgentUpdated` of that node.
 - After a cancel, `GraphAgent` yields no `TokenDelta`, `ReasoningDelta` or
   `ToolCallDelta`. A direct `run` caller sees this also for the node that holds
-  the floor. The finished messages hold the same text.
+  the floor. A finished message holds the same text. The text of a response that
+  did not finish is lost.
 - `TokioRunner` takes at most 4096 events of a flush. A larger flush loses the
   rest.
 - A cancel can skip `OnSubagentStop`. The hook that a cancel interrupts is not
