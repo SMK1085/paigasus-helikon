@@ -5,8 +5,9 @@
 //! be. When a word can have more than one meaning, the walk keeps one state for
 //! each meaning, and it gives all the possible programs.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use super::shell_options::{is_followed_shell, ShellTexts, TextPlace};
 use super::wrapper_options::{is_duration, parse_option, Takes, ValueRole};
 use super::{is_c_word, is_env_assignment, wrapper_name, SHELLS};
 
@@ -26,6 +27,9 @@ pub(super) struct Reading {
     /// For a shell in a split value: the next `-c` part and, when that part is
     /// exactly `-c`, the part after it (0, 1 or 2 items). Empty otherwise.
     pub(super) c_parts: Vec<String>,
+    /// For a shell: its possible command texts, as [`ShellTexts`] gives them. A
+    /// text that an earlier reading has is not here.
+    pub(super) shell_texts: Vec<String>,
     /// The first word index of the remaining arguments.
     pub(super) args_from: usize,
     /// True for the reading of the main state.
@@ -123,10 +127,19 @@ struct Place<'p> {
     rest: Option<&'p [&'p str]>,
     /// The index in `rest` of the next `-c` part.
     next_c: Option<usize>,
+    /// For a part: the table of all the parts. `rest` is the end of them.
+    texts: Option<&'p ShellTexts>,
 }
 
 /// The data that the walk collects.
-struct Walker {
+struct Walker<'w> {
+    words: &'w [&'w str],
+    /// The command texts of a shell for each index of `words`.
+    texts: ShellTexts,
+    /// The command texts that a reading has. A text in a split value is the
+    /// word that holds the value, and the number of parts from the text to the
+    /// end of the value. Another text is a word, and 0.
+    taken: HashSet<(usize, usize)>,
     readings: Vec<Reading>,
     /// The index in `readings` of each (at, program, `-c` part). The last item
     /// is for a shell in a split value only: the number of parts from its next
@@ -135,7 +148,7 @@ struct Walker {
     removed: Vec<usize>,
 }
 
-impl Walker {
+impl Walker<'_> {
     /// Add a reading once. If it is there already, only `main` can change.
     ///
     /// A shell in a split value is one reading for each next `-c` part, because
@@ -151,6 +164,7 @@ impl Walker {
         );
         if let Some(&k) = self.seen.get(&key) {
             self.readings[k].main |= main;
+            self.add_shell_texts(k, place, program);
             return;
         }
         let mut c_parts = Vec::new();
@@ -160,15 +174,48 @@ impl Walker {
                 c_parts.extend(rest.get(c + 1).map(|p| p.to_string()));
             }
         }
-        self.seen.insert(key, self.readings.len());
+        let k = self.readings.len();
+        self.seen.insert(key, k);
         self.readings.push(Reading {
             at: place.at,
             program: program.to_string(),
             parts_after: rest.len(),
             c_parts,
+            shell_texts: Vec::new(),
             args_from: place.at + 1,
             main,
         });
+        self.add_shell_texts(k, place, program);
+    }
+
+    /// Add the command texts of the shell `program` to reading `k`. Many shells
+    /// can share one text. Only the first of them gets it, so a long text is
+    /// copied once.
+    fn add_shell_texts(&mut self, k: usize, place: Place<'_>, program: &str) {
+        if !is_followed_shell(program) {
+            return;
+        }
+        let rest = place.rest.unwrap_or(&[]);
+        let after = place.at + 1;
+        let places = match place.texts {
+            Some(parts) => parts.places(program, parts.len() - rest.len()),
+            None => self.texts.places(program, after),
+        };
+        for text in places {
+            let (key, text) = match text {
+                TextPlace::Here(i) => match place.texts {
+                    Some(parts) => {
+                        let to_end = parts.len() - i;
+                        ((place.at, to_end), rest[rest.len() - to_end])
+                    }
+                    None => ((i, 0), self.words[i]),
+                },
+                TextPlace::After(i) => ((after + i, 0), self.words[after + i]),
+            };
+            if !text.is_empty() && self.taken.insert(key) {
+                self.readings[k].shell_texts.push(text.to_string());
+            }
+        }
     }
 
     /// Add a reading with the wrapper of `state` as the program.
@@ -177,6 +224,7 @@ impl Walker {
             at: state.wrapper,
             rest: None,
             next_c: None,
+            texts: None,
         };
         self.add(place, state.name, main);
     }
@@ -249,6 +297,9 @@ fn is_number(word: &str) -> bool {
 /// before it are assignments or empty.
 pub(super) fn walk(words: &[&str], first_wrapper: usize, name: &'static str) -> Walk {
     let mut walker = Walker {
+        words,
+        texts: ShellTexts::new(words, None),
+        taken: HashSet::new(),
         readings: Vec::new(),
         seen: HashMap::new(),
         removed: vec![first_wrapper],
@@ -264,6 +315,7 @@ pub(super) fn walk(words: &[&str], first_wrapper: usize, name: &'static str) -> 
             at: i,
             rest: None,
             next_c: None,
+            texts: None,
         };
         for &state in &states {
             step(&mut walker, &mut next, None, state, word, place);
@@ -286,7 +338,13 @@ pub(super) fn walk(words: &[&str], first_wrapper: usize, name: &'static str) -> 
 /// GNU `env` does. `at` is the word that holds the value. The states after the
 /// value go to `next`. A state that finds the program in a part goes to `next`
 /// too: the walk continues to the program after the value, as for a value.
-fn read_parts(walker: &mut Walker, next: &mut Vec<State>, state: State, value: &str, at: usize) {
+fn read_parts(
+    walker: &mut Walker<'_>,
+    next: &mut Vec<State>,
+    state: State,
+    value: &str,
+    at: usize,
+) {
     let parts: Vec<&str> = value.split([' ', '\t']).filter(|p| !p.is_empty()).collect();
     let mut states = vec![state];
     let mut after = Vec::new();
@@ -300,6 +358,7 @@ fn read_parts(walker: &mut Walker, next: &mut Vec<State>, state: State, value: &
             next_c[k + 1]
         };
     }
+    let texts = ShellTexts::new(&parts, Some(&walker.texts.from(at + 1)));
     for k in 0..parts.len() {
         if states.is_empty() {
             break;
@@ -309,6 +368,7 @@ fn read_parts(walker: &mut Walker, next: &mut Vec<State>, state: State, value: &
             at,
             rest: Some(&parts[k + 1..]),
             next_c: next_c[k + 1].map(|c| c - (k + 1)),
+            texts: Some(&texts),
         };
         for &s in &states {
             step(walker, &mut after, Some(&mut *next), s, parts[k], place);
@@ -329,7 +389,7 @@ fn read_parts(walker: &mut Walker, next: &mut Vec<State>, state: State, value: &
 /// removes all the joined levels. One call for each level would use the stack
 /// for a long chain.
 fn step(
-    walker: &mut Walker,
+    walker: &mut Walker<'_>,
     next: &mut Vec<State>,
     mut done: Option<&mut Vec<State>>,
     state: State,
@@ -339,7 +399,7 @@ fn step(
     let wrapper = state.name;
     let is_part = place.rest.is_some();
     // The word is the program. Its state ends, or for a part it goes to `done`.
-    let program = |walker: &mut Walker, done: &mut Option<&mut Vec<State>>, main: bool| {
+    let program = |walker: &mut Walker<'_>, done: &mut Option<&mut Vec<State>>, main: bool| {
         walker.add(place, word, main && !is_part);
         if let Some(done) = done {
             push(done, state);

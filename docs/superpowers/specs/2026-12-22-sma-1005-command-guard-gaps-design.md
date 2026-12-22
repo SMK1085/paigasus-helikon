@@ -140,7 +140,11 @@ We ran 22 forms in bash 5.3, dash, `sh` and zsh 5.9. The rule:
 
 - The shell reads option words first. An option word starts with `-` or `+`.
 - bash also reads its long options with one dash: `-norc`, `-posix`, `-rcfile f`,
-  `-init-file f`. A word that is such a name is a long option, not a cluster.
+  `-init-file f`, and the other names of `bash --help`. Such a word is a long option
+  only while no short option word (`-x` or `+x`) came before it. After the first short
+  option word, the same word is a cluster. We ran `bash -e -rcfile 'touch c'` and
+  `bash -c -posix noglob 'touch c'` in bash 5.3, and both made the file `c`. The matcher
+  uses this rule for each shell name.
 - A `c` in a short cluster, with `-` or with `+`, means "the command text follows".
 - Each `o` or `O` in a cluster takes one later word as its value, as in
   `-co noglob 'x'`. `--rcfile`, `--init-file` and the zsh option `--emulate` take the
@@ -158,7 +162,10 @@ Add a crate-private function that gives the possible command texts of a shell:
 3. the word after an exact `-c`, and the text joined to `-c`, as today.
 
 Texts 1 and 2 exist only when a short cluster has a `c`. So `bash install.sh` does not
-give the program `install.sh`. The condition of text 2 matters: a `BashTool` allow list
+give the program `install.sh`. The name `ksh` is an exception: it has texts 1 and 2 also
+without a `c`. We ran `ksh 'echo hi'` and `ksh 'touch c'` in the ksh of macOS (AT&T
+93u+). It printed `hi`, and it made the file `c`, because ksh runs an operand that is not
+a file as a command. So `ksh install.sh` also gives the program `install.sh`. The condition of text 2 matters: a `BashTool` allow list
 of `bash` and `echo` permits `bash -o pipefail -c 'echo x'` and
 `bash -O extglob -c 'echo x'` today, and `pipefail` must not become a program there.
 

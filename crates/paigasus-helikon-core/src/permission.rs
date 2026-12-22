@@ -2394,6 +2394,35 @@ mod tests {
     }
 
     #[test]
+    fn each_shell_option_form_is_read() {
+        for line in [
+            "bash -lc 'rm -rf /'",
+            "sh -c -u 'rm -rf /'",
+            "bash +c 'rm -rf /'",
+            "bash -co noglob 'rm -rf /'",
+            "bash -c - 'rm -rf /'",
+            "ksh -c 'rm -rf /'",
+            "ash -ec 'rm -rf /'",
+            "sudo bash -lc 'rm -rf /'",
+            "sudo --x bash -lc 'rm -rf /'",
+            "env -S 'bash -l' -c 'rm -rf /'",
+            "env -S 'bash -co' noglob 'rm -rf /'",
+            "ksh 'rm -rf /'",
+            "bash -e -rcfile 'rm -rf /'",
+            "bash -c -posix noglob 'rm -rf /'",
+            "env -S 'bash -e' -rcfile 'rm -rf /'",
+            // The first `sh` has no command text, and the second has one.
+            "env -S '--x sh --x sh -c' -u 'rm -rf /'",
+        ] {
+            assert!(guard_matches(line), "guard: {line}");
+            assert!(
+                DenyRule::bash_command("rm").matches("Bash", &cmd(line)),
+                "deny: {line}"
+            );
+        }
+    }
+
+    #[test]
     fn a_quote_in_a_comment_does_not_hide_the_next_command() {
         for line in [
             "make # it's fine\nrm -rf /",
@@ -2516,7 +2545,7 @@ mod tests {
         // changes a count here.
         assert_eq!(
             (run_count, shell_runs, plain_matches, root_removals),
-            (156_837, 11_132, 201, 7_861)
+            (156_837, 11_132, 246, 7_861)
         );
     }
 }

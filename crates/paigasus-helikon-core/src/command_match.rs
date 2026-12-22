@@ -6,10 +6,12 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
+mod shell_options;
 mod unread_scan;
 mod wrapper_options;
 mod wrapper_walk;
 
+use shell_options::{is_followed_shell, ShellTexts, TextPlace};
 use wrapper_walk::last_parts;
 
 /// How `join_continued_lines` reads a `#`.
@@ -311,7 +313,8 @@ pub const MAX_REENTRY_DEPTH: usize = 3;
 const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash"];
 
 /// If `cmd` invokes a known shell with a `-c <string>` argument, return the
-/// inner command string for re-parsing.
+/// inner command string for re-parsing. A line can have more command texts, as in
+/// `bash -lc 'x'`, and [`resolve_all`] follows them all.
 pub fn shell_c_payload(cmd: &ResolvedCommand) -> Option<&str> {
     if !SHELLS.contains(&cmd.program.as_str()) {
         return None;
@@ -333,6 +336,14 @@ pub fn shell_c_payload(cmd: &ResolvedCommand) -> Option<&str> {
 /// Split a compound command and resolve every sub-command, following
 /// `bash -c` / `sh -c` re-entry up to [`MAX_REENTRY_DEPTH`]. For a deny check,
 /// use [`command_names`], which also gives the removed wrappers.
+///
+/// The followed shells are `bash`, `sh`, `zsh`, `dash`, `ksh`, `mksh`, `ash` and
+/// `rbash`. The command text of a shell is the first word after its options, when
+/// a short option word has a `c`, as in `bash -lc 'x'`, `sh -c -u 'x'` or
+/// `bash +c 'x'`. The shells do not read all option values in the same way, so a
+/// line can have more than one possible command text. The function follows each
+/// of them. `ksh` can run its first operand as a command, also without a `c`, so
+/// `ksh 'x'` has a command text too.
 ///
 /// The text after `&>file` is also read as a command, because dash has no `&>`
 /// and runs that text. So `ls &>file dir` gives the programs `ls` and `dir`. A
@@ -774,6 +785,11 @@ pub(crate) struct GuardCommand {
     /// or `dd` reading of a segment gets the parts of each later split value
     /// that gives the same program. See [`resolve_readings`].
     pub(crate) extra_candidates: Vec<Vec<String>>,
+    /// The possible command texts of a shell after its options. They are not in
+    /// `command.args`, because the allow check reads those. The text of an exact
+    /// `-c` word comes from [`shell_c_payload`]. Shells of one segment can share
+    /// a text, and then only the first of them has it.
+    shell_texts: Vec<String>,
 }
 
 /// The program names that a deny rule must check: for each sub-command, the
@@ -861,25 +877,29 @@ fn resolve_joined(
     }
 }
 
-/// Add `cmd`, and then the commands of its `bash -c` payload. A payload that is
-/// in `followed` is not followed again.
+/// Add `cmd`, and then the commands of its command texts: first the `bash -c`
+/// payload, then the texts after the shell options. A text that is in `followed`
+/// is not followed again.
 fn push_command(
-    cmd: GuardCommand,
+    mut cmd: GuardCommand,
     depth: usize,
     followed: &mut HashSet<String>,
     out: &mut Vec<GuardCommand>,
 ) {
-    let inner = if depth < MAX_REENTRY_DEPTH {
-        shell_c_payload(&cmd.command)
-            .filter(|p| !followed.contains(*p))
-            .map(str::to_owned)
-    } else {
-        None
-    };
+    let texts = std::mem::take(&mut cmd.shell_texts);
+    if depth == MAX_REENTRY_DEPTH {
+        out.push(cmd);
+        return;
+    }
+    let payload = shell_c_payload(&cmd.command)
+        .filter(|p| !followed.contains(*p))
+        .map(str::to_owned);
     out.push(cmd);
-    if let Some(inner) = inner {
-        followed.insert(inner.clone());
-        resolve_into(&inner, depth + 1, out);
+    for text in payload.into_iter().chain(texts) {
+        if !followed.contains(&text) {
+            resolve_into(&text, depth + 1, out);
+            followed.insert(text);
+        }
     }
 }
 
@@ -1008,6 +1028,26 @@ fn is_c_word(word: &str) -> bool {
     word.starts_with("-c")
 }
 
+/// The possible command texts of the shell `program`, when `words` are the words
+/// after it. Empty for a program that is not a shell.
+fn shell_texts(program: &str, words: &[Word]) -> Vec<String> {
+    if !is_followed_shell(program) {
+        return Vec::new();
+    }
+    let words: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+    ShellTexts::new(&words, None)
+        .places(program, 0)
+        .into_iter()
+        .filter_map(|place| match place {
+            TextPlace::Here(i) => Some(words[i]),
+            // There is no table after the words.
+            TextPlace::After(_) => None,
+        })
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 /// Like [`resolve_segment`]. Also gives the index of the entry of the main
 /// reading, if there is one.
 fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
@@ -1035,11 +1075,13 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
             enclosed_arg: None,
             wrappers: Vec::new(),
             extra_candidates: Vec::new(),
+            shell_texts: Vec::new(),
         };
         return (vec![cmd], Some(0));
     };
     let Some(wrapper) = wrapper_name(&words[first].text) else {
         let program = words[first].text.clone();
+        let shell_texts = shell_texts(&program, &words[first + 1..]);
         let args: Vec<&Word> = words[first + 1..]
             .iter()
             .filter(|w| !w.text.is_empty())
@@ -1057,6 +1099,7 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
             enclosed_arg,
             wrappers: Vec::new(),
             extra_candidates: Vec::new(),
+            shell_texts,
         };
         return (vec![cmd], Some(0));
     };
@@ -1209,6 +1252,7 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
             },
             wrappers,
             extra_candidates,
+            shell_texts: r.shell_texts,
         });
     }
     (out, main)
@@ -2003,10 +2047,29 @@ mod resolve_tests {
                 "--x bash ".repeat(100_000),
                 "a".repeat(1_000_000)
             ),
+            // Many shell readings with many options. The last `-o` takes `-lc`,
+            // so the first and the last line have no command text.
+            format!("sudo {}-lc 'rm -rf /'", "--x bash -o ".repeat(100_000)),
+            format!("bash {}-c 'rm x'", "-o a ".repeat(100_000)),
+            format!("env -S '{}-lc rm'", "--x bash -o ".repeat(100_000)),
+            // `-oo` takes `--x` and `zsh`, so each shell has the same text.
+            format!(
+                "sudo {}a b -lc 'rm {}'",
+                "--x zsh -oo ".repeat(100_000),
+                "a".repeat(1_000_000)
+            ),
+            format!("env -S '{}a b -lc rm'", "--x zsh -oo ".repeat(100_000)),
         ];
         for line in &lines {
-            let has_rm = line.contains("rm");
+            let has_rm = line.contains("rm") && !line.contains("bash -o -lc");
+            let start = std::time::Instant::now();
             let all = resolve_all(line);
+            let time = start.elapsed();
+            assert!(
+                time < std::time::Duration::from_secs(5),
+                "slow: {time:?} for {:?}",
+                &line[..40]
+            );
             assert!(!all.is_empty());
             let names = command_names(line);
             let guard = resolve_all_for_guard(line);
@@ -2232,6 +2295,18 @@ mod resolve_tests {
         ] {
             let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
             assert_eq!(got, resolve_all(line), "{line:?}");
+        }
+    }
+
+    /// The allow check must not use the new command texts of a shell.
+    #[test]
+    fn shell_option_forms_are_still_refused_for_allow() {
+        for line in [
+            "bash -c -e 'touch c'",
+            "bash -lc 'echo x'",
+            "bash +c 'echo x'",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "{line}");
         }
     }
 
@@ -2875,6 +2950,8 @@ mod join_tests {
             ["echo x # it's\nls", "echo x \nls"]
         );
         assert_eq!(readings("# é'"), ["# é'", ""]);
+        // The backslash is a part of the removed comment. The newline stays.
+        assert!(readings("echo # it's\\\nrm -rf /").contains(&Cow::from("echo \nrm -rf /")));
         // This line was already `None` on 2e96b046, because one reading has an
         // open quote. It must not get wider.
         assert!(resolve_for_allow("ls # it's fine").is_none());

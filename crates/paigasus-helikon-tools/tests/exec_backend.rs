@@ -207,6 +207,19 @@ async fn bash_lists_apply_to_wrappers() {
             "env -S 'sudo rm x'",
             Some("rm"),
         ),
+        // An option value of a shell is not a program.
+        (
+            Some(&["bash", "echo"]),
+            &[],
+            "bash -o pipefail -c 'echo x'",
+            None,
+        ),
+        (
+            Some(&["bash", "echo"]),
+            &[],
+            "bash -O extglob -c 'echo x'",
+            None,
+        ),
     ];
     for (allow, deny, line, denied) in cases {
         let (result, seen) = run_with_lists(*allow, deny, line).await;
