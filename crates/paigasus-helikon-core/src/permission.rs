@@ -117,8 +117,10 @@ impl DenyRule {
     /// After a wrapper, a word can be an option value or the program. Then the
     /// rule matches if one possible program matches, so a rule for `rm` matches
     /// `sudo -h host rm x`. The rule does not see a program in a command
-    /// substitution, such as `echo $(env)`. This is a known limit. Only matches
-    /// the `Bash` tool.
+    /// substitution, such as `echo $(env)`. It does not read the syntax of
+    /// `cmd.exe`, so a rule for `del` does not match `echo ' & del x & '`. It
+    /// does not find the program after `<&0`. These are known limits. Only
+    /// matches the `Bash` tool.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {
             matcher: Matcher::BashProgram(program.into()),
@@ -240,8 +242,17 @@ impl AllowRule {
     /// arithmetic form, a `$'...'` string, a name-reading builtin, a nested
     /// shell payload, or a shell payload that the outer shell can expand, as in
     /// `bash -c "echo $X"`. The rule also does not match a line with a `zsh`,
-    /// because zsh reads a startup file before its payload. The call then goes
-    /// to the permission mode.
+    /// because zsh reads a startup file before its payload. It also does not
+    /// match a line with an unsafe variable assignment, a program that runs a
+    /// command from its arguments, an output redirect into `.git`, `sudo -s`,
+    /// `unset` or a `/dev/tcp/` path. On Windows, it refuses more lines. See
+    /// [`resolve_for_allow`](crate::command_match::resolve_for_allow). The call
+    /// then goes to the permission mode.
+    ///
+    /// The rule is not a sandbox. It does not check other redirect targets, so a
+    /// rule for `echo` matches `echo x > Makefile`. Treat a rule for `git` as a
+    /// rule for any program, because `git` runs hooks and reads the repository
+    /// configuration.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {
             matcher: AllowMatcher::BashProgram(program.into()),
@@ -455,12 +466,15 @@ impl GuardRule {
     /// The guard is not a sandbox. It does not read these forms:
     ///
     /// - a command substitution (`$(sudo id)`), a `case` branch or a function body;
-    /// - `exec` with an option (`exec -a x sudo id`);
+    /// - `exec` with an option (`exec -a x sudo id`, `exec -c sudo id`);
     /// - `exec` or `time` after an assignment, a redirect or a wrapper
-    ///   (`FOO=1 exec sudo id`);
+    ///   (`FOO=1 exec sudo id`, `>f exec sudo id`);
     /// - `time` with an option or as a path (`time -p sudo id`,
-    ///   `/usr/bin/time sudo id`);
-    /// - a command after `coproc`, `eval`, `builtin`, `xargs` or `find -exec`.
+    ///   `time -- sudo id`, `/usr/bin/time sudo id`);
+    /// - a command after `coproc`, `eval`, `builtin`, `xargs` or `find -exec`
+    ///   (`builtin command sudo id`);
+    /// - a command after `<&0`, as in `<&0 sudo id`;
+    /// - a program with another name, such as `sudoedit`.
     ///
     /// It can ask without need, for example for a here-document line that starts
     /// with `sudo`.

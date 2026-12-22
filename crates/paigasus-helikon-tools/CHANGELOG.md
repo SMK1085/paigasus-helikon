@@ -12,18 +12,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `BashTool` allow list now refuses a line that can run a command that the parser did not read. Examples are `echo $(env)`, `` echo `env` ``, `X=$(env)`, a here-document and `bash -c 'echo $(env)'`. Before, an allow list of `echo` permitted `echo $(env)`. The deny list does not change.
 - A `BashTool` allow list also refuses a line with a shell when the outer shell can expand the payload, for example `X='$(env)'; bash -c "echo $X"`. It also refuses the zsh forms that evaluate a value as arithmetic, such as `$=a[x]`, `SECONDS=x` and `exit $x`, the zsh glob forms `$~x` and `zsh -o globsubst -c …`, and the words `alias`, `hash`, `repeat` and `setopt`.
 - A `BashTool` allow list also refuses each line with a `zsh`, also `zsh -c 'echo x'`. zsh reads `$ZDOTDIR/.zshenv` (by default `$HOME/.zshenv`) before its payload, also when it is not interactive. An earlier command can write code into that file.
+- A `BashTool` allow list now refuses a variable assignment that is not on a safe list, a program that runs a command from its arguments (such as `xargs` or `find -exec`), many `git` forms and an output redirect into `.git`.
+- A `BashTool` allow list now refuses `sudo -s`, each other `sudo` without a readable command, `unset`, and a `/dev/tcp/` or `/dev/udp/` path.
+- On Windows, a `BashTool` allow list now refuses a line that `cmd.exe` reads in another way than `sh`.
+- The `BashTool` deny list now reads the commands after a comment that has a quote, the quotes and escapes in an `env -S` value, and forms such as `bash -lc 'x'` and `ksh -c 'x'`.
 
 ### Upgrade notes
 
+- An agent without an approval handler that runs `sudo`, `doas`, `su`, `pkexec` or `run0` is now denied. The new default guard of `paigasus-helikon-core` does this. To turn it off and to keep the destructive guards, write `.without_default_guards().with_guard_rules(GuardRule::destructive_defaults())`.
+- An allow list now refuses more lines, and no approval can change this. Examples are `echo x | xargs grep x`, `FOO=1 make`, `GIT_PAGER=cat git log` and `git config --get user.name`.
+- On Windows, it also refuses `git diff HEAD^`, `git log --format=%h` and each line with a quote or a `\`.
 - In `DontAsk` mode, a line that an allow list permitted before can now be denied. The reason says that the allow list cannot check the line.
-- The refused lines include `echo ${HOME:-/tmp}`, `cat <<EOF`, `[ -f "$x" ]`, `env FOO=1 make`, `time make`, `bash script.sh`, `bash -c "echo $HOME"`, `x='a[1]'` and `COLUMNS=80`. The plain form still passes, for example `echo "$HOME"` and `FOO=1 make`.
+- The refused lines include `echo ${HOME:-/tmp}`, `cat <<EOF`, `[ -f "$x" ]`, `env FOO=1 make`, `time make`, `bash script.sh`, `bash -c "echo $HOME"`, `x='a[1]'` and `COLUMNS=80`. The plain form still passes, for example `echo "$HOME"` (not on Windows) and `make`.
 - The `BashTool` lists now read the options of each wrapper. They use the new readings of `paigasus-helikon-core`.
 - An allow list `echo` now permits `timeout 5s echo x`. Before, it denied it.
 - An allow list `echo` now denies `echo 'id' | sudo -sp echo`. Before, it permitted it.
 - A deny list `rm` now blocks `timeout 5s rm -rf /` and `sudo --user root rm x`. Before, it did not block them.
-- After an unknown wrapper option, the wrapper is also a possible program. Then the allow list must also have the wrapper. For example, `sudo -h host rm x` needs `sudo`, `host` and `rm` in the allow list.
+- After an unknown wrapper option, the wrapper is also a possible program. Then the allow list must also have the wrapper. For example, `nice --x y rm` can need `nice` in the list. A line in which `sudo` or `doas` is a possible program, such as `sudo -h host rm x`, is refused.
 - An allow list `echo` now denies `sudo -s echo` and `sudo -i echo`. Before, it permitted them.
-- If you add `sudo` to the allow list to permit these lines, it also permits `sudo -s` alone. That is a root shell that reads its commands from stdin. A deny list entry `sudo` blocks the commands that start with `sudo`. Also add `doas`. The list does not match a name with a path, such as `/usr/bin/sudo`. The deny list and the guard still match `X` in `sudo -s X`.
+- An entry `sudo` in the allow list does not permit these lines. A deny list entry `sudo` blocks the commands that start with `sudo`. Also add `doas`. The list does not match a name with a path, such as `/usr/bin/sudo`. The deny list and the guard still match `X` in `sudo -s X`.
 - A deny list `rm` now blocks `env -S 'sudo rm x'`.
 - An allow list `env`, `sudo` no longer permits `env -S 'sudo rm x'`, because `rm` is not in the list.
 

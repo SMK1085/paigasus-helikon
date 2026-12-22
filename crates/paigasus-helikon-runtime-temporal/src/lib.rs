@@ -172,17 +172,18 @@
 //!
 //! [`worker::WorkerPosture`] groups the nine posture knobs
 //! [`RunContext`](paigasus_helikon_core::RunContext) already exposes — permission mode,
-//! deny/allow/guard rules, a permission policy, an approval handler, the built-in destructive
+//! deny/allow/guard rules, a permission policy, an approval handler, the built-in
 //! guards, output redaction, and `extra_secrets` — into one value, set via
-//! [`worker::TemporalAgentWorkerBuilder::posture`]. **`WorkerPosture::default()` reproduces the
-//! v0 fixed defaults exactly**: [`PermissionMode::Default`](paigasus_helikon_core::PermissionMode)
-//! with no `permission_policy` installed (a destructive guard's `Ask` therefore degrades to
-//! `Deny` unless an `approval_handler` is also configured), the always-on built-in destructive
-//! guards (blocking `rm -rf /`/`~`, writes under protected system paths, and writes touching
-//! `.git`/`.ssh`/`.env*`), `redact_output = true` (secrets sourced from the worker process's own
-//! environment plus an empty `extra_secrets` list), and no deny/allow/guard rules. **A worker
-//! that never calls `.posture(...)` behaves byte-for-byte as before.** Loosen or extend that
-//! baseline via `with_permission_mode`, `with_deny_rules`, `with_allow_rules`, `with_guard_rules`,
+//! [`worker::TemporalAgentWorkerBuilder::posture`]. **`WorkerPosture::default()` follows the
+//! defaults of `RunContext`**: [`PermissionMode::Default`](paigasus_helikon_core::PermissionMode)
+//! with no `permission_policy` installed, the always-on built-in guards, `redact_output = true`
+//! (secrets sourced from the worker process's own environment plus an empty `extra_secrets` list),
+//! and no deny/allow/guard rules. The destructive guards read `rm -rf /` and `rm -rf ~`, writes
+//! under protected system paths, and writes to `.git`, `.ssh` and `.env*`. The privilege guard
+//! reads `sudo`, `doas`, `su`, `pkexec` and `run0`. A guard asks, so without an
+//! `approval_handler` the call is denied. **A worker that never calls `.posture(...)` thus gets
+//! the privilege guard too.** Loosen or extend that baseline via `with_permission_mode`,
+//! `with_deny_rules`, `with_allow_rules`, `with_guard_rules`,
 //! `with_permission_policy`, `with_approval_handler`, `without_default_guards`,
 //! `without_output_redaction`, and `with_extra_secrets`.
 //!

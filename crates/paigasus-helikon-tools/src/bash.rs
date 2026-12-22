@@ -49,12 +49,10 @@ impl BashToolBuilder {
     ///
     /// Compound commands are split operator-aware: an allow list permits the call
     /// only if EVERY sub-command's program is listed (so `git status && rm -rf .`
-    /// is refused under `allow=["git"]`). A wrapper alone, such as `sudo -s`,
-    /// must be in the list. The entry `rm` also permits `sudo rm x`.
-    /// With `-s` or `-i`, sudo runs a shell, and the shell runs the command.
-    /// `sudo -s X` and `sudo -i X` need both `sudo` and `X` in the list. An entry
-    /// `sudo` also permits `sudo -s` alone, a root shell that reads its
-    /// commands from stdin.
+    /// is refused under `allow=["git"]`). The entry `rm` also permits
+    /// `sudo rm x`. An entry `sudo` has no effect: the list refuses `sudo -s`,
+    /// `sudo -i` and each other line in which `sudo` or `doas` has no command
+    /// that the check can read.
     ///
     /// The list refuses a line that has a form which it cannot read. The forms
     /// are a command substitution, a here-document, arithmetic, a name that
@@ -64,9 +62,19 @@ impl BashToolBuilder {
     /// these forms, and a line with a shell when the outer shell can expand a
     /// part of the payload, as in `bash -c "echo $X"`. It also refuses each
     /// line with a `zsh`, because zsh reads a startup file before its
-    /// payload. The refusal can also
-    /// apply to a line that runs no other command. The deny list does not have
-    /// this limit.
+    /// payload.
+    ///
+    /// The list also refuses an unsafe variable assignment (`FOO=1 make`), a
+    /// program that runs a command from its arguments (such as `xargs`), some
+    /// `git`, `find` and `fd` options, an output redirect into `.git`, `unset`
+    /// and a `/dev/tcp/` path. On Windows, it refuses more lines, such as each
+    /// line with a quote. See
+    /// [`resolve_for_allow`](paigasus_helikon_core::command_match::resolve_for_allow).
+    /// No approval can change a refusal. The refusal can also apply to a line
+    /// that runs no other command. The deny list does not have this limit.
+    ///
+    /// The list is not a sandbox. It does not check other redirect targets, so
+    /// an entry `echo` permits `echo x > Makefile`.
     pub fn allow_commands<I, S>(mut self, names: I) -> Self
     where
         I: IntoIterator<Item = S>,

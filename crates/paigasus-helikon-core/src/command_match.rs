@@ -450,6 +450,15 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 /// An output redirect into a path with a `.git` component gives `None` too, for
 /// each program. The function checks no other redirect target.
 ///
+/// It gives `None` when `sudo` or `doas` is itself a program of the line, as in
+/// `sudo -s`, `sudo -i`, `sudo -e f` or `sudo` alone, because there is no
+/// command that the check can read. As a wrapper, as in `sudo rm x`, it is not
+/// such a program.
+///
+/// It also gives `None` for a line with the program `unset`, and for a line
+/// whose text, without quote characters, has `/dev/tcp/` or `/dev/udp/`. Each of
+/// them can make `bash -c` read a startup file.
+///
 /// The function also gives `None` for a shell (`bash`, `sh`, `dash` or `zsh`)
 /// that has no `-c` payload, because the shell then reads a script file or
 /// stdin. The same is true for a shell with a script word, a `--` word or an
@@ -494,6 +503,40 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 /// gives `None`. It also gives `None` for a shell or a wrapper that is written
 /// in such another way, such as `bash.exe` or `NICE`. The rules use the platform
 /// for which the crate is compiled, not the platform of a custom backend.
+///
+/// # Limits
+///
+/// The function is not a sandbox. These lines give `Some`, or another result
+/// that a caller does not expect:
+///
+/// - `git` runs hooks and reads the repository configuration. A repository that
+///   somebody prepared in files or with a symbolic link can run a program
+///   through a permitted `git` line. Treat a rule for `git` as a rule for any
+///   program.
+/// - The `.git` rule does not read the zsh forms `>!`, `>>!`, `>>&`, `>&!` and
+///   `&>!`.
+/// - ksh makes two words from `\{,}{a}`, and the `git` rule permits it.
+/// - Other programs run a command from an option, such as `tar`, `rsync`,
+///   `sed`, `awk`, `vim`, `man`, `rg --pre`, `sort --compress-program` and
+///   `split --filter`. Interpreters and build tools run code by design.
+/// - `bash -k` reads an argument as an assignment, as in
+///   `bash -k -c 'ls PATH=.'`.
+/// - The check of `/dev/tcp/` does not find a path that an expansion makes, as
+///   in `bash -c 'cat < /dev/tc$p/h/1'` or `/dev/t{c..c}p/`.
+/// - bash 5.3 from Homebrew can read `.bashrc` without `unset`, when its stdin
+///   is a socket or `SSH_CLIENT` is set. `BashTool` gives a null stdin and a
+///   clean environment with its host backend.
+/// - `sudo <&0 rm x` gives `None` without need.
+/// - `sudoedit` and `SUDO` are other names, so only a rule with that exact name
+///   matches them.
+/// - On Windows, `cmd.exe` looks for a program in the current directory first.
+///   It ends a command name at `,` or `/` and it removes an `@`. So the function
+///   gives the program `@cmd`, `start,x` or `cmd/c`, and only a rule with that
+///   exact name matches. NTFS can give `.git` a short name with a hash, such as
+///   `gi7eba~1`, which the function does not find.
+///
+/// The Windows rules come from documentation and reading. The Windows CI job
+/// runs a small set of lines with `cmd.exe`.
 ///
 /// The function over-reports by design: it can give `None` for a line that
 /// runs no other command. A later version can report more forms. An allow
