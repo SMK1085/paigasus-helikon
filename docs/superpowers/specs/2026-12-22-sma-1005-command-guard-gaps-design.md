@@ -34,7 +34,10 @@ open.
 - **No match is lost.** Each guard match and each deny match of the baseline stays.
 - **No allow rule gets wider.** Each line for which the baseline gives `None` still
   gives `None`.
-- The work stays linear in the length of the line, for a fixed nesting depth.
+- The work stays linear in the length of the line, for a fixed nesting depth. Three
+  comment readings at each of the four levels give at most 81 passes (today 16).
+  The set of followed payloads is shared by the readings of one text, not made new for
+  each segment, so equal payloads are followed once.
 
 ## Non-goals
 
@@ -47,6 +50,8 @@ open.
   `npm`, `npx`). They run code by design. An allow rule for one of them allows that
   code. The limits page says so.
 - A public option for more accepted variable names.
+- `cmd.exe` syntax for deny rules and guards. SMA-1003 asks only for allow rules. The
+  limits page says that a deny rule for `del` misses `echo ' & del x & '`.
 
 ## Anti-goals
 
@@ -84,7 +89,8 @@ the third reading only. The first two readings still give it.
 
 Limit that stays: one line with a real comment that holds a quote, and also a false
 comment such as `${l%% #*}` before a dangerous command on the same text line. No single
-reading is correct for both. The limits page names it.
+reading is correct for both. The limits page names it. It also names a quote in a
+here-document (`cat <<EOF⏎it's⏎EOF⏎rm -rf /`), which still hides the `rm`.
 
 ### 2. The value of `env -S` (SMA-999)
 
@@ -98,7 +104,7 @@ rules:
 | `\_` outside quotes / in double quotes | end of a word / a space |
 | `\n`, `\t`, `\v`, `\f`, `\r` (escapes) | that character, inside the word |
 | `\#`, `\$`, `\"`, `\'`, `\\` | the character |
-| `\c` outside quotes | end of the value |
+| `\c` outside quotes / in double quotes | end of the value / error |
 | `#` at the start of a word | end of the value |
 | `${NAME}`, also in double quotes | the value of the variable, not split again |
 | `$NAME`, `\x`, an open quote, a `\` at the end | error, nothing runs |
@@ -108,16 +114,19 @@ rules:
 splitter reads it as a space inside the word.
 
 Add an exact splitter with these rules. It gives owned parts. The old split at spaces
-and tabs stays as a second reading, and both add entries. For an error, the exact
-splitter gives the parts that it has at that point.
+and tabs stays as a second reading, and both add entries. When both give the same parts,
+the value is read once, so the present results for simple values do not change. The rule
+that gives the arguments to the first `rm`, `tee` and `dd` and to the last entry applies
+to each of the two splits separately. For an error, the exact splitter gives the parts
+that it has at that point.
 
 - `${NAME}` stays as literal text, as `$NAME` does elsewhere in the matcher. So
   `env -S '${P} x'` gives the program `${P}`. This is a named limit.
 - A part can now hold a space, for example in `env -S "-S 'rm -rf /'"`. So the comment
   in the walk that says "a part has no space or tab" is not true for the exact
   reading. A nested `-S` value must be split again. Follow at most
-  `MAX_REENTRY_DEPTH` levels that need a new split. The present loop for joined chains
-  such as `-S-S-Srm` stays.
+  `MAX_REENTRY_DEPTH` levels that need a new split. Below that, the value is one part.
+  This is a named limit. The present loop for joined chains such as `-S-S-Srm` stays.
 - `last_parts` makes the parts again from the end of the word. That does not work for
   the exact reading. How a reading keeps its parts is left to the builder, if the work
   stays linear.
@@ -129,35 +138,39 @@ We ran 22 forms in bash 5.3, dash, `sh` and zsh 5.9. The rule:
 - The shell reads option words first. An option word starts with `-` or `+`.
 - A `c` in a short cluster, with `-` or with `+`, means "the command text follows".
 - Each `o` or `O` in a cluster takes one later word as its value, as in
-  `-co noglob 'x'`. `--rcfile` and `--init-file` take the next word.
+  `-co noglob 'x'`. `--rcfile`, `--init-file` and the zsh option `--emulate` take the
+  next word.
 - `--` or a lone `-` ends the options.
 - The command text is the first word after the options.
 
 Add a crate-private function that gives the possible command texts of a shell:
 
 1. the first word after the options, with option values skipped;
-2. the same, with no option value skipped (`dash` has no `-O`, and zsh reads
-   `-onoglob` as one word);
+2. the same, with one kind of option value not skipped, only where a shell can read the
+   option in that way: an `O` for a shell other than `bash`, and an `o` that has letters
+   after it in its word (zsh reads `-onoglob` as one word);
 3. the word after an exact `-c`, and the text joined to `-c`, as today.
 
+Texts 1 and 2 exist only when an option word has a `c`. So `bash install.sh` does not
+give the program `install.sh`. The condition of text 2 matters: a `BashTool` allow list
+of `bash` and `echo` permits `bash -o pipefail -c 'echo x'` and
+`bash -O extglob -c 'echo x'` today, and `pipefail` must not become a program there.
+
 Text 3 keeps each present match. `bash -c'echo x'` is an error in all four shells, but
-the result stays. Equal texts are followed once. There are at most four texts for one
-shell entry. The matcher follows each of them.
+the result stays. Equal texts are followed once. The matcher follows each text.
 
 - All places that search for the next `-c` word change together: `push_command`,
   `resolve_readings`, `read_parts` and `Walker::add`. A line with many shell words
   must stay linear, so the option scan is not repeated for each shell reading.
-- `shell_c_payload` stays public with its signature. It gives text 1 when there is a
-  `c` option, and text 3 otherwise. Its rustdoc says that a line can have more texts,
-  and that `resolve_all` follows them all.
+- `shell_c_payload` does not change. The allow check uses it, and with a wider result
+  `bash -c -e 'touch c'` would go from `None` to `Some`. Its rustdoc gets one sentence:
+  a line can have more command texts, and `resolve_all` follows them all.
 - The shells for this reading are `bash`, `sh`, `dash`, `zsh`, and new: `ksh`, `mksh`,
   `ash` and `rbash`. So a deny rule for `rm` also matches `ksh -c 'rm x'`.
 - The test `each_program_in_a_split_value_is_found` becomes strict, as the issue asks.
 
-**The allow check does not use the new texts to allow more.** It still refuses each
-form except an exact `-c` word with the command text directly after it. Do not write
-that check with the new `shell_c_payload`, because it now gives a text for
-`bash -c -e 'x'`.
+**The allow check still refuses** each form except an exact `-c` word with the command
+text directly after it.
 
 ### 4. The privilege guard (SMA-998)
 
@@ -174,7 +187,21 @@ It gives one guard with `GuardAction::Ask` and the prompt
 "privilege escalation: the command runs sudo, doas, su, pkexec or run0". The guard
 matches when the base name of one entry of `command_names` is one of the five names.
 So it matches `sudo -s`, `timeout 5 sudo id`, `bash -lc 'sudo id'` and
-`/usr/bin/sudo id`.
+`/usr/bin/sudo id`. Names are compared without case, because macOS can run `SUDO`.
+
+This guard has no baseline, so it can read more than the other layers. Without a change
+to `command_names`, it also:
+
+- skips a leading `(`, `{`, `!`, `time`, `if`, `then`, `elif`, `else`, `while`, `until`
+  and `do`, so it matches `if true; then sudo id; fi` and `(sudo id)`;
+- follows a shell that is written as a path, as in `/bin/bash -c 'sudo id'`;
+- ignores the operand of `command -v` and `command -V`, because
+  `command -v sudo` only looks for the program.
+
+It does not see `sudo` in `$(sudo id)` or in backticks, as for the other guards. It asks
+without need for a here-document line that starts with `sudo`, for example when an agent
+writes an install guide with `cat <<EOF`. Both are named limits.
+
 
 - `RunContext` runs it with the built-in guards, after the destructive set.
 - `without_default_guards()` turns off both sets. A host that must run `sudo` without
@@ -191,7 +218,20 @@ So it matches `sudo -s`, `timeout 5 sudo id`, `bash -lc 'sudo id'` and
 
 All rules in this section change only `resolve_for_allow`. When one of them hits, the
 function gives `None`. The deny rules and guards do not change. Names are compared by
-base name.
+base name. On Windows they are compared without case and without `.exe`, `.cmd`, `.bat`
+or `.com`.
+
+Each rule reads the line as it is and also with the continued lines joined, as the
+present rules do. So `find . -ex\⏎ec …`, `/dev/t\⏎cp/H/P` and `PA\⏎TH=. ls` are hits.
+
+**"Can make an option"** is a term of the rules below. It is a hit when the text has one
+of these: a `$` or a backtick outside single quotes, also in double quotes; an unquoted
+`*`, `?` or `[`; an unquoted `{` with a `,` or `..` before its `}`. We ran
+`TZ=-c; CI=core.fsmonitor=../x.sh; git "$TZ" "$CI" status` and
+`TZ=-ex; find . "${TZ}ec" …`, and both ran the other program. A `~` and a single
+`{0}` are not hits, so `git diff HEAD~1` and `git stash drop stash@{0}` still match.
+`git add *.rs` asks, because a file name can start with `-`. Do not use
+`has_outer_expansion` for this: it reports `~` and each `{`.
 
 **5a. Variable assignments (SMA-1002).** An assignment word before the program, or in
 a segment with no program, is a hit when its name is not on the safe list:
@@ -201,7 +241,10 @@ a segment with no program, is a hit when its name is not on the safe list:
 `CLICOLOR_FORCE`, `COLORTERM`, `CARGO_TERM_COLOR`, `CI`, `RUST_BACKTRACE`, `RUST_LOG`,
 `SOURCE_DATE_EPOCH`, `PYTHONUNBUFFERED`, `PYTHONDONTWRITEBYTECODE`.
 
-- A `LANG` or `LC_*` value with a `/` is a hit, because it can name a locale file.
+- A `LANG` or `LC_*` value with a `/` is a hit, because it can name a locale file. A `$`
+  or a leading `~` in the value of one of them is a hit too.
+- The rule works on the words of a segment, not in `unread_scan`, because that scan does
+  not know the position of a word.
 - The rule includes an assignment after a wrapper, as in `sudo PATH=. ls`.
 - An argument such as `dd if=x`, `make CC=gcc` or `echo a=b` is not an assignment here.
   The present rule for sink names still reads each word.
@@ -215,27 +258,38 @@ of these programs is a hit, so an allow rule for it matches nothing:
 - `xargs`, `parallel`, `watch`, `entr`, `script`, `expect`, `flock`, `setsid`,
   `chroot`, `unshare`, `nsenter`, `ionice`, `taskset`, `chrt`, `setarch`, `strace`,
   `ltrace`, `caffeinate`, `systemd-run`, `start-stop-daemon`, `at`, `batch`,
-  `crontab`, `ssh`;
+  `crontab`, `ssh`, `gxargs`, `arch`, `prlimit`, `setpriv`, `numactl`, `tmux`,
+  `screen`, `fakeroot`;
 - `su`, `pkexec`, `run0`, `runuser`;
 - `busybox`, `toybox`, and each shell except `bash`, `sh` and `dash`: `zsh`, `ksh`,
   `mksh`, `ash`, `rbash`, `csh`, `tcsh`, `fish`, `pwsh`, `powershell`.
 
 For three programs, only some arguments are a hit:
 
-- `find`: the text without quote characters has `-exec` or `-ok` (this includes
-  `-execdir` and `-okdir`), or the line has an expansion or a glob outside quotes. So
+- `find` and `gfind`: the text without quote characters has `-exec` or `-ok` (this
+  includes `-execdir` and `-okdir`), or the line can make an option. So
   `find . -name '*.rs'` still matches a rule for `find`.
-- `fd`: a word `--exec…`, or a short cluster with `x` or `X`, or an expansion as for
-  `find`.
-- `git`:
-  - an option `-c`, `--config-env` or `--exec-path` before the subcommand;
-  - the subcommands `config`, `bisect`, `submodule`, `filter-branch`, `difftool`,
-    `mergetool`, `send-email`, `hook` and `daemon`;
-  - `rebase` with `-x`; `grep` with `-O`; `clone` with `-c` or `-u`;
-  - for each subcommand, a long option that is `--exec`, `--extcmd`, `--config`,
-    `--upload-pack`, `--receive-pack` or `--open-files-in-pager`, or a prefix of one of
-    them, because git accepts a short prefix;
-  - an expansion as for `find`.
+- `fd` and `fdfind`: a word `--exec…`, or a short cluster with `x` or `X`, or the line
+  can make an option.
+- `git`: fail closed, with a safe list of subcommands. A line is a hit when:
+  - a global option is not one of `-C`, `--git-dir`, `--work-tree`, `--namespace` (each
+    with a value), `-p`, `-P`, `--paginate`, `--no-pager`, `--bare`, `--literal-pathspecs`,
+    `--no-optional-locks`, `--version` or `--help`. So `-c`, `--config-env` and
+    `--exec-path` are hits;
+  - the subcommand is not one of `add`, `am`, `apply`, `blame`, `branch`, `cat-file`,
+    `checkout`, `cherry-pick`, `clean`, `clone`, `commit`, `describe`, `diff`, `fetch`,
+    `grep`, `init`, `log`, `ls-files`, `ls-remote`, `ls-tree`, `merge`, `merge-base`,
+    `mv`, `name-rev`, `pull`, `push`, `rebase`, `reflog`, `remote`, `reset`, `restore`,
+    `rev-list`, `rev-parse`, `revert`, `rm`, `shortlog`, `show`, `show-ref`, `stash`,
+    `status`, `switch`, `tag` or `worktree`. So `config`, `bisect`, `submodule`,
+    `archive`, an alias and an unknown subcommand are hits;
+  - a word before `--` is a long option whose name, before a `=`, is `--exec`,
+    `--config`, `--template`, `--upload-pack`, `--receive-pack` or
+    `--open-files-in-pager`, or a prefix of one of them with at least one letter;
+  - a short cluster has an `x` for `rebase`, an `O` for `grep`, or a `c` or `u` for
+    `clone`. We ran `git grep -nO…`, `git clone -qu …`, `git clone --upl=…`,
+    `git clone --template=…` and `git rebase -fx …`, and each ran the other program;
+  - the line can make an option.
 
 **5c. `sudo` without a readable command (SMA-1015, part 1).** A line is a hit when
 `sudo` or `doas` is itself a program of the line. This is the case for `sudo -s`,
@@ -248,23 +302,33 @@ guards are on.
 **5d. The startup file of bash (SMA-1015, part 2).** A line with the program `unset`
 is a hit. So is a line whose text, without quote characters, has `/dev/tcp/` or
 `/dev/udp/`. `unset` can remove `SHLVL`, and it can also remove a variable that a
-program depends on, so it follows rule 5a. `BashTool` clears the environment and gives
-no `SSH_CLIENT`, so the second form of the issue needs one of these words.
+program depends on, so it follows rule 5a. `BashTool` clears the environment and by
+default gives no `SSH_CLIENT`. A host that adds `SSH_CLIENT` to the environment
+allowlist opens this path again. This is a named limit.
 
 **5e. `cmd.exe` (SMA-1003).** The Windows backend runs `cmd /C` with
 `Command::arg`, which changes each `"` in the line to `\"`. `cmd.exe` then counts the
-quotes in a different way from sh. Add a pure function `cmd_reads_differently(text)`.
-It is compiled and tested on each platform. `resolve_for_allow` uses it only when
-`cfg!(windows)`. It is a hit when:
+quotes in a different way from sh. Put the check in an inner function that takes the
+platform as a parameter. The public function gives it the platform of the host. So the
+tests can check the Windows rules on each host. On Windows, a line is a hit when:
 
-- the text has one of `'`, `"`, `^`, `%`, `!`, a carriage return or a newline; or
-- the first word of a segment has a `\`; or
-- a program, compared without case and without `.exe`, `.cmd`, `.bat` or `.com`, is
-  `cmd`, `start`, `call`, `if`, `for`, `forfiles`, `powershell`, `pwsh` or `wmic`.
+- the text has one of `'`, `"`, `\`, `^`, `%`, `!`, a carriage return or a newline; or
+- it has an assignment word, also for a name on the safe list. `cmd.exe` ends a command
+  name at `=`, so `CI=1 echo y` runs `CI`, which can be a file `CI.bat`; or
+- a program is `cmd`, `start`, `call`, `if`, `for`, `forfiles`, `powershell`, `pwsh`
+  or `wmic`.
 
-Without these characters, sh and `cmd.exe` split a line at the same `&` and `|`. So
-`echo ok && dir` still matches. A host that runs on Windows with a Linux backend also
-gets this rule. That is only an extra question, never a missed one.
+The `\` is in the list because `cmd.exe` does not read it as an escape. In
+`dir C:\& del x`, sh sees one command, and `cmd.exe` runs `del x`.
+
+So on Windows each line with a quote or a `\` asks, for example `git commit -m "x"` and
+`type src\a.rs`. `echo ok && dir` and `type src/a.rs` still match. The book and the
+upgrade notes say this. A Windows host with a Linux backend also gets the rule, which is
+only an extra question. A Linux host with a custom backend that runs `cmd.exe` does not
+get the rule. This is a named limit.
+
+We did not run `cmd.exe` for this spec, because no Windows host was available. The
+Windows CI job runs a differential test (see "Tests").
 
 ## Documentation
 
@@ -274,7 +338,8 @@ gets this rule. That is only an extra question, never a missed one.
   limits that this spec names.
 - Limits to add: `git` hooks and the repository configuration run commands under a rule
   for `git`; programs with a command option that are not on the list (`tar`, `rsync`,
-  `sed`, `awk`, `vim`, `man`); interpreters and build tools; `sh -c '"$@"' _ rm x` for
+  `sed`, `awk`, `vim`, `man`, `rg --pre`, `sort --compress-program`,
+  `split --filter`); interpreters and build tools; `sh -c '"$@"' _ rm x` for
   deny rules; `${NAME}` in an `env -S` value; the mixed comment case.
 - Rustdoc of each changed public item, and of `BashToolBuilder::allow_commands`, whose
   text on `sudo -s` is not true any more.
@@ -287,29 +352,49 @@ gets this rule. That is only an extra question, never a missed one.
 
 No hand bump of a version. This follows the SMA-971 and SMA-977 precedent: core and
 tools are released, and release-plz bumps them and the facade. The new public function
-is additive.
+is additive. The behaviour is not: a headless agent that runs `sudo` today is denied
+after a patch update. The upgrade notes start with this point.
 
 ## Tests
 
 - **Baseline oracle.** For a fixed corpus and for generated lines, each program that
   the baseline matcher gives is still in `command_names`. Each line for which the
   baseline allow check gives `None` still gives `None`. Record the baseline results in
-  a fixture that is made from `2e96b046` before the first code change.
+  a fixture that is made from `2e96b046` before the first code change. The fixture gets
+  an `eol=lf` rule in `.gitattributes`.
 - **Shell options against real shells.** For generated option orders, run the line
   with a canary payload in each installed shell. When the canary file exists,
   `command_names` has the canary program.
 - **`env -S` against the real `env`.** For generated values, compare the exact splitter
-  with the arguments that `env -S` gives to a program that prints them. Skip a value
-  for which `env` gives an error, and skip the test when `env` has no `-S`.
-- **Allow differential test.** Add a seeded line for each row of 5a to 5d that can run a
-  canary. The network forms get unit tests only.
+  with the arguments that `env -S` gives to a program that prints them. This is a
+  unix-only unit test in the crate, because the splitter is private. Skip a value with
+  `${NAME}`, skip a value for which `env` gives an error, and skip the test when `env`
+  has no `-S`.
+- **Allow differential test.** Add a seeded line for each row of 5a and 5b that can run a
+  canary. `Needs` gets a new case for a program that a host can lack, such as `git` or
+  `busybox`. Rules 5c and 5d get unit tests only. A test must never start `sudo`: on a
+  CI host without a password it would run as root.
+- **`cmd.exe` differential test.** A Windows-only test runs lines with `cmd /C` through
+  the same spawn form as the host backend. When the canary file exists, the allow check
+  gives `None`. The corpus has `&`, `|`, `&&`, `||` and `^` in single quotes, a `\`
+  before `&`, and the `CI.bat` line.
 - Unit tests for each table row and each acceptance criterion in the eight issues,
   each with a near form that must still match, for example `find . -name '*.rs'`,
   `git commit -m x`, `git push -u origin x`, `TZ=UTC date`, `make CC=gcc`.
-- Tests that now have another result, and that change on purpose: `FOO=1 echo x` and
-  `echo a; FOO=1` in `permission.rs`, `FOO=1 make` in `unread_scan.rs`, the
-  `echo ok; FOO=1` row in `exec_backend.rs`, and the tests that permit `sudo -s` with
-  an allow list entry `sudo`. No other expectation of an existing test changes.
+- Tests that now have another result, and that change on purpose:
+  - `FOO=1 echo x` and `echo a; FOO=1` in `permission.rs`; the `echo ok; FOO=1` and
+    `sudo -s` rows in `exec_backend.rs`; other tests that permit `sudo -s` with an allow
+    entry `sudo`;
+  - `guard_does_not_read_a_quoted_payload_in_a_split_value`, which pins the SMA-999 gap;
+  - the counts of the generated split test and of the wrapper oracle. Review each moved
+    line, as those tests say, and write the reason in the commit message;
+  - on Windows only: tests that expect a match through the public path for a line with a
+    quote, a `\` or a newline. They are in `command_match.rs`, `permission.rs` and
+    `exec_backend.rs`. Tests of sh behaviour call the inner function with "not Windows".
+    Tests of the public path keep these rows for other hosts, and get Windows rows.
+
+  No other expectation of an existing test changes. `test (windows-latest, stable)` is a
+  required gate, so check the Windows rows in CI before the review loop starts.
 - Guard tests: `Ask` with and without a handler, in `Bypass`, with
   `without_default_guards()`, and in the four copies of the context.
 - Linear-time tests: many shell words with many options, many nested `-S` values, and
