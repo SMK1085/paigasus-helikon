@@ -2497,6 +2497,37 @@ mod tests {
         assert!(!DenyRule::bash_command("rm").matches("Bash", &cmd("sudo --S 'rm x'")));
     }
 
+    /// macOS `env` reads `--unset` as `-u` with the joined value `nset`, so the
+    /// next word is not the value. GNU `env` takes the next word. Each of the
+    /// first lines ran its program on macOS, with `echo` in the place of `rm`.
+    #[test]
+    fn guard_and_deny_read_the_long_unset_option_in_two_ways() {
+        for line in [
+            "env --unset rm -rf /",
+            "env --unse rm -rf /",
+            "env --uns rm -rf /",
+            "env --un rm -rf /",
+            "env --unset -S 'rm -rf /'",
+            "env --unset -i rm -rf /",
+            "env --unset --unset rm -rf /",
+            "env -S '--unset rm -rf /'",
+            "env -S '-S--unset rm -rf /'",
+            // The GNU reading.
+            "env --unset A rm -rf /",
+            "env --un A rm -rf /",
+            "env --unset -i -S 'rm -rf /'",
+            // `--u` takes the next word in the two programs.
+            "env --u A rm -rf /",
+        ] {
+            assert!(guard_matches(line), "guard: {line:?}");
+            assert!(
+                DenyRule::bash_command("rm").matches("Bash", &cmd(line)),
+                "deny: {line:?}"
+            );
+        }
+        assert!(!DenyRule::bash_command("rm").matches("Bash", &cmd("env --u rm x")));
+    }
+
     #[test]
     fn each_shell_option_form_is_read() {
         for line in [

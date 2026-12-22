@@ -128,9 +128,11 @@ that it has at that point.
   letter, the old form of `-i`. So `env --S 'x'`, `env --S'x'`, `env --iS 'x'`,
   `env -i-S 'x'` and `env -v-S 'x'` run the value. We ran each of them. The exact
   reading also reads these forms. `env --uA x` and `env --u A x` run `x`, and the
-  present reading finds it. GNU `env` gives an error for `--S`. A word that is a long
-  option of GNU `env` keeps only the GNU reading. For example, macOS reads
-  `env --unset x y` as `-u nset` and runs `x`. This is a named limit.
+  present reading finds it. GNU `env` gives an error for `--S`.
+- macOS `env` reads `--unset` and its prefixes `--unse`, `--uns` and `--un` as `-u`
+  with the joined value `nset`, `nse`, `ns` or `n`. So `env --unset x y` runs `x`. GNU
+  `env` takes `x` as the value and runs `y`. The matcher uses both readings, also in a
+  `-S` value. `--u` takes the next word in both programs, so it has one reading.
 - `${NAME}` stays as literal text, as `$NAME` does elsewhere in the matcher. So
   `env -S '${P} x'` gives the program `${P}`. This is a named limit.
 - A part can now hold a space, for example in `env -S "-S 'rm -rf /'"`. So the comment

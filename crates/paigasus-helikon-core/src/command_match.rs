@@ -2163,6 +2163,10 @@ mod resolve_tests {
             // Many shells, each with its own `-c` part.
             format!("env -S \"{}\"", "-a sh -S '-a sh -c rm' ".repeat(n / 2)),
             format!("env {} 'rm x'", "-S '-a \"sh\" -c' ".repeat(n)),
+            // Each `--unset` has two readings.
+            format!("env {}rm -rf /{}", "--unset ".repeat(n), " x".repeat(n)),
+            format!("env -S '{}rm -rf /'", "--unset ".repeat(n)),
+            format!("env {}", "--unset rm ".repeat(n)),
         ];
         for line in &lines {
             let shown = &line[..40];

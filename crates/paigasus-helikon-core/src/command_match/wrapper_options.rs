@@ -278,6 +278,13 @@ pub(super) fn dash_split_value<'a>(wrapper: &str, word: &'a str) -> Option<&'a s
     rest.strip_prefix('S').filter(|_| flags.contains('-'))
 }
 
+/// True for an `env` word that takes the next word in GNU `env`, but not in
+/// macOS `env`: `--unset` and its prefixes, but not `--u`. macOS `env` has no long
+/// options, so it reads `-u` with the joined value `nset`.
+pub(super) fn is_long_unset(wrapper: &str, word: &str) -> bool {
+    wrapper == "env" && matches!(word, "--unset" | "--unse" | "--uns" | "--un")
+}
+
 /// True for the old form of `nice`: `-10`, `--10`, `-+10`, `--+10`.
 fn is_old_nice(word: &str) -> bool {
     let rest = word.strip_prefix("--").or_else(|| word.strip_prefix('-'));

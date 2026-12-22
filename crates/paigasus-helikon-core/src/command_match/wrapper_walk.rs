@@ -10,7 +10,9 @@ use std::collections::{HashMap, HashSet};
 use super::exact_value::{ExactText, ExactValue, PartPlace, Tail};
 use super::shell_options::{is_followed_shell, ShellTexts, TextPlace};
 use super::split_value::split_exact;
-use super::wrapper_options::{dash_split_value, is_duration, parse_option, Takes, ValueRole};
+use super::wrapper_options::{
+    dash_split_value, is_duration, is_long_unset, parse_option, Takes, ValueRole,
+};
 use super::{is_c_word, is_env_assignment, wrapper_name, MAX_REENTRY_DEPTH, SHELLS};
 
 /// The split of an `env -S` value that gives a reading.
@@ -397,14 +399,12 @@ impl Walker<'_> {
 /// state, else the later index. A state of the exact split adds nothing to a
 /// state without it, because the two read the next words in the same way.
 fn push(states: &mut Vec<State>, state: State) {
-    for old in states.iter_mut() {
-        if old.kind == state.kind && old.operand == state.operand && old.name == state.name {
-            if old.exact != state.exact {
-                if old.exact {
-                    *old = state;
-                }
-                return;
-            }
+    let same = states.iter().position(|old| {
+        old.kind == state.kind && old.operand == state.operand && old.name == state.name
+    });
+    if let Some(i) = same {
+        let old = &mut states[i];
+        if old.exact == state.exact {
             if state.main && !old.main {
                 old.wrapper = state.wrapper;
             } else if state.main == old.main {
@@ -413,6 +413,12 @@ fn push(states: &mut Vec<State>, state: State) {
             old.main |= state.main;
             return;
         }
+        if state.exact {
+            return;
+        }
+        // The new state goes to the end. So the states without the exact split
+        // keep the sequence that they have without the exact states.
+        states.remove(i);
     }
     states.push(state);
 }
@@ -594,9 +600,9 @@ fn read_exact(
         let mut value = value;
         let mut parts = split_exact(value);
         // When the two splits give the same parts, the states without the exact
-        // split have read them. But they do not read a `-` as an option letter.
+        // split have read them. But they do not read the macOS forms.
         let is_read = outer.is_none()
-            && !parts.iter().any(|p| has_dash_letter(p))
+            && !parts.iter().any(|p| has_macos_form(p))
             && value
                 .split([' ', '\t'])
                 .filter(|p| !p.is_empty())
@@ -784,6 +790,17 @@ fn step<'a>(
         }
         // Only the exact split reads a `-` as an option letter, so this adds no
         // reading to the other split.
+        // The same is true for the macOS reading of `--unset`.
+        if is_long_unset(wrapper, word) && !in_blanks {
+            push(
+                next,
+                State {
+                    main: false,
+                    exact: true,
+                    ..state
+                },
+            );
+        }
         if let Some(value) = dash_split_value(wrapper, word).filter(|_| !in_blanks) {
             let state = State {
                 exact: true,
@@ -905,10 +922,11 @@ fn innermost_exact_value(mut value: &str) -> &str {
     value
 }
 
-/// True when `part`, or a joined `-S` value in it, has a `-S` that comes after a
-/// `-` as an option letter.
-fn has_dash_letter(part: &str) -> bool {
-    dash_split_value("env", innermost_split_value("env", part)).is_some()
+/// True when `part`, or a joined `-S` value in it, is an option that only the
+/// exact split reads as macOS `env` does.
+fn has_macos_form(part: &str) -> bool {
+    let word = innermost_split_value("env", part);
+    dash_split_value("env", word).is_some() || is_long_unset("env", word)
 }
 
 #[cfg(test)]
@@ -1026,7 +1044,8 @@ mod tests {
         ("env", "-C", &[]),
         ("env", "-u", &[]),
         ("env", "--chdir", &[]),
-        ("env", "--unset", &[]),
+        // macOS `env` reads `-u` with the joined value `nset`, and it runs `v`.
+        ("env", "--unset", &["v"]),
         ("env", "-S", &["v"]),
         ("env", "--split-string", &["v"]),
         ("env", "-a", &["v"]),
