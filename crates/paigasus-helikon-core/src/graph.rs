@@ -147,11 +147,82 @@ where
 
 /// A declared DAG of agents with dependency-gated execution.
 ///
-/// A cancel stops the next child from starting; the run then ends with no
-/// terminal event.
-/// After the last node's terminal event, the agent emits its own `RunCompleted`.
-/// A cancel after that point does not change the result, because no check comes
-/// before it.
+/// **Event order.** The nodes that are ready run at the same time, but their
+/// events do not interleave inside a model response. One node at a time holds the
+/// floor. A node takes the floor with the first event of a model response. It
+/// keeps the floor until the last result of the tool calls of that response. The
+/// events of the other nodes wait in a queue, token deltas included. They come
+/// out when the floor is free. So the live output of a node can wait while
+/// another node holds the floor.
+///
+/// The `AgentUpdated` event of a node is the first event of that node, and it can
+/// also wait. The node then starts before the consumer sees the event. So a
+/// consumer that cancels on `AgentUpdated` does not always stop the node. A
+/// successor starts after the `RunCompleted` of its last predecessor arrives. The
+/// events of each predecessor up to that point come before the events of the
+/// successor.
+///
+/// A graph in a `ParallelAgent` branch, or in a node of another graph, can hold
+/// the outer floor for longer. The inner graph swallows the `RunCompleted` of a
+/// node that ends with text only. The outer floor then stays held until the inner
+/// graph yields its next event. Outside a response, the deltas of two nodes can
+/// still interleave. The agent does not promise one block of events for each
+/// node. The events of a node that come out keep the order of that node.
+///
+/// **Bookkeeping on arrival.** The agent writes `state[<node name>]`, calls the
+/// `OnSubagentStop` hook and starts successors when the events of a node arrive.
+/// It does not wait until the consumer gets those events. For a node that waits
+/// in the queue, all three can come before its events.
+/// `RunResult.last_call_usage` follows the order of the yielded events. It can
+/// name the last call of a different node than before.
+///
+/// A waiting node keeps running. Its tools and handoffs can run before its events
+/// reach the consumer. The node can even end before then, and its successors can
+/// run. A cancel when such an event arrives does not stop the tools of that node.
+/// A host that must stop a tool call uses a `PreToolUse` hook or a permission
+/// rule, not the event stream.
+///
+/// The queue has no size limit. A waiting node and all its descendants can do
+/// their full run while another node holds the floor. All their events then wait
+/// in memory, token deltas included.
+///
+/// **Synthetic results.** A node can end with a tool call that has no result. The
+/// agent then yields a synthetic `ToolOutputItem` with the cancel text for each
+/// open call, directly after the events of the node. This also happens with no
+/// cancel. Examples are an `OnHandoff` deny, `MaxHandoffsExceeded`, the depth
+/// limit and an unknown handoff target.
+///
+/// **Stream polling.** All nodes run in the one task that polls the stream of the
+/// `GraphAgent`. A host must not make the progress of a tool wait for a stream
+/// event of a sibling node. After 64 events in a row with no output, the agent
+/// gives control back to the executor once. Then it checks the cancel token.
+///
+/// **Cancel.** After a cancel, no node starts. If the `run` call of a node is
+/// not ready, the agent drops it. The stream can still hold the `AgentUpdated`
+/// of that node. The agent does not wait for nodes that are not ready. It
+/// takes the events that are ready at once, at most 4096 from the node streams.
+/// Then it yields the queued events and closes each open round with synthetic results.
+///
+/// After a cancel, the stream holds no `TokenDelta`, `ReasoningDelta` or
+/// `ToolCallDelta`, also not for the node that holds the floor. The finished
+/// messages hold the same text. `TokioRunner` takes at most 4096 events of this
+/// flush and loses the rest.
+///
+/// A cancel can skip `OnSubagentStop`. The hook that the cancel interrupts is not
+/// called again. A hook that had not started fires after the flush, if the host
+/// still polls the stream. These later hooks do not race the cancel token. So a
+/// hook that never returns can hold a direct caller of `run`. `TokioRunner`
+/// drops a stream that is not ready.
+///
+/// **Terminal event after a cancel.** The agent gives no terminal event if the
+/// cancel stopped a node from starting, or cut a node before its terminal event.
+/// It also gives none if a successor still waits to start. Else it ends as with
+/// no cancel in two cases. In the first case, each node stream ended before the
+/// end of the flush. In the second case, each started node gave
+/// `RunCompleted`, and no node failed. It then yields the aggregate `RunFailed`, or the synthesized message
+/// and `RunCompleted`. In all other cases there is no terminal event. So a cancel
+/// after the last node's `RunCompleted` does not change the result, if no node
+/// failed.
 pub struct GraphAgent<Ctx> {
     /// The name of the graph.
     name: String,
@@ -214,6 +285,13 @@ where
     /// names every failed and skipped node. On success, a single synthesized
     /// `MessageOutput` carries the sink output(s) — verbatim for one sink,
     /// deterministic JSON `{sink: text}` for more than one.
+    ///
+    /// The nodes run at the same time, but the tool round of each node stays
+    /// together in the stream. So the events of a node, its `AgentUpdated`
+    /// included, can wait. A cancel flushes the waiting events, without the
+    /// deltas, and no further node starts. The documentation of `GraphAgent`
+    /// gives the full rules for the event order, the cancel and the terminal
+    /// event.
     async fn run(
         &self,
         ctx: RunContext<Ctx>,

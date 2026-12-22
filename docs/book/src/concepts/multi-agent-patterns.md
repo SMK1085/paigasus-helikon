@@ -303,8 +303,6 @@ A cancel stops the swarm from starting the next member.
 
 ## GraphAgent — a declared DAG
 
-A cancel stops the graph from starting the next node.
-
 `GraphAgent<Ctx>` runs a declared directed acyclic graph of agents: nodes are
 agents, edges are dependencies, and a node runs only once **all** of its
 predecessors have completed. Ready nodes are scheduled and polled
@@ -326,6 +324,23 @@ transitive descendants as skipped (independent branches still run to
 completion), then one aggregate `RunFailed` names both the failed and the
 skipped nodes. No new `AgentEvent` variant is added for a skip — it's
 surfaced only in that aggregate error.
+
+**Event order** follows the rule of `ParallelAgent`. The event stream keeps the
+tool round of each node together. The events of the other nodes wait, token
+deltas and `AgentUpdated` included. So a consumer that cancels on
+`AgentUpdated` does not always stop that node. A successor can start, and
+`state[key]` can be set, before the consumer sees the events of a node. A node
+that ends with an open tool call gets a synthetic result in the stream. The
+queue has no size limit. A host must not make tool progress wait on a stream
+event of a sibling node, because all nodes run in one task.
+
+**Cancel.** After a cancel, no node starts. The graph does not wait for nodes
+that are not ready. It yields the queued events and closes each open round. It
+yields no more token, reasoning or tool call deltas, but the finished messages
+hold the same text. `TokioRunner` takes a limited number of events of this
+flush. A cancel can skip `OnSubagentStop`. The graph ends with no terminal
+event if the cancel cut a node or a successor still waits to start. A cancel after the last
+node completed does not change the result, if no node failed.
 
 ```rust
 use paigasus_helikon::core::GraphAgent;
