@@ -8,6 +8,7 @@
 
 use std::collections::HashSet;
 
+use super::cmd_exe::is_git_dir;
 use super::{
     c_payload, is_env_assignment, segment_readings, without_quote_chars, Platform, SegmentReading,
     MAX_REENTRY_DEPTH,
@@ -229,7 +230,7 @@ fn refuses_at(
             // The shell can make the program of the wrapper from such a word.
             || segment.wrapper_words.iter().any(|w| can_make_an_option(w))
             || has_number_glob(segment.text, segment.program_end)
-            || writes_into_git_dir(segment)
+            || writes_into_git_dir(segment, platform)
             || has_a_refused_program(segment, platform)
             || runs_its_arguments(segment, platform);
         if hit {
@@ -278,12 +279,12 @@ fn has_a_refused_program(segment: &SegmentReading<'_>, platform: Platform) -> bo
 /// component. In a `.git` directory, the line can write a hook or the
 /// configuration. A literal `.git` component counts also when the target has a
 /// `$`, a backtick or a glob.
-fn writes_into_git_dir(segment: &SegmentReading<'_>) -> bool {
+fn writes_into_git_dir(segment: &SegmentReading<'_>, platform: Platform) -> bool {
     segment
         .entries
         .iter()
         .flat_map(|entry| &entry.command.redirects)
-        .any(|r| names_git_dir(&r.target))
+        .any(|r| names_git_dir(&r.target, platform))
 }
 
 /// True when the segment has a program that can run another command from its
@@ -341,7 +342,7 @@ fn runs_its_arguments(segment: &SegmentReading<'_>, platform: Platform) -> bool 
     can_make_an_option(segment.text)
         || find.is_some_and(|word| after(word).iter().any(find_runs))
         || fd.is_some_and(|word| after(word).iter().any(fd_runs))
-        || git_runs_its_arguments(&segment.words, &gits)
+        || git_runs_its_arguments(&segment.words, &gits, platform)
 }
 
 /// True for a word of short options that has one of `letters`.
@@ -402,22 +403,22 @@ fn names_a_short_strategy(word: &str, next: Option<&str>, valued: &[char]) -> bo
 }
 
 /// True when a component of `path` is `.git`, without case. A `\` also ends a
-/// component, because Windows reads it as a `/`.
-fn names_git_dir(path: &str) -> bool {
-    path.split(['/', '\\'])
-        .any(|p| p.eq_ignore_ascii_case(".git"))
+/// component, because Windows reads it as a `/`. On Windows, a component can
+/// also be another spelling of `.git`. See [`is_git_dir`].
+fn names_git_dir(path: &str, platform: Platform) -> bool {
+    path.split(['/', '\\']).any(|p| is_git_dir(p, platform))
 }
 
 /// True when `word` names a path with a `.git` component. The path can be the
 /// word, the text after its first `=`, or the text after its last `:`, as in
 /// `HEAD:.git/x`.
-fn word_names_git_dir(word: &str) -> bool {
+fn word_names_git_dir(word: &str, platform: Platform) -> bool {
     let value = word.split_once('=').map(|(_, value)| value);
     let path = word.rsplit_once(':').map(|(_, path)| path);
     [Some(word), value, path]
         .into_iter()
         .flatten()
-        .any(names_git_dir)
+        .any(|path| names_git_dir(path, platform))
 }
 
 /// True when a `git` at one of the places `gits` in `words` can run another
@@ -426,7 +427,7 @@ fn word_names_git_dir(word: &str) -> bool {
 /// Each place of a global option is read once, and the words after a subcommand
 /// are read once for each rule. So the work stays linear when the walk gives
 /// many `git` programs for one segment.
-fn git_runs_its_arguments(words: &[String], gits: &[usize]) -> bool {
+fn git_runs_its_arguments(words: &[String], gits: &[usize], platform: Platform) -> bool {
     let Some(&first) = gits.iter().min() else {
         return false;
     };
@@ -435,7 +436,9 @@ fn git_runs_its_arguments(words: &[String], gits: &[usize]) -> bool {
     let mut rest = words.iter().enumerate().skip(first + 1);
     // In a `.git` directory, `git` can write a hook.
     if rest.any(|(i, w)| {
-        is_git_runner_option(w) || word_names_git_dir(w) || names_a_long_strategy(w, next(i))
+        is_git_runner_option(w)
+            || word_names_git_dir(w, platform)
+            || names_a_long_strategy(w, next(i))
     }) {
         return true;
     }

@@ -15,6 +15,7 @@ const CORPUS: &[&str] = &[
     "echo ' & echo x>c & '",
     "echo ' | echo x>c '",
     "echo ' && echo x>c '",
+    "echo ' >c '",
     "nosuchprogram ' || echo x>c '",
     "echo '^' & echo x>c & '",
     r"echo C:\& echo x>c",

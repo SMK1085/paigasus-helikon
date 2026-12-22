@@ -1369,7 +1369,14 @@ mod tests {
     #[test]
     fn program_rules_read_clobber_and_ampersand_redirects() {
         let echo = AllowRule::bash_command("echo");
-        assert!(echo.matches("Bash", &cmd("echo x >|out.txt")));
+        // On Windows, `>|` is refused (SMA-1003).
+        if cfg!(not(windows)) {
+            assert!(echo.matches("Bash", &cmd("echo x >|out.txt")));
+        }
+        if cfg!(windows) {
+            assert!(!echo.matches("Bash", &cmd("echo x >|out.txt")));
+            assert!(echo.matches("Bash", &cmd("echo x >out.txt 2>&1")));
+        }
         assert!(!echo.matches("Bash", &cmd("echo \\>& cat")));
         let rm = DenyRule::bash_command("rm");
         assert!(!rm.matches("Bash", &cmd("echo x >|rm")));

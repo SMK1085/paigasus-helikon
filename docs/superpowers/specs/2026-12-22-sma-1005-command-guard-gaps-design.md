@@ -485,6 +485,33 @@ tests can check the Windows rules on each host. On Windows, a line is a hit when
 The `\` is in the list because `cmd.exe` does not read it as an escape. In
 `dir C:\& del x`, sh sees one command, and `cmd.exe` runs `del x`.
 
+On Windows, these are also hits:
+
+- a program `set`, `setx` or `path`. Each of them changes a variable, as an assignment
+  does, and `path` changes `PATH`. `set PATH=.&& git status` has no assignment word for sh;
+- the redirect forms `>|` and `<>`, and a `>&` or `<&` without a digit directly after it,
+  in the original line. sh reads the word after `>&` as a file or a descriptor. So
+  `2>&1` is permitted, and `echo x >& del y` is a hit;
+- a `.git` component of 5d or of the `git` rule in another spelling. Each component is cut
+  at its first `:`, each `.` and blank at its end is removed, and it is compared with
+  `.git` without case. A component that starts with `git~`, without case, is a hit too.
+  So `.git./x`, `git~1/x` and `.git::$INDEX_ALLOCATION/x` are hits. `.github`,
+  `.gitignore`, `x.git` and `git` are not hits. A branch or a file such as `git~1` asks
+  without need.
+
+`cmd.exe` also reads `&>f` as `&` and then `>f`, so `echo x &>f del y` runs `del y`. The
+dash readings already give the program `del`.
+
+These rules for `set`, the redirect forms and the `.git` spellings, and the statements
+about `cmd.exe` and NTFS in them, come from the documentation of Windows and from reading.
+They do not come from a run.
+
+A named limit: `cmd.exe` ends a command name at `,` and `;`, and it removes an `@` before
+a command. sh does not. So the check gives the one program `@cmd` for `@cmd /c del x`,
+`@del` for `@del x`, `@start` for `@start x`, `start,x` for `start,x` and `git,-c,a=b,log`
+for `git,-c,a=b,log`. An allow rule compares the exact name, so only a list that has such
+a name permits the line. For `echo;del x`, the check gives `echo` and `del`.
+
 So on Windows each line with a quote or a `\` asks, for example `git commit -m "x"` and
 `type src\a.rs`. `echo ok && dir` and `type src/a.rs` still match. The book and the
 upgrade notes say this. A Windows host with a Linux backend also gets the rule, which is

@@ -74,10 +74,48 @@ const CMD_RUNNERS: &[&str] = &[
     "wmic",
 ];
 
-/// True when `line` has a character that `cmd.exe` reads in another way than sh.
-/// `line` is the full line, before a reading removes a comment or joins lines.
+/// The programs of Windows that change a variable, as an assignment does.
+/// `path` changes `PATH`.
+const CMD_SETTERS: &[&str] = &["set", "setx", "path"];
+
+/// True when `line` has a character or a redirect form that `cmd.exe` can read
+/// in another way than sh. `line` is the full line, before a reading removes a
+/// comment or joins lines.
 pub(super) fn reads_the_text_in_another_way(line: &str, platform: Platform) -> bool {
-    platform == Platform::Windows && line.contains(UNSHARED_CHARS)
+    platform == Platform::Windows && (line.contains(UNSHARED_CHARS) || has_unshared_redirect(line))
+}
+
+/// True when `line` has `>|`, `<>`, or a `>&` or `<&` without a digit directly
+/// after it. So `2>&1` is permitted. sh reads the word after `>&` as a file or a
+/// descriptor, and the text after `>|` as a file. It is not known that `cmd.exe`
+/// does the same.
+fn has_unshared_redirect(line: &str) -> bool {
+    let copy_without_a_digit = |operator: &str| {
+        line.match_indices(operator)
+            .any(|(at, _)| !line[at + operator.len()..].starts_with(|c: char| c.is_ascii_digit()))
+    };
+    line.contains(">|")
+        || line.contains("<>")
+        || copy_without_a_digit(">&")
+        || copy_without_a_digit("<&")
+}
+
+/// True when Windows can read the path component `component` as `.git`.
+///
+/// NTFS reads the text after a `:` as the name of a stream, so `.git::$DATA` is
+/// `.git`. Windows removes each `.` and each blank at the end of a name. `git~1`
+/// can be the short name of `.git`. On each other platform, only `.git` itself
+/// counts. Case does not count on a platform.
+pub(super) fn is_git_dir(component: &str, platform: Platform) -> bool {
+    if platform == Platform::Other {
+        return component.eq_ignore_ascii_case(".git");
+    }
+    let name = component.split(':').next().unwrap_or(component);
+    name.trim_end_matches(['.', ' ', '\t'])
+        .eq_ignore_ascii_case(".git")
+        || name
+            .get(.."git~".len())
+            .is_some_and(|start| start.eq_ignore_ascii_case("git~"))
 }
 
 /// True when the program or wrapper `name` can run a command that the allow
@@ -98,12 +136,52 @@ pub(super) fn hides_a_command(name: &str, platform: Platform) -> bool {
         || COMMAND_HIDERS.contains(&name)
         || (name != base && (SHELLS.contains(&base) || COMMAND_HIDERS.contains(&base)))
         || (platform == Platform::Windows
-            && (CMD_RUNNERS.contains(&base) || (name != base && is_wrapper(base))))
+            && (CMD_RUNNERS.contains(&base)
+                || CMD_SETTERS.contains(&base)
+                || (name != base && is_wrapper(base))))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_git_dir_component_on_each_platform() {
+        for component in [
+            ".git",
+            ".GIT",
+            ".git.",
+            ".git ..",
+            ".GIT . ",
+            ".git\t",
+            ".git::$INDEX_ALLOCATION",
+            ".git:stream",
+            ".git. :x",
+            "git~1",
+            "GIT~12",
+        ] {
+            assert!(is_git_dir(component, Platform::Windows), "{component:?}");
+            assert_eq!(
+                is_git_dir(component, Platform::Other),
+                component.eq_ignore_ascii_case(".git"),
+                "{component:?}"
+            );
+        }
+        for component in [
+            ".github",
+            ".gitignore",
+            "x.git",
+            "r.git.",
+            "git",
+            "git.",
+            ". git",
+            "https:",
+            "x:.git",
+            "",
+        ] {
+            assert!(!is_git_dir(component, Platform::Windows), "{component:?}");
+        }
+    }
 
     #[test]
     fn the_program_name_on_each_platform() {

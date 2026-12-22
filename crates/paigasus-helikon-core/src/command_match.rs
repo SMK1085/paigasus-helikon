@@ -479,7 +479,12 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 /// - for a line with an assignment word, also for a safe name, as in
 ///   `CI=1 echo y`, because `cmd.exe` ends a command name at `=`;
 /// - for the programs `cmd`, `start`, `call`, `if`, `for`, `forfiles`,
-///   `powershell`, `pwsh` and `wmic`.
+///   `powershell`, `pwsh` and `wmic`;
+/// - for the programs `set`, `setx` and `path`, which change a variable;
+/// - for a line with `>|` or `<>`, or with a `>&` or `<&` without a digit
+///   directly after it. `2>&1` is permitted;
+/// - for a `.git` component in another spelling, in a redirect or in a word of
+///   `git`, such as `.git./x`, `git~1/x` or `.git::$INDEX_ALLOCATION/x`.
 ///
 /// On Windows, the function compares a program name without its path, without
 /// case and without `.exe`, `.cmd`, `.bat` or `.com`. So `Git.exe -c a=b log`
@@ -2869,6 +2874,91 @@ mod resolve_tests {
             programs("echo;del x"),
             Some(vec!["echo".into(), "del".into()])
         );
+    }
+
+    #[test]
+    fn the_windows_spellings_of_git_dir_and_set_for_cmd_exe() {
+        let win = |l: &str| resolve_for_allow_on(l, Platform::Windows);
+        let other = |l: &str| resolve_for_allow_on(l, Platform::Other);
+        // Windows can read each of these as `.git`.
+        for line in [
+            "echo x >.git./hooks/x",
+            "echo x >.git../hooks/x",
+            "echo x >git~1/hooks/x",
+            "echo x >GIT~2/hooks/x",
+            "echo x >.git::$INDEX_ALLOCATION/hooks/x",
+            "echo x >a/.Git:s/x",
+            "echo x >>.git./x",
+            "git add .git./x",
+            "git diff --no-index a b=git~1/x",
+            "git show HEAD:.git./x",
+        ] {
+            assert!(win(line).is_none(), "{line:?}");
+        }
+        for line in [
+            "echo x >.github/x",
+            "echo x >.gitignore",
+            "echo x >x.git",
+            "echo x >git",
+            "git clone https://h/r.git",
+            "git diff HEAD~1",
+            "git status",
+        ] {
+            assert!(win(line).is_some(), "{line:?}");
+        }
+        // On another platform, the `.git` test keeps its result.
+        for line in ["echo x >.git./hooks/x", "echo x >git~1/hooks/x"] {
+            assert!(other(line).is_some(), "{line:?}");
+        }
+
+        // `set`, `setx` and `path` change a variable.
+        for line in [
+            "set",
+            "set PATH=.&& git status",
+            "SET x",
+            "setx PATH x",
+            "Setx.exe PATH x",
+            "path .&& git status",
+            "PATH x",
+            "echo a && set x",
+        ] {
+            assert!(win(line).is_none(), "{line:?}");
+        }
+        assert!(win("echo set setx path").is_some());
+        for line in ["set x", "setx PATH x", "path x"] {
+            assert!(other(line).is_some(), "{line:?}");
+        }
+
+        // The redirect forms that `cmd.exe` can read in another way.
+        for line in [
+            "echo x >&del",
+            "echo x >& del y",
+            "echo x >&-",
+            "echo x >&",
+            "echo x <&del",
+            "echo x <& 0",
+            "echo x >|del y",
+            "echo x 2>| f",
+            "cat <>f",
+            "echo x >&2 >&f",
+        ] {
+            assert!(win(line).is_none(), "{line:?}");
+        }
+        for line in ["echo x 2>&1", "echo x >&2", "cat <&0", "echo x 2>&1 | sort"] {
+            assert!(win(line).is_some(), "{line:?}");
+        }
+        for line in ["echo x >& del y", "echo x >|del y", "cat <>f"] {
+            assert!(other(line).is_some(), "{line:?}");
+        }
+        // `cmd.exe` reads `&>` as `&` and then `>`.
+        for line in ["echo x &>f del y", "echo x &>>f del y", "echo x &> f del y"] {
+            let got = win(line);
+            assert!(
+                got.as_ref()
+                    .is_none_or(|c| c.iter().any(|c| c.program == "del")),
+                "{line:?}: {got:?}"
+            );
+        }
     }
 
     #[test]
