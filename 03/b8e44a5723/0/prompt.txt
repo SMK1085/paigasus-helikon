@@ -1,0 +1,1 @@
+gather all linear issues regarding the command guards, run them through the feature pipeline as one

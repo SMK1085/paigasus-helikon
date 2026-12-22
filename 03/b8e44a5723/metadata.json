@@ -1,0 +1,16 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "03b8e44a5723",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1005-command-guard-gaps",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-22-sma-1005-command-guard-gaps-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/03/b8e44a5723/0/metadata.json",
+      "prompt": "/03/b8e44a5723/0/prompt.txt"
+    }
+  ]
+}
