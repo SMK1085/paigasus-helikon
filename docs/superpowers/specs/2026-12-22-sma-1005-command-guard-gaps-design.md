@@ -565,9 +565,10 @@ Windows CI job runs a differential test (see "Tests").
   `cmd.exe` looks for a program in the current directory first; programs with a command option that are not on the list (`tar`, `rsync`,
   `sed`, `awk`, `vim`, `man`, `rg --pre`, `sort --compress-program`,
   `split --filter`); interpreters and build tools; `sh -c '"$@"' _ rm x` for
-  deny rules; `${NAME}` in an `env -S` value; the mixed comment case; each `<&` redirect
-  for deny rules and guards. They do not read such a line correctly, as in `<&1 rm -rf /` and
-  `rm -rf <&0 /`. This is an old gap.
+  deny rules; `${NAME}` in an `env -S` value; the mixed comment case; a `<&` redirect.
+  A deny rule and a guard can miss a command on such a line. A deny rule for `rm` and the
+  destructive guard miss `<&1 rm -rf /`. The destructive guard also misses `rm -rf <&0 /`,
+  but a deny rule for `rm` matches it. This is an old gap.
 - Rustdoc of each changed public item, and of `BashToolBuilder::allow_commands`, whose
   text on `sudo -s` is not true any more.
 - `crates/paigasus-helikon-tools/README.md`, "Safety". Check the core and facade

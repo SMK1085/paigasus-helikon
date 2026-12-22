@@ -401,7 +401,7 @@ The v1 Bash guard and deny-matching are pragmatic, not based on a full POSIX she
 - **bash can read a startup file without `unset`.** bash 5.3 from Homebrew can read `.bashrc` when its stdin is a socket or `SSH_CLIENT` is set. The host backend gives a null stdin.
 - **A deny rule and a guard do not read `"$@"`.** A rule for `rm` does not match `sh -c '"$@"' _ rm x`.
 - **A deny rule and a guard do not read the syntax of `cmd.exe`.** A rule for `del` does not match `echo ' & del x & '`.
-- **A deny rule and a guard do not read a line with `<&` correctly.** They do not match `<&1 rm -rf /` or `rm -rf <&0 /`.
+- **A deny rule and a guard can miss a command on a line with a `<&` redirect.** A deny rule for `rm` and the destructive guard miss `<&1 rm -rf /`. The destructive guard also misses `rm -rf <&0 /`, but a deny rule for `rm` matches it.
 - **Names with a path** are not matched by a rule for the plain name. A rule for `sudo` does not match `/usr/bin/sudo`.
 - **A `${NAME}` in an `env -S` value stays as text.** So the matcher does not know the program in `env -S '${P} x'`. A `-S` value nested more than three levels deep is not split again.
 - **An unknown wrapper option gives extra possible programs.** So a deny rule can match without need: a rule for `rm` matches `sudo -h host rm`. A `BashTool` allow list then also needs each possible program: for `nice --x y rm`, it needs `nice`, `y` and `rm`. The list refuses each line in which `sudo` or `doas` is a possible program. An empty word has the same effect: `nice '' -n 5 rm` also gives the program `-n`.
