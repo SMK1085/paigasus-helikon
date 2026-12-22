@@ -1,0 +1,46 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "248122375e18",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1005-command-guard-gaps",
+  "checkpoints_count": 3,
+  "files_touched": null,
+  "sessions": [
+    {
+      "metadata": "/24/8122375e18/0/metadata.json",
+      "transcript": "/24/8122375e18/0/full.jsonl",
+      "compact_transcript": "/24/8122375e18/0/transcript.jsonl",
+      "content_hash": "/24/8122375e18/0/content_hash.txt",
+      "prompt": "/24/8122375e18/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 16530,
+    "cache_read_tokens": 2357447,
+    "output_tokens": 6431,
+    "api_call_count": 9,
+    "subagent_tokens": {
+      "input_tokens": 46,
+      "cache_creation_tokens": 223686,
+      "cache_read_tokens": 2403927,
+      "output_tokens": 24962,
+      "api_call_count": 23
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 253,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 6,
+      "credentialed_uri": 0,
+      "entropy": 247,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
