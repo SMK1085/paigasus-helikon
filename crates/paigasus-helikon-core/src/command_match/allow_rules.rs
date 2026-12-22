@@ -947,6 +947,7 @@ mod tests {
             "\"\\\\$x\"",
             "{0} {a,b}",
             "{a},a}",
+            "{},a",
             "{a},a'}'",
             "{a},a\\}",
             "{a}..}",
@@ -1215,6 +1216,9 @@ mod tests {
             "git init -q",
             "git merge -mfixes x",
             "git merge -Fsome x",
+            "git merge -Ss b",
+            "git log {a} b,c}",
+            "git log @{-1}..HEAD",
             "git commit --signoff -m x",
             "git diff --staged",
             "git reset --soft HEAD~1",
@@ -1305,9 +1309,61 @@ mod tests {
         }
     }
 
+    /// The names are written here, so that a name that leaves [`RUNNERS`] is
+    /// found.
     #[test]
     fn each_runner_is_refused() {
-        for program in RUNNERS {
+        let runners = [
+            "xargs",
+            "parallel",
+            "watch",
+            "entr",
+            "script",
+            "expect",
+            "flock",
+            "setsid",
+            "chroot",
+            "unshare",
+            "nsenter",
+            "ionice",
+            "taskset",
+            "chrt",
+            "setarch",
+            "strace",
+            "ltrace",
+            "caffeinate",
+            "systemd-run",
+            "start-stop-daemon",
+            "at",
+            "batch",
+            "crontab",
+            "ssh",
+            "gxargs",
+            "arch",
+            "prlimit",
+            "setpriv",
+            "numactl",
+            "tmux",
+            "screen",
+            "fakeroot",
+            "su",
+            "pkexec",
+            "run0",
+            "runuser",
+            "busybox",
+            "toybox",
+            "zsh",
+            "ksh",
+            "mksh",
+            "ash",
+            "rbash",
+            "csh",
+            "tcsh",
+            "fish",
+            "pwsh",
+            "powershell",
+        ];
+        for program in runners {
             assert!(!some(&format!("{program} x")), "{program:?}");
         }
     }
@@ -1324,6 +1380,15 @@ mod tests {
             "timeout -C git status git -n fd log",
             // Only the `-x` after the first `fd` of the segment is a hit.
             "nice -ufd fd -x nice -S fd",
+            // The same for the first `find`.
+            "nice -ufind find -exec nice -S find",
+            // Only a word after the first `git` is a hit.
+            "timeout -C git log --output=x git log",
+            // Only the words after the first place of a subcommand have the
+            // short option, `--se` or `--bare`.
+            "timeout -C git rebase -x git rebase",
+            "timeout -C git init --se=g git init",
+            "timeout -C git init --bare git init",
         ] {
             assert!(!some(line), "{line:?}");
         }

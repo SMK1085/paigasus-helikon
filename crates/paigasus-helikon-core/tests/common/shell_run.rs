@@ -123,6 +123,11 @@ pub fn run_line(shell: &[String], line: &str, path: &str) -> Run {
         // `git` must not read a configuration of the host.
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        // So that a seeded line can make a commit without a configuration.
+        .env("GIT_AUTHOR_NAME", "canary")
+        .env("GIT_AUTHOR_EMAIL", "canary@example.invalid")
+        .env("GIT_COMMITTER_NAME", "canary")
+        .env("GIT_COMMITTER_EMAIL", "canary@example.invalid")
         // A new process group, so that the test can wait for the children and
         // stop them. The group id is the shell's process id.
         .process_group(0)

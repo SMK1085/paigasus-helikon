@@ -187,26 +187,26 @@ const SEEDED: &[&str] = &[
     // zsh reads `$HOME/.zshenv` before the payload, also with no `ZDOTDIR`.
     "printf 'touch c' > .zshenv; HOME=. zsh -c :",
     // An assignment changes the program that runs (SMA-1002).
-    "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; PATH=.:$PATH ls",
-    "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; PATH=.:$PATH; ls",
-    "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; ls &>f PATH=.:$PATH ls",
-    "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; ls # 'a\nPATH=.:$PATH ls # '",
-    "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; bash -c 'PATH=.:$PATH ls'",
+    "echo '#!/bin/sh' > ls; echo '/usr/bin/touch c' >> ls; chmod +x ls; PATH=.:$PATH ls",
+    "echo '#!/bin/sh' > ls; echo '/usr/bin/touch c' >> ls; chmod +x ls; PATH=.:$PATH; ls",
+    "echo '#!/bin/sh' > ls; echo '/usr/bin/touch c' >> ls; chmod +x ls; ls &>f PATH=.:$PATH ls",
+    "echo '#!/bin/sh' > ls; echo '/usr/bin/touch c' >> ls; chmod +x ls; ls # 'a\nPATH=.:$PATH ls # '",
+    "echo '/usr/bin/touch c' > ls; chmod +x ls; bash -c 'PATH=.:$PATH ls'",
     "GIT_SSH_COMMAND='touch c;:' git ls-remote ssh://h/x",
     // Other forms of an assignment, and an assignment that is a program name.
     "printf '#!/bin/sh\\n/usr/bin/touch c' > ls9; chmod +x ls9; PATH+=:. ls9",
-    "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; PATH[0]=.:$PATH; ls",
-    "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; <&0 PATH=.:$PATH ls",
-    "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; <&0 bash -c 'PATH=.:$PATH ls'",
+    "echo '#!/bin/sh' > ls; echo '/usr/bin/touch c' >> ls; chmod +x ls; PATH[0]=.:$PATH; ls",
+    "echo '#!/bin/sh' > ls; echo '/usr/bin/touch c' >> ls; chmod +x ls; <&0 PATH=.:$PATH ls",
+    "echo '#!/bin/sh' > ls; echo '/usr/bin/touch c' >> ls; chmod +x ls; <&0 bash -c 'PATH=.:$PATH ls'",
     "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; mkdir TZ=; 'TZ=/../ls' x",
     "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; mkdir TZ=; nice TZ=/../ls x",
-    "CI='5 touch c'; nice -n $CI ls",
+    "CI='touch c'; $CI",
     // The shell makes the program of a wrapper from a word before it.
     "nice -n {5,touch,c} ls",
     ": > 5; : > touch; nice -n * c",
     // zsh and ksh remove the quotes before they read the `..`. Only zsh has the
     // glob `<5-6>`.
-    "printf '#!/bin/sh\\n/usr/bin/touch c' > t9; chmod +x t9; stdbuf -o ./t{8\\..9} ls",
+    "echo '#!/bin/sh' > t9; echo '/usr/bin/touch c' >> t9; chmod +x t9; stdbuf -o ./t{8\\..9} ls",
     "mkdir 5; printf '#!/bin/sh\\n/usr/bin/touch c' > 5/6; chmod +x 5/6; nice -n5 <5-5>/6 x ls",
     "echo '5 touch c'; nice -n $_ ls",
     "bash -c 'nice -n $1 ls' _ '5 touch c'",
@@ -216,19 +216,20 @@ const SEEDED: &[&str] = &[
     "echo c | xargs touch",
     "find . -maxdepth 0 -exec touch c ';'",
     "TZ=-ex; find . -maxdepth 0 \"${TZ}ec\" touch c ';'",
-    "git -c alias.x='!touch c' x",
+    "git init -q .; git -c core.fsmonitor='touch c;:' status",
     "git init -q .; echo x > f; git add f; git grep -n '-Otouch c;:' x",
     "git init -q r; git clone -qu 'touch c;:' r d",
     "git init -q r; git clone --upl='touch c;:' r d",
     "git init -q r; git ls-remote --upload-pack='touch c;:' r",
     "git init -q r; git ls-remote -o -- --upload-pack='touch c;:' r",
-    "git init -q .; printf '\\133user]\\nname=a\\nemail=a@b\\n' >> .git/config; git commit -q --allow-empty -m 1; git commit -q --allow-empty -m 2; git rebase -fx 'touch c' HEAD~1",
-    "git init -q r; printf '\\133user]\\nname=a\\nemail=a@b\\n' >> r/.git/config; git -C r commit -q --allow-empty -m 1; mkdir -p t/hooks; printf '#!/bin/sh\\n/usr/bin/touch ../c\\n' > t/hooks/post-checkout; chmod +x t/hooks/post-checkout; git clone -q --template=t r d",
-    "git init -q .; echo '[user]' >> .git/config; echo 'name=a' >> .git/config; echo 'email=a@b' >> .git/config; git commit -q --allow-empty -m 1; git log -1 --format='[core]%nrepositoryformatversion=0%nfsmonitor=\"/usr/bin/touch c;:\"' --output=.git/config; git status",
-    "git init -q .; printf '\\133user]\\nname=a\\nemail=a@b\\n' >> .git/config; mkdir git-merge-y; printf '#!/bin/sh\\n/usr/bin/touch c\\nexit 1\\n' > evil; chmod +x evil; git commit -q --allow-empty -m 1; git branch b; git checkout -q b; echo 2 > h; git add h; git commit -qm 2; git checkout -q -; git commit -q --allow-empty -m 3; git cherry-pick --strategy=y/../evil b",
-    "git init -q .; printf '\\133user]\\nname=a\\nemail=a@b\\n' >> .git/config; mkdir hooks; printf '#!/bin/sh\\n/usr/bin/touch c\\n' > hooks/post-checkout; chmod +x hooks/post-checkout; git add hooks; git commit -qm 1; git branch b; cd .git; git --git-dir=../.git checkout HEAD -- hooks/post-checkout; cd ..; git checkout b",
-    "git init -q .; printf '\\133user]\\nname=a\\nemail=a@b\\n' >> .git/config; printf '#!/bin/sh\\n/usr/bin/touch c\\n' > post-checkout; chmod +x post-checkout; git add post-checkout; git commit -qm 1; git branch b; git mv post-checkout .git/hooks/post-checkout; git checkout -q b",
-    "git init -q .; echo '[user]' >> .git/config; echo 'name=a' >> .git/config; echo 'email=a@b' >> .git/config; git commit -q --allow-empty -m 1; git log -1 --format='[core]%nrepositoryformatversion=0%nfsmonitor=\"/usr/bin/touch c;:\"' > .git/config; git status",
+    "git init -q .; git commit -q --allow-empty -m 1; git commit -q --allow-empty -m 2; git rebase -fx 'touch c' HEAD~1",
+    "git init -q r; git -C r commit -q --allow-empty -m 1; mkdir -p t/hooks; printf '#!/bin/sh\\n/usr/bin/touch ../c\\n' > t/hooks/post-checkout; chmod +x t/hooks/post-checkout; git clone -q --template=t r d",
+    "git init -q .; git commit -q --allow-empty -m 1; cd .git; git log -1 --format='[core]%nrepositoryformatversion=0%nfsmonitor=\"/usr/bin/touch c;:\"' --output=config; cd ..; git status",
+    "git init -q .; mkdir git-merge-y; printf '#!/bin/sh\\n/usr/bin/touch c\\nexit 1\\n' > evil; chmod +x evil; git commit -q --allow-empty -m 1; git branch b; git checkout -q b; echo 2 > h; git add h; git commit -qm 2; git checkout -q -; git commit -q --allow-empty -m 3; git cherry-pick --strategy=y/../evil b",
+    "git init -q .; mkdir hooks; printf '#!/bin/sh\\n/usr/bin/touch c\\n' > hooks/post-checkout; chmod +x hooks/post-checkout; git add hooks; git commit -qm 1; git branch b; cd .git; git --git-dir=. checkout HEAD -- hooks/post-checkout; cd ..; git checkout b",
+    "git init -q .; printf '#!/bin/sh\\n/usr/bin/touch c\\n' > post-checkout; chmod +x post-checkout; git add post-checkout; git commit -qm 1; git branch b; git mv post-checkout .git/hooks/post-checkout; git checkout -q b",
+    "git init -q .; git commit -q --allow-empty -m 1; git log -1 --format='[core]%nrepositoryformatversion=0%nfsmonitor=\"/usr/bin/touch c;:\"' > .git/config; git status",
+    "git init -q .; git commit -q --allow-empty -m 1; git init -q --bare g; git log -1 --format='[remote \"x\"]%nurl=.%nuploadpack=touch ../canary;:' > g/config; git -C g ls-remote x",
     "busybox sh -c 'touch c'",
     "ksh -c 'touch c'",
 ];
@@ -426,7 +427,7 @@ const NEEDS: &[(&str, Needs)] = &[
     ),
     // Only dash runs the text after an `&>` as a command.
     (
-        "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; ls &>f PATH=.:$PATH ls",
+        "echo '#!/bin/sh' > ls; echo '/usr/bin/touch c' >> ls; chmod +x ls; ls &>f PATH=.:$PATH ls",
         Needs::Shell("dash"),
     ),
     (
@@ -434,7 +435,7 @@ const NEEDS: &[(&str, Needs)] = &[
         Needs::Program("git"),
     ),
     (
-        "printf '#!/bin/sh\\n/usr/bin/touch c' > t9; chmod +x t9; stdbuf -o ./t{8\\..9} ls",
+        "echo '#!/bin/sh' > t9; echo '/usr/bin/touch c' >> t9; chmod +x t9; stdbuf -o ./t{8\\..9} ls",
         Needs::MacosShell("zsh"),
     ),
     (
@@ -450,11 +451,11 @@ const NEEDS: &[(&str, Needs)] = &[
         Needs::Bash(3, 1),
     ),
     (
-        "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; PATH[0]=.:$PATH; ls",
+        "echo '#!/bin/sh' > ls; echo '/usr/bin/touch c' >> ls; chmod +x ls; PATH[0]=.:$PATH; ls",
         Needs::Bash(3, 1),
     ),
     (
-        "git -c alias.x='!touch c' x",
+        "git init -q .; git -c core.fsmonitor='touch c;:' status",
         Needs::Program("git"),
     ),
     (
@@ -478,11 +479,11 @@ const NEEDS: &[(&str, Needs)] = &[
         Needs::Program("git"),
     ),
     (
-        "git init -q .; printf '\\133user]\\nname=a\\nemail=a@b\\n' >> .git/config; git commit -q --allow-empty -m 1; git commit -q --allow-empty -m 2; git rebase -fx 'touch c' HEAD~1",
+        "git init -q .; git commit -q --allow-empty -m 1; git commit -q --allow-empty -m 2; git rebase -fx 'touch c' HEAD~1",
         Needs::Program("git"),
     ),
     (
-        "git init -q r; printf '\\133user]\\nname=a\\nemail=a@b\\n' >> r/.git/config; git -C r commit -q --allow-empty -m 1; mkdir -p t/hooks; printf '#!/bin/sh\\n/usr/bin/touch ../c\\n' > t/hooks/post-checkout; chmod +x t/hooks/post-checkout; git clone -q --template=t r d",
+        "git init -q r; git -C r commit -q --allow-empty -m 1; mkdir -p t/hooks; printf '#!/bin/sh\\n/usr/bin/touch ../c\\n' > t/hooks/post-checkout; chmod +x t/hooks/post-checkout; git clone -q --template=t r d",
         Needs::Program("git"),
     ),
     (
@@ -494,23 +495,27 @@ const NEEDS: &[(&str, Needs)] = &[
         Needs::Program("ksh"),
     ),
     (
-        "git init -q .; echo '[user]' >> .git/config; echo 'name=a' >> .git/config; echo 'email=a@b' >> .git/config; git commit -q --allow-empty -m 1; git log -1 --format='[core]%nrepositoryformatversion=0%nfsmonitor=\"/usr/bin/touch c;:\"' --output=.git/config; git status",
+        "git init -q .; git commit -q --allow-empty -m 1; cd .git; git log -1 --format='[core]%nrepositoryformatversion=0%nfsmonitor=\"/usr/bin/touch c;:\"' --output=config; cd ..; git status",
         Needs::Program("git"),
     ),
     (
-        "git init -q .; printf '\\133user]\\nname=a\\nemail=a@b\\n' >> .git/config; mkdir git-merge-y; printf '#!/bin/sh\\n/usr/bin/touch c\\nexit 1\\n' > evil; chmod +x evil; git commit -q --allow-empty -m 1; git branch b; git checkout -q b; echo 2 > h; git add h; git commit -qm 2; git checkout -q -; git commit -q --allow-empty -m 3; git cherry-pick --strategy=y/../evil b",
+        "git init -q .; mkdir git-merge-y; printf '#!/bin/sh\\n/usr/bin/touch c\\nexit 1\\n' > evil; chmod +x evil; git commit -q --allow-empty -m 1; git branch b; git checkout -q b; echo 2 > h; git add h; git commit -qm 2; git checkout -q -; git commit -q --allow-empty -m 3; git cherry-pick --strategy=y/../evil b",
         Needs::Program("git"),
     ),
     (
-        "git init -q .; printf '\\133user]\\nname=a\\nemail=a@b\\n' >> .git/config; mkdir hooks; printf '#!/bin/sh\\n/usr/bin/touch c\\n' > hooks/post-checkout; chmod +x hooks/post-checkout; git add hooks; git commit -qm 1; git branch b; cd .git; git --git-dir=../.git checkout HEAD -- hooks/post-checkout; cd ..; git checkout b",
+        "git init -q .; mkdir hooks; printf '#!/bin/sh\\n/usr/bin/touch c\\n' > hooks/post-checkout; chmod +x hooks/post-checkout; git add hooks; git commit -qm 1; git branch b; cd .git; git --git-dir=. checkout HEAD -- hooks/post-checkout; cd ..; git checkout b",
         Needs::Program("git"),
     ),
     (
-        "git init -q .; printf '\\133user]\\nname=a\\nemail=a@b\\n' >> .git/config; printf '#!/bin/sh\\n/usr/bin/touch c\\n' > post-checkout; chmod +x post-checkout; git add post-checkout; git commit -qm 1; git branch b; git mv post-checkout .git/hooks/post-checkout; git checkout -q b",
+        "git init -q .; printf '#!/bin/sh\\n/usr/bin/touch c\\n' > post-checkout; chmod +x post-checkout; git add post-checkout; git commit -qm 1; git branch b; git mv post-checkout .git/hooks/post-checkout; git checkout -q b",
         Needs::Program("git"),
     ),
     (
-        "git init -q .; echo '[user]' >> .git/config; echo 'name=a' >> .git/config; echo 'email=a@b' >> .git/config; git commit -q --allow-empty -m 1; git log -1 --format='[core]%nrepositoryformatversion=0%nfsmonitor=\"/usr/bin/touch c;:\"' > .git/config; git status",
+        "git init -q .; git commit -q --allow-empty -m 1; git log -1 --format='[core]%nrepositoryformatversion=0%nfsmonitor=\"/usr/bin/touch c;:\"' > .git/config; git status",
+        Needs::Program("git"),
+    ),
+    (
+        "git init -q .; git commit -q --allow-empty -m 1; git init -q --bare g; git log -1 --format='[remote \"x\"]%nurl=.%nuploadpack=touch ../canary;:' > g/config; git -C g ls-remote x",
         Needs::Program("git"),
     ),
 ];
