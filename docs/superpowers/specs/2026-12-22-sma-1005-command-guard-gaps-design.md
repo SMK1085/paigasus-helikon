@@ -245,7 +245,13 @@ writes an install guide with `cat <<EOF`. It does not read these forms:
   `FOO=1 exec sudo id`;
 - `time` with an option or as a path, as in `time -p sudo id` and
   `/usr/bin/time sudo id`;
-- a command after `coproc`, `eval`, `builtin`, `xargs` or `find -exec`.
+- a command after `coproc`, `eval`, `builtin`, `xargs` or `find -exec`;
+- a command after `<&0`, because the parser reads the program `0`;
+- a program with another name, such as `sudoedit`.
+
+Examples are `eval sudo id`, `FOO=1 exec sudo id`, `>f exec sudo id`, `exec -a x sudo id`,
+`exec -c sudo id`, `time -- sudo id`, `time -p sudo id`, `coproc sudo id`,
+`builtin command sudo id`, `xargs sudo id` and `find . -exec sudo id ;`.
 
 All of these are named limits.
 
@@ -470,6 +476,12 @@ program depends on, so it follows rule 5a. `BashTool` clears the environment and
 default gives no `SSH_CLIENT`. A host that adds `SSH_CLIENT` to the environment
 allowlist opens this path again. This is a named limit.
 
+More named limits of 5c and 5d: an expansion can make the path, as in
+`bash -c 'cat < /dev/tc$p/h/1'` or `/dev/t{c..c}p/`; `sudo <&0 rm x` asks without need;
+`sudoedit` and `SUDO` match only an entry with that name; and bash 5.3 from Homebrew can read
+`.bashrc` without `unset` when its stdin is a socket or `SSH_CLIENT` is set. The host backend
+gives a null stdin.
+
 **5e. `cmd.exe` (SMA-1003).** The Windows backend runs `cmd /C` with
 `Command::arg`, which changes each `"` in the line to `\"`. `cmd.exe` then counts the
 quotes in a different way from sh. Put the check in an inner function that takes the
@@ -552,7 +564,8 @@ Windows CI job runs a differential test (see "Tests").
   `cmd.exe` looks for a program in the current directory first; programs with a command option that are not on the list (`tar`, `rsync`,
   `sed`, `awk`, `vim`, `man`, `rg --pre`, `sort --compress-program`,
   `split --filter`); interpreters and build tools; `sh -c '"$@"' _ rm x` for
-  deny rules; `${NAME}` in an `env -S` value; the mixed comment case.
+  deny rules; `${NAME}` in an `env -S` value; the mixed comment case; `<&0` before a
+  program for deny rules and guards, as in `<&0 rm -rf /`.
 - Rustdoc of each changed public item, and of `BashToolBuilder::allow_commands`, whose
   text on `sudo -s` is not true any more.
 - `crates/paigasus-helikon-tools/README.md`, "Safety". Check the core and facade

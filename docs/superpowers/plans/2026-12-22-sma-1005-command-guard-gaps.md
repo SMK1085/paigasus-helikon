@@ -33,7 +33,7 @@ Shorthand: `CORE` is `crates/paigasus-helikon-core`, `TOOLS` is `crates/paigasus
 1. A line that only mentions `sudo` (`echo "use sudo"`, `grep -r sudo .`, `git commit -m 'add sudo guard'`, `command -v sudo >/dev/null 2>&1 && echo yes`) must not trip the new guard. Test in Task 6.
 2. Everyday `git` lines (`git commit -m "fix: a (b), c"`, `git log --oneline | head -5`, `git diff HEAD~1 -- src/a.rs`, `git push -u origin x`) must still match an allow rule on a host that is not Windows. Test in Task 8.
 3. Text that is not ASCII, or that ends in the middle of a quote or an escape, must not panic: `env -S 'é\'`, `# é'`, `bash -c`, `bash -o`, `git -C`. Test in Tasks 2, 3, 4 and 8.
-4. A line with a trailing comment that has a quote (`ls # it's fine`) must still match an allow rule for `ls`. Test in Task 2.
+4. A line with a trailing comment that has a quoted word (`ls # 'fine'`) must still match an allow rule for `ls`. A comment with one quote (`ls # it's fine`) is `None` on the base commit and stays `None`. Test in Task 2.
 5. The same payload two times (`bash -c 'rm x'; bash -c 'rm x'`) and a payload in a later segment must still give each program. Test in Task 2.
 
 ## File Structure
@@ -151,7 +151,7 @@ fn an_equal_payload_in_two_segments_keeps_its_programs() {
 }
 ```
 
-Also assert `resolve_for_allow("ls # it's fine").is_some()`, and add a row of 100,000 × `"# it's\n"` to `many_continuations_finish_in_linear_time`.
+Also assert `resolve_for_allow("ls # 'fine'").is_some()` and `resolve_for_allow("ls # it's fine").is_none()`, and add a row of 100,000 × `"# it's\n"` to `many_continuations_finish_in_linear_time`.
 
 - [ ] **Step 2: Run them.** `cargo test -p paigasus-helikon-core --lib comment` — expected: FAIL (no function `readings`, and a guard miss).
 - [ ] **Step 3: Implement.** Add `Comments::Remove`. It uses the same state machine: it removes the bytes from the `#` up to, and without, the newline. Report through a flag if a removed comment had a quote. `resolve_into` reads each item of `readings`.
