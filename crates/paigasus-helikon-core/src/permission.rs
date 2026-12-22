@@ -1325,10 +1325,11 @@ mod tests {
             "echo ${x:x}",
             "echo $'x'",
             "cat <<EOF\nx\nEOF",
+            "FOO=1 echo x",
         ] {
             assert!(!echo.matches("Bash", &cmd(line)), "{line:?}");
         }
-        for line in ["echo x", "echo '$(env)'", "FOO=1 echo x"] {
+        for line in ["echo x", "echo '$(env)'", "TZ=UTC echo x"] {
             assert!(echo.matches("Bash", &cmd(line)), "{line:?}");
         }
         assert!(!AllowRule::bash_command("bash").matches("Bash", &cmd("bash -c 'bash $(env)'")));
@@ -1397,7 +1398,7 @@ mod tests {
         let echo = AllowRule::bash_command("echo");
         assert!(!echo.matches("Bash", &cmd("echo 'id' | sudo -s")));
         assert!(!echo.matches("Bash", &cmd("echo a; env")));
-        assert!(echo.matches("Bash", &cmd("echo a; FOO=1")));
+        assert!(!echo.matches("Bash", &cmd("echo a; FOO=1")));
         assert!(echo.matches("Bash", &cmd("echo a; >out.txt")));
         assert!(AllowRule::bash_command("rm").matches("Bash", &cmd("sudo rm x")));
     }

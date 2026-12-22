@@ -6,6 +6,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
+mod allow_rules;
 mod exact_value;
 mod privilege;
 mod shell_options;
@@ -403,6 +404,13 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 /// as arithmetic. When the line has one of these forms,
 /// or when a shell `-c` payload has one, the function gives `None`.
 ///
+/// It gives `None` for a line that sets a variable, as in `PATH=. ls` or `X=1`,
+/// because a variable can change the program that runs. Only some names are
+/// safe: `LANG`, most `LC_*` names, `TZ`, `CI`, `RUST_LOG`, `RUST_BACKTRACE`
+/// and some names for colors and for Python output. A blank in the value of a
+/// safe name gives `None` too, and so does a `/`, `$` or `~` in a locale value.
+/// An argument such as `CC=gcc` in `make CC=gcc` sets no variable of the shell.
+///
 /// The function also gives `None` for a shell (`bash`, `sh`, `dash` or `zsh`)
 /// that has no `-c` payload, because the shell then reads a script file or
 /// stdin. The same is true for a shell with a script word, a `--` word or an
@@ -531,7 +539,8 @@ fn takes_v_name(program: &str) -> bool {
 
 /// The check of [`resolve_for_allow`] for `text` at shell `-c` nesting `depth`.
 fn resolve_for_allow_at(text: &str, depth: usize) -> Option<Vec<ResolvedCommand>> {
-    if depth > MAX_REENTRY_DEPTH || unread_scan::has_unread_form(text) {
+    if depth > MAX_REENTRY_DEPTH || unread_scan::has_unread_form(text) || allow_rules::refuses(text)
+    {
         return None;
     }
     // The text rules read the text both as it is and with each line
@@ -809,6 +818,31 @@ pub(crate) struct GuardCommand {
     /// `-c` word comes from [`shell_c_payload`]. Shells of one segment can share
     /// a text, and then only the first of them has it.
     shell_texts: Vec<String>,
+    /// The index of the program in the words of the segment without the redirect
+    /// targets, as in [`SegmentReading::words`]. `None` when the program is a part
+    /// of a word, or when there is no program.
+    // Only the tests read it now. The program rules of the allow check use it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    word: Option<usize>,
+}
+
+/// One segment, or one dash part, of one reading of the text.
+struct SegmentReading<'t> {
+    /// The source text.
+    // Only the tests read this and `words` now, as `GuardCommand::word`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    text: &'t str,
+    /// The words without quotes. Empty words stay. Redirect targets are not there.
+    #[cfg_attr(not(test), allow(dead_code))]
+    words: Vec<String>,
+    /// The assignment words before the program, also after a wrapper. For an
+    /// assignment in an `env -S` value, it is the word that holds the value.
+    assignments: Vec<String>,
+    /// The items of `assignments` that the system can run as a program: a word
+    /// with a quote or a `\` before its value, and each word after a wrapper,
+    /// because only `env` and `sudo` read an assignment.
+    program_like: Vec<String>,
+    entries: Vec<GuardCommand>,
 }
 
 /// The program names that a deny rule must check: for each sub-command, the
@@ -869,6 +903,57 @@ fn readings(command: &str) -> Vec<Cow<'_, str>> {
         texts.push(bare);
     }
     texts
+}
+
+/// Give `visit` each segment and each dash part of each reading of `command`.
+/// The parts of a segment with an `&>` come after the segment. The command texts
+/// of a shell are not read here.
+///
+/// [`split_operators`] ends a segment at the `&` of a `<&`, so the next segment
+/// starts with the descriptor, as `0 ls` in `<&0 ls`. The shell runs the words
+/// after the descriptor, so they are one more segment.
+fn segment_readings(command: &str, visit: &mut dyn FnMut(&SegmentReading<'_>)) {
+    for text in readings(command) {
+        let mut after_copied_input = false;
+        for segment in split_operators(&text) {
+            let after_descriptor = after_copied_input
+                .then(|| read_word_marked(segment, 0).end)
+                .map(|end| segment[end..].trim_start())
+                .filter(|rest| !rest.is_empty());
+            for segment in std::iter::once(segment).chain(after_descriptor) {
+                visit(&segment_reading(segment));
+                if segment.contains("&>") {
+                    for (_, part) in dash_texts(segment) {
+                        visit(&segment_reading(part));
+                    }
+                }
+            }
+            after_copied_input = segment.ends_with('<');
+        }
+    }
+}
+
+fn segment_reading(text: &str) -> SegmentReading<'_> {
+    let read = read_segment(text, Names::Exact);
+    let before = read.words[..read.first]
+        .iter()
+        .filter(|w| !w.text.is_empty());
+    let after = read.assignments.iter().map(|&i| &read.words[i]);
+    // The shell reads an assignment only when its name and its `=` have no
+    // quotes. Then the source text starts with them.
+    let has_quoted_name = |w: &&Word| {
+        let name = w.text.split_inclusive('=').next().unwrap_or_default();
+        !text[w.start..].starts_with(name)
+    };
+    let program_like = before.clone().filter(has_quoted_name).chain(after.clone());
+    let texts = |w: &Word| w.text.clone();
+    SegmentReading {
+        text,
+        assignments: before.clone().chain(after.clone()).map(texts).collect(),
+        program_like: program_like.map(texts).collect(),
+        words: read.words.iter().map(texts).collect(),
+        entries: read.entries,
+    }
 }
 
 fn resolve_into(command: &str, depth: usize, out: &mut Vec<GuardCommand>) {
@@ -1081,6 +1166,27 @@ fn shell_texts(program: &str, words: &[Word], names: Names) -> Vec<String> {
 /// Like [`resolve_segment`]. Also gives the index of the entry of the main
 /// reading, if there is one. `names` tells which words are a wrapper or a shell.
 fn resolve_readings(segment: &str, names: Names) -> (Vec<GuardCommand>, Option<usize>) {
+    let read = read_segment(segment, names);
+    (read.entries, read.main)
+}
+
+/// The result of [`read_segment`].
+struct SegmentParts {
+    entries: Vec<GuardCommand>,
+    /// The index of the entry of the main reading, if there is one.
+    main: Option<usize>,
+    /// The words without the redirect targets. Empty words stay.
+    words: Vec<Word>,
+    /// The index of the program or of the first wrapper in `words`. Each word
+    /// before it is an assignment or empty. Without a command word, it is the
+    /// number of words.
+    first: usize,
+    /// The indices of the assignment words after the first wrapper.
+    assignments: Vec<usize>,
+}
+
+/// Read one segment. `names` tells which words are a wrapper or a shell.
+fn read_segment(segment: &str, names: Names) -> SegmentParts {
     let (mut words, redirects) = tokenize(segment);
     let enclosed_arg = text_before_enclosing_closer(&words);
     let is_markup = looks_like_markup(segment, &words);
@@ -1091,9 +1197,16 @@ fn resolve_readings(segment: &str, names: Names) -> (Vec<GuardCommand>, Option<u
         .iter()
         .position(|w| !w.text.is_empty() && !is_env_assignment(&w.text));
     let Some(first) = first else {
+        let first = words.len();
         // Without a command word, only redirects can give an entry.
         if redirects.is_empty() || is_markup {
-            return (Vec::new(), None);
+            return SegmentParts {
+                entries: Vec::new(),
+                main: None,
+                words,
+                first,
+                assignments: Vec::new(),
+            };
         }
         let cmd = GuardCommand {
             command: ResolvedCommand {
@@ -1106,8 +1219,15 @@ fn resolve_readings(segment: &str, names: Names) -> (Vec<GuardCommand>, Option<u
             wrappers: Vec::new(),
             extra_candidates: Vec::new(),
             shell_texts: Vec::new(),
+            word: None,
         };
-        return (vec![cmd], Some(0));
+        return SegmentParts {
+            entries: vec![cmd],
+            main: Some(0),
+            words,
+            first,
+            assignments: Vec::new(),
+        };
     };
     let Some(wrapper) = names.wrapper(&words[first].text) else {
         let program = words[first].text.clone();
@@ -1130,8 +1250,15 @@ fn resolve_readings(segment: &str, names: Names) -> (Vec<GuardCommand>, Option<u
             wrappers: Vec::new(),
             extra_candidates: Vec::new(),
             shell_texts,
+            word: Some(first),
         };
-        return (vec![cmd], Some(0));
+        return SegmentParts {
+            entries: vec![cmd],
+            main: Some(0),
+            words,
+            first,
+            assignments: Vec::new(),
+        };
     };
     let texts: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
     let walk = wrapper_walk::walk(&texts, first, wrapper, names);
@@ -1289,6 +1416,11 @@ fn resolve_readings(segment: &str, names: Names) -> (Vec<GuardCommand>, Option<u
             }
         }
         let (args, arg_candidates) = args.into_iter().unzip();
+        // A program that is a part of a word is not equal to the word. The walk
+        // gives a wrapper by its name, and the word can be a path of it.
+        let is_word = r.tail.is_none()
+            && r.parts_after == 0
+            && (texts[r.at] == r.program || names.wrapper(texts[r.at]) == Some(r.program.as_str()));
         out.push(GuardCommand {
             command: ResolvedCommand {
                 program: r.program,
@@ -1308,9 +1440,16 @@ fn resolve_readings(segment: &str, names: Names) -> (Vec<GuardCommand>, Option<u
             wrappers,
             extra_candidates,
             shell_texts: r.shell_texts,
+            word: is_word.then_some(r.at),
         });
     }
-    (out, main)
+    SegmentParts {
+        entries: out,
+        main,
+        assignments: walk.assignments,
+        words,
+        first,
+    }
 }
 
 /// The program and the arguments that the wrapper loop of commit `9105f4e4`
@@ -1855,6 +1994,93 @@ mod resolve_tests {
     fn empty_redirect_target_is_dropped() {
         let r = resolve_command("echo >").unwrap();
         assert!(r.redirects.is_empty());
+    }
+
+    #[test]
+    fn the_word_of_an_entry_is_the_index_of_its_program() {
+        // (segment, for each entry its program and its word)
+        type Case<'a> = (&'a str, &'a [(&'a str, Option<usize>)]);
+        let cases: &[Case] = &[
+            ("ls x", &[("ls", Some(0))]),
+            ("TZ=UTC CI=1 ls x", &[("ls", Some(2))]),
+            (">f ls x", &[("ls", Some(0))]),
+            ("TZ=UTC 2>f ls >g x", &[("ls", Some(1))]),
+            ("'' ls", &[("ls", Some(1))]),
+            ("sudo -u root ls x", &[("ls", Some(3))]),
+            ("sudo >f -u '' TZ=UTC ls x", &[("ls", Some(4))]),
+            ("timeout 5 nice -n 3 ls", &[("ls", Some(5))]),
+            (
+                "sudo -h a ls",
+                &[("sudo", Some(0)), ("a", Some(2)), ("ls", Some(3))],
+            ),
+            ("sudo -s", &[("sudo", Some(0))]),
+            ("nice 5 ls", &[("5", Some(1)), ("ls", Some(2))]),
+            (">f", &[("", None)]),
+            ("env -S 'ls x' y", &[("ls", None), ("y", Some(3))]),
+        ];
+        for (segment, want) in cases {
+            let read = segment_reading(segment);
+            let got: Vec<_> = read
+                .entries
+                .iter()
+                .map(|e| (e.command.program.as_str(), e.word))
+                .collect();
+            assert_eq!(got, *want, "segment: {segment}");
+            for (program, word) in got {
+                if let Some(i) = word {
+                    assert_eq!(read.words[i], program, "segment: {segment}");
+                }
+            }
+        }
+        let (all, _) = resolve_readings("/usr/bin/sudo -s", Names::Base);
+        assert_eq!(all[0].word, Some(0));
+    }
+
+    #[test]
+    fn segment_readings_gives_each_segment_and_each_dash_part() {
+        let mut got = Vec::new();
+        segment_readings("TZ=UTC '' ls 'a b' >f; sudo CI=1 x &>g TZ=x y", &mut |s| {
+            got.push((s.text.to_owned(), s.words.clone(), s.assignments.clone()));
+        });
+        let want: &[(&str, &[&str], &[&str])] = &[
+            (
+                "TZ=UTC '' ls 'a b' >f",
+                &["TZ=UTC", "", "ls", "a b"],
+                &["TZ=UTC"],
+            ),
+            (
+                "sudo CI=1 x &>g TZ=x y",
+                &["sudo", "CI=1", "x", "TZ=x", "y"],
+                &["CI=1"],
+            ),
+            ("sudo CI=1 x", &["sudo", "CI=1", "x"], &["CI=1"]),
+            (">g TZ=x y", &["TZ=x", "y"], &["TZ=x"]),
+        ];
+        assert_eq!(got.len(), want.len());
+        let mut texts = Vec::new();
+        segment_readings("ls 3<&0 x &>f y; <&$? a", &mut |s| {
+            texts.push(s.text.to_owned())
+        });
+        assert_eq!(
+            texts,
+            [
+                "ls 3<",
+                "0 x &>f y",
+                "0 x",
+                ">f y",
+                "x &>f y",
+                "x",
+                ">f y",
+                "<",
+                "$? a",
+                "a"
+            ]
+        );
+        for ((text, words, assignments), (t, w, a)) in got.iter().zip(want) {
+            assert_eq!(text, t);
+            assert_eq!(words, w);
+            assert_eq!(assignments, a);
+        }
     }
 
     fn last_candidates(cmd: &str) -> Vec<String> {

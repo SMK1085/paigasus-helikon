@@ -150,6 +150,12 @@ async fn bash_allow_list_refuses_an_unread_form() {
     let (result, seen) = run_with_lists(Some(&["echo"]), &[], "echo '$(env)'").await;
     assert!(result.is_ok());
     assert_eq!(seen, vec!["echo '$(env)'".to_string()]);
+    // A variable that is not on the safe list can change the program that runs.
+    let (result, seen) = run_with_lists(Some(&["echo"]), &[], "echo ok; FOO=1").await;
+    assert!(
+        matches!(result, Err(ToolError::Denied { reason }) if reason.contains("the allow list cannot check"))
+    );
+    assert!(seen.is_empty());
     // The per-program reason comes first.
     let (result, _) = run_with_lists(Some(&["echo"]), &[], "rm x; echo $(y)").await;
     assert!(matches!(result, Err(ToolError::Denied { reason }) if reason.contains("`rm`")));
@@ -172,7 +178,7 @@ async fn bash_lists_apply_to_wrappers() {
         (Some(&["echo"]), &[], "echo 'id' | sudo -s", Some("sudo")),
         (Some(&["echo"]), &[], "echo a; env", Some("env")),
         (Some(&["grep"]), &[], "env | grep X", Some("env")),
-        (Some(&["echo"]), &[], "echo ok; FOO=1", None),
+        (Some(&["echo"]), &[], "TZ=UTC echo x", None),
         (Some(&["echo"]), &[], "echo ok; >out.txt", None),
         (Some(&["rm"]), &[], "sudo rm x", None),
         // An `env` wrapper is an unread form, so an allow list refuses it

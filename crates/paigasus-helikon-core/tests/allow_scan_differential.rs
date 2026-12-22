@@ -186,6 +186,21 @@ const SEEDED: &[&str] = &[
     "printf 'touch c' > .zshenv; ZDOTDIR=. zsh -c :",
     // zsh reads `$HOME/.zshenv` before the payload, also with no `ZDOTDIR`.
     "printf 'touch c' > .zshenv; HOME=. zsh -c :",
+    // An assignment changes the program that runs (SMA-1002).
+    "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; PATH=.:$PATH ls",
+    "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; PATH=.:$PATH; ls",
+    "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; ls &>f PATH=.:$PATH ls",
+    "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; ls # 'a\nPATH=.:$PATH ls # '",
+    "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; bash -c 'PATH=.:$PATH ls'",
+    "GIT_SSH_COMMAND='touch c;:' git ls-remote ssh://h/x",
+    // Other forms of an assignment, and an assignment that is a program name.
+    "printf '#!/bin/sh\\n/usr/bin/touch c' > ls9; chmod +x ls9; PATH+=:. ls9",
+    "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; PATH[0]=.:$PATH; ls",
+    "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; <&0 PATH=.:$PATH ls",
+    "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; <&0 bash -c 'PATH=.:$PATH ls'",
+    "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; mkdir TZ=; 'TZ=/../ls' x",
+    "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; mkdir TZ=; nice TZ=/../ls x",
+    "CI='5 touch c'; nice -n $CI ls",
 ];
 
 /// What a seeded line needs to run the canary.
@@ -196,6 +211,8 @@ enum Needs {
     /// The first `bash` on the `PATH` has at least this version (major, minor).
     /// macOS has bash 3.2 in `/bin`.
     Bash(u32, u32),
+    /// The host has this program.
+    Program(&'static str),
 }
 
 /// Seeded lines that run the canary only in a shell that a host can lack, or
@@ -373,6 +390,24 @@ const NEEDS: &[(&str, Needs)] = &[
     (
         "printf 'touch c' > .profile; HOME=. dash -l -c :",
         Needs::Shell("dash"),
+    ),
+    // Only dash runs the text after an `&>` as a command.
+    (
+        "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; ls &>f PATH=.:$PATH ls",
+        Needs::Shell("dash"),
+    ),
+    (
+        "GIT_SSH_COMMAND='touch c;:' git ls-remote ssh://h/x",
+        Needs::Program("git"),
+    ),
+    // dash has no `+=` and no arrays.
+    (
+        "printf '#!/bin/sh\\n/usr/bin/touch c' > ls9; chmod +x ls9; PATH+=:. ls9",
+        Needs::Bash(3, 1),
+    ),
+    (
+        "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; PATH[0]=.:$PATH; ls",
+        Needs::Bash(3, 1),
     ),
 ];
 
@@ -576,6 +611,7 @@ fn allow_scan_matches_real_shells() {
     let met = |needs: Needs| match needs {
         Needs::Shell(s) => names.contains(&s),
         Needs::Bash(major, minor) => bash.is_some_and(|v| v >= (major, minor)),
+        Needs::Program(p) => find_on_path(p).is_some(),
     };
     let mut silent = Vec::new();
     for (n, line) in SEEDED.iter().enumerate() {

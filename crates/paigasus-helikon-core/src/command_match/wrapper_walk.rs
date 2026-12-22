@@ -149,6 +149,10 @@ pub(super) struct Walk {
     pub(super) readings: Vec<Reading>,
     /// Word indices of the removed wrappers, in source order.
     pub(super) removed: Vec<usize>,
+    /// Word indices of the words that [`step`] reads as an assignment, in source
+    /// order. For an assignment in a split value, it is the word that holds the
+    /// value.
+    pub(super) assignments: Vec<usize>,
 }
 
 /// The state that comes after a value.
@@ -278,6 +282,7 @@ struct Walker<'w> {
     /// The index in `readings` of each reading.
     seen: HashMap<Key, usize>,
     removed: Vec<usize>,
+    assignments: Vec<usize>,
 }
 
 impl Walker<'_> {
@@ -519,6 +524,7 @@ pub(super) fn walk(words: &[&str], first_wrapper: usize, name: &'static str, nam
         readings: Vec::new(),
         seen: HashMap::new(),
         removed: vec![first_wrapper],
+        assignments: Vec::new(),
     };
     let mut states = vec![start(first_wrapper, name, true, false)];
     let mut next = Vec::new();
@@ -562,6 +568,7 @@ pub(super) fn walk(words: &[&str], first_wrapper: usize, name: &'static str, nam
     Walk {
         readings,
         removed: walker.removed,
+        assignments: walker.assignments,
     }
 }
 
@@ -931,6 +938,9 @@ fn step<'a>(
             },
         );
     } else if is_assignment(wrapper, word) {
+        if walker.assignments.last() != Some(&place.at) {
+            walker.assignments.push(place.at);
+        }
         push(
             next,
             State {
