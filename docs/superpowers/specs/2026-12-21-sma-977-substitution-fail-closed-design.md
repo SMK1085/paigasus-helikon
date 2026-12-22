@@ -107,9 +107,9 @@ length of the input.
 
 | State | Escape | Hits |
 | -- | -- | -- |
-| unquoted | `\` escapes the next character | `(`; a backtick; `$'`; `$"`; `$[`; a non-bare `${`; `<<` that is not `<<<`; `}` directly before `<` or `>`; an assignment word whose name has a `[`; an assignment to `RANDOM`, `SRANDOM`, `OPTIND` or `HISTCMD` |
-| single (`'…'`) | none | none. Only `'` ends the state. |
-| double (`"…"`) | `\` escapes `$`, a backtick, `"`, `\` and a newline | `$(`; a backtick; `$[`; a non-bare `${` |
+| unquoted | `\` escapes the next character | `(`; a backtick; `$'`; `$"`; `$[`; a non-bare `${`; `<<` that is not `<<<`; `}` directly before `<` or `>`; an assignment word whose name has a `[`; an assignment to a sink name (rules 7 and 12); a `[` in an assignment value (rule 11) |
+| single (`'…'`) | none | a `[` in an assignment value (rule 11). Only `'` ends the state. |
+| double (`"…"`) | `\` escapes `$`, a backtick, `"`, `\` and a newline | `$(`; a backtick; `$[`; a non-bare `${`; a `[` in an assignment value (rule 11) |
 | comment | none | none. A newline ends the state. |
 
 Definitions and rules:
@@ -156,6 +156,28 @@ Definitions and rules:
     unquoted or the double state, is a hit. zsh reads `$a[x]` as a subscript and
     evaluates `x` as arithmetic: `x='a[$(env)]'; a=(1 2); echo $a[x]` runs `env` in
     zsh. In bash, `echo $a[1]` now asks. (Added 2026-12-21 from a zsh probe.)
+    zsh also reads a run of the flags `=`, `~`, `^`, `+` and `#` between the `$`
+    and the parameter, so `$=a[x]`, `$~a[x]`, `$^a[x]`, `$+a[x]`, `$#a[x]`,
+    `$#@[x]` and `"$=a[x]"` are hits too. The scan skips the run (and each
+    continuation in it) and then applies this rule. (Added 2026-12-22 from the
+    final review, I1(a).)
+11. **A `[` in an assignment value.** After an assignment word (rule 7), a `[`
+    anywhere in the value is a hit, also in quotes and after a `\`. The value ends
+    at an unquoted byte that ends a word. zsh evaluates a value such as
+    `x='a[$(env)]'` as arithmetic when it later reaches an integer variable, and
+    this rule is a second defence behind the sink names. It over-reports: `x='a[1]'`
+    and `echo a=b[1]` ask. (Added 2026-12-22 from the final review, I1(b).)
+12. **zsh integer variables.** An assignment to a zsh integer variable is a hit,
+    because zsh evaluates the value as arithmetic: `SECONDS`, `SHLVL`, `COLUMNS`,
+    `LINES`, `HISTSIZE`, `SAVEHIST`, `KEYTIMEOUT`, `LISTMAX`, `MAILCHECK`, `ERRNO`,
+    `TRY_BLOCK_ERROR`, `TRY_BLOCK_INTERRUPT`, `ZLE_RPROMPT_INDENT`, `FUNCNEST`,
+    `EGID`, `EUID`, `GID` and `UID`. The list comes from `typeset +` in zsh 5.9; the
+    read-only variables in that list did not run the canary. An assignment to
+    `NULLCMD` or `READNULLCMD` is a hit, because zsh runs that command for a
+    redirect with no command (`READNULLCMD=sh; < f`). A value from `$1` reaches
+    these variables without a `[` in the text (`SECONDS=$1`), so the name alone
+    is the sink. These names are in the rule 7 list. (Added 2026-12-22 from the
+    final review, I1(b) and I1(d).)
 
 ### Programs that read a name
 
@@ -180,6 +202,16 @@ subscript in it. The probe ran `env` through each of these: `printf -v 'a[$(env)
   expansion or a glob can give an option or a name with a subscript: bash ran
   `test -v *` with a file named `a[$(env)]`, and `printf -vRANDOM '…'`. So
   `[ -f "$x" ]` and `printf '%s\n' "$HOME"` ask.
+- A line with the program `exit`, `shift`, `break`, `continue`, `return`, `logout`
+  or `bye` gets the text rule above: a `[` that is not a whole word `[`, or a `$`,
+  `*`, `?` or `{`, is a hit. zsh evaluates the argument as arithmetic:
+  `exit 'a[$(env)]'` and `exit $1` run `env`. `exit` and `exit 1` still match.
+  The same text rule applies to zsh `set` (`set -A 'a[$(env)]' 1`) and zsh
+  `print`, which also has the `-v` rule of `printf`. (Added 2026-12-22 from the
+  final review, I1(c).)
+- The zsh builtins `integer`, `float`, `private`, `vared`, `getln`, `zformat`,
+  `zparseopts` and `zregexparse` assign to a name, so a line with one of them is
+  a hit, as for `declare`. (Added 2026-12-22 from sibling probes.)
 - A shell with a `c` in an option cluster (`bash -lc`, `bash -ce`) is a hit, because
   `shell_c_payload` does not find that payload. This over-reports, for example
   `bash -c 'ls -lc'`. (These two rules were added on 2026-12-21 by the Task 2
@@ -190,7 +222,14 @@ subscript in it. The probe ran `env` through each of these: `printf -v 'a[$(env)
   `elif`, `else`, `while`, `until`, `do`, `case`, `{` and `function`. bash ran
   `time touch c`, `coproc touch c; wait`, `jobs -x touch c` and
   `compgen -W '$(touch c)' x`. The parser does not read the command after a keyword,
-  so an allow rule for such a word would allow any command.
+  so an allow rule for such a word would allow any command. The list also has
+  `alias` and `hash`, which change the command that a later name runs
+  (`alias echo='touch c'` and a newline and `echo x` in dash; `hash -p
+  /usr/bin/touch ls; ls c` in bash), and the zsh words `repeat`, `emulate`,
+  `noglob`, `nocorrect` and `-`, which run the command after them. `zstyle` and
+  `sched` keep a command that zsh runs later, and `zmodload` and `autoload` load
+  code from a file. (Added 2026-12-22 from the final review, M1 and I1(c), and
+  from sibling probes.)
 - A shell program (`bash`, `sh`, `dash`, `zsh` and the others that `resolve_all`
   follows) is a hit when `shell_c_payload` finds no payload, because the shell then
   reads a script file or stdin (`echo env | bash`). It is also a hit when the payload
@@ -210,6 +249,18 @@ subscript in it. The probe ran `env` through each of these: `printf -v 'a[$(env)
 the program check also apply to each payload that it follows. So a `BashTool` allow
 list of `bash` and `echo` does not run `bash -c 'echo $(env)'`. The builder can find the
 payloads with `shell_c_payload` on the shell entries of `resolve_all`.
+
+The outer shell expands a payload word before the inner shell parses it. So the
+payload text is literal only when no part of it can expand:
+`X='$(env)'; bash -c "echo $X"` and `bash -c echo\ *` (with a file named
+`echo $(env)`) run `env`. At each depth, when the entries have a shell program, the
+text is a hit when it has a `$`, a backtick, `*`, `?`, `[`, `{` or `~` outside single
+quotes. In double quotes, only `$` and a backtick count. A `\` does not make the next
+byte safe. The check reads the text with and without `#` comments, as the scan does,
+and an unclosed quote is a hit. It covers the words before the payload too, for
+example `bash -c "$1"` and `set -- -c 'env'; bash "$@"`. It over-reports: it reads
+the whole text, so `echo $HOME; bash -c 'echo x'` asks. `bash -c 'echo $HOME'` still
+matches. (Added 2026-12-22 from the final review, C1.)
 
 ### The allow checks
 
@@ -269,6 +320,11 @@ asked for a hand bump.)
     each line of the spec challenge. Add a generated corpus with a fixed seed over the
     characters `$ ' " \ <NL> # ( ) { } [ ] < > | ; &`, a backtick, a space, and the
     fragment `touch c`. The generated lines cannot name any other command.
+- Some seeded lines run the canary only in zsh, or only in a newer bash. The test
+  lists them with their need (a shell, or a bash version that it reads from
+  `BASH_VERSINFO` of the first `bash` on `PATH`). It does not ask such a line to run
+  the canary when the host does not meet the need. macOS has bash 3.2 in `/bin`.
+  The scan does not change for this. (Added 2026-12-22 from the final review, I2.)
 - Unit tests for the scan: each hit in the table, with a case that must be a hit and a
   case that must not (`echo '$(env)'`, `echo ${HOME}`, `echo "$'"`).
   A linear-time test with a long input of many `$'`, many `\`+newline and many `${`.
