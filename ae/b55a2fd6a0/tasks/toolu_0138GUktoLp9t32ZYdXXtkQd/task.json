@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_0138GUktoLp9t32ZYdXXtkQd",
+  "agent_id": "acfed969baba1d074",
+  "task_description": "Rebase SMA-977 onto main",
+  "token_usage": {
+    "input_tokens": 76,
+    "cache_creation_tokens": 157716,
+    "cache_read_tokens": 4243421,
+    "output_tokens": 20841,
+    "api_call_count": 37
+  },
+  "started_at": "2026-12-22T11:39:16.806645+01:00",
+  "completed_at": "2026-12-22T11:40:03.389414+01:00"
+}
