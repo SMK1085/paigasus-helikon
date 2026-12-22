@@ -35,7 +35,9 @@ pub(super) struct OptionWord {
     /// The meaning of the value: the joined one or the next word.
     pub(super) role: ValueRole,
     /// True for an action option and for an unknown option. The walk then adds
-    /// a reading with the wrapper as the program.
+    /// a reading with the wrapper as the program. An action option is one where
+    /// the wrapper does the work, or runs a program that the parser cannot
+    /// name, such as the shell of `sudo -s`.
     pub(super) wrapper_reading: bool,
 }
 
@@ -46,7 +48,8 @@ enum Kind {
     Flag,
     /// Takes a plain value.
     Value,
-    /// Takes no value. The wrapper does the work.
+    /// Takes no value. The wrapper does the work, or it runs a program that
+    /// the parser cannot name, such as the shell of `sudo -s`.
     ActionFlag,
     /// Takes a plain value. The wrapper does the work.
     ActionValue,
@@ -94,13 +97,13 @@ fn table(wrapper: &str) -> Option<Table> {
                 ('S', Flag),
                 ('V', Flag),
                 ('b', Flag),
-                ('i', Flag),
                 ('k', Flag),
                 ('l', Flag),
                 ('n', Flag),
-                ('s', Flag),
                 ('v', Flag),
                 ('e', ActionFlag),
+                ('i', ActionFlag),
+                ('s', ActionFlag),
                 ('R', ActionValue),
             ],
             long: &[
@@ -119,7 +122,6 @@ fn table(wrapper: &str) -> Option<Table> {
                 ("bell", Flag),
                 ("help", Flag),
                 ("list", Flag),
-                ("login", Flag),
                 ("no-update", Flag),
                 ("non-interactive", Flag),
                 ("preserve-env", Flag),
@@ -127,11 +129,12 @@ fn table(wrapper: &str) -> Option<Table> {
                 ("remove-timestamp", Flag),
                 ("reset-timestamp", Flag),
                 ("set-home", Flag),
-                ("shell", Flag),
                 ("stdin", Flag),
                 ("validate", Flag),
                 ("version", Flag),
                 ("edit", ActionFlag),
+                ("login", ActionFlag),
+                ("shell", ActionFlag),
                 ("chroot", ActionValue),
             ],
         },
@@ -141,7 +144,7 @@ fn table(wrapper: &str) -> Option<Table> {
                 ('u', Value),
                 ('L', Flag),
                 ('n', Flag),
-                ('s', Flag),
+                ('s', ActionFlag),
             ],
             long: &[],
         },
@@ -382,8 +385,8 @@ mod tests {
             }
         }
         let flags: &[(&str, &str)] = &[
-            ("sudo", "ABEHKNPSVbiklnsv"),
-            ("doas", "Lns"),
+            ("sudo", "ABEHKNPSVbklnv"),
+            ("doas", "Ln"),
             ("timeout", "fpv"),
             ("env", "0iv"),
             ("command", "pvV"),
@@ -490,6 +493,32 @@ mod tests {
         let got = opt("sudo", "-R");
         assert_eq!(got.takes_next, Takes::Yes);
         assert!(got.wrapper_reading);
+        for (w, o) in [
+            ("sudo", "-s"),
+            ("sudo", "-i"),
+            ("sudo", "--shell"),
+            ("sudo", "--login"),
+            ("sudo", "--sh"),
+            ("sudo", "-Es"),
+            ("doas", "-s"),
+        ] {
+            let got = opt(w, o);
+            assert_eq!(got.takes_next, Takes::No, "{w} {o}");
+            assert!(got.wrapper_reading, "{w} {o}");
+        }
+        for o in ["-su", "-iu"] {
+            let got = opt("sudo", o);
+            assert_eq!(got.takes_next, Takes::Yes, "{o}");
+            assert!(got.wrapper_reading, "{o}");
+        }
+        let got = opt("sudo", "-suroot");
+        assert_eq!(got.joined.as_deref(), Some("root"));
+        assert!(got.wrapper_reading);
+        for o in ["--lo", "--logi"] {
+            let got = opt("sudo", o);
+            assert_eq!(got.takes_next, Takes::Maybe, "{o}");
+            assert!(got.wrapper_reading, "{o}");
+        }
         for o in ["-S", "-vS", "--split-string"] {
             let got = opt("env", o);
             assert_eq!(

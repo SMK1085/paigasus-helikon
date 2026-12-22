@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An allow list `echo` now denies `echo 'id' | sudo -sp echo`. Before, it permitted it.
 - A deny list `rm` now blocks `timeout 5s rm -rf /` and `sudo --user root rm x`. Before, it did not block them.
 - After an unknown wrapper option, the wrapper is also a possible program. Then the allow list must also have the wrapper. For example, `sudo -h host rm x` needs `sudo`, `host` and `rm` in the allow list.
+- An allow list `echo` now denies `sudo -s echo` and `sudo -i echo`. Before, it permitted them.
+- If you add `sudo` to the allow list to permit these lines, it also permits `sudo -s` alone. That is a root shell that reads its commands from stdin. A deny list entry `sudo` blocks the commands that start with `sudo`. Also add `doas`. The list does not match a name with a path, such as `/usr/bin/sudo`. The deny list and the guard still match `X` in `sudo -s X`.
 
 ## [0.6.3](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-tools-v0.6.2...paigasus-helikon-tools-v0.6.3) - 2026-12-21
 

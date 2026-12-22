@@ -151,6 +151,10 @@ As a result, `echo ok && rm -rf .`, `sudo rm -rf /`, and `bash -c 'rm -rf /'` ar
 
 A deny rule also matches each wrapper that the matcher removes. `DenyRule::bash_command("sudo")` matches `sudo -s` and `sudo rm x`. A rule for `env` or `timeout` also blocks `env FOO=1 make` or `timeout 5 make`. A segment with only a wrapper, such as `sudo -s`, has the last wrapper as its program. A host with its own deny check can call `command_match::command_names`. It returns the removed wrappers and the programs of each sub-command.
 
+With `-s`, `-i`, `--shell` or `--login`, sudo runs a shell, and the shell runs the command. With `-e`, sudo runs an editor. So `sudo -s X`, `sudo -i X`, `sudo -su root X` and `sudo -e X` also have the program `sudo`. `doas -s X` also has the program `doas`. An allow rule for `X` does not match these lines. A deny rule for `X` and the guard still match `X` in them.
+
+`sudo` and `doas` are privilege escalation tools. Block them with `DenyRule::bash_command("sudo")` and `DenyRule::bash_command("doas")`. These rules do not match a name with a path, such as `/usr/bin/sudo`. See "Scope & limitations" below. The SDK has no default rule for them. See SMA-998 for a default guard.
+
 Sometimes the matcher cannot know if a word is an option value or the program. For example, an unknown wrapper option can take the next word as its value, or not. Then the segment has more than one possible program. A deny rule or a guard matches if **one** possible program matches. An allow rule matches only if **all** possible programs match. Some examples:
 
 - `timeout 5s rm -rf /` has one program, `rm`. The guard and a deny rule for `rm` match it.
@@ -160,7 +164,7 @@ Sometimes the matcher cannot know if a word is an option value or the program. F
 `BashTool`'s own `deny_commands`/`allow_commands` lists use the same matcher, with a defined composition rule:
 
 - **deny list** — the command is denied if **any** sub-command's program is denied. A deny entry also matches a removed wrapper, as for `DenyRule`.
-- **allow list** — the command is permitted only if **every** sub-command's program is in the list. A wrapper alone, such as `sudo -s` or `env`, must be in the list. An entry for `rm` also permits `sudo rm x`.
+- **allow list** — the command is permitted only if **every** sub-command's program is in the list. A wrapper alone, such as `sudo -s` or `env`, must be in the list. An entry for `rm` also permits `sudo rm x`. But `sudo -s X` needs `sudo` in the list.
 
 ### Allow rules & filesystem path rules
 
@@ -344,6 +348,7 @@ The v1 Bash guard and deny-matching are pragmatic, not based on a full POSIX she
 - **The value of `env -S` is split only at spaces and tabs.** The matcher does not read its quotes, escapes or variables. A wrapper in the value is read as the program, so the guard does not match `env -S 'sudo rm -rf /'`. See SMA-984.
 - **An unknown wrapper option gives extra possible programs.** So a deny rule can match without need: a rule for `rm` matches `sudo -h host rm`. A `BashTool` allow list then also needs the wrapper. An empty word has the same effect: `nice '' -n 5 rm` also gives the program `-n`.
 - **A program name that starts with `-` can be read as an option.** Where a wrapper reads options, the matcher reads such a name as an option. After an `env` assignment or the `timeout` duration, `resolve_all` and the rules also give the name as a program. But `resolve_command` reads it as an option. For example, `timeout 5 -k 1 echo` runs the program `-k`, and `resolve_command` gives `echo`. This applies only to a program with such a name. After `--`, all the rules give such a name as a program. But the matcher reads a lone `-` as a flag. getopt reads it as an operand, so `sudo - echo` can run the program `-`. An allow rule for `echo` allows this command.
+- **The shell of `sudo -s` and `sudo -i` expands variables again.** sudo does not escape `$` in the command that it gives to the shell. So `sudo -s 'rm$IFS-rf$IFS/'` runs `rm -rf /` as root, and a deny rule for `rm` and the guard do not match it. Deny `sudo` to block this. That rule does not match a name with a path, such as `/usr/bin/sudo`.
 - **An entry of `resolve_all` can have no arguments and no redirects.** This occurs for an extra possible program, also when the command has arguments.
 - **`find -exec`/`find -delete`, `xargs`, and `eval`** are not followed into their arguments; only the top-level program name is matched.
 - **Variable-indirect command strings** (`eval "$VAR"`, `$CMD arg`) are not resolved — the matcher sees literal pre-expansion tokens.

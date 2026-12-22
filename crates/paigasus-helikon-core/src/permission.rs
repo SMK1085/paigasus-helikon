@@ -232,7 +232,8 @@ impl AllowRule {
     /// `ls dir &>file` but not `ls &>file dir`. After a wrapper, a word can be an
     /// option value or the program. Then the rule matches only if all possible
     /// programs match. So a rule for `echo` matches `timeout 5s echo x`, but not
-    /// `sudo -h host echo x`.
+    /// `sudo -h host echo x`. A rule for `echo` does not match `sudo -s echo x` either.
+    /// There, sudo runs a shell.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {
             matcher: AllowMatcher::BashProgram(program.into()),
@@ -1317,6 +1318,59 @@ mod tests {
         ] {
             assert!(allow_echo.matches("Bash", &cmd(line)), "allow echo: {line}");
         }
+    }
+
+    /// With `-s` or `-i`, sudo runs a shell, and the shell runs the command.
+    /// So the line also has the program `sudo` (SMA-985).
+    #[test]
+    fn sudo_shell_mode_gives_the_sudo_reading() {
+        let allow_echo = AllowRule::bash_command("echo");
+        for line in [
+            "sudo -s echo",
+            "sudo -i echo",
+            "sudo --shell echo",
+            "sudo --login echo",
+            "sudo -su root echo",
+            "sudo -iu root echo",
+            "sudo --sh echo",
+            "sudo -E -s echo",
+            "sudo -u root -s echo",
+            "sudo FOO=1 -s echo",
+            "sudo '' -s echo",
+            "timeout 5 sudo -s echo",
+            "nohup sudo -i echo",
+            "sudo sudo -s echo",
+            "bash -c 'sudo -s echo'",
+            "SHELL=/tmp/custom sudo --user root -s echo",
+            "doas -s echo",
+        ] {
+            assert!(
+                !allow_echo.matches("Bash", &cmd(line)),
+                "allow echo: {line}"
+            );
+        }
+        // The allow rule rejects these two rows also with the old tables. So
+        // check directly that `resolve_all` gives the program `sudo`.
+        for line in ["sudo '' -s echo", "bash -c 'sudo -s echo'"] {
+            assert!(
+                crate::command_match::resolve_all(line)
+                    .iter()
+                    .any(|c| c.program == "sudo"),
+                "resolve_all must give the program sudo: {line}"
+            );
+        }
+        assert!(allow_echo.matches("Bash", &cmd("sudo -u root echo")));
+        assert!(DenyRule::bash_command("echo").matches("Bash", &cmd("sudo -s echo")));
+        for line in [
+            "sudo -s rm -rf /",
+            "sudo -iu root rm -rf /",
+            "sudo -s bash -c 'rm -rf /'",
+        ] {
+            assert!(guard_matches(line), "the guard must match: {line}");
+        }
+        // The main reading does not change.
+        let main = crate::command_match::resolve_command("sudo -s echo x");
+        assert_eq!(main.map(|c| c.program).as_deref(), Some("echo"));
     }
 
     #[test]

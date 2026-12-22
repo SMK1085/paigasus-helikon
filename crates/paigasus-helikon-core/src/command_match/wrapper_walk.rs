@@ -556,18 +556,18 @@ mod tests {
         ("sudo", "-S", &[]),
         ("sudo", "-V", &[]),
         ("sudo", "-b", &[]),
-        ("sudo", "-i", &[]),
+        ("sudo", "-i", &["sudo"]),
         ("sudo", "-k", &[]),
         ("sudo", "-l", &[]),
         ("sudo", "-n", &[]),
-        ("sudo", "-s", &[]),
+        ("sudo", "-s", &["sudo"]),
         ("sudo", "-v", &[]),
         ("sudo", "--askpass", &[]),
         ("sudo", "--background", &[]),
         ("sudo", "--bell", &[]),
         ("sudo", "--help", &[]),
         ("sudo", "--list", &[]),
-        ("sudo", "--login", &[]),
+        ("sudo", "--login", &["sudo"]),
         ("sudo", "--no-update", &[]),
         ("sudo", "--non-interactive", &[]),
         ("sudo", "--preserve-env", &[]),
@@ -575,7 +575,7 @@ mod tests {
         ("sudo", "--remove-timestamp", &[]),
         ("sudo", "--reset-timestamp", &[]),
         ("sudo", "--set-home", &[]),
-        ("sudo", "--shell", &[]),
+        ("sudo", "--shell", &["sudo"]),
         ("sudo", "--stdin", &[]),
         ("sudo", "--validate", &[]),
         ("sudo", "--version", &[]),
@@ -583,7 +583,7 @@ mod tests {
         ("sudo", "--edit", &["sudo"]),
         ("doas", "-L", &[]),
         ("doas", "-n", &[]),
-        ("doas", "-s", &[]),
+        ("doas", "-s", &["doas"]),
         ("timeout", "-f", &[]),
         ("timeout", "-p", &[]),
         ("timeout", "-v", &[]),
@@ -832,7 +832,7 @@ mod tests {
         for l in ["timeout 5 -- rm x", "env FOO=1 -- rm x"] {
             assert_eq!(progs(&line(l)), ["--", "rm"], "{l}");
         }
-        assert_eq!(progs(&line("sudo -s -- rm x")), ["rm"]);
+        assert_eq!(progs(&line("sudo -s -- rm x")), ["sudo", "rm"]);
         assert!(has(&["env", "-S", "-- rm x"], "rm"));
     }
 
