@@ -8,12 +8,14 @@ use std::sync::Arc;
 use common::{
     assert_per_branch_order, assert_rounds_contiguous, call_ev, collect_within_5s, four_messages,
     label, labels, long_round, msg_and_complete, open_round, owner_seq_items,
-    owner_seq_with_updates, projected_items, result_ev, short_round, usage_total, MockAgent,
+    owner_seq_with_updates, projected_items, result_ev, short_round, usage_total, AlwaysReady,
+    CancelThenPauseOnce, MockAgent, PendingStopHook, StopCounter, DRAIN_BOUND, QUIET_BOUND,
 };
 use futures_util::StreamExt as _;
 use paigasus_helikon_core::{
-    Agent, AgentError, AgentEvent, AgentInput, ContentPart, FinishReason, GraphAgent,
-    GraphBuildError, Item, LlmAgent, ModelEvent, ParallelAgent, RunContext, RunResultStreaming,
+    Agent, AgentError, AgentEvent, AgentInput, CancellationToken, ContentPart, FinishReason,
+    GraphAgent, GraphBuildError, Hook, HookDecision, HookEvent, HookRegistry, Item, LlmAgent,
+    ModelEvent, ParallelAgent, RunContext, RunResultStreaming,
 };
 use tokio::sync::Notify;
 
@@ -287,9 +289,11 @@ async fn cancelled_node_ends_graph_with_no_terminal() {
 // This test depends on three facts. `SelectAll` polls the node streams in FIFO
 // order. The node `cut` is declared before `done`. The stream of `cut` yields
 // fewer events than the stream of `done`. So the end marker of `cut` comes
-// before the `RunCompleted` of `done`. Two checks stop `succ`: the end-marker
-// check of `cut` and the start check of `succ`. If the order changes, only the
-// start check stops `succ`. A `futures-util` update can change the poll order.
+// before the `RunCompleted` of `done`. The end-marker check of `cut` then goes
+// to the cancel path. The drain of the cancel path takes the `RunCompleted` of
+// `done` and releases `succ`, but the cancel path starts no node. If the order
+// changes, the start check of `succ` stops `succ` and goes to the same cancel
+// path. A `futures-util` update can change the poll order.
 #[tokio::test]
 async fn cancelled_root_stops_graph_before_sibling_successor_starts() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -413,6 +417,15 @@ enum Step {
     Signal(Arc<Notify>),
     /// Wait for the signal.
     Wait(Arc<Notify>),
+    /// Fire the cancel token of the run.
+    Cancel,
+    /// Wait for this time.
+    Sleep(std::time::Duration),
+    /// Return `Pending` three times, each with a self-wake. After `Cancel`, the
+    /// merge loop sees the cancel here, and the drain takes the next steps.
+    Pause,
+    /// Wait for ever.
+    Hang,
 }
 
 /// An agent that does its steps in order. Signals fix the order of the events
@@ -462,7 +475,7 @@ impl Agent<()> for Script {
     }
     async fn run(
         &self,
-        _ctx: RunContext<()>,
+        ctx: RunContext<()>,
         _input: AgentInput,
     ) -> Result<futures_util::stream::BoxStream<'static, AgentEvent>, AgentError> {
         let steps = self.steps.clone();
@@ -476,6 +489,12 @@ impl Agent<()> for Script {
                     }
                     Step::Signal(signal) => signal.notify_one(),
                     Step::Wait(signal) => signal.notified().await,
+                    Step::Cancel => ctx.cancel().cancel(),
+                    Step::Sleep(time) => tokio::time::sleep(time).await,
+                    Step::Pause => {
+                        common::SelfWakeTimes(3).next().await;
+                    }
+                    Step::Hang => std::future::pending::<()>().await,
                 }
             }
         }))
@@ -748,6 +767,8 @@ async fn graph_nodes_with_equal_call_ids_keep_their_rounds() {
     let events = collect_within_5s(&graph, RunContext::ephemeral(())).await;
 
     let got = labels(&events);
+    assert_eq!(got.len(), 11, "{got:?}");
+    assert_eq!(got[10], r#"msg:g:{"a":"a head","b":"b head"}"#, "{got:?}");
     let calls = ["call:x_1", "call:x_2", "res:x_1", "res:x_2"];
     let mut heads = Vec::new();
     for chunk in got[..10].chunks(5) {
@@ -764,18 +785,26 @@ async fn graph_failed_node_with_open_call_is_closed_in_the_queue() {
 
     let d_runs = Arc::new(AtomicUsize::new(0));
     let r = d_runs.clone();
+    let open = Arc::new(Notify::new());
+    let gate = Arc::new(Notify::new());
+    let mut f_events = open_round("f");
+    f_events.push(AgentEvent::RunFailed {
+        error: "f broke".to_owned(),
+    });
     let graph = GraphAgent::builder()
         .name("g")
-        .node("a", MockAgent::new("a", |_| long_round("a")))
+        .node("a", closing_a(&open, &gate))
+        // `f` runs and ends while `a` holds the floor.
         .node(
             "f",
-            MockAgent::new("f", |_| {
-                let mut events = open_round("f");
-                events.push(AgentEvent::RunFailed {
-                    error: "f broke".to_owned(),
-                });
-                events
-            }),
+            Script::new(
+                "f",
+                vec![
+                    Step::Wait(open.clone()),
+                    Step::Emit(f_events),
+                    Step::Signal(gate.clone()),
+                ],
+            ),
         )
         .node(
             "d",
@@ -791,13 +820,15 @@ async fn graph_failed_node_with_open_call_is_closed_in_the_queue() {
     let events = collect_within_5s(&graph, RunContext::ephemeral(())).await;
 
     assert_rounds_contiguous(&owner_seq_with_updates(&events));
-    let got = labels(&events);
-    let call = got.iter().position(|l| l == "call:f_2").unwrap();
-    assert_eq!(
-        got[call + 1..call + 3],
-        ["cancelled:f_1", "cancelled:f_2"],
-        "{got:?}"
-    );
+    let mut want = A_LONG.to_vec();
+    want.extend([
+        "msg:f:f head",
+        "call:f_1",
+        "call:f_2",
+        "cancelled:f_1",
+        "cancelled:f_2",
+    ]);
+    assert_eq!(labels(&events), want);
     let Some(AgentEvent::RunFailed { error }) = events.last() else {
         panic!("the last event is not RunFailed: {events:#?}");
     };
@@ -854,23 +885,608 @@ async fn graph_start_error_while_the_floor_is_held() {
 
 #[tokio::test]
 async fn graph_queued_deltas_come_out_without_a_cancel() {
+    let open = Arc::new(Notify::new());
+    let gate = Arc::new(Notify::new());
+    let mut b_events = vec![token_delta(); 200];
+    b_events.push(common::assistant_msg("b", "b done"));
+    b_events.push(AgentEvent::RunCompleted {
+        usage: usage_total(0),
+    });
     let graph = GraphAgent::builder()
         .name("g")
-        .node("a", MockAgent::new("a", |_| long_round("a")))
+        .node("a", closing_a(&open, &gate))
+        // `b` gives all its events while `a` holds the floor.
         .node(
             "b",
-            MockAgent::new("b", |_| {
-                let mut events: Vec<AgentEvent> = (0..200)
-                    .map(|_| AgentEvent::TokenDelta {
-                        text: "x".to_owned(),
-                    })
-                    .collect();
-                events.push(common::assistant_msg("b", "b done"));
-                events.push(AgentEvent::RunCompleted {
+            Script::new(
+                "b",
+                vec![
+                    Step::Wait(open.clone()),
+                    Step::Emit(b_events),
+                    Step::Signal(gate.clone()),
+                ],
+            ),
+        )
+        .build()
+        .unwrap();
+
+    let events = collect_within_5s(&graph, RunContext::ephemeral(())).await;
+
+    let is_delta = |e: &AgentEvent| matches!(e, AgentEvent::TokenDelta { .. });
+    assert_eq!(events.iter().filter(|e| is_delta(e)).count(), 200);
+    let first = events.iter().position(is_delta).unwrap();
+    assert!(first > label_at(&events, "res:a_2"), "{events:#?}");
+}
+
+#[tokio::test]
+async fn graph_one_poll_returns_after_a_bounded_run_of_queued_events() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let given = Arc::new(AtomicUsize::new(0));
+    let graph = hanging_a_and_always_ready_b(AlwaysReady::new(&given));
+    let mut stream = graph
+        .run(RunContext::ephemeral(()), AgentInput::from_user_text("go"))
+        .await
+        .unwrap();
+
+    // Poll by hand: each poll must give control back after a bounded number
+    // of queued events of `b`.
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let mut events = Vec::new();
+    let mut max_step = 0;
+    let mut pendings = 0;
+    for _ in 0..1000 {
+        let before = given.load(Ordering::SeqCst);
+        let polled = stream.poll_next_unpin(&mut cx);
+        max_step = max_step.max(given.load(Ordering::SeqCst) - before);
+        match polled {
+            std::task::Poll::Ready(Some(ev)) => events.push(ev),
+            std::task::Poll::Ready(None) => break,
+            std::task::Poll::Pending => pendings += 1,
+        }
+    }
+
+    assert!(max_step > 0, "`b` ran");
+    assert!(
+        max_step <= 2 * QUIET_BOUND,
+        "one poll took {max_step} events of b"
+    );
+    assert!(pendings > 0, "the stream gave control back with Pending");
+    assert_eq!(
+        labels(&events),
+        A_CLOSED[..3],
+        "a holds the floor; the deltas of b wait"
+    );
+}
+
+// --- SMA-997: a cancel flushes the queue of the graph ---
+
+/// The open round of `a`, closed with synthetic results.
+const A_CLOSED: [&str; 5] = [
+    "msg:a:a head",
+    "call:a_1",
+    "call:a_2",
+    "cancelled:a_1",
+    "cancelled:a_2",
+];
+
+/// The flushed sequence: the closed round of `a`, then the message of `b`.
+const FLUSHED: [&str; 6] = [
+    "msg:a:a head",
+    "call:a_1",
+    "call:a_2",
+    "cancelled:a_1",
+    "cancelled:a_2",
+    "msg:b:B",
+];
+
+/// `A_CLOSED`, then the message of `p`.
+const A_CLOSED_THEN_P: [&str; 6] = [
+    "msg:a:a head",
+    "call:a_1",
+    "call:a_2",
+    "cancelled:a_1",
+    "cancelled:a_2",
+    "msg:p:p",
+];
+
+fn token_delta() -> AgentEvent {
+    AgentEvent::TokenDelta {
+        text: "x".to_owned(),
+    }
+}
+
+/// `a` opens a round, sends `open`, waits for `gate`, then closes the round.
+fn closing_a(open: &Arc<Notify>, gate: &Arc<Notify>) -> Script {
+    Script::gate(
+        "a",
+        open_round("a"),
+        open,
+        gate,
+        vec![
+            result_ev("a_1"),
+            result_ev("a_2"),
+            AgentEvent::RunCompleted {
+                usage: usage_total(1),
+            },
+        ],
+    )
+}
+
+/// A node that opens a round, sends each signal of `open`, then hangs. It is
+/// `HangAfter` with a signal: at the signal the node holds the floor.
+fn hanging(name: &'static str, open: &[&Arc<Notify>]) -> Script {
+    let mut steps = vec![Step::Emit(open_round(name))];
+    steps.extend(open.iter().map(|s| Step::Signal(Arc::clone(s))));
+    steps.push(Step::Hang);
+    Script::new(name, steps)
+}
+
+/// `b` waits for `open`, gives its message, fires the token and completes.
+fn cancelling_b(open: &Arc<Notify>) -> Script {
+    let mut events = msg_and_complete("b", "B", 0);
+    let tail = events.split_off(events.len() - 1);
+    Script::new(
+        "b",
+        vec![
+            Step::Wait(open.clone()),
+            Step::Emit(events),
+            Step::Cancel,
+            Step::Emit(tail),
+        ],
+    )
+}
+
+/// `a` hangs in an open round. `b` starts after `a` holds the floor, because
+/// its predecessor `p` waits for `a`. `p` gives no message.
+fn hanging_a_and_always_ready_b(b: AlwaysReady) -> GraphAgent<()> {
+    let open = Arc::new(Notify::new());
+    GraphAgent::builder()
+        .name("g")
+        .node("a", hanging("a", &[&open]))
+        .node(
+            "p",
+            Script::after(
+                "p",
+                &open,
+                vec![AgentEvent::RunCompleted {
                     usage: usage_total(0),
-                });
-                events
-            }),
+                }],
+            ),
+        )
+        .node("b", b)
+        .edge("p", "b")
+        .build()
+        .unwrap()
+}
+
+/// An agent whose `run` fires the token and then never returns.
+struct HangingStart;
+
+#[async_trait::async_trait]
+impl Agent<()> for HangingStart {
+    fn name(&self) -> &str {
+        "s"
+    }
+    fn description(&self) -> &str {
+        "fires the token, then its start hangs"
+    }
+    async fn run(
+        &self,
+        ctx: RunContext<()>,
+        _input: AgentInput,
+    ) -> Result<futures_util::stream::BoxStream<'static, AgentEvent>, AgentError> {
+        ctx.cancel().cancel();
+        std::future::pending().await
+    }
+}
+
+/// A hook that cancels the run when each agent of the list stopped.
+struct CancelAfterStops(std::sync::Mutex<Vec<&'static str>>);
+
+impl CancelAfterStops {
+    fn new(agents: &[&'static str]) -> Self {
+        Self(std::sync::Mutex::new(agents.to_vec()))
+    }
+}
+
+#[async_trait::async_trait]
+impl Hook<()> for CancelAfterStops {
+    async fn on_event(&self, ctx: &RunContext<()>, event: &HookEvent) -> HookDecision {
+        if let HookEvent::OnSubagentStop { agent } = event {
+            let mut left = self.0.lock().unwrap();
+            if let Some(at) = left.iter().position(|a| a == agent) {
+                left.remove(at);
+                if left.is_empty() {
+                    ctx.cancel().cancel();
+                }
+            }
+        }
+        HookDecision::Allow
+    }
+}
+
+fn ctx_with_hooks(hooks: Vec<Arc<dyn Hook<()>>>) -> RunContext<()> {
+    let mut registry = HookRegistry::<()>::new();
+    for hook in hooks {
+        registry.push(hook);
+    }
+    RunContext::ephemeral(()).with_hooks(registry)
+}
+
+/// A node `name` that counts its runs, and the counter.
+fn counting(name: &'static str) -> (MockAgent<()>, Arc<std::sync::atomic::AtomicUsize>) {
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let r = runs.clone();
+    let agent = MockAgent::new(name, move |_| {
+        r.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        msg_and_complete(name, name, 0)
+    });
+    (agent, runs)
+}
+
+fn assert_did_not_run(runs: &std::sync::atomic::AtomicUsize) {
+    assert_eq!(
+        runs.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the successor did not run"
+    );
+}
+
+#[track_caller]
+fn assert_no_terminal(events: &[AgentEvent]) {
+    assert!(
+        !events.iter().any(AgentEvent::is_terminal),
+        "a cancelled run ends with no terminal event; the last event: {:?}",
+        events.last()
+    );
+}
+
+#[tokio::test]
+async fn graph_cancel_flushes_the_queue_without_a_runner() {
+    let open = Arc::new(Notify::new());
+    let graph = GraphAgent::builder()
+        .name("g")
+        .node("a", hanging("a", &[&open]))
+        .node("b", cancelling_b(&open))
+        .build()
+        .unwrap();
+
+    let events = collect_within_5s(&graph, RunContext::ephemeral(())).await;
+
+    assert_eq!(labels(&events), FLUSHED);
+    assert_no_terminal(&events);
+}
+
+#[tokio::test]
+async fn graph_cancel_while_a_successor_start_hangs_flushes_the_queue() {
+    let open = Arc::new(Notify::new());
+    let graph = GraphAgent::builder()
+        .name("g")
+        .node("a", hanging("a", &[&open]))
+        .node(
+            "p",
+            Script::after("p", &open, msg_and_complete("p", "p", 0)),
+        )
+        .node("s", HangingStart)
+        .edge("p", "s")
+        .build()
+        .unwrap();
+
+    let events = collect_within_5s(&graph, RunContext::ephemeral(())).await;
+
+    assert_eq!(labels(&events), A_CLOSED_THEN_P);
+    assert!(
+        updated_at(&events, "s") > label_at(&events, "msg:p:p"),
+        "{events:#?}"
+    );
+    assert_no_terminal(&events);
+}
+
+#[tokio::test]
+async fn graph_cancel_at_the_start_check_flushes_the_queue() {
+    let open = Arc::new(Notify::new());
+    let (s, s_runs) = counting("s");
+    let graph = GraphAgent::builder()
+        .name("g")
+        .node("a", hanging("a", &[&open]))
+        .node(
+            "p",
+            Script::after("p", &open, msg_and_complete("p", "p", 0)),
+        )
+        .node("s", s)
+        .edge("p", "s")
+        .build()
+        .unwrap();
+    let ctx = ctx_with_hooks(vec![Arc::new(CancelAfterStops::new(&["p"]))]);
+
+    let events = collect_within_5s(&graph, ctx).await;
+
+    assert_eq!(labels(&events), A_CLOSED_THEN_P);
+    assert_did_not_run(&s_runs);
+    assert_no_terminal(&events);
+}
+
+#[tokio::test]
+async fn graph_cut_node_with_an_open_call_is_closed() {
+    let open = Arc::new(Notify::new());
+    let gate = Arc::new(Notify::new());
+    let graph = GraphAgent::builder()
+        .name("g")
+        .node(
+            "a",
+            Script::gate("a", open_round("a"), &open, &gate, Vec::new()),
+        )
+        .node(
+            "b",
+            Script::new(
+                "b",
+                vec![
+                    Step::Wait(open.clone()),
+                    Step::Emit(msg_and_complete("b", "B", 0)),
+                    Step::Cancel,
+                    Step::Signal(gate.clone()),
+                ],
+            ),
+        )
+        .build()
+        .unwrap();
+
+    let events = collect_within_5s(&graph, RunContext::ephemeral(())).await;
+
+    assert_eq!(labels(&events), FLUSHED);
+    assert_no_terminal(&events);
+}
+
+#[tokio::test]
+async fn graph_slow_stop_hook_does_not_block_the_flush() {
+    let open = Arc::new(Notify::new());
+    let graph = GraphAgent::builder()
+        .name("g")
+        .node("a", hanging("a", &[&open]))
+        .node("b", cancelling_b(&open))
+        .build()
+        .unwrap();
+    let after = StopCounter::default();
+    let ctx = ctx_with_hooks(vec![Arc::new(PendingStopHook), Arc::new(after.clone())]);
+
+    let events = collect_within_5s(&graph, ctx).await;
+
+    assert_eq!(labels(&events), FLUSHED);
+    assert_eq!(
+        after.stops(),
+        ["b"],
+        "the hook after the interrupted one fires once, after the flush"
+    );
+    assert_no_terminal(&events);
+}
+
+#[tokio::test]
+async fn graph_successor_released_in_the_drain_does_not_start() {
+    let token = CancellationToken::new();
+    let (s, s_runs) = counting("s");
+    let graph = GraphAgent::builder()
+        .name("g")
+        .node(
+            "p",
+            CancelThenPauseOnce {
+                name: "p".to_owned(),
+                token: token.clone(),
+            },
+        )
+        .node("s", s)
+        .edge("p", "s")
+        .build()
+        .unwrap();
+
+    let events = collect_within_5s(&graph, RunContext::ephemeral(()).with_cancel(token)).await;
+
+    assert_did_not_run(&s_runs);
+    assert_eq!(common::agent_updated_names(&events), ["p"]);
+    assert_no_terminal(&events);
+}
+
+#[tokio::test]
+async fn graph_hanging_last_start_gives_no_terminal() {
+    let graph = GraphAgent::builder()
+        .name("g")
+        .node("p", MockAgent::new("p", |_| msg_and_complete("p", "p", 0)))
+        .node("s", HangingStart)
+        .edge("p", "s")
+        .build()
+        .unwrap();
+
+    let events = collect_within_5s(&graph, RunContext::ephemeral(())).await;
+
+    assert_no_terminal(&events);
+    assert_eq!(
+        labels(&events),
+        ["msg:p:p"],
+        "no message with an empty text"
+    );
+}
+
+#[tokio::test]
+async fn graph_hanging_stop_hook_of_a_predecessor_gives_no_terminal() {
+    let (s, s_runs) = counting("s");
+    let graph = GraphAgent::builder()
+        .name("g")
+        .node(
+            "p",
+            Script::new(
+                "p",
+                vec![Step::Cancel, Step::Emit(msg_and_complete("p", "p", 0))],
+            ),
+        )
+        .node("s", s)
+        .edge("p", "s")
+        .build()
+        .unwrap();
+
+    let events = collect_within_5s(&graph, ctx_with_hooks(vec![Arc::new(PendingStopHook)])).await;
+
+    assert_did_not_run(&s_runs);
+    assert_eq!(labels(&events), ["msg:p:p"]);
+    assert_no_terminal(&events);
+}
+
+#[tokio::test]
+async fn graph_cancel_after_the_last_run_completed_still_completes() {
+    let graph = GraphAgent::builder()
+        .name("g")
+        .node(
+            "a",
+            Script::new(
+                "a",
+                vec![
+                    Step::Cancel,
+                    Step::Emit(msg_and_complete("a", "A", 0)),
+                    Step::Hang,
+                ],
+            ),
+        )
+        .build()
+        .unwrap();
+
+    let events = collect_within_5s(&graph, RunContext::ephemeral(())).await;
+
+    let [.., message, last] = events.as_slice() else {
+        panic!("too few events: {events:#?}");
+    };
+    assert_eq!(label(message).as_deref(), Some("msg:g:A"), "{events:#?}");
+    assert!(
+        matches!(last, AgentEvent::RunCompleted { .. }),
+        "{events:#?}"
+    );
+}
+
+#[tokio::test]
+async fn graph_cancel_with_a_failed_node_that_ended_gives_run_failed() {
+    let (d, d_runs) = counting("d");
+    let graph = GraphAgent::builder()
+        .name("g")
+        .node(
+            "f",
+            Script::new(
+                "f",
+                vec![
+                    Step::Cancel,
+                    Step::Emit(vec![AgentEvent::RunFailed {
+                        error: "f broke".to_owned(),
+                    }]),
+                ],
+            ),
+        )
+        .node("d", d)
+        .edge("f", "d")
+        .build()
+        .unwrap();
+
+    let events = collect_within_5s(&graph, RunContext::ephemeral(())).await;
+
+    let Some(AgentEvent::RunFailed { error }) = events.last() else {
+        panic!("the last event is not RunFailed: {events:#?}");
+    };
+    assert!(error.contains(r#"["f"] failed"#), "{error}");
+    assert!(error.contains(r#"skipped downstream: ["d"]"#), "{error}");
+    assert_did_not_run(&d_runs);
+}
+
+/// One node `f` that fires the token and gives a message. The cancel drain then
+/// takes `tail` and the end of the stream.
+fn graph_that_ends_in_the_drain(tail: Vec<AgentEvent>) -> GraphAgent<()> {
+    GraphAgent::builder()
+        .name("g")
+        .node(
+            "f",
+            Script::new(
+                "f",
+                vec![
+                    Step::Cancel,
+                    Step::Emit(vec![common::assistant_msg("f", "partial")]),
+                    Step::Pause,
+                    Step::Emit(tail),
+                ],
+            ),
+        )
+        .build()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn graph_node_that_fails_in_the_drain_gives_run_failed() {
+    let graph = graph_that_ends_in_the_drain(vec![AgentEvent::RunFailed {
+        error: "f broke".to_owned(),
+    }]);
+
+    let events = collect_within_5s(&graph, RunContext::ephemeral(())).await;
+
+    let Some(AgentEvent::RunFailed { error }) = events.last() else {
+        panic!("the last event is not RunFailed: {events:#?}");
+    };
+    assert!(error.contains(r#"["f"] failed"#), "{error}");
+}
+
+#[tokio::test]
+async fn graph_node_that_is_cut_in_the_drain_gives_no_terminal() {
+    let graph = graph_that_ends_in_the_drain(Vec::new());
+
+    let events = collect_within_5s(&graph, RunContext::ephemeral(())).await;
+
+    assert_eq!(labels(&events), ["msg:f:partial"]);
+    assert_no_terminal(&events);
+}
+
+#[tokio::test]
+async fn graph_node_that_fails_after_the_cancel_gives_no_terminal() {
+    let graph = GraphAgent::builder()
+        .name("g")
+        .node(
+            "f",
+            Script::new(
+                "f",
+                vec![
+                    Step::Cancel,
+                    Step::Emit(vec![common::assistant_msg("f", "partial")]),
+                    Step::Sleep(std::time::Duration::from_millis(50)),
+                    Step::Emit(vec![AgentEvent::RunFailed {
+                        error: "f broke".to_owned(),
+                    }]),
+                ],
+            ),
+        )
+        .build()
+        .unwrap();
+
+    let events = collect_within_5s(&graph, RunContext::ephemeral(())).await;
+
+    assert_eq!(labels(&events), ["msg:f:partial"]);
+    assert_no_terminal(&events);
+}
+
+#[tokio::test]
+async fn graph_flush_drops_the_deltas_and_keeps_the_round() {
+    let open = Arc::new(Notify::new());
+    let mut b_events = vec![token_delta(); 5000];
+    b_events.push(AgentEvent::ReasoningDelta {
+        text: "r".to_owned(),
+    });
+    b_events.push(AgentEvent::ToolCallDelta {
+        call_id: "b_1".to_owned(),
+        name: None,
+        args_delta: "{".to_owned(),
+    });
+    // No `RunStarted`: it is the first event of `short_round`.
+    b_events.extend(short_round("b").into_iter().skip(1));
+    let graph = GraphAgent::builder()
+        .name("g")
+        .node("a", hanging("a", &[&open]))
+        .node(
+            "b",
+            Script::new(
+                "b",
+                vec![Step::Wait(open.clone()), Step::Emit(b_events), Step::Cancel],
+            ),
         )
         .build()
         .unwrap();
@@ -879,7 +1495,88 @@ async fn graph_queued_deltas_come_out_without_a_cancel() {
 
     let deltas = events
         .iter()
-        .filter(|e| matches!(e, AgentEvent::TokenDelta { .. }))
+        .filter(|e| {
+            matches!(
+                e,
+                AgentEvent::TokenDelta { .. }
+                    | AgentEvent::ReasoningDelta { .. }
+                    | AgentEvent::ToolCallDelta { .. }
+            )
+        })
         .count();
-    assert_eq!(deltas, 200);
+    assert_eq!(deltas, 0, "the flush holds no delta");
+    let mut want = A_CLOSED.to_vec();
+    want.extend(["msg:b:b head", "call:b_1", "res:b_1"]);
+    assert_eq!(labels(&events), want);
+    assert_no_terminal(&events);
+}
+
+#[tokio::test]
+async fn graph_always_ready_node_does_not_hide_a_cancel() {
+    let token = CancellationToken::new();
+    let given = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let graph = hanging_a_and_always_ready_b(AlwaysReady::new(&given).cancel_at(100, &token));
+
+    let events = collect_within_5s(&graph, RunContext::ephemeral(()).with_cancel(token)).await;
+
+    let n = given.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        n <= 100 + QUIET_BOUND + DRAIN_BOUND + 16,
+        "the graph saw the cancel only after {n} events of b"
+    );
+    assert_eq!(labels(&events), A_CLOSED);
+    assert_no_terminal(&events);
+}
+
+#[tokio::test]
+async fn graph_in_graph_cancel_keeps_every_round_together() {
+    let open_a2 = Arc::new(Notify::new());
+    let open_b = Arc::new(Notify::new());
+    let inner = GraphAgent::builder()
+        .name("in")
+        .node("a1", hanging("a1", &[&open_a2, &open_b]))
+        .node("a2", Script::after("a2", &open_a2, short_round("a2")))
+        .build()
+        .unwrap();
+    let graph = GraphAgent::builder()
+        .name("g")
+        .node("in", inner)
+        .node("b", Script::after("b", &open_b, short_round("b")))
+        .build()
+        .unwrap();
+    let ctx = ctx_with_hooks(vec![Arc::new(CancelAfterStops::new(&["a2", "b"]))]);
+
+    let events = collect_within_5s(&graph, ctx).await;
+
+    assert_rounds_contiguous(&owner_seq_with_updates(&events));
+    let got = labels(&events);
+    let call = got.iter().position(|l| l == "call:a1_2").unwrap();
+    assert_eq!(
+        got.get(call + 1..call + 3).unwrap_or_default(),
+        ["cancelled:a1_1", "cancelled:a1_2"],
+        "{got:?}"
+    );
+    assert_per_branch_order(&events, "a2", &["msg:a2:a2 head", "call:a2_1", "res:a2_1"]);
+    assert_per_branch_order(&events, "b", &["msg:b:b head", "call:b_1", "res:b_1"]);
+    assert_no_terminal(&events);
+}
+
+#[tokio::test]
+async fn graph_prefired_token_starts_no_node() {
+    let token = CancellationToken::new();
+    token.cancel();
+    let (a, a_runs) = counting("a");
+    let graph = GraphAgent::builder()
+        .name("g")
+        .node("a", a)
+        .build()
+        .unwrap();
+
+    let events = collect_within_5s(&graph, RunContext::ephemeral(()).with_cancel(token)).await;
+
+    assert!(
+        matches!(events.as_slice(), [AgentEvent::RunStarted { .. }]),
+        "{events:#?}"
+    );
+    assert_did_not_run(&a_runs);
 }

@@ -7,12 +7,14 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures_core::stream::BoxStream;
+use futures_util::future::{select, Either};
 use futures_util::StreamExt as _;
 use tracing::Instrument as _;
 
 use crate::branch_floor::BranchFloor;
 use crate::workflow::{
-    assistant_text, fire_stop_hooks_from, max_depth, workflow_run_span, YieldOnce, MAX_QUIET_EVENTS,
+    assistant_text, drain_ready, fire_stop_hooks, fire_stop_hooks_from, max_depth,
+    workflow_run_span, YieldOnce, MAX_QUIET_EVENTS,
 };
 use crate::{Agent, AgentError, AgentEvent, AgentInput, ContentPart, Item, RunContext, TokenUsage};
 
@@ -246,16 +248,9 @@ where
             }
 
             let n = nodes.len();
-            let mut indegree: Vec<usize> = preds.iter().map(Vec::len).collect();
-            let mut finals: Vec<Option<String>> = vec![None; n];
-            let mut skipped = vec![false; n];
-            let mut failed_nodes: Vec<usize> = Vec::new();
-            let mut terminal_seen = vec![false; n];
             let mut failures: Vec<Option<crate::FailureSlot>> = vec![None; n];
-            let mut total = TokenUsage::default();
             let mut running = futures_util::stream::SelectAll::new();
-            let mut ready: VecDeque<usize> =
-                (0..n).filter(|&i| indegree[i] == 0).collect();
+            let mut book = GraphBook::new(&preds);
             // The floor keeps each tool round of a node together in the
             // output. The bookkeeping happens on arrival; the floor only
             // decides when an event is yielded.
@@ -264,14 +259,28 @@ where
             // The events in a row that gave no output.
             let mut quiet = 0usize;
 
-            loop {
+            // Each wait of the graph also waits on the cancel token. Once this
+            // future returned `Ready`, it is not polled again: each branch that
+            // sees it `Ready` goes to the cancel path.
+            let cancel_fut = ctx.cancel().clone().cancelled_owned();
+            let mut cancel_fut = std::pin::pin!(cancel_fut);
+            // The cancel cut a node: the node did not start, or its stream
+            // ended with no terminal event. The run then has no terminal event.
+            let mut cut = false;
+            // The `OnSubagentStop` hooks to fire after the flush:
+            // (node index, index of the first hook still to fire). A hook
+            // whose await lost the race to the cancel is not called again.
+            let mut pending_stops: Vec<(usize, usize)> = Vec::new();
+
+            // The value is `true` if a cancel ended the loop.
+            let cancelled = 'merge: loop {
                 // Launch everything currently ready (single start site).
-                while let Some(i) = ready.pop_front() {
+                while let Some(i) = book.ready.pop_front() {
                     // No node starts after a cancel. A consumer can cancel while
                     // `AgentUpdated` is delivered, so check again before `run`.
-                    // The agent does not wait for nodes still in `running`.
                     if ctx.cancel().is_cancelled() {
-                        return;
+                        cut = true;
+                        break 'merge true;
                     }
                     let child = ctx.subagent_child();
                     failures[i] = Some(child.failure_handle());
@@ -287,14 +296,15 @@ where
                         yield e;
                     }
                     if ctx.cancel().is_cancelled() {
-                        return;
+                        cut = true;
+                        break 'merge true;
                     }
 
                     // Node input = original input + predecessor outputs as
                     // labeled context messages (declared-edge order).
                     let mut messages = input.messages.clone();
                     for &p in &preds[i] {
-                        if let Some(text) = &finals[p] {
+                        if let Some(text) = &book.finals[p] {
                             messages.push(Item::UserMessage {
                                 content: vec![ContentPart::Text {
                                     text: format!("[{} output]\n{}", nodes[p].0, text),
@@ -307,14 +317,30 @@ where
                     let mut node_input = AgentInput::new();
                     node_input.messages = messages;
 
-                    match nodes[i].1.run(child, node_input).instrument(span.clone()).await {
-                        Ok(s) => running.push(Box::pin(
-                            s.map(move |ev| (i, Some(ev)))
-                                .chain(futures_util::stream::once(async move { (i, None) })),
-                        )
-                            as BoxStream<'static, (usize, Option<AgentEvent>)>),
+                    // `run` is polled first. If the token wins, the `run`
+                    // future is dropped: a slow start cannot hold the queue.
+                    let run = match select(
+                        nodes[i].1.run(child, node_input).instrument(span.clone()),
+                        cancel_fut.as_mut(),
+                    )
+                    .await
+                    {
+                        Either::Left((run, _)) => run,
+                        Either::Right(((), _)) => {
+                            cut = true;
+                            break 'merge true;
+                        }
+                    };
+                    match run {
+                        Ok(s) => {
+                            book.started[i] = true;
+                            running.push(Box::pin(
+                                s.map(move |ev| (i, Some(ev)))
+                                    .chain(futures_util::stream::once(async move { (i, None) })),
+                            )
+                                as BoxStream<'static, (usize, Option<AgentEvent>)>);
+                        }
                         Err(e) => {
-                            failed_nodes.push(i);
                             // Record into the node's own slot so the aggregate
                             // pass below surfaces this typed error (a direct
                             // `parent_failure.set` here would be overwritten by
@@ -322,7 +348,7 @@ where
                             if let Some(f) = &failures[i] {
                                 f.set(e);
                             }
-                            mark_skipped(i, &succs, &mut skipped);
+                            book.fail(i, &succs);
                             floor.end(i, &mut out);
                             for (_, e) in out.drain(..) {
                                 yield e;
@@ -331,50 +357,50 @@ where
                     }
                 }
 
-                let Some((i, item)) = running.next().instrument(span.clone()).await else {
-                    break;
+                // `running` is polled first: an event that is ready wins over
+                // the cancel.
+                let next = match select(
+                    running.next().instrument(span.clone()),
+                    cancel_fut.as_mut(),
+                )
+                .await
+                {
+                    Either::Left((next, _)) => next,
+                    Either::Right(((), _)) => break true,
                 };
+                let Some((i, item)) = next else { break false };
+                // Go to the cancel path after the floor took this item.
+                let mut stop = false;
                 match item {
                     // `None` marks the end of node `i`'s stream.
                     None => {
+                        // The floor closes the open calls of the node first.
+                        floor.end(i, &mut out);
                         // Same rule as `AgentAsTool`: a cancelled node with no
                         // terminal event ends this run with no terminal event,
                         // before any successor starts.
-                        if !terminal_seen[i] && ctx.cancel().is_cancelled() {
-                            return;
+                        if !book.terminal_seen[i] && ctx.cancel().is_cancelled() {
+                            cut = true;
+                            stop = true;
                         }
-                        floor.end(i, &mut out);
                     }
                     Some(ev) => {
-                        terminal_seen[i] |= ev.is_terminal();
-                        match &ev {
-                            AgentEvent::MessageOutput { item } => {
-                                if let Some(t) = assistant_text(item) {
-                                    finals[i] = Some(t);
-                                }
+                        // The bookkeeping, the release of the successors
+                        // included, is complete before the first hook.
+                        if book.record(i, &nodes[i].0, &succs, ctx.state(), &ev) {
+                            if let Some(from) =
+                                fire_stop_hooks(&ctx, nodes[i].1.name(), cancel_fut.as_mut()).await
+                            {
+                                pending_stops.push((i, from));
+                                stop = true;
                             }
-                            AgentEvent::RunCompleted { usage } => {
-                                total.add(*usage);
-                                let node_name = nodes[i].0.clone();
-                                ctx.state().set(node_name, finals[i].clone().unwrap_or_default());
-                                // Release the successors before the first hook.
-                                for &j in &succs[i] {
-                                    indegree[j] -= 1;
-                                    if indegree[j] == 0 && !skipped[j] {
-                                        ready.push_back(j);
-                                    }
-                                }
-                                fire_stop_hooks_from(&ctx, nodes[i].1.name(), 0).await;
-                            }
-                            AgentEvent::RunFailed { .. } => {
-                                failed_nodes.push(i);
-                                mark_skipped(i, &succs, &mut skipped);
-                                fire_stop_hooks_from(&ctx, nodes[i].1.name(), 0).await;
-                            }
-                            _ => {}
                         }
                         floor.offer(i, ev, &mut out);
                     }
+                }
+                if stop {
+                    // The cancel path yields `out`, with no deltas.
+                    break true;
                 }
                 if out.is_empty() {
                     quiet += 1;
@@ -387,15 +413,66 @@ where
                 if quiet >= MAX_QUIET_EVENTS {
                     // A node that stays ready can fill the queue with no
                     // output and no `Pending`. Give control back to the
-                    // executor once, then look at the token.
+                    // executor once, then look at the token: `cancel_fut` is
+                    // not polled while `running` stays ready.
                     quiet = 0;
                     YieldOnce::default().await;
                     if ctx.cancel().is_cancelled() {
-                        return;
+                        break true;
                     }
                 }
+            };
+
+            if cancelled {
+                // Take the events that are ready at once, with the bookkeeping
+                // that needs no wait. A successor can become ready here, but no
+                // node starts.
+                let ended = drain_ready(&span, &mut running, &mut floor, &mut out, |i, ev| {
+                    match ev {
+                        None => cut |= !book.terminal_seen[i],
+                        Some(ev) => {
+                            if book.record(i, &nodes[i].0, &succs, ctx.state(), ev) {
+                                pending_stops.push((i, 0));
+                            }
+                        }
+                    }
+                });
+                if !floor.is_idle() {
+                    // Close the open rounds with synthetic results and release
+                    // the queue.
+                    floor.cancel(&mut out);
+                }
+                // A runner and an outer agent take a bounded number of events
+                // after a cancel. The log does not store deltas, so they must
+                // not take the place of the finished rounds.
+                out.retain(|(_, ev)| {
+                    !matches!(
+                        ev,
+                        AgentEvent::TokenDelta { .. }
+                            | AgentEvent::ReasoningDelta { .. }
+                            | AgentEvent::ToolCallDelta { .. }
+                    )
+                });
+                // The events are yielded with no wait between them, so a runner
+                // that polls this stream first gets them before it drops the
+                // stream.
+                for (_, e) in out.drain(..) {
+                    yield e;
+                }
+                // Best-effort: a runner can drop the stream while a hook waits.
+                for &(i, from) in &pending_stops {
+                    fire_stop_hooks_from(&ctx, nodes[i].1.name(), from).await;
+                }
+                // The run is complete only if no node was cut, no successor
+                // waits, and no node can still give an event that changes the
+                // result. A node can wait after its `RunCompleted`.
+                if cut || !book.ready.is_empty() || !(ended || book.all_completed()) {
+                    return;
+                }
+                // Else leave through the normal end below.
             }
             debug_assert!(floor.is_idle(), "the graph floor is empty at the end of the merge");
+            let GraphBook { finals, skipped, failed_nodes, total, .. } = book;
 
             if !failed_nodes.is_empty() {
                 let first_err = failed_nodes
@@ -458,5 +535,102 @@ fn mark_skipped(i: usize, succs: &[Vec<usize>], skipped: &mut [bool]) {
                 stack.push(j);
             }
         }
+    }
+}
+
+/// The bookkeeping of the graph. It happens when an event arrives, before the
+/// floor decides when the event is yielded.
+struct GraphBook {
+    /// The predecessors of each node that did not complete yet.
+    indegree: Vec<usize>,
+    /// The nodes that can start now.
+    ready: VecDeque<usize>,
+    /// The last text of each node.
+    finals: Vec<Option<String>>,
+    /// The stream of the node started.
+    started: Vec<bool>,
+    /// The node gave a terminal event.
+    terminal_seen: Vec<bool>,
+    /// The node gave `RunCompleted`.
+    completed: Vec<bool>,
+    /// The nodes that failed, in arrival order.
+    failed_nodes: Vec<usize>,
+    /// A predecessor of the node failed, so the node never runs.
+    skipped: Vec<bool>,
+    /// The usage sum of the completed nodes.
+    total: TokenUsage,
+}
+
+impl GraphBook {
+    fn new(preds: &[Vec<usize>]) -> Self {
+        let n = preds.len();
+        let indegree: Vec<usize> = preds.iter().map(Vec::len).collect();
+        Self {
+            ready: (0..n).filter(|&i| indegree[i] == 0).collect(),
+            indegree,
+            finals: vec![None; n],
+            started: vec![false; n],
+            terminal_seen: vec![false; n],
+            completed: vec![false; n],
+            failed_nodes: Vec::new(),
+            skipped: vec![false; n],
+            total: TokenUsage::default(),
+        }
+    }
+
+    /// Record the event `ev` of node `i` (state key `key`). `RunCompleted`
+    /// releases the successors into `ready`. Returns `true` if the node ended
+    /// (`RunCompleted` or `RunFailed`), so that its `OnSubagentStop` hooks must
+    /// fire.
+    fn record(
+        &mut self,
+        i: usize,
+        key: &str,
+        succs: &[Vec<usize>],
+        state: &crate::SessionState,
+        ev: &AgentEvent,
+    ) -> bool {
+        self.terminal_seen[i] |= ev.is_terminal();
+        match ev {
+            AgentEvent::MessageOutput { item } => {
+                if let Some(t) = assistant_text(item) {
+                    self.finals[i] = Some(t);
+                }
+                false
+            }
+            AgentEvent::RunCompleted { usage } => {
+                self.completed[i] = true;
+                self.total.add(*usage);
+                state.set(key.to_owned(), self.finals[i].clone().unwrap_or_default());
+                for &j in &succs[i] {
+                    self.indegree[j] -= 1;
+                    if self.indegree[j] == 0 && !self.skipped[j] {
+                        self.ready.push_back(j);
+                    }
+                }
+                true
+            }
+            AgentEvent::RunFailed { .. } => {
+                self.fail(i, succs);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Record that node `i` failed. Its descendants never run.
+    fn fail(&mut self, i: usize, succs: &[Vec<usize>]) {
+        self.failed_nodes.push(i);
+        mark_skipped(i, succs, &mut self.skipped);
+    }
+
+    /// `true` if each started node gave `RunCompleted` and no node failed.
+    fn all_completed(&self) -> bool {
+        self.failed_nodes.is_empty()
+            && self
+                .started
+                .iter()
+                .zip(&self.completed)
+                .all(|(s, c)| !s || *c)
     }
 }
