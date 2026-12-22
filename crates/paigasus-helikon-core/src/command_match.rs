@@ -483,7 +483,8 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 ///   `powershell`, `pwsh`, `wmic`, `wsl`, `runas`, `schtasks` and `conhost`;
 /// - for the programs `set`, `setx` and `path`, which change a variable;
 /// - for a line with `>|` or `<>`, or with a `>&` or `<&` that is not followed
-///   by one digit and then a blank, an operator or the end. `2>&1` is permitted;
+///   by one digit and then a blank, `&`, `|`, `<`, `>` or the end. `2>&1` is
+///   permitted;
 /// - for a redirect target with a `,` or a `=`, as in `>f,del x`;
 /// - for a `.git` component in another spelling, in a redirect or in a word of
 ///   `git`, such as `.git./x`, `git~1/x` or `.git::$INDEX_ALLOCATION/x`.
@@ -2914,6 +2915,33 @@ mod resolve_tests {
             "echo a\u{85}b",
         ] {
             assert!(win(line).is_none(), "{line:?}");
+        }
+        // `cmd.exe` reads a `)` as text when no `(` is open, so it does not end a
+        // redirect target.
+        for line in [
+            ">f),del echo",
+            ">f)=del echo x",
+            "2>f),del echo",
+            "echo a & >f),calc",
+            ">&2),del echo",
+            ">f(,del echo",
+            "(echo x 2>&1)",
+        ] {
+            assert!(win(line).is_none(), "{line:?}");
+        }
+        // A `(` at the start of a command is an unread form, on each platform.
+        for line in ["(echo x > f)", "(echo x 2>&1 )"] {
+            assert!(win(line).is_none(), "{line:?}");
+            assert!(other(line).is_none(), "{line:?}");
+        }
+        // A `)` in a redirect target with no `,` or `=` after it stays permitted.
+        for line in ["echo x >f)", "echo x >f)del", "echo x) >f"] {
+            let programs: Vec<String> = win(line)
+                .unwrap_or_else(|| panic!("must be Some: {line:?}"))
+                .into_iter()
+                .map(|c| c.program)
+                .collect();
+            assert_eq!(programs, ["echo"], "{line:?}");
         }
         for line in [
             "cut -d , -f 1,2 f > out",

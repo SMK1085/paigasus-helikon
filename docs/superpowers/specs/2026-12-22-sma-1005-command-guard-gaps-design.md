@@ -494,11 +494,13 @@ On Windows, these are also hits:
 - a program `set`, `setx` or `path`. Each of them changes a variable, as an assignment
   does, and `path` changes `PATH`. `set PATH=.&& git status` has no assignment word for sh;
 - the redirect forms `>|` and `<>`, and a `>&` or `<&` that is not followed by one digit
-  and then a blank, an operator (`&`, `|`, `<`, `>`, `(`, `)`) or the end, in the
+  and then a blank, an operator (`&`, `|`, `<`, `>`) or the end, in the
   original line. sh reads the word after `>&` as a file or a descriptor. So `2>&1` is
   permitted, and `echo x >& del y` and `>&2del echo` are hits;
 - a `,` or a `=` in the word after a `<` or a `>`, in the original line. The word starts
-  after the blanks and ends at the next blank or operator. `cmd.exe` ends a redirect
+  after the blanks and ends at the next blank or operator. `(` and `)` do not end it,
+  because `cmd.exe` reads a `)` as text when no `(` is open. So `>f),del echo` is a hit.
+  `cmd.exe` ends a redirect
   target at a delimiter, and the rest is the command, so `>f,del echo` runs `del`.
   `echo x > a,b` and `echo x > a=b` ask without need;
 - a `.git` component of 5d or of the `git` rule in another spelling. Each component is

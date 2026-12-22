@@ -63,8 +63,9 @@ const EXTENSIONS: &[&str] = &[".exe", ".cmd", ".bat", ".com"];
 const UNSHARED_CHARS: &[char] = &['\'', '"', '\\', '^', '%', '!', ';'];
 
 /// The characters that end a word in sh and in `cmd.exe`: the blanks and the
-/// operators.
-const WORD_ENDS: &[char] = &[' ', '\t', '&', '|', '<', '>', '(', ')'];
+/// operators. `(` and `)` are not in the list. `cmd.exe` reads a `)` as text
+/// when no `(` is open, so `>f),del x` has one redirect target there.
+const WORD_ENDS: &[char] = &[' ', '\t', '&', '|', '<', '>'];
 
 /// The programs and keywords of Windows that run another command.
 const CMD_RUNNERS: &[&str] = &[

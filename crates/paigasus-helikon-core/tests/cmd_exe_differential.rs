@@ -19,7 +19,9 @@ const CORPUS: &[&str] = &[
     "nosuchprogram ' || echo x>c '",
     "echo '^' & echo x>c & '",
     r"echo C:\& echo x>c",
-    // `cmd.exe` ends a redirect target at `,`.
+    // A redirect after a `&`, with a `,` after its target. The line makes `c`
+    // also if `cmd.exe` does not end the target at the `,`. So it does not prove
+    // that rule.
     "echo a & >f,echo x>c",
     // `cmd.exe` ends a command name at `=`, so this line runs `CI.bat`.
     "CI=1 echo y",
