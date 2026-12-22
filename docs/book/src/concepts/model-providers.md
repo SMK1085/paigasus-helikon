@@ -470,7 +470,7 @@ in the AWS reference.
   ```
 
   The waits are 5, 10, 20, 40 and 60 seconds, 135 seconds in total. This bridges an outage that ends within about 75 seconds after the call starts, not an outage of 135 seconds. With jitter on, the waits can be too short. Without jitter, parallel callers also retry at the same time after throttling. You can also use more attempts. The policy also applies to throttling, 5xx errors and other `Transport` errors.
-- For refreshable credentials and a client with an identity cache, as from `from_env`: one call sends 1 request with the rejected credential. This is true for each retry policy. Later calls on the handle send none. A forced tool choice on an Anthropic model can add one request.
+- These counts apply to refreshable credentials that are already expired and a client with an identity cache, as from `from_env`. While the cache gives the same credential, one call sends 1 request with it, with any retry policy. Later calls on the handle send none. A forced tool choice on an Anthropic model can add one request.
 - The SDK starts a refresh up to 60 minutes before the credentials expire. If
   the source refuses the refresh permanently, for example because of a denied
   assume role, requests fail at once, also when the cached credentials are
