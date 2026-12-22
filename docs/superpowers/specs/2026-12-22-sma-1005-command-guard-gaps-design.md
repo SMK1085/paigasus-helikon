@@ -246,7 +246,8 @@ writes an install guide with `cat <<EOF`. It does not read these forms:
 - `time` with an option or as a path, as in `time -p sudo id` and
   `/usr/bin/time sudo id`;
 - a command after `coproc`, `eval`, `builtin`, `xargs` or `find -exec`;
-- a command after `<&0`, because the parser reads the program `0`;
+- a command after a `<&` redirect, because the parser reads the descriptor as the program, as
+  in `<&1 sudo id`;
 - a program with another name, such as `sudoedit`.
 
 Examples are `eval sudo id`, `FOO=1 exec sudo id`, `>f exec sudo id`, `exec -a x sudo id`,
@@ -564,8 +565,9 @@ Windows CI job runs a differential test (see "Tests").
   `cmd.exe` looks for a program in the current directory first; programs with a command option that are not on the list (`tar`, `rsync`,
   `sed`, `awk`, `vim`, `man`, `rg --pre`, `sort --compress-program`,
   `split --filter`); interpreters and build tools; `sh -c '"$@"' _ rm x` for
-  deny rules; `${NAME}` in an `env -S` value; the mixed comment case; `<&0` before a
-  program for deny rules and guards, as in `<&0 rm -rf /`.
+  deny rules; `${NAME}` in an `env -S` value; the mixed comment case; each `<&` redirect
+  for deny rules and guards. They do not read such a line correctly, as in `<&1 rm -rf /` and
+  `rm -rf <&0 /`. This is an old gap.
 - Rustdoc of each changed public item, and of `BashToolBuilder::allow_commands`, whose
   text on `sudo -s` is not true any more.
 - `crates/paigasus-helikon-tools/README.md`, "Safety". Check the core and facade

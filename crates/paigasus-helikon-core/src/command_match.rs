@@ -527,6 +527,7 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 ///   is a socket or `SSH_CLIENT` is set. `BashTool` gives a null stdin and a
 ///   clean environment with its host backend.
 /// - `sudo <&0 rm x` gives `None` without need.
+/// - `<&0 x` gives the program `0`, so a rule for `0` matches it.
 /// - `sudoedit` and `SUDO` are other names, so only a rule with that exact name
 ///   matches them.
 /// - On Windows, `cmd.exe` looks for a program in the current directory first.

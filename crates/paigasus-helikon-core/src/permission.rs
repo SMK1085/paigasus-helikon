@@ -119,8 +119,9 @@ impl DenyRule {
     /// `sudo -h host rm x`. The rule does not see a program in a command
     /// substitution, such as `echo $(env)`. It does not read the syntax of
     /// `cmd.exe`, so a rule for `del` does not match `echo ' & del x & '`. It
-    /// does not find the program after `<&0`. These are known limits. Only
-    /// matches the `Bash` tool.
+    /// does not read a line with a `<&` redirect correctly, so a rule for `rm`
+    /// does not match `<&1 rm -rf /`. These are known limits. Only matches the
+    /// `Bash` tool.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {
             matcher: Matcher::BashProgram(program.into()),
@@ -463,7 +464,9 @@ impl GuardRule {
     /// `exec`. It does not match `command -v sudo`, which only looks for the
     /// program.
     ///
-    /// The guard is not a sandbox. It does not read these forms:
+    /// The guard is not a sandbox. The destructive guards and the deny rules do
+    /// not read a line with `<&` correctly: they miss `<&1 rm -rf /` and
+    /// `rm -rf <&0 /`. This guard does not read these forms:
     ///
     /// - a command substitution (`$(sudo id)`), a `case` branch or a function body;
     /// - `exec` with an option (`exec -a x sudo id`, `exec -c sudo id`);
@@ -473,7 +476,7 @@ impl GuardRule {
     ///   `time -- sudo id`, `/usr/bin/time sudo id`);
     /// - a command after `coproc`, `eval`, `builtin`, `xargs` or `find -exec`
     ///   (`builtin command sudo id`);
-    /// - a command after `<&0`, as in `<&0 sudo id`;
+    /// - a command after a `<&` redirect, as in `<&1 sudo id`;
     /// - a program with another name, such as `sudoedit`.
     ///
     /// It can ask without need, for example for a here-document line that starts

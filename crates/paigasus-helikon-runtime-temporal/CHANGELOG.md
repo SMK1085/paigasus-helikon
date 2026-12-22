@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The message is in `WorkflowInput::conversation`, the workflow start input.
   A run in progress does not change on replay.
 - See the upgrade notes of `paigasus-helikon-core` for the effects.
+- A worker without an `approval_handler` now denies a Bash call that runs
+  `sudo`, `doas`, `su`, `pkexec` or `run0`. To run these programs and to keep
+  the destructive guards, set the posture
+  `WorkerPosture::default().without_default_guards().with_guard_rules(GuardRule::destructive_defaults())`.
+  `with_guard_rules` replaces the list, so put your own guards in the same
+  `Vec`.
 
 ## [0.8.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-temporal-v0.8.7...paigasus-helikon-runtime-temporal-v0.8.8) - 2026-12-19
 
