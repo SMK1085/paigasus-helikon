@@ -301,6 +301,24 @@ fn round_check_accepts_an_update_before_a_round() {
     common::assert_rounds_contiguous(&seq);
 }
 
+// The update of `a` is between the head message and the call. The head message
+// must still open the round, so the message of `b` is inside it.
+#[test]
+#[should_panic(expected = "holds an item of another owner")]
+fn round_check_ignores_an_own_update_after_the_head_message() {
+    let ev = AgentEvent::AgentUpdated {
+        agent: "a".to_owned(),
+    };
+    let seq = common::owner_seq_with_updates(&[
+        common::assistant_msg("a", "a head"),
+        ev,
+        common::assistant_msg("b", "b1"),
+        common::call_ev("a_1"),
+        common::result_ev("a_1"),
+    ]);
+    common::assert_rounds_contiguous(&seq);
+}
+
 fn a_and_b() -> ParallelAgent<()> {
     ParallelAgent::new("par", "")
         .add(MockAgent::new("a", |_| long_round("a")))

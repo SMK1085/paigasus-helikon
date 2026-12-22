@@ -10,7 +10,10 @@ use futures_core::stream::BoxStream;
 use futures_util::StreamExt as _;
 use tracing::Instrument as _;
 
-use crate::workflow::{assistant_text, max_depth, workflow_run_span};
+use crate::branch_floor::BranchFloor;
+use crate::workflow::{
+    assistant_text, fire_stop_hooks_from, max_depth, workflow_run_span, YieldOnce, MAX_QUIET_EVENTS,
+};
 use crate::{Agent, AgentError, AgentEvent, AgentInput, ContentPart, Item, RunContext, TokenUsage};
 
 /// Errors from [`GraphAgentBuilder::build`].
@@ -253,6 +256,13 @@ where
             let mut running = futures_util::stream::SelectAll::new();
             let mut ready: VecDeque<usize> =
                 (0..n).filter(|&i| indegree[i] == 0).collect();
+            // The floor keeps each tool round of a node together in the
+            // output. The bookkeeping happens on arrival; the floor only
+            // decides when an event is yielded.
+            let mut floor = BranchFloor::new(n);
+            let mut out: Vec<(usize, AgentEvent)> = Vec::new();
+            // The events in a row that gave no output.
+            let mut quiet = 0usize;
 
             loop {
                 // Launch everything currently ready (single start site).
@@ -265,7 +275,17 @@ where
                     }
                     let child = ctx.subagent_child();
                     failures[i] = Some(child.failure_handle());
-                    yield AgentEvent::AgentUpdated { agent: nodes[i].1.name().to_owned() };
+                    // `AgentUpdated` is the first event of the node. It goes
+                    // through the floor, so it does not come inside the round
+                    // of another node.
+                    floor.offer(
+                        i,
+                        AgentEvent::AgentUpdated { agent: nodes[i].1.name().to_owned() },
+                        &mut out,
+                    );
+                    for (_, e) in out.drain(..) {
+                        yield e;
+                    }
                     if ctx.cancel().is_cancelled() {
                         return;
                     }
@@ -303,64 +323,79 @@ where
                                 f.set(e);
                             }
                             mark_skipped(i, &succs, &mut skipped);
+                            floor.end(i, &mut out);
+                            for (_, e) in out.drain(..) {
+                                yield e;
+                            }
                         }
                     }
                 }
 
-                let Some((i, ev)) = running.next().instrument(span.clone()).await else {
+                let Some((i, item)) = running.next().instrument(span.clone()).await else {
                     break;
                 };
-                // `None` marks the end of node `i`'s stream.
-                let Some(ev) = ev else {
-                    // Same rule as `AgentAsTool`: a cancelled node with no
-                    // terminal event ends this run with no terminal event,
-                    // before any successor starts.
-                    if !terminal_seen[i] && ctx.cancel().is_cancelled() {
+                match item {
+                    // `None` marks the end of node `i`'s stream.
+                    None => {
+                        // Same rule as `AgentAsTool`: a cancelled node with no
+                        // terminal event ends this run with no terminal event,
+                        // before any successor starts.
+                        if !terminal_seen[i] && ctx.cancel().is_cancelled() {
+                            return;
+                        }
+                        floor.end(i, &mut out);
+                    }
+                    Some(ev) => {
+                        terminal_seen[i] |= ev.is_terminal();
+                        match &ev {
+                            AgentEvent::MessageOutput { item } => {
+                                if let Some(t) = assistant_text(item) {
+                                    finals[i] = Some(t);
+                                }
+                            }
+                            AgentEvent::RunCompleted { usage } => {
+                                total.add(*usage);
+                                let node_name = nodes[i].0.clone();
+                                ctx.state().set(node_name, finals[i].clone().unwrap_or_default());
+                                // Release the successors before the first hook.
+                                for &j in &succs[i] {
+                                    indegree[j] -= 1;
+                                    if indegree[j] == 0 && !skipped[j] {
+                                        ready.push_back(j);
+                                    }
+                                }
+                                fire_stop_hooks_from(&ctx, nodes[i].1.name(), 0).await;
+                            }
+                            AgentEvent::RunFailed { .. } => {
+                                failed_nodes.push(i);
+                                mark_skipped(i, &succs, &mut skipped);
+                                fire_stop_hooks_from(&ctx, nodes[i].1.name(), 0).await;
+                            }
+                            _ => {}
+                        }
+                        floor.offer(i, ev, &mut out);
+                    }
+                }
+                if out.is_empty() {
+                    quiet += 1;
+                } else {
+                    quiet = 0;
+                    for (_, e) in out.drain(..) {
+                        yield e;
+                    }
+                }
+                if quiet >= MAX_QUIET_EVENTS {
+                    // A node that stays ready can fill the queue with no
+                    // output and no `Pending`. Give control back to the
+                    // executor once, then look at the token.
+                    quiet = 0;
+                    YieldOnce::default().await;
+                    if ctx.cancel().is_cancelled() {
                         return;
                     }
-                    continue;
-                };
-                terminal_seen[i] |= ev.is_terminal();
-                match ev {
-                    AgentEvent::RunStarted { .. } => {}
-                    AgentEvent::MessageOutput { item } => {
-                        if let Some(t) = assistant_text(&item) {
-                            finals[i] = Some(t);
-                        }
-                        yield AgentEvent::MessageOutput { item };
-                    }
-                    AgentEvent::RunCompleted { usage } => {
-                        total.add(usage);
-                        let node_name = nodes[i].0.clone();
-                        ctx.state().set(node_name, finals[i].clone().unwrap_or_default());
-                        for hook in ctx.hooks().iter() {
-                            let _ = hook
-                                .on_event(&ctx, &crate::HookEvent::OnSubagentStop {
-                                    agent: nodes[i].1.name().to_owned(),
-                                })
-                                .await;
-                        }
-                        for &j in &succs[i] {
-                            indegree[j] -= 1;
-                            if indegree[j] == 0 && !skipped[j] {
-                                ready.push_back(j);
-                            }
-                        }
-                    }
-                    AgentEvent::RunFailed { .. } => {
-                        failed_nodes.push(i);
-                        for hook in ctx.hooks().iter() {
-                            let _ = hook
-                                .on_event(&ctx, &crate::HookEvent::OnSubagentStop {
-                                    agent: nodes[i].1.name().to_owned(),
-                                })
-                                .await;
-                        }
-                        mark_skipped(i, &succs, &mut skipped);
-                    }
-                    other => yield other,
                 }
             }
+            debug_assert!(floor.is_idle(), "the graph floor is empty at the end of the merge");
 
             if !failed_nodes.is_empty() {
                 let first_err = failed_nodes
