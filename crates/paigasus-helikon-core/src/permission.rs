@@ -1374,6 +1374,79 @@ mod tests {
     }
 
     #[test]
+    fn guard_with_a_repeated_shell_as_the_last_entry() {
+        // The value gives `rm`, then `sh` with a `-c` part after it, then `sh`
+        // without one. So the last entry is a repeated shell.
+        let line = "env -S '--x rm -rf / --x sh -c id --x sh'";
+        let all = crate::command_match::resolve_all_for_guard(line);
+        let names: Vec<&str> = all.iter().map(|g| g.command.program.as_str()).collect();
+        let has_c: Vec<bool> = all
+            .iter()
+            .filter(|g| g.command.program == "sh")
+            .map(|g| g.command.args.iter().any(|a| a == "-c"))
+            .collect();
+        assert_eq!(has_c, [true, false], "{names:?}");
+        assert_eq!(names.first(), Some(&"env"), "{names:?}");
+        assert!(names.contains(&"rm"), "{names:?}");
+        assert_eq!(names.last(), Some(&"sh"), "{names:?}");
+        assert!(guard_matches(line));
+    }
+
+    #[test]
+    fn guard_and_rules_see_a_wrapper_in_a_split_value() {
+        for line in [
+            "env -S 'sudo rm -rf /'",
+            "env -vS 'timeout 5 rm -rf /'",
+            "env -S 'sudo rm -rf' /",
+            "env -S timeout 5s rm -rf /",
+            "env -S 'sudo tee /etc/passwd'",
+            "env -S 'nice dd of=/dev/sda'",
+            "env -S '--x nohup -u sh -u -c sh -c' 'A=1 rm -rf /'",
+            "env -S 'sudo\trm\t-rf\t/'",
+            "bash -c \"env -S 'sudo rm -rf /'\"",
+            "true && env -S 'sudo rm -rf /'",
+            "env -S 'sudo tee' x > /etc/passwd",
+            "env -S '-i' -S 'sudo rm' -rf /",
+        ] {
+            assert!(guard_matches(line), "the guard must match: {line}");
+        }
+        let deny_rm = DenyRule::bash_command("rm");
+        for line in [
+            "env -S 'sudo rm x'",
+            "env -S 'sudo sh -c' 'rm x'",
+            "env -S 'sudo -h sh -p -c sh -c' 'rm x'",
+            "env -S '-i' -S 'sudo rm' -rf /",
+            "env -S 'sudo -u' -S 'sudo rm' -rf /",
+        ] {
+            assert!(deny_rm.matches("Bash", &cmd(line)), "deny rm: {line}");
+        }
+        for (program, line) in [
+            ("echo", "env -S 'sudo echo' echo"),
+            ("rm", "env -S 'sudo rm x'"),
+            ("echo", "env -S '-Secho -u' x echo"),
+        ] {
+            assert!(
+                !AllowRule::bash_command(program).matches("Bash", &cmd(line)),
+                "allow {program}: {line}"
+            );
+        }
+    }
+
+    #[test]
+    fn guard_sees_a_nested_split_value() {
+        for line in [
+            "env -S '-S -u x rm -rf /'",
+            "env -S '-S -C / rm -rf /'",
+            "env -S '-S-u x rm -rf /'",
+            "env -S-S-Srm -rf /",
+            "env -S '-Stimeout 5s rm -rf /'",
+            "env -S '--split-string= rm -rf /'",
+        ] {
+            assert!(guard_matches(line), "the guard must match: {line}");
+        }
+    }
+
+    #[test]
     fn deny_after_unclear_words() {
         let deny_rm = DenyRule::bash_command("rm");
         for line in [
@@ -1985,6 +2058,9 @@ mod tests {
             out
         }
 
+        /// The names of the shells.
+        pub(super) const SHELL_NAMES: [&str; 4] = ["bash", "sh", "zsh", "dash"];
+
         /// The command strings that a shell can run: the word after each
         /// `-c`, and the first word that is not an option when an option
         /// word holds `c`.
@@ -2017,6 +2093,18 @@ mod tests {
         /// Add to `out` each argument list that can run for `argv`, also
         /// `argv` itself.
         pub(super) fn runs(argv: &[String], depth: usize, out: &mut Vec<Vec<String>>) {
+            add_runs(argv, depth, true, out);
+        }
+
+        /// Like [`runs`], but it follows only the wrappers. It does not read
+        /// the text of a shell.
+        pub(super) fn wrapper_runs(argv: &[String], depth: usize, out: &mut Vec<Vec<String>>) {
+            add_runs(argv, depth, false, out);
+        }
+
+        /// The work of [`runs`] and [`wrapper_runs`]. `shells` tells if it
+        /// reads the text of a shell.
+        fn add_runs(argv: &[String], depth: usize, shells: bool, out: &mut Vec<Vec<String>>) {
             let Some(p) = argv.first() else {
                 return;
             };
@@ -2026,9 +2114,9 @@ mod tests {
             }
             if let Some(next) = wrapper(p, &argv[1..]) {
                 for run in next {
-                    runs(&run, depth + 1, out);
+                    add_runs(&run, depth + 1, shells, out);
                 }
-            } else if ["bash", "sh", "zsh", "dash"].contains(&p.as_str()) {
+            } else if shells && SHELL_NAMES.contains(&p.as_str()) {
                 for payload in shell_payloads(&argv[1..]) {
                     let words: Vec<String> = payload
                         .split_whitespace()
@@ -2040,7 +2128,7 @@ mod tests {
                         })
                         .map(String::from)
                         .collect();
-                    runs(&words, depth + 1, out);
+                    add_runs(&words, depth + 1, shells, out);
                 }
             }
         }
@@ -2219,6 +2307,140 @@ mod tests {
             changed.is_empty(),
             "the oracle counts changed; review the moved lines:\n{}",
             changed.join("\n")
+        );
+    }
+
+    /// The parts of the `-S` values of the generated lines.
+    const SPLIT_PARTS: [&str; 11] = [
+        "-S", "-Ssudo", "-u", "-c", "sudo", "nohup", "env", "timeout", "5", "sh", "rm",
+    ];
+
+    /// The words after the `-S` value of a generated line: the text in the
+    /// line, and the words for the model.
+    const SPLIT_TAILS: [(&str, &[&str]); 4] = [
+        ("", &[]),
+        (" rm -rf /", &["rm", "-rf", "/"]),
+        (" 'rm -rf /'", &["rm -rf /"]),
+        (" root rm -rf /", &["root", "rm", "-rf", "/"]),
+    ];
+
+    /// A known limit (SMA-999): `env` removes the double quotes in a `-S`
+    /// value, but the walk splits the value at spaces only. So the shell
+    /// payload keeps a quote, and the guard does not read it. A deny rule for
+    /// `rm` matches. A fix for SMA-999 must change this test.
+    #[test]
+    fn guard_does_not_read_a_quoted_payload_in_a_split_value() {
+        let line = "env -S 'sh -c \"rm -rf /\"'";
+        assert!(!guard_matches(line), "SMA-999: {line}");
+        assert!(DenyRule::bash_command("rm").matches("Bash", &cmd(line)));
+    }
+
+    /// The line of the words `argv`, with single quotes around a word that
+    /// holds a space.
+    fn plain_line(argv: &[String]) -> String {
+        let words: Vec<String> = argv
+            .iter()
+            .map(|w| {
+                if w.contains(' ') {
+                    format!("'{w}'")
+                } else {
+                    w.clone()
+                }
+            })
+            .collect();
+        words.join(" ")
+    }
+
+    /// The other direction of the oracle: each program that the model of the
+    /// real wrappers runs for an `env -S` line must be a command name of the
+    /// line. The lines have each value of one to four parts.
+    ///
+    /// The test does not read the text of a shell with the model. When a
+    /// wrapper runs a shell, the test compares the line with the plain line of
+    /// the shell and its words, without `env`. Each name and each guard match
+    /// of the plain line must be there for the whole line. Thus the test does
+    /// not depend on how the parser reads shell options.
+    #[test]
+    fn each_program_in_a_split_value_is_found() {
+        let start = std::time::Instant::now();
+        let mut values: Vec<String> = Vec::new();
+        let mut last = vec![String::new()];
+        for _ in 0..4 {
+            last = last
+                .iter()
+                .flat_map(|head| {
+                    SPLIT_PARTS
+                        .iter()
+                        .map(move |part| format!("{head} {part}").trim_start().to_string())
+                })
+                .collect();
+            values.extend_from_slice(&last);
+        }
+        let mut checked = 0;
+        let mut failures = Vec::new();
+        // The checks that the test does: the runs, the shell runs, the plain
+        // lines with a guard match and the runs that remove the root.
+        let (mut run_count, mut shell_runs, mut plain_matches, mut root_removals) = (0, 0, 0, 0);
+        for value in &values {
+            for (text, words) in SPLIT_TAILS {
+                let line = format!("env -S '{value}'{text}");
+                let argv: Vec<String> = ["env", "-S", value]
+                    .iter()
+                    .chain(words)
+                    .map(|w| w.to_string())
+                    .collect();
+                checked += 1;
+                let mut runs = Vec::new();
+                real::wrapper_runs(&argv, 0, &mut runs);
+                let names = crate::command_match::command_names(&line);
+                for r in runs.iter().filter(|r| !r[0].is_empty()) {
+                    run_count += 1;
+                    if real::SHELL_NAMES.contains(&r[0].as_str()) {
+                        shell_runs += 1;
+                        let plain = plain_line(r);
+                        for name in crate::command_match::command_names(&plain) {
+                            if !names.contains(&name) {
+                                failures.push(format!(
+                                    "{line:?}: no program {name:?} of {plain:?} in {names:?}"
+                                ));
+                            }
+                        }
+                        if guard_matches(&plain) {
+                            plain_matches += 1;
+                            if !guard_matches(&line) {
+                                failures.push(format!("{line:?}: no guard match of {plain:?}"));
+                            }
+                        }
+                    }
+                    if !names.contains(&r[0]) {
+                        failures.push(format!("{line:?}: no program {:?} in {names:?}", r[0]));
+                    }
+                }
+                let removals = runs.iter().filter(|r| rm_rf_root(&r[0], &r[1..])).count();
+                root_removals += removals;
+                if removals > 0 && !guard_matches(&line) {
+                    failures.push(format!("{line:?}: no guard match, names {names:?}"));
+                }
+            }
+        }
+        eprintln!(
+            "split values: {checked} lines, {} failures, {:?}",
+            failures.len(),
+            start.elapsed()
+        );
+        assert!(
+            failures.is_empty(),
+            "{} failures:\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
+        // (11 + 11^2 + 11^3 + 11^4) values, each with each tail.
+        assert_eq!(checked, 64_416);
+        // A change to the model or to the generator that removes checks
+        // changes a count here.
+        assert_eq!(
+            (run_count, shell_runs, plain_matches, root_removals),
+            (156_837, 11_132, 201, 7_861)
         );
     }
 }

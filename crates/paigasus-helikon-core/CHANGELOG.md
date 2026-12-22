@@ -64,6 +64,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that is always ready can no longer hold the task and hide a cancel. On a
   cancel, the flush takes at most 4096 more events from the branch streams.
 - Sessions that were stored before this change keep their old shape.
+- The guard and a deny rule now find the program after a wrapper or a nested `-S` in an `env -S` value. For example, they now find `rm` in `env -S 'sudo rm -rf /'`.
+- `resolve_all` and `command_names` give more entries for such a line. For example, `env -S 'sudo rm x'` gives the programs `env`, `sudo` and `rm`.
+- In `env -S 'sudo git push --force'`, the last entry of `resolve_all` is `git` with its arguments. The `sudo` entry has none.
 
 ## [0.9.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.7...paigasus-helikon-core-v0.9.8) - 2026-12-19
 
