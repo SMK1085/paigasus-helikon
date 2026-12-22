@@ -6,6 +6,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
+mod unread_scan;
 mod wrapper_options;
 mod wrapper_walk;
 
@@ -326,6 +327,395 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
     resolve_all_for_guard(command)
         .into_iter()
         .filter_map(GuardCommand::into_public)
+        .collect()
+}
+
+/// Resolve every sub-command for an allow check, as [`resolve_all`] does. Give
+/// `None` when the line can run a command that the parser did not read.
+///
+/// The parser does not read the commands in a substitution, a here-document,
+/// arithmetic, or a variable name with a subscript. Some programs, such as
+/// `read`, `declare` and `printf -v`, read a word as a variable name. Some
+/// programs and keywords run or hide another command, such as `time`, `eval`,
+/// `exec`, `builtin`, `command`, `if`, `while` and `{`. The `env` wrapper can
+/// set a function under a quoted name. zsh also evaluates the value of its
+/// integer variables, such as `SECONDS`, and the argument of `exit` or `shift`
+/// as arithmetic. When the line has one of these forms,
+/// or when a shell `-c` payload has one, the function gives `None`.
+///
+/// The function also gives `None` for a shell (`bash`, `sh`, `dash` or `zsh`)
+/// that has no `-c` payload, because the shell then reads a script file or
+/// stdin. The same is true for a shell with a script word, a `--` word or an
+/// `-i` option before the `-c` word. A shell or one of the words above,
+/// written as a path such as `/bin/bash`, also gives `None`.
+///
+/// It gives `None` when a payload starts with `-` or `+`, when a `c` is in an
+/// option cluster such as `-lc`, and when shell `-c` payloads are nested
+/// deeper than [`MAX_REENTRY_DEPTH`]. It also gives `None` for a line with a
+/// shell when the line has a glob, a brace or a `~` outside quotes, or a `$`
+/// or a backtick outside single quotes. The outer shell expands these before
+/// the inner shell reads the payload, so the payload text is not the text
+/// that runs. For example, `X='$(env)'; bash -c "echo $X"` gives `None`, and
+/// `bash -c "echo *"` does not. The text checks read the text also with each
+/// line continuation (`\` and then a newline) removed.
+///
+/// Each line with a `zsh` gives `None`, also through a wrapper such as `sudo`.
+/// zsh reads `$ZDOTDIR/.zshenv` (by default `$HOME/.zshenv`) before its
+/// payload, also when it is not interactive. The parser does not read that
+/// file, so an earlier command can write code into it.
+///
+/// The function over-reports by design: it can give `None` for a line that
+/// runs no other command. A later version can report more forms. An allow
+/// check must treat `None` as "no match". For a deny check, use
+/// [`command_names`].
+pub fn resolve_for_allow(command: &str) -> Option<Vec<ResolvedCommand>> {
+    resolve_for_allow_at(command, 0)
+}
+
+/// Programs that can read a word as a variable name or as arithmetic without a
+/// `[` in the text. Each line with one of them is a hit.
+const NAME_READERS: &[&str] = &[
+    "let",
+    "[[",
+    "declare",
+    "typeset",
+    "local",
+    "read",
+    "for",
+    "select",
+    "mapfile",
+    "readarray",
+    "getopts",
+    "wait",
+    "export",
+    "readonly",
+    // zsh builtins that assign to a name.
+    "integer",
+    "float",
+    "private",
+    "vared",
+    "getln",
+    "zformat",
+    "zparseopts",
+    "zregexparse",
+];
+
+/// Programs and keywords that run or hide another command. The parser does not
+/// read the command after them. Each line with one of them is a hit. The list
+/// is checked against the wrappers too, because `command` is a wrapper.
+///
+/// `alias` and `hash` change the command that a later name runs. The zsh
+/// words `repeat`, `emulate`, `noglob`, `nocorrect` and `-` run the command
+/// after them. `zstyle -e` and `sched` keep a command that zsh runs later.
+/// `zmodload` and `autoload` load code from a file. `setopt` and `unsetopt`
+/// can turn on GLOB_SUBST, and then a later expansion runs a glob qualifier.
+const COMMAND_HIDERS: &[&str] = &[
+    "time",
+    "!",
+    "coproc",
+    "jobs",
+    "compgen",
+    "complete",
+    "exec",
+    "eval",
+    "source",
+    ".",
+    "trap",
+    "fc",
+    "bind",
+    "enable",
+    "builtin",
+    "command",
+    "if",
+    "then",
+    "elif",
+    "else",
+    "while",
+    "until",
+    "do",
+    "case",
+    "{",
+    "function",
+    "env",
+    "alias",
+    "hash",
+    "repeat",
+    "emulate",
+    "noglob",
+    "nocorrect",
+    "-",
+    "zstyle",
+    "zmodload",
+    "autoload",
+    "sched",
+    "setopt",
+    "unsetopt",
+];
+
+/// Programs that read a variable name with a subscript only when the name has
+/// a `[`. zsh `set -A` and `print -v` assign to a name. See
+/// [`subscript_reader_hit`].
+const SUBSCRIPT_READERS: &[&str] = &["printf", "print", "test", "[", "unset", "set"];
+
+/// zsh builtins that evaluate their argument as arithmetic. The text check of
+/// [`subscript_reader_hit`] applies to them too, because a `[` in the text or
+/// an expansion can give a subscript.
+const ARITHMETIC_READERS: &[&str] = &[
+    "exit", "shift", "break", "continue", "return", "logout", "bye",
+];
+
+/// The programs that take `-v NAME`: `printf` in bash and zsh, `print` in zsh.
+fn takes_v_name(program: &str) -> bool {
+    matches!(program, "printf" | "print")
+}
+
+/// The check of [`resolve_for_allow`] for `text` at shell `-c` nesting `depth`.
+fn resolve_for_allow_at(text: &str, depth: usize) -> Option<Vec<ResolvedCommand>> {
+    if depth > MAX_REENTRY_DEPTH || unread_scan::has_unread_form(text) {
+        return None;
+    }
+    // The text rules read the text both as it is and with each line
+    // continuation removed. bash removes a continuation before it splits words.
+    let joined = text.replace("\\\n", "");
+    let texts = [text, joined.as_str()];
+    let cmds = resolve_all(text);
+    // Each text rule reads the whole text, so it runs once for the line, not
+    // once for each entry. A shell entry can keep only its `-c` word and
+    // value, so the script check also reads the words of the text. The outer
+    // shell expands a payload word before the inner shell parses it, so a
+    // line with a shell must have no expansion outside single quotes.
+    if cmds.iter().any(|c| SHELLS.contains(&c.program.as_str()))
+        && (unread_scan::has_outer_expansion(text)
+            || texts.iter().any(|t| {
+                text_shell_reads_a_file_first(t)
+                    || has_c_option_cluster(t)
+                    || text_zsh_has_an_option(t)
+            }))
+    {
+        return None;
+    }
+    // The result of `subscript_reader_hit` for `printf` and `print` (index 1)
+    // and for the other programs (index 0).
+    let mut subscript_hit: [Option<bool>; 2] = [None; 2];
+    for cmd in &cmds {
+        let program = cmd.program.as_str();
+        if NAME_READERS.contains(&program) {
+            return None;
+        }
+        if SUBSCRIPT_READERS.contains(&program) || ARITHMETIC_READERS.contains(&program) {
+            let slot = &mut subscript_hit[usize::from(takes_v_name(program))];
+            if *slot.get_or_insert_with(|| texts.iter().any(|t| subscript_reader_hit(program, t))) {
+                return None;
+            }
+        }
+        // zsh reads a startup file before its payload. See below.
+        if program == "zsh" {
+            return None;
+        }
+        if SHELLS.contains(&program) {
+            // No payload: the shell reads a script file or stdin. A payload
+            // that starts with `-` or `+` is an option, and the real payload
+            // comes later.
+            match shell_c_payload(cmd) {
+                None => return None,
+                Some(p) if p.starts_with(['-', '+']) => return None,
+                Some(_) => {}
+            }
+            if shell_reads_a_file_first(&cmd.args)
+                || (program == "zsh" && zsh_has_an_option(cmd.args.iter().map(String::as_str)))
+            {
+                return None;
+            }
+        }
+    }
+    // A path such as `/bin/bash` or `/usr/bin/time` is the same program, but
+    // `resolve_all` does not follow the payload of a path shell. zsh reads
+    // `$ZDOTDIR/.zshenv` (by default `$HOME/.zshenv`) before each payload,
+    // also in a non-interactive run, so each zsh is a hit.
+    if command_names(text).iter().any(|n| {
+        let base = n.rsplit('/').next().unwrap_or(n);
+        base == "zsh"
+            || COMMAND_HIDERS.contains(&n.as_str())
+            || (n.contains('/') && (SHELLS.contains(&base) || COMMAND_HIDERS.contains(&base)))
+    }) {
+        return None;
+    }
+    // `resolve_all` follows payloads only to `MAX_REENTRY_DEPTH`, so check each
+    // payload again with its own depth. A payload can appear more than once.
+    let mut checked = HashSet::new();
+    for payload in cmds.iter().filter_map(shell_c_payload) {
+        if checked.insert(payload) {
+            resolve_for_allow_at(payload, depth + 1)?;
+        }
+    }
+    Some(cmds)
+}
+
+/// Shell options whose value is the next word.
+const SHELL_VALUE_OPTIONS: &[&str] = &["-O", "+O", "-o", "+o", "--rcfile", "--init-file"];
+
+/// Whether a shell can read a file before its `-c` payload.
+///
+/// The shell reads a word that is not an option, before the `-c` word, as a
+/// script file. A `--` word or a lone `-` word ends the options. A `-` option
+/// cluster with `i` makes the shell interactive, and then it reads an rc file.
+/// A `--login` word or a cluster with `l` makes a login shell, and then it
+/// reads a profile file. Each of these is a hit. The value words of the options in `SHELL_VALUE_OPTIONS` are skipped.
+fn shell_reads_a_file_first(args: &[String]) -> bool {
+    let mut it = args.iter().map(String::as_str);
+    while let Some(w) = it.next() {
+        if w.starts_with("-c") {
+            return false;
+        }
+        if w == "--" || w == "-" {
+            return true;
+        }
+        if SHELL_VALUE_OPTIONS.contains(&w) {
+            it.next();
+            continue;
+        }
+        if w == "--login" || w == "--interactive" {
+            return true;
+        }
+        if w.starts_with("--") || w.starts_with('+') {
+            continue;
+        }
+        if w.starts_with('-') {
+            if w.contains(['i', 'l']) {
+                return true;
+            }
+            continue;
+        }
+        return true;
+    }
+    true
+}
+
+/// Whether a shell word in `text` has a script word before its `-c` word.
+///
+/// This check does not use the resolved entries, because an entry can keep
+/// only its `-c` word and value. For each whitespace word whose basename (with
+/// quote characters removed) is a shell, the check reads the next words, as
+/// `shell_reads_a_file_first` does. It stops at the first `-` option cluster
+/// with a `c`. A word that is not an option, a `--` word, a lone `-` word, a
+/// `--login` word or a `-` option cluster with `i` or `l` before that cluster
+/// is a hit. The check over-reports, for
+/// example for `echo bash is -c fun`.
+fn text_shell_reads_a_file_first(text: &str) -> bool {
+    let words: Vec<String> = text
+        .split_ascii_whitespace()
+        .map(without_quote_chars)
+        .collect();
+    // A scan from word `k` ends at word `end` (the `-c` word) or at the end of
+    // the words. A word before `end` that an earlier scan read, as an option or
+    // as an option value, would start a scan in the same state as the earlier
+    // scan has at the next word. That scan cannot give a hit, so the check
+    // skips it. This keeps the work linear.
+    let mut skip_until = 0;
+    for (k, word) in words.iter().enumerate() {
+        if k < skip_until {
+            continue;
+        }
+        let base = word.rsplit('/').next().unwrap_or(word);
+        if !SHELLS.contains(&base) {
+            continue;
+        }
+        let mut it = words[k + 1..].iter().map(String::as_str).enumerate();
+        skip_until = words.len();
+        while let Some((i, w)) = it.next() {
+            if w == "--" || w == "-" || w == "--login" || w == "--interactive" {
+                return true;
+            }
+            if SHELL_VALUE_OPTIONS.contains(&w) {
+                it.next();
+                continue;
+            }
+            if w.starts_with("--") || w.starts_with('+') {
+                continue;
+            }
+            if let Some(cluster) = w.strip_prefix('-') {
+                if cluster.contains(['i', 'l']) {
+                    return true;
+                }
+                if cluster.contains('c') {
+                    skip_until = k + 1 + i;
+                    break;
+                }
+                continue;
+            }
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a line with a program of [`SUBSCRIPT_READERS`] or
+/// [`ARITHMETIC_READERS`] can give that program a variable name with a
+/// subscript, or arithmetic with a subscript.
+///
+/// The text gives a hit when it has a `[` other than a word that is only `[`.
+/// A `$`, a glob (`*`, `?`) or a brace (`{`) can make a name with a `[` that is
+/// not in the text, so each of them is a hit too. For `printf` and `print`, a
+/// `-v` in the text without quotes and backslashes is a hit. bash reads
+/// `-vNAME` as `-v NAME`, and the format can make a `[` from `\x5b`.
+fn subscript_reader_hit(program: &str, text: &str) -> bool {
+    if text
+        .split_ascii_whitespace()
+        .any(|w| w != "[" && w.contains('['))
+    {
+        return true;
+    }
+    if text.contains(['$', '*', '?', '{']) {
+        return true;
+    }
+    takes_v_name(program) && without_quote_chars(text).contains("-v")
+}
+
+/// Whether a zsh has an option word other than `-c` before its payload.
+///
+/// `words` are the words after the `zsh` word. An option can turn on
+/// GLOB_SUBST, as in `-o globsubst`, `+o noglobsubst` or `--glob-subst`. zsh
+/// reads option names without case, without `_` and with a `no` prefix, so the
+/// check does not use a list of names. It refuses each option word. Only the
+/// first word decides: an option other than `-c` is a hit. A first word that
+/// is not an option is a script word, which `shell_reads_a_file_first`
+/// refuses.
+fn zsh_has_an_option<'a>(mut words: impl Iterator<Item = &'a str>) -> bool {
+    words
+        .next()
+        .is_some_and(|w| w != "-c" && w.starts_with(['-', '+']))
+}
+
+/// Whether a `zsh` word in `text` has an option word other than `-c` before
+/// its payload. See `zsh_has_an_option`. The check reads the whitespace words
+/// of the text, with quote characters removed, because a shell entry can keep
+/// only its `-c` word and value.
+fn text_zsh_has_an_option(text: &str) -> bool {
+    let words: Vec<String> = text
+        .split_ascii_whitespace()
+        .map(without_quote_chars)
+        .collect();
+    words.iter().enumerate().any(|(k, word)| {
+        word.rsplit('/').next() == Some("zsh")
+            && zsh_has_an_option(words[k + 1..].iter().map(String::as_str))
+    })
+}
+
+/// Whether `text` has an option word other than `-c` that has a `c`, such as
+/// `-lc` or `-ce`. A shell reads a `c` in a cluster as `-c`, but
+/// `shell_c_payload` does not find the payload. A word that starts with `--`
+/// is not an option cluster.
+fn has_c_option_cluster(text: &str) -> bool {
+    text.split_ascii_whitespace().any(|w| {
+        let w = without_quote_chars(w);
+        w.starts_with('-') && !w.starts_with("--") && w != "-c" && w.contains('c')
+    })
+}
+
+/// `text` without the characters `'`, `"` and `\`.
+fn without_quote_chars(text: &str) -> String {
+    text.chars()
+        .filter(|c| !matches!(c, '\'' | '"' | '\\'))
         .collect()
 }
 
@@ -1613,6 +2003,18 @@ mod resolve_tests {
     }
 
     #[test]
+    fn many_shell_option_values_stay_linear() {
+        let line = format!("{}bash -c 'echo x'", "bash -o ".repeat(50_000));
+        let start = std::time::Instant::now();
+        assert!(!text_shell_reads_a_file_first(&line));
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "slow: {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
     fn argument_with_many_closers_finishes_in_linear_time() {
         let closers = ")".repeat(100_000);
         assert_eq!(last_candidates(&format!("tee /etc{closers}")), vec!["/etc"]);
@@ -1728,6 +2130,437 @@ mod resolve_tests {
             .map(|c| c.program)
             .collect();
         assert_eq!(programs, vec!["$(ls", "rm"]);
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_unread_forms() {
+        for line in [
+            "echo $(env)",
+            "echo a; A=`env`",
+            "bash -c 'echo $(env)'",
+            "sh -c \"bash -c 'echo \\$(env)'\"",
+            "let x",
+            "[[ x -eq 0 ]]",
+            "declare -i y=x",
+            "typeset -i y=x",
+            "local y",
+            "printf -v 'a[$(env)]' x",
+            "test -v 'a[$(env)]'",
+            "[ -v 'a[$(env)]' ]",
+            "read 'a[$(env)]'",
+            "printf '[%s]' x",
+            "unset 'a[1]'",
+            "export x",
+            "readonly x",
+            "mapfile x",
+            "readarray x",
+            "getopts a x",
+            "wait -p x",
+            "read x",
+            "printf -v x %s y",
+            "for RANDOM in 1; do :; done",
+            "select x in a; do :; done",
+            "n=OPT; read \"${n}IND\"",
+            "env 'BASH_FUNC_echo%%=() { env; }' bash -c echo",
+            "env FOO=1 echo x",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+        }
+    }
+
+    #[test]
+    fn resolve_for_allow_keeps_plain_lines() {
+        for line in [
+            "echo x",
+            "echo '$(env)'",
+            "[ -f x ]",
+            "test -f x",
+            "printf '%s\\n' x",
+            "bash -c 'echo x'",
+        ] {
+            let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
+            assert_eq!(got, resolve_all(line), "{line:?}");
+        }
+    }
+
+    /// Wrap `inner` in `n` levels of `sh -c '…'`, with POSIX single quotes.
+    fn nest_shell_c(inner: &str, n: usize) -> String {
+        let mut s = inner.to_owned();
+        for _ in 0..n {
+            s = format!("sh -c '{}'", s.replace('\'', "'\\''"));
+        }
+        s
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_payloads_past_the_depth_limit() {
+        // The scan and the program rules find nothing at any level of these
+        // lines. Only the depth limit decides.
+        assert!(resolve_for_allow("bash -c 'echo x'").is_some());
+        assert!(resolve_for_allow(&nest_shell_c("echo x", 1)).is_some());
+        assert!(resolve_for_allow(&nest_shell_c("echo x", MAX_REENTRY_DEPTH)).is_some());
+        assert!(resolve_for_allow(&nest_shell_c("echo x", MAX_REENTRY_DEPTH + 1)).is_none());
+        assert!(resolve_for_allow(&nest_shell_c("echo x", 5)).is_none());
+        // A literal line, 5 deep, with quotes of different kinds.
+        let five = "bash -c \"bash -c \\\"bash -c 'bash -c \\\\\\\"bash -c echo\\\\\\\"'\\\"\"";
+        assert!(resolve_for_allow(five).is_none(), "{five}");
+    }
+
+    #[test]
+    fn resolve_for_allow_checks_a_payload_that_resolve_all_does_not_follow() {
+        // `resolve_all` stops at the depth limit. The text of the deepest
+        // payload holds `$(env)` in quotes, so only a check of that payload
+        // finds it.
+        let deep = nest_shell_c("echo '$(env)'", MAX_REENTRY_DEPTH + 1);
+        assert!(resolve_for_allow(&deep).is_none(), "{deep}");
+        let at_limit = nest_shell_c("echo $(env)", MAX_REENTRY_DEPTH);
+        assert!(resolve_for_allow(&at_limit).is_none(), "{at_limit}");
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_names_that_the_text_does_not_show() {
+        for line in [
+            // bash reads `-vNAME` as `-v NAME`, and the format makes the
+            // `[`, the `$` and the parentheses. The text has none of them.
+            "printf -vRANDOM 'a\\x5b\\x24\\x28env\\x29]'",
+            "printf -''vRANDOM 'a\\x5b\\x24\\x28env\\x29]'",
+            "printf \"-v\"RANDOM 'a\\x5b\\x24\\x28env\\x29]'",
+            "printf \\-vRANDOM 'a\\x5b\\x24\\x28env\\x29]'",
+            // A glob, a brace or a variable can give a name with a `[`.
+            "test -v *",
+            "[ -v * ]",
+            "printf -v * x",
+            "printf ?vRANDOM 'a\\x5b\\x24\\x28env\\x29]'",
+            "printf -{vRANDOM,-} 'a\\x5b\\x24\\x28env\\x29]'",
+            "test -v \"$HOME\"",
+            "unset $x",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+        }
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_a_c_option_in_a_cluster() {
+        // `shell_c_payload` does not find the payload of `-lc` or `-ce`.
+        for line in [
+            "bash -lc 'echo $(env)'",
+            "bash -ce 'echo $(env)'",
+            "sh -ec 'echo $(env)'",
+            "zsh -xc 'echo $(env)'",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+        }
+        assert!(resolve_for_allow("ls -lc x").is_some());
+    }
+
+    #[test]
+    fn resolve_for_allow_reads_the_text_without_line_continuations() {
+        for line in [
+            "printf -\\\nvRANDOM 'a\\x5b\\x24\\x28touch c\\x29]'",
+            "bash -c 'printf -\\\nvRANDOM '\\''a\\x5b\\x24\\x28touch c\\x29]'\\'''",
+            "bash -x\\\nc 'echo $(touch c)'",
+            "bash -\\\nlc 'echo $(touch c)'",
+            "bash -l\\\nc 'echo $(touch c)'",
+            "sh -x\\\nc 'echo $(touch c)'",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+        }
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_programs_that_hide_a_command() {
+        for line in [
+            "time touch c",
+            "coproc touch c; wait",
+            "jobs -x touch c",
+            "compgen -W '$(touch c)' x",
+            "case x in x) touch c;; esac",
+            "if true; then touch c; fi",
+            "{ touch c; }",
+            "! touch c",
+            "eval 'touch c'",
+            "exec touch c",
+            "builtin echo x",
+            "command echo x",
+            "while false; do touch c; done",
+            "trap 'touch c' EXIT",
+            "source f",
+            ". f",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+        }
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_a_shell_without_a_payload() {
+        for line in [
+            "echo env | bash",
+            "bash script.sh",
+            "sh",
+            "bash -c -e 'touch c'",
+            "bash -c +e 'touch c'",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+        }
+        assert!(resolve_for_allow("bash -c 'echo x'").is_some());
+    }
+
+    #[test]
+    fn resolve_for_allow_text_shell_check_is_not_quadratic() {
+        for unit in [
+            "bash -c x; ",
+            "bash -e ",
+            "bash -O x ",
+            "printf x; ",
+            "test x; ",
+        ] {
+            let line = unit.repeat(5_000);
+            let start = std::time::Instant::now();
+            let _ = resolve_for_allow(&line);
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(5),
+                "slow on {unit:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_a_shell_or_a_hider_written_as_a_path() {
+        for line in [
+            "/bin/bash -c 'echo $(touch c)'",
+            "/usr/bin/bash -c 'read a[1]'",
+            "sudo /bin/sh -c 'echo $(touch c)'",
+            "/bin/bash script.sh",
+            "/usr/bin/time touch c",
+            "/usr/bin/env x",
+            "./bash -c 'echo x'",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+        }
+        assert!(resolve_for_allow("/bin/ls x").is_some());
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_a_script_before_the_c_word() {
+        for line in [
+            "bash script.sh -c 'echo x'",
+            "bash f -c x",
+            "bash -e f -c x",
+            "sh f -c x",
+            "bash -- f -c x",
+            "bash -- -c x",
+            // A lone `-` ends the options, as `--` does.
+            "bash - -c echo",
+            "sh - -c echo",
+            "dash - -c echo",
+            // A login shell reads a profile file before the payload.
+            "bash -l -c :",
+            "bash --login -c :",
+            "bash --interactive -c :",
+            "bash -lc :",
+            "sh -l -c :",
+            "dash -l -c :",
+            "sudo -h a -h bash -l -c x",
+            "sudo -u x bash f -c x",
+            // `-i` reads the rc file, also an `--rcfile` file.
+            "bash --rcfile f -i -c true",
+            "bash -i -c true",
+            "bash -ei -c true",
+            // `resolve_all` keeps only `-c x` for the shell entry here.
+            "sudo -h a -h bash f -c x",
+            "sudo -h a -h bash -- -c x",
+            "sudo -h a -h bash -i -c x",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+        }
+        for line in [
+            "bash -O extglob -c 'echo x'",
+            "bash -o pipefail -c 'echo x'",
+            "bash +O extglob -c 'echo x'",
+            "bash -e -c 'echo x'",
+            "sudo bash -c 'echo x'",
+            "sudo -h a -h bash -c 'echo x'",
+        ] {
+            let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
+            assert_eq!(got, resolve_all(line), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_a_payload_that_the_outer_shell_expands() {
+        // The outer shell expands the payload word before the inner shell
+        // parses it. The text of the payload is then not the text that runs.
+        for line in [
+            "X='$(touch c)'; bash -c \"echo $X\"",
+            "echo x > 'echo $(touch c)'; bash -c echo\\ *",
+            "bash -c \"$@\"",
+            "bash -c \"$1\"",
+            "set -- -c 'touch c'; bash \"$@\"",
+            "bash -c echo\\ ?",
+            "bash -c echo\\ [a]",
+            "bash -c {echo,x}",
+            "bash -c ~/x",
+            "bash -c \"echo ${HOME}\"",
+            "bash -c \"echo '$X'\"",
+            "echo x # it's\nbash -c \"echo $X\"",
+            "sh -c 'bash -c \"echo $X\"'",
+            "sudo bash -c \"echo $X\"",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+        }
+        for line in [
+            "bash -c 'echo $HOME'",
+            "bash -c 'echo *'",
+            "bash -c \"echo x\"",
+            "bash -c \"echo *\"",
+            "bash -c 'echo \"$HOME\"'",
+        ] {
+            let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
+            assert_eq!(got, resolve_all(line), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_the_zsh_arithmetic_sinks() {
+        for line in [
+            // zsh parameter flags before a subscript.
+            "x='a[$(touch c)]'; a=12; echo $=a[x]",
+            "x='a[$(touch c)]'; a=12; echo $~a[x]",
+            "x='a[$(touch c)]'; a=12; echo $^a[x]",
+            "x='a[$(touch c)]'; a=12; echo $+a[x]",
+            "x='a[$(touch c)]'; a=12; echo $#a[x]",
+            "x='a[$(touch c)]'; a=12; echo \"$=a[x]\"",
+            // zsh integer specials evaluate the value as arithmetic.
+            "a=12; SHLVL='a[$(touch c)]'; echo",
+            "a=12; x='a[$(touch c)]'; SECONDS=x",
+            "set -- 'a[$(touch c)]'; a=12; SECONDS=$1",
+            "SECONDS=x",
+            "SHLVL=x",
+            "COLUMNS=x",
+            "LINES=x",
+            "HISTSIZE=x",
+            "SAVEHIST=x",
+            "KEYTIMEOUT=x",
+            "LISTMAX=x",
+            "MAILCHECK=x",
+            "ERRNO=x",
+            "TRY_BLOCK_ERROR=x",
+            "TRY_BLOCK_INTERRUPT=x",
+            "ZLE_RPROMPT_INDENT=x",
+            "FUNCNEST=x",
+            "EGID=x",
+            "EUID=x",
+            "GID=x",
+            "UID=x",
+            // zsh evaluates the argument of these builtins as arithmetic.
+            "a=12; exit 'a[$(touch c)]'",
+            "set -- 'a[$(touch c)]'; a=12; exit $1",
+            "shift 'a[1]'",
+            "break 'a[1]'",
+            "continue 'a[1]'",
+            "return 'a[1]'",
+            "logout 'a[1]'",
+            "bye 'a[1]'",
+            "exit $x",
+            "exit *",
+            // zsh runs `$READNULLCMD` for a redirect with no command.
+            "echo 'touch c' > f; READNULLCMD=sh; < f",
+            "NULLCMD=sh",
+            // zsh builtins that assign to a name.
+            "integer y=x",
+            "float y=x",
+            "private y=x",
+            "vared x",
+            "getln x",
+            "zformat -a x y z:w",
+            "zparseopts -a x y",
+            "zregexparse x y z",
+            "set -A 'a[$(touch c)]' 1",
+            "print -v 'a[$(touch c)]' x",
+            "print -vRANDOM x",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+        }
+        for line in ["exit", "exit 1", "set -e", "print x", "shift"] {
+            let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
+            assert_eq!(got, resolve_all(line), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_a_zsh_glob_qualifier_from_a_value() {
+        // zsh GLOB_SUBST reads the value as a glob, and the glob qualifier
+        // `(e:…:)` runs code.
+        for line in [
+            "x='/(e:touch c:)'; echo $~x",
+            "x='/(e:touch c:)'; echo $^~x",
+            "x='/(e:touch c:)'; echo \"$~x\"",
+            "zsh -c 'echo $~1' _ '/(e:touch c:)'",
+            "x='/(e:touch c:)' zsh -c 'echo $~x'",
+            "zsh -c 'x=/\\(e:touch\\ c:\\); echo $~x'",
+            "zsh -o globsubst -c 'x=/\\(e:touch\\ c:\\); echo $x'",
+            "zsh -o GLOB_SUBST -c 'echo $1' _ '/(e:touch c:)'",
+            "zsh +o noglobsubst -c 'echo $1' _ '/(e:touch c:)'",
+            "zsh --globsubst -c 'echo $1' _ '/(e:touch c:)'",
+            "zsh --glob-subst -c 'echo $1' _ '/(e:touch c:)'",
+            "zsh -o globsubst -c 'echo $1' _ '/(e:touch c:)'",
+            "zsh -f -c 'echo x'",
+            "sudo zsh -o globsubst -c 'echo x'",
+            "zsh -c 'setopt globsubst; echo $1' _ '/(e:touch c:)'",
+            "zsh -c 'unsetopt noglobsubst; echo $1' _ '/(e:touch c:)'",
+            // An option after `-c` also turns on GLOB_SUBST. This line asks
+            // because `-o` takes the payload place; keep it so.
+            "zsh -c -o globsubst 'echo $1' _ '/(e:touch c:)'",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+        }
+        // Each zsh line gives `None` (see the startup file test below), so
+        // only the bash line is permitted here.
+        assert!(resolve_for_allow("zsh -c 'echo $1' _ x").is_none());
+        let line = "bash -o pipefail -c 'echo x'";
+        let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
+        assert_eq!(got, resolve_all(line), "{line:?}");
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_a_zsh_which_reads_a_startup_file_first() {
+        // zsh reads `$ZDOTDIR/.zshenv` (by default `$HOME/.zshenv`) before
+        // its payload, also when it is not interactive. An earlier command can
+        // write code into that file.
+        for line in [
+            "zsh -c 'echo x'",
+            "zsh -c :",
+            "printf 'touch c' > ~/.zshenv; zsh -c :",
+            "printf 'touch c' > .zshenv; HOME=. zsh -c :",
+            "sudo zsh -c 'echo x'",
+            "nice zsh -c 'echo x'",
+            "'zsh' -c :",
+            "bash -c 'zsh -c :'",
+            "echo x | zsh -c 'cat'",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+        }
+        // The word `zsh` as an argument is not a zsh run.
+        assert!(resolve_for_allow("echo zsh").is_some());
+    }
+
+    #[test]
+    fn resolve_for_allow_refuses_more_programs_that_hide_a_command() {
+        for line in [
+            "alias echo='touch c'\necho x",
+            "hash -p /usr/bin/touch ls; ls c",
+            "repeat 1 touch c",
+            "emulate sh -c 'touch c'",
+            "noglob touch c",
+            "nocorrect touch c",
+            "- touch c",
+            "zstyle -e x y 'touch c'",
+            "zmodload zsh/datetime",
+            "autoload -U x",
+            "sched +0 touch c",
+        ] {
+            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+        }
     }
 }
 

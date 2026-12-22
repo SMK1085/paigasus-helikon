@@ -134,6 +134,46 @@ async fn bash_allow_commands_blocks_unlisted() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn bash_allow_list_refuses_a_substitution_without_running_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tool: BashTool =
+        BashTool::builder(HostBackend::builder(Sandbox::open(tmp.path()).unwrap()).build())
+            .allow_commands(["echo"])
+            .build();
+    let err = tool
+        .invoke(
+            &tool_ctx(),
+            serde_json::json!({ "command": "echo $(touch c)" }),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ToolError::Denied { .. }));
+    assert!(!tmp.path().join("c").exists(), "the substitution ran");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_allow_list_refuses_a_payload_that_the_outer_shell_expands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tool: BashTool =
+        BashTool::builder(HostBackend::builder(Sandbox::open(tmp.path()).unwrap()).build())
+            .allow_commands(["bash", "echo"])
+            .build();
+    // The outer shell puts `$(touch c)` into the payload, and the inner shell
+    // runs it.
+    let err = tool
+        .invoke(
+            &tool_ctx(),
+            serde_json::json!({ "command": "X='$(touch c)'; bash -c \"echo $X\"" }),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ToolError::Denied { .. }));
+    assert!(!tmp.path().join("c").exists(), "the payload ran");
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn bash_allow_ignores_a_redirect_without_a_program() {
     let tmp = tempfile::tempdir().unwrap();
     let tool: BashTool =

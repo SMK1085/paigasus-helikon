@@ -130,6 +130,36 @@ async fn run_with_lists(
 }
 
 #[tokio::test]
+async fn bash_allow_list_refuses_an_unread_form() {
+    for line in [
+        "echo $(env)",
+        "echo `env`",
+        "echo \"$(env)\"",
+        "echo a; A=$(env)",
+        "echo a; A=`env`",
+        "X=$(env)",
+    ] {
+        let (result, seen) = run_with_lists(Some(&["echo"]), &[], line).await;
+        assert!(matches!(result, Err(ToolError::Denied { .. })), "{line:?}");
+        assert!(seen.is_empty(), "backend ran {line:?}");
+    }
+    let (result, seen) =
+        run_with_lists(Some(&["bash", "echo"]), &[], "bash -c 'echo $(env)'").await;
+    assert!(matches!(result, Err(ToolError::Denied { .. })));
+    assert!(seen.is_empty());
+    let (result, seen) = run_with_lists(Some(&["echo"]), &[], "echo '$(env)'").await;
+    assert!(result.is_ok());
+    assert_eq!(seen, vec!["echo '$(env)'".to_string()]);
+    // The per-program reason comes first.
+    let (result, _) = run_with_lists(Some(&["echo"]), &[], "rm x; echo $(y)").await;
+    assert!(matches!(result, Err(ToolError::Denied { reason }) if reason.contains("`rm`")));
+    // An `env` wrapper is refused even when `env` is listed.
+    let (result, seen) = run_with_lists(Some(&["env"]), &[], "env").await;
+    assert!(matches!(result, Err(ToolError::Denied { .. })));
+    assert!(seen.is_empty());
+}
+
+#[tokio::test]
 async fn bash_lists_apply_to_wrappers() {
     // (allow list, deny list, line, program named in the denial; None = permitted)
     type Case<'a> = (
@@ -145,7 +175,9 @@ async fn bash_lists_apply_to_wrappers() {
         (Some(&["echo"]), &[], "echo ok; FOO=1", None),
         (Some(&["echo"]), &[], "echo ok; >out.txt", None),
         (Some(&["rm"]), &[], "sudo rm x", None),
-        (Some(&["env"]), &[], "env", None),
+        // An `env` wrapper is an unread form, so an allow list refuses it
+        // even when `env` is listed. A `sudo` wrapper alone stays permitted.
+        (Some(&["sudo"]), &[], "sudo -s", None),
         (None, &["sudo"], "sudo -s", Some("sudo")),
         (None, &["sudo"], "sudo rm x", Some("sudo")),
         (None, &["env"], "env FOO=1 make", Some("env")),

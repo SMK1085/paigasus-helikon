@@ -116,7 +116,9 @@ impl DenyRule {
     /// command, because dash runs it. So a rule for `rm` matches `which &>file rm`.
     /// After a wrapper, a word can be an option value or the program. Then the
     /// rule matches if one possible program matches, so a rule for `rm` matches
-    /// `sudo -h host rm x`. Only matches the `Bash` tool.
+    /// `sudo -h host rm x`. The rule does not see a program in a command
+    /// substitution, such as `echo $(env)`. This is a known limit. Only matches
+    /// the `Bash` tool.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {
             matcher: Matcher::BashProgram(program.into()),
@@ -233,7 +235,13 @@ impl AllowRule {
     /// option value or the program. Then the rule matches only if all possible
     /// programs match. So a rule for `echo` matches `timeout 5s echo x`, but not
     /// `sudo -h host echo x`. A rule for `echo` does not match `sudo -s echo x` either.
-    /// There, sudo runs a shell.
+    /// There, sudo runs a shell. The rule does not match a line that it cannot read
+    /// with certainty. Examples are a line with a substitution, a heredoc, an
+    /// arithmetic form, a `$'...'` string, a name-reading builtin, a nested
+    /// shell payload, or a shell payload that the outer shell can expand, as in
+    /// `bash -c "echo $X"`. The rule also does not match a line with a `zsh`,
+    /// because zsh reads a startup file before its payload. The call then goes
+    /// to the permission mode.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {
             matcher: AllowMatcher::BashProgram(program.into()),
@@ -272,7 +280,13 @@ impl AllowRule {
                 if crate::command_match::is_wrapper(program) {
                     return false;
                 }
-                let subs = crate::command_match::resolve_all(command);
+                let Some(subs) = crate::command_match::resolve_for_allow(command) else {
+                    tracing::debug!(
+                        target: "paigasus::core::permissions",
+                        "bash allow rule skipped: the command has a form that the rule cannot read"
+                    );
+                    return false;
+                };
                 !subs.is_empty() && subs.iter().all(|c| &c.program == program)
             }
             AllowMatcher::ReadPath(glob) => path_arg_matches(tool, args, PathKind::Read, glob),
@@ -1171,6 +1185,33 @@ mod tests {
     }
 
     #[test]
+    fn allow_rule_does_not_match_an_unread_form() {
+        let echo = AllowRule::bash_command("echo");
+        for line in [
+            "echo $(env)",
+            "echo `env`",
+            "echo \"$(env)\"",
+            "echo a; A=$(env)",
+            "echo a; A=`env`",
+            "echo ${x:x}",
+            "echo $'x'",
+            "cat <<EOF\nx\nEOF",
+        ] {
+            assert!(!echo.matches("Bash", &cmd(line)), "{line:?}");
+        }
+        for line in ["echo x", "echo '$(env)'", "FOO=1 echo x"] {
+            assert!(echo.matches("Bash", &cmd(line)), "{line:?}");
+        }
+        assert!(!AllowRule::bash_command("bash").matches("Bash", &cmd("bash -c 'bash $(env)'")));
+    }
+
+    #[test]
+    fn deny_rule_still_does_not_read_a_substitution() {
+        // A documented limit (SMA-977). Change it only on purpose.
+        assert!(!DenyRule::bash_command("env").matches("Bash", &cmd("echo $(env)")));
+    }
+
+    #[test]
     fn program_rules_read_a_continued_line() {
         let echo = AllowRule::bash_command("echo");
         assert!(echo.matches("Bash", &cmd("echo a && \\\necho b")));
@@ -1213,11 +1254,13 @@ mod tests {
         let make = AllowRule::bash_command("make");
         for c in [
             "make &>/dev/null",
-            "make &> build_$(date +%s).log",
+            "make &> build.log",
             "make &>/dev/null # quiet",
         ] {
             assert!(make.matches("Bash", &cmd(c)), "command: {c}");
         }
+        // A substitution in the target is an unread form (SMA-977): no match.
+        assert!(!make.matches("Bash", &cmd("make &> build_$(date +%s).log")));
     }
 
     #[test]
@@ -1228,6 +1271,21 @@ mod tests {
         assert!(echo.matches("Bash", &cmd("echo a; FOO=1")));
         assert!(echo.matches("Bash", &cmd("echo a; >out.txt")));
         assert!(AllowRule::bash_command("rm").matches("Bash", &cmd("sudo rm x")));
+    }
+
+    #[test]
+    fn allow_rule_for_a_hider_or_a_shell_without_a_payload_matches_nothing() {
+        for (program, line) in [
+            ("time", "time echo x"),
+            ("eval", "eval echo x"),
+            ("alias", "alias x=y"),
+            ("hash", "hash -r"),
+            ("repeat", "repeat 1 echo x"),
+            ("bash", "bash script.sh"),
+        ] {
+            let rule = AllowRule::bash_command(program);
+            assert!(!rule.matches("Bash", &cmd(line)), "{program}: {line:?}");
+        }
     }
 
     #[test]
