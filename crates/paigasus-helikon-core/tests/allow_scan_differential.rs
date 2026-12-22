@@ -178,6 +178,16 @@ const SEEDED: &[&str] = &[
     "zsh --glob-subst -c 'echo $1' _ '/(e:touch c:)'",
     "zsh -c 'setopt globsubst; echo $1' _ '/(e:touch c:)'",
     "zsh -c 'unsetopt noglobsubst; echo $1' _ '/(e:touch c:)'",
+    // Lines that the review of PR 518 found: a lone `-` ends the options, a
+    // login shell reads a profile, and `ZDOTDIR` moves the zsh startup files.
+    "printf 'touch c' > ./-c; bash - -c echo",
+    "printf 'touch c' > ./-c; sh - -c echo",
+    "printf 'touch c' > .profile; HOME=. bash -l -c :",
+    "printf 'touch c' > .profile; HOME=. bash --login -c :",
+    "printf 'touch c' > .profile; HOME=. bash -lc :",
+    "printf 'touch c' > .profile; HOME=. sh -l -c :",
+    "printf 'touch c' > .profile; HOME=. dash -l -c :",
+    "printf 'touch c' > .zshenv; ZDOTDIR=. zsh -c :",
 ];
 
 /// What a seeded line needs to run the canary.
@@ -436,6 +446,14 @@ fn run_path(shells: &[Shell]) -> String {
 
 /// The version (major, minor) of the first `bash` on the `PATH`, or `None`
 /// when the host has no bash.
+/// Whether a seeded line has a word that is `bash` or a path that ends in
+/// `/bash`, without quote characters. The line then starts a nested bash.
+fn starts_a_nested_bash(line: &str) -> bool {
+    line.split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')'))
+        .map(|w| w.trim_matches(|c| c == '\'' || c == '"'))
+        .any(|w| w.rsplit('/').next() == Some("bash"))
+}
+
 fn bash_version() -> Option<(u32, u32)> {
     let bash = find_on_path("bash")?;
     let out = Command::new(bash)
@@ -716,6 +734,11 @@ fn allow_scan_matches_real_shells() {
             .map(|(_, n)| *n)
             .collect();
         if !needs.is_empty() && !needs.into_iter().any(met) {
+            continue;
+        }
+        // A line that starts a nested `bash` runs the canary only when the
+        // host has bash. A host with dash and no bash cannot run it.
+        if starts_a_nested_bash(line) && !names.contains(&"bash") {
             continue;
         }
         if !(0..seeded_shells.len()).any(|s| fired[s * SEEDED.len() + n]) {
