@@ -1,0 +1,52 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "4c147015adb6",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-997-graphagent-records-the-events-of-its",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-core/CHANGELOG.md",
+    "crates/paigasus-helikon-core/src/graph.rs",
+    "crates/paigasus-helikon-core/src/hook.rs",
+    "docs/book/src/concepts/agent-loop.md",
+    "docs/book/src/concepts/multi-agent-patterns.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/4c/147015adb6/0/metadata.json",
+      "transcript": "/4c/147015adb6/0/full.jsonl",
+      "compact_transcript": "/4c/147015adb6/0/transcript.jsonl",
+      "content_hash": "/4c/147015adb6/0/content_hash.txt",
+      "prompt": "/4c/147015adb6/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 8917,
+    "cache_read_tokens": 1340450,
+    "output_tokens": 3058,
+    "api_call_count": 4,
+    "subagent_tokens": {
+      "input_tokens": 26,
+      "cache_creation_tokens": 228703,
+      "cache_read_tokens": 1149948,
+      "output_tokens": 18669,
+      "api_call_count": 13
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 36,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 36,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
