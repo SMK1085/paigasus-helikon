@@ -160,13 +160,17 @@ Definitions and rules:
     and the parameter, so `$=a[x]`, `$~a[x]`, `$^a[x]`, `$+a[x]`, `$#a[x]`,
     `$#@[x]` and `"$=a[x]"` are hits too. The scan skips the run (and each
     continuation in it) and then applies this rule. (Added 2026-12-22 from the
-    final review, I1(a).)
+    final review, I1(a).) A `~` in the run is a hit at once, also without a
+    `[`: `$~x` turns on GLOB_SUBST, and zsh then reads the value as a glob. A glob
+    qualifier `(e:…:)` in the value runs code: `x='/(e:env:)'; echo $~x` runs
+    `env`. The brace forms `${~x}` and `${(e)x}` are not bare, so rule 1 already
+    covers them. (Added 2026-12-22 from the scoped re-review.)
 11. **A `[` in an assignment value.** After an assignment word (rule 7), a `[`
     anywhere in the value is a hit, also in quotes and after a `\`. The value ends
     at an unquoted byte that ends a word. zsh evaluates a value such as
-    `x='a[$(env)]'` as arithmetic when it later reaches an integer variable, and
-    this rule is a second defence behind the sink names. It over-reports: `x='a[1]'`
-    and `echo a=b[1]` ask. (Added 2026-12-22 from the final review, I1(b).)
+    `x='a[$(env)]'` as arithmetic when it later reaches an integer variable. This
+    rule also stops a value that is not assigned to a sink name. It over-reports:
+    `x='a[1]'` and `echo a=b[1]` ask. (Added 2026-12-22 from the final review, I1(b).)
 12. **zsh integer variables.** An assignment to a zsh integer variable is a hit,
     because zsh evaluates the value as arithmetic: `SECONDS`, `SHLVL`, `COLUMNS`,
     `LINES`, `HISTSIZE`, `SAVEHIST`, `KEYTIMEOUT`, `LISTMAX`, `MAILCHECK`, `ERRNO`,
@@ -209,6 +213,16 @@ subscript in it. The probe ran `env` through each of these: `printf -v 'a[$(env)
   The same text rule applies to zsh `set` (`set -A 'a[$(env)]' 1`) and zsh
   `print`, which also has the `-v` rule of `printf`. (Added 2026-12-22 from the
   final review, I1(c).)
+- A `zsh` entry with an option word other than `-c` before its payload is a hit.
+  An option can turn on GLOB_SUBST: `zsh -o globsubst -c 'echo $1' _ '/(e:env:)'`
+  runs `env`, and so do `+o noglobsubst`, `-o GLOB_SUBST`, `--globsubst` and
+  `--glob-subst`. zsh reads option names without case, without `_` and with a
+  `no` prefix, so the rule does not use a list of names. It refuses each option
+  word, so `zsh -f -c …` asks too. The rule reads the entry and the words of the
+  text. For the same reason, `setopt` and `unsetopt` are in the list of programs
+  that hide a command. bash and dash options before `-c` (`-o`, `-O`, `--posix`,
+  `-x` and others) did not make a plain `$1` run code in the probe, so the rule
+  applies to zsh only. (Added 2026-12-22 from the scoped re-review.)
 - The zsh builtins `integer`, `float`, `private`, `vared`, `getln`, `zformat`,
   `zparseopts` and `zregexparse` assign to a name, so a line with one of them is
   a hit, as for `declare`. (Added 2026-12-22 from sibling probes.)
