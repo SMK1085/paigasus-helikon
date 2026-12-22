@@ -1,0 +1,41 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "6158d8245607",
+  "strategy": "manual-commit",
+  "branch": "feature/pre-push-hook-chain-runbook",
+  "checkpoints_count": 6,
+  "files_touched": [
+    "CLAUDE.md",
+    "docs/runbooks/local-hooks.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/61/58d8245607/0/metadata.json",
+      "transcript": "/61/58d8245607/0/full.jsonl",
+      "compact_transcript": "/61/58d8245607/0/transcript.jsonl",
+      "content_hash": "/61/58d8245607/0/content_hash.txt",
+      "prompt": "/61/58d8245607/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 46,
+    "cache_creation_tokens": 34727,
+    "cache_read_tokens": 5791933,
+    "output_tokens": 15178,
+    "api_call_count": 22
+  },
+  "redaction": {
+    "replacements": 66,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 66,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
