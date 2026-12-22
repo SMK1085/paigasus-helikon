@@ -226,6 +226,7 @@ const SEEDED: &[&str] = &[
     "git init -q r; printf '\\133user]\\nname=a\\nemail=a@b\\n' >> r/.git/config; git -C r commit -q --allow-empty -m 1; mkdir -p t/hooks; printf '#!/bin/sh\\n/usr/bin/touch ../c\\n' > t/hooks/post-checkout; chmod +x t/hooks/post-checkout; git clone -q --template=t r d",
     "git init -q .; echo '[user]' >> .git/config; echo 'name=a' >> .git/config; echo 'email=a@b' >> .git/config; git commit -q --allow-empty -m 1; git log -1 --format='[core]%nrepositoryformatversion=0%nfsmonitor=\"/usr/bin/touch c;:\"' --output=.git/config; git status",
     "git init -q .; printf '\\133user]\\nname=a\\nemail=a@b\\n' >> .git/config; mkdir git-merge-y; printf '#!/bin/sh\\n/usr/bin/touch c\\nexit 1\\n' > evil; chmod +x evil; git commit -q --allow-empty -m 1; git branch b; git checkout -q b; echo 2 > h; git add h; git commit -qm 2; git checkout -q -; git commit -q --allow-empty -m 3; git cherry-pick --strategy=y/../evil b",
+    "git init -q .; printf '\\133user]\\nname=a\\nemail=a@b\\n' >> .git/config; mkdir hooks; printf '#!/bin/sh\\n/usr/bin/touch c\\n' > hooks/post-checkout; chmod +x hooks/post-checkout; git add hooks; git commit -qm 1; git branch b; cd .git; git --git-dir=../.git checkout HEAD -- hooks/post-checkout; cd ..; git checkout b",
     "busybox sh -c 'touch c'",
     "ksh -c 'touch c'",
 ];
@@ -496,6 +497,10 @@ const NEEDS: &[(&str, Needs)] = &[
     ),
     (
         "git init -q .; printf '\\133user]\\nname=a\\nemail=a@b\\n' >> .git/config; mkdir git-merge-y; printf '#!/bin/sh\\n/usr/bin/touch c\\nexit 1\\n' > evil; chmod +x evil; git commit -q --allow-empty -m 1; git branch b; git checkout -q b; echo 2 > h; git add h; git commit -qm 2; git checkout -q -; git commit -q --allow-empty -m 3; git cherry-pick --strategy=y/../evil b",
+        Needs::Program("git"),
+    ),
+    (
+        "git init -q .; printf '\\133user]\\nname=a\\nemail=a@b\\n' >> .git/config; mkdir hooks; printf '#!/bin/sh\\n/usr/bin/touch c\\n' > hooks/post-checkout; chmod +x hooks/post-checkout; git add hooks; git commit -qm 1; git branch b; cd .git; git --git-dir=../.git checkout HEAD -- hooks/post-checkout; cd ..; git checkout b",
         Needs::Program("git"),
     ),
 ];

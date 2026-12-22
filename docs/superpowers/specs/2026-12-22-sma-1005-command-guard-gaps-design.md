@@ -280,7 +280,14 @@ dash part) of the `git`, `find` or `fd` command, not to the whole line. So
 `[ -d .git ] && git status` and `git status && ls *.rs` still match a list with both
 programs. It is a hit when the segment has one of these: a `$` or a backtick outside
 single quotes, also in double quotes; an unquoted `*`, `?` or `[`; an unquoted `{` with
-a `,` or `..` later in the same word. We ran
+a `,` or `..` later in the same word. A `{x}` with only letters, digits or `-` in it is not
+such a `{` when the word has no other `}` after it, counted after the removal of the quote
+characters and `\`. So `git log @{u}..HEAD` and `git log HEAD@{1}..HEAD` still match. A later
+`}` counts, because bash makes two words from `{a},a}`. So `{x{y}z,-c}` and `x{@{u},-c}`
+are hits, and `HEAD@{2}..HEAD@{1}` asks without need. We made each word of up to 7
+characters from `{ } , . a @` and from `{ } , . a ' \`, and ran each word that the rule
+permits and that has a `{x}` in bash 5, bash 3.2, dash, zsh and ksh. No shell made two
+words, except ksh from `\{,}{a}`, which the earlier rule permitted too. We ran
 `TZ=-c; CI=core.fsmonitor=../x.sh; git "$TZ" "$CI" status` and
 `TZ=-ex; find . "${TZ}ec" …`, and both ran the other program. A `~` and a single
 `{0}` are not hits, so `git diff HEAD~1` and `git stash drop stash@{0}` still match.
@@ -367,13 +374,13 @@ For three programs, only some arguments are a hit:
 - `fd` and `fdfind`: a word `--exec…`, or a short cluster with `x` or `X`, or the segment
   can make an option.
 - `git`: fail closed, with a safe list of subcommands. A line is a hit when:
-  - a global option is not one of `-C`, `--git-dir`, `--namespace` (each
+  - a global option is not one of `-C`, `--namespace` (each
     with a value), `-p`, `-P`, `--paginate`, `--no-pager`, `--bare`, `--literal-pathspecs`,
     `--no-optional-locks`, `--version` or `--help`. So `-c`, `--config-env` and
-    `--exec-path` are hits, and so is `--work-tree`;
-  - a value of `-C` or `--git-dir` has a path component below a `.git` component, without
-    case, such as `.git/hooks`, `x/.GIT/hooks` or `../.git/x`. `--git-dir=.git` and
-    `--git-dir x/.git` are not hits;
+    `--exec-path` are hits, and so are `--git-dir` and `--work-tree`;
+  - a value of `-C` has a `.git` component, without case, also as the last component, such
+    as `.git`, `x/.GIT/hooks` or `.git//x`. A `\` also ends a component. `x.git` and
+    `.github` are not hits;
   - the subcommand is not one of `add`, `am`, `apply`, `blame`, `branch`, `cat-file`,
     `checkout`, `cherry-pick`, `clean`, `clone`, `commit`, `describe`, `diff`, `fetch`,
     `grep`, `init`, `log`, `ls-files`, `ls-remote`, `ls-tree`, `merge`, `merge-base`,
@@ -398,16 +405,23 @@ For three programs, only some arguments are a hit:
   - the segment can make an option.
 
   A line can also write the configuration or a hook of the repository, and then run it.
-  That is the reason for the `--output`, `--work-tree` and `.git` rules. We ran
+  That is the reason for the `--output`, `--git-dir`, `--work-tree` and `.git` rules. We ran
   `git log -1 --format='[core]…fsmonitor="…"' --output=.git/config; git status` and
   `git --work-tree=.git/hooks checkout HEAD -- post-checkout; git checkout b`, and each ran
   the other program. With a directory `git-merge-x` or `git-merge-y`, we ran
   `git cherry-pick --strategy=y/../evil b`, `git rebase -s x/../evil b` and
   `git pull --rebase -s x/../evil . b`, and each ran `./evil`.
 
-  **Open form.** The `.git` rule reads each value alone. So
-  `git -C .git --git-dir=. checkout HEAD -- hooks/post-checkout` is not a hit. We ran it
-  with a committed file `hooks/post-checkout`, and it wrote and then ran that hook.
+  `--git-dir` and `--work-tree` select the work tree, so each of them is a hit in each form.
+  We ran `git -C .git --git-dir=. checkout HEAD -- hooks/post-checkout` and
+  `cd .git; git --git-dir=../.git checkout HEAD -- hooks/post-checkout`, and each wrote and
+  then ran that hook. Without these options, `git -C .git checkout HEAD -- hooks/x`,
+  `cd .git; git checkout HEAD -- hooks/x` and `cd .git/hooks; git checkout HEAD -- x` wrote
+  no hook, because `git` wants a work tree.
+
+  **Open form.** `git mv post-checkout .git/hooks/post-checkout` is not a hit. We ran it: it
+  moved the file into `.git/hooks`, gave an error for the index, and the next
+  `git checkout b` ran the hook.
 
 **5c. `sudo` without a readable command (SMA-1015, part 1).** A line is a hit when
 `sudo` or `doas` is itself a program of the line. This is the case for `sudo -s`,

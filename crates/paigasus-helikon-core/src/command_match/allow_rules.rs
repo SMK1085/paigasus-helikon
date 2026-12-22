@@ -103,8 +103,9 @@ const GIT_FLAGS: &[&str] = &[
 ];
 
 /// The global options of `git` that have a value in the next word.
-/// `--work-tree` is not here, because it can put files into `.git/hooks`.
-const GIT_VALUE_OPTIONS: &[&str] = &["-C", "--git-dir", "--namespace"];
+/// `--git-dir` and `--work-tree` are not here. Each of them selects the work
+/// tree, so `git` can then write into `.git/hooks`.
+const GIT_VALUE_OPTIONS: &[&str] = &["-C", "--namespace"];
 
 /// The subcommands of `git` that the allow check permits. Each other word, such
 /// as `config`, `bisect`, `submodule` or an alias, is a hit.
@@ -326,11 +327,11 @@ fn names_a_short_strategy(word: &str, next: Option<&str>) -> bool {
     letter == "s" && is_unknown_strategy(value)
 }
 
-/// True when a component of `path` is below a `.git` directory, as in
-/// `x/.git/hooks`. The case is not important.
-fn is_below_git_dir(path: &str) -> bool {
-    let mut parts = path.split('/').filter(|p| !p.is_empty() && *p != ".");
-    parts.any(|p| p.eq_ignore_ascii_case(".git")) && parts.next().is_some()
+/// True when a component of `path` is `.git`, without case. A `\` also ends a
+/// component, because Windows reads it as a `/`.
+fn names_git_dir(path: &str) -> bool {
+    path.split(['/', '\\'])
+        .any(|p| p.eq_ignore_ascii_case(".git"))
 }
 
 /// True when a `git` at one of the places `gits` in `words` can run another
@@ -362,20 +363,18 @@ fn git_runs_its_arguments(words: &[String], gits: &[usize]) -> bool {
                 let Some(value) = next(i) else {
                     return true;
                 };
-                if word != "--namespace" && is_below_git_dir(value) {
+                // In a `.git` directory, `git` can write a hook.
+                if word == "-C" && names_git_dir(value) {
                     return true;
                 }
                 i += 2;
                 continue;
             }
             // A long option can have its value after a `=`.
-            let joined = word
-                .split_once('=')
-                .filter(|(name, _)| name.starts_with("--") && GIT_VALUE_OPTIONS.contains(name));
-            if joined.is_some_and(|(name, value)| name == "--git-dir" && is_below_git_dir(value)) {
-                return true;
-            }
-            if joined.is_some() || GIT_FLAGS.contains(&word) {
+            let joined = word.split_once('=').is_some_and(|(name, _)| {
+                name.starts_with("--") && GIT_VALUE_OPTIONS.contains(&name)
+            });
+            if joined || GIT_FLAGS.contains(&word) {
                 i += 1;
                 continue;
             }
@@ -453,17 +452,24 @@ fn is_safe(assignment: &str) -> bool {
 /// - a `*`, `?` or `[` without quotes;
 /// - a `{` without quotes, when the rest of the word without its quote characters
 ///   has a `,` or a `..`. zsh and ksh remove the quotes first, so `{5\..6}` is a
-///   range there;
+///   range there. A `{x}` with only letters, digits or `-` in it, as in
+///   `@{u}..`, is not such a `{` when the word has no other `}` after it. bash
+///   makes two words from `{a},a}`, so a later `}` counts;
 /// - a number glob of zsh. See [`has_number_glob`].
 ///
-/// A `\` makes the next `$`, glob character or `{` ordinary. A `~` and `stash@{0}`
-/// are not a hit. The other glob characters of zsh need no rule: a `(` is an
+/// A `\` makes the next `$`, glob character or `{` ordinary. A `~`, `stash@{0}`
+/// and `HEAD@{1}..HEAD` are not a hit. The other glob characters of zsh need no rule: a `(` is an
 /// unread form, and `^`, `#` and `~` are glob characters only with `extendedglob`.
 fn can_make_an_option(text: &str) -> bool {
     let bytes = text.as_bytes();
     let (mut in_single, mut in_double) = (false, false);
     // True after a `{` without quotes in the present word.
     let mut in_brace = false;
+    // The place of the `}` of the first `{x}` of the present word that was not
+    // read as a `{`, whether a `,` or a `..` came after it, and whether another
+    // `}` came after it.
+    let mut closed: Option<usize> = None;
+    let (mut separator, mut closer) = (false, false);
     // True when the last character that is not a quote character is a `.`.
     let mut after_dot = false;
     let mut i = 0;
@@ -490,21 +496,51 @@ fn can_make_an_option(text: &str) -> bool {
                 _ if in_double => {}
                 b'\'' => in_single = true,
                 b'*' | b'?' | b'[' => return true,
-                b'{' => in_brace = true,
-                b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b'<' | b'>' => in_brace = false,
+                // The scan of a `{x}` reads no `{`, so each byte is in one scan
+                // at most.
+                b'{' => match closed_group(bytes, i) {
+                    Some(end) => closed = closed.or(Some(end)),
+                    None => in_brace = true,
+                },
+                b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b'<' | b'>' => {
+                    in_brace = false;
+                    closed = None;
+                    (separator, closer) = (false, false);
+                }
                 _ => {}
             }
         }
         if matches!(c, b'\'' | b'"' | b'\\') {
             continue;
         }
-        if in_brace && (c == b',' || (c == b'.' && after_dot)) {
+        let open = in_brace || closed.is_some();
+        if open && (c == b',' || (c == b'.' && after_dot)) {
+            if in_brace {
+                return true;
+            }
+            separator = true;
+        }
+        // `i` is the index after `c`.
+        closer |= c == b'}' && closed.is_some_and(|end| i - 1 > end);
+        // With a later `}`, the `{` of the `{x}` can open a brace.
+        if separator && closer {
             return true;
         }
         // The `..` must come after the `{`.
-        after_dot = in_brace && c == b'.';
+        after_dot = open && c == b'.';
     }
     has_number_glob(text, text.len())
+}
+
+/// The index of the `}` when `bytes` from `from` are one or more letters, digits
+/// or `-` and then a `}`.
+fn closed_group(bytes: &[u8], from: usize) -> Option<usize> {
+    let rest = bytes.get(from..)?;
+    let len = rest
+        .iter()
+        .take_while(|b| b.is_ascii_alphanumeric() || **b == b'-')
+        .count();
+    (len > 0 && rest.get(len) == Some(&b'}')).then_some(from + len)
 }
 
 /// True when `text` has a number glob of zsh, such as `<5-6>` or `<->`, that
@@ -850,6 +886,14 @@ mod tests {
             "\\\\*",
             "\"\\\\$x\"",
             "{0} {a,b}",
+            "{a},a}",
+            "{a},a'}'",
+            "{a},a\\}",
+            "{a}..}",
+            "{a}{b},",
+            "x{@{u},-c}",
+            "{x{y}z,-c}",
+            "HEAD@{2}..HEAD@{1}",
             "{5'.'.6}",
             "{5'..'6}",
             "{5\\..6}",
@@ -880,6 +924,10 @@ mod tests {
             "{a;b,c}",
             "HEAD@{upstream}",
             "HEAD@{1.day.ago}",
+            "@{u}..",
+            "@{u}..HEAD",
+            "HEAD@{1}..HEAD",
+            "{a},a",
             "a..{b}.",
             "<f >g",
             "<&- <&0 2>&1",
@@ -975,6 +1023,20 @@ mod tests {
             "git --work-tree b status",
             "git -C .git/hooks status",
             "git -C x/.GIT/hooks status",
+            "git -C .git status",
+            "git -C x/.GIT status",
+            "git -C .git/ status",
+            "git -C .git//hooks status",
+            "git -C '.git\\hooks' status",
+            "git -C 'x\\.Git' status",
+            // `--git-dir` makes the present directory the work tree.
+            "git --git-dir=.git status",
+            "git --git-dir x/.git status",
+            "git --git-dir=a status",
+            "git log {a},a}",
+            "git status {x{y}z,-c}",
+            "git status x{@{u},-c}",
+            "git log HEAD@{2}..HEAD@{1}",
             "git -C ../.git/x status",
             "git --git-dir .git/x status",
             "git --git-dir=a/.git/./x status",
@@ -1047,9 +1109,12 @@ mod tests {
             "git merge -Xsubtree=a x",
             "git rebase -X theirs a",
             "git rebase --onto a b",
-            "git --git-dir=.git status",
-            "git --git-dir x/.git status",
             "git -C .gitx/hooks status",
+            "git -C x.git status",
+            "git -C .github status",
+            "git log @{u}..",
+            "git log @{u}..HEAD",
+            "git log HEAD@{1}..HEAD",
             "git --help",
             "git --namespace a status",
             "git --namespace=a log",
@@ -1081,7 +1146,6 @@ mod tests {
             assert!(!some(line), "{line:?}");
         }
         for line in [
-            "git --git-dir=a status",
             "git -C '' status",
             "git -p -P --paginate --bare --literal-pathspecs --no-optional-locks log",
             "git diff --cached --exit-code",

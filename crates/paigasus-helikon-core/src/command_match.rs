@@ -424,7 +424,8 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 /// wrapper and its program, because the expansion can give another program. For
 /// example, `nice -n {5,x} ls` runs `x`. This applies to a `$` or a backtick
 /// outside single quotes, a glob without quotes, and a brace with a `,` or a `..`
-/// without quotes. So `timeout "$T" ls` gives `None`, and `timeout 5 ls *.rs` does
+/// without quotes. A `{x}`, as in `@{u}..`, is no brace when the word has no other
+/// `}` after it. So `timeout "$T" ls` gives `None`, and `timeout 5 ls *.rs` does
 /// not. It also gives `None` for a `<5-6>` or `<->` before the end of the program,
 /// because zsh reads it as a glob, as in `<5-6> x ls`.
 ///
@@ -437,8 +438,8 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 /// - `git`: a global option or a subcommand that is not on a list, such as `-c`,
 ///   `config` or an alias, an option that names a program, such as
 ///   `--upload-pack` or `git rebase -x`, a merge strategy that `git` does not
-///   have, `--output`, `--work-tree`, and a `-C` or `--git-dir` value below
-///   `.git`.
+///   have, `--output`, `--git-dir`, `--work-tree`, and a `-C` value with a
+///   `.git` component.
 ///
 /// For these three, a segment from which the shell can make an option, such as
 /// `git add *.rs` or `find . $x`, also gives `None`.
