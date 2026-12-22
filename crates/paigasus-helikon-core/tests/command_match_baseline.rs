@@ -45,7 +45,7 @@ fn no_baseline_result_is_lost() {
     let mut refused = 0usize;
     let mut allowed = 0usize;
     // The kinds of line that the fixture must keep: see `kinds`.
-    let mut kind_count = [0usize; 4];
+    let mut kind_count = [0usize; 5];
     for record in records {
         let record: Value = serde_json::from_str(record).expect("record JSON");
         let line = record["line"].as_str().expect("line");
@@ -75,7 +75,8 @@ fn no_baseline_result_is_lost() {
             allowed += 1;
         }
         let guards = record["guards"].as_array().expect("guards");
-        assert_eq!(guards.len(), rules.len(), "{line:?}");
+        // A later change can add rules. The fixture has the first ones only.
+        assert!(guards.len() <= rules.len(), "{line:?}: a rule is gone");
         for (k, was) in guards.iter().enumerate() {
             if was.as_bool().expect("guard") {
                 guarded[k] += 1;
@@ -102,14 +103,20 @@ fn no_baseline_result_is_lost() {
         allowed >= 1_000,
         "only {allowed} records with an allow result"
     );
-    for (k, count) in kind_count.into_iter().enumerate() {
-        assert!(count >= 200, "kind {k}: only {count}");
+    for (k, (count, least)) in kind_count
+        .into_iter()
+        .zip([200, 200, 200, 200, 50])
+        .enumerate()
+    {
+        assert!(count >= least, "kind {k}: only {count}");
     }
 }
 
 /// For one record: (a) a split value and `rm`, (b) a shell with a `c` option
-/// and `rm`, (c) a `#` and `rm`, (d) an `&>` and two names or more.
-fn kinds(line: &str, names: &[&str]) -> [bool; 4] {
+/// and `rm`, (c) a `#` and `rm`, (d) a word after `&>file` in the same segment
+/// and two names or more, (e) a shell with a `c` option, `env -S` at the start
+/// of its payload and `rm`.
+fn kinds(line: &str, names: &[&str]) -> [bool; 5] {
     let rm = names.contains(&"rm");
     let split = line.contains("-S") || line.contains("--split-string");
     let words: Vec<&str> = line
@@ -127,8 +134,29 @@ fn kinds(line: &str, names: &[&str]) -> [bool; 4] {
         rm && split,
         rm && shell_c,
         rm && line.contains('#'),
-        line.contains("&>") && names.len() >= 2,
+        word_after_both_redirect(line) && names.len() >= 2,
+        rm && shell_c && env_in_payload(line),
     ]
+}
+
+/// True when a word comes after an `&>file` in the same segment.
+fn word_after_both_redirect(line: &str) -> bool {
+    let joined = line.replace("\\\n", " ");
+    joined.match_indices("&>").any(|(at, operator)| {
+        let file = joined[at + operator.len()..].trim_start_matches(['>', ' ']);
+        let after = file
+            .trim_start_matches(|c: char| !" \n;&|".contains(c))
+            .trim_start_matches(' ');
+        after.starts_with(|c: char| !"\n;&|#".contains(c))
+    })
+}
+
+/// True when the text after a `c` option is a quoted `env -S`.
+fn env_in_payload(line: &str) -> bool {
+    let joined = line.replace("\\\n", "");
+    ["c 'env -S", "c \"env -S", "c'env -S", "c\"env -S"]
+        .iter()
+        .any(|start| joined.contains(start))
 }
 
 /// The tokens of the token lines.
@@ -236,22 +264,14 @@ impl XorShift {
         for _ in 0..self.wrapper_count() {
             words.push(self.pick(WRAPPERS).to_owned());
         }
+        let core = words.len();
         match self.below(4) {
             0 | 1 => words.push(self.pick(PLAIN).to_owned()),
             2 => self.shell(&mut words),
             _ => self.split_value(&mut words),
         }
         if self.one_in(4) {
-            let redirect = self.pick(&[
-                ">f",
-                ">/etc/passwd",
-                ">>.env",
-                "&>f",
-                "&>/etc/x",
-                "2>&1",
-                "</dev/null",
-            ]);
-            words.push(redirect.to_owned());
+            self.redirect(&mut words, core);
         }
         if self.one_in(5) {
             words.push(self.pick(&["# x", "# it's", "# say \"x"]).to_owned());
@@ -276,13 +296,43 @@ impl XorShift {
         segment
     }
 
+    /// Puts a redirect before the core, between two words or at the end. After
+    /// an `&>` redirect there is often one more command.
+    fn redirect(&mut self, words: &mut Vec<String>, core: usize) {
+        let redirect = self.pick(&[
+            ">f",
+            ">/etc/passwd",
+            ">>.env",
+            "&>f",
+            "&>/etc/x",
+            "2>&1",
+            "</dev/null",
+        ]);
+        let at = match self.below(3) {
+            0 => core,
+            1 => self.below(words.len() + 1),
+            _ => words.len(),
+        };
+        words.insert(at, redirect.to_owned());
+        if redirect.starts_with("&>") && !self.one_in(3) {
+            let trailing = self.pick(&[
+                "rm x",
+                "rm -rf /",
+                "tee /etc/passwd",
+                "sudo id",
+                "PATH=. ls",
+            ]);
+            words.insert(at + 1, trailing.to_owned());
+        }
+    }
+
     fn wrapper_count(&mut self) -> usize {
         [0, 0, 1, 1, 2][self.below(5)]
     }
 
-    /// A plain command, two of them, or a nested `bash -c`.
+    /// A plain command, two of them, a nested `bash -c`, or an `env -S`.
     fn payload(&mut self) -> String {
-        match self.below(6) {
+        match self.below(7) {
             0 => format!(
                 "{}{}{}",
                 self.pick(PLAIN),
@@ -292,6 +342,10 @@ impl XorShift {
             1 => {
                 let inner = self.pick(PLAIN);
                 format!("bash -c {}", self.quoted(inner))
+            }
+            2 => {
+                let value = self.value(1);
+                format!("env -S {}", single_quoted(&value))
             }
             _ => self.pick(PLAIN).to_owned(),
         }
@@ -381,6 +435,12 @@ const WRAPPERS: &[&str] = &[
     "nohup",
     "stdbuf -oL",
     "command",
+    "command -v",
+    "command -V",
+    "command -v sudo",
+    "command -V sudo",
+    "command -v rm",
+    "command -V rm",
     "env",
     "env -u A",
     "env A=1",
@@ -407,10 +467,19 @@ const PLAIN: &[&str] = &[
 
 /// Writes the fixture.
 ///
-/// Run it only on a tree whose `src/` is equal to `2e96b046`.
+/// Run it only on a tree whose `src/` is equal to `2e96b046`. Without
+/// `WRITE_COMMAND_MATCH_BASELINE=1` it writes nothing, so a run with
+/// `--include-ignored` cannot replace the baseline.
 #[test]
 #[ignore = "writes the fixture; run it only on the baseline tree"]
 fn write_baseline() {
+    if std::env::var("WRITE_COMMAND_MATCH_BASELINE").as_deref() != Ok("1") {
+        eprintln!(
+            "write_baseline wrote nothing. The baseline is fixed at {BASELINE}. \
+             To write it, set WRITE_COMMAND_MATCH_BASELINE=1 on that tree."
+        );
+        return;
+    }
     let rules = GuardRule::destructive_defaults();
     let mut seen = HashSet::new();
     let mut lines: Vec<String> = CORPUS
