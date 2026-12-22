@@ -16,7 +16,10 @@ use crate::workflow::{
     assistant_text, drain_ready, fire_stop_hooks, fire_stop_hooks_from, max_depth,
     workflow_run_span, YieldOnce, MAX_QUIET_EVENTS,
 };
-use crate::{Agent, AgentError, AgentEvent, AgentInput, ContentPart, Item, RunContext, TokenUsage};
+use crate::{
+    Agent, AgentError, AgentEvent, AgentInput, CancellationToken, ContentPart, Item, RunContext,
+    TokenUsage,
+};
 
 /// Errors from [`GraphAgentBuilder::build`].
 #[derive(Debug, thiserror::Error)]
@@ -293,7 +296,9 @@ where
                         &mut out,
                     );
                     for (_, e) in out.drain(..) {
-                        yield e;
+                        if may_yield(ctx.cancel(), &e) {
+                            yield e;
+                        }
                     }
                     if ctx.cancel().is_cancelled() {
                         cut = true;
@@ -351,7 +356,9 @@ where
                             book.fail(i, &succs);
                             floor.end(i, &mut out);
                             for (_, e) in out.drain(..) {
-                                yield e;
+                                if may_yield(ctx.cancel(), &e) {
+                                    yield e;
+                                }
                             }
                         }
                     }
@@ -399,14 +406,14 @@ where
                     }
                 }
                 if stop {
-                    // The cancel path yields `out`, with no deltas.
+                    // The cancel path yields `out`.
                     break true;
                 }
-                if out.is_empty() {
-                    quiet += 1;
-                } else {
-                    quiet = 0;
-                    for (_, e) in out.drain(..) {
+                // A skipped delta gives no output, so it does not reset `quiet`.
+                quiet += 1;
+                for (_, e) in out.drain(..) {
+                    if may_yield(ctx.cancel(), &e) {
+                        quiet = 0;
                         yield e;
                     }
                 }
@@ -442,22 +449,13 @@ where
                     // the queue.
                     floor.cancel(&mut out);
                 }
-                // A runner and an outer agent take a bounded number of events
-                // after a cancel. The log does not store deltas, so they must
-                // not take the place of the finished rounds.
-                out.retain(|(_, ev)| {
-                    !matches!(
-                        ev,
-                        AgentEvent::TokenDelta { .. }
-                            | AgentEvent::ReasoningDelta { .. }
-                            | AgentEvent::ToolCallDelta { .. }
-                    )
-                });
                 // The events are yielded with no wait between them, so a runner
                 // that polls this stream first gets them before it drops the
-                // stream.
+                // stream. `may_yield` skips the deltas.
                 for (_, e) in out.drain(..) {
-                    yield e;
+                    if may_yield(ctx.cancel(), &e) {
+                        yield e;
+                    }
                 }
                 // Best-effort: a runner can drop the stream while a hook waits.
                 for &(i, from) in &pending_stops {
@@ -536,6 +534,22 @@ fn mark_skipped(i: usize, succs: &[Vec<usize>], skipped: &mut [bool]) {
             }
         }
     }
+}
+
+/// `false` for a delta after a cancel. Check this for each event, because the
+/// token can fire while the graph yields a large queue.
+///
+/// A runner and an outer agent take a bounded number of events after a cancel.
+/// The log does not store deltas, so they must not take the place of the
+/// finished rounds.
+fn may_yield(cancel: &CancellationToken, ev: &AgentEvent) -> bool {
+    let is_delta = matches!(
+        ev,
+        AgentEvent::TokenDelta { .. }
+            | AgentEvent::ReasoningDelta { .. }
+            | AgentEvent::ToolCallDelta { .. }
+    );
+    !(is_delta && cancel.is_cancelled())
 }
 
 /// The bookkeeping of the graph. It happens when an event arrives, before the

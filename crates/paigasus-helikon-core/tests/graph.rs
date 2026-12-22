@@ -1511,6 +1511,130 @@ async fn graph_flush_drops_the_deltas_and_keeps_the_round() {
     assert_no_terminal(&events);
 }
 
+/// `b` queues more deltas than a runner takes after a cancel, then a finished
+/// round, while `a` holds the floor. Then `a` does `rest`.
+fn graph_with_a_large_queue(rest: Vec<Step>) -> GraphAgent<()> {
+    let open = Arc::new(Notify::new());
+    let gate = Arc::new(Notify::new());
+    let mut a_steps = vec![
+        Step::Emit(open_round("a")),
+        Step::Signal(open.clone()),
+        Step::Wait(gate.clone()),
+    ];
+    a_steps.extend(rest);
+    let mut b_events = vec![token_delta(); DRAIN_BOUND + 1000];
+    b_events.extend(short_round("b").into_iter().skip(1));
+    GraphAgent::builder()
+        .name("g")
+        .node("a", Script::new("a", a_steps))
+        .node(
+            "b",
+            Script::new(
+                "b",
+                vec![Step::Wait(open), Step::Emit(b_events), Step::Signal(gate)],
+            ),
+        )
+        .build()
+        .unwrap()
+}
+
+/// No delta comes after `res:a_2`, and the round of `b` is complete.
+fn assert_no_delta_and_the_round_of_b(events: &[AgentEvent]) {
+    let after = &events[label_at(events, "res:a_2") + 1..];
+    let deltas = after
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::TokenDelta { .. }))
+        .count();
+    assert_eq!(deltas, 0, "no delta comes out after the cancel");
+    assert_eq!(
+        labels(after).get(..3).unwrap_or_default(),
+        ["msg:b:b head", "call:b_1", "res:b_1"]
+    );
+}
+
+#[tokio::test]
+async fn graph_cancel_during_a_large_yield_drops_the_other_deltas() {
+    let graph = graph_with_a_large_queue(vec![Step::Emit(vec![
+        result_ev("a_1"),
+        result_ev("a_2"),
+        AgentEvent::RunCompleted {
+            usage: usage_total(1),
+        },
+    ])]);
+    let token = CancellationToken::new();
+    let mut stream = graph
+        .run(
+            RunContext::ephemeral(()).with_cancel(token.clone()),
+            AgentInput::from_user_text("go"),
+        )
+        .await
+        .unwrap();
+
+    // `res:a_2` releases the queue of `b`. The token fires while the graph
+    // yields that queue.
+    let collect = async {
+        let mut events = Vec::new();
+        while let Some(ev) = stream.next().await {
+            if label(&ev).as_deref() == Some("res:a_2") {
+                token.cancel();
+            }
+            events.push(ev);
+        }
+        events
+    };
+    let events = tokio::time::timeout(std::time::Duration::from_secs(5), collect)
+        .await
+        .expect("the stream ends within 5 s");
+
+    assert_no_delta_and_the_round_of_b(&events);
+}
+
+// The token fires in the same poll that gives the last result of `a`. The
+// merge loop polls the nodes first, so it takes the result before it sees the
+// cancel, and the result releases the queue of `b`.
+#[tokio::test]
+async fn graph_cancel_in_the_poll_of_the_last_result_drops_the_deltas() {
+    let graph = graph_with_a_large_queue(vec![
+        Step::Emit(vec![result_ev("a_1")]),
+        Step::Cancel,
+        Step::Emit(vec![result_ev("a_2")]),
+        Step::Hang,
+    ]);
+
+    let events = collect_within_5s(&graph, RunContext::ephemeral(())).await;
+
+    assert_no_delta_and_the_round_of_b(&events);
+    assert_no_terminal(&events);
+}
+
+// The floor is free, so each delta of `b` reaches the yield of the merge loop.
+// After the cancel the loop skips it. A skipped event must count as no output.
+#[tokio::test]
+async fn graph_skipped_deltas_do_not_hide_a_cancel() {
+    let token = CancellationToken::new();
+    let given = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let graph = GraphAgent::builder()
+        .name("g")
+        .node("b", AlwaysReady::new(&given).cancel_at(100, &token))
+        .build()
+        .unwrap();
+
+    let events = collect_within_5s(&graph, RunContext::ephemeral(()).with_cancel(token)).await;
+
+    let n = given.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        n <= 100 + QUIET_BOUND + DRAIN_BOUND + 16,
+        "the graph saw the cancel only after {n} events of b"
+    );
+    let deltas = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::TokenDelta { .. }))
+        .count();
+    // Item 1 is `RunStarted`. The token fires in the poll that gives item 100.
+    assert_eq!(deltas, 98, "no delta comes out after the cancel");
+    assert_no_terminal(&events);
+}
+
 #[tokio::test]
 async fn graph_always_ready_node_does_not_hide_a_cancel() {
     let token = CancellationToken::new();
