@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "d9a9e1854f5e",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-997-graphagent-records-the-events-of-its",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-22-sma-997-graph-node-order-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/d9/a9e1854f5e/0/metadata.json",
+      "transcript": "/d9/a9e1854f5e/0/full.jsonl",
+      "compact_transcript": "/d9/a9e1854f5e/0/transcript.jsonl",
+      "content_hash": "/d9/a9e1854f5e/0/content_hash.txt",
+      "prompt": "/d9/a9e1854f5e/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 2,
+    "cache_creation_tokens": 1357,
+    "cache_read_tokens": 329931,
+    "output_tokens": 1255,
+    "api_call_count": 1,
+    "subagent_tokens": {
+      "input_tokens": 2,
+      "cache_creation_tokens": 1592,
+      "cache_read_tokens": 145955,
+      "output_tokens": 351,
+      "api_call_count": 1
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 32,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 32,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
