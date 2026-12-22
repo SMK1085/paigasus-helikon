@@ -3,15 +3,17 @@
 //!
 //! The guard reads more than the deny rules do. It removes the words that can
 //! come before a command, such as `(` and `if`. It also follows a wrapper and a
-//! shell that is written as a path or in upper case ([`Names::Base`]). The deny
-//! rules and the other guards do not use this reading.
+//! shell that is written as a path or in upper case ([`Names::Base`]). It reads
+//! the text after the descriptor of a `<&`. The deny rules and the other guards
+//! do not use this reading.
 
 use std::collections::HashSet;
 
-use super::wrapper_walk::{base_name, Names};
+use super::cmd_exe::Platform;
+use super::wrapper_walk::Names;
 use super::{
-    c_payload, dash_texts, is_env_assignment, readings, resolve_readings, split_operators,
-    tokenize, MAX_REENTRY_DEPTH,
+    after_descriptor, c_payload, dash_texts, is_env_assignment, readings, resolve_readings,
+    split_operators, tokenize, MAX_REENTRY_DEPTH,
 };
 
 /// The programs that run a command as another user.
@@ -26,24 +28,47 @@ const LEADING_WORDS: &[&str] = &[
 /// True when `command` runs one of [`PROGRAMS`]. The function also reads the
 /// command text of each shell, up to [`MAX_REENTRY_DEPTH`].
 pub(crate) fn runs_privilege_escalation(command: &str) -> bool {
-    runs_at(command, 0)
+    runs_on(command, Platform::HOST)
 }
 
-fn runs_at(command: &str, depth: usize) -> bool {
+/// [`runs_privilege_escalation`] for the shell of `platform`.
+fn runs_on(command: &str, platform: Platform) -> bool {
+    runs_at(command, 0, platform)
+}
+
+fn runs_at(command: &str, depth: usize, platform: Platform) -> bool {
     // As in `resolve_into`, each text at this depth is followed once.
     let mut followed = HashSet::new();
     readings(command).iter().any(|text| {
+        let mut after_copied_input = false;
         split_operators(text).into_iter().any(|segment| {
-            segment_runs(segment, depth, &mut followed)
-                || (segment.contains("&>")
-                    && dash_texts(segment)
-                        .into_iter()
-                        .any(|(_, text)| segment_runs(text, depth, &mut followed)))
+            // The shell runs the words after the descriptor of a `<&`. In bash,
+            // `<&-sudo` closes the input and runs `sudo`.
+            let after = after_copied_input.then(|| after_descriptor(segment));
+            let glued = after_copied_input
+                .then(|| segment.strip_prefix('-'))
+                .flatten();
+            after_copied_input = segment.ends_with('<');
+            [Some(segment), after, glued]
+                .into_iter()
+                .flatten()
+                .any(|segment| {
+                    segment_runs(segment, depth, platform, &mut followed)
+                        || (segment.contains("&>")
+                            && dash_texts(segment).into_iter().any(|(_, text)| {
+                                segment_runs(text, depth, platform, &mut followed)
+                            }))
+                })
         })
     })
 }
 
-fn segment_runs(segment: &str, depth: usize, followed: &mut HashSet<String>) -> bool {
+fn segment_runs(
+    segment: &str,
+    depth: usize,
+    platform: Platform,
+    followed: &mut HashSet<String>,
+) -> bool {
     let segment = without_leading_words(segment);
     if only_finds_a_program(segment) {
         return false;
@@ -51,7 +76,8 @@ fn segment_runs(segment: &str, depth: usize, followed: &mut HashSet<String>) -> 
     let (commands, _) = resolve_readings(segment, Names::Base);
     commands.into_iter().any(|cmd| {
         let program = cmd.command.program.as_str();
-        if is_privileged(program) || cmd.wrappers.iter().any(|w| is_privileged(w)) {
+        let privileged = |name: &str| is_privileged(name, platform);
+        if privileged(program) || cmd.wrappers.iter().any(|w| privileged(w)) {
             return true;
         }
         if depth == MAX_REENTRY_DEPTH {
@@ -64,20 +90,22 @@ fn segment_runs(segment: &str, depth: usize, followed: &mut HashSet<String>) -> 
         payload
             .into_iter()
             .chain(cmd.shell_texts.iter().map(String::as_str))
-            .any(|text| followed.insert(text.to_owned()) && runs_at(text, depth + 1))
+            .any(|text| followed.insert(text.to_owned()) && runs_at(text, depth + 1, platform))
     })
 }
 
-/// True when the base name of `name` is one of [`PROGRAMS`], without case.
+/// True when the base name of `name` is one of [`PROGRAMS`], without case. On
+/// Windows, the base name has no directory before a `\` and no extension of a
+/// program file.
 ///
 /// The `)` of a subshell can be joined to the name, as in `(sudo)`. In
 /// `(sudo)2>&1`, the word is `sudo)2`, so the text before the first `)` is a name
 /// too. The full word stays a name, because a directory can have a `)`.
-fn is_privileged(name: &str) -> bool {
+fn is_privileged(name: &str, platform: Platform) -> bool {
     let before_closer = name.split(')').next().unwrap_or(name);
     [name.trim_end_matches(')'), before_closer]
         .into_iter()
-        .map(base_name)
+        .map(|name| platform.base_name(name))
         .any(|name| PROGRAMS.iter().any(|p| name.eq_ignore_ascii_case(p)))
 }
 
@@ -268,6 +296,64 @@ mod tests {
     }
 
     #[test]
+    fn a_command_after_an_input_descriptor_is_read() {
+        for line in [
+            "<&0 sudo id",
+            "<&1 sudo id",
+            "0<&0 sudo id",
+            "<& 0 sudo id",
+            "<&- sudo id",
+            "<&-sudo id",
+            "<&$fd sudo id",
+            "<&0<&0 sudo id",
+            "x=1 <&0 sudo id",
+            "echo a; <&0 sudo id",
+            "sh -c '<&0 sudo id'",
+            "<&0 /usr/bin/env sudo id",
+            "<&0 if sudo id",
+            "ls <&0 &>f sudo id",
+            "env <&0 sudo id",
+        ] {
+            assert!(runs_privilege_escalation(line), "{line:?}");
+        }
+        for line in ["<&0 echo sudo", "echo sudo <&0", "cat <&0", "'<&0' sudo id"] {
+            assert!(!runs_privilege_escalation(line), "{line:?}");
+        }
+    }
+
+    /// Named limits, and lines for which the guard asks without need.
+    #[test]
+    fn an_input_descriptor_between_a_command_and_its_words() {
+        for line in ["bash <&0 -c 'sudo id'", "timeout <&0 5 sudo id"] {
+            assert!(!runs_privilege_escalation(line), "{line:?}");
+        }
+        for line in ["echo <&0 sudo", "command -v <&0 sudo"] {
+            assert!(runs_privilege_escalation(line), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn windows_compares_the_name_of_the_program_file() {
+        for line in [
+            "sudo.exe id",
+            "SUDO.EXE id",
+            r"'C:\Windows\System32\sudo.exe' id",
+            "(sudo.exe)2>&1",
+            "<&0 doas.cmd id",
+        ] {
+            assert!(runs_on(line, Platform::Windows), "{line:?}");
+            assert!(!runs_on(line, Platform::Other), "{line:?}");
+        }
+        // The parser removes a `\` without quotes, as sh does.
+        let unquoted = r"C:\Windows\System32\sudo.exe id";
+        assert!(!runs_on(unquoted, Platform::Windows));
+        for line in ["sudo id", "/usr/bin/sudo id"] {
+            assert!(runs_on(line, Platform::Windows), "{line:?}");
+        }
+        assert!(!runs_on("sudoedit.exe f", Platform::Windows));
+    }
+
+    #[test]
     fn long_lines_finish_in_linear_time() {
         let n = 100_000;
         let lines = [
@@ -282,6 +368,8 @@ mod tests {
             ("/usr/bin/env /bin/bash -c ".repeat(n) + "x", false),
             (format!("env -S '{}x'", "/bin/bash -c ".repeat(n)), false),
             ("! x &>f ".repeat(n), false),
+            ("<&0 ".repeat(n) + "sudo id", true),
+            ("<&0 ".repeat(n) + "x", false),
         ];
         for (line, expected) in &lines {
             let start = std::time::Instant::now();

@@ -222,7 +222,9 @@ It gives one guard with `GuardAction::Ask` and the prompt
 has its own reading, which starts from the entries of `command_names`. It matches when
 the base name of one entry is one of the five names, with the changes below.
 So it matches `sudo -s`, `timeout 5 sudo id`, `bash -lc 'sudo id'` and
-`/usr/bin/sudo id`. Names are compared without case, because macOS can run `SUDO`.
+`/usr/bin/sudo id`. Names are compared without case, because macOS can run `SUDO`. On
+Windows, a base name also has no `\` path and no extension of a program file, so the guard
+matches `sudo.exe id`.
 
 This guard has no baseline, so it can read more than the other layers. Without a change
 to `command_names`, it also:
@@ -233,11 +235,13 @@ to `command_names`, it also:
 - follows a shell and a wrapper that is written as a path, as in
   `/bin/bash -c 'sudo id'` and `/usr/bin/env sudo id`;
 - ignores the operand of `command -v` and `command -V`, because
-  `command -v sudo` only looks for the program.
+  `command -v sudo` only looks for the program;
+- reads the text after the descriptor of a `<&`, as in `<&0 sudo id` and `<&-sudo id`,
+  because the parser ends a segment at that `&`.
 
 It does not see `sudo` in `$(sudo id)` or in backticks, as for the other guards. It asks
-without need for a here-document line that starts with `sudo`, for example when an agent
-writes an install guide with `cat <<EOF`. It does not read these forms:
+without need for `echo <&0 sudo`, and for a here-document line that starts with `sudo`, for
+example when an agent writes an install guide with `cat <<EOF`. It does not read these forms:
 
 - a `case` branch such as `Linux) sudo id`, or a function body `f() { sudo id; }`;
 - `exec` with an option, as in `exec -a x sudo id`;
@@ -246,8 +250,12 @@ writes an install guide with `cat <<EOF`. It does not read these forms:
 - `time` with an option or as a path, as in `time -p sudo id` and
   `/usr/bin/time sudo id`;
 - a command after `coproc`, `eval`, `builtin`, `xargs` or `find -exec`;
-- a command after a `<&` redirect, because the parser reads the descriptor as the program, as
-  in `<&1 sudo id`;
+- a command with a `<&` redirect between a shell or a wrapper and its words, as in
+  `bash <&0 -c 'sudo id'` and `timeout <&0 5 sudo id`, or with a blank in the word after
+  `<&`, as in `<&$(echo 0) sudo id`;
+- on Windows, a command after a shell or a wrapper with an extension, as in
+  `bash.exe -c 'sudo id'` and `env.exe sudo id`, and a path with `\` without quotes, as in
+  `C:\Windows\System32\sudo.exe id`;
 - a program with another name, such as `sudoedit`.
 
 Examples are `eval sudo id`, `FOO=1 exec sudo id`, `>f exec sudo id`, `exec -a x sudo id`,

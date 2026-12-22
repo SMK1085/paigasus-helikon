@@ -458,8 +458,10 @@ impl GuardRule {
     /// runs `sudo`, `doas`, `su`, `pkexec` or `run0`.
     ///
     /// The guard compares base names without case, so it also matches
-    /// `/usr/bin/sudo id`. It reads the command after a wrapper (`timeout 5 sudo
-    /// id`), in a shell command text (`bash -lc 'sudo id'`), and after `(`, `{`,
+    /// `/usr/bin/sudo id`. On Windows, the base name also has no extension of a
+    /// program file, so it matches `sudo.exe id`. It reads the command after a
+    /// wrapper (`timeout 5 sudo id`), in a shell command text (`bash -lc 'sudo
+    /// id'`), after the descriptor of a `<&` (`<&0 sudo id`), and after `(`, `{`,
     /// `!`, `time`, `if`, `then`, `elif`, `else`, `while`, `until`, `do` and
     /// `exec`. It does not match `command -v sudo`, which only looks for the
     /// program.
@@ -478,11 +480,16 @@ impl GuardRule {
     ///   `time -- sudo id`, `/usr/bin/time sudo id`);
     /// - a command after `coproc`, `eval`, `builtin`, `xargs` or `find -exec`
     ///   (`builtin command sudo id`);
-    /// - a command after a `<&` redirect, as in `<&1 sudo id`;
+    /// - a command with a `<&` redirect between a shell or a wrapper and its
+    ///   words (`bash <&0 -c 'sudo id'`, `timeout <&0 5 sudo id`), or with a
+    ///   blank in the word after `<&` (`<&$(echo 0) sudo id`);
+    /// - on Windows, a command after a shell or a wrapper with an extension
+    ///   (`bash.exe -c 'sudo id'`, `env.exe sudo id`), and a path with `\`
+    ///   without quotes (`C:\Windows\System32\sudo.exe id`);
     /// - a program with another name, such as `sudoedit`.
     ///
-    /// It can ask without need, for example for a here-document line that starts
-    /// with `sudo`.
+    /// It can ask without need, for example for `echo <&0 sudo` or for a
+    /// here-document line that starts with `sudo`.
     ///
     /// [`RunContext`] runs this guard after the destructive guards. Without an
     /// [`ApprovalHandler`], the call is denied, also in

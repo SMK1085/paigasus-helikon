@@ -1046,11 +1046,10 @@ fn segment_readings(command: &str, visit: &mut dyn FnMut(&SegmentReading<'_>)) {
     for text in readings(command) {
         let mut after_copied_input = false;
         for segment in split_operators(&text) {
-            let after_descriptor = after_copied_input
-                .then(|| read_word_marked(segment, 0).end)
-                .map(|end| segment[end..].trim_start())
+            let after = after_copied_input
+                .then(|| after_descriptor(segment))
                 .filter(|rest| !rest.is_empty());
-            for segment in std::iter::once(segment).chain(after_descriptor) {
+            for segment in std::iter::once(segment).chain(after) {
                 visit(&segment_reading(segment));
                 if segment.contains("&>") {
                     for (_, part) in dash_texts(segment) {
@@ -1061,6 +1060,12 @@ fn segment_readings(command: &str, visit: &mut dyn FnMut(&SegmentReading<'_>)) {
             after_copied_input = segment.ends_with('<');
         }
     }
+}
+
+/// `segment` without its first word. For the segment after the `&` of a `<&`,
+/// that word is the descriptor.
+fn after_descriptor(segment: &str) -> &str {
+    segment[read_word_marked(segment, 0).end..].trim_start()
 }
 
 fn segment_reading(text: &str) -> SegmentReading<'_> {

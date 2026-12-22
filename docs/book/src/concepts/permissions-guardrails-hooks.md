@@ -139,7 +139,7 @@ The default action for a matched rule is `Ask`, which **resolves to Deny when no
 
 ### The privilege guard
 
-The default privilege guard asks before a Bash line that runs `sudo`, `doas`, `su`, `pkexec` or `run0`. Its action is `Ask`, so an agent without an approval handler is denied, also in `Bypass` mode. It compares base names without case. So it matches `sudo id`, `echo x | sudo -s`, `/usr/bin/sudo id` and `bash -lc 'sudo id'`. An approval clears only one guard, so `sudo rm -rf /` asks two times.
+The default privilege guard asks before a Bash line that runs `sudo`, `doas`, `su`, `pkexec` or `run0`. Its action is `Ask`, so an agent without an approval handler is denied, also in `Bypass` mode. It compares base names without case. So it matches `sudo id`, `echo x | sudo -s`, `/usr/bin/sudo id`, `bash -lc 'sudo id'` and `<&0 sudo id`. On Windows, the base name also has no extension of a program file, so the guard matches `sudo.exe id`. An approval clears only one guard, so `sudo rm -rf /` asks two times.
 
 To run these programs without a question, and to keep the destructive guards, write:
 
@@ -157,9 +157,11 @@ The guard does not read each form. It does not find `sudo` in these lines:
 - `eval sudo id`, `coproc sudo id`, `builtin command sudo id`, `xargs sudo id` and `find . -exec sudo id ';'`.
 - `exec -a x sudo id`, `exec -c sudo id`, `FOO=1 exec sudo id` and `>f exec sudo id`.
 - `time -p sudo id` and `time -- sudo id`.
-- A command after a `<&` redirect, such as `<&0 sudo id`.
+- `bash <&0 -c 'sudo id'` and `timeout <&0 5 sudo id`, with a `<&` redirect between a shell or a wrapper and its words.
+- `<&$(echo 0) sudo id`, with a blank in the word after `<&`.
+- On Windows, `bash.exe -c 'sudo id'` and `env.exe sudo id`, because the guard does not follow a shell or a wrapper with an extension. Also `C:\Windows\System32\sudo.exe id` without quotes, because the matcher removes each `\`, as sh does.
 
-It also does not match other programs, such as `sudoedit`. It can ask without need, for example for a here-document line that starts with `sudo`. The rustdoc of `GuardRule::privilege_escalation_defaults` has the full list.
+It also does not match other programs, such as `sudoedit`. It can ask without need, for example for `echo <&0 sudo` or for a here-document line that starts with `sudo`. The rustdoc of `GuardRule::privilege_escalation_defaults` has the full list.
 
 ### Operator-aware deny matching
 
