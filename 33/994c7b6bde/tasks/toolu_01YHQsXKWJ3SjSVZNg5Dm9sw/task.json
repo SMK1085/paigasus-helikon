@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01YHQsXKWJ3SjSVZNg5Dm9sw",
+  "agent_id": "a094b53d43c114da1",
+  "subagent_type": "general-purpose",
+  "task_description": "Implement Task 2: heartbeats after cancel",
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 79897,
+    "cache_read_tokens": 512198,
+    "output_tokens": 5202,
+    "api_call_count": 7
+  },
+  "started_at": "2026-12-23T14:23:48.174752+01:00",
+  "completed_at": "2026-12-23T14:24:50.631807+01:00"
+}
