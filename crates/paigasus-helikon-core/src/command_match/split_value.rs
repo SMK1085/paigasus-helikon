@@ -181,9 +181,14 @@ mod tests {
             eprintln!("skip: this `env` has no -S option");
             return;
         }
+        // The value has only the name of the script, because the path of the
+        // directory can have a blank.
         let dir = tempfile::tempdir().unwrap();
-        let script = dir.path().join("p.sh");
-        std::fs::write(&script, "for a in \"$@\"; do printf '%s\\0' \"$a\"; done\n").unwrap();
+        std::fs::write(
+            dir.path().join("p.sh"),
+            "for a in \"$@\"; do printf '%s\\0' \"$a\"; done\n",
+        )
+        .unwrap();
 
         const TOKENS: [&str; 27] = [
             "a", "-S", " ", "\t", "\n", "'", "\"", r"\_", r"\n", r"\t", r"\c", r"\#", r"\$",
@@ -204,7 +209,8 @@ mod tests {
             let value: String = (0..count).map(|_| TOKENS[next(TOKENS.len())]).collect();
             let out = Command::new("env")
                 .arg("-S")
-                .arg(format!("/bin/sh {} {value}", script.display()))
+                .arg(format!("/bin/sh p.sh {value}"))
+                .current_dir(dir.path())
                 .output()
                 .unwrap();
             if out.status.code() != Some(0) {

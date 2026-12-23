@@ -22,11 +22,14 @@ pub struct Shell {
 }
 
 /// Find `program` on the `PATH` of the test process. The child runs with a
-/// short `PATH`, so the test starts the shell by its full path.
+/// short `PATH`, so the test starts the shell by its full path. The child also
+/// runs in another directory, so a relative entry of `PATH` is joined to the
+/// working directory of the test.
 pub fn find_on_path(program: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
+    let here = std::env::current_dir().ok()?;
     std::env::split_paths(&path)
-        .map(|dir| dir.join(program))
+        .map(|dir| here.join(dir).join(program))
         .find(|candidate| is_executable(candidate))
 }
 
