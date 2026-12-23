@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.12](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-anthropic-v0.5.11...paigasus-helikon-providers-anthropic-v0.5.12) - 2026-12-23
+
+### Fixed
+
+- *(workspace)* SMA-849 raise the msrv to 1.95 and verify it for the full workspace ([#527](https://github.com/SMK1085/paigasus-helikon/pull/527))
+- *(providers)* SMA-836 let text and mixed messages join an open tool round ([#507](https://github.com/SMK1085/paigasus-helikon/pull/507))
+- *(core)* SMA-967 continue a resumed run after an assistant message ([#506](https://github.com/SMK1085/paigasus-helikon/pull/506))
+
+### Other
+
+- *(providers)* SMA-978 record the drop_block probe for a joined thinking block ([#514](https://github.com/SMK1085/paigasus-helikon/pull/514))
+
 ### Upgrade notes
 
 - The minimum supported Rust version is now 1.95. Before, it was 1.94.

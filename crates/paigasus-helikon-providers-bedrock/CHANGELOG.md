@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.11](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-bedrock-v0.5.10...paigasus-helikon-providers-bedrock-v0.5.11) - 2026-12-23
+
+### Fixed
+
+- *(workspace)* SMA-849 raise the msrv to 1.95 and verify it for the full workspace ([#527](https://github.com/SMK1085/paigasus-helikon/pull/527))
+- *(providers)* SMA-948 do not resend an expired bedrock credential after its rejection ([#521](https://github.com/SMK1085/paigasus-helikon/pull/521))
+- *(providers)* SMA-836 let text and mixed messages join an open tool round ([#507](https://github.com/SMK1085/paigasus-helikon/pull/507))
+- *(core)* SMA-967 continue a resumed run after an assistant message ([#506](https://github.com/SMK1085/paigasus-helikon/pull/506))
+
+### Other
+
+- *(providers)* SMA-978 record the drop_block probe for a joined thinking block ([#514](https://github.com/SMK1085/paigasus-helikon/pull/514))
+
 ### Fixed
 
 - *(providers)* SMA-948: a model handle does not send an expired AWS credential again after Bedrock rejected it. The clones of the handle do not send it again. This applies to refreshable credentials and a client with an identity cache.

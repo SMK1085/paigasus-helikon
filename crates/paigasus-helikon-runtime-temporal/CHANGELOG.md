@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.9](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-temporal-v0.8.8...paigasus-helikon-runtime-temporal-v0.8.9) - 2026-12-23
+
+### Fixed
+
+- *(workspace)* SMA-849 raise the msrv to 1.95 and verify it for the full workspace ([#527](https://github.com/SMK1085/paigasus-helikon/pull/527))
+- *(runtime-temporal)* SMA-1021 retry a tool call that was cancelled and failed ([#525](https://github.com/SMK1085/paigasus-helikon/pull/525))
+- *(runtime-temporal)* SMA-1020 retry a model call that was cancelled before its finish event ([#524](https://github.com/SMK1085/paigasus-helikon/pull/524))
+- *(core)* SMA-1005 close eight gaps in the command guards ([#522](https://github.com/SMK1085/paigasus-helikon/pull/522))
+- *(core)* SMA-967 continue a resumed run after an assistant message ([#506](https://github.com/SMK1085/paigasus-helikon/pull/506))
+
 ### Upgrade notes
 
 - A run with no new input now adds a "Continue." user message when the
