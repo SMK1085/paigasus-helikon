@@ -1,0 +1,5 @@
+/feature-pipeline SMA-1021
+
+---
+
+retry, but obey the maximum_attempts: 1 opt-out
