@@ -38,7 +38,7 @@ futures-util = { workspace = true }
 schemars     = { workspace = true }
 jsonschema   = { workspace = true }
 insta        = { workspace = true, features = ["json", "yaml"] }
-tokio        = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio        = { workspace = true, features = ["macros", "rt-multi-thread", "time", "test-util"] }
 tracing-subscriber = { workspace = true }
 paigasus-helikon-runtime-tokio = { workspace = true }
 

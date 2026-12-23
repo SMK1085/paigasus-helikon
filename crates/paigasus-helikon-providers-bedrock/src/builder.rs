@@ -494,6 +494,7 @@ impl BedrockModelBuilder {
                 reasoning: self.reasoning,
             }),
             policy: Arc::new(policy),
+            rejected: Arc::default(),
         })
     }
 }
@@ -541,10 +542,11 @@ impl crate::BedrockModel {
     /// only if the source gives them.
     /// If the SDK sends refreshable credentials that are already expired,
     /// `ExpiredToken` gives `ModelError::Transport`, and `RetryingModel`
-    /// retries it. Static keys, environment variables and `credential_process`
-    /// still give `ModelError::Other`. The default `RetryPolicy` is too short
-    /// for a long outage of the source. See the crate README for a longer
-    /// policy.
+    /// retries it. After Bedrock rejects such credentials, the handle and its
+    /// clones do not send them again. Static keys, environment variables and
+    /// `credential_process` still give `ModelError::Other`. The default
+    /// `RetryPolicy` is too short for a long outage of the source. See the
+    /// crate README for a longer policy.
     ///
     /// ## Region
     ///

@@ -26,6 +26,11 @@
 //! `:exception-type` header of a stream exception frame when the payload has no
 //! code.
 //!
+//! The provider can stop a send before the request, when the credentials are
+//! the ones that Bedrock already rejected. `map_sdk_http_error` finds that
+//! refusal in a `DispatchFailure` and maps it to [`ModelError::Transport`]
+//! with a fixed text.
+//!
 //! A stream frame that the SDK cannot decode into a modeled error arrives as
 //! a `ResponseError`. `map_stream_error` classifies an `error` frame and an
 //! `exception` frame from their headers when the code is a known one. When a
@@ -36,6 +41,8 @@ use aws_smithy_runtime_api::http::Headers;
 use aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use aws_smithy_types::event_stream::{Message, RawMessage};
 use paigasus_helikon_core::ModelError;
+
+use crate::credential_source::RejectedCredentialsError;
 
 /// Classify a Bedrock error into a [`ModelError`] from raw components.
 ///
@@ -329,6 +336,9 @@ fn normalize_code(code: &str) -> String {
 /// response to a [`ModelError`], extracting `Retry-After` header and HTTP
 /// status from the raw response.
 ///
+/// A `DispatchFailure` that holds a `RejectedCredentialsError` gives a
+/// `Transport` error with the text of that refusal.
+///
 /// This is the preferred variant for the initial `fluent.send()` call on a
 /// Bedrock operation, where the SDK returns
 /// `SdkError<E, aws_smithy_runtime_api::client::orchestrator::HttpResponse>`.
@@ -356,6 +366,15 @@ where
             }
             classify(code, status, message, retry_after_ms, served_expired)
         }
+        SdkError::DispatchFailure(failure)
+            if failure.as_connector_error().is_some_and(|e| is_refusal(e)) =>
+        {
+            tracing::debug!(
+                target: "paigasus::bedrock::credentials",
+                "the request was not sent: the cached credentials are already rejected"
+            );
+            ModelError::Transport(RejectedCredentialsError.to_string())
+        }
         SdkError::DispatchFailure(_)
         | SdkError::TimeoutError(_)
         | SdkError::ConstructionFailure(_)
@@ -363,6 +382,12 @@ where
         // Non-exhaustive: treat any future variant as transport.
         _ => ModelError::Transport(format!("{err:?}")),
     }
+}
+
+/// Returns `true` when `error` or one of its sources is the refusal to send a
+/// rejected credential.
+fn is_refusal(error: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |e| e.source()).any(|e| e.is::<RejectedCredentialsError>())
 }
 
 /// Map a failed send to a [`SendFailure`].
@@ -392,6 +417,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aws_smithy_runtime_api::client::result::ConnectorError;
 
     // ── parse_retry_after_ms tests ────────────────────────────────────────────
 
@@ -725,6 +751,40 @@ mod tests {
             false,
         );
         assert!(matches!(f.error, ModelError::Other(_)));
+    }
+
+    // ── refusal to send a rejected credential (SMA-948) ──────────────────────
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("wrapper")]
+    struct Wrapper(#[source] RejectedCredentialsError);
+
+    fn transport_text(source: Box<dyn std::error::Error + Send + Sync>) -> String {
+        let err: SdkError<
+            aws_smithy_types::error::ErrorMetadata,
+            aws_smithy_runtime_api::http::Response,
+        > = SdkError::dispatch_failure(ConnectorError::other(source, None));
+        match map_sdk_http_error(err, false) {
+            ModelError::Transport(t) => t,
+            other => panic!("expected Transport, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_refusal_gives_its_own_transport_text() {
+        let expected = RejectedCredentialsError.to_string();
+        assert_eq!(
+            expected,
+            "bedrock: the request was not sent. Bedrock already rejected the cached credentials as expired, and the credential cache has no new ones yet"
+        );
+        assert_eq!(transport_text(RejectedCredentialsError.into()), expected);
+        assert_eq!(
+            transport_text(Wrapper(RejectedCredentialsError).into()),
+            expected
+        );
+        let other = transport_text("boom".into());
+        assert!(other.contains("boom"), "{other}");
+        assert!(!other.contains("was not sent"), "{other}");
     }
 
     // ── billing errors (SMA-915) ──────────────────────────────────────────────

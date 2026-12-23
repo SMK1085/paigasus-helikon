@@ -1,6 +1,8 @@
 //! Offline tests for the pinned behavior version. Rejected credentials are
 //! replaced on retry. The same rejected key stops after three requests. An
 //! expired token that follows a credential source outage is a transport error.
+//! After Bedrock rejects an expired cached credential, the provider does not
+//! send it again.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8,12 +10,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aws_config::identity::IdentityCache;
+use aws_config::retry::RetryConfig;
 use aws_config::{Region, SdkConfig};
 use aws_credential_types::provider::error::CredentialsError;
 use aws_credential_types::{
     provider::future, provider::ProvideCredentials, Credentials, StaticStabilityEligible,
 };
 use aws_smithy_async::test_util::ManualTimeSource;
+use aws_smithy_async::time::TimeSource;
 use aws_smithy_runtime_api::client::http::{
     http_client_fn, HttpConnector, HttpConnectorFuture, SharedHttpConnector,
 };
@@ -25,6 +29,7 @@ use paigasus_helikon_core::{
     CancellationToken, ContentPart, Item, Model, ModelError, ModelEvent, ModelRequest, ToolChoice,
     ToolDef,
 };
+use paigasus_helikon_runtime_tokio::{RetryPolicy, RetryingModel};
 
 use crate::BedrockModel;
 
@@ -362,10 +367,7 @@ fn hi() -> ModelRequest {
 }
 
 /// Starts one invoke and reads its stream to the end.
-async fn invoke_once(
-    model: &BedrockModel,
-    req: ModelRequest,
-) -> Vec<Result<ModelEvent, ModelError>> {
+async fn invoke_once(model: &impl Model, req: ModelRequest) -> Vec<Result<ModelEvent, ModelError>> {
     model
         .invoke(req, CancellationToken::new())
         .await
@@ -384,13 +386,13 @@ async fn outage_with_marked_expired_credentials_gives_transport() {
 
     match events.as_slice() {
         [Err(ModelError::Transport(t))] => {
-            assert!(t.contains("ExpiredTokenException"), "{t}");
+            assert!(t.contains("was not sent"), "{t}");
             assert!(!t.contains("AKIDSTALE"), "{t}");
         }
         other => panic!("expected one Transport error, got {other:?}"),
     }
     let auth = http.authorization_headers();
-    assert_eq!(auth.len(), 3, "{auth:?}");
+    assert_eq!(auth.len(), 1, "{auth:?}");
     assert!(
         auth.iter().all(|a| a.contains("Credential=AKIDSTALE/")),
         "{auth:?}"
@@ -428,7 +430,7 @@ async fn outage_after_the_clock_passes_the_expiry_gives_transport() {
         matches!(second.as_slice(), [Err(ModelError::Transport(_))]),
         "{second:?}"
     );
-    assert_eq!(http.authorization_headers().len(), 4, "1 + 3 requests");
+    assert_eq!(http.authorization_headers().len(), 2, "1 + 1 requests");
 }
 
 #[tokio::test]
@@ -549,7 +551,7 @@ async fn the_fallback_send_is_probed() {
         "{events:?}"
     );
     let auth = http.authorization_headers();
-    assert_eq!(auth.len(), 4, "1 + 3 requests: {auth:?}");
+    assert_eq!(auth.len(), 2, "1 + 1 requests: {auth:?}");
     assert!(auth[0].contains("Credential=AKIDOK/"), "{auth:?}");
     let bodies = http.bodies.lock().unwrap();
     assert_ne!(
@@ -590,4 +592,209 @@ async fn the_fallback_send_has_its_own_flag() {
     assert_eq!(auth.len(), 4, "1 + 3 requests: {auth:?}");
     assert!(auth[0].contains("Credential=AKIDOLD/"), "{auth:?}");
     assert!(auth[1].contains("Credential=AKIDNEW/"), "{auth:?}");
+}
+
+// ── A rejected credential is not sent again (SMA-948) ───────────────────────
+
+/// A time source that follows the tokio clock. With a paused clock, the SDK and
+/// `RetryingModel` then see the same time.
+#[derive(Debug)]
+struct TokioTimeSource {
+    base: SystemTime,
+    start: tokio::time::Instant,
+}
+
+impl TokioTimeSource {
+    fn new(base: SystemTime) -> Self {
+        Self {
+            base,
+            start: tokio::time::Instant::now(),
+        }
+    }
+}
+
+impl TimeSource for TokioTimeSource {
+    fn now(&self) -> SystemTime {
+        self.base + self.start.elapsed()
+    }
+}
+
+/// The access key ID of each request, in the order of the requests.
+fn sent_keys(http: &Switchable) -> Vec<String> {
+    http.authorization_headers()
+        .iter()
+        .map(|header| {
+            let (_, rest) = header
+                .split_once("Credential=")
+                .expect("the header has a credential");
+            let (key, _) = rest.split_once('/').expect("the credential has a scope");
+            key.to_owned()
+        })
+        .collect()
+}
+
+/// An expired marked key, then a source outage.
+fn stale_then_outage() -> Scripted {
+    Scripted::new(vec![Some(marked("AKIDSTALE", Some(at(1)))), outage()])
+}
+
+/// An expired marked key, then a source outage, then a new valid key.
+fn stale_then_outage_then_new() -> Scripted {
+    Scripted::new(vec![
+        Some(marked("AKIDSTALE", Some(at(1)))),
+        outage(),
+        Some(marked("AKIDNEW", Some(at(FAR_FUTURE_SECS)))),
+    ])
+}
+
+fn assert_refused(events: &[Result<ModelEvent, ModelError>]) {
+    assert!(
+        matches!(events, [Err(ModelError::Transport(t))] if t.contains("was not sent")),
+        "expected one refusal, got {events:?}"
+    );
+}
+
+fn assert_no_error(events: &[Result<ModelEvent, ModelError>]) {
+    assert!(!events.iter().any(Result::is_err), "{events:?}");
+}
+
+#[tokio::test]
+async fn later_calls_and_clones_send_no_request() {
+    let http = Switchable::new(expired_token);
+    let sdk = sdk_loader(stale_then_outage(), &http).load().await;
+    let model = model_from(&sdk).await;
+
+    assert_refused(&invoke_once(&model, hi()).await);
+    assert_refused(&invoke_once(&model, hi()).await);
+    let clone = model.clone();
+    assert_refused(&invoke_once(&clone, hi()).await);
+
+    assert_eq!(sent_keys(&http), ["AKIDSTALE"]);
+}
+
+#[tokio::test]
+async fn a_new_key_on_the_sdk_retry_is_sent() {
+    let creds = Scripted::new(vec![
+        Some(marked("AKIDSTALE", Some(at(1)))),
+        Some(marked("AKIDNEW", Some(at(FAR_FUTURE_SECS)))),
+    ]);
+    let http = Switchable::new(ok_200).first(expired_token());
+    let sdk = sdk_loader(creds.clone(), &http).load().await;
+    let model = model_from(&sdk).await;
+
+    assert_no_error(&invoke_once(&model, hi()).await);
+
+    assert_eq!(sent_keys(&http), ["AKIDSTALE", "AKIDNEW"]);
+    assert_eq!(creds.calls(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_default_retry_policy_sends_one_request() {
+    let http = Switchable::new(expired_token);
+    let sdk = sdk_loader(stale_then_outage(), &http)
+        .time_source(TokioTimeSource::new(at(T0_SECS)))
+        .load()
+        .await;
+    let model = RetryingModel::new(model_from(&sdk).await, RetryPolicy::new());
+
+    assert_refused(&invoke_once(&model, hi()).await);
+
+    assert_eq!(sent_keys(&http), ["AKIDSTALE"]);
+}
+
+#[tokio::test]
+async fn the_handle_recovers_with_a_new_key() {
+    let clock = ManualTimeSource::new(at(T0_SECS));
+    let creds = stale_then_outage_then_new();
+    let http = Switchable::new(ok_200).first(expired_token());
+    let sdk = sdk_loader(creds.clone(), &http)
+        .time_source(clock.clone())
+        .load()
+        .await;
+    let model = model_from(&sdk).await;
+
+    assert_refused(&invoke_once(&model, hi()).await);
+    // The refresh backoff of the SDK cache is 90 seconds or less.
+    clock.advance(Duration::from_secs(91));
+    assert_no_error(&invoke_once(&model, hi()).await);
+
+    assert_eq!(sent_keys(&http), ["AKIDSTALE", "AKIDNEW"]);
+    assert_eq!(creds.calls(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_documented_policy_bridges_an_outage() {
+    let creds = stale_then_outage_then_new();
+    let http = Switchable::new(ok_200).first(expired_token());
+    let sdk = sdk_loader(creds.clone(), &http)
+        .time_source(TokioTimeSource::new(at(T0_SECS)))
+        .load()
+        .await;
+    let policy = RetryPolicy::new()
+        .max_attempts(6)
+        .base_delay(Duration::from_secs(5))
+        .max_delay(Duration::from_secs(60))
+        .jitter(false);
+    let model = RetryingModel::new(model_from(&sdk).await, policy);
+
+    assert_no_error(&invoke_once(&model, hi()).await);
+
+    assert_eq!(sent_keys(&http), ["AKIDSTALE", "AKIDNEW"]);
+    assert_eq!(creds.calls(), 3);
+}
+
+#[tokio::test]
+async fn the_same_key_with_a_new_expiry_stays_refused() {
+    // The default cache does not take a rejected access key ID again, also with
+    // a new expiry. It keeps the old identity.
+    let creds = Scripted::new(vec![
+        Some(marked("AKIDSTALE", Some(at(1)))),
+        Some(marked("AKIDSTALE", Some(at(FAR_FUTURE_SECS)))),
+    ]);
+    let http = Switchable::new(expired_token);
+    let sdk = sdk_loader(creds.clone(), &http).load().await;
+    let model = model_from(&sdk).await;
+
+    assert_refused(&invoke_once(&model, hi()).await);
+
+    assert_eq!(sent_keys(&http), ["AKIDSTALE"]);
+    assert_eq!(creds.calls(), 2);
+}
+
+#[tokio::test]
+async fn a_lazy_cache_with_a_marked_source_stops_after_one_request() {
+    let creds = Scripted::new(vec![Some(marked("AKIDSTALE", Some(at(1))))]);
+    let http = Switchable::new(expired_token);
+    let sdk = sdk_loader(creds.clone(), &http)
+        .identity_cache(IdentityCache::lazy().build())
+        .load()
+        .await;
+    let model = model_from(&sdk).await;
+
+    assert_refused(&invoke_once(&model, hi()).await);
+
+    assert_eq!(sent_keys(&http), ["AKIDSTALE"]);
+    // The lazy cache asked the source again.
+    assert_eq!(creds.calls(), 2);
+}
+
+#[tokio::test]
+async fn without_sdk_retries_the_second_call_is_refused() {
+    let http = Switchable::new(expired_token);
+    let sdk = sdk_loader(stale_then_outage(), &http)
+        .retry_config(RetryConfig::disabled())
+        .load()
+        .await;
+    let model = model_from(&sdk).await;
+
+    // The SDK makes no second attempt, so the first call gives the error of
+    // the service.
+    let first = invoke_once(&model, hi()).await;
+    assert!(
+        matches!(first.as_slice(), [Err(ModelError::Transport(t))] if t.contains("ExpiredTokenException")),
+        "{first:?}"
+    );
+    assert_refused(&invoke_once(&model, hi()).await);
+
+    assert_eq!(sent_keys(&http), ["AKIDSTALE"]);
 }
