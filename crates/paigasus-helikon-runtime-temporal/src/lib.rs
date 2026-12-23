@@ -297,8 +297,11 @@
 //! discards its result. The heartbeat timeout then ends that attempt.
 //!
 //! For a tool call, the following rules apply. If the tool returns `Ok` after a cancel, the model
-//! gets that result. A permission denial also goes to the model as usual, and it causes no retry.
-//! The activity cannot find the cause of an error. Thus a real tool error that arrives after the
+//! gets that result. There is one exception. If an operator resets attempt 2 or a later attempt,
+//! the server discards the result, also an `Ok` result. After the heartbeat timeout, the tool runs
+//! again, if the policy permits another attempt.
+//!
+//! A permission denial also goes to the model as usual, and it causes no retry. The activity cannot find the cause of an error. Thus a real tool error that arrives after the
 //! cancel also gives a `ToolCallInterrupted` failure. A retry also does the authorization again. An
 //! approval handler can thus get the same question twice.
 //!
@@ -322,6 +325,10 @@
 //! activity stays paused. After the unpause, the timeout applies, and the usual attempt limit
 //! applies. With `maximum_attempts: 1`, the activity then closes, the model gets the timeout
 //! message, and the run continues.
+//!
+//! Some server versions (for example 1.31.2) do not start the `start_to_close` timeout again after
+//! the unpause, if it expired during the pause. If the worker crashed, the activity then stays
+//! open. Heartbeats prevent this.
 //!
 //! There are two exceptions:
 //!

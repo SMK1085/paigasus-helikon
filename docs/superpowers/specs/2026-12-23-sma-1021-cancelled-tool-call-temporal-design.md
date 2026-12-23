@@ -32,6 +32,8 @@ Read in Temporal server v1.32.3 and v1.31.2 (used in CI), and in the pinned SDK.
   (`service/history/workflow/timer_sequence.go`) skips it. After the unpause the timers
   exist again, and the usual attempt limit applies. So a crash or a timeout during a pause
   does not break the one-attempt opt-out. Only a failure that the worker reports can.
+  One limit, from the source, not tested: server 1.31.2 does not start a start-to-close
+  timer again after the unpause if that timer fired during the pause. 1.32.3 does.
 - **The policy can stop that failure.** The first check reads
   `non_retryable_error_types`.
 - **Heartbeats stop after a cancel.** `race_loop` awaits the work without a heartbeat. A

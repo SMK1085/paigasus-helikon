@@ -382,7 +382,7 @@ fn call_model_error_to_activity_error(e: CallModelError) -> ActivityError {
 fn tool_call_interrupted_to_activity_error(e: ToolCallInterrupted) -> ActivityError {
     tracing::info!(
         target: "paigasus::runtime_temporal::activities",
-        "tool call cancelled and ended with an error; reporting a retryable failure",
+        "tool call cancelled and ended with an error",
     );
     tracing::debug!(
         target: "paigasus::runtime_temporal::activities",
