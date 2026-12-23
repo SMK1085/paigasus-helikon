@@ -260,10 +260,12 @@
 //!
 //! ## Tool errors
 //!
-//! Tool-level errors never fail the activity: they return as part of the
-//! [`ToolCallOutcome`](paigasus_helikon_core::ToolCallOutcome) and are fed back to the model as
-//! data (the model can see what went wrong and adapt). Only infrastructure-level panics fail the
-//! activity attempt.
+//! A tool-level error does not fail the activity. It returns as part of the
+//! [`ToolCallOutcome`](paigasus_helikon_core::ToolCallOutcome), and the model gets it as data. The
+//! model can see what went wrong and adapt. A tool panic fails the activity attempt.
+//!
+//! The exception is a tool error that arrives after the call was cancelled. It fails the activity
+//! attempt. See [Interrupted tool calls](#crash-retry-vs-error-retry).
 //!
 //! ## Crash-retry vs error-retry
 //!
@@ -274,13 +276,17 @@
 //!   retries the activity on a live worker. The workflow replays its history deterministically,
 //!   returns the recorded result for activities that completed, and retries only the in-flight
 //!   activity. This is the crash-resume acceptance criterion.
-//! - **Application-level errors**: These are marked non-retryable at the activity level (per
-//!   ADR-10 for models, or returned as outcomes for tools) and do not trigger retries.
+//! - **Application-level errors**: A model error is non-retryable at the activity level (per
+//!   ADR-10). A tool error returns as an outcome. These errors do not cause a retry, except for a
+//!   tool error after a cancel.
 //! - **Interrupted model calls**: A model call that is cancelled before its `Finish` event is not
 //!   a model error. It fails with a retryable failure of type `ModelCallInterrupted`, and Temporal
 //!   runs the call again under `model_retry_policy`. The known triggers are an operator pause or
 //!   reset of the activity. An activity sees these only when `heartbeat_interval` is set (see
 //!   [Heartbeats](#heartbeats)).
+//! - **Interrupted tool calls**: A tool call that is cancelled and then ends with an error gets a
+//!   retryable failure of type `ToolCallInterrupted`. `tool_retry_policy` controls the retry. The
+//!   triggers and the `heartbeat_interval` condition are the same as for a model call.
 //!
 //! After a pause, Temporal runs the call again when the operator unpauses the activity. This also
 //! occurs with `maximum_attempts: 1`. A pause uses one attempt, so fewer attempts remain for a
@@ -289,11 +295,36 @@
 //! model call fails the run. If an operator resets attempt 2 or a later attempt, the server
 //! discards its result. The heartbeat timeout then ends that attempt.
 //!
-//! **Tool idempotency under crash-retry:** Because a crashed tool activity retries on a live
-//! worker, **tool authors must implement idempotency** if a tool call cannot safely run twice.
-//! Set `max_attempts: 1` on the tool's retry policy to opt out of crash-recovery (the run fails
-//! instead of resuming), accepting the trade-off: the run is no longer durable against crashes
-//! mid-tool-call.
+//! For a tool call, an `Ok` result counts, also after a cancel. A permission denial also counts.
+//! The activity cannot find the cause of an error. Thus a real tool error that arrives after the
+//! cancel also causes a retry. A retry also does the authorization again. An approval handler can
+//! thus get the same question twice.
+//!
+//! If `maximum_attempts` is greater than 1, each pause permits one more run of the tool. To stop
+//! the retry, add `ToolCallInterrupted` to
+//! [`worker::RetryPolicyConfig::non_retryable_error_types`]. A cancelled call then has the same
+//! result as with `maximum_attempts: 1`.
+//!
+//! **Tool idempotency under crash-retry:** A crashed tool activity runs again on a live worker.
+//! Thus **tool authors must implement idempotency** if a tool call cannot safely run twice. To
+//! stop a second run, set `maximum_attempts: 1` on the retry policy of the tool. A crash
+//! mid-tool-call then does not fail the run. The model gets a `tool activity failed: …` result,
+//! and the run continues.
+//!
+//! With `maximum_attempts: 1`, a pause or a reset does not cause a second run. The worker adds
+//! `ToolCallInterrupted` to the non-retryable types. If a cancelled call ends with an error, the
+//! activity closes at once, without an unpause. The model gets `tool activity failed: the tool
+//! call was cancelled and ended with an error; it can have run in part: …`.
+//!
+//! The server runs no timeout for a paused activity. If the worker crashes during a pause, the
+//! activity stays paused. After the unpause, the timeout applies, and the usual attempt limit
+//! applies.
+//!
+//! There are two exceptions:
+//!
+//! - This rule does not cover a tool that panics while its activity is paused.
+//! - A worker of an older version can schedule the call without the `ToolCallInterrupted` name. A
+//!   pause can then cause a second run.
 //!
 //! # Heartbeats
 //!
@@ -305,10 +336,13 @@
 //! This **speeds reclamation of a crashed worker's in-flight attempt** well below the activity's
 //! full `start_to_close` bound.
 //!
-//! An activity sees an operator pause or reset only when heartbeats are on. A model call that is
-//! cancelled in this way before its `Finish` event is retried (see
-//! [Retry Semantics and Tool Idempotency](#retry-semantics-and-tool-idempotency)). A cancelled
-//! tool call is not retried. It returns its outcome to the model as data.
+//! An activity sees an operator pause or reset only when heartbeats are on. Such a cancel can cause
+//! a retry of a model call or a tool call (see
+//! [Retry Semantics and Tool Idempotency](#retry-semantics-and-tool-idempotency)).
+//!
+//! Heartbeats continue after a cancel until the call ends. This is important for a tool that
+//! ignores the cancel. Without these heartbeats, a reset can cause a heartbeat timeout, and the
+//! server can then run the tool again.
 //!
 //! **Honest caveat — a starved live worker can trip the same timeout.** A `heartbeat_timeout`
 //! fires whenever the ticker stops polling, which happens both when the worker crashes (the

@@ -166,8 +166,9 @@ pub struct RetryPolicyConfig {
     pub backoff_coefficient: Option<f64>,
     /// Cap on the backed-off retry interval.
     pub maximum_interval: Option<std::time::Duration>,
-    /// Maximum retry attempts. `Some(1)` disables retries; `Some(0)` or
-    /// `None` means unlimited (bounded only by activity timeouts).
+    /// Maximum retry attempts. `Some(1)` disables retries, but a paused model
+    /// activity can run again after the unpause. `Some(0)` or `None` means
+    /// unlimited (bounded only by activity timeouts).
     pub maximum_attempts: Option<u32>,
     /// Error type names that must not be retried.
     pub non_retryable_error_types: Vec<String>,
@@ -426,6 +427,11 @@ impl<Ctx: Send + Sync + 'static> TemporalAgentWorkerBuilder<Ctx> {
     }
 
     /// Set the retry policy applied to `invoke_tool` activity invocations.
+    ///
+    /// If `maximum_attempts` is `Some(1)`, the worker also makes
+    /// `ToolCallInterrupted` non-retryable. Thus a pause does not run the tool
+    /// again. The crate docs (§ "Retry Semantics and Tool Idempotency") give
+    /// the exceptions.
     pub fn tool_retry_policy(mut self, p: RetryPolicyConfig) -> Self {
         self.tool_retry_policy = p;
         self
