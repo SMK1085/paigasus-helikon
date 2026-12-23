@@ -12,6 +12,7 @@ mod exact_value;
 #[cfg(test)]
 mod linear_time;
 mod privilege;
+mod redirect_rewrite;
 mod shell_options;
 mod split_value;
 mod unread_scan;
