@@ -2,6 +2,11 @@
 
 Status: approved by Sven on 2026-12-23, after the adversarial challenge.
 
+Corrected during the implementation: a live test showed that the server runs no timeout
+for a paused activity. The approved version said the opposite, and it added two
+`TemporalTimeout:*` names to the one-attempt policy. They have no effect, so this version
+does not contain them.
+
 ## Intent
 
 An operator can pause or reset a running `invoke_tool` activity. If heartbeats are on,
@@ -23,16 +28,17 @@ Read in Temporal server v1.32.3 and v1.31.2 (used in CI), and in the pinned SDK.
   is the failure retryable, is the activity paused, and does `maximum_attempts` permit
   another attempt. So each retryable failure of a paused activity permits one more run,
   also with `maximum_attempts: 1`.
-- **A timeout takes the same path.** A heartbeat timeout or a start-to-close timeout of
-  a paused activity also permits one more run. A crash of the worker during a pause
-  thus breaks the one-attempt opt-out today.
-- **The policy can stop both.** The first check reads
-  `non_retryable_error_types`. It accepts application failure types, and also
-  `TemporalTimeout:Heartbeat` and `TemporalTimeout:StartToClose`.
-- **Heartbeats stop after a cancel.** `race_loop` awaits the work without a heartbeat.
-  A tool that ignores the token, such as `Bash`, thus gets a heartbeat timeout if it
-  runs longer than about 2 x the interval after a pause. The server then refuses its
-  real result. Core accepts heartbeats after a cancel, and it ignores a second cancel.
+- **A paused activity gets no timeout.** `LoadAndSortActivityTimers`
+  (`service/history/workflow/timer_sequence.go`) skips it. After the unpause the timers
+  exist again, and the usual attempt limit applies. So a crash or a timeout during a pause
+  does not break the one-attempt opt-out. Only a failure that the worker reports can.
+- **The policy can stop that failure.** The first check reads
+  `non_retryable_error_types`.
+- **Heartbeats stop after a cancel.** `race_loop` awaits the work without a heartbeat. A
+  tool that ignores the token, such as `Bash`, thus gets a heartbeat timeout after a
+  reset. The server refuses its real result and runs the tool again. The same can occur
+  if an operator unpauses the activity while the first run is still in progress. Core
+  accepts heartbeats after a cancel, and it ignores a second cancel.
 - **An approval handler cannot see the token.** A `PermissionPolicy` can, through
   `RunContext::cancel`.
 - **The docs are wrong about one attempt.** `src/lib.rs` says that a crashed tool with
@@ -46,8 +52,8 @@ Read in Temporal server v1.32.3 and v1.31.2 (used in CI), and in the pinned SDK.
 - A tool error that arrives after the token fired is never reported as a success.
 - After a pause or a reset, Temporal runs the tool call again, if the tool permits more
   than one attempt.
-- With `maximum_attempts: 1`, no cancelled call, heartbeat timeout or start-to-close
-  timeout causes a second run of the tool, also when the activity is paused.
+- With `maximum_attempts: 1`, a cancelled call does not cause a second run of the tool,
+  also when the activity is paused.
 - A tool call that returned `Ok` counts, also when the token fired first and the tool
   needed more time than the heartbeat timeout.
 - A cancel of the full workflow behaves as today.
@@ -124,26 +130,21 @@ crate does not support codecs yet, and model errors have the same property.
 ### The one-attempt opt-out
 
 `build_activity_config` in `src/workflow.rs` makes the retry policy of the tool activity.
-If `maximum_attempts` is 1, it adds these names to `non_retryable_error_types`, with no
-duplicates:
-
-- `ToolCallInterrupted`
-- `TemporalTimeout:Heartbeat`
-- `TemporalTimeout:StartToClose`
+If `maximum_attempts` is 1, it adds `ToolCallInterrupted` to
+`non_retryable_error_types`, if the user did not.
 
 The server then refuses the retry before it looks at the pause. Without a pause this
 changes nothing, because one attempt permits no retry. The model policy does not change.
 
 The rejected alternative reads `ActivityInfo::retry_policy` in the activity and sets the
-non-retryable flag there. It cannot cover the timeouts, and no required CI gate can test
-it: the SDK test environment needs the `ephemeral-server` feature, which this workspace
-forbids.
+non-retryable flag there. No required CI gate can test it: the SDK test environment needs
+the `ephemeral-server` feature, which this workspace forbids.
 
 ### Heartbeats after a cancel
 
 `race_loop` continues to send heartbeats until the work ends. It handles the cancel only
 once. `start_to_close` still limits an attempt that never ends. The model activity uses
-the same loop, so a model that ends slowly after a pause also gets no false heartbeat
+the same loop, so a model that ends slowly after a reset also gets no false heartbeat
 timeout.
 
 ### Result for the run
@@ -155,10 +156,10 @@ timeout.
 | tool error after a pause | 1 | the activity closes, and the model gets the message |
 | tool error after a reset of attempt 1 | not 1 | the tool runs again |
 | tool error after a reset of attempt 1 | 1 | the activity closes, and the model gets the message |
-| timeout or worker crash while paused | 1 | the activity closes, and the model gets the timeout message |
+| timeout or worker crash while paused | 1 | the activity stays paused. After the unpause it closes, and the model gets the timeout message |
 
 A user who permits more than one attempt can add `ToolCallInterrupted` to
-`non_retryable_error_types`. The result is then the same as for 1, but not for a timeout.
+`non_retryable_error_types`. A cancelled call then has the same result as for 1.
 
 When the activity closes, `execute_tools` gives the model `tool activity failed: …`. This
 code does not change. The run continues.
@@ -172,7 +173,7 @@ same question twice. A crash-retry does this today.
 
 The activity result and the retry policy in the scheduled activity change. The replay
 check compares only the id and the type of an activity, so old histories replay. In a
-mixed fleet, an old worker can schedule the tool activity without the three names. A
+mixed fleet, an old worker can schedule the tool activity without the name. A
 pause can then cause a second run with one attempt. This is also true for an activity
 that was scheduled before the upgrade.
 
@@ -189,7 +190,7 @@ tests, so these cover each row of the classification table:
 - the tool cancels its own token and returns an error: the outcome;
 - denial after the cancel: the outcome with `permission denied`.
 
-**Unit tests** of `build_activity_config`: with 1, the tool policy has the three names
+**Unit tests** of `build_activity_config`: with 1, the tool policy has the name
 and keeps the names of the user, with no duplicates. With no limit, 0 and 2, it adds
 nothing. The model policy never gets them.
 
@@ -218,10 +219,11 @@ With a tool that waits for the cancel in its first call, returns an error, and r
 
 With other tools:
 
-- pause of a tool that ignores the token and returns `Ok` 15 s later, which is after the
-  heartbeat timeout: the tool ran once, and the model saw its result;
+- reset of a tool that ignores the token and returns `Ok` after the heartbeat timeout: the
+  tool ran once, and the model saw its result. Before the fix, the tool runs twice;
 - pause with one attempt of a tool that never ends, with a short `tool_start_to_close`:
-  the activity closes with no unpause, and the tool ran once.
+  after that time the activity is still paused at attempt 1. After the unpause it closes,
+  the tool ran once, and the run completes.
 
 ## Documentation
 

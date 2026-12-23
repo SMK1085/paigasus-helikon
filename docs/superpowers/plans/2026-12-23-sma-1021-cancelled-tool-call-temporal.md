@@ -10,6 +10,13 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-23-sma-1021-cancelled-tool-call-temporal-design.md`
 
+## Correction during Task 3
+
+A live test showed that the server runs no timeout for a paused activity. The
+`TemporalTimeout:*` names have no effect. Task 3 removes them from the code of Task 1, and it
+replaces two of its live tests. The spec has the current design. Where a task below
+disagrees with the spec, the spec is correct.
+
 ## Global Constraints
 
 - Work only in the worktree `/Users/smaschek/dev/paigasus/paigasus-helikon/.claude/worktrees/sma-1021`. Do not run git commands that move HEAD or a branch. Do not use `git add -A`, `git stash` or `git push`.
@@ -205,7 +212,7 @@ Run the same command without the `tool` filter. Expected: all tests PASS.
 - [ ] **Step 2: `src/worker.rs`**
 
 - `RetryPolicyConfig::maximum_attempts`: `Some(1)` disables retries, but a paused model activity can run again after the unpause.
-- `tool_retry_policy`: with `Some(1)`, the worker also makes `ToolCallInterrupted` and the heartbeat and start-to-close timeouts non-retryable, so that a pause does not run the tool again.
+- `tool_retry_policy`: with `Some(1)`, the worker also makes `ToolCallInterrupted` and the heartbeat and start-to-close timeouts non-retryable, so that a pause does not run the tool again. (Corrected: only `ToolCallInterrupted`.)
 
 - [ ] **Step 3: `README.md` ("Retry Semantics") and `docs/book/src/concepts/runtimes.md`**
 
