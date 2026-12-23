@@ -1,0 +1,16 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "d6c20e777bf0",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-849-check-the-msrv-the-workspace-declares-194",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-23-sma-849-truthful-msrv-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/d6/c20e777bf0/0/metadata.json",
+      "prompt": "/d6/c20e777bf0/0/prompt.txt"
+    }
+  ]
+}
