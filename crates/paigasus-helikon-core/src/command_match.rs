@@ -15,13 +15,14 @@ mod privilege;
 mod shell_options;
 mod split_value;
 mod unread_scan;
+mod uutils_env;
 mod wrapper_options;
 mod wrapper_walk;
 
 pub(crate) use cmd_exe::Platform;
 pub(crate) use privilege::runs_privilege_escalation;
 use shell_options::{ShellTexts, TextPlace};
-use wrapper_walk::{Names, Split};
+use wrapper_walk::{Names, Split, SplitValues, Walk};
 
 /// How `join_continued_lines` reads a `#`.
 #[derive(Clone, Copy, PartialEq)]
@@ -378,6 +379,12 @@ fn c_payload(args: &[String]) -> Option<&str> {
 /// splits give entries. So `env -S 'sh -c "rm x"'` gives `sh` and `rm`. In the
 /// second split, a nested `-S` value is split again, at most
 /// [`MAX_REENTRY_DEPTH`] times. A `${NAME}` in a value stays as text.
+///
+/// The `env` of uutils, as in Ubuntu 26.04, reads a `-S` value in another way: it
+/// removes a `\` before a newline, it ends a comment at the newline, and it does
+/// not split a nested `-S` value. When the words that it makes can differ, the
+/// segment gives the entries of these words too, after its other entries. The
+/// next paragraph applies to them separately.
 ///
 /// Only some entries have the arguments and the redirects. There are three
 /// groups of entries: the entries whose program is a full word, the entries
@@ -1424,7 +1431,46 @@ fn read_segment(segment: &str, names: Names) -> SegmentParts {
         };
     };
     let texts: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
-    let walk = wrapper_walk::walk(&texts, first, wrapper, names);
+    let mut walk = wrapper_walk::walk(&texts, first, wrapper, names, SplitValues::Read);
+    let mut assignments = std::mem::take(&mut walk.assignments);
+    let (mut entries, mut main) = wrapper_entries(&words, walk, &redirects, &enclosed_arg, names);
+    // The `env` of uutils splits a `-S` value in another way. Its entries come
+    // after the others, and they never change the main reading.
+    if let Some(expanded) = uutils_env::expand(&texts, first, names) {
+        let sources: Vec<usize> = expanded.iter().map(|&(_, at)| at).collect();
+        let expanded: Vec<Word> = expanded
+            .into_iter()
+            .map(|(text, at)| words[at].with_text(text))
+            .collect();
+        let texts: Vec<&str> = expanded.iter().map(|w| w.text.as_str()).collect();
+        let mut walk = wrapper_walk::walk(&texts, first, wrapper, names, SplitValues::Done);
+        assignments.extend(walk.assignments.iter().map(|&i| sources[i]));
+        assignments.sort_unstable();
+        assignments.dedup();
+        walk.assignments.clear();
+        let (more, _) = wrapper_entries(&expanded, walk, &redirects, &enclosed_arg, names);
+        main = main.or(entries.len().checked_sub(1));
+        uutils_env::add_new_entries(&mut entries, more);
+    }
+    SegmentParts {
+        entries,
+        main,
+        assignments,
+        words,
+        first,
+    }
+}
+
+/// The entries of a segment that starts with a wrapper, and the index of the
+/// entry of the main reading, if there is one. `walk` is the walk over `words`.
+fn wrapper_entries(
+    words: &[Word],
+    walk: Walk,
+    redirects: &[Redirect],
+    enclosed_arg: &Option<String>,
+    names: Names,
+) -> (Vec<GuardCommand>, Option<usize>) {
+    let texts: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
     let readings = walk.readings;
     let n = readings.len();
     // Which readings get all their arguments, the redirects and the enclosed
@@ -1586,7 +1632,7 @@ fn read_segment(segment: &str, names: Names) -> SegmentParts {
                 program: r.program,
                 args,
                 redirects: if has_redirects {
-                    redirects.clone()
+                    redirects.to_vec()
                 } else {
                     Vec::new()
                 },
@@ -1603,13 +1649,7 @@ fn read_segment(segment: &str, names: Names) -> SegmentParts {
             word: is_word.then_some(r.at),
         });
     }
-    SegmentParts {
-        entries: out,
-        main,
-        assignments: walk.assignments,
-        words,
-        first,
-    }
+    (out, main)
 }
 
 /// The program and the arguments that the wrapper loop of commit `9105f4e4`
@@ -1755,6 +1795,23 @@ struct Word {
     end: usize,
     mark_offsets: Vec<usize>,
     is_redirect_target: bool,
+}
+
+impl Word {
+    /// This word with the text `text`. Another text is a part of a split value,
+    /// so it has no marks.
+    fn with_text(&self, text: String) -> Word {
+        let is_same = text == self.text;
+        let marks = |marks: &Vec<usize>| if is_same { marks.clone() } else { Vec::new() };
+        Word {
+            marks: marks(&self.marks),
+            mark_offsets: marks(&self.mark_offsets),
+            text,
+            start: self.start,
+            end: self.end,
+            is_redirect_target: self.is_redirect_target,
+        }
+    }
 }
 
 /// Split a single segment into words and redirections, quote-aware.
@@ -2547,7 +2604,9 @@ mod resolve_tests {
             .iter()
             .map(|g| g.arg_candidates.len() + g.extra_candidates.len())
             .sum();
-        assert!(total <= 6 * 100_000, "{total}");
+        // uutils `env` gives the parts of each later value to the first `rm`.
+        // This reading adds two parts for each value.
+        assert!(total <= 8 * 100_000, "{total}");
         // The public arguments have no extra parts.
         let all = resolve_all(&line);
         let first = all.iter().find(|c| c.program == "rm").unwrap();

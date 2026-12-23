@@ -1,5 +1,5 @@
-//! The exact split of the value of `env -S`, with the rules of GNU `env` and
-//! macOS `env`.
+//! The exact split of the value of `env -S`: with the rules of GNU `env` and
+//! macOS `env`, and with the rules of the `env` of uutils.
 
 /// Where the next character of the value is.
 #[derive(Clone, Copy, PartialEq)]
@@ -19,6 +19,19 @@ enum Quote {
 /// parts that are complete at that point, and the current part if it is not
 /// empty, because a guard must see as much as possible.
 pub(super) fn split_exact(value: &str) -> Vec<String> {
+    split(value, false)
+}
+
+/// Gives the parts that `env -S` of uutils makes from `value`.
+///
+/// uutils 0.10.0, the `env` of Ubuntu 26.04, has two differences from
+/// [`split_exact`]. It removes a `\` before a newline, also in quotes. A comment
+/// ends at the next newline, not at the end of the value.
+pub(super) fn split_uutils(value: &str) -> Vec<String> {
+    split(value, true)
+}
+
+fn split(value: &str, uutils: bool) -> Vec<String> {
     let mut parts = Vec::new();
     // `None` between words. A quote starts a word, which can stay empty.
     let mut word: Option<String> = None;
@@ -30,7 +43,14 @@ pub(super) fn split_exact(value: &str) -> Vec<String> {
             (Quote::Outside, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r') => {
                 parts.extend(word.take());
             }
-            (Quote::Outside, '#') if word.is_none() => break,
+            (Quote::Outside, '#') if word.is_none() => {
+                if !uutils || !chars.by_ref().any(|(_, c)| c == '\n') {
+                    break;
+                }
+            }
+            (_, '\\') if uutils && value[at..].starts_with("\\\n") => {
+                chars.next();
+            }
             (Quote::Outside, '\'') => {
                 quote = Quote::Single;
                 word.get_or_insert_default();
@@ -110,7 +130,7 @@ fn variable_len(text: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::split_exact;
+    use super::{split_exact, split_uutils};
 
     #[test]
     fn rows_of_the_spec() {
@@ -167,7 +187,36 @@ mod tests {
         }
     }
 
-    /// Compares `split_exact` with the `env` of this system.
+    /// Each row has a value, the parts of `split_exact`, and the parts of
+    /// `split_uutils`. We ran each value in uutils `env` 0.10.0.
+    #[test]
+    fn the_differences_of_uutils() {
+        type Row = (
+            &'static str,
+            &'static [&'static str],
+            &'static [&'static str],
+        );
+        let rows: &[Row] = &[
+            ("a\\\nb c", &["a\nb", "c"], &["ab", "c"]),
+            ("\"a\\\nb\" c", &["a\nb", "c"], &["ab", "c"]),
+            ("'a\\\nb' c", &["a\\\nb", "c"], &["ab", "c"]),
+            // Between words, it does not start a word.
+            ("a \\\n b", &["a", "\n", "b"], &["a", "b"]),
+            ("a \\\n#b\nc", &["a", "\n#b", "c"], &["a", "c"]),
+            ("a\\\n#b", &["a\n#b"], &["a#b"]),
+            ("a #b\nc", &["a"], &["a", "c"]),
+            ("#b '\\x\nc", &[], &["c"]),
+            ("a #b\\\nc", &["a"], &["a", "c"]),
+            ("a #b", &["a"], &["a"]),
+        ];
+        for (value, exact, uutils) in rows {
+            assert_eq!(split_exact(value), *exact, "{value:?}");
+            assert_eq!(split_uutils(value), *uutils, "{value:?}");
+        }
+    }
+
+    /// Compares the splitter with the `env` of this system: `split_uutils` for
+    /// uutils `env`, and `split_exact` for each other `env`.
     #[cfg(unix)]
     #[test]
     fn split_exact_matches_env() {
@@ -181,6 +230,11 @@ mod tests {
             eprintln!("skip: this `env` has no -S option");
             return;
         }
+        let is_uutils = Command::new("env")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("uutils"));
+        let split = if is_uutils { split_uutils } else { split_exact };
         // The value has only the name of the script, because the path of the
         // directory can have a blank.
         let dir = tempfile::tempdir().unwrap();
@@ -219,7 +273,7 @@ mod tests {
             compared += 1;
             let stdout = String::from_utf8(out.stdout).unwrap();
             let real: Vec<&str> = stdout.split_terminator('\0').collect();
-            let ours = split_exact(&value);
+            let ours = split(&value);
             assert_eq!(ours, real, "{value:?}");
         }
         assert!(

@@ -2544,7 +2544,7 @@ mod tests {
             ("nice", 475_255, 25_353),
             ("nohup", 475_255, 25_876),
             ("stdbuf", 475_255, 25_876),
-            ("env", 475_255, 2_266),
+            ("env", 475_255, 2_216),
             ("command", 475_255, 25_876),
             ("sudo", 475_255, 50_059),
             ("doas", 475_255, 30_289),
@@ -2639,6 +2639,72 @@ mod tests {
         assert!(guard_matches("env -S '\"tee\" /etc/passwd'"));
         // A named limit: the variable stays as text.
         assert!(!DenyRule::bash_command("rm").matches("Bash", &cmd("env -S '${P} x'")));
+    }
+
+    /// The `env` of uutils, as in Ubuntu 26.04, reads a `-S` value in another way
+    /// than GNU `env` and macOS `env`. Each of these lines ran its program there,
+    /// with a harmless program in the place of `rm`.
+    #[test]
+    fn guard_and_deny_read_the_split_value_of_uutils_env() {
+        for line in [
+            // A `\` before a newline is removed, also in quotes.
+            "env -S 'r\\\nm -rf /'",
+            "env '-Sr\\\nm -rf /'",
+            "env --split-string='r\\\nm -rf /'",
+            "env -vS '\"r\\\nm\" -rf /'",
+            "env -S \"'r\\\\\nm' -rf /\"",
+            "env -S 'rm -r\\\nf /'",
+            "env -S 'sh -c \"r\\\nm -rf /\"'",
+            "env -S '-\\\nu A rm -rf /'",
+            "nice env -S 'r\\\nm -rf /'",
+            "env -S 'nice r\\\nm -rf /'",
+            "env -S \"env -S 'r\\\\\nm -rf /'\"",
+            // A comment ends at the newline.
+            "env -S '#x\nrm -rf /'",
+            "env -S '# x\n\"rm\" -rf /'",
+            "env -S 'rm #x\n-rf /'",
+            // A `-S` in the value is not split again. It takes a value.
+            "env -S '-S x \"rm\" -rf /'",
+            "env -S '-Sx \"rm\" -rf /'",
+            // `--split` takes a value too. `env` splits only the full name.
+            "env -S '--split x \"rm\" -rf /'",
+            // The long name needs no `=`.
+            "env '--split-stringrm -rf /'",
+            "env --split-stringrm -rf /",
+            // `-S` is also split as an option value, and after the program.
+            "env -u -S 'A rm -rf /'",
+            "env -S rm -S '-rf /'",
+            "env -S sh -S '-c \"rm -rf /\"'",
+            "env -S nice -S 'rm -rf /'",
+        ] {
+            assert!(guard_matches(line), "guard: {line:?}");
+            assert!(
+                DenyRule::bash_command("rm").matches("Bash", &cmd(line)),
+                "deny: {line:?}"
+            );
+        }
+        for line in [
+            "env -S 'su\\\ndo id'",
+            "/usr/bin/env -S 'su\\\ndo id'",
+            "env -S '#\nsudo id'",
+            "env -S '-S x \"sudo\" id'",
+        ] {
+            assert!(
+                crate::command_match::runs_privilege_escalation(line),
+                "{line:?}"
+            );
+        }
+        // An allow rule needs each possible program.
+        for line in [
+            "env -S 'ec\\\nho x'",
+            "env -S '#\necho x'",
+            "env -S '-S echo \"id\" x'",
+        ] {
+            assert!(
+                !AllowRule::bash_command("echo").matches("Bash", &cmd(line)),
+                "{line:?}"
+            );
+        }
     }
 
     /// macOS `env` reads `-` as an option letter, the old form of `-i`. Each of

@@ -35,7 +35,7 @@ open.
 - **No allow rule gets wider.** Each line for which the baseline gives `None` still
   gives `None`.
 - The work stays linear in the length of the line, for a fixed nesting depth. Three
-  comment readings and two splits of an `env -S` value multiply only by a constant at
+  comment readings and three readings of an `env -S` value multiply only by a constant at
   each of the four levels.
   The set of followed payloads is shared by the readings of one text, not made new for
   each segment, so equal payloads are followed once.
@@ -133,6 +133,14 @@ that it has at that point.
   with the joined value `nset`, `nse`, `ns` or `n`. So `env --unset x y` runs `x`. GNU
   `env` takes `x` as the value and runs `y`. The matcher uses both readings, also in a
   `-S` value. `--u` takes the next word in both programs, so it has one reading.
+- Ubuntu 26.04 has the `env` of uutils (0.10.0). CI found that it reads a `-S` value in
+  another way. It removes a `\` before a newline, also in quotes. A comment ends at the
+  newline. A `-S` in a value takes a value and is not split again. `--split-string`
+  needs no `=` before a joined value, and `-iS` or `--split` do not split. A `-S` in the
+  place of an option value, or after a value with the program, is split. So
+  `env -S 'r\⏎m -rf /'` runs `rm` there, and the two splits miss it. A third reading
+  makes the words of this `env` and walks over them. It adds its entries only when they
+  can differ from the entries of GNU `env`.
 - `${NAME}` stays as literal text, as `$NAME` does elsewhere in the matcher. So
   `env -S '${P} x'` gives the program `${P}`. This is a named limit.
 - A part can now hold a space, for example in `env -S "-S 'rm -rf /'"`. So the comment
@@ -613,7 +621,7 @@ after a patch update. The upgrade notes start with this point.
   with the arguments that `env -S` gives to a program that prints them. This is a
   unix-only unit test in the crate, because the splitter is private. Skip a value with
   `${NAME}`, skip a value for which `env` gives an error, and skip the test when `env`
-  has no `-S`.
+  has no `-S`. When `env` is that of uutils, compare its own splitter.
 - **Allow differential test.** Add a seeded line for each row of 5a and 5b that can run a
   canary, and for each line that this spec says "we ran". `Needs` gets a new case for a program that a host can lack, such as `git` or
   `busybox`. Rules 5c and 5d get unit tests only. A test must never start `sudo`: on a
@@ -643,7 +651,8 @@ after a patch update. The upgrade notes start with this point.
 - Guard tests: `Ask` with and without a handler, in `Bypass`, with
   `without_default_guards()`, and in the four copies of the context.
 - Linear-time tests: many shell words with many options, many nested `-S` values, and
-  many `#`.
+  many `#`. They compare the times of a short and a long line, because a limit in
+  seconds failed on slow CI runners.
 
 ## Left to the builder
 

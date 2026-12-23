@@ -79,6 +79,16 @@ pub(super) enum Split {
     Exact,
 }
 
+/// What the walk does with a `-S` value of `env`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SplitValues {
+    /// The words are those of the line. The walk splits each value.
+    Read,
+    /// The words are those of [`super::uutils_env::expand`]. A `-S` that is
+    /// still there takes a value, and `env` does not split it.
+    Done,
+}
+
 /// One possible program of a segment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Reading {
@@ -265,6 +275,7 @@ struct Key {
 /// The data that the walk collects.
 struct Walker<'w> {
     names: Names,
+    split_values: SplitValues,
     words: &'w [&'w str],
     /// The command texts of a shell for each index of `words`.
     texts: ShellTexts,
@@ -512,9 +523,16 @@ fn is_number(word: &str) -> bool {
 /// Walk `words` (texts, empty words included) from `first_wrapper`, the index of
 /// the first wrapper. `name` is the [`Names::wrapper`] of that word. The words
 /// before it are assignments or empty.
-pub(super) fn walk(words: &[&str], first_wrapper: usize, name: &'static str, names: Names) -> Walk {
+pub(super) fn walk(
+    words: &[&str],
+    first_wrapper: usize,
+    name: &'static str,
+    names: Names,
+    split_values: SplitValues,
+) -> Walk {
     let mut walker = Walker {
         names,
+        split_values,
         words,
         texts: ShellTexts::new(words, None),
         taken: HashSet::new(),
@@ -856,14 +874,19 @@ fn step<'a>(
             );
             return;
         }
-        let option = parse_option(wrapper, word);
+        let mut option = parse_option(wrapper, word);
+        // The macOS forms are not options of uutils.
+        let reads_splits = walker.split_values == SplitValues::Read;
+        if option.role == ValueRole::Split && !reads_splits {
+            option.role = ValueRole::Plain;
+        }
         if option.wrapper_reading {
             walker.add_wrapper(state, false);
         }
         // Only the exact split reads a `-` as an option letter, so this adds no
         // reading to the other split.
         // The same is true for the macOS reading of `--unset`.
-        if is_long_unset(wrapper, word) && !in_blanks {
+        if is_long_unset(wrapper, word) && !in_blanks && reads_splits {
             push(
                 next,
                 State {
@@ -873,7 +896,8 @@ fn step<'a>(
                 },
             );
         }
-        if let Some(value) = dash_split_value(wrapper, word).filter(|_| !in_blanks) {
+        if let Some(value) = dash_split_value(wrapper, word).filter(|_| !in_blanks && reads_splits)
+        {
             let state = State {
                 exact: true,
                 ..state.again()
@@ -1010,7 +1034,7 @@ mod tests {
             .enumerate()
             .find_map(|(i, w)| wrapper_name(w).map(|name| (i, name)))
             .expect("a wrapper");
-        walk(words, first, name, Names::Exact)
+        walk(words, first, name, Names::Exact, SplitValues::Read)
     }
 
     fn progs(words: &[&str]) -> Vec<String> {

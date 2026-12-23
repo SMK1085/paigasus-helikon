@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `AllowRule::bash_command` rule also does not match a line with a `zsh`, in any form, also after a wrapper such as `sudo`. zsh reads `$ZDOTDIR/.zshenv` (by default `$HOME/.zshenv`) before its payload, also when it is not interactive. An earlier command can write code into that file, for example `printf 'touch c' > ~/.zshenv; zsh -c :`.
 - The guards and the deny rules now read the commands after a comment that has a quote, as in `make # it's fine` with `rm -rf /` on the next line.
 - The guards and the deny rules now read the quotes and escapes in the value of `env -S`, as `env` does. So they match `env -S 'sh -c "rm -rf /"'`.
+- They also read a `-S` value as the `env` of uutils does (Ubuntu 26.04). That `env` removes a `\` before a newline, it ends a comment at the newline, and it does not split a nested `-S` value.
 - The guards and the deny rules now read each form of the command option of a shell, such as `bash -lc 'x'`, `sh -c -u 'x'` and `bash +c 'x'`. They also follow `ksh`, `mksh`, `ash` and `rbash`.
 - An allow rule now refuses a variable assignment that is not on a safe list, such as `PATH=. ls` or `GIT_SSH_COMMAND=x git fetch`. It also refuses an expansion before the program of a wrapper.
 - An allow rule now refuses a program that runs a command from its arguments, such as `xargs`, `find -exec` or `busybox`, many `git` forms, and an output redirect into `.git`.
