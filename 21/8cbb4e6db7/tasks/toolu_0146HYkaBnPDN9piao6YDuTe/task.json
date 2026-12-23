@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_0146HYkaBnPDN9piao6YDuTe",
+  "agent_id": "a14b6d6fe5dc26f59",
+  "subagent_type": "general-purpose",
+  "task_description": "Fix the two Linux CI failures",
+  "token_usage": {
+    "input_tokens": 108,
+    "cache_creation_tokens": 685218,
+    "cache_read_tokens": 13805474,
+    "output_tokens": 88290,
+    "api_call_count": 53
+  },
+  "started_at": "2026-12-23T01:17:44.388471+01:00",
+  "completed_at": "2026-12-23T02:22:25.966139+01:00"
+}
