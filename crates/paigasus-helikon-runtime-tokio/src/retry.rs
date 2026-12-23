@@ -180,10 +180,11 @@ impl<M: Model + 'static> Model for RetryingModel<M> {
             let mut attempt: u32 = 0;
             loop {
                 // (1) Invoke the inner model. The select is `biased` and the
-                // `invoke` arm is first. A token that already fired still lets
-                // the inner `invoke` run once, so the attempt count stays
-                // correct. A pending `invoke` ends the stream when the token
-                // fires. No `Err` becomes an item after a cancel (SMA-959).
+                // `invoke` arm is first. If the token already fired, the inner
+                // `invoke` is still called and polled once, so the attempt
+                // count stays correct. A pending `invoke` ends the stream when
+                // the token fires. No `Err` becomes an item after a cancel
+                // (SMA-959).
                 let model_stream_result = tokio::select! {
                     biased;
                     r = inner.invoke(request.clone(), cancel.clone()) => r,
