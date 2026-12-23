@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "cabb23096e4b",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-849-check-the-msrv-the-workspace-declares-194",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "scripts/check-msrv-sync-selftest.sh",
+    "scripts/check-msrv-sync.sh"
+  ],
+  "sessions": [
+    {
+      "metadata": "/ca/bb23096e4b/0/metadata.json",
+      "transcript": "/ca/bb23096e4b/0/full.jsonl",
+      "compact_transcript": "/ca/bb23096e4b/0/transcript.jsonl",
+      "content_hash": "/ca/bb23096e4b/0/content_hash.txt",
+      "prompt": "/ca/bb23096e4b/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 10,
+    "cache_creation_tokens": 12254,
+    "cache_read_tokens": 1231984,
+    "output_tokens": 2315,
+    "api_call_count": 5,
+    "subagent_tokens": {
+      "input_tokens": 16,
+      "cache_creation_tokens": 79176,
+      "cache_read_tokens": 742636,
+      "output_tokens": 3466,
+      "api_call_count": 8
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 45,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 45,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
