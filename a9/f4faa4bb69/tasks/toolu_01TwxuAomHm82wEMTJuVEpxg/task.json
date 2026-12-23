@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01TwxuAomHm82wEMTJuVEpxg",
+  "agent_id": "a0d8abe47c60a7c88",
+  "subagent_type": "general-purpose",
+  "task_description": "Review the privilege guard fixes",
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 118503,
+    "cache_read_tokens": 745841,
+    "output_tokens": 9455,
+    "api_call_count": 8
+  },
+  "started_at": "2026-12-23T01:05:32.978332+01:00",
+  "completed_at": "2026-12-23T01:08:11.79737+01:00"
+}

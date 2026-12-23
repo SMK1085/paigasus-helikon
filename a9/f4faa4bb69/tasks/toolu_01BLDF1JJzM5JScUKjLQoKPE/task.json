@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01BLDF1JJzM5JScUKjLQoKPE",
+  "agent_id": "ad00617cab509d0aa",
+  "subagent_type": "general-purpose",
+  "task_description": "Fix local CodeRabbit findings",
+  "token_usage": {
+    "input_tokens": 56,
+    "cache_creation_tokens": 161655,
+    "cache_read_tokens": 3666492,
+    "output_tokens": 32675,
+    "api_call_count": 28
+  },
+  "started_at": "2026-12-23T00:46:38.80845+01:00",
+  "completed_at": "2026-12-23T01:05:12.997947+01:00"
+}
