@@ -1,0 +1,68 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "601b2abeb9a7",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-849-check-the-msrv-the-workspace-declares-194",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "crates/paigasus-helikon-cli/CHANGELOG.md",
+    "crates/paigasus-helikon-core/CHANGELOG.md",
+    "crates/paigasus-helikon-evals/CHANGELOG.md",
+    "crates/paigasus-helikon-macros/CHANGELOG.md",
+    "crates/paigasus-helikon-mcp/CHANGELOG.md",
+    "crates/paigasus-helikon-providers-anthropic/CHANGELOG.md",
+    "crates/paigasus-helikon-providers-bedrock/CHANGELOG.md",
+    "crates/paigasus-helikon-providers-gemini/CHANGELOG.md",
+    "crates/paigasus-helikon-providers-litellm/CHANGELOG.md",
+    "crates/paigasus-helikon-providers-openai/CHANGELOG.md",
+    "crates/paigasus-helikon-runtime-actix/CHANGELOG.md",
+    "crates/paigasus-helikon-runtime-agentcore/CHANGELOG.md",
+    "crates/paigasus-helikon-runtime-axum/CHANGELOG.md",
+    "crates/paigasus-helikon-runtime-temporal/CHANGELOG.md",
+    "crates/paigasus-helikon-runtime-tokio/CHANGELOG.md",
+    "crates/paigasus-helikon-sessions-postgres/CHANGELOG.md",
+    "crates/paigasus-helikon-sessions-redis/CHANGELOG.md",
+    "crates/paigasus-helikon-sessions-sqlite/CHANGELOG.md",
+    "crates/paigasus-helikon-sessions-testkit/CHANGELOG.md",
+    "crates/paigasus-helikon-tools/CHANGELOG.md",
+    "crates/paigasus-helikon/CHANGELOG.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/60/1b2abeb9a7/0/metadata.json",
+      "transcript": "/60/1b2abeb9a7/0/full.jsonl",
+      "compact_transcript": "/60/1b2abeb9a7/0/transcript.jsonl",
+      "content_hash": "/60/1b2abeb9a7/0/content_hash.txt",
+      "prompt": "/60/1b2abeb9a7/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 2,
+    "cache_creation_tokens": 2609,
+    "cache_read_tokens": 184933,
+    "output_tokens": 247,
+    "api_call_count": 1,
+    "subagent_tokens": {
+      "input_tokens": 18,
+      "cache_creation_tokens": 54168,
+      "cache_read_tokens": 780686,
+      "output_tokens": 11181,
+      "api_call_count": 9
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 27,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 27,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
