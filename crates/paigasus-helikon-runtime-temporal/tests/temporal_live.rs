@@ -43,7 +43,7 @@ use temporalio_client::{
 use temporalio_common::protos::temporal::api::{
     common::v1::WorkflowExecution,
     enums::v1::PendingActivityState,
-    failure::v1::failure::FailureInfo,
+    failure::v1::{failure::FailureInfo, Failure},
     history::v1::history_event::Attributes,
     workflow::v1::PendingActivityInfo,
     workflowservice::v1::{
@@ -564,7 +564,8 @@ fn start_worker_with<M: Model + 'static>(
 // ---------------------------------------------------------------------------
 
 /// The heartbeat interval. The activity sees an operator request only on a
-/// heartbeat. A smaller value gives a timeout that could hide the defect.
+/// heartbeat. A smaller value gives a short heartbeat timeout. That timeout
+/// could hide the defect.
 const HEARTBEAT: Duration = Duration::from_secs(5);
 
 /// A run whose first model call is in progress.
@@ -691,6 +692,14 @@ impl CutTurnRun {
     }
 }
 
+/// The type name of an application failure.
+fn application_failure_type(failure: &Failure) -> Option<&str> {
+    match failure.failure_info.as_ref()? {
+        FailureInfo::ApplicationFailureInfo(info) => Some(&info.r#type),
+        _ => None,
+    }
+}
+
 /// The `type` of the `last_failure` on the `ActivityTaskStarted` event of the
 /// `call_model` activity. It is the failure of the attempt before the last one.
 async fn last_failure_type_of_model_activity(client: &Client, workflow_id: &str) -> Option<String> {
@@ -727,10 +736,11 @@ async fn last_failure_type_of_model_activity(client: &Client, workflow_id: &str)
         })
         .expect("history has a started call_model activity");
 
-    match started.last_failure.as_ref()?.failure_info.as_ref()? {
-        FailureInfo::ApplicationFailureInfo(info) => Some(info.r#type.clone()),
-        _ => None,
-    }
+    started
+        .last_failure
+        .as_ref()
+        .and_then(application_failure_type)
+        .map(str::to_owned)
 }
 
 // ---------------------------------------------------------------------------
@@ -1341,49 +1351,51 @@ async fn paused_model_activity_reruns_the_turn_after_unpause() {
         .await
         .expect("pause the running model activity");
 
-    // Wait until no attempt runs. No pending activity also means that no
-    // attempt runs: the activity is complete.
+    // Wait until the activity is paused. Then no attempt runs.
     let start = std::time::Instant::now();
     let paused = loop {
-        match run.pending_activity().await {
-            Some(info) if info.state() == PendingActivityState::Paused => break true,
-            None => break false,
-            Some(info) => assert!(
-                start.elapsed() < Duration::from_secs(30),
-                "the attempt still runs after the pause: {info:?}"
-            ),
+        let info = run
+            .pending_activity()
+            .await
+            .expect("the paused model activity stays pending, but it is complete");
+        if info.state() == PendingActivityState::Paused {
+            break info;
         }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "the activity is not in the Paused state: {info:?}"
+        );
         tokio::time::sleep(Duration::from_millis(200)).await;
     };
     assert_eq!(run.calls.load(Ordering::SeqCst), 1);
+    // This proves that attempt 1 ended with the interrupted failure, and not
+    // with a timeout. Read it before the unpause: the server (1.32.3) does not
+    // keep it in the `ActivityTaskStarted` event of the next attempt.
+    assert_eq!(
+        paused
+            .last_failure
+            .as_ref()
+            .and_then(application_failure_type),
+        Some("ModelCallInterrupted")
+    );
 
-    // A complete activity cannot be unpaused. The assertions below then fail.
-    if paused {
-        run.service()
-            .unpause_activity(
-                UnpauseActivityRequest {
-                    namespace: "default".to_owned(),
-                    execution: run.execution(),
-                    activity: Some(unpause_activity_request::Activity::Type(activity_type)),
-                    ..Default::default()
-                }
-                .into_request(),
-            )
-            .await
-            .expect("unpause the model activity");
-    }
+    run.service()
+        .unpause_activity(
+            UnpauseActivityRequest {
+                namespace: "default".to_owned(),
+                execution: run.execution(),
+                activity: Some(unpause_activity_request::Activity::Type(activity_type)),
+                ..Default::default()
+            }
+            .into_request(),
+        )
+        .await
+        .expect("unpause the model activity");
 
-    let (result, client, workflow_id, calls) = run.finish().await;
+    let (result, _client, _workflow_id, calls) = run.finish().await;
     let result = result.expect("the run completes");
     assert_eq!(result.final_output, "full reply");
     assert_eq!(calls, 2);
-    // Read the history. This proves that no timeout started attempt 2.
-    assert_eq!(
-        last_failure_type_of_model_activity(&client, &workflow_id)
-            .await
-            .as_deref(),
-        Some("ModelCallInterrupted")
-    );
 }
 
 /// SMA-1020: a reset with one permitted attempt cannot run the model call again.

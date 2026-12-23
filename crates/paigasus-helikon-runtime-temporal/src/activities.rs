@@ -30,6 +30,7 @@ use paigasus_helikon_core::{
     execute_tool_call, CancellationToken, Instructions, Model, ModelRequest, ModelTurnAccumulator,
     RunContext, Tool, ToolCallOutcome, ToolCallRequest,
 };
+use temporalio_common::error::ApplicationErrorCategory;
 use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::ApplicationFailure;
 
@@ -71,45 +72,79 @@ pub(crate) struct DurableAgentDef<Ctx> {
     pub plan: AgentPlan,
 }
 
+/// The application failure type of an interrupted model call.
+///
+/// A user can put this name in
+/// `RetryPolicyConfig::non_retryable_error_types`. Do not change it.
+const MODEL_CALL_INTERRUPTED_TYPE: &str = "ModelCallInterrupted";
+
+/// Why [`call_model_inner`] gave no turn.
+#[derive(Debug)]
+pub(crate) enum CallModelError {
+    /// The token fired before the turn gave `Finish`.
+    Interrupted,
+    /// The model call or the turn failed.
+    Failed(ErrorKindPayload),
+}
+
 /// Invoke `model`, draining its event stream into one aggregated
 /// [`ModelTurnResult`].
 ///
-/// SDK-free: unit-testable without a Temporal worker. A
-/// [`paigasus_helikon_core::ModelError`] from either [`Model::invoke`]
-/// itself or a stream-level event degrades to [`ErrorKindPayload::Model`]; a
-/// successfully-drained stream that fails to reassemble (invalid
-/// tool-call-argument JSON, or parallel tool calls under a blank `call_id`)
-/// degrades to [`ErrorKindPayload::Other`].
+/// SDK-free: unit-testable without a Temporal worker.
+///
+/// If `cancel` fired before the turn gave `Finish`, the result is
+/// [`CallModelError::Interrupted`]. This applies to an error from
+/// [`Model::invoke`], to a stream-level error and to the end of the stream. A
+/// stream ends with no `Finish` and no error after a cancel, so the turn can be
+/// cut.
+///
+/// All other failures are [`CallModelError::Failed`]. A
+/// [`paigasus_helikon_core::ModelError`] degrades to
+/// [`ErrorKindPayload::Model`]. A drained stream that fails to reassemble
+/// (invalid tool-call-argument JSON, or parallel tool calls under a blank
+/// `call_id`) degrades to [`ErrorKindPayload::Other`].
+///
+/// The activity does not report `ActivityError::Cancelled` for an interrupted
+/// call. The server refuses it when nobody asked for a cancel, as for an
+/// operator pause or reset. The SDK also hides the reason of the cancel.
 pub(crate) async fn call_model_inner(
     model: &dyn Model,
     agent_name: &str,
     request: ModelRequest,
     cancel: CancellationToken,
-) -> Result<ModelTurnResult, ErrorKindPayload> {
+) -> Result<ModelTurnResult, CallModelError> {
     use futures_util::StreamExt;
 
-    let mut stream = model
-        .invoke(request, cancel)
-        .await
-        .map_err(|e| ErrorKindPayload::Model {
-            message: e.to_string(),
-        })?;
-
     let mut acc = ModelTurnAccumulator::new(agent_name);
+    // A model error is a cut turn if the token fired before `Finish`.
+    let model_error = |message: String, finish_seen: bool| {
+        if cancel.is_cancelled() && !finish_seen {
+            CallModelError::Interrupted
+        } else {
+            CallModelError::Failed(ErrorKindPayload::Model { message })
+        }
+    };
+
+    let mut stream = model
+        .invoke(request, cancel.clone())
+        .await
+        .map_err(|e| model_error(e.to_string(), false))?;
+
     while let Some(event) = stream.next().await {
         match event {
             Ok(ev) => acc.observe(&ev),
-            Err(e) => {
-                return Err(ErrorKindPayload::Model {
-                    message: e.to_string(),
-                });
-            }
+            Err(e) => return Err(model_error(e.to_string(), acc.finish_seen())),
         }
+    }
+
+    // Check before `finish()`: a cut turn can have incomplete tool arguments.
+    if cancel.is_cancelled() && !acc.finish_seen() {
+        return Err(CallModelError::Interrupted);
     }
 
     acc.finish()
         .map(ModelTurnResult)
-        .map_err(|message| ErrorKindPayload::Other { message })
+        .map_err(|message| CallModelError::Failed(ErrorKindPayload::Other { message }))
 }
 
 /// Execute one tool call through the shared authorize -> invoke -> redact
@@ -241,7 +276,7 @@ impl<Ctx: Send + Sync + 'static> DurableAgentRuntime for TypedRuntime<Ctx> {
         let def = self.resolve(agent_name)?;
         call_model_inner(def.model.as_ref(), &def.name, request, cancel)
             .await
-            .map_err(error_kind_to_activity_error)
+            .map_err(call_model_error_to_activity_error)
     }
 
     async fn invoke_tool(
@@ -268,6 +303,31 @@ fn error_kind_to_activity_error(kind: ErrorKindPayload) -> ActivityError {
         format!(r#"{{"Other":{{"message":"failed to serialize ErrorKindPayload: {e}"}}}}"#)
     });
     ActivityError::application(ApplicationFailure::non_retryable(json))
+}
+
+/// Map a [`CallModelError`] to the failure of the `call_model` activity.
+///
+/// An interrupted call is an infrastructure event, not a model error, so the
+/// failure is retryable. Its category is `Benign`, so an operator action does
+/// not count in the activity-failure metric.
+fn call_model_error_to_activity_error(e: CallModelError) -> ActivityError {
+    match e {
+        CallModelError::Failed(kind) => error_kind_to_activity_error(kind),
+        CallModelError::Interrupted => {
+            tracing::info!(
+                target: "paigasus::runtime_temporal::activities",
+                "model call cancelled before the turn was complete; reporting a retryable failure",
+            );
+            ActivityError::application(
+                ApplicationFailure::builder(
+                    "the model call was cancelled before the turn was complete",
+                )
+                .type_name(MODEL_CALL_INTERRUPTED_TYPE.to_owned())
+                .category(ApplicationErrorCategory::Benign)
+                .build(),
+            )
+        }
+    }
 }
 
 /// Generic cancellation/heartbeat race, decoupled from `ActivityContext` so it
@@ -306,10 +366,9 @@ where
             biased;
             result = &mut work => return result,
             () = &mut cancelled => {
-                // Stop heartbeating during wind-down: the workflow's cancellation
-                // branch is already tearing this attempt down, so a heartbeat
-                // timeout here is moot. Still await `work` to completion so no
-                // detached task leaks.
+                // Heartbeats stop during wind-down. After a pause or a reset, a
+                // model that ends slowly can thus cause a heartbeat timeout.
+                // Still await `work` to completion so no detached task leaks.
                 on_cancel();
                 return work.await;
             }
@@ -624,7 +683,7 @@ mod tests {
         .await
         .expect_err("invoke() error must surface as Err");
         assert!(
-            matches!(err, ErrorKindPayload::Model { .. }),
+            matches!(err, CallModelError::Failed(ErrorKindPayload::Model { .. })),
             "expected ErrorKindPayload::Model, got {err:?}"
         );
     }
@@ -641,9 +700,245 @@ mod tests {
         .await
         .expect_err("a stream-level Err event must surface as Err");
         match err {
-            ErrorKindPayload::Model { message } => assert!(message.contains("boom")),
+            CallModelError::Failed(ErrorKindPayload::Model { message }) => {
+                assert!(message.contains("boom"))
+            }
             other => panic!("expected ErrorKindPayload::Model, got {other:?}"),
         }
+    }
+
+    /// Run `call_model_inner` with a token that fired before the call.
+    async fn call_model_inner_cancelled(
+        events: Vec<Result<ModelEvent, ModelError>>,
+    ) -> CallModelError {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        call_model_inner(
+            &ScriptedModel::new(events),
+            "agent-1",
+            ModelRequest::new(),
+            cancel,
+        )
+        .await
+        .expect_err("a cut turn must not be a success")
+    }
+
+    #[tokio::test]
+    async fn call_model_inner_cancel_with_no_items_is_interrupted() {
+        let err = call_model_inner_cancelled(vec![]).await;
+        assert!(matches!(err, CallModelError::Interrupted), "got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn call_model_inner_cancel_with_some_items_is_interrupted() {
+        let err = call_model_inner_cancelled(vec![Ok(ModelEvent::TokenDelta {
+            text: "cut ".into(),
+        })])
+        .await;
+        assert!(matches!(err, CallModelError::Interrupted), "got {err:?}");
+    }
+
+    // ---- TypedRuntime::call_model and a cancel (SMA-1020) --------------
+
+    /// One step of a [`CutModel`] stream.
+    enum Step {
+        /// Give this event.
+        Event(ModelEvent),
+        /// Fire the cancellation token of the call.
+        Cancel,
+        /// Give this error.
+        Fail(ModelError),
+    }
+
+    /// A model that runs a script and fires the token at a set point.
+    struct CutModel {
+        steps: Mutex<Vec<Step>>,
+        /// When set, `invoke` runs the `Cancel` steps and returns this error.
+        invoke_error: Mutex<Option<ModelError>>,
+    }
+
+    impl CutModel {
+        fn new(steps: Vec<Step>) -> Self {
+            Self {
+                steps: Mutex::new(steps),
+                invoke_error: Mutex::new(None),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Model for CutModel {
+        async fn invoke(
+            &self,
+            _request: ModelRequest,
+            cancel: CancellationToken,
+        ) -> Result<BoxStream<'static, Result<ModelEvent, ModelError>>, ModelError> {
+            use futures_util::StreamExt;
+
+            let steps = std::mem::take(&mut *self.steps.lock().unwrap());
+            if let Some(error) = self.invoke_error.lock().unwrap().take() {
+                if steps.iter().any(|step| matches!(step, Step::Cancel)) {
+                    cancel.cancel();
+                }
+                return Err(error);
+            }
+            // The stream is lazy. A `Cancel` step runs after the consumer
+            // took the items before it.
+            Ok(Box::pin(futures_util::stream::iter(steps).filter_map(
+                move |step| {
+                    futures_util::future::ready(match step {
+                        Step::Event(event) => Some(Ok(event)),
+                        Step::Cancel => {
+                            cancel.cancel();
+                            None
+                        }
+                        Step::Fail(error) => Some(Err(error)),
+                    })
+                },
+            )))
+        }
+
+        fn capabilities(&self) -> ModelCapabilities {
+            ModelCapabilities::default()
+        }
+    }
+
+    fn text(text: &str) -> Step {
+        Step::Event(ModelEvent::TokenDelta { text: text.into() })
+    }
+
+    /// A tool call whose arguments are not complete JSON.
+    fn partial_tool_call() -> Step {
+        Step::Event(ModelEvent::ToolCallDelta {
+            call_id: "c1".into(),
+            name: Some("echo".into()),
+            args_delta: r#"{"a":"#.into(),
+        })
+    }
+
+    fn finish(reason: FinishReason) -> Step {
+        Step::Event(ModelEvent::Finish { reason })
+    }
+
+    fn runtime_with(model: Arc<dyn Model>) -> TypedRuntime<()> {
+        let mut def = def_with_tools(vec![]);
+        def.model = model;
+        TypedRuntime {
+            registry: Arc::new(HashMap::from([("agent-1".to_owned(), Arc::new(def))])),
+            ctx_factory: Arc::new(|_seed| Ok(())),
+            posture: crate::worker::WorkerPosture::default(),
+        }
+    }
+
+    async fn run_call_model(
+        model: CutModel,
+        cancel: CancellationToken,
+    ) -> Result<ModelTurnResult, ActivityError> {
+        runtime_with(Arc::new(model))
+            .call_model("agent-1", ModelRequest::new(), cancel)
+            .await
+    }
+
+    fn assert_interrupted(result: Result<ModelTurnResult, ActivityError>) {
+        match result.expect_err("a cut turn must not be a success") {
+            ActivityError::Application(app) => {
+                assert!(!app.is_non_retryable());
+                assert_eq!(app.type_name(), Some("ModelCallInterrupted"));
+                assert_eq!(app.category(), ApplicationErrorCategory::Benign);
+                assert!(app
+                    .source_error()
+                    .to_string()
+                    .contains("cancelled before the turn was complete"));
+            }
+            other => panic!("expected ActivityError::Application, got {other:?}"),
+        }
+    }
+
+    fn assert_non_retryable(result: Result<ModelTurnResult, ActivityError>) {
+        match result.expect_err("the call must fail") {
+            ActivityError::Application(app) => assert!(app.is_non_retryable()),
+            other => panic!("expected ActivityError::Application, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn call_model_cancel_before_any_item_is_interrupted() {
+        let model = CutModel::new(vec![Step::Cancel]);
+        assert_interrupted(run_call_model(model, CancellationToken::new()).await);
+    }
+
+    #[tokio::test]
+    async fn call_model_cancel_before_invoke_is_interrupted() {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        assert_interrupted(run_call_model(CutModel::new(vec![]), cancel).await);
+    }
+
+    #[tokio::test]
+    async fn call_model_cancel_after_text_is_interrupted() {
+        let model = CutModel::new(vec![text("cut "), Step::Cancel]);
+        assert_interrupted(run_call_model(model, CancellationToken::new()).await);
+    }
+
+    #[tokio::test]
+    async fn call_model_cancel_after_partial_tool_call_is_interrupted() {
+        let model = CutModel::new(vec![partial_tool_call(), Step::Cancel]);
+        assert_interrupted(run_call_model(model, CancellationToken::new()).await);
+    }
+
+    #[tokio::test]
+    async fn call_model_invoke_error_after_cancel_is_interrupted() {
+        let model = CutModel::new(vec![Step::Cancel]);
+        *model.invoke_error.lock().unwrap() = Some(ModelError::Unavailable);
+        assert_interrupted(run_call_model(model, CancellationToken::new()).await);
+    }
+
+    #[tokio::test]
+    async fn call_model_stream_error_after_cancel_is_interrupted() {
+        let model = CutModel::new(vec![
+            text("cut "),
+            Step::Cancel,
+            Step::Fail(ModelError::Transport("boom".to_owned())),
+        ]);
+        assert_interrupted(run_call_model(model, CancellationToken::new()).await);
+    }
+
+    #[tokio::test]
+    async fn call_model_finish_before_cancel_is_a_success() {
+        let model = CutModel::new(vec![
+            text("hello"),
+            finish(FinishReason::Stop),
+            Step::Cancel,
+        ]);
+        let result = run_call_model(model, CancellationToken::new())
+            .await
+            .expect("a turn with Finish is complete");
+
+        assert_eq!(result.0.items.len(), 1);
+        match &result.0.items[0] {
+            Item::AssistantMessage { content, .. } => match &content[0] {
+                ContentPart::Text { text } => assert_eq!(text, "hello"),
+                other => panic!("expected Text, got {other:?}"),
+            },
+            other => panic!("expected AssistantMessage, got {other:?}"),
+        }
+        assert_eq!(result.0.finish_reason, FinishReason::Stop);
+    }
+
+    #[tokio::test]
+    async fn call_model_broken_args_with_finish_and_cancel_is_non_retryable() {
+        let model = CutModel::new(vec![
+            partial_tool_call(),
+            finish(FinishReason::ToolCalls),
+            Step::Cancel,
+        ]);
+        assert_non_retryable(run_call_model(model, CancellationToken::new()).await);
+    }
+
+    #[tokio::test]
+    async fn call_model_error_without_cancel_is_non_retryable() {
+        let model = CutModel::new(vec![Step::Fail(ModelError::Transport("boom".to_owned()))]);
+        assert_non_retryable(run_call_model(model, CancellationToken::new()).await);
     }
 
     // ---- invoke_tool_inner ----------------------------------------------
