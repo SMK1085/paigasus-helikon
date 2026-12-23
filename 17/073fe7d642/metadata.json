@@ -1,0 +1,51 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "17073fe7d642",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1024-slow-runner-tests",
+  "checkpoints_count": 10,
+  "files_touched": [
+    "crates/paigasus-helikon-core/tests/allow_scan_differential.rs",
+    "crates/paigasus-helikon-core/tests/common/shell_run.rs",
+    "crates/paigasus-helikon-core/tests/shell_option_differential.rs",
+    "crates/paigasus-helikon-tools/tests/forkd_backend.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/17/073fe7d642/0/metadata.json",
+      "transcript": "/17/073fe7d642/0/full.jsonl",
+      "compact_transcript": "/17/073fe7d642/0/transcript.jsonl",
+      "content_hash": "/17/073fe7d642/0/content_hash.txt",
+      "prompt": "/17/073fe7d642/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 84,
+    "cache_creation_tokens": 527566,
+    "cache_read_tokens": 9009628,
+    "output_tokens": 29826,
+    "api_call_count": 40,
+    "subagent_tokens": {
+      "input_tokens": 82,
+      "cache_creation_tokens": 937059,
+      "cache_read_tokens": 6078389,
+      "output_tokens": 61415,
+      "api_call_count": 38
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 323,
+    "layers": {
+      "betterleaks": 3,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 6,
+      "credentialed_uri": 0,
+      "entropy": 314,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
