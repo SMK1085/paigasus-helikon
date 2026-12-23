@@ -46,7 +46,7 @@ use temporalio_common::protos::temporal::api::common::v1::RetryPolicy;
 use temporalio_macros::{workflow, workflow_methods};
 use temporalio_sdk::{ActivityExecutionError, ActivityOptions, WorkflowContext, WorkflowResult};
 
-use crate::activities::AgentActivities;
+use crate::activities::{AgentActivities, TOOL_CALL_INTERRUPTED_TYPE};
 use crate::activity_input::{CallModelArgs, InvokeToolArgs, RenderInstructionsArgs};
 use crate::driver::{AgentPlan, DriverEffect, DurableDriver};
 use crate::error::ErrorKindPayload;
@@ -168,7 +168,7 @@ pub(crate) fn build_activity_config(
         ),
         tool_activity_spec: activity_spec(
             timeouts.tool,
-            to_proto_retry_policy(tool_retry),
+            tool_retry_policy(tool_retry),
             heartbeat_timeout,
         ),
     }
@@ -186,6 +186,28 @@ fn activity_spec(
         retry_policy,
         heartbeat_timeout,
     }
+}
+
+/// The retry policy of the tool activity.
+///
+/// If `maximum_attempts` is 1, the policy also makes a cancelled call
+/// non-retryable. The attempt limit is not sufficient. The server permits one
+/// more run for a retryable failure of a paused activity, and it does not check
+/// the limit. It does check the non-retryable types first. A paused activity
+/// gets no timeout, so only the failure that the worker reports needs this.
+fn tool_retry_policy(cfg: &RetryPolicyConfig) -> Option<RetryPolicy> {
+    let mut policy = to_proto_retry_policy(cfg)?;
+    if policy.maximum_attempts == 1
+        && !policy
+            .non_retryable_error_types
+            .iter()
+            .any(|name| name == TOOL_CALL_INTERRUPTED_TYPE)
+    {
+        policy
+            .non_retryable_error_types
+            .push(TOOL_CALL_INTERRUPTED_TYPE.to_owned());
+    }
+    Some(policy)
 }
 
 /// Convert a [`RetryPolicyConfig`] into the proto retry policy Temporal's
@@ -417,12 +439,15 @@ async fn execute_tools(
                     .await
                 {
                     Ok(outcome) => outcome,
-                    // Tool-level errors are already `Ok(ToolCallOutcome{ result:
-                    // Err(..) })`. Reaching an `Err` here means the activity
-                    // itself failed at the infra level (e.g. exhausted retries,
-                    // unregistered agent). Fold it into a tool-error outcome so
-                    // the loop stays total and the model sees a tool failure —
-                    // Task 9 validates the live crash-resume path.
+                    // Tool-level errors are usually `Ok(ToolCallOutcome{
+                    // result: Err(..) })`. An `Err` here means that the
+                    // activity failed. The cause is an infrastructure
+                    // failure (for example exhausted retries or an
+                    // unregistered agent) or a `ToolCallInterrupted` failure
+                    // with no retry left: the call was cancelled and ended
+                    // with a tool error. Fold it into a tool-error outcome
+                    // so the loop stays total and the model sees a tool
+                    // failure — Task 9 validates the live crash-resume path.
                     Err(err) => ToolCallOutcome {
                         call_id,
                         result: Err(format!(
@@ -654,5 +679,54 @@ mod tests {
             config.tool_activity_spec.to_options().heartbeat_timeout,
             None
         );
+    }
+
+    /// The retry names of the tool and the model policy, for a tool config.
+    fn tool_retry_names(tool_retry: &RetryPolicyConfig) -> (Option<Vec<String>>, Vec<String>) {
+        let model_retry = cfg(None, None, None, Some(1), Vec::new());
+        let config = build_activity_config(
+            HashMap::new(),
+            &model_retry,
+            tool_retry,
+            &ActivityTimeouts::default(),
+            None,
+        );
+        let names = |spec: &ActivitySpec| {
+            spec.to_options()
+                .retry_policy
+                .map(|policy| policy.non_retryable_error_types().to_vec())
+        };
+        (
+            names(&config.tool_activity_spec),
+            names(&config.model_activity_spec).expect("model retry policy present"),
+        )
+    }
+
+    #[test]
+    fn one_tool_attempt_makes_a_cancelled_call_non_retryable() {
+        let user = vec!["MyError".to_owned(), "ToolCallInterrupted".to_owned()];
+        let (tool, model) = tool_retry_names(&cfg(None, None, None, Some(1), user));
+        assert_eq!(
+            tool.expect("tool retry policy present"),
+            ["MyError", "ToolCallInterrupted"]
+        );
+        assert!(model.is_empty(), "got {model:?}");
+
+        let (tool, _) = tool_retry_names(&cfg(None, None, None, Some(1), Vec::new()));
+        assert_eq!(
+            tool.expect("tool retry policy present"),
+            ["ToolCallInterrupted"]
+        );
+    }
+
+    #[test]
+    fn other_tool_attempt_limits_add_no_names() {
+        for attempts in [0, 2] {
+            let (tool, _) = tool_retry_names(&cfg(None, None, None, Some(attempts), Vec::new()));
+            let names = tool.expect("tool retry policy present");
+            assert!(names.is_empty(), "{attempts} attempts gave {names:?}");
+        }
+        let (tool, _) = tool_retry_names(&RetryPolicyConfig::default());
+        assert!(tool.is_none(), "got {tool:?}");
     }
 }

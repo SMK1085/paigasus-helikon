@@ -78,6 +78,19 @@ pub(crate) struct DurableAgentDef<Ctx> {
 /// `RetryPolicyConfig::non_retryable_error_types`. Do not change it.
 const MODEL_CALL_INTERRUPTED_TYPE: &str = "ModelCallInterrupted";
 
+/// The application failure type of an interrupted tool call.
+///
+/// A user can put this name in
+/// `RetryPolicyConfig::non_retryable_error_types`. Do not change it.
+pub(crate) const TOOL_CALL_INTERRUPTED_TYPE: &str = "ToolCallInterrupted";
+
+/// A tool call that was cancelled and ended with an error.
+#[derive(Debug)]
+pub(crate) struct ToolCallInterrupted {
+    /// The text of the tool error.
+    pub(crate) error: String,
+}
+
 /// Why [`call_model_inner`] gave no turn.
 #[derive(Debug)]
 pub(crate) enum CallModelError {
@@ -154,24 +167,46 @@ pub(crate) async fn call_model_inner(
 }
 
 /// Execute one tool call through the shared authorize -> invoke -> redact
-/// pipeline ([`execute_tool_call`]) and return its outcome.
+/// pipeline ([`execute_tool_call`]) and classify its result.
 ///
-/// SDK-free. An unknown tool name or a denied/failed call is folded into
-/// `outcome.result`'s `Err` string per [`execute_tool_call`]'s contract —
-/// this function never panics and never returns an `Err` of its own. The
-/// `AgentEvent::PermissionDenied` event `execute_tool_call` may also produce
-/// is intentionally dropped here: v0's durable event log
-/// (`DurableRunOutcome::events`) does not carry per-tool permission events;
-/// the denial reason is already folded into the outcome's `Err` string.
+/// SDK-free.
+///
+/// | Result of the call | Run token fired | Return value |
+/// |---|---|---|
+/// | `Ok` | any | the outcome |
+/// | error | no | the outcome |
+/// | permission denied | any | the outcome |
+/// | other error | yes | [`ToolCallInterrupted`] |
+///
+/// The run token is `run_ctx.cancel()`. The tool gets a child of this token,
+/// and a tool can cancel its child itself. Thus the function does not read the
+/// child.
+///
+/// A denial counts also after a cancel. The tool did not run, so the outcome
+/// tells the model nothing false. A permission policy can see the cancel and
+/// deny because of it, and this is also safe.
+///
+/// An unknown tool name or a failed call is folded into `outcome.result`'s
+/// `Err` string per [`execute_tool_call`]'s contract. The
+/// `AgentEvent::PermissionDenied` event identifies a denial and is then
+/// dropped: v0's durable event log (`DurableRunOutcome::events`) does not carry
+/// per-tool permission events, and the denial reason is already in the
+/// outcome's `Err` string.
 pub(crate) async fn invoke_tool_inner<Ctx: Send + Sync + 'static>(
     def: &DurableAgentDef<Ctx>,
     run_ctx: &RunContext<Ctx>,
     call: ToolCallRequest,
-) -> ToolCallOutcome {
+) -> Result<ToolCallOutcome, ToolCallInterrupted> {
     let tool_ctx = run_ctx.to_tool_context();
-    execute_tool_call(&def.tools, run_ctx, &tool_ctx, &call)
-        .await
-        .0
+    let (outcome, denial) = execute_tool_call(&def.tools, run_ctx, &tool_ctx, &call).await;
+    match &outcome.result {
+        Err(error) if denial.is_none() && run_ctx.cancel().is_cancelled() => {
+            Err(ToolCallInterrupted {
+                error: error.clone(),
+            })
+        }
+        _ => Ok(outcome),
+    }
 }
 
 /// Render this agent's system-prompt text for `run_ctx`.
@@ -294,7 +329,9 @@ impl<Ctx: Send + Sync + 'static> DurableAgentRuntime for TypedRuntime<Ctx> {
     ) -> Result<ToolCallOutcome, ActivityError> {
         let def = self.resolve(agent_name)?;
         let run_ctx = self.run_context(ctx_seed, cancel)?;
-        Ok(invoke_tool_inner(&def, &run_ctx, call).await)
+        invoke_tool_inner(&def, &run_ctx, call)
+            .await
+            .map_err(tool_call_interrupted_to_activity_error)
     }
 }
 
@@ -336,12 +373,42 @@ fn call_model_error_to_activity_error(e: CallModelError) -> ActivityError {
     }
 }
 
+/// Map a [`ToolCallInterrupted`] to the failure of the `invoke_tool` activity.
+///
+/// The failure is retryable, and the retry policy of the activity decides if
+/// the tool runs again. Its category is `Benign`, as for the model call. The
+/// message contains the tool error, because the model gets the message if no
+/// retry occurs.
+fn tool_call_interrupted_to_activity_error(e: ToolCallInterrupted) -> ActivityError {
+    tracing::info!(
+        target: "paigasus::runtime_temporal::activities",
+        "tool call cancelled and ended with an error",
+    );
+    tracing::debug!(
+        target: "paigasus::runtime_temporal::activities",
+        error = %e.error,
+        "tool error after a cancel",
+    );
+    ActivityError::application(
+        ApplicationFailure::builder(anyhow::anyhow!(
+            "the tool call was cancelled and ended with an error; it can have run in part: {}",
+            e.error
+        ))
+        .type_name(TOOL_CALL_INTERRUPTED_TYPE.to_owned())
+        .category(ApplicationErrorCategory::Benign)
+        .build(),
+    )
+}
+
 /// Generic cancellation/heartbeat race, decoupled from `ActivityContext` so it
 /// is unit-testable. Polls `work` and `cancelled` before the heartbeat tick
-/// (`biased`). On cancellation it runs `on_cancel` then **awaits `work` to
-/// completion** (never drops it — no detached task leak). When
+/// (`biased`). On cancellation it runs `on_cancel` once, then **awaits `work`
+/// to completion** (never drops it — no detached task leak). When
 /// `heartbeat_interval` is `Some`, `on_heartbeat` fires each tick until `work`
-/// completes.
+/// completes, also after a cancel. Without these heartbeats, `work` that ends
+/// slowly can get a false heartbeat timeout. When an attempt reaches the
+/// `start_to_close` timeout of the activity, the server ends that attempt. This
+/// does not stop `work` on the worker.
 ///
 /// `on_heartbeat` returns a future because temporalio 0.7 made
 /// `ActivityContext::record_heartbeat` async (it performs payload conversion).
@@ -367,16 +434,18 @@ where
 {
     tokio::pin!(work, cancelled);
     let mut ticker = heartbeat_interval.map(tokio::time::interval);
+    let mut on_cancel = Some(on_cancel);
     loop {
         tokio::select! {
             biased;
             result = &mut work => return result,
-            () = &mut cancelled => {
-                // Heartbeats stop during wind-down. After a pause or a reset, a
-                // model that ends slowly can thus cause a heartbeat timeout.
-                // Still await `work` to completion so no detached task leaks.
-                on_cancel();
-                return work.await;
+            // The guard disables this branch after the first cancel. A future
+            // must not be polled again after it is complete. The loop continues,
+            // so the heartbeats continue and `work` is not dropped.
+            () = &mut cancelled, if on_cancel.is_some() => {
+                if let Some(on_cancel) = on_cancel.take() {
+                    on_cancel();
+                }
             }
             _ = async {
                 match ticker.as_mut() {
@@ -398,6 +467,9 @@ where
 /// contract) and then await `work` to completion, so callers still get a
 /// coherent result instead of a dropped future — and so this never leaks a
 /// detached task waiting on a cancellation signal that may never fire.
+/// Heartbeats continue during this wait. When an attempt reaches the
+/// `start_to_close` timeout of the activity, the server ends that attempt. This
+/// does not stop `work` on the worker.
 async fn race_with_activity_cancellation<T>(
     activity_ctx: &ActivityContext,
     cancel: CancellationToken,
@@ -1024,7 +1096,9 @@ mod tests {
             args: json!({"x": 1}),
         };
 
-        let outcome = invoke_tool_inner(&def, &run_ctx, call).await;
+        let outcome = invoke_tool_inner(&def, &run_ctx, call)
+            .await
+            .expect("no cancel occurred");
 
         assert_eq!(outcome.call_id, "c1");
         let parts = outcome.result.expect("echo tool call must succeed");
@@ -1044,13 +1118,172 @@ mod tests {
             args: json!({}),
         };
 
-        let outcome = invoke_tool_inner(&def, &run_ctx, call).await;
+        let outcome = invoke_tool_inner(&def, &run_ctx, call)
+            .await
+            .expect("no cancel occurred");
 
         assert_eq!(outcome.call_id, "c1");
         let message = outcome
             .result
             .expect_err("unknown tool must be an Err outcome, not a panic");
         assert!(message.contains("unknown tool"));
+    }
+
+    // ---- TypedRuntime::invoke_tool and a cancel --------------------------
+
+    /// A tool that fires a token inside `invoke` and then returns a set result.
+    struct CancelTool {
+        /// The token to fire. `None` fires the token of the tool call itself.
+        fire: Option<CancellationToken>,
+        result: Mutex<Option<Result<ToolOutput, ToolError>>>,
+    }
+
+    impl CancelTool {
+        fn new(fire: Option<CancellationToken>, result: Result<ToolOutput, ToolError>) -> Self {
+            Self {
+                fire,
+                result: Mutex::new(Some(result)),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Tool<()> for CancelTool {
+        fn name(&self) -> &str {
+            "canceltool"
+        }
+        fn description(&self) -> &str {
+            "fires a token and returns a set result"
+        }
+        fn schema(&self) -> &serde_json::Value {
+            static SCHEMA: OnceLock<serde_json::Value> = OnceLock::new();
+            SCHEMA.get_or_init(|| json!({ "type": "object" }))
+        }
+        async fn invoke(
+            &self,
+            ctx: &ToolContext<()>,
+            _args: serde_json::Value,
+        ) -> Result<ToolOutput, ToolError> {
+            self.fire.as_ref().unwrap_or(ctx.cancel()).cancel();
+            self.result.lock().unwrap().take().expect("one call only")
+        }
+    }
+
+    /// A tool that only returns the error `boom`.
+    struct FailTool;
+
+    #[async_trait::async_trait]
+    impl Tool<()> for FailTool {
+        fn name(&self) -> &str {
+            "canceltool"
+        }
+        fn description(&self) -> &str {
+            "returns an error"
+        }
+        fn schema(&self) -> &serde_json::Value {
+            static SCHEMA: OnceLock<serde_json::Value> = OnceLock::new();
+            SCHEMA.get_or_init(|| json!({ "type": "object" }))
+        }
+        async fn invoke(
+            &self,
+            _ctx: &ToolContext<()>,
+            _args: serde_json::Value,
+        ) -> Result<ToolOutput, ToolError> {
+            Err(boom())
+        }
+    }
+
+    fn boom() -> ToolError {
+        ToolError::Other(anyhow::anyhow!("boom"))
+    }
+
+    fn runtime_with_tool(
+        tool: Arc<dyn Tool<()>>,
+        posture: crate::worker::WorkerPosture<()>,
+    ) -> TypedRuntime<()> {
+        let def = def_with_tools(vec![tool]);
+        TypedRuntime {
+            registry: Arc::new(HashMap::from([("agent-1".to_owned(), Arc::new(def))])),
+            ctx_factory: Arc::new(|_seed| Ok(())),
+            posture,
+        }
+    }
+
+    async fn run_invoke_tool(
+        tool: impl Tool<()> + 'static,
+        posture: crate::worker::WorkerPosture<()>,
+        run_token: CancellationToken,
+    ) -> Result<ToolCallOutcome, ActivityError> {
+        let call = ToolCallRequest {
+            call_id: "c1".to_owned(),
+            name: "canceltool".to_owned(),
+            args: json!({}),
+        };
+        runtime_with_tool(Arc::new(tool), posture)
+            .invoke_tool("agent-1", call, None, run_token)
+            .await
+    }
+
+    #[tokio::test]
+    async fn invoke_tool_error_after_cancel_is_interrupted() {
+        let token = CancellationToken::new();
+        let tool = CancelTool::new(Some(token.clone()), Err(boom()));
+        let error = run_invoke_tool(tool, Default::default(), token)
+            .await
+            .expect_err("a cancelled and failed call must not be a success");
+        match error {
+            ActivityError::Application(app) => {
+                assert!(!app.is_non_retryable());
+                assert_eq!(app.type_name(), Some("ToolCallInterrupted"));
+                assert_eq!(app.category(), ApplicationErrorCategory::Benign);
+                assert_eq!(
+                    app.source_error().to_string(),
+                    "the tool call was cancelled and ended with an error; \
+                     it can have run in part: boom"
+                );
+            }
+            other => panic!("expected ActivityError::Application, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn invoke_tool_ok_after_cancel_is_the_outcome() {
+        let token = CancellationToken::new();
+        let tool = CancelTool::new(Some(token.clone()), Ok(ToolOutput::new(json!("done"))));
+        let outcome = run_invoke_tool(tool, Default::default(), token)
+            .await
+            .expect("an Ok result counts");
+        assert!(outcome.result.is_ok(), "got {:?}", outcome.result);
+    }
+
+    #[tokio::test]
+    async fn invoke_tool_error_without_cancel_is_the_outcome() {
+        let outcome = run_invoke_tool(FailTool, Default::default(), CancellationToken::new())
+            .await
+            .expect("a tool error with no cancel is an outcome");
+        assert_eq!(outcome.result.expect_err("the tool failed"), "boom");
+    }
+
+    #[tokio::test]
+    async fn invoke_tool_that_cancels_its_own_token_is_the_outcome() {
+        let tool = CancelTool::new(None, Err(boom()));
+        let outcome = run_invoke_tool(tool, Default::default(), CancellationToken::new())
+            .await
+            .expect("only the run token marks an interrupted call");
+        assert_eq!(outcome.result.expect_err("the tool failed"), "boom");
+    }
+
+    #[tokio::test]
+    async fn invoke_tool_denied_after_cancel_is_the_outcome() {
+        let token = CancellationToken::new();
+        token.cancel();
+        let posture = crate::worker::WorkerPosture::default()
+            .with_permission_mode(paigasus_helikon_core::PermissionMode::DontAsk);
+        let outcome = run_invoke_tool(FailTool, posture, token)
+            .await
+            .expect("a denial is an outcome");
+        let message = outcome.result.expect_err("the call is denied");
+        assert!(message.starts_with("permission denied"), "got {message}");
     }
 
     // ---- render_instructions_inner ---------------------------------------
@@ -1229,6 +1462,53 @@ mod tests {
             beats.load(Ordering::SeqCst) >= 1,
             "at least one heartbeat fired"
         );
+    }
+
+    #[tokio::test]
+    async fn race_loop_heartbeats_after_cancel() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::Arc as StdArc;
+        let beats = StdArc::new(AtomicU32::new(0));
+        let b2 = StdArc::clone(&beats);
+        let cancels = StdArc::new(AtomicU32::new(0));
+        let c2 = StdArc::clone(&cancels);
+        // The work ignores the cancel. It ends only after the second heartbeat,
+        // so the test does not depend on real time.
+        let second_beat = StdArc::new(tokio::sync::Notify::new());
+        let notify = StdArc::clone(&second_beat);
+        let work = async move {
+            second_beat.notified().await;
+            3u8
+        };
+        let race = race_loop(
+            work,
+            async { /* cancelled: immediately */ },
+            move || {
+                c2.fetch_add(1, Ordering::SeqCst);
+            },
+            Some(std::time::Duration::from_millis(10)),
+            move || {
+                let b2 = StdArc::clone(&b2);
+                let notify = StdArc::clone(&notify);
+                async move {
+                    if b2.fetch_add(1, Ordering::SeqCst) == 1 {
+                        notify.notify_one();
+                    }
+                }
+            },
+        );
+        // Without heartbeats after the cancel, the work never ends. The long
+        // timeout makes the test fail then, and not hang.
+        let result = tokio::time::timeout(std::time::Duration::from_secs(30), race)
+            .await
+            .expect("heartbeats continue after a cancel");
+        assert_eq!(result, 3);
+        let beats = beats.load(Ordering::SeqCst);
+        assert!(
+            beats >= 2,
+            "heartbeats continue after a cancel, got {beats}"
+        );
+        assert_eq!(cancels.load(Ordering::SeqCst), 1, "on_cancel ran once");
     }
 
     #[tokio::test]

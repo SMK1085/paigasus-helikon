@@ -168,8 +168,17 @@ Heartbeats (`.heartbeat_interval(duration)`) are opt-in on the worker builder �
 
 - **Model errors**: Non-retryable per [ADR-10](https://smk1085.github.io/paigasus-helikon/contributing/adrs.html). Wrap your model in [`RetryingModel`](https://docs.rs/paigasus-helikon-runtime-tokio/latest/paigasus_helikon_runtime_tokio/struct.RetryingModel.html) if you want model retries.
 - **Interrupted model calls**: An operator pause or reset can cancel a model call before its `Finish` event, if `heartbeat_interval` is set. The call then fails with a retryable `ModelCallInterrupted` failure, and Temporal runs it again under `model_retry_policy`. After a pause, the call runs again when the operator unpauses the activity, also with `maximum_attempts: 1`. After a reset, `maximum_attempts: 1` fails the run. If an operator resets attempt 2 or a later attempt, the server discards its result, and the heartbeat timeout ends that attempt.
-- **Tool errors**: Returned as outcomes, fed back to the model. Never fail the activity.
-- **Crash-retry**: If the activity worker crashes, Temporal retries it. Your tools must be idempotent unless you set `max_attempts: 1` to opt out of crash recovery.
+- **Tool errors**: Returned as outcomes, fed back to the model. They do not fail the activity, except after a cancel.
+- **Interrupted tool calls**: An operator pause or reset can cancel a tool call, if `heartbeat_interval` is set. If the tool then returns an error, the call fails with a retryable `ToolCallInterrupted` failure, also for a real tool error. `tool_retry_policy` controls the retry.
+  - If the tool returns `Ok` after a cancel, the model gets that result. There is one exception. If an operator resets attempt 2 or a later attempt, the server discards the result, also an `Ok` result. After the heartbeat timeout, the tool runs again, if the policy permits another attempt.
+  - A permission denial also goes to the model as usual, and it causes no retry.
+  - If the policy permits more than one attempt (the default does), each pause permits one more run of the tool.
+- **Crash-retry**: If the activity worker crashes, Temporal retries the activity. A tool can thus run twice, and its side effects can occur twice. Your tools must be idempotent, or you must permit only one attempt.
+- **One attempt for tools**: To stop a second run, set `maximum_attempts: 1` in `tool_retry_policy`. This policy applies to all tools of the worker.
+  - With one attempt, a crash does not fail the run. A cancelled call that ends with an error also does not fail the run. In these two cases, the model gets a `tool activity failed: …` result, and the run continues.
+  - A pause does not cause a second run. There are two exceptions.
+    - A tool that panics while its activity is paused can run again.
+    - A worker with an older version of this crate can schedule the call. A pause can then run it again.
 
 See the [crate docs](https://docs.rs/paigasus-helikon-runtime-temporal) (§ "Retry Semantics and Tool Idempotency").
 
