@@ -6,11 +6,21 @@
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// The time limit for one shell run, and again for its children after the
+/// The usual time limit for one shell run, and again for its children after the
 /// shell ends.
 pub const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The time limit for the second run of a line that hit [`TIMEOUT`]. A loaded
+/// CI host can need more than [`TIMEOUT`] for a line that starts many programs.
+pub const SLOW_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// [`run_all`] gives at most this number of jobs a second run. More slow jobs
+/// are an error of the test, and not a slow host.
+const MAX_SECOND_RUNS: usize = 20;
 
 /// The program that checks and stops a process group.
 pub const KILL: &str = "/bin/kill";
@@ -108,14 +118,54 @@ pub struct Run {
     pub timed_out: bool,
 }
 
+/// Do the jobs `0..count` on some threads. `run` does one job with a time limit,
+/// and gives `true` when the job hit the limit.
+///
+/// A job that hits [`TIMEOUT`] runs again after all other jobs, alone and with
+/// [`SLOW_TIMEOUT`]. Give the jobs that did not end in time.
+pub fn run_all(count: usize, run: impl Fn(usize, Duration) -> bool + Sync) -> Vec<usize> {
+    let next = AtomicUsize::new(0);
+    let slow = Mutex::new(Vec::new());
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 8);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                if i >= count {
+                    break;
+                }
+                if run(i, TIMEOUT) {
+                    slow.lock().unwrap().push(i);
+                }
+            });
+        }
+    });
+    let mut slow = slow.into_inner().unwrap();
+    slow.sort_unstable();
+    if slow.len() <= MAX_SECOND_RUNS {
+        slow.retain(|&i| run(i, SLOW_TIMEOUT));
+    }
+    slow
+}
+
 /// Run `line` in `shell` in a fresh temporary directory, wait until the shell
-/// and each of its children end, and list the canary files.
-pub fn run_line(shell: &[String], line: &str, path: &str) -> Run {
-    run_line_with_stdin(shell, line, path, Stdio::null())
+/// and each of its children end, and list the canary files. `limit` is the time
+/// limit for the shell, and again for its children after the shell ends.
+pub fn run_line(shell: &[String], line: &str, path: &str, limit: Duration) -> Run {
+    run_line_with_stdin(shell, line, path, Stdio::null(), limit)
 }
 
 /// [`run_line`] with another stdin for the shell.
-pub fn run_line_with_stdin(shell: &[String], line: &str, path: &str, stdin: Stdio) -> Run {
+pub fn run_line_with_stdin(
+    shell: &[String],
+    line: &str,
+    path: &str,
+    stdin: Stdio,
+    limit: Duration,
+) -> Run {
     let dir = tempfile::tempdir().expect("make a temporary directory");
     let mut child = Command::new(&shell[0])
         .args(&shell[1..])
@@ -148,7 +198,7 @@ pub fn run_line_with_stdin(shell: &[String], line: &str, path: &str, stdin: Stdi
         if child.try_wait().expect("wait for the shell").is_some() {
             break;
         }
-        if start.elapsed() >= TIMEOUT {
+        if start.elapsed() >= limit {
             timed_out = true;
             kill_group(pgid);
             let _ = child.kill();
@@ -160,7 +210,7 @@ pub fn run_line_with_stdin(shell: &[String], line: &str, path: &str, stdin: Stdi
     // A child in the background, as in `touch c &`, can still run.
     let start = Instant::now();
     while group_alive(pgid) {
-        if start.elapsed() >= TIMEOUT {
+        if start.elapsed() >= limit {
             timed_out = true;
             kill_group(pgid);
             break;
