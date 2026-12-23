@@ -119,6 +119,12 @@ pub(crate) async fn call_model_inner(
     // A model error is a cut turn if the token fired before `Finish`.
     let model_error = |message: String, finish_seen: bool| {
         if cancel.is_cancelled() && !finish_seen {
+            // The result does not carry the text of the error. Keep it here.
+            tracing::debug!(
+                target: "paigasus::runtime_temporal::activities",
+                error = %message,
+                "model error after a cancel; reporting the call as interrupted",
+            );
             CallModelError::Interrupted
         } else {
             CallModelError::Failed(ErrorKindPayload::Model { message })
@@ -854,9 +860,14 @@ mod tests {
         }
     }
 
-    fn assert_non_retryable(result: Result<ModelTurnResult, ActivityError>) {
+    /// Assert a non-retryable failure and give its payload.
+    fn assert_non_retryable(result: Result<ModelTurnResult, ActivityError>) -> ErrorKindPayload {
         match result.expect_err("the call must fail") {
-            ActivityError::Application(app) => assert!(app.is_non_retryable()),
+            ActivityError::Application(app) => {
+                assert!(app.is_non_retryable());
+                serde_json::from_str(&app.source_error().to_string())
+                    .expect("the message is an ErrorKindPayload")
+            }
             other => panic!("expected ActivityError::Application, got {other:?}"),
         }
     }
@@ -932,13 +943,36 @@ mod tests {
             finish(FinishReason::ToolCalls),
             Step::Cancel,
         ]);
-        assert_non_retryable(run_call_model(model, CancellationToken::new()).await);
+        let kind = assert_non_retryable(run_call_model(model, CancellationToken::new()).await);
+        assert!(
+            matches!(kind, ErrorKindPayload::Other { .. }),
+            "got {kind:?}"
+        );
     }
 
     #[tokio::test]
     async fn call_model_error_without_cancel_is_non_retryable() {
         let model = CutModel::new(vec![Step::Fail(ModelError::Transport("boom".to_owned()))]);
-        assert_non_retryable(run_call_model(model, CancellationToken::new()).await);
+        let kind = assert_non_retryable(run_call_model(model, CancellationToken::new()).await);
+        assert!(
+            matches!(&kind, ErrorKindPayload::Model { message } if message.contains("boom")),
+            "got {kind:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn call_model_stream_error_after_finish_and_cancel_is_non_retryable() {
+        let model = CutModel::new(vec![
+            text("hello"),
+            finish(FinishReason::Stop),
+            Step::Cancel,
+            Step::Fail(ModelError::Transport("boom".to_owned())),
+        ]);
+        let kind = assert_non_retryable(run_call_model(model, CancellationToken::new()).await);
+        assert!(
+            matches!(&kind, ErrorKindPayload::Model { message } if message.contains("boom")),
+            "got {kind:?}"
+        );
     }
 
     // ---- invoke_tool_inner ----------------------------------------------

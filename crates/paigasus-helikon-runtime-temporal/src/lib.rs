@@ -284,9 +284,10 @@
 //!
 //! After a pause, Temporal runs the call again when the operator unpauses the activity. This also
 //! occurs with `maximum_attempts: 1`. After a reset, `maximum_attempts: 1` fails the run. To stop
-//! the retry after a reset, add `ModelCallInterrupted` to
-//! [`worker::RetryPolicyConfig::non_retryable_error_types`]. If an operator resets attempt 2 or a
-//! later attempt, the server discards its result. The heartbeat timeout then ends that attempt.
+//! the retry, add `ModelCallInterrupted` to
+//! [`worker::RetryPolicyConfig::non_retryable_error_types`]. Then a pause or a reset of a running
+//! model call fails the run. If an operator resets attempt 2 or a later attempt, the server
+//! discards its result. The heartbeat timeout then ends that attempt.
 //!
 //! **Tool idempotency under crash-retry:** Because a crashed tool activity retries on a live
 //! worker, **tool authors must implement idempotency** if a tool call cannot safely run twice.
