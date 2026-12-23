@@ -1,6 +1,7 @@
 # SMA-1021: a cancelled tool activity must not give the model a false tool failure
 
-Status: draft, approach A selected by Sven on 2026-12-23.
+Status: draft, revised after the adversarial challenge. Sven selected approach A on
+2026-12-23.
 
 ## Intent
 
@@ -16,16 +17,25 @@ reason and the refused `ActivityError::Cancelled` is in
 
 ## New evidence
 
-- **A pause skips the attempt limit.** In server v1.32.3, `RetryActivity`
-  (`service/history/workflow/mutable_state_impl.go`) handles `ai.Paused` before it
-  computes the next attempt from `maximum_attempts`. It checks
-  `IsRetryableFailure` before both. So a retryable failure runs the tool again after
-  an unpause, also with `maximum_attempts: 1`. A non-retryable failure closes the
-  activity, also when it is paused.
-- **The activity knows its retry policy.** `ActivityInfo::retry_policy` in
-  `temporalio-sdk` 1.0.0 is `Option<RetryPolicy>`.
-- **The cancel does not cause a denial from an approval handler.** `ApprovalHandler::decide` does not
-  receive the token.
+Read in Temporal server v1.32.3 and v1.31.2 (used in CI), and in the pinned SDK.
+
+- **A pause skips the attempt limit.** `RetryActivity`
+  (`service/history/workflow/mutable_state_impl.go`) checks three things in this order:
+  is the failure retryable, is the activity paused, and does `maximum_attempts` permit
+  another attempt. So each retryable failure of a paused activity permits one more run,
+  also with `maximum_attempts: 1`.
+- **A timeout takes the same path.** A heartbeat timeout or a start-to-close timeout of
+  a paused activity also permits one more run. A crash of the worker during a pause
+  thus breaks the one-attempt opt-out today.
+- **The policy can stop both.** The first check reads
+  `non_retryable_error_types`. It accepts application failure types, and also
+  `TemporalTimeout:Heartbeat` and `TemporalTimeout:StartToClose`.
+- **Heartbeats stop after a cancel.** `race_loop` awaits the work without a heartbeat.
+  A tool that ignores the token, such as `Bash`, thus gets a heartbeat timeout if it
+  runs longer than about 2 x the interval after a pause. The server then refuses its
+  real result. Core accepts heartbeats after a cancel, and it ignores a second cancel.
+- **An approval handler cannot see the token.** A `PermissionPolicy` can, through
+  `RunContext::cancel`.
 - **The docs are wrong about one attempt.** `src/lib.rs` says that a crashed tool with
   one attempt fails the run. `execute_tools` in `src/workflow.rs` changes each activity
   failure into a tool result, `tool activity failed: …`, and the run continues.
@@ -37,24 +47,27 @@ reason and the refused `ActivityError::Cancelled` is in
 - A tool error that arrives after the token fired is never reported as a success.
 - After a pause or a reset, Temporal runs the tool call again, if the tool permits more
   than one attempt.
-- With `maximum_attempts: 1`, a pause or a reset never causes a second run of the tool
-  if its first run ended with an error after the cancel.
-- A tool call that returned `Ok` counts, also when the token fired first.
+- With `maximum_attempts: 1`, no cancelled call, heartbeat timeout or start-to-close
+  timeout causes a second run of the tool, also when the activity is paused.
+- A tool call that returned `Ok` counts, also when the token fired first and the tool
+  needed more time than the heartbeat timeout.
 - A cancel of the full workflow behaves as today.
 
 ## Non-goals
 
-- A tool that ignores the token. It runs to its end, and its result follows the rules
-  below. If it exceeds the heartbeat timeout, the server starts the usual timeout path.
 - A tool that returns `Ok` with a cut result after a cancel. The activity cannot detect
   this.
 - A reset of attempt 2 or later. The server discards its result (see SMA-1020).
-- A change to the model activity, to `core`, or to a public type.
+- A permission policy that denies because it saw the cancel. The denial counts. The tool
+  did not run, so this is safe.
+- A tool that panics while its activity is paused. A paused activity can then run again,
+  as today.
+- A change to the retry rule of the model activity, to `core`, or to a public type.
 
 ## Approaches
 
 **A. Retry, but obey the opt-out (selected).** An error after the cancel is a retryable
-failure. With `maximum_attempts: 1` it is non-retryable. Tool authors already have
+failure. With `maximum_attempts: 1` the server must not retry it. Tool authors already have
 this rule for a crash: make the tool idempotent, or permit one attempt. Cost: the side
 effects of a tool that is not idempotent can occur twice.
 
@@ -68,8 +81,9 @@ tool runs twice, but the activity completes, so a pause and a reset lose their e
 
 ### Classification
 
-`invoke_tool_inner` keeps a clone of the token. It returns
-`Result<ToolCallOutcome, ToolCallInterrupted>`, where the crate-private
+`invoke_tool_inner` reads the token of the run context, `run_ctx.cancel()`. It does not
+read the child token that the tool gets, because a tool can cancel that token itself.
+It returns `Result<ToolCallOutcome, ToolCallInterrupted>`, where the crate-private
 `ToolCallInterrupted` carries the text of the tool error.
 
 | Result of the call | Token fired | Return value |
@@ -80,8 +94,7 @@ tool runs twice, but the activity completes, so a pause and a reset lose their e
 | other error | yes | `ToolCallInterrupted` |
 
 - `execute_tool_call` gives a `PermissionDenied` event for each denial. The presence of
-  the event identifies the denial. The tool did not run, so the denial is a real
-  answer.
+  the event identifies the denial.
 - An unknown tool returns at the first poll. `race_loop` polls the work before the
   cancel, so the token cannot have fired. It needs no special case.
 - For the same reason, an error that is ready before the token fires is reported as
@@ -91,86 +104,135 @@ tool runs twice, but the activity completes, so a pause and a reset lose their e
 
 ### Mapping to Temporal
 
-The activity reads `ctx.info().retry_policy`. `single_attempt` is true if
-`maximum_attempts` is 1. The activity gives this flag to `TypedRuntime::invoke_tool`,
-which maps `ToolCallInterrupted` to an `ApplicationFailure` with:
+`TypedRuntime::invoke_tool` maps `ToolCallInterrupted` to an `ApplicationFailure` with:
 
 - the type name `ToolCallInterrupted`, from one named constant. It is documented and
   must not change, because users can put it in
   `RetryPolicyConfig::non_retryable_error_types`;
-- `non_retryable` equal to `single_attempt`;
+- `non_retryable: false`. The policy decides, as described below;
 - the category `Benign`;
-- the message `the tool call was cancelled before it gave a result, and it can have run
-  in part: <tool error>`.
+- the message `the tool call was cancelled and ended with an error; it can have run in
+  part: <tool error>`.
 
-It writes one `tracing::info!` line with an explicit `target:`.
+It writes one `tracing::info!` line with an explicit `target:`. The line does not contain
+the tool error. A `debug!` line contains it, as for the model.
 
-The tool error text is in the message because the model gets this message when no retry
-occurs. The text enters the history today too, in the outcome, so this adds no new
-exposure.
+The tool error is in the message because the model gets this message when no retry
+occurs. Today the same text enters the history in the outcome. The exposure is equal if
+the client has no payload codec. A codec encodes payloads and not failure messages. This
+crate does not support codecs yet, and model errors have the same property.
+
+### The one-attempt opt-out
+
+`build_activity_config` in `src/workflow.rs` makes the retry policy of the tool activity.
+If `maximum_attempts` is 1, it adds these names to `non_retryable_error_types`, with no
+duplicates:
+
+- `ToolCallInterrupted`
+- `TemporalTimeout:Heartbeat`
+- `TemporalTimeout:StartToClose`
+
+The server then refuses the retry before it looks at the pause. Without a pause this
+changes nothing, because one attempt permits no retry. The model policy does not change.
+
+The rejected alternative reads `ActivityInfo::retry_policy` in the activity and sets the
+non-retryable flag there. It cannot cover the timeouts, and no required CI gate can test
+it: the SDK test environment needs the `ephemeral-server` feature, which this workspace
+forbids.
+
+### Heartbeats after a cancel
+
+`race_loop` continues to send heartbeats until the work ends. It handles the cancel only
+once. `start_to_close` still limits an attempt that never ends. The model activity uses
+the same loop, so a model that ends slowly after a pause also gets no false heartbeat
+timeout.
 
 ### Result for the run
 
 | Case | `maximum_attempts` | Result |
 |---|---|---|
-| pause, then unpause | not 1 | the tool runs again |
-| pause | 1 | the activity closes at once, and the model gets the message |
-| reset of attempt 1 | not 1 | the tool runs again |
-| reset of attempt 1 | 1 | the activity closes at once, and the model gets the message |
-| any, with `ToolCallInterrupted` in `non_retryable_error_types` | any | as for 1 |
+| tool returns `Ok` after a pause or a reset | any | the result counts |
+| tool error after a pause, then unpause | not 1 | the tool runs again |
+| tool error after a pause | 1 | the activity closes, and the model gets the message |
+| tool error after a reset of attempt 1 | not 1 | the tool runs again |
+| tool error after a reset of attempt 1 | 1 | the activity closes, and the model gets the message |
+| timeout or worker crash while paused | 1 | the activity closes, and the model gets the timeout message |
 
-When the activity closes, `execute_tools` gives the model
-`tool activity failed: the tool call was cancelled …`. This code does not change. The
-run continues.
+A user who permits more than one attempt can add `ToolCallInterrupted` to
+`non_retryable_error_types`. The result is then the same as for 1, but not for a timeout.
 
-A pause uses one attempt. With `maximum_attempts: N` and N greater than 1, a pause of
-the last attempt still permits one more run. This is accepted: such a policy already
-says that the tool can run more than once.
+When the activity closes, `execute_tools` gives the model `tool activity failed: …`. This
+code does not change. The run continues.
+
+Each pause uses one attempt, and each pause permits one more run if `maximum_attempts` is
+greater than 1. This is accepted: such a policy already says that the tool can run more
+than once. A retry also runs the authorization again, so an approval handler can get the
+same question twice. A crash-retry does this today.
 
 ### Replay and mixed fleets
 
-Only the activity result changes. Workflow code, commands and payload types stay the
-same, so old histories replay and mixed fleets work.
+The activity result and the retry policy in the scheduled activity change. The replay
+check compares only the id and the type of an activity, so old histories replay. In a
+mixed fleet, an old worker can schedule the tool activity without the three names. A
+pause can then cause a second run with one attempt. This is also true for an activity
+that was scheduled before the upgrade.
 
 ## Tests
 
-**Unit tests** of `TypedRuntime::invoke_tool` with a test tool and a token. No required
-CI gate runs the live tests, so these cover each row of the classification table:
+**Unit tests** of `TypedRuntime::invoke_tool` with a test tool and a token. Its signature
+does not change, so they compile before the fix. No required CI gate runs the live
+tests, so these cover each row of the classification table:
 
 - error after the cancel: retryable, type `ToolCallInterrupted`, category `Benign`, and
-  the message contains the tool error;
-- the same with `single_attempt`: non-retryable;
+  the message contains the tool error. This test must fail before the fix;
 - `Ok` after the cancel: the outcome;
-- error with no cancel: the outcome, also with `single_attempt`;
+- error with no cancel: the outcome;
+- the tool cancels its own token and returns an error: the outcome;
 - denial after the cancel: the outcome with `permission denied`.
 
-A small pure function computes `single_attempt` from the optional policy. Its test
-covers no policy, 0, 1 and 2.
+**Unit tests** of `build_activity_config`: with 1, the tool policy has the three names
+and keeps the names of the user, with no duplicates. With no limit, 0 and 2, it adds
+nothing. The model policy never gets them.
 
-**Live tests** in `tests/temporal_live.rs`, with a tool that blocks until the cancel in
-its first call, returns an error, and returns `Ok` in each later call:
+**Unit test** of `race_loop`: heartbeats continue after the cancel, and `on_cancel` runs
+once.
+
+**Live tests** in `tests/temporal_live.rs`. The heartbeat interval is 5 s, and
+`tool_start_to_close` is 60 s, so no timeout can hide the defect. The helper `CutTurnRun`
+is generalized. It selects the pending activity by type.
+
+With a tool that waits for the cancel in its first call, returns an error, and returns
+`Ok` in each later call:
 
 - reset: the run completes, the tool ran twice, the model saw only the real result, and
-  the last failure of the tool activity has the type `ToolCallInterrupted`;
+  the last failure of the tool activity has the type `ToolCallInterrupted`. Before the
+  fix, the model request must contain the false tool failure. If it does not, stop and
+  correct the evidence;
 - pause and unpause: the same. The test reads the failure type while the activity is
   paused;
-- pause with one attempt: the tool ran once, the run completes, and the model saw the
-  cancelled message;
+- pause with one attempt: with no unpause, the run completes, the tool ran once, and the
+  model saw the cancelled message;
 - reset with one attempt: the same;
 - cancel of the full workflow during the tool call: the run ends as
-  `RunError::Cancelled`, and the tool ran once.
+  `RunError::Cancelled`, and the tool ran once. The worker stays alive until the tool
+  ends.
 
-The reset test must fail before the fix, with the false tool failure in the model
-request. If it does not, stop and correct the evidence. The helper `CutTurnRun` is
-generalized for tool activities instead of copied.
+With other tools:
+
+- pause of a tool that ignores the token and returns `Ok` 15 s later, which is after the
+  heartbeat timeout: the tool ran once, and the model saw its result;
+- pause with one attempt of a tool that never ends, with a short `tool_start_to_close`:
+  the activity closes with no unpause, and the tool ran once.
 
 ## Documentation
 
 - `src/lib.rs`: "Tool errors", "Crash-retry vs error-retry", "Tool idempotency under
   crash-retry" and "Heartbeats". Correct the claim that one attempt fails the run, and
-  the name `max_attempts` to `maximum_attempts`.
-- Rustdoc of `invoke_tool_inner` and of `tool_retry_policy`.
-- The comment in `race_loop` also applies to a tool.
+  the name `max_attempts` to `maximum_attempts`. State that a retry repeats the
+  authorization.
+- Rustdoc of `invoke_tool_inner`, `tool_retry_policy`, `race_loop` and
+  `RetryPolicyConfig::maximum_attempts`. The last one says that 1 disables retries. For
+  a paused model activity this is false.
 - The crate `README.md` ("Retry Semantics") and
   `docs/book/src/concepts/runtimes.md`: the same rule and the same corrections.
 
