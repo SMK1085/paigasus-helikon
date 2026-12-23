@@ -23,7 +23,7 @@
 - `gcloud` CLI authenticated — use `gcloud auth login`, **never paste service account
   keys into the shell or any file** (keys in the rootfs are caught by the secret scan,
   but the host shell is unguarded).
-- A Rust toolchain ≥ 1.85 with the `microvm` feature available.
+- A Rust toolchain ≥ 1.95 with the `microvm` feature available.
 
 ---
 

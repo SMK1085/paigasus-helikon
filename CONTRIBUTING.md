@@ -155,12 +155,19 @@ CI sets `PROTOC` to a path that does not exist, so a build script that calls `pr
 
 ## MSRV
 
-The workspace MSRV is **1.94** (declared in `[workspace.package].rust-version`). If a dependency raises the floor, bump `rust-version` to the version cargo demands — do **not** downgrade the dependency.
+The workspace MSRV is **1.95** (declared in `[workspace.package].rust-version`). If a dependency raises the floor, bump `rust-version` to the version cargo demands — do **not** downgrade the dependency.
 
 CI verifies MSRV two ways:
 
-1. `ci / test (… , 1.94)` matrix rows actually compile and run on 1.94.
-2. `msrv / verify` runs `cargo msrv --path crates/paigasus-helikon-core verify` to confirm the declared MSRV is truthful. (cargo-msrv has no `--workspace` flag; since every member inherits `rust-version` from `[workspace.package]`, verifying one representative crate is sufficient.)
+1. The `ci / test (… , 1.95)` matrix rows compile and test the workspace on the newest 1.95 patch release. The `fmt` job fails if the matrix value and `rust-version` differ.
+2. `msrv / verify` is a required check. It checks each workspace member with all features on exactly the declared version:
+
+   ```bash
+   cargo msrv --path crates/paigasus-helikon-core verify -- \
+     cargo check --workspace --all-features --locked
+   ```
+
+`cargo msrv` has no `--workspace` flag of its own, so the workspace check goes after `--`. `--path` supplies the declared version. The crates inherit one `rust-version`, but they have different dependencies. Thus a check of one crate does not prove the others.
 
 ## Docstring coverage
 
@@ -254,6 +261,8 @@ bash scripts/check-native-schema-sync.sh             # the two native_schema cop
 bash scripts/check-native-schema-sync-selftest.sh    # the sync check still fails on a difference (fmt runs it)
 bash scripts/check-book-sync.sh                      # the mdBook matches the workspace (fmt runs it)
 bash scripts/check-book-sync-selftest.sh             # the book check still fails on each drift form (fmt runs it)
+bash scripts/check-msrv-sync.sh                      # the ci.yml MSRV legs match rust-version (fmt runs it)
+bash scripts/check-msrv-sync-selftest.sh             # the MSRV sync check still fails on bad input (fmt runs it)
 ```
 
 The Markdown gate needs Node (>= 22); everything else in that list needs only the
@@ -270,11 +279,12 @@ rather than whitespace.
 Optionally (CI also runs this):
 
 ```bash
-cargo install cargo-msrv      # or: cargo binstall cargo-msrv
-cargo msrv --path crates/paigasus-helikon-core verify
+cargo install cargo-msrv@0.19.6 --locked
+cargo msrv --path crates/paigasus-helikon-core verify -- \
+  cargo check --workspace --all-features --locked
 ```
 
-(`cargo-msrv` has no `--workspace` flag. Since every crate's `rust-version` inherits from `[workspace.package]`, verifying one representative crate covers the whole workspace.)
+The [MSRV](#msrv) section explains this command.
 
 To exercise the OpenAI provider against the real API, set `OPENAI_API_KEY` and run `cargo test -p paigasus-helikon-providers-openai -- --ignored`. Those `--ignored` provider tests are not part of CI. The other env-gated live suites are: `.github/workflows/integration.yml` runs the Temporal integration suite (`temporal-it`, with `HELIKON_REQUIRE_TEMPORAL=1` so a missing server fails the job instead of skipping silently) and the AgentCore image size/cold-start gates (`agentcore-image`, on an arm64 runner) as signal-only, non-required jobs. See CLAUDE.md's CI section for the promotion bar.
 
@@ -337,7 +347,7 @@ settings are checked in as JSON + a POSIX `sh` apply script:
 | File | Purpose |
 | --- | --- |
 | `.github/CODEOWNERS` | Review routing — currently `* @SMK1085`. |
-| `.github/rulesets/main-protection-checks.json` | Required status checks, linear history, no force-push, no deletion. Enforced on admins (no bypass). Required contexts: `fmt`, `clippy`, `test (ubuntu-latest, stable)`, `test (macos-latest, stable)` (required because it is the only gate that compiles and runs the Seatbelt backend), `test (windows-latest, stable)` (required because it is the only gate that exercises the Windows timeout path in `paigasus-helikon-tools` — `cmd /C` process spawning and a `TerminateProcess`-based kill, which unlike the unix path has no process-group semantics and assigns a real exit code; SMA-569), `docs`, `doc-coverage`, `book-build`, `commits`, `pr-title`, `audit`, `deny`, `sessions-it` (required because it is the only gate that runs the Postgres/Redis session backends against live servers), `build-no-default-features` (required because it is the only gate that compiles both `runtime-axum` and `runtime-actix` with `--no-default-features`, catching `openapi`-feature-gating regressions, plus a `cargo tree` assertion that axum does not leak into the `runtime-actix` feature graph), `markdown-lint` (required because it is the only gate that lints the published Markdown surfaces — the mdBook, every crate README, the repo-root docs, and the runbooks — against `.markdownlint-cli2.jsonc`). |
+| `.github/rulesets/main-protection-checks.json` | Required status checks, linear history, no force-push, no deletion. Enforced on admins (no bypass). Required contexts: `fmt`, `clippy`, `test (ubuntu-latest, stable)`, `test (macos-latest, stable)` (required because it is the only gate that compiles and runs the Seatbelt backend), `test (windows-latest, stable)` (required because it is the only gate that exercises the Windows timeout path in `paigasus-helikon-tools` — `cmd /C` process spawning and a `TerminateProcess`-based kill, which unlike the unix path has no process-group semantics and assigns a real exit code; SMA-569), `docs`, `doc-coverage`, `book-build`, `commits`, `pr-title`, `audit`, `deny`, `sessions-it` (required because it is the only gate that runs the Postgres/Redis session backends against live servers), `build-no-default-features` (required because it is the only gate that compiles both `runtime-axum` and `runtime-actix` with `--no-default-features`, catching `openapi`-feature-gating regressions, plus a `cargo tree` assertion that axum does not leak into the `runtime-actix` feature graph), `markdown-lint` (required because it is the only gate that lints the published Markdown surfaces — the mdBook, every crate README, the repo-root docs, and the runbooks — against `.markdownlint-cli2.jsonc`), `verify` (the `msrv` workflow; required because it is the only gate that checks each workspace member on exactly the declared MSRV. A release PR once made that value false; SMA-849). |
 | `.github/rulesets/main-protection-reviews.json` | 1 approval, dismiss stale, CODEOWNERS review, thread resolution. Admin role bypass — solo-maintainer self-merge is intentional and will auto-engage for non-admins once a second human joins. |
 | `.github/rulesets/branch-names.json` | `creation` / `update` / `deletion` blocked on branches not under `refs/heads/feature/**`, `refs/heads/hotfix/**`, `refs/heads/release-plz-**`, `refs/heads/entire/checkpoints/**/*`, or `refs/heads/main`. `release-plz-**` lets release-plz delete its merged release branches; `entire/checkpoints/**/*` lets the Entire pre-push hook sync session checkpoints to `entire/checkpoints/v1` (SMA-780). Other `entire/` branches stay blocked. Use `**/*`, not a trailing `**`, for a branch name with more than one `/` level: GitHub matches with `fnmatch` path rules, and `refs/heads/entire/**` does not match `entire/checkpoints/v1`. Enforces the *prefix* portion of the documented branch-naming convention (full regex isn't enforceable on user-owned repository rulesets — `branch_name_pattern` is org-only). Bypass: dependabot (resolved at apply time) + the maintainer's private release-plz App `paigasusbot` (hardcoded ID — private Apps can't be looked up via the public `/apps/{slug}` endpoint). |
 | `scripts/apply-repo-config.sh` | Idempotent applier. Resolves bot App IDs at apply time and POST/PUTs each ruleset; sets merge methods + squash-commit format via a direct `gh api -X PATCH` call (not `gh repo edit` — its boolean toggles silently drop `=false` and it doesn't expose `--squash-merge-commit-title`). |

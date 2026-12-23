@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deadline branch. Then it ends the run with the cancel or the timeout. The
   runner still polls the agent stream first. A stream that stays ready can
   delay that branch, as before.
+- The minimum supported Rust version is now 1.95. Before, it was 1.94.
 
 ## [0.4.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-tokio-v0.4.7...paigasus-helikon-runtime-tokio-v0.4.8) - 2026-12-19
 
