@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The new function `command_match::resolve_for_allow` resolves a line for an allow check. It gives `None` when the line can run a command that the parser did not read. Otherwise it gives the same result as `resolve_all`.
+- The new function `GuardRule::privilege_escalation_defaults` gives a guard that asks before a line that runs `sudo`, `doas`, `su`, `pkexec` or `run0`. Each `RunContext` has this guard. `without_default_guards` turns it off too.
 
 ### Fixed
 
@@ -19,12 +20,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `AllowRule::bash_command` rule also does not match the zsh forms that read a value as a glob with a qualifier that runs code: `$~x`, a `zsh` with an option word before `-c` (such as `zsh -o globsubst -c …`), `setopt` and `unsetopt`.
 - An `AllowRule::bash_command` rule also does not match a shell that reads a file before its `-c` payload: a lone `-` word (`bash - -c echo`), a login shell (`bash -l -c :`, `bash --login -c :`, `sh -l -c :`) and an assignment to `ZDOTDIR` (`ZDOTDIR=. zsh -c :`).
 - An `AllowRule::bash_command` rule also does not match a line with a `zsh`, in any form, also after a wrapper such as `sudo`. zsh reads `$ZDOTDIR/.zshenv` (by default `$HOME/.zshenv`) before its payload, also when it is not interactive. An earlier command can write code into that file, for example `printf 'touch c' > ~/.zshenv; zsh -c :`.
+- The guards and the deny rules now read the commands after a comment that has a quote, as in `make # it's fine` with `rm -rf /` on the next line.
+- The guards and the deny rules now read the quotes and escapes in the value of `env -S`, as `env` does. So they match `env -S 'sh -c "rm -rf /"'`.
+- They also read a `-S` value as the `env` of uutils does (Ubuntu 26.04). That `env` removes a `\` before a newline, it ends a comment at the newline, and it does not split a nested `-S` value.
+- The guards and the deny rules now read each form of the command option of a shell, such as `bash -lc 'x'`, `sh -c -u 'x'` and `bash +c 'x'`. They also follow `ksh`, `mksh`, `ash` and `rbash`.
+- An allow rule now refuses a variable assignment that is not on a safe list, such as `PATH=. ls` or `GIT_SSH_COMMAND=x git fetch`. It also refuses an expansion before the program of a wrapper.
+- An allow rule now refuses a program that runs a command from its arguments, such as `xargs`, `find -exec` or `busybox`, many `git` forms, and an output redirect into `.git`.
+- On Windows, an allow rule now refuses a line that `cmd.exe` reads in another way than `sh`, such as `echo ' & del x & '`.
+- An allow rule now refuses `sudo` without a readable command (`sudo -s`), `unset`, and a `/dev/tcp/` or `/dev/udp/` path.
 
 ### Upgrade notes
 
-- The deny rules and the guards do not change. A deny rule for `env` still does not match `echo $(env)`.
+- An agent without an approval handler that runs `sudo`, `doas`, `su`, `pkexec` or `run0` is now denied. To run these programs without a question, and to keep the destructive guards, write `.without_default_guards().with_guard_rules(GuardRule::destructive_defaults())`. `with_guard_rules` replaces the list, so put your own guards in the same `Vec`.
+- The denial text "destructive command requires approval" is now "guarded command requires approval".
+- An allow rule and a `BashTool` allow list now refuse more lines. Examples are `echo x | xargs grep x`, `FOO=1 make`, `GIT_PAGER=cat git log` and `git config --get user.name`. An entry `sudo` has no effect.
+- On Windows, they also refuse `git diff HEAD^`, `git log --format=%h` and each line with a quote or a `\`.
+- The refusals of the allow check do not change the deny rules or the guards. A deny rule for `env` still does not match `echo $(env)`.
 - In `DontAsk` mode, a Bash line that an `AllowRule::bash_command` rule allowed before can now be denied. In the other modes, such a line now goes to the mode or to `canUseTool`.
-- The lines that now ask include `echo ${HOME:-/tmp}`, `echo $'\n'`, `cat <<EOF`, `printf '[%s]' x`, `[ -f "$x" ]`, `env FOO=1 make`, `time make` and `bash script.sh`. The plain form still matches, for example `echo "$HOME"` and `FOO=1 make`.
+- The lines that now ask include `echo ${HOME:-/tmp}`, `echo $'\n'`, `cat <<EOF`, `printf '[%s]' x`, `[ -f "$x" ]`, `env FOO=1 make`, `time make` and `bash script.sh`. The plain form still matches, for example `echo "$HOME"` (not on Windows) and `make`.
 - An allow rule for `eval`, `source`, `.`, `exec`, `time`, `trap`, a shell keyword or another word that hides a command now matches nothing.
 - Some lines that the scan reports run no other command, for example `${HOME}>f` and `echo a[1]=x`.
 - These lines also ask now: `bash -c "echo $HOME"` (use single quotes), `echo $HOME; bash -c 'echo x'`, `x='a[1]'`, `COLUMNS=80`, `exit $x` and `alias ll='ls -l'`. An allow rule for `alias`, `hash`, `repeat`, `noglob`, `emulate`, `zstyle`, `zmodload`, `autoload`, `sched`, `setopt` or `unsetopt` now matches nothing. `zsh -f -c '…'` now asks. Each line with a `zsh` now asks, also `zsh -c 'echo x'`.

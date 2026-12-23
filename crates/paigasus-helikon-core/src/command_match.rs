@@ -6,11 +6,23 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
+mod allow_rules;
+mod cmd_exe;
+mod exact_value;
+#[cfg(test)]
+mod linear_time;
+mod privilege;
+mod shell_options;
+mod split_value;
 mod unread_scan;
+mod uutils_env;
 mod wrapper_options;
 mod wrapper_walk;
 
-use wrapper_walk::last_parts;
+pub(crate) use cmd_exe::Platform;
+pub(crate) use privilege::runs_privilege_escalation;
+use shell_options::{ShellTexts, TextPlace};
+use wrapper_walk::{Names, Split, SplitValues, Walk};
 
 /// How `join_continued_lines` reads a `#`.
 #[derive(Clone, Copy, PartialEq)]
@@ -19,14 +31,23 @@ enum Comments {
     Read,
     /// A `#` is an ordinary character.
     Ignore,
+    /// As `Read`, and each comment is removed up to its newline.
+    Remove,
 }
 
 /// Remove each line continuation (a backslash and a newline) as the shells do.
 ///
 /// It borrows the input when there is nothing to remove. Single quotes keep a
 /// continuation. In a comment, only the backslash goes, so that the newline
-/// still ends the comment. The time is linear in the length of the input.
+/// still ends the comment. With [`Comments::Remove`], the whole comment goes and
+/// its newline stays. The time is linear in the length of the input.
 fn join_continued_lines(command: &str, comments: Comments) -> Cow<'_, str> {
+    join_lines(command, comments).0
+}
+
+/// Like [`join_continued_lines`]. Also gives `true` when a removed comment has a
+/// `'` or a `"`.
+fn join_lines(command: &str, comments: Comments) -> (Cow<'_, str>, bool) {
     let bytes = command.as_bytes();
     let n = bytes.len();
     let mut out: Option<String> = None;
@@ -34,6 +55,8 @@ fn join_continued_lines(command: &str, comments: Comments) -> Cow<'_, str> {
     let mut i = 0;
     let (mut in_single, mut in_double, mut in_comment) = (false, false, false);
     let mut word_start = true;
+    let mut comment_start = 0; // the `#` of the comment that is open
+    let mut removed_quote = false;
 
     // Drop `bytes[from..to]` from the result.
     let remove = |out: &mut Option<String>, copied: &mut usize, from: usize, to: usize| {
@@ -41,6 +64,12 @@ fn join_continued_lines(command: &str, comments: Comments) -> Cow<'_, str> {
             .push_str(&command[*copied..from]);
         *copied = to;
     };
+    // Drop the comment `command[from..to]` and record a quote in it.
+    let mut remove_comment =
+        |out: &mut Option<String>, copied: &mut usize, from: usize, to: usize| {
+            removed_quote |= command[from..to].contains(['\'', '"']);
+            remove(out, copied, from, to);
+        };
 
     while i < n {
         let c = bytes[i];
@@ -53,7 +82,11 @@ fn join_continued_lines(command: &str, comments: Comments) -> Cow<'_, str> {
             let next = bytes[i + 1];
             if next == b'\n' {
                 if in_comment {
-                    remove(&mut out, &mut copied, i, i + 1);
+                    if comments == Comments::Remove {
+                        remove_comment(&mut out, &mut copied, comment_start, i + 1);
+                    } else {
+                        remove(&mut out, &mut copied, i, i + 1);
+                    }
                     in_comment = false;
                     word_start = true;
                     i += 2;
@@ -69,6 +102,9 @@ fn join_continued_lines(command: &str, comments: Comments) -> Cow<'_, str> {
         }
         if in_comment {
             if c == b'\n' {
+                if comments == Comments::Remove {
+                    remove_comment(&mut out, &mut copied, comment_start, i);
+                }
                 in_comment = false;
                 word_start = true;
             }
@@ -90,7 +126,10 @@ fn join_continued_lines(command: &str, comments: Comments) -> Cow<'_, str> {
                 in_double = true;
                 word_start = false;
             }
-            b'#' if word_start && comments == Comments::Read => in_comment = true,
+            b'#' if word_start && comments != Comments::Ignore => {
+                in_comment = true;
+                comment_start = i;
+            }
             b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b'(' | b')' | b'<' | b'>' => {
                 word_start = true;
             }
@@ -98,13 +137,17 @@ fn join_continued_lines(command: &str, comments: Comments) -> Cow<'_, str> {
         }
         i += 1;
     }
-    match out {
+    if in_comment && comments == Comments::Remove {
+        remove_comment(&mut out, &mut copied, comment_start, n);
+    }
+    let joined = match out {
         Some(mut joined) => {
             joined.push_str(&command[copied..]);
             Cow::Owned(joined)
         }
         None => Cow::Borrowed(command),
-    }
+    };
+    (joined, removed_quote)
 }
 
 /// Split a compound command on shell control operators (`&&`, `||`, `;`, `|`,
@@ -274,18 +317,26 @@ pub struct ResolvedCommand {
     pub redirects: Vec<Redirect>,
 }
 
-/// Maximum `bash -c` / `sh -c` re-entry depth the matcher follows.
+/// Maximum `bash -c` / `sh -c` re-entry depth the matcher follows. It is also the
+/// maximum number of nested `env -S` values that need a new split with the quotes
+/// and escapes of `env`.
 pub const MAX_REENTRY_DEPTH: usize = 3;
 
 const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash"];
 
 /// If `cmd` invokes a known shell with a `-c <string>` argument, return the
-/// inner command string for re-parsing.
+/// inner command string for re-parsing. A line can have more command texts, as in
+/// `bash -lc 'x'`, and [`resolve_all`] follows them all.
 pub fn shell_c_payload(cmd: &ResolvedCommand) -> Option<&str> {
     if !SHELLS.contains(&cmd.program.as_str()) {
         return None;
     }
-    let mut it = cmd.args.iter();
+    c_payload(&cmd.args)
+}
+
+/// The text of the first `-c` word in `args`, the arguments of a shell.
+fn c_payload(args: &[String]) -> Option<&str> {
+    let mut it = args.iter();
     while let Some(a) = it.next() {
         if a == "-c" {
             return it.next().map(String::as_str);
@@ -303,6 +354,14 @@ pub fn shell_c_payload(cmd: &ResolvedCommand) -> Option<&str> {
 /// `bash -c` / `sh -c` re-entry up to [`MAX_REENTRY_DEPTH`]. For a deny check,
 /// use [`command_names`], which also gives the removed wrappers.
 ///
+/// The followed shells are `bash`, `sh`, `zsh`, `dash`, `ksh`, `mksh`, `ash` and
+/// `rbash`. The command text of a shell is the first word after its options, when
+/// a short option word has a `c`, as in `bash -lc 'x'`, `sh -c -u 'x'` or
+/// `bash +c 'x'`. The shells do not read all option values in the same way, so a
+/// line can have more than one possible command text. The function follows each
+/// of them. `ksh` can run its first operand as a command, also without a `c`, so
+/// `ksh 'x'` has a command text too.
+///
 /// The text after `&>file` is also read as a command, because dash has no `&>`
 /// and runs that text. So `ls &>file dir` gives the programs `ls` and `dir`. A
 /// command can appear more than once, because some text is read in two ways.
@@ -315,14 +374,27 @@ pub fn shell_c_payload(cmd: &ResolvedCommand) -> Option<&str> {
 /// nested `-S` in a value also gives entries. For example, `env -S 'sudo rm x'`
 /// gives `env`, `sudo` and `rm`.
 ///
-/// Only some entries have the arguments and the redirects. There are two groups
-/// of entries: the entries whose program is a full word, and the entries whose
-/// program is a part of a word, as in a split `-S` value or a joined option
-/// value. In each group, the first `rm`, the first `tee` and the first `dd` have
-/// them. The entry that [`resolve_command`] gives and the last entry have them
-/// too. Each other shell entry has, at most, its first `-c` word and the value
-/// of it. All other entries have no arguments and no redirects, also when the
-/// command has them.
+/// The function splits an `env -S` value in two ways: at spaces and tabs only,
+/// and with the quotes and escapes that `env` reads. When the parts differ, both
+/// splits give entries. So `env -S 'sh -c "rm x"'` gives `sh` and `rm`. In the
+/// second split, a nested `-S` value is split again, at most
+/// [`MAX_REENTRY_DEPTH`] times. A `${NAME}` in a value stays as text.
+///
+/// The `env` of uutils, as in Ubuntu 26.04, reads a `-S` value in another way: it
+/// removes a `\` before a newline, it ends a comment at the newline, and it does
+/// not split a nested `-S` value. When the words that it makes can differ, the
+/// segment gives the entries of these words too, after its other entries. The
+/// next paragraph applies to them separately.
+///
+/// Only some entries have the arguments and the redirects. There are three
+/// groups of entries: the entries whose program is a full word, the entries
+/// whose program is a part of a word, as in a split `-S` value or a joined
+/// option value, and the entries that only the second split of a `-S` value
+/// gives. In each group, the first `rm`, the first `tee` and the first `dd` have
+/// them. The entry that [`resolve_command`] gives, the last entry of the third
+/// group and the last entry of the other two groups have them too. Each other
+/// shell entry has, at most, its first `-c` word and the value of it. All other
+/// entries have no arguments and no redirects, also when the command has them.
 pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
     resolve_all_for_guard(command)
         .into_iter()
@@ -342,6 +414,61 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 /// integer variables, such as `SECONDS`, and the argument of `exit` or `shift`
 /// as arithmetic. When the line has one of these forms,
 /// or when a shell `-c` payload has one, the function gives `None`.
+///
+/// It gives `None` for a line that sets a variable, as in `PATH=. ls` or `X=1`,
+/// because a variable can change the program that runs. Only some names are
+/// safe: `LANG`, most `LC_*` names, `TZ`, `CI`, `RUST_LOG`, `RUST_BACKTRACE`
+/// and some names for colors and for Python output. An argument such as `CC=gcc`
+/// in `make CC=gcc` sets no variable of the shell. Some assignments to a safe name
+/// also give `None`:
+///
+/// - `NAME+=value`;
+/// - a value with a blank, as in `RUST_LOG='a b' ls`;
+/// - a locale value (`LANG`, `LC_*`) with a `/`, `$` or `~`;
+/// - a word after a wrapper, or a word with a quote in its name, when it has a
+///   `/`, `~`, `$`, `*`, `?`, `[` or `{`. The system can run such a word as a
+///   program. So `sudo TZ=Europe/Berlin date` gives `None`, and
+///   `TZ=Europe/Berlin date` does not;
+/// - a word in the place of the duration of `timeout`, as in `timeout TZ=UTC ls`.
+///
+/// The function also gives `None` when the shell can expand a word between a
+/// wrapper and its program, because the expansion can give another program. For
+/// example, `nice -n {5,x} ls` runs `x`. This applies to a `$` or a backtick
+/// outside single quotes, a glob without quotes, and a `{` without quotes with a
+/// `,` or a `..` after it in the same word. Quotes around the `,` or the `..` do
+/// not change this, so `nice -n {'a,b'} ls` gives `None`. A `{x}`, as in
+/// `@{u}..`, is no brace when the word has no other `}` after it. So
+/// `timeout "$T" ls` gives `None`, and `timeout 5 ls *.rs` does not. It also
+/// gives `None` for a `<5-6>` or `<->` before the end of the program, because
+/// zsh reads it as a glob, as in `<5-6> x ls`.
+///
+/// It gives `None` for a program that runs a command from its arguments, such as
+/// `xargs`, `watch`, `ssh`, `su`, `busybox`, or a shell other than `bash`, `sh`
+/// and `dash`. For three programs, only some lines give `None`:
+///
+/// - `find`: a word with `-exec` or `-ok`, or a `-fprint…` or `-fls` word;
+/// - `fd`: a `--exec…` word, or a short option with `x` or `X`;
+/// - `git`: a global option or a subcommand that is not on a list, such as `-c`,
+///   `config` or an alias, an option that names a program, such as
+///   `--upload-pack` or `git rebase -x`, a merge strategy that `git` does not
+///   have, `--output`, `--git-dir`, `--work-tree`, `--separate-git-dir`, `--bare`,
+///   `init` or `clone` with `--mirror`, and a word that names a path with a
+///   `.git` component.
+///
+/// For these three, a segment from which the shell can make an option, such as
+/// `git add *.rs` or `find . $x`, also gives `None`.
+///
+/// An output redirect into a path with a `.git` component gives `None` too, for
+/// each program. The function checks no other redirect target.
+///
+/// It gives `None` when `sudo` or `doas` is itself a program of the line, as in
+/// `sudo -s`, `sudo -i`, `sudo -e f` or `sudo` alone, because there is no
+/// command that the check can read. As a wrapper, as in `sudo rm x`, it is not
+/// such a program.
+///
+/// It also gives `None` for a line with the program `unset`, and for a line
+/// whose text, without quote characters, has `/dev/tcp/` or `/dev/udp/`. Each of
+/// them can make `bash -c` read a startup file.
 ///
 /// The function also gives `None` for a shell (`bash`, `sh`, `dash` or `zsh`)
 /// that has no `-c` payload, because the shell then reads a script file or
@@ -364,12 +491,83 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 /// payload, also when it is not interactive. The parser does not read that
 /// file, so an earlier command can write code into it.
 ///
+/// On Windows, the backend runs `cmd /C`, and `cmd.exe` reads a line in another
+/// way than sh. So on Windows the function also gives `None`:
+///
+/// - for a line with `'`, `"`, `\`, `^`, `%`, `!` or `;`, with U+00A0, or with
+///   a control character other than the tab, such as a newline. For example,
+///   `git commit -m "x"` and `type src\a.rs` give `None`;
+/// - for a line with an assignment word, also for a safe name, as in
+///   `CI=1 echo y`, because `cmd.exe` ends a command name at `=`;
+/// - for the programs `cmd`, `start`, `call`, `if`, `for`, `forfiles`,
+///   `powershell`, `pwsh`, `wmic`, `wsl`, `runas`, `schtasks` and `conhost`;
+/// - for the programs `set`, `setx` and `path`, which change a variable;
+/// - for a line with `>|` or `<>`, or with a `>&` or `<&` that is not followed
+///   by one digit and then a blank, `&`, `|`, `<`, `>` or the end. `2>&1` is
+///   permitted;
+/// - for a redirect target with a `,` or a `=`, as in `>f,del x`;
+/// - for a `.git` component in another spelling, in a redirect or in a word of
+///   `git`, such as `.git./x`, `git~1/x` or `.git::$INDEX_ALLOCATION/x`.
+///
+/// On Windows, the function compares a program name without its path, without
+/// case and without `.exe`, `.cmd`, `.bat` or `.com`. So `Git.exe -c a=b log`
+/// gives `None`. It also gives `None` for a shell or a wrapper that is written
+/// in such another way, such as `bash.exe` or `NICE`. The rules use the platform
+/// for which the crate is compiled, not the platform of a custom backend.
+///
+/// # Limits
+///
+/// The function is not a sandbox. These lines give `Some`, or another result
+/// that a caller does not expect:
+///
+/// - `git` runs hooks and reads the repository configuration. A repository that
+///   somebody prepared in files or with a symbolic link can run a program
+///   through a permitted `git` line. Treat a rule for `git` as a rule for any
+///   program.
+/// - The `.git` rule does not read the zsh forms `>!`, `>>!`, `>>&`, `>&!` and
+///   `&>!`.
+/// - ksh makes two words from `\{,}{a}`, and the `git` rule permits it.
+/// - Other programs run a command from an option, such as `tar`, `rsync`,
+///   `sed`, `awk`, `vim`, `man`, `rg --pre`, `sort --compress-program` and
+///   `split --filter`. Interpreters and build tools run code by design.
+/// - `bash -k` reads an argument as an assignment, as in
+///   `bash -k -c 'ls PATH=.'`.
+/// - The check of `/dev/tcp/` does not find a path that an expansion makes, as
+///   in `bash -c 'cat < /dev/tc$p/h/1'` or `/dev/t{c..c}p/`.
+/// - bash 5.3 from Homebrew can read `.bashrc` without `unset`, when its stdin
+///   is a socket or `SSH_CLIENT` is set. `BashTool` gives a null stdin and a
+///   clean environment with its host backend.
+/// - `sudo <&0 rm x` gives `None` without need.
+/// - `<&0 x` gives the program `0`, so a rule for `0` matches it.
+/// - `sudoedit` and `SUDO` are other names, so only a rule with that exact name
+///   matches them.
+/// - On Windows, `cmd.exe` looks for a program in the current directory first.
+///   It ends a command name at `,` or `/` and it removes an `@`. So the function
+///   gives the program `@cmd`, `start,x` or `cmd/c`, and only a rule with that
+///   exact name matches. NTFS can give `.git` a short name with a hash, such as
+///   `gi7eba~1`, which the function does not find.
+///
+/// The Windows rules come from documentation and reading. The Windows CI job
+/// runs a small set of lines with `cmd.exe`.
+///
 /// The function over-reports by design: it can give `None` for a line that
 /// runs no other command. A later version can report more forms. An allow
 /// check must treat `None` as "no match". For a deny check, use
 /// [`command_names`].
 pub fn resolve_for_allow(command: &str) -> Option<Vec<ResolvedCommand>> {
-    resolve_for_allow_at(command, 0)
+    resolve_for_allow_on(command, Platform::HOST)
+}
+
+/// The check of [`resolve_for_allow`] for a backend of `platform`.
+pub(crate) fn resolve_for_allow_on(
+    command: &str,
+    platform: Platform,
+) -> Option<Vec<ResolvedCommand>> {
+    // The full line is read once. Each payload is a part of it.
+    if cmd_exe::reads_the_text_in_another_way(command, platform) {
+        return None;
+    }
+    resolve_for_allow_at(command, 0, platform)
 }
 
 /// Programs that can read a word as a variable name or as arithmetic without a
@@ -470,8 +668,15 @@ fn takes_v_name(program: &str) -> bool {
 }
 
 /// The check of [`resolve_for_allow`] for `text` at shell `-c` nesting `depth`.
-fn resolve_for_allow_at(text: &str, depth: usize) -> Option<Vec<ResolvedCommand>> {
-    if depth > MAX_REENTRY_DEPTH || unread_scan::has_unread_form(text) {
+fn resolve_for_allow_at(
+    text: &str,
+    depth: usize,
+    platform: Platform,
+) -> Option<Vec<ResolvedCommand>> {
+    if depth > MAX_REENTRY_DEPTH
+        || unread_scan::has_unread_form(text)
+        || allow_rules::refuses(text, platform)
+    {
         return None;
     }
     // The text rules read the text both as it is and with each line
@@ -499,12 +704,14 @@ fn resolve_for_allow_at(text: &str, depth: usize) -> Option<Vec<ResolvedCommand>
     let mut subscript_hit: [Option<bool>; 2] = [None; 2];
     for cmd in &cmds {
         let program = cmd.program.as_str();
-        if NAME_READERS.contains(&program) {
+        let name = platform.program(program);
+        let name = name.as_ref();
+        if NAME_READERS.contains(&name) {
             return None;
         }
-        if SUBSCRIPT_READERS.contains(&program) || ARITHMETIC_READERS.contains(&program) {
-            let slot = &mut subscript_hit[usize::from(takes_v_name(program))];
-            if *slot.get_or_insert_with(|| texts.iter().any(|t| subscript_reader_hit(program, t))) {
+        if SUBSCRIPT_READERS.contains(&name) || ARITHMETIC_READERS.contains(&name) {
+            let slot = &mut subscript_hit[usize::from(takes_v_name(name))];
+            if *slot.get_or_insert_with(|| texts.iter().any(|t| subscript_reader_hit(name, t))) {
                 return None;
             }
         }
@@ -528,24 +735,21 @@ fn resolve_for_allow_at(text: &str, depth: usize) -> Option<Vec<ResolvedCommand>
             }
         }
     }
-    // A path such as `/bin/bash` or `/usr/bin/time` is the same program, but
-    // `resolve_all` does not follow the payload of a path shell. zsh reads
-    // `$ZDOTDIR/.zshenv` (by default `$HOME/.zshenv`) before each payload,
-    // also in a non-interactive run, so each zsh is a hit.
-    if command_names(text).iter().any(|n| {
-        let base = n.rsplit('/').next().unwrap_or(n);
-        base == "zsh"
-            || COMMAND_HIDERS.contains(&n.as_str())
-            || (n.contains('/') && (SHELLS.contains(&base) || COMMAND_HIDERS.contains(&base)))
-    }) {
+    if command_names(text)
+        .iter()
+        .any(|n| cmd_exe::hides_a_command(n, platform))
+    {
         return None;
     }
     // `resolve_all` follows payloads only to `MAX_REENTRY_DEPTH`, so check each
     // payload again with its own depth. A payload can appear more than once.
+    // [`allow_rules::refuses`] also follows each payload, with the same
+    // platform. So for the platform, each of the two is a second check for the
+    // other, and a test can only find the loss of both.
     let mut checked = HashSet::new();
     for payload in cmds.iter().filter_map(shell_c_payload) {
         if checked.insert(payload) {
-            resolve_for_allow_at(payload, depth + 1)?;
+            resolve_for_allow_at(payload, depth + 1, platform)?;
         }
     }
     Some(cmds)
@@ -741,8 +945,44 @@ pub(crate) struct GuardCommand {
     /// More argument candidates for the guards only, in the form of
     /// `arg_candidates`. They are not in `command.args`. The first `rm`, `tee`
     /// or `dd` reading of a segment gets the parts of each later split value
-    /// that gives the same program. See [`resolve_readings`].
+    /// that gives the same program. The readings of the exact split of a value
+    /// have their own first reading. See [`resolve_readings`].
     pub(crate) extra_candidates: Vec<Vec<String>>,
+    /// The possible command texts of a shell after its options. They are not in
+    /// `command.args`, because the allow check reads those. The text of an exact
+    /// `-c` word comes from [`shell_c_payload`]. Shells of one segment can share
+    /// a text, and then only the first of them has it.
+    shell_texts: Vec<String>,
+    /// The index of the program in the words of the segment without the redirect
+    /// targets, as in [`SegmentReading::words`]. `None` when the program is a part
+    /// of a word, or when there is no program. Only the allow check reads it, so a
+    /// wrapper that [`Names::Base`] finds in a path has `None`.
+    word: Option<usize>,
+}
+
+/// One segment, or one dash part, of one reading of the text.
+struct SegmentReading<'t> {
+    /// The source text.
+    text: &'t str,
+    /// The words without quotes. Empty words stay. Redirect targets are not there.
+    words: Vec<String>,
+    /// The assignment words before the program, also after a wrapper. For an
+    /// assignment in an `env -S` value, it is the word that holds the value.
+    assignments: Vec<String>,
+    /// The items of `assignments` that the system can run as a program: a word
+    /// with a quote or a `\` before its value, and each word after a wrapper,
+    /// because only `env` and `sudo` read an assignment.
+    program_like: Vec<String>,
+    /// The source text of each word from the first wrapper to the last program.
+    /// The two are not in the list, and redirect targets are not there. When no
+    /// program comes after the last wrapper, the list has all the words after the
+    /// first wrapper. When a program is a part of a word, the only item is the
+    /// text of the segment.
+    wrapper_words: Vec<&'t str>,
+    /// The end of the last program in `text`. It is the end of `text` in the cases
+    /// where `wrapper_words` has all the words, and when there is no program.
+    program_end: usize,
+    entries: Vec<GuardCommand>,
 }
 
 /// The program names that a deny rule must check: for each sub-command, the
@@ -785,49 +1025,155 @@ pub(crate) fn resolve_all_for_guard(command: &str) -> Vec<GuardCommand> {
     out
 }
 
-fn resolve_into(command: &str, depth: usize, out: &mut Vec<GuardCommand>) {
-    // The comment rule is a guess, so read the text both ways when they differ.
-    let read = join_continued_lines(command, Comments::Read);
+/// The texts that [`resolve_into`] reads for `command`. Equal texts are there
+/// once.
+///
+/// The comment rule is a guess, so there is more than one reading. The first
+/// text reads comments, and the second reads `#` as an ordinary character. The
+/// third text has no comments. It is there only when a removed comment has a
+/// quote, because only then can a comment change how the next lines are read.
+fn readings(command: &str) -> Vec<Cow<'_, str>> {
+    let mut texts = vec![join_continued_lines(command, Comments::Read)];
     let ignore = join_continued_lines(command, Comments::Ignore);
-    resolve_joined(&read, depth, out);
-    if ignore != read {
-        resolve_joined(&ignore, depth, out);
+    if ignore != texts[0] {
+        texts.push(ignore);
+    }
+    let (bare, removed_quote) = join_lines(command, Comments::Remove);
+    if removed_quote && !texts.contains(&bare) {
+        texts.push(bare);
+    }
+    texts
+}
+
+/// Give `visit` each segment and each dash part of each reading of `command`.
+/// The parts of a segment with an `&>` come after the segment. The command texts
+/// of a shell are not read here.
+///
+/// [`split_operators`] ends a segment at the `&` of a `<&`, so the next segment
+/// starts with the descriptor, as `0 ls` in `<&0 ls`. The shell runs the words
+/// after the descriptor, so they are one more segment.
+fn segment_readings(command: &str, visit: &mut dyn FnMut(&SegmentReading<'_>)) {
+    for text in readings(command) {
+        let mut after_copied_input = false;
+        for segment in split_operators(&text) {
+            let after = after_copied_input
+                .then(|| after_descriptor(segment))
+                .filter(|rest| !rest.is_empty());
+            for segment in std::iter::once(segment).chain(after) {
+                visit(&segment_reading(segment));
+                if segment.contains("&>") {
+                    for (_, part) in dash_texts(segment) {
+                        visit(&segment_reading(part));
+                    }
+                }
+            }
+            after_copied_input = segment.ends_with('<');
+        }
     }
 }
 
-fn resolve_joined(command: &str, depth: usize, out: &mut Vec<GuardCommand>) {
-    for seg in split_operators(command) {
-        // The `bash -c` texts that this segment followed. A line with many
-        // readings can give the same text many times.
-        let mut followed = HashSet::new();
-        for cmd in resolve_segment(seg) {
-            push_command(cmd, depth, &mut followed, out);
-        }
-        if seg.contains("&>") {
-            resolve_dash_parts(seg, depth, &mut followed, out);
-        }
+/// `segment` without its first word. For the segment after the `&` of a `<&`,
+/// that word is the descriptor.
+fn after_descriptor(segment: &str) -> &str {
+    segment[read_word_marked(segment, 0).end..].trim_start()
+}
+
+fn segment_reading(text: &str) -> SegmentReading<'_> {
+    let read = read_segment(text, Names::Exact);
+    let before = read.words[..read.first]
+        .iter()
+        .filter(|w| !w.text.is_empty());
+    let after = read.assignments.iter().map(|&i| &read.words[i]);
+    // The shell reads an assignment only when its name and its `=` have no
+    // quotes. Then the source text starts with them.
+    let has_quoted_name = |w: &&Word| {
+        let name = w.text.split_inclusive('=').next().unwrap_or_default();
+        !text[w.start..].starts_with(name)
+    };
+    let program_like = before.clone().filter(has_quoted_name).chain(after.clone());
+    let texts = |w: &Word| w.text.clone();
+    let (wrapper_words, program_end) = before_program(text, &read);
+    SegmentReading {
+        text,
+        assignments: before.clone().chain(after.clone()).map(texts).collect(),
+        program_like: program_like.map(texts).collect(),
+        words: read.words.iter().map(texts).collect(),
+        wrapper_words,
+        program_end,
+        entries: read.entries,
     }
 }
 
-/// Add `cmd`, and then the commands of its `bash -c` payload. A payload that is
-/// in `followed` is not followed again.
-fn push_command(
-    cmd: GuardCommand,
+/// The [`SegmentReading::wrapper_words`] and the [`SegmentReading::program_end`]
+/// of `text`. `read` is the reading of `text`.
+fn before_program<'t>(text: &'t str, read: &SegmentParts) -> (Vec<&'t str>, usize) {
+    let Some(first) = read.words.get(read.first) else {
+        return (Vec::new(), text.len());
+    };
+    let programs: Option<Vec<usize>> = read.entries.iter().map(|e| e.word).collect();
+    let Some(last) = programs.and_then(|p| p.into_iter().max()) else {
+        return (vec![text], text.len());
+    };
+    if !is_wrapper(&first.text) {
+        return (Vec::new(), read.words[last].end);
+    }
+    let (count, program_end) = if is_wrapper(&read.words[last].text) {
+        (read.words.len(), text.len())
+    } else {
+        (last, read.words[last].end)
+    };
+    let words = read.words[read.first + 1..count].iter();
+    (words.map(|w| &text[w.start..w.end]).collect(), program_end)
+}
+
+fn resolve_into(command: &str, depth: usize, out: &mut Vec<GuardCommand>) {
+    // The `bash -c` texts that this call followed. Many readings and many
+    // segments can give the same text.
+    let mut followed = HashSet::new();
+    for text in readings(command) {
+        resolve_joined(&text, depth, &mut followed, out);
+    }
+}
+
+fn resolve_joined(
+    command: &str,
     depth: usize,
     followed: &mut HashSet<String>,
     out: &mut Vec<GuardCommand>,
 ) {
-    let inner = if depth < MAX_REENTRY_DEPTH {
-        shell_c_payload(&cmd.command)
-            .filter(|p| !followed.contains(*p))
-            .map(str::to_owned)
-    } else {
-        None
-    };
+    for seg in split_operators(command) {
+        for cmd in resolve_segment(seg) {
+            push_command(cmd, depth, followed, out);
+        }
+        if seg.contains("&>") {
+            resolve_dash_parts(seg, depth, followed, out);
+        }
+    }
+}
+
+/// Add `cmd`, and then the commands of its command texts: first the `bash -c`
+/// payload, then the texts after the shell options. A text that is in `followed`
+/// is not followed again.
+fn push_command(
+    mut cmd: GuardCommand,
+    depth: usize,
+    followed: &mut HashSet<String>,
+    out: &mut Vec<GuardCommand>,
+) {
+    let texts = std::mem::take(&mut cmd.shell_texts);
+    if depth == MAX_REENTRY_DEPTH {
+        out.push(cmd);
+        return;
+    }
+    let payload = shell_c_payload(&cmd.command)
+        .filter(|p| !followed.contains(*p))
+        .map(str::to_owned);
     out.push(cmd);
-    if let Some(inner) = inner {
-        followed.insert(inner.clone());
-        resolve_into(&inner, depth + 1, out);
+    for text in payload.into_iter().chain(texts) {
+        if !followed.contains(&text) {
+            resolve_into(&text, depth + 1, out);
+            followed.insert(text);
+        }
     }
 }
 
@@ -842,27 +1188,34 @@ fn resolve_dash_parts(
     followed: &mut HashSet<String>,
     out: &mut Vec<GuardCommand>,
 ) {
+    for (is_first, text) in dash_texts(segment) {
+        for cmd in resolve_segment(text) {
+            let is_new = if is_first {
+                is_wrapper(&cmd.command.program)
+            } else {
+                cmd.has_program()
+            };
+            if is_new {
+                push_command(cmd, depth, followed, out);
+            }
+        }
+    }
+}
+
+/// The texts that dash runs as commands in `segment`, which has an `&>`: the
+/// part before the first `&>`, with `true`, and the text after each `&>`.
+fn dash_texts(segment: &str) -> Vec<(bool, &str)> {
+    let mut texts = Vec::new();
     let mut ticks = 0; // unquoted backticks in the parts before
     for (k, part) in split_on(segment, AmpRedirect::Operator)
         .into_iter()
         .enumerate()
     {
         let (words, _) = tokenize(part);
-        let cmds: Vec<GuardCommand> = if k == 0 {
-            resolve_segment(part)
-                .into_iter()
-                .filter(|c| is_wrapper(&c.command.program))
-                .collect()
-        } else {
-            dash_command(part, &words, ticks % 2 == 1)
-                .map(resolve_segment)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(GuardCommand::has_program)
-                .collect()
-        };
-        for cmd in cmds {
-            push_command(cmd, depth, followed, out);
+        if k == 0 {
+            texts.push((true, part));
+        } else if let Some(text) = dash_command(part, &words, ticks % 2 == 1) {
+            texts.push((false, text));
         }
         ticks += words
             .iter()
@@ -870,6 +1223,7 @@ fn resolve_dash_parts(
             .filter(|&&m| part.as_bytes()[m] == b'`')
             .count();
     }
+    texts
 }
 
 /// The text of `part` that dash runs as a command. `part` starts at the `>` of
@@ -939,7 +1293,10 @@ pub(crate) fn wrapper_name(word: &str) -> Option<&'static str> {
 /// or redirects, such as `>out.txt`. A segment with only wrappers gives the
 /// last wrapper.
 pub fn resolve_command(segment: &str) -> Option<ResolvedCommand> {
-    let (mut all, main) = resolve_readings(&join_continued_lines(segment, Comments::Ignore));
+    let (mut all, main) = resolve_readings(
+        &join_continued_lines(segment, Comments::Ignore),
+        Names::Exact,
+    );
     let k = main.unwrap_or(all.len().checked_sub(1)?);
     all.swap_remove(k).into_public()
 }
@@ -947,7 +1304,7 @@ pub fn resolve_command(segment: &str) -> Option<ResolvedCommand> {
 /// All the entries of one segment, one for each possible program, in source
 /// order.
 fn resolve_segment(segment: &str) -> Vec<GuardCommand> {
-    resolve_readings(segment).0
+    resolve_readings(segment, Names::Exact).0
 }
 
 /// True for a word that gives the shell its command: `-c`, or `-c` with the
@@ -956,9 +1313,50 @@ fn is_c_word(word: &str) -> bool {
     word.starts_with("-c")
 }
 
+/// The possible command texts of the shell `program`, when `words` are the words
+/// after it. Empty for a program that is not a shell.
+fn shell_texts(program: &str, words: &[Word], names: Names) -> Vec<String> {
+    let Some(shell) = names.shell(program) else {
+        return Vec::new();
+    };
+    let words: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+    ShellTexts::new(&words, None)
+        .places(shell, 0)
+        .into_iter()
+        .filter_map(|place| match place {
+            TextPlace::Here(i) => Some(words[i]),
+            // There is no table after the words.
+            TextPlace::After(_) => None,
+        })
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 /// Like [`resolve_segment`]. Also gives the index of the entry of the main
-/// reading, if there is one.
-fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
+/// reading, if there is one. `names` tells which words are a wrapper or a shell.
+fn resolve_readings(segment: &str, names: Names) -> (Vec<GuardCommand>, Option<usize>) {
+    let read = read_segment(segment, names);
+    (read.entries, read.main)
+}
+
+/// The result of [`read_segment`].
+struct SegmentParts {
+    entries: Vec<GuardCommand>,
+    /// The index of the entry of the main reading, if there is one.
+    main: Option<usize>,
+    /// The words without the redirect targets. Empty words stay.
+    words: Vec<Word>,
+    /// The index of the program or of the first wrapper in `words`. Each word
+    /// before it is an assignment or empty. Without a command word, it is the
+    /// number of words.
+    first: usize,
+    /// The indices of the assignment words after the first wrapper.
+    assignments: Vec<usize>,
+}
+
+/// Read one segment. `names` tells which words are a wrapper or a shell.
+fn read_segment(segment: &str, names: Names) -> SegmentParts {
     let (mut words, redirects) = tokenize(segment);
     let enclosed_arg = text_before_enclosing_closer(&words);
     let is_markup = looks_like_markup(segment, &words);
@@ -969,9 +1367,16 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
         .iter()
         .position(|w| !w.text.is_empty() && !is_env_assignment(&w.text));
     let Some(first) = first else {
+        let first = words.len();
         // Without a command word, only redirects can give an entry.
         if redirects.is_empty() || is_markup {
-            return (Vec::new(), None);
+            return SegmentParts {
+                entries: Vec::new(),
+                main: None,
+                words,
+                first,
+                assignments: Vec::new(),
+            };
         }
         let cmd = GuardCommand {
             command: ResolvedCommand {
@@ -983,11 +1388,20 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
             enclosed_arg: None,
             wrappers: Vec::new(),
             extra_candidates: Vec::new(),
+            shell_texts: Vec::new(),
+            word: None,
         };
-        return (vec![cmd], Some(0));
+        return SegmentParts {
+            entries: vec![cmd],
+            main: Some(0),
+            words,
+            first,
+            assignments: Vec::new(),
+        };
     };
-    let Some(wrapper) = wrapper_name(&words[first].text) else {
+    let Some(wrapper) = names.wrapper(&words[first].text) else {
         let program = words[first].text.clone();
+        let shell_texts = shell_texts(&program, &words[first + 1..], names);
         let args: Vec<&Word> = words[first + 1..]
             .iter()
             .filter(|w| !w.text.is_empty())
@@ -1005,30 +1419,75 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
             enclosed_arg,
             wrappers: Vec::new(),
             extra_candidates: Vec::new(),
+            shell_texts,
+            word: Some(first),
         };
-        return (vec![cmd], Some(0));
+        return SegmentParts {
+            entries: vec![cmd],
+            main: Some(0),
+            words,
+            first,
+            assignments: Vec::new(),
+        };
     };
     let texts: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
-    let walk = wrapper_walk::walk(&texts, first, wrapper);
+    let mut walk = wrapper_walk::walk(&texts, first, wrapper, names, SplitValues::Read);
+    let mut assignments = std::mem::take(&mut walk.assignments);
+    let (mut entries, mut main) = wrapper_entries(&words, walk, &redirects, &enclosed_arg, names);
+    // The `env` of uutils splits a `-S` value in another way. Its entries come
+    // after the others, and they never change the main reading.
+    if let Some(expanded) = uutils_env::expand(&texts, first, names) {
+        let sources: Vec<usize> = expanded.iter().map(|&(_, at)| at).collect();
+        let expanded: Vec<Word> = expanded
+            .into_iter()
+            .map(|(text, at)| words[at].with_text(text))
+            .collect();
+        let texts: Vec<&str> = expanded.iter().map(|w| w.text.as_str()).collect();
+        let mut walk = wrapper_walk::walk(&texts, first, wrapper, names, SplitValues::Done);
+        assignments.extend(walk.assignments.iter().map(|&i| sources[i]));
+        assignments.sort_unstable();
+        assignments.dedup();
+        walk.assignments.clear();
+        let (more, _) = wrapper_entries(&expanded, walk, &redirects, &enclosed_arg, names);
+        main = main.or(entries.len().checked_sub(1));
+        uutils_env::add_new_entries(&mut entries, more);
+    }
+    SegmentParts {
+        entries,
+        main,
+        assignments,
+        words,
+        first,
+    }
+}
+
+/// The entries of a segment that starts with a wrapper, and the index of the
+/// entry of the main reading, if there is one. `walk` is the walk over `words`.
+fn wrapper_entries(
+    words: &[Word],
+    walk: Walk,
+    redirects: &[Redirect],
+    enclosed_arg: &Option<String>,
+    names: Names,
+) -> (Vec<GuardCommand>, Option<usize>) {
+    let texts: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
     let readings = walk.readings;
     let n = readings.len();
     // Which readings get all their arguments, the redirects and the enclosed
-    // argument. See the spec section "Linear work" of SMA-971.
+    // argument: the main reading, and for each `Split` the first `rm`, `tee` and
+    // `dd`. Also the last reading with the exact split, and the last one without
+    // it. See the spec section "Linear work" of SMA-971.
     let mut full = vec![false; n];
-    let mut first_of: [[bool; 2]; 3] = [[false; 2]; 3];
-    // The index of the first reading of each of `rm`, `tee` and `dd`.
-    let mut first_name: [Option<usize>; 3] = [None; 3];
+    let mut first_of: [[Option<usize>; 3]; 3] = [[None; 3]; 3];
     let arg_name =
         |r: &wrapper_walk::Reading| ["rm", "tee", "dd"].iter().position(|&p| p == r.program);
     for (k, r) in readings.iter().enumerate() {
         let Some(name) = arg_name(r) else {
             continue;
         };
-        first_name[name].get_or_insert(k);
-        let split = r.parts_after != 0 || texts[r.at] != r.program;
-        let seen = &mut first_of[name][usize::from(split)];
-        if !*seen {
-            *seen = true;
+        let first = &mut first_of[r.split as usize][name];
+        if first.is_none() {
+            *first = Some(k);
             full[k] = true;
         }
     }
@@ -1036,24 +1495,49 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
     if let Some(m) = main {
         full[m] = true;
     }
-    if let Some(last) = full.last_mut() {
-        *last = true;
+    for exact in [false, true] {
+        let last = readings
+            .iter()
+            .rposition(|r| (r.split == Split::Exact) == exact);
+        if let Some(last) = last {
+            full[last] = true;
+        }
     }
     // A later `rm`, `tee` or `dd` reading without all its arguments has the
     // parts after it and then `words[args_from..]`. The first reading of the
     // same name has all the words after it, so it has that suffix. It gets the
     // parts for the guards. There is one such reading for each name and word,
     // so the work stays linear.
+    //
+    // The exact split has its own first reading. A later reading there can be in
+    // a nested value, and then it also has the rest of each outer value. The
+    // readings are in source order. So when an earlier reading of the name had
+    // the parts of a value, it had all the later parts too. `has_parts` holds
+    // these values, and thus each part goes to the guards at most once.
     let mut extra: Vec<Vec<Vec<String>>> = vec![Vec::new(); n];
+    let mut has_parts: HashSet<(usize, usize)> = HashSet::new();
     for (k, r) in readings.iter().enumerate() {
         let Some(name) = arg_name(r) else {
             continue;
         };
+        let [none, blanks, exact] = first_of.map(|first| first[name]);
+        if let Some(tail) = &r.tail {
+            for (value, parts) in tail.levels() {
+                if !has_parts.insert((name, value)) || full[k] {
+                    continue;
+                }
+                if let Some(f) = exact {
+                    let parts = parts.iter().filter(|p| !p.is_empty());
+                    extra[f].extend(parts.map(|s| closer_candidates(s, &[])));
+                }
+            }
+            continue;
+        }
         if full[k] || r.parts_after == 0 {
             continue;
         }
-        if let Some(f) = first_name[name] {
-            let parts = last_parts(texts[r.at], r.parts_after);
+        if let Some(f) = none.into_iter().chain(blanks).min() {
+            let parts = r.parts(texts[r.at]);
             extra[f].extend(parts.iter().map(|s| closer_candidates(s, &[])));
         }
     }
@@ -1090,8 +1574,9 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
     // The last `-c` word that a shell reading took from the words. The
     // readings are sorted by `at`, so the next `-c` index never goes down. Many
     // shell readings can share one `-c` word. Only the first of them gets it,
-    // so a long value is copied and followed once.
-    let mut last_c: Option<usize> = None;
+    // so a long value is copied and followed once. The readings of the exact
+    // split have their own index, so they take nothing from the others.
+    let mut last_c: [Option<usize>; 2] = [None; 2];
     for (((k, r), wrappers), extra_candidates) in
         readings.into_iter().enumerate().zip(wrappers_of).zip(extra)
     {
@@ -1105,7 +1590,7 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
         let mut args: Vec<(String, Vec<String>)> = Vec::new();
         let has_redirects = full[k];
         if full[k] {
-            args.extend(last_parts(texts[r.at], r.parts_after).into_iter().map(lead));
+            args.extend(r.parts(texts[r.at]).into_iter().map(lead));
             args.extend(
                 words
                     .get(r.args_from..)
@@ -1114,9 +1599,10 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
                     .filter(|w| !w.text.is_empty())
                     .map(from_word),
             );
-        } else if SHELLS.contains(&r.program.as_str()) {
+        } else if names.is_c_shell(&r.program) {
             // Only the `-c` word and its value.
             let start = r.args_from.min(texts.len());
+            let last_c = &mut last_c[usize::from(r.split == Split::Exact)];
             let mut c_parts = r.c_parts.into_iter();
             if let Some(c) = c_parts.next() {
                 let exact = c == "-c";
@@ -1128,8 +1614,8 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
                         args.push(from_word(w));
                     }
                 }
-            } else if let Some(c) = next_c[start].filter(|&c| last_c != Some(c)) {
-                last_c = Some(c);
+            } else if let Some(c) = next_c[start].filter(|&c| r.c_in_words && *last_c != Some(c)) {
+                *last_c = Some(c);
                 args.push(from_word(&words[c]));
                 if texts[c] == "-c" {
                     if let Some(v) = next_word[c + 1] {
@@ -1139,12 +1625,14 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
             }
         }
         let (args, arg_candidates) = args.into_iter().unzip();
+        // A program that is a part of a word is not equal to the word.
+        let is_word = texts[r.at] == r.program;
         out.push(GuardCommand {
             command: ResolvedCommand {
                 program: r.program,
                 args,
                 redirects: if has_redirects {
-                    redirects.clone()
+                    redirects.to_vec()
                 } else {
                     Vec::new()
                 },
@@ -1157,6 +1645,8 @@ fn resolve_readings(segment: &str) -> (Vec<GuardCommand>, Option<usize>) {
             },
             wrappers,
             extra_candidates,
+            shell_texts: r.shell_texts,
+            word: is_word.then_some(r.at),
         });
     }
     (out, main)
@@ -1305,6 +1795,23 @@ struct Word {
     end: usize,
     mark_offsets: Vec<usize>,
     is_redirect_target: bool,
+}
+
+impl Word {
+    /// This word with the text `text`. Another text is a part of a split value,
+    /// so it has no marks.
+    fn with_text(&self, text: String) -> Word {
+        let is_same = text == self.text;
+        let marks = |marks: &Vec<usize>| if is_same { marks.clone() } else { Vec::new() };
+        Word {
+            marks: marks(&self.marks),
+            mark_offsets: marks(&self.mark_offsets),
+            text,
+            start: self.start,
+            end: self.end,
+            is_redirect_target: self.is_redirect_target,
+        }
+    }
 }
 
 /// Split a single segment into words and redirections, quote-aware.
@@ -1564,7 +2071,13 @@ fn read_word_marked(s: &str, start: usize) -> Word {
 
 #[cfg(test)]
 mod resolve_tests {
+    use super::linear_time::assert_linear;
     use super::*;
+
+    /// The result of the sh rules. The rules for `cmd.exe` have their own test.
+    fn sh_allow(command: &str) -> Option<Vec<ResolvedCommand>> {
+        resolve_for_allow_on(command, Platform::Other)
+    }
 
     fn prog(seg: &str) -> String {
         resolve_command(seg).unwrap().program
@@ -1704,6 +2217,109 @@ mod resolve_tests {
     fn empty_redirect_target_is_dropped() {
         let r = resolve_command("echo >").unwrap();
         assert!(r.redirects.is_empty());
+    }
+
+    #[test]
+    fn the_word_of_an_entry_is_the_index_of_its_program() {
+        // (segment, for each entry its program and its word)
+        type Case<'a> = (&'a str, &'a [(&'a str, Option<usize>)]);
+        let cases: &[Case] = &[
+            ("ls x", &[("ls", Some(0))]),
+            ("TZ=UTC CI=1 ls x", &[("ls", Some(2))]),
+            (">f ls x", &[("ls", Some(0))]),
+            ("TZ=UTC 2>f ls >g x", &[("ls", Some(1))]),
+            ("'' ls", &[("ls", Some(1))]),
+            ("sudo -u root ls x", &[("ls", Some(3))]),
+            ("sudo >f -u '' TZ=UTC ls x", &[("ls", Some(4))]),
+            ("timeout 5 nice -n 3 ls", &[("ls", Some(5))]),
+            (
+                "sudo -h a ls",
+                &[("sudo", Some(0)), ("a", Some(2)), ("ls", Some(3))],
+            ),
+            ("sudo -s", &[("sudo", Some(0))]),
+            ("nice 5 ls", &[("5", Some(1)), ("ls", Some(2))]),
+            (">f", &[("", None)]),
+            ("env -S 'ls x' y", &[("ls", None), ("y", Some(3))]),
+            ("env -Sls y", &[("ls", None), ("y", Some(2))]),
+        ];
+        for (segment, want) in cases {
+            let read = segment_reading(segment);
+            let got: Vec<_> = read
+                .entries
+                .iter()
+                .map(|e| (e.command.program.as_str(), e.word))
+                .collect();
+            assert_eq!(got, *want, "segment: {segment}");
+            for (program, word) in got {
+                if let Some(i) = word {
+                    assert_eq!(read.words[i], program, "segment: {segment}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wrapper_words_are_the_words_before_the_last_program() {
+        let cases: &[(&str, &[&str])] = &[
+            ("ls 'a' b", &[]),
+            ("TZ=UTC ls a", &[]),
+            ("TZ=$x nice -n '5' >$f ls *", &["-n", "'5'"]),
+            ("sudo -h a ls *", &["-h", "a"]),
+            ("timeout 5 nice ls *", &["5", "nice"]),
+            ("timeout 5 nice -n $x", &["5", "nice", "-n", "$x"]),
+            ("nice", &[]),
+            ("env -S 'ls x' $y", &["env -S 'ls x' $y"]),
+        ];
+        for (segment, want) in cases {
+            assert_eq!(segment_reading(segment).wrapper_words, *want, "{segment}");
+        }
+    }
+
+    #[test]
+    fn segment_readings_gives_each_segment_and_each_dash_part() {
+        let mut got = Vec::new();
+        segment_readings("TZ=UTC '' ls 'a b' >f; sudo CI=1 x &>g TZ=x y", &mut |s| {
+            got.push((s.text.to_owned(), s.words.clone(), s.assignments.clone()));
+        });
+        let want: &[(&str, &[&str], &[&str])] = &[
+            (
+                "TZ=UTC '' ls 'a b' >f",
+                &["TZ=UTC", "", "ls", "a b"],
+                &["TZ=UTC"],
+            ),
+            (
+                "sudo CI=1 x &>g TZ=x y",
+                &["sudo", "CI=1", "x", "TZ=x", "y"],
+                &["CI=1"],
+            ),
+            ("sudo CI=1 x", &["sudo", "CI=1", "x"], &["CI=1"]),
+            (">g TZ=x y", &["TZ=x", "y"], &["TZ=x"]),
+        ];
+        assert_eq!(got.len(), want.len());
+        let mut texts = Vec::new();
+        segment_readings("ls 3<&0 x &>f y; <&$? a", &mut |s| {
+            texts.push(s.text.to_owned())
+        });
+        assert_eq!(
+            texts,
+            [
+                "ls 3<",
+                "0 x &>f y",
+                "0 x",
+                ">f y",
+                "x &>f y",
+                "x",
+                ">f y",
+                "<",
+                "$? a",
+                "a"
+            ]
+        );
+        for ((text, words, assignments), (t, w, a)) in got.iter().zip(want) {
+            assert_eq!(text, t);
+            assert_eq!(words, w);
+            assert_eq!(assignments, a);
+        }
     }
 
     fn last_candidates(cmd: &str) -> Vec<String> {
@@ -1934,26 +2550,31 @@ mod resolve_tests {
 
     #[test]
     fn many_unclear_wrapper_words_finish_in_linear_time() {
-        let lines = [
-            format!("sudo {}rm -rf /", "--x a ".repeat(100_000)),
-            "sudo --x a ".repeat(100_000),
-            format!("nice {}", "5 ".repeat(100_000)),
-            format!("env --x {}-- rm -rf /", "-u A ".repeat(100_000)),
-            format!("sudo {}", "--x bash -c 'rm x' ".repeat(100_000)),
-            // Many shell readings share one long `-c` value.
-            format!(
-                "sudo {}-c 'rm {}'",
-                "--x bash ".repeat(100_000),
-                "a".repeat(1_000_000)
-            ),
-            format!(
-                "sudo {}-c'rm {}'",
-                "--x bash ".repeat(100_000),
-                "a".repeat(1_000_000)
-            ),
-        ];
-        for line in &lines {
-            let has_rm = line.contains("rm");
+        let lines = |n: usize| {
+            let long = "a".repeat(100 * n);
+            vec![
+                format!("sudo {}rm -rf /", "--x a ".repeat(n)),
+                "sudo --x a ".repeat(n),
+                format!("nice {}", "5 ".repeat(n)),
+                format!("env --x {}-- rm -rf /", "-u A ".repeat(n)),
+                format!("sudo {}", "--x bash -c 'rm x' ".repeat(n)),
+                // Many shell readings share one long `-c` value.
+                format!("sudo {}-c 'rm {}'", "--x bash ".repeat(n), long),
+                format!("sudo {}-c'rm {}'", "--x bash ".repeat(n), long),
+                // Many shell readings with many options. The last `-o` takes `-lc`,
+                // so the first and the last line have no command text.
+                format!("sudo {}-lc 'rm -rf /'", "--x bash -o ".repeat(n)),
+                format!("bash {}-c 'rm x'", "-o a ".repeat(n)),
+                format!("env -S '{}-lc rm'", "--x bash -o ".repeat(n)),
+                // `-oo` takes `--x` and `zsh`, so each shell has the same text.
+                format!("sudo {}a b -lc 'rm {}'", "--x zsh -oo ".repeat(n), long),
+                format!("env -S '{}a b -lc rm'", "--x zsh -oo ".repeat(n)),
+            ]
+        };
+        let n = 5_000;
+        assert_linear(n, lines, resolve_all);
+        for line in &lines(n) {
+            let has_rm = line.contains("rm") && !line.contains("bash -o -lc");
             let all = resolve_all(line);
             assert!(!all.is_empty());
             let names = command_names(line);
@@ -1983,11 +2604,100 @@ mod resolve_tests {
             .iter()
             .map(|g| g.arg_candidates.len() + g.extra_candidates.len())
             .sum();
-        assert!(total <= 6 * 100_000, "{total}");
+        // uutils `env` gives the parts of each later value to the first `rm`.
+        // This reading adds four parts for each value: two `rm` entries with
+        // about two parts each. The total is 7 for each value.
+        assert!(total <= 8 * 100_000, "{total}");
         // The public arguments have no extra parts.
         let all = resolve_all(&line);
         let first = all.iter().find(|c| c.program == "rm").unwrap();
         assert_eq!(first.args.len(), 2 * 100_000 + 1);
+    }
+
+    #[test]
+    fn many_exact_split_values_stay_linear() {
+        let lines = |n: usize| {
+            let long = "a".repeat(40 * n);
+            vec![
+                format!("env {}", "-S '\"rm\" -x' ".repeat(n)),
+                format!("env -S '{}'", "-a \"rm\" ".repeat(n)),
+                format!("env -S \"{}\"", "-S 'rm -x' ".repeat(n)),
+                format!("env -S \"{}\"", "-a rm -S '-a rm -x' ".repeat(n / 2)),
+                // Many shells share one long command text.
+                format!(
+                    "env -S \"{}-c 'rm {long}'\"",
+                    "-a sh -S '-a sh' ".repeat(n / 2)
+                ),
+                format!(
+                    "env -S \"{}\" -c 'rm {long}'",
+                    "-a sh -S '-a sh' ".repeat(n / 2)
+                ),
+                // Many shells, each with its own `-c` part.
+                format!("env -S \"{}\"", "-a sh -S '-a sh -c rm' ".repeat(n / 2)),
+                format!("env {} 'rm x'", "-S '-a \"sh\" -c' ".repeat(n)),
+                // Each `--unset` has two readings.
+                format!("env {}rm -rf /{}", "--unset ".repeat(n), " x".repeat(n)),
+                format!("env -S '{}rm -rf /'", "--unset ".repeat(n)),
+                format!("env {}", "--unset rm ".repeat(n)),
+            ]
+        };
+        let n = 5_000;
+        assert_linear(n, lines, resolve_all_for_guard);
+        for line in &lines(n) {
+            let shown = &line[..40];
+            let guard = resolve_all_for_guard(line);
+            assert!(guard.iter().any(|g| g.command.program == "rm"), "{shown:?}");
+            let total: usize = guard
+                .iter()
+                .map(|g| g.arg_candidates.len() + g.extra_candidates.len())
+                .sum();
+            assert!(total <= 12 * n, "{total} for {shown:?}");
+            let bytes: usize = guard
+                .iter()
+                .flat_map(|g| &g.command.args)
+                .map(String::len)
+                .sum();
+            assert!(bytes <= 12 * line.len(), "{bytes} bytes for {shown:?}");
+        }
+    }
+
+    #[test]
+    fn a_chain_of_joined_split_forms_stays_linear() {
+        for form in ["--S", "-S--S", "-i-S", "-S"] {
+            let lines = |n: usize| {
+                let chain = form.repeat(n);
+                vec![
+                    format!("env '{chain}rm -rf /'"),
+                    format!("env -S '{chain}rm -rf /'"),
+                    format!("env -S '{chain}rm' -rf /"),
+                    format!("env -S '\"{chain}rm -rf /\"'"),
+                ]
+            };
+            // A search for one byte in the rest of the chain is fast. So the
+            // chain must be long to show such quadratic work.
+            let n = 40_000;
+            assert_linear(n, lines, resolve_all_for_guard);
+            for line in &lines(n) {
+                let guard = resolve_all_for_guard(line);
+                assert!(guard.iter().any(|g| g.command.program == "rm"), "{form}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_later_exact_reading_gives_its_parts_to_the_first() {
+        // `b` is in the value around the second `rm`, after the first `rm`.
+        let line = r#"env -S "-a rm -S '-S \'-a rm -r\' b' c" d"#;
+        let all = resolve_all_for_guard(line);
+        let rm: Vec<_> = all.iter().filter(|g| g.command.program == "rm").collect();
+        let extra: Vec<&str> = rm
+            .iter()
+            .flat_map(|g| g.extra_candidates.iter().flatten())
+            .map(String::as_str)
+            .collect();
+        let last = all.last().unwrap();
+        assert_eq!(last.command.program, "d", "{line}");
+        assert_eq!(extra, ["-r", "b"], "{line}");
     }
 
     #[test]
@@ -2133,6 +2843,354 @@ mod resolve_tests {
     }
 
     #[test]
+    fn the_rules_for_cmd_exe() {
+        let some = |l: &str| resolve_for_allow_on(l, Platform::Windows).is_some();
+        for line in [
+            "echo ' & del x & '",
+            "echo \"a\"",
+            r"dir C:\& del x",
+            r"type src\a.rs",
+            "echo ^& del x",
+            "echo %PATH%",
+            "echo !x!",
+            "echo a\rdel x",
+            "echo a\ndel x",
+            "CI=1 echo y",
+            "TZ=UTC",
+            "cmd /c del x",
+            "CMD.EXE /c x",
+            "start x",
+            "call x",
+            "if exist x del x",
+            "for %i in (x) do del x",
+            "forfiles /c x",
+            "powershell x",
+            "pwsh x",
+            "wmic x",
+            "XARGS.EXE x",
+            "Git.exe -c a=b log",
+            // Each name of the list, also without a character of the list.
+            "start.exe x",
+            "CALL x",
+            "IF x",
+            "FOR x",
+            "forfiles.exe x",
+            "PowerShell.exe x",
+            "PWSH x",
+            "wmic.EXE x",
+            "cmd.com x",
+            "cmd.bat x",
+            "start.cmd x",
+            "echo a && cmd /c del",
+            "sudo cmd /c del",
+            // Each other rule compares the program name in the same way.
+            "SUDO -s",
+            "Sudo.exe -s",
+            "DOAS x",
+            "UNSET x",
+            "FIND.EXE . -delete -exec x",
+            "Fd.exe -x y",
+            "READ x",
+            "Declare x",
+            "PRINTF -v x y",
+            "Exit a[1]",
+            "EVAL x",
+            "eval.exe x",
+            "BASH -c x",
+            "bash.exe script",
+            "Zsh.exe -c x",
+            // A wrapper that is written in another way hides its program.
+            "NICE xargs x",
+            "Timeout.exe 5 xargs x",
+            // An assignment word at each place, and in each comment reading.
+            "timeout 5 CI=1 echo y",
+            "nice CI=1 echo y",
+            ">f CI=1 echo y",
+            "echo a && TZ=UTC",
+            "echo x #& CI=1 echo y",
+            "echo x &>f CI=1 echo y",
+            "bash -c CI=1",
+            // The character check reads the line before a comment is removed.
+            "echo x # it's",
+        ] {
+            assert!(!some(line), "{line:?}");
+        }
+        for line in [
+            "echo ok && dir",
+            "type src/a.rs",
+            "git status",
+            "echo a | sort",
+            "git.exe log",
+            "echo a=b",
+            "make CC=gcc",
+        ] {
+            assert!(some(line), "{line:?}");
+        }
+        // The same text on another host is not changed by these rules.
+        assert!(resolve_for_allow_on("echo ' & del x & '", Platform::Other).is_some());
+        assert!(resolve_for_allow_on("CI=1 echo y", Platform::Other).is_some());
+        for line in [
+            "start x",
+            "cmd /c x",
+            "SUDO -s",
+            "XARGS.EXE x",
+            "EVAL x",
+            "NICE xargs x",
+            "Git.exe -c a=b log",
+        ] {
+            assert!(
+                resolve_for_allow_on(line, Platform::Other).is_some(),
+                "{line:?}"
+            );
+        }
+    }
+
+    /// The programs that the Windows check gives for a line in which `cmd.exe`
+    /// splits words in another way than sh. Each program that `cmd.exe` runs
+    /// after a separator must be in the list, or the result must be `None`.
+    #[test]
+    fn the_programs_that_the_windows_check_gives() {
+        let programs = |l: &str| {
+            resolve_for_allow_on(l, Platform::Windows)
+                .map(|c| c.into_iter().map(|c| c.program).collect::<Vec<_>>())
+        };
+        // `cmd.exe` does not read `#` as a comment.
+        let got = programs("echo x # & del x");
+        assert!(
+            got.as_ref().is_none_or(|p| p.iter().any(|p| p == "del")),
+            "{got:?}"
+        );
+        // `,`, `;`, `=` and `@`: see the report of SMA-1003.
+        assert_eq!(
+            programs("git,-c,a=b,log"),
+            Some(vec!["git,-c,a=b,log".into()])
+        );
+        assert_eq!(programs("@del x"), Some(vec!["@del".into()]));
+        assert_eq!(programs("echo;del x"), None);
+        // A `/` that joins a switch to a name is a named limit too.
+        assert_eq!(programs("cmd/c del x"), Some(vec!["cmd/c".into()]));
+        assert_eq!(programs("start/b x"), Some(vec!["start/b".into()]));
+        assert_eq!(programs("if/i x"), Some(vec!["if/i".into()]));
+    }
+
+    /// `cmd.exe` ends a word and a redirect target at other places than sh.
+    #[test]
+    fn the_separators_of_cmd_exe() {
+        let win = |l: &str| resolve_for_allow_on(l, Platform::Windows);
+        let other = |l: &str| resolve_for_allow_on(l, Platform::Other);
+        // A delimiter ends a redirect target, and the rest is the command.
+        for line in [
+            ">f,del echo",
+            ">f=del echo x",
+            "2>f,del echo",
+            "<f,del echo",
+            "> f,del echo",
+            ">\tf,del echo",
+            ">>f,del echo",
+            "echo a & >f,calc",
+            "echo a & >f,echo x>c",
+            "echo x > a,b",
+            "echo x > a=b",
+            ">&2,del echo",
+            ">&2del echo",
+            "echo x <&0,del",
+            "echo x >&12",
+            "echo x 2>&1-",
+            ">f\u{b}del echo",
+            ">f\u{c}del echo",
+            ">f\u{a0}del echo",
+            "echo\u{a0}x",
+            "echo a\u{1}b",
+            "echo a\u{7f}",
+            "echo a\u{85}b",
+        ] {
+            assert!(win(line).is_none(), "{line:?}");
+        }
+        // `cmd.exe` reads a `)` as text when no `(` is open, so it does not end a
+        // redirect target.
+        for line in [
+            ">f),del echo",
+            ">f)=del echo x",
+            "2>f),del echo",
+            "echo a & >f),calc",
+            ">&2),del echo",
+            ">f(,del echo",
+            "(echo x 2>&1)",
+        ] {
+            assert!(win(line).is_none(), "{line:?}");
+        }
+        // A `(` at the start of a command is an unread form, on each platform.
+        for line in ["(echo x > f)", "(echo x 2>&1 )"] {
+            assert!(win(line).is_none(), "{line:?}");
+            assert!(other(line).is_none(), "{line:?}");
+        }
+        // A `)` in a redirect target with no `,` or `=` after it stays permitted.
+        for line in ["echo x >f)", "echo x >f)del", "echo x) >f"] {
+            let programs: Vec<String> = win(line)
+                .unwrap_or_else(|| panic!("must be Some: {line:?}"))
+                .into_iter()
+                .map(|c| c.program)
+                .collect();
+            assert_eq!(programs, ["echo"], "{line:?}");
+        }
+        for line in [
+            "cut -d , -f 1,2 f > out",
+            "git log --format=x > out",
+            "echo x 2>&1",
+            "echo a 2>&1 | sort",
+            "echo x >&2&echo y",
+            "echo x 2>&1>out",
+            "echo\tx >\tout",
+            "echo a,b c=d >out",
+        ] {
+            assert!(win(line).is_some(), "{line:?}");
+        }
+        for line in [">f,del echo", "echo x > a=b", ">&2,del echo", "echo\u{a0}x"] {
+            assert!(other(line).is_some(), "{line:?}");
+        }
+        // `;` is no command separator: the words after it go to the first
+        // program.
+        for line in [
+            "git fetch . ;echo --upload-pack=calc",
+            "git clone . ;echo --upload-pack=calc",
+            "git ls-remote -o ;echo --upload-pack=calc .",
+            "find . ;echo -exec del x",
+            "echo a; echo b",
+            "echo x ;",
+        ] {
+            assert!(win(line).is_none(), "{line:?}");
+            assert!(other(line).is_some(), "{line:?}");
+        }
+        // The other programs of Windows that run a command.
+        for line in [
+            "wsl x",
+            "WSL.EXE x",
+            "runas x",
+            "schtasks x",
+            "conhost x",
+            "Conhost.exe x",
+        ] {
+            assert!(win(line).is_none(), "{line:?}");
+            assert!(other(line).is_some(), "{line:?}");
+        }
+        // A part after a `:` can name `.git`, as in a path of a drive.
+        for line in ["echo x >C:.git/hooks/x", "echo x >C:.git./hooks/x"] {
+            assert!(win(line).is_none(), "{line:?}");
+            assert!(other(line).is_some(), "{line:?}");
+        }
+    }
+
+    /// The redirect check reads each part of the line once.
+    #[test]
+    fn the_redirect_check_for_cmd_exe_is_not_quadratic() {
+        let many = 200_000;
+        let lines = [
+            format!("echo x {}", ">".repeat(many)),
+            format!("echo x {}f", "> ".repeat(many)),
+            format!("echo x {}", ">          ".repeat(many / 10)),
+            format!("echo x {}", ">&1 ".repeat(many / 4)),
+            format!("echo x >{}", "f".repeat(many)),
+        ];
+        let start = std::time::Instant::now();
+        for line in &lines {
+            assert!(!cmd_exe::reads_the_text_in_another_way(
+                line,
+                Platform::Windows
+            ));
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn the_windows_spellings_of_git_dir_and_set_for_cmd_exe() {
+        let win = |l: &str| resolve_for_allow_on(l, Platform::Windows);
+        let other = |l: &str| resolve_for_allow_on(l, Platform::Other);
+        // Windows can read each of these as `.git`.
+        for line in [
+            "echo x >.git./hooks/x",
+            "echo x >.git../hooks/x",
+            "echo x >git~1/hooks/x",
+            "echo x >GIT~2/hooks/x",
+            "echo x >.git::$INDEX_ALLOCATION/hooks/x",
+            "echo x >a/.Git:s/x",
+            "echo x >>.git./x",
+            "git add .git./x",
+            "git diff --no-index a b=git~1/x",
+            "git show HEAD:.git./x",
+        ] {
+            assert!(win(line).is_none(), "{line:?}");
+        }
+        for line in [
+            "echo x >.github/x",
+            "echo x >.gitignore",
+            "echo x >x.git",
+            "echo x >git",
+            "git clone https://h/r.git",
+            "git diff HEAD~1",
+            "git status",
+        ] {
+            assert!(win(line).is_some(), "{line:?}");
+        }
+        // On another platform, the `.git` test keeps its result.
+        for line in ["echo x >.git./hooks/x", "echo x >git~1/hooks/x"] {
+            assert!(other(line).is_some(), "{line:?}");
+        }
+
+        // `set`, `setx` and `path` change a variable.
+        for line in [
+            "set",
+            "set PATH=.&& git status",
+            "SET x",
+            "setx PATH x",
+            "Setx.exe PATH x",
+            "path .&& git status",
+            "PATH x",
+            "echo a && set x",
+        ] {
+            assert!(win(line).is_none(), "{line:?}");
+        }
+        assert!(win("echo set setx path").is_some());
+        for line in ["set x", "setx PATH x", "path x"] {
+            assert!(other(line).is_some(), "{line:?}");
+        }
+
+        // The redirect forms that `cmd.exe` can read in another way.
+        for line in [
+            "echo x >&del",
+            "echo x >& del y",
+            "echo x >&-",
+            "echo x >&",
+            "echo x <&del",
+            "echo x <& 0",
+            "echo x >|del y",
+            "echo x 2>| f",
+            "cat <>f",
+            "echo x >&2 >&f",
+        ] {
+            assert!(win(line).is_none(), "{line:?}");
+        }
+        for line in ["echo x 2>&1", "echo x >&2", "cat <&0", "echo x 2>&1 | sort"] {
+            assert!(win(line).is_some(), "{line:?}");
+        }
+        for line in ["echo x >& del y", "echo x >|del y", "cat <>f"] {
+            assert!(other(line).is_some(), "{line:?}");
+        }
+        // `cmd.exe` reads `&>` as `&` and then `>`.
+        for line in ["echo x &>f del y", "echo x &>>f del y", "echo x &> f del y"] {
+            let got = win(line);
+            assert!(
+                got.as_ref()
+                    .is_none_or(|c| c.iter().any(|c| c.program == "del")),
+                "{line:?}: {got:?}"
+            );
+        }
+    }
+
+    #[test]
     fn resolve_for_allow_refuses_unread_forms() {
         for line in [
             "echo $(env)",
@@ -2164,7 +3222,7 @@ mod resolve_tests {
             "env 'BASH_FUNC_echo%%=() { env; }' bash -c echo",
             "env FOO=1 echo x",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
     }
 
@@ -2178,8 +3236,20 @@ mod resolve_tests {
             "printf '%s\\n' x",
             "bash -c 'echo x'",
         ] {
-            let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
+            let got = sh_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
             assert_eq!(got, resolve_all(line), "{line:?}");
+        }
+    }
+
+    /// The allow check must not use the new command texts of a shell.
+    #[test]
+    fn shell_option_forms_are_still_refused_for_allow() {
+        for line in [
+            "bash -c -e 'touch c'",
+            "bash -lc 'echo x'",
+            "bash +c 'echo x'",
+        ] {
+            assert!(sh_allow(line).is_none(), "{line}");
         }
     }
 
@@ -2196,14 +3266,14 @@ mod resolve_tests {
     fn resolve_for_allow_refuses_payloads_past_the_depth_limit() {
         // The scan and the program rules find nothing at any level of these
         // lines. Only the depth limit decides.
-        assert!(resolve_for_allow("bash -c 'echo x'").is_some());
-        assert!(resolve_for_allow(&nest_shell_c("echo x", 1)).is_some());
-        assert!(resolve_for_allow(&nest_shell_c("echo x", MAX_REENTRY_DEPTH)).is_some());
-        assert!(resolve_for_allow(&nest_shell_c("echo x", MAX_REENTRY_DEPTH + 1)).is_none());
-        assert!(resolve_for_allow(&nest_shell_c("echo x", 5)).is_none());
+        assert!(sh_allow("bash -c 'echo x'").is_some());
+        assert!(sh_allow(&nest_shell_c("echo x", 1)).is_some());
+        assert!(sh_allow(&nest_shell_c("echo x", MAX_REENTRY_DEPTH)).is_some());
+        assert!(sh_allow(&nest_shell_c("echo x", MAX_REENTRY_DEPTH + 1)).is_none());
+        assert!(sh_allow(&nest_shell_c("echo x", 5)).is_none());
         // A literal line, 5 deep, with quotes of different kinds.
         let five = "bash -c \"bash -c \\\"bash -c 'bash -c \\\\\\\"bash -c echo\\\\\\\"'\\\"\"";
-        assert!(resolve_for_allow(five).is_none(), "{five}");
+        assert!(sh_allow(five).is_none(), "{five}");
     }
 
     #[test]
@@ -2212,9 +3282,9 @@ mod resolve_tests {
         // payload holds `$(env)` in quotes, so only a check of that payload
         // finds it.
         let deep = nest_shell_c("echo '$(env)'", MAX_REENTRY_DEPTH + 1);
-        assert!(resolve_for_allow(&deep).is_none(), "{deep}");
+        assert!(sh_allow(&deep).is_none(), "{deep}");
         let at_limit = nest_shell_c("echo $(env)", MAX_REENTRY_DEPTH);
-        assert!(resolve_for_allow(&at_limit).is_none(), "{at_limit}");
+        assert!(sh_allow(&at_limit).is_none(), "{at_limit}");
     }
 
     #[test]
@@ -2235,7 +3305,7 @@ mod resolve_tests {
             "test -v \"$HOME\"",
             "unset $x",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
     }
 
@@ -2248,9 +3318,9 @@ mod resolve_tests {
             "sh -ec 'echo $(env)'",
             "zsh -xc 'echo $(env)'",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
-        assert!(resolve_for_allow("ls -lc x").is_some());
+        assert!(sh_allow("ls -lc x").is_some());
     }
 
     #[test]
@@ -2263,7 +3333,7 @@ mod resolve_tests {
             "bash -l\\\nc 'echo $(touch c)'",
             "sh -x\\\nc 'echo $(touch c)'",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
     }
 
@@ -2287,7 +3357,7 @@ mod resolve_tests {
             "source f",
             ". f",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
     }
 
@@ -2300,9 +3370,9 @@ mod resolve_tests {
             "bash -c -e 'touch c'",
             "bash -c +e 'touch c'",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
-        assert!(resolve_for_allow("bash -c 'echo x'").is_some());
+        assert!(sh_allow("bash -c 'echo x'").is_some());
     }
 
     #[test]
@@ -2316,7 +3386,7 @@ mod resolve_tests {
         ] {
             let line = unit.repeat(5_000);
             let start = std::time::Instant::now();
-            let _ = resolve_for_allow(&line);
+            let _ = sh_allow(&line);
             assert!(
                 start.elapsed() < std::time::Duration::from_secs(5),
                 "slow on {unit:?}"
@@ -2335,9 +3405,9 @@ mod resolve_tests {
             "/usr/bin/env x",
             "./bash -c 'echo x'",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
-        assert!(resolve_for_allow("/bin/ls x").is_some());
+        assert!(sh_allow("/bin/ls x").is_some());
     }
 
     #[test]
@@ -2370,8 +3440,10 @@ mod resolve_tests {
             "sudo -h a -h bash f -c x",
             "sudo -h a -h bash -- -c x",
             "sudo -h a -h bash -i -c x",
+            // The unknown option `-h a` also gives the program `sudo` (SMA-1015).
+            "sudo -h a -h bash -c 'echo x'",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
         for line in [
             "bash -O extglob -c 'echo x'",
@@ -2379,9 +3451,8 @@ mod resolve_tests {
             "bash +O extglob -c 'echo x'",
             "bash -e -c 'echo x'",
             "sudo bash -c 'echo x'",
-            "sudo -h a -h bash -c 'echo x'",
         ] {
-            let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
+            let got = sh_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
             assert_eq!(got, resolve_all(line), "{line:?}");
         }
     }
@@ -2406,7 +3477,7 @@ mod resolve_tests {
             "sh -c 'bash -c \"echo $X\"'",
             "sudo bash -c \"echo $X\"",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
         for line in [
             "bash -c 'echo $HOME'",
@@ -2415,7 +3486,7 @@ mod resolve_tests {
             "bash -c \"echo *\"",
             "bash -c 'echo \"$HOME\"'",
         ] {
-            let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
+            let got = sh_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
             assert_eq!(got, resolve_all(line), "{line:?}");
         }
     }
@@ -2479,10 +3550,10 @@ mod resolve_tests {
             "print -v 'a[$(touch c)]' x",
             "print -vRANDOM x",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
         for line in ["exit", "exit 1", "set -e", "print x", "shift"] {
-            let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
+            let got = sh_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
             assert_eq!(got, resolve_all(line), "{line:?}");
         }
     }
@@ -2512,13 +3583,13 @@ mod resolve_tests {
             // because `-o` takes the payload place; keep it so.
             "zsh -c -o globsubst 'echo $1' _ '/(e:touch c:)'",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
         // Each zsh line gives `None` (see the startup file test below), so
         // only the bash line is permitted here.
-        assert!(resolve_for_allow("zsh -c 'echo $1' _ x").is_none());
+        assert!(sh_allow("zsh -c 'echo $1' _ x").is_none());
         let line = "bash -o pipefail -c 'echo x'";
-        let got = resolve_for_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
+        let got = sh_allow(line).unwrap_or_else(|| panic!("must be Some: {line:?}"));
         assert_eq!(got, resolve_all(line), "{line:?}");
     }
 
@@ -2538,10 +3609,10 @@ mod resolve_tests {
             "bash -c 'zsh -c :'",
             "echo x | zsh -c 'cat'",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
         // The word `zsh` as an argument is not a zsh run.
-        assert!(resolve_for_allow("echo zsh").is_some());
+        assert!(sh_allow("echo zsh").is_some());
     }
 
     #[test]
@@ -2559,7 +3630,7 @@ mod resolve_tests {
             "autoload -U x",
             "sched +0 touch c",
         ] {
-            assert!(resolve_for_allow(line).is_none(), "must be None: {line:?}");
+            assert!(sh_allow(line).is_none(), "must be None: {line:?}");
         }
     }
 }
@@ -2803,6 +3874,42 @@ mod join_tests {
     fn many_continuations_finish_in_linear_time() {
         let text = format!("echo {}x", "\\\n".repeat(100_000));
         assert_eq!(join_continued_lines(&text, Comments::Read), "echo x");
+
+        let text = "# it's\n".repeat(100_000);
+        let start = std::time::Instant::now();
+        assert_eq!(readings(&text).len(), 2);
+        assert!(!resolve_all(&text).is_empty());
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "slow: {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn the_reading_without_comments_is_made_only_for_a_quote() {
+        assert_eq!(readings("echo x # quiet\nls").len(), 1);
+        assert_eq!(
+            readings("echo x # it's\nls"),
+            ["echo x # it's\nls", "echo x \nls"]
+        );
+        assert_eq!(readings("# é'"), ["# é'", ""]);
+        // The backslash is a part of the removed comment. The newline stays.
+        assert!(readings("echo # it's\\\nrm -rf /").contains(&Cow::from("echo \nrm -rf /")));
+        // This line was already `None` on 2e96b046, because one reading has an
+        // open quote. It must not get wider.
+        assert!(resolve_for_allow_on("ls # it's fine", Platform::Other).is_none());
+        assert!(resolve_for_allow_on("ls # 'fine'", Platform::Other).is_some());
+    }
+
+    #[test]
+    fn an_equal_payload_in_two_segments_keeps_its_programs() {
+        for line in [
+            "bash -c 'rm x'; bash -c 'rm x'",
+            "ls; bash -c 'rm x'; bash -c 'id'",
+        ] {
+            assert!(command_names(line).iter().any(|n| n == "rm"), "{line}");
+        }
     }
 }
 

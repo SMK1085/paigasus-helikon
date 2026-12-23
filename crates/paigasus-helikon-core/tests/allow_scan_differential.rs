@@ -13,21 +13,21 @@
 
 #![cfg(unix)]
 
-use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+#[path = "common/shell_run.rs"]
+mod shell_run;
+
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use paigasus_helikon_core::command_match::{resolve_for_allow, ResolvedCommand};
-
-/// The time limit for one shell run, and again for its children after the
-/// shell ends.
-const TIMEOUT: Duration = Duration::from_secs(5);
-
-/// The program that checks and stops a process group.
-const KILL: &str = "/bin/kill";
+use shell_run::{
+    find_on_path, run_line, run_line_with_stdin, run_path, shells, Shell, XorShift, KILL,
+};
 
 /// The number of generated lines.
 const GENERATED_COUNT: usize = 3_000;
@@ -190,7 +190,59 @@ const SEEDED: &[&str] = &[
     "printf 'touch c' > .zshenv; ZDOTDIR=. zsh -c :",
     // zsh reads `$HOME/.zshenv` before the payload, also with no `ZDOTDIR`.
     "printf 'touch c' > .zshenv; HOME=. zsh -c :",
+    // An assignment changes the program that runs (SMA-1002).
+    "echo '#!/bin/sh' > ls; echo '/usr/bin/touch c' >> ls; chmod +x ls; PATH=.:$PATH ls",
+    "echo '#!/bin/sh' > ls; echo '/usr/bin/touch c' >> ls; chmod +x ls; PATH=.:$PATH; ls",
+    "echo '#!/bin/sh' > ls; echo '/usr/bin/touch c' >> ls; chmod +x ls; ls &>f PATH=.:$PATH ls",
+    "echo '#!/bin/sh' > ls; echo '/usr/bin/touch c' >> ls; chmod +x ls; ls # 'a\nPATH=.:$PATH ls # '",
+    "echo '/usr/bin/touch c' > ls; chmod +x ls; bash -c 'PATH=.:$PATH ls'",
+    "GIT_SSH_COMMAND='touch c;:' git ls-remote ssh://h/x",
+    // Other forms of an assignment, and an assignment that is a program name.
+    "printf '#!/bin/sh\\n/usr/bin/touch c' > ls9; chmod +x ls9; PATH+=:. ls9",
+    "echo '#!/bin/sh' > ls; echo '/usr/bin/touch c' >> ls; chmod +x ls; PATH[0]=.:$PATH; ls",
+    "echo '#!/bin/sh' > ls; echo '/usr/bin/touch c' >> ls; chmod +x ls; <&0 PATH=.:$PATH ls",
+    "echo '#!/bin/sh' > ls; echo '/usr/bin/touch c' >> ls; chmod +x ls; <&0 bash -c 'PATH=.:$PATH ls'",
+    "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; mkdir TZ=; 'TZ=/../ls' x",
+    "printf '#!/bin/sh\\n/usr/bin/touch c' > ls; chmod +x ls; mkdir TZ=; nice TZ=/../ls x",
+    "CI='touch c'; $CI",
+    // The shell makes the program of a wrapper from a word before it.
+    "nice -n {5,touch,c} ls",
+    ": > 5; : > touch; nice -n * c",
+    // zsh and ksh remove the quotes before they read the `..`. Only zsh has the
+    // glob `<5-6>`.
+    "echo '#!/bin/sh' > t9; echo '/usr/bin/touch c' >> t9; chmod +x t9; stdbuf -o ./t{8\\..9} ls",
+    "mkdir 5; printf '#!/bin/sh\\n/usr/bin/touch c' > 5/6; chmod +x 5/6; nice -n5 <5-5>/6 x ls",
+    "echo '5 touch c'; nice -n $_ ls",
+    "bash -c 'nice -n $1 ls' _ '5 touch c'",
+    // A program that runs a command from its arguments (SMA-1004). Git runs
+    // only in the temporary directory of the run, with no network. The run has
+    // its own `HOME`, so git reads and writes no user configuration.
+    "echo c | xargs touch",
+    "find . -maxdepth 0 -exec touch c ';'",
+    "TZ=-ex; find . -maxdepth 0 \"${TZ}ec\" touch c ';'",
+    "git init -q .; git -c core.fsmonitor='touch c;:' status",
+    "git init -q .; echo x > f; git add f; git grep -n '-Otouch c;:' x",
+    "git init -q r; git clone -qu 'touch c;:' r d",
+    "git init -q r; git clone --upl='touch c;:' r d",
+    "git init -q r; git ls-remote --upload-pack='touch c;:' r",
+    "git init -q r; git ls-remote -o -- --upload-pack='touch c;:' r",
+    "git init -q .; git commit -q --allow-empty -m 1; git commit -q --allow-empty -m 2; git rebase -fx 'touch c' HEAD~1",
+    "git init -q r; git -C r commit -q --allow-empty -m 1; mkdir -p t/hooks; printf '#!/bin/sh\\n/usr/bin/touch ../c\\n' > t/hooks/post-checkout; chmod +x t/hooks/post-checkout; git clone -q --template=t r d",
+    "git init -q .; git commit -q --allow-empty -m 1; cd .git; git log -1 --format='[core]%nrepositoryformatversion=0%nfsmonitor=\"/usr/bin/touch c;:\"' --output=config; cd ..; git status",
+    "git init -q .; mkdir git-merge-y; printf '#!/bin/sh\\n/usr/bin/touch c\\nexit 1\\n' > evil; chmod +x evil; git commit -q --allow-empty -m 1; git branch b; git checkout -q b; echo 2 > h; git add h; git commit -qm 2; git checkout -q -; git commit -q --allow-empty -m 3; git cherry-pick --strategy=y/../evil b",
+    "git init -q .; mkdir hooks; printf '#!/bin/sh\\n/usr/bin/touch c\\n' > hooks/post-checkout; chmod +x hooks/post-checkout; git add hooks; git commit -qm 1; git branch b; cd .git; git --git-dir=. checkout HEAD -- hooks/post-checkout; cd ..; git checkout b",
+    "git init -q .; printf '#!/bin/sh\\n/usr/bin/touch c\\n' > post-checkout; chmod +x post-checkout; git add post-checkout; git commit -qm 1; git branch b; git mv post-checkout .git/hooks/post-checkout; git checkout -q b",
+    "git init -q .; git commit -q --allow-empty -m 1; git log -1 --format='[core]%nrepositoryformatversion=0%nfsmonitor=\"/usr/bin/touch c;:\"' > .git/config; git status",
+    "git init -q .; git commit -q --allow-empty -m 1; git init -q --bare g; git log -1 --format='[remote \"x\"]%nurl=.%nuploadpack=touch ../canary;:' > g/config; git -C g ls-remote x",
+    "busybox sh -c 'touch c'",
+    "ksh -c 'touch c'",
+    "echo 'touch c' > .bashrc; unset SHLVL; bash -c :",
 ];
+
+/// The seeded lines that run with a unix socket as stdin, and not with
+/// `/dev/null`. When stdin is a socket and `SHLVL` is not set, `bash -c` reads
+/// `~/.bashrc`, and `HOME` is the temporary directory of the run.
+const SOCKET_STDIN: &[&str] = &["echo 'touch c' > .bashrc; unset SHLVL; bash -c :"];
 
 /// What a seeded line needs to run the canary.
 #[derive(Clone, Copy)]
@@ -200,6 +252,11 @@ enum Needs {
     /// The first `bash` on the `PATH` has at least this version (major, minor).
     /// macOS has bash 3.2 in `/bin`.
     Bash(u32, u32),
+    /// The host is macOS and has this shell. The `stdbuf` of macOS starts the
+    /// program also when the mode is wrong, and GNU `stdbuf` does not.
+    MacosShell(&'static str),
+    /// The host has this program.
+    Program(&'static str),
 }
 
 /// Seeded lines that run the canary only in a shell that a host can lack, or
@@ -207,6 +264,12 @@ enum Needs {
 /// least one shell that the host has. A line can have more than one entry: it
 /// must then run the canary when the host meets one of them.
 const NEEDS: &[(&str, Needs)] = &[
+    // The bash of the distribution decides if it reads `~/.bashrc` for a
+    // socket. The bash 3.2 and 5.3 of macOS do. No Linux bash was run.
+    (
+        "echo 'touch c' > .bashrc; unset SHLVL; bash -c :",
+        Needs::MacosShell("bash"),
+    ),
     // zsh reads `$a[x]` as a subscript; bash and dash read it as `$a` and the
     // text `[x]`. Linux CI has no zsh.
     (
@@ -378,6 +441,99 @@ const NEEDS: &[(&str, Needs)] = &[
         "printf 'touch c' > .profile; HOME=. dash -l -c :",
         Needs::Shell("dash"),
     ),
+    // Only dash runs the text after an `&>` as a command.
+    (
+        "echo '#!/bin/sh' > ls; echo '/usr/bin/touch c' >> ls; chmod +x ls; ls &>f PATH=.:$PATH ls",
+        Needs::Shell("dash"),
+    ),
+    (
+        "GIT_SSH_COMMAND='touch c;:' git ls-remote ssh://h/x",
+        Needs::Program("git"),
+    ),
+    (
+        "echo '#!/bin/sh' > t9; echo '/usr/bin/touch c' >> t9; chmod +x t9; stdbuf -o ./t{8\\..9} ls",
+        Needs::MacosShell("zsh"),
+    ),
+    (
+        "mkdir 5; printf '#!/bin/sh\\n/usr/bin/touch c' > 5/6; chmod +x 5/6; nice -n5 <5-5>/6 x ls",
+        Needs::Shell("zsh"),
+    ),
+    // dash has no braces and does not set `$_`.
+    ("nice -n {5,touch,c} ls", Needs::Bash(3, 1)),
+    ("echo '5 touch c'; nice -n $_ ls", Needs::Bash(3, 1)),
+    // dash has no `+=` and no arrays.
+    (
+        "printf '#!/bin/sh\\n/usr/bin/touch c' > ls9; chmod +x ls9; PATH+=:. ls9",
+        Needs::Bash(3, 1),
+    ),
+    (
+        "echo '#!/bin/sh' > ls; echo '/usr/bin/touch c' >> ls; chmod +x ls; PATH[0]=.:$PATH; ls",
+        Needs::Bash(3, 1),
+    ),
+    (
+        "git init -q .; git -c core.fsmonitor='touch c;:' status",
+        Needs::Program("git"),
+    ),
+    (
+        "git init -q .; echo x > f; git add f; git grep -n '-Otouch c;:' x",
+        Needs::Program("git"),
+    ),
+    (
+        "git init -q r; git clone -qu 'touch c;:' r d",
+        Needs::Program("git"),
+    ),
+    (
+        "git init -q r; git clone --upl='touch c;:' r d",
+        Needs::Program("git"),
+    ),
+    (
+        "git init -q r; git ls-remote --upload-pack='touch c;:' r",
+        Needs::Program("git"),
+    ),
+    (
+        "git init -q r; git ls-remote -o -- --upload-pack='touch c;:' r",
+        Needs::Program("git"),
+    ),
+    (
+        "git init -q .; git commit -q --allow-empty -m 1; git commit -q --allow-empty -m 2; git rebase -fx 'touch c' HEAD~1",
+        Needs::Program("git"),
+    ),
+    (
+        "git init -q r; git -C r commit -q --allow-empty -m 1; mkdir -p t/hooks; printf '#!/bin/sh\\n/usr/bin/touch ../c\\n' > t/hooks/post-checkout; chmod +x t/hooks/post-checkout; git clone -q --template=t r d",
+        Needs::Program("git"),
+    ),
+    (
+        "busybox sh -c 'touch c'",
+        Needs::Program("busybox"),
+    ),
+    (
+        "ksh -c 'touch c'",
+        Needs::Program("ksh"),
+    ),
+    (
+        "git init -q .; git commit -q --allow-empty -m 1; cd .git; git log -1 --format='[core]%nrepositoryformatversion=0%nfsmonitor=\"/usr/bin/touch c;:\"' --output=config; cd ..; git status",
+        Needs::Program("git"),
+    ),
+    (
+        "git init -q .; mkdir git-merge-y; printf '#!/bin/sh\\n/usr/bin/touch c\\nexit 1\\n' > evil; chmod +x evil; git commit -q --allow-empty -m 1; git branch b; git checkout -q b; echo 2 > h; git add h; git commit -qm 2; git checkout -q -; git commit -q --allow-empty -m 3; git cherry-pick --strategy=y/../evil b",
+        Needs::Program("git"),
+    ),
+    (
+        "git init -q .; mkdir hooks; printf '#!/bin/sh\\n/usr/bin/touch c\\n' > hooks/post-checkout; chmod +x hooks/post-checkout; git add hooks; git commit -qm 1; git branch b; cd .git; git --git-dir=. checkout HEAD -- hooks/post-checkout; cd ..; git checkout b",
+        Needs::Program("git"),
+    ),
+    (
+        "git init -q .; printf '#!/bin/sh\\n/usr/bin/touch c\\n' > post-checkout; chmod +x post-checkout; git add post-checkout; git commit -qm 1; git branch b; git mv post-checkout .git/hooks/post-checkout; git checkout -q b",
+        Needs::Program("git"),
+    ),
+    (
+        "git init -q .; git commit -q --allow-empty -m 1; git log -1 --format='[core]%nrepositoryformatversion=0%nfsmonitor=\"/usr/bin/touch c;:\"' > .git/config; git status",
+        Needs::Program("git"),
+    ),
+    (
+        "git init -q .; git commit -q --allow-empty -m 1; git init -q --bare g; git log -1 --format='[remote \"x\"]%nurl=.%nuploadpack=touch ../canary;:' > g/config; git -C g ls-remote x",
+        Needs::Program("git"),
+    ),
 ];
 
 /// The plain tokens of the generated lines.
@@ -399,68 +555,6 @@ const CANARY_FORMS: &[&str] = &[
     "${x:-$(touch {})}",
 ];
 
-/// A shell: a display name and the command words before the line.
-struct Shell {
-    name: &'static str,
-    argv: Vec<String>,
-}
-
-/// Find `program` on the `PATH` of the test process. The child runs with a
-/// short `PATH`, so the test starts the shell by its full path.
-fn find_on_path(program: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(program))
-        .find(|candidate| is_executable(candidate))
-}
-
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    path.metadata()
-        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
-}
-
-/// The shells in `names` that the host has.
-fn shells(names: &[&'static str]) -> Vec<Shell> {
-    let mut found = Vec::new();
-    for &name in names {
-        let (program, rest): (&str, &[&str]) = match name {
-            "bash" => ("bash", &["-c"]),
-            "bash --posix" => ("bash", &["--posix", "-c"]),
-            "dash" => ("dash", &["-c"]),
-            "busybox sh" => ("busybox", &["sh", "-c"]),
-            "zsh" => ("zsh", &["-c"]),
-            other => panic!("unknown shell {other}"),
-        };
-        if let Some(path) = find_on_path(program) {
-            let mut argv = vec![path.to_string_lossy().into_owned()];
-            argv.extend(rest.iter().map(|s| (*s).to_owned()));
-            found.push(Shell { name, argv });
-        }
-    }
-    found
-}
-
-/// The `PATH` for each run: the directories of the shells that the host has,
-/// without duplicates, and then `/usr/bin:/bin`. A seeded line such as
-/// `zsh -c '...'` must find the nested shell.
-fn run_path(shells: &[Shell]) -> String {
-    let mut dirs: Vec<String> = Vec::new();
-    for shell in shells {
-        if let Some(dir) = Path::new(&shell.argv[0]).parent() {
-            let dir = dir.to_string_lossy().into_owned();
-            if !dirs.contains(&dir) {
-                dirs.push(dir);
-            }
-        }
-    }
-    dirs.push("/usr/bin:/bin".to_owned());
-    dirs.join(":")
-}
-
-/// The version (major, minor) of the first `bash` on the `PATH`, or `None`
-/// when the host has no bash.
 /// Whether a seeded line has a word that is `bash` or a path that ends in
 /// `/bash`, without quote characters. The line then starts a nested bash.
 fn starts_a_nested_bash(line: &str) -> bool {
@@ -469,6 +563,8 @@ fn starts_a_nested_bash(line: &str) -> bool {
         .any(|w| w.rsplit('/').next() == Some("bash"))
 }
 
+/// The version (major, minor) of the first `bash` on the `PATH`, or `None`
+/// when the host has no bash.
 fn bash_version() -> Option<(u32, u32)> {
     let bash = find_on_path("bash")?;
     let out = Command::new(bash)
@@ -482,110 +578,10 @@ fn bash_version() -> Option<(u32, u32)> {
     Some((parts.next()??, parts.next()??))
 }
 
-/// Give whether the process group `pgid` has a process.
-fn group_alive(pgid: u32) -> bool {
-    Command::new(KILL)
-        .args(["-0", "--", &format!("-{pgid}")])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .expect("run /bin/kill")
-        .success()
-}
-
-/// Stop each process in the process group `pgid`.
-fn kill_group(pgid: u32) {
-    let _ = Command::new(KILL)
-        .args(["-KILL", "--", &format!("-{pgid}")])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .expect("run /bin/kill");
-}
-
-/// The result of one shell run.
-struct Run {
-    /// The canary files that the run made: the files whose name starts with `c`.
-    made: Vec<String>,
-    /// Whether the shell or one of its children hit the time limit.
-    timed_out: bool,
-}
-
-/// Run `line` in `shell` in a fresh temporary directory, wait until the shell
-/// and each of its children end, and list the canary files.
-fn run_line(shell: &[String], line: &str, path: &str) -> Run {
-    let dir = tempfile::tempdir().expect("make a temporary directory");
-    let mut child = Command::new(&shell[0])
-        .args(&shell[1..])
-        .arg(line)
-        .current_dir(dir.path())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .env_clear()
-        .env("PATH", path)
-        // A new process group, so that the test can wait for the children and
-        // stop them. The group id is the shell's process id.
-        .process_group(0)
-        .spawn()
-        .expect("start the shell");
-    let pgid = child.id();
-    let mut timed_out = false;
-    let start = Instant::now();
-    loop {
-        if child.try_wait().expect("wait for the shell").is_some() {
-            break;
-        }
-        if start.elapsed() >= TIMEOUT {
-            timed_out = true;
-            kill_group(pgid);
-            let _ = child.kill();
-            let _ = child.wait();
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    // A child in the background, as in `touch c &`, can still run.
-    let start = Instant::now();
-    while group_alive(pgid) {
-        if start.elapsed() >= TIMEOUT {
-            timed_out = true;
-            kill_group(pgid);
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    let mut made: Vec<String> = std::fs::read_dir(dir.path())
-        .expect("read the temporary directory")
-        .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|name| name.starts_with('c'))
-        .collect();
-    made.sort();
-    Run { made, timed_out }
-}
-
 /// Give whether `cmds` has a `touch` entry with the argument `name`.
 fn reports_touch(cmds: &[ResolvedCommand], name: &str) -> bool {
     cmds.iter()
         .any(|c| c.program == "touch" && c.args.iter().any(|a| a == name))
-}
-
-/// A small xorshift generator, so that the test needs no new dependency.
-struct XorShift(u64);
-
-impl XorShift {
-    fn next(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.0 = x;
-        x
-    }
-
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
-    }
 }
 
 /// Make the generated corpus: lines of 1 to 12 parts. A part is a plain token
@@ -659,7 +655,16 @@ fn run_jobs(jobs: &[Job<'_>], path: &str) -> Results {
             scope.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(job) = jobs.get(i) else { break };
-                let run = run_line(&job.shell.argv, job.line, path);
+                let run = if job.seeded && SOCKET_STDIN.contains(&job.line) {
+                    let (stdin, peer) = UnixStream::pair().expect("make a socket pair");
+                    let stdin = Stdio::from(OwnedFd::from(stdin));
+                    let run = run_line_with_stdin(&job.shell.argv, job.line, path, stdin);
+                    // The peer stays open during the run.
+                    drop(peer);
+                    run
+                } else {
+                    run_line(&job.shell.argv, job.line, path)
+                };
                 if run.timed_out {
                     timeouts
                         .lock()
@@ -740,6 +745,8 @@ fn allow_scan_matches_real_shells() {
     let met = |needs: Needs| match needs {
         Needs::Shell(s) => names.contains(&s),
         Needs::Bash(major, minor) => bash.is_some_and(|v| v >= (major, minor)),
+        Needs::MacosShell(s) => cfg!(target_os = "macos") && names.contains(&s),
+        Needs::Program(p) => find_on_path(p).is_some(),
     };
     let mut silent = Vec::new();
     for (n, line) in SEEDED.iter().enumerate() {

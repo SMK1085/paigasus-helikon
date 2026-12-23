@@ -36,9 +36,10 @@ use crate::driver::AgentPlan;
 const MIN_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Worker-side security posture applied to every `RunContext` the durable
-/// activities fabricate. `Default` reproduces the crate's v0 fixed defaults
-/// (`PermissionMode::Default`, built-in destructive guards on, output redaction
-/// on, no custom rules / policy / approval handler / extra secrets).
+/// activities fabricate. `Default` follows the defaults of `RunContext`:
+/// `PermissionMode::Default`, the built-in destructive guards and the privilege
+/// guard on, output redaction on, and no custom rules, policy, approval handler
+/// or extra secrets.
 pub struct WorkerPosture<Ctx: Send + Sync + 'static> {
     permission_mode: PermissionMode,
     deny_rules: Vec<DenyRule>,
@@ -99,7 +100,8 @@ impl<Ctx: Send + Sync + 'static> WorkerPosture<Ctx> {
         self.approval_handler = Some(handler);
         self
     }
-    /// Disable the always-on built-in destructive guard set (power-user opt-out).
+    /// Disable the always-on built-in guards: the destructive set and the
+    /// privilege guard (power-user opt-out).
     pub fn without_default_guards(mut self) -> Self {
         self.default_guards = false;
         self

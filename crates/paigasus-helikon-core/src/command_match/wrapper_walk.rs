@@ -5,10 +5,89 @@
 //! be. When a word can have more than one meaning, the walk keeps one state for
 //! each meaning, and it gives all the possible programs.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use super::wrapper_options::{is_duration, parse_option, Takes, ValueRole};
-use super::{is_c_word, is_env_assignment, wrapper_name, SHELLS};
+use super::exact_value::{ExactText, ExactValue, PartPlace, Tail};
+use super::shell_options::{ShellTexts, TextPlace, MORE_SHELLS};
+use super::split_value::split_exact;
+use super::wrapper_options::{
+    dash_split_value, is_duration, is_long_unset, joined_split_value, parse_option, Takes,
+    ValueRole,
+};
+use super::{is_c_word, is_env_assignment, wrapper_name, MAX_REENTRY_DEPTH, SHELLS, WRAPPERS};
+
+/// How a word is compared with the names of the wrappers and the shells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Names {
+    /// The word is equal to the name. The deny rules, the allow rules and the
+    /// destructive guards use this mode.
+    Exact,
+    /// The base name of the word is equal to the name, without case. So
+    /// `/usr/bin/env` is `env`. Only the privilege guard uses this mode.
+    Base,
+}
+
+impl Names {
+    /// The wrapper that `word` names, if it is one.
+    pub(super) fn wrapper(self, word: &str) -> Option<&'static str> {
+        match self {
+            Names::Exact => wrapper_name(word),
+            Names::Base => find_base(WRAPPERS, word),
+        }
+    }
+
+    /// The shell that `word` names, if the matcher follows its command text.
+    pub(super) fn shell(self, word: &str) -> Option<&'static str> {
+        [SHELLS, MORE_SHELLS]
+            .into_iter()
+            .find_map(|shells| match self {
+                Names::Exact => shells.iter().copied().find(|&s| s == word),
+                Names::Base => find_base(shells, word),
+            })
+    }
+
+    /// True when `word` names a shell of `SHELLS`. Only these shells have a
+    /// reading for an exact `-c` word.
+    pub(super) fn is_c_shell(self, word: &str) -> bool {
+        self.shell(word).is_some_and(|s| SHELLS.contains(&s))
+    }
+}
+
+/// The part of `word` after its last `/`.
+pub(super) fn base_name(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
+}
+
+fn find_base(names: &[&'static str], word: &str) -> Option<&'static str> {
+    let base = base_name(word);
+    names
+        .iter()
+        .copied()
+        .find(|name| base.eq_ignore_ascii_case(name))
+}
+
+/// The split of an `env -S` value that gives a reading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Split {
+    /// No split: the program is a full word.
+    None,
+    /// The split at spaces and tabs only. Also a program that is another part
+    /// of a word, such as the joined value of `-a`.
+    Blanks,
+    /// Only the exact split gives the reading, with the quotes and escapes of
+    /// `env`. The program can be a part, or a word after the value.
+    Exact,
+}
+
+/// What the walk does with a `-S` value of `env`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SplitValues {
+    /// The words are those of the line. The walk splits each value.
+    Read,
+    /// The words are those of [`super::uutils_env::expand`]. A `-S` that is
+    /// still there takes a value, and `env` does not split it.
+    Done,
+}
 
 /// One possible program of a segment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,24 +95,54 @@ pub(super) struct Reading {
     /// Index of the word that gives the program: the program word, the wrapper,
     /// or the option or value word for `-S` and `-a`. Readings are sorted by
     /// `at`. They are unique by (at, program), but a shell in a split value
-    /// can have one reading for each next `-c` part.
+    /// can have one reading for each next `-c` part. The exact split adds its
+    /// own readings: at most one for each nested value and program, and for a
+    /// shell also one for each next `-c` part.
     pub(super) at: usize,
     pub(super) program: String,
-    /// The number of parts after the program in the split value of word `at`.
-    /// 0 when the program is not in a split value. The value is a suffix of
-    /// the word, so [`last_parts`] gives these parts.
+    /// The split that gives the reading.
+    pub(super) split: Split,
+    /// The number of parts after the program in the split value of word `at`,
+    /// for the split at spaces and tabs. 0 when the program is not in a split
+    /// value. The value is a suffix of the word, so [`last_parts`] gives these
+    /// parts.
     pub(super) parts_after: usize,
+    /// The parts after the program for the exact split.
+    pub(super) tail: Option<Tail>,
     /// For a shell in a split value: the next `-c` part and, when that part is
-    /// exactly `-c`, the part after it (0, 1 or 2 items). Empty otherwise.
+    /// exactly `-c`, the part after it (0, 1 or 2 items). Empty otherwise. In
+    /// the exact split, only the first shell before a `-c` part has it.
     pub(super) c_parts: Vec<String>,
+    /// True when no part after the program is a `-c` part. Then the next `-c`
+    /// can be a word.
+    pub(super) c_in_words: bool,
+    /// For a shell: its possible command texts, as [`ShellTexts`] gives them. A
+    /// text that an earlier reading has is not here.
+    pub(super) shell_texts: Vec<String>,
     /// The first word index of the remaining arguments.
     pub(super) args_from: usize,
     /// True for the reading of the main state.
     pub(super) main: bool,
 }
 
+impl Reading {
+    /// The parts after the program, in source order. `word` is the word `at`.
+    /// An empty part is no argument, so it is not here.
+    pub(super) fn parts(&self, word: &str) -> Vec<String> {
+        match &self.tail {
+            Some(tail) => tail
+                .levels()
+                .flat_map(|(_, parts)| parts)
+                .filter(|p| !p.is_empty())
+                .cloned()
+                .collect(),
+            None => last_parts(word, self.parts_after),
+        }
+    }
+}
+
 /// The last `n` parts of `word`, in source order.
-pub(super) fn last_parts(word: &str, n: usize) -> Vec<String> {
+fn last_parts(word: &str, n: usize) -> Vec<String> {
     let mut parts: Vec<String> = word
         .rsplit([' ', '\t'])
         .filter(|p| !p.is_empty())
@@ -50,6 +159,10 @@ pub(super) struct Walk {
     pub(super) readings: Vec<Reading>,
     /// Word indices of the removed wrappers, in source order.
     pub(super) removed: Vec<usize>,
+    /// Word indices of the words that [`step`] reads as an assignment, in source
+    /// order. For an assignment in a split value, it is the word that holds the
+    /// value.
+    pub(super) assignments: Vec<usize>,
 }
 
 /// The state that comes after a value.
@@ -88,6 +201,10 @@ struct State {
     /// duration). GNU getopt in these wrappers stops at the first operand, so
     /// a word that starts with `-` can then be the program.
     operand: bool,
+    /// True when only the exact split of a value gives this state. Such a state
+    /// is not main, and it never changes another state. So the readings of the
+    /// split at spaces and tabs do not depend on the exact split.
+    exact: bool,
 }
 
 impl State {
@@ -119,75 +236,222 @@ struct Place<'p> {
     /// The index of the readings that the word gives: the word itself, or the
     /// word that holds the split value.
     at: usize,
-    /// For a part of a split value: the parts after it. `None` for a word.
-    rest: Option<&'p [&'p str]>,
-    /// The index in `rest` of the next `-c` part.
-    next_c: Option<usize>,
+    /// The `exact` flag of the state that reads the word.
+    exact: bool,
+    source: Source<'p>,
+}
+
+/// The value that a word is a part of.
+#[derive(Clone, Copy)]
+enum Source<'p> {
+    /// No value: a word of the line.
+    Word,
+    /// A part of the split at spaces and tabs.
+    Blanks {
+        /// The parts after it.
+        rest: &'p [&'p str],
+        /// The index in `rest` of the next `-c` part.
+        next_c: Option<usize>,
+        /// The table of all the parts. `rest` is the end of them.
+        texts: &'p ShellTexts,
+    },
+    /// A part of the exact split: the value, and the index of the next part.
+    Exact(&'p ExactValue<'p>, usize),
+}
+
+/// What makes a reading different from the others.
+#[derive(PartialEq, Eq, Hash)]
+struct Key {
+    at: usize,
+    program: String,
+    exact: bool,
+    /// The number of the value for the exact split, else 0.
+    value: usize,
+    /// For a shell in a split value: its next `-c` part. For the split at spaces
+    /// and tabs, 0 and the number of parts from it to the end of the value.
+    c_part: Option<PartPlace>,
 }
 
 /// The data that the walk collects.
-struct Walker {
+struct Walker<'w> {
+    names: Names,
+    split_values: SplitValues,
+    words: &'w [&'w str],
+    /// The command texts of a shell for each index of `words`.
+    texts: ShellTexts,
+    /// The command texts that a reading has. A text in a split value is the
+    /// word that holds the value, and the number of parts from the text to the
+    /// end of the value. Another text is a word, and 0.
+    taken: HashSet<(usize, usize)>,
+    /// The same for the parts of the exact split.
+    taken_parts: HashSet<PartPlace>,
+    /// The `-c` parts of the exact split that a reading has.
+    taken_c: HashSet<PartPlace>,
+    /// The number of exact values that the walk made.
+    values: usize,
     readings: Vec<Reading>,
-    /// The index in `readings` of each (at, program, `-c` part). The last item
-    /// is for a shell in a split value only: the number of parts from its next
-    /// `-c` part to the end of the value.
-    seen: HashMap<(usize, String, Option<usize>), usize>,
+    /// The index in `readings` of each reading.
+    seen: HashMap<Key, usize>,
     removed: Vec<usize>,
+    assignments: Vec<usize>,
 }
 
-impl Walker {
+impl Walker<'_> {
     /// Add a reading once. If it is there already, only `main` can change.
     ///
     /// A shell in a split value is one reading for each next `-c` part, because
     /// each `-c` part can give a different payload. The reading copies at most
     /// two parts. Thus the work stays linear.
+    ///
+    /// A word that gives a reading without the exact split needs no second one.
     fn add(&mut self, place: Place<'_>, program: &str, main: bool) {
-        let rest = place.rest.unwrap_or(&[]);
-        let next_c = place.next_c.filter(|_| SHELLS.contains(&program));
-        let key = (
-            place.at,
-            program.to_string(),
-            next_c.map(|c| rest.len() - c),
-        );
+        let is_shell = self.names.is_c_shell(program);
+        let (value, parts_after, c_part) = match place.source {
+            Source::Word => (0, 0, None),
+            Source::Blanks { rest, next_c, .. } => {
+                (0, rest.len(), next_c.map(|c| (0, rest.len() - c)))
+            }
+            Source::Exact(value, from) => (
+                value.id(),
+                0,
+                value.c_part(from).filter(|_| is_shell).map(|c| c.place),
+            ),
+        };
+        let mut key = Key {
+            at: place.at,
+            program: program.to_string(),
+            exact: false,
+            value,
+            c_part: c_part.filter(|_| is_shell),
+        };
+        if place.exact {
+            if value == 0 && self.seen.contains_key(&key) {
+                return;
+            }
+            key.exact = true;
+        }
         if let Some(&k) = self.seen.get(&key) {
             self.readings[k].main |= main;
+            self.add_shell_texts(k, place, program);
             return;
         }
         let mut c_parts = Vec::new();
-        if let Some(c) = next_c {
-            c_parts.push(rest[c].to_string());
-            if rest[c] == "-c" {
-                c_parts.extend(rest.get(c + 1).map(|p| p.to_string()));
+        match (key.c_part, place.source) {
+            (Some(_), Source::Blanks { rest, next_c, .. }) => {
+                let c = next_c.unwrap_or_default();
+                c_parts.push(rest[c].to_string());
+                if rest[c] == "-c" {
+                    c_parts.extend(rest.get(c + 1).map(|p| p.to_string()));
+                }
             }
+            (Some(c), Source::Exact(value, from)) if self.taken_c.insert(c) => {
+                if let Some(c) = value.c_part(from) {
+                    c_parts.push(c.part.to_string());
+                    c_parts.extend(c.value.map(str::to_string));
+                }
+            }
+            _ => {}
         }
-        self.seen.insert(key, self.readings.len());
+        let split = if place.exact {
+            Split::Exact
+        } else if parts_after != 0 || self.words[place.at] != program {
+            Split::Blanks
+        } else {
+            Split::None
+        };
+        let k = self.readings.len();
         self.readings.push(Reading {
             at: place.at,
             program: program.to_string(),
-            parts_after: rest.len(),
+            split,
+            parts_after,
+            tail: match place.source {
+                Source::Exact(value, from) => Some(value.tail(from)),
+                _ => None,
+            },
             c_parts,
+            c_in_words: key.c_part.is_none(),
+            shell_texts: Vec::new(),
             args_from: place.at + 1,
             main,
         });
+        self.seen.insert(key, k);
+        self.add_shell_texts(k, place, program);
+    }
+
+    /// Add the command texts of the shell `program` to reading `k`. Many shells
+    /// can share one text. Only the first of them gets it, so a long text is
+    /// copied once.
+    fn add_shell_texts(&mut self, k: usize, place: Place<'_>, program: &str) {
+        let Some(shell) = self.names.shell(program) else {
+            return;
+        };
+        let after = place.at + 1;
+        // The word at index `i` of `words`.
+        let word = |i: usize| ((i, 0), self.words[i]);
+        // The texts of the split at spaces and tabs, or of a word.
+        let texts: Vec<((usize, usize), &str)> = match place.source {
+            Source::Word => self
+                .texts
+                .places(shell, after)
+                .into_iter()
+                .map(|text| match text {
+                    TextPlace::Here(i) => word(i),
+                    TextPlace::After(i) => word(after + i),
+                })
+                .collect(),
+            Source::Blanks { rest, texts, .. } => texts
+                .places(shell, texts.len() - rest.len())
+                .into_iter()
+                .map(|text| match text {
+                    TextPlace::Here(i) => {
+                        let to_end = texts.len() - i;
+                        ((place.at, to_end), rest[rest.len() - to_end])
+                    }
+                    TextPlace::After(i) => word(after + i),
+                })
+                .collect(),
+            Source::Exact(value, from) => {
+                let mut words = Vec::new();
+                for text in value.shell_texts(shell, from) {
+                    match text {
+                        ExactText::Part(at, text) => {
+                            if !text.is_empty() && self.taken_parts.insert(at) {
+                                self.readings[k].shell_texts.push(text.to_string());
+                            }
+                        }
+                        ExactText::Word(i) => words.push(word(after + i)),
+                    }
+                }
+                words
+            }
+        };
+        for (key, text) in texts {
+            if !text.is_empty() && self.taken.insert(key) {
+                self.readings[k].shell_texts.push(text.to_string());
+            }
+        }
     }
 
     /// Add a reading with the wrapper of `state` as the program.
     fn add_wrapper(&mut self, state: State, main: bool) {
         let place = Place {
             at: state.wrapper,
-            rest: None,
-            next_c: None,
+            exact: state.exact,
+            source: Source::Word,
         };
         self.add(place, state.name, main);
     }
 
-    /// Add the reading of an `Argv0` value, or of a `Split` value in a part.
-    /// For a `Split` value in a part, the caller also reads the value again.
+    /// Add the reading of an `Argv0` value, or of a `Split` value in a part of
+    /// the split at spaces and tabs. For that `Split` value, the caller also
+    /// reads the value again. The exact split splits it with [`read_exact`].
     fn add_value(&mut self, place: Place<'_>, value: &str, role: ValueRole) {
         match role {
             ValueRole::Plain => {}
             ValueRole::Argv0 | ValueRole::Split => {
-                // A part has no space or tab, so a `Split` value is one word.
+                // A part of the split at spaces and tabs has no space or tab,
+                // so its `Split` value is one word.
                 if !value.is_empty() {
                     self.add(place, value, false);
                 }
@@ -200,10 +464,15 @@ impl Walker {
 /// operand flag merges with it. Then there are at most a few states for each
 /// wrapper name, and the work for each word is constant. The merged state is
 /// main if one of the two is main. It keeps the wrapper index of the main
-/// state, else the later index.
+/// state, else the later index. A state of the exact split adds nothing to a
+/// state without it, because the two read the next words in the same way.
 fn push(states: &mut Vec<State>, state: State) {
-    for old in states.iter_mut() {
-        if old.kind == state.kind && old.operand == state.operand && old.name == state.name {
+    let same = states.iter().position(|old| {
+        old.kind == state.kind && old.operand == state.operand && old.name == state.name
+    });
+    if let Some(i) = same {
+        let old = &mut states[i];
+        if old.exact == state.exact {
             if state.main && !old.main {
                 old.wrapper = state.wrapper;
             } else if state.main == old.main {
@@ -212,13 +481,19 @@ fn push(states: &mut Vec<State>, state: State) {
             old.main |= state.main;
             return;
         }
+        if state.exact {
+            return;
+        }
+        // The new state goes to the end. So the states without the exact split
+        // keep the sequence that they have without the exact states.
+        states.remove(i);
     }
     states.push(state);
 }
 
 /// The first state after the wrapper `name`. `at` is the word that gives the
 /// wrapper.
-fn start(at: usize, name: &'static str, main: bool) -> State {
+fn start(at: usize, name: &'static str, main: bool, exact: bool) -> State {
     State {
         wrapper: at,
         name,
@@ -229,6 +504,7 @@ fn start(at: usize, name: &'static str, main: bool) -> State {
         },
         main,
         operand: false,
+        exact,
     }
 }
 
@@ -245,30 +521,61 @@ fn is_number(word: &str) -> bool {
 }
 
 /// Walk `words` (texts, empty words included) from `first_wrapper`, the index of
-/// the first wrapper. `name` is the [`wrapper_name`] of that word. The words
+/// the first wrapper. `name` is the [`Names::wrapper`] of that word. The words
 /// before it are assignments or empty.
-pub(super) fn walk(words: &[&str], first_wrapper: usize, name: &'static str) -> Walk {
+pub(super) fn walk(
+    words: &[&str],
+    first_wrapper: usize,
+    name: &'static str,
+    names: Names,
+    split_values: SplitValues,
+) -> Walk {
     let mut walker = Walker {
+        names,
+        split_values,
+        words,
+        texts: ShellTexts::new(words, None),
+        taken: HashSet::new(),
+        taken_parts: HashSet::new(),
+        taken_c: HashSet::new(),
+        values: 0,
         readings: Vec::new(),
         seen: HashMap::new(),
         removed: vec![first_wrapper],
+        assignments: Vec::new(),
     };
-    let mut states = vec![start(first_wrapper, name, true)];
+    let mut states = vec![start(first_wrapper, name, true, false)];
     let mut next = Vec::new();
+    let mut splits = Vec::new();
     for (i, &word) in words.iter().enumerate().skip(first_wrapper + 1) {
         if states.is_empty() {
             break;
         }
         next.clear();
-        let place = Place {
-            at: i,
-            rest: None,
-            next_c: None,
-        };
+        splits.clear();
         for &state in &states {
-            step(&mut walker, &mut next, None, state, word, place);
+            let place = Place {
+                at: i,
+                exact: state.exact,
+                source: Source::Word,
+            };
+            step(
+                &mut walker,
+                &mut next,
+                None,
+                &mut splits,
+                state,
+                word,
+                place,
+            );
         }
+        // The exact split comes after all the states of the word. So the states
+        // and the readings without it keep their sequence.
+        read_exact(&mut walker, &mut next, &splits, i, None, 0);
         std::mem::swap(&mut states, &mut next);
+        // An unknown option can give an exact state before the last state
+        // without the flag. The sort is stable, and there are few states.
+        states.sort_by_key(|s| s.exact);
     }
     // When the words end, each live state gives its wrapper.
     for &state in &states {
@@ -279,14 +586,22 @@ pub(super) fn walk(words: &[&str], first_wrapper: usize, name: &'static str) -> 
     Walk {
         readings,
         removed: walker.removed,
+        assignments: walker.assignments,
     }
 }
 
-/// Read the parts of the split value `value` as the next words of `state`, as
-/// GNU `env` does. `at` is the word that holds the value. The states after the
+/// Read the parts of the split value `value` as the next words of `state`. This
+/// is the split at spaces and tabs only. [`read_exact`] does the exact split.
+/// `at` is the word that holds the value. The states after the
 /// value go to `next`. A state that finds the program in a part goes to `next`
 /// too: the walk continues to the program after the value, as for a value.
-fn read_parts(walker: &mut Walker, next: &mut Vec<State>, state: State, value: &str, at: usize) {
+fn read_parts(
+    walker: &mut Walker<'_>,
+    next: &mut Vec<State>,
+    state: State,
+    value: &str,
+    at: usize,
+) {
     let parts: Vec<&str> = value.split([' ', '\t']).filter(|p| !p.is_empty()).collect();
     let mut states = vec![state];
     let mut after = Vec::new();
@@ -300,6 +615,7 @@ fn read_parts(walker: &mut Walker, next: &mut Vec<State>, state: State, value: &
             next_c[k + 1]
         };
     }
+    let texts = ShellTexts::new(&parts, Some(&walker.texts.from(at + 1)));
     for k in 0..parts.len() {
         if states.is_empty() {
             break;
@@ -307,11 +623,25 @@ fn read_parts(walker: &mut Walker, next: &mut Vec<State>, state: State, value: &
         after.clear();
         let place = Place {
             at,
-            rest: Some(&parts[k + 1..]),
-            next_c: next_c[k + 1].map(|c| c - (k + 1)),
+            exact: false,
+            source: Source::Blanks {
+                rest: &parts[k + 1..],
+                next_c: next_c[k + 1].map(|c| c - (k + 1)),
+                texts: &texts,
+            },
         };
         for &s in &states {
-            step(walker, &mut after, Some(&mut *next), s, parts[k], place);
+            // A part of this split puts nothing in `splits`.
+            let splits = &mut Vec::new();
+            step(
+                walker,
+                &mut after,
+                Some(&mut *next),
+                splits,
+                s,
+                parts[k],
+                place,
+            );
         }
         std::mem::swap(&mut states, &mut after);
     }
@@ -320,26 +650,174 @@ fn read_parts(walker: &mut Walker, next: &mut Vec<State>, state: State, value: &
     }
 }
 
-/// Apply the word `word` to one state. Push the states that come after it to
-/// `next`. For a part of a split value, `done` gets the states that found the
-/// program; for a word, `done` is `None` and such a state ends.
+/// Read split values with the exact split, as `env` does. `splits` has each
+/// value and the state that reads it. All the values are in one word, or in one
+/// part of `outer`, which is the outer value and the index of its next part.
+/// `at` is the word that holds the value. `depth` is the number of the outer
+/// values. The states after the value go to `next`.
 ///
-/// For a nested split value, `step` calls itself to read the value again. The
+/// A state that finds the program in a part ends, as for a word: the parts and
+/// the words after it are arguments.
+///
+/// A nested value that needs a new split calls this function again, at most
+/// [`MAX_REENTRY_DEPTH`] times. Below that, the value is one part.
+fn read_exact(
+    walker: &mut Walker<'_>,
+    next: &mut Vec<State>,
+    splits: &[(State, &str)],
+    at: usize,
+    outer: Option<(&ExactValue<'_>, usize)>,
+    depth: usize,
+) {
+    for (i, &(_, value)) in splits.iter().enumerate() {
+        // Many states can read one value. It is split once.
+        let is_this = |other: &str| std::ptr::eq(other, value);
+        if splits[..i].iter().any(|(_, v)| is_this(v)) {
+            continue;
+        }
+        let mut value = value;
+        let mut parts = split_exact(value);
+        // When the two splits give the same parts, the states without the exact
+        // split have read them. But they do not read the macOS forms.
+        let is_read = outer.is_none()
+            && !parts.iter().any(|p| has_macos_form(p))
+            && value
+                .split([' ', '\t'])
+                .filter(|p| !p.is_empty())
+                .eq(parts.iter().map(String::as_str));
+        let mut states = Vec::new();
+        for (state, _) in splits.iter().filter(|(_, v)| is_this(v)) {
+            if state.exact || !is_read {
+                let state = State {
+                    main: false,
+                    exact: true,
+                    ..*state
+                };
+                push(&mut states, state);
+            }
+        }
+        if let Some((outer, from)) = outer {
+            let is_one = |parts: &[String], value: &str| matches!(parts, [p] if p == value);
+            let place = Place {
+                at,
+                exact: true,
+                source: Source::Exact(outer, from),
+            };
+            // When the value needs no new split, its joined values do not. The
+            // value is one part then, and also below the maximum depth.
+            let too_deep = depth > MAX_REENTRY_DEPTH;
+            if too_deep || is_one(&parts, value) {
+                let word = innermost_split_value("env", value);
+                value = innermost_exact_value(word);
+                if value != word {
+                    // `word` has a `-` as an option letter before a joined `-S`
+                    // value. It is also an unknown option, and that reading
+                    // stays. The value that `step` puts in `splits` is read
+                    // below, without a call for each level of a chain.
+                    for &state in &states {
+                        step(walker, next, None, &mut Vec::new(), state, word, place);
+                    }
+                }
+                parts = if too_deep && !value.is_empty() {
+                    vec![value.to_string()]
+                } else {
+                    split_exact(value)
+                };
+            }
+            if is_one(&parts, value) {
+                for state in states {
+                    // `value` is not a joined `-S` value, so it puts nothing in
+                    // `splits`.
+                    step(walker, next, None, &mut Vec::new(), state, value, place);
+                }
+                continue;
+            }
+        }
+        if !states.is_empty() {
+            walker.values += 1;
+            let line = walker.texts.from(at + 1);
+            let value = ExactValue::new(walker.values, parts, outer, &line);
+            read_exact_parts(walker, next, states, &value, at, depth);
+        }
+    }
+}
+
+/// Read the parts of `value` as the next words of `states`. The arguments are
+/// those of [`read_exact`].
+fn read_exact_parts(
+    walker: &mut Walker<'_>,
+    next: &mut Vec<State>,
+    mut states: Vec<State>,
+    value: &ExactValue<'_>,
+    at: usize,
+    depth: usize,
+) {
+    let mut after = Vec::new();
+    let mut splits = Vec::new();
+    for (k, part) in value.parts().iter().enumerate() {
+        if states.is_empty() {
+            break;
+        }
+        after.clear();
+        splits.clear();
+        let place = Place {
+            at,
+            exact: true,
+            source: Source::Exact(value, k + 1),
+        };
+        for &state in &states {
+            step(walker, &mut after, None, &mut splits, state, part, place);
+        }
+        let outer = Some((value, k + 1));
+        read_exact(walker, &mut after, &splits, at, outer, depth + 1);
+        std::mem::swap(&mut states, &mut after);
+    }
+    for state in states {
+        push(next, state);
+    }
+}
+
+/// Apply the word `word` to one state. Push the states that come after it to
+/// `next`. For a part of the split at spaces and tabs, `done` gets the states
+/// that found the program; for a word and for a part of the exact split, `done`
+/// is `None` and such a state ends. `splits` gets the state and the value for
+/// each value that the caller must give to [`read_exact`].
+///
+/// For a nested value of the split at spaces and tabs, `step` calls itself to
+/// read the value again. The
 /// depth of these calls is constant, because [`innermost_split_value`] first
 /// removes all the joined levels. One call for each level would use the stack
 /// for a long chain.
-fn step(
-    walker: &mut Walker,
+fn step<'a>(
+    walker: &mut Walker<'_>,
     next: &mut Vec<State>,
     mut done: Option<&mut Vec<State>>,
+    splits: &mut Vec<(State, &'a str)>,
     state: State,
-    word: &str,
+    word: &'a str,
     place: Place<'_>,
 ) {
     let wrapper = state.name;
-    let is_part = place.rest.is_some();
+    let is_part = !matches!(place.source, Source::Word);
+    // For the exact split, and for a word, `read_exact` reads a `Split` value.
+    // For a word, a state without the exact split also reads the other split.
+    let split = |walker: &mut Walker<'_>,
+                 next: &mut Vec<State>,
+                 splits: &mut Vec<(State, &'a str)>,
+                 state: State,
+                 value: &'a str| {
+        if is_part {
+            splits.push((state.again(), value));
+            return;
+        }
+        if !state.exact {
+            read_parts(walker, next, state, value, place.at);
+        }
+        splits.push((state, value));
+    };
+    let in_blanks = matches!(place.source, Source::Blanks { .. });
     // The word is the program. Its state ends, or for a part it goes to `done`.
-    let program = |walker: &mut Walker, done: &mut Option<&mut Vec<State>>, main: bool| {
+    let program = |walker: &mut Walker<'_>, done: &mut Option<&mut Vec<State>>, main: bool| {
         walker.add(place, word, main && !is_part);
         if let Some(done) = done {
             push(done, state);
@@ -347,13 +825,14 @@ fn step(
     };
     let after = match state.kind {
         Kind::Value(after, role) => {
-            if role == ValueRole::Split && !is_part {
-                read_parts(walker, next, state.to(after), word, place.at);
+            if role == ValueRole::Split && !in_blanks {
+                split(walker, next, splits, state.to(after), word);
             } else {
                 walker.add_value(place, word, role);
                 push(next, state.to(after));
                 if role == ValueRole::Split {
-                    step(walker, next, done, state.to(after).again(), word, place);
+                    let state = state.to(after).again();
+                    step(walker, next, done, splits, state, word, place);
                 }
             }
             return;
@@ -395,15 +874,46 @@ fn step(
             );
             return;
         }
-        let option = parse_option(wrapper, word);
+        let mut option = parse_option(wrapper, word);
+        // The macOS forms are not options of uutils.
+        let reads_splits = walker.split_values == SplitValues::Read;
+        if option.role == ValueRole::Split && !reads_splits {
+            option.role = ValueRole::Plain;
+        }
         if option.wrapper_reading {
             walker.add_wrapper(state, false);
+        }
+        // Only the exact split reads a `-` as an option letter, so this adds no
+        // reading to the other split.
+        // The same is true for the macOS reading of `--unset`.
+        if is_long_unset(wrapper, word) && !in_blanks && reads_splits {
+            push(
+                next,
+                State {
+                    main: false,
+                    exact: true,
+                    ..state
+                },
+            );
+        }
+        if let Some(value) = dash_split_value(wrapper, word).filter(|_| !in_blanks && reads_splits)
+        {
+            let state = State {
+                exact: true,
+                ..state.again()
+            };
+            if value.is_empty() {
+                let kind = Kind::Value(after, ValueRole::Split);
+                push(next, State { kind, ..state });
+            } else {
+                splits.push((state, value));
+            }
         }
         if let Some(joined) = option.joined {
             if option.role == ValueRole::Split {
                 // A joined value takes no next word.
-                if !is_part {
-                    read_parts(walker, next, state, joined, place.at);
+                if !in_blanks {
+                    split(walker, next, splits, state, joined);
                     return;
                 }
                 walker.add_value(place, joined, option.role);
@@ -411,7 +921,7 @@ fn step(
                 // As above, `env` reads the value again.
                 let value = innermost_split_value(wrapper, joined);
                 if !value.is_empty() {
-                    step(walker, next, done, state.again(), value, place);
+                    step(walker, next, done, splits, state.again(), value, place);
                 }
                 return;
             }
@@ -452,6 +962,9 @@ fn step(
             },
         );
     } else if is_assignment(wrapper, word) {
+        if walker.assignments.last() != Some(&place.at) {
+            walker.assignments.push(place.at);
+        }
         push(
             next,
             State {
@@ -459,19 +972,19 @@ fn step(
                 ..state
             },
         );
-    } else if let Some(name) = wrapper_name(word) {
+    } else if let Some(name) = walker.names.wrapper(word) {
         let i = place.at;
         if is_part {
             // The reading with the wrapper as the program stays. The new state
             // reads the next parts as this wrapper does. It is not main, so
             // the main reading does not change.
             program(walker, &mut done, false);
-            push(next, start(i, name, false));
+            push(next, start(i, name, false, state.exact));
         } else {
             if walker.removed.last() != Some(&i) {
                 walker.removed.push(i);
             }
-            push(next, start(i, name, state.main));
+            push(next, start(i, name, state.main, state.exact));
         }
     } else if is_number(word) {
         walker.add(place, word, false);
@@ -486,14 +999,29 @@ fn step(
 /// function removes each such level. It is a loop, so a long chain does not use
 /// the stack. Each level borrows from `value`, so the work stays linear.
 fn innermost_split_value<'a>(wrapper: &str, mut value: &'a str) -> &'a str {
-    while value.starts_with('-') {
-        let option = parse_option(wrapper, value);
-        match (option.role, option.joined) {
-            (ValueRole::Split, Some(inner)) => value = inner,
-            _ => break,
-        }
+    while let Some(inner) = joined_split_value(wrapper, value) {
+        value = inner;
     }
     value
+}
+
+/// Like [`innermost_split_value`], but it also reads a `-` as an option letter.
+fn innermost_exact_value(mut value: &str) -> &str {
+    while value.starts_with('-') {
+        let inner = innermost_split_value("env", value);
+        value = match dash_split_value("env", inner) {
+            Some(dash) if !dash.is_empty() => dash,
+            _ => return inner,
+        };
+    }
+    value
+}
+
+/// True when `part`, or a joined `-S` value in it, is an option that only the
+/// exact split reads as macOS `env` does.
+fn has_macos_form(part: &str) -> bool {
+    let word = innermost_split_value("env", part);
+    dash_split_value("env", word).is_some() || is_long_unset("env", word)
 }
 
 #[cfg(test)]
@@ -506,7 +1034,7 @@ mod tests {
             .enumerate()
             .find_map(|(i, w)| wrapper_name(w).map(|name| (i, name)))
             .expect("a wrapper");
-        walk(words, first, name)
+        walk(words, first, name, Names::Exact, SplitValues::Read)
     }
 
     fn progs(words: &[&str]) -> Vec<String> {
@@ -611,7 +1139,8 @@ mod tests {
         ("env", "-C", &[]),
         ("env", "-u", &[]),
         ("env", "--chdir", &[]),
-        ("env", "--unset", &[]),
+        // macOS `env` reads `-u` with the joined value `nset`, and it runs `v`.
+        ("env", "--unset", &["v"]),
         ("env", "-S", &["v"]),
         ("env", "--split-string", &["v"]),
         ("env", "-a", &["v"]),
@@ -1020,6 +1549,99 @@ mod tests {
             progs(&["env", "-S", "-S -u x rm y"]),
             ["env", "-u", "x", "rm"]
         );
+    }
+
+    #[test]
+    fn equal_splits_give_one_set_of_readings() {
+        let w = run(&["env", "-S", "sudo rm x"]);
+        let got: Vec<_> = w
+            .readings
+            .iter()
+            .map(|r| (r.at, r.program.as_str(), r.split, r.main))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (0, "env", Split::None, true),
+                (2, "sudo", Split::Blanks, false),
+                (2, "rm", Split::Blanks, false),
+            ]
+        );
+        assert!(w.readings.iter().all(|r| r.tail.is_none()));
+    }
+
+    #[test]
+    fn the_exact_split_adds_readings() {
+        let w = run(&["env", "-S", "\"rm\" -rf '/ a'", "y"]);
+        let got: Vec<_> = w
+            .readings
+            .iter()
+            .map(|r| (r.program.as_str(), r.split, r.main))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("\"rm\"", Split::Blanks, false),
+                ("rm", Split::Exact, false),
+                ("y", Split::None, true),
+            ]
+        );
+        assert_eq!(w.readings[1].parts("not used"), ["-rf", "/ a"]);
+        // The parts of a nested value come before the rest of the outer value.
+        let w = run(&["env", "-S", "-a rm -S 'rm \\'\\' b' c"]);
+        let rm: Vec<_> = w
+            .readings
+            .iter()
+            .filter(|r| r.split == Split::Exact && r.program == "rm")
+            .map(|r| r.parts(""))
+            .collect();
+        assert_eq!(rm, [vec!["-S", "rm '' b", "c"], vec!["b", "c"]]);
+    }
+
+    #[test]
+    fn the_exact_split_follows_a_fixed_number_of_nested_values() {
+        // `-S "-S 'v'"`, with one more level for each step.
+        let nested = |n: usize| {
+            let mut value = String::from("rm x");
+            for _ in 0..n {
+                let escaped = value.replace('\\', r"\\").replace('\'', r"\'");
+                value = format!("-S '{escaped}'");
+            }
+            value
+        };
+        for n in 0..=10 {
+            let value = nested(n);
+            assert_eq!(
+                has(&["env", "-S", &value], "rm"),
+                n <= MAX_REENTRY_DEPTH,
+                "{n} levels: {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn many_levels_of_the_exact_split_end() {
+        let n = 100_000;
+        let values = [
+            "-S \"-S '".repeat(50),
+            "-S '-S ".repeat(50),
+            // The first split of each chain gives a value with a space.
+            format!("\"{}rm x\"", "-S".repeat(n)),
+            format!("{}'rm x'", "-S".repeat(n)),
+            format!("{}\\\\\\\\_rm", "-S".repeat(n)),
+            format!("{}rm", "--S".repeat(n)),
+            format!("{}rm", "-S-i-S".repeat(n)),
+        ];
+        for value in &values {
+            let w = run(&["env", "-S", value.as_str(), "y"]);
+            assert!(!w.readings.is_empty());
+            let bytes: usize = w.readings.iter().map(|r| r.program.len()).sum();
+            assert!(bytes <= 8 * value.len() + 100, "{bytes}");
+        }
+        assert!(has(&["env", "-S", &values[2]], "rm"));
+        assert!(has(&["env", "-S", &values[3]], "rm"));
+        assert!(has(&["env", "-S", &values[5]], "rm"));
+        assert!(has(&["env", "-S", &values[6]], "rm"));
     }
 
     #[test]

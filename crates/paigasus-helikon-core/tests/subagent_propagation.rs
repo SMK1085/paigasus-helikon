@@ -236,6 +236,56 @@ async fn guard_and_redaction_config_propagates_into_agent_as_tool_sub_run() {
     );
 }
 
+/// SMA-998: the privilege guard and its opt-out are the same in the sub-run of
+/// an agent-as-tool. The probe asks the `RunContext` of the inner agent. No test
+/// runs the command.
+#[tokio::test]
+async fn the_privilege_guard_reaches_an_agent_as_tool_sub_run() {
+    use paigasus_helikon_core::{PermissionDecision, ToolEffect};
+
+    let bypass = || RunContext::ephemeral(()).with_permission_mode(PermissionMode::Bypass);
+    let opt_out = bypass()
+        .without_default_guards()
+        .with_guard_rules(GuardRule::destructive_defaults());
+    for (run_ctx, line, denied) in [
+        (bypass(), "sudo id", true),
+        (opt_out.handoff_child(), "sudo id", false),
+        (opt_out, "rm -rf /", true),
+    ] {
+        let seen: Arc<Mutex<Option<RunContext<()>>>> = Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&seen);
+        let inner = MockAgent::<()>::new("probe", move |ctx| {
+            *slot.lock().unwrap() = Some(ctx.handoff_child());
+            Vec::new()
+        });
+        AgentAsTool::new(inner)
+            .with_name("probe")
+            .invoke(
+                &run_ctx.to_tool_context(),
+                serde_json::json!({ "input": "go" }),
+            )
+            .await
+            .expect("invoke ok");
+
+        let sub_ctx = seen.lock().unwrap().take().expect("the inner agent ran");
+        let args = serde_json::json!({ "command": line });
+        let decision = sub_ctx
+            .authorize_tool("Bash", ToolEffect::SideEffect, &args)
+            .await;
+        match decision {
+            PermissionDecision::Deny { reason } => {
+                assert!(denied, "{line:?}: {reason}");
+                assert!(
+                    reason.starts_with("guarded command requires approval: "),
+                    "{line:?}: {reason}"
+                );
+            }
+            PermissionDecision::Allow => assert!(!denied, "{line:?}"),
+            other => panic!("{line:?}: {other:?}"),
+        }
+    }
+}
+
 /// Test E — SMA-415: `allow_rules` *and* `PermissionMode::DontAsk` propagate
 /// from the parent `ToolContext` into the agent-as-tool sub-run's `RunContext`.
 ///

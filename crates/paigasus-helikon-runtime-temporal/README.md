@@ -137,7 +137,7 @@ Hooks, handoffs, and guardrails are rejected at registration time with a descrip
 
 ### Worker-Side Posture
 
-Your agent's `RunContext` (tenant data, auth claims, permission rules) does **not** cross to the worker — the worker fabricates its own context from its configuration. This is intentional: **the worker's permission and redaction settings are authoritative for tool execution**, and Temporal's durable history is a security boundary. Configure that posture via `WorkerPosture` on the worker builder (`.posture(...)` — `WorkerPosture::default()` reproduces the fixed v0 defaults exactly), and optionally hand the worker request-scoped caller data — tenant id, user id, auth subject — via a client-attached, serializable `Ctx` seed:
+Your agent's `RunContext` (tenant data, auth claims, permission rules) does **not** cross to the worker — the worker fabricates its own context from its configuration. This is intentional: **the worker's permission and redaction settings are authoritative for tool execution**, and Temporal's durable history is a security boundary. Configure that posture via `WorkerPosture` on the worker builder (`.posture(...)` — `WorkerPosture::default()` follows the defaults of `RunContext`, which include the destructive guards and the privilege guard), and optionally hand the worker request-scoped caller data — tenant id, user id, auth subject — via a client-attached, serializable `Ctx` seed:
 
 ```rust,ignore
 use paigasus_helikon_core::PermissionMode;
