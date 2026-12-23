@@ -56,8 +56,8 @@ impl Model for MockModel {
     /// The script is popped unconditionally — a pre-cancelled `invoke`
     /// consumes its script and returns an empty stream rather than an error,
     /// so "one script per `invoke`" holds regardless of cancellation timing
-    /// and exhaustion stays deterministic. This matches `RetryingModel`,
-    /// which deliberately does not race `invoke` with cancellation.
+    /// and exhaustion stays deterministic. `RetryingModel` does the same: a
+    /// token that already fired does not skip the inner `invoke` call.
     async fn invoke(
         &self,
         _request: ModelRequest,
