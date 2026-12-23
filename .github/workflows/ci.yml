@@ -160,8 +160,9 @@ jobs:
       # ubuntu/windows-1.95 keep their caches. It was chosen over windows-1.95
       # (0.81 GiB, but ~25 min cold against macOS's ~15) and over any `stable`
       # leg (all required). Cost: this leg builds cold on every push, measured
-      # 0.76 GiB of budget returned.
-      - if: ${{ !(matrix.os == 'macos-latest' && matrix.toolchain == '1.95') }}
+      # 0.76 GiB of budget returned. The `if:` compares with `stable`, because
+      # check-msrv-sync.sh does not examine a copy of the version here.
+      - if: ${{ !(matrix.os == 'macos-latest' && matrix.toolchain != 'stable') }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1

@@ -55,15 +55,20 @@ make_fixture() {
   } > "${workflow}"
 }
 
-# expect <name> <dir> <wanted exit code>: a failure must also print an `error:`
-# line, so a crash of the check does not count as a correct failure.
+# expect <name> <dir> <wanted exit code> [<text>]: a failure case must give the
+# text of its error line. The text proves that the intended check failed.
 expect() {
-  local name="$1" dir="$2" want="$3" got=0
+  local name="$1" dir="$2" want="$3" text="${4:-}" got=0
+  if [[ "${want}" -ne 0 && -z "${text}" ]]; then
+    echo "FAIL ${name}: the case gives no error text"
+    failures=$((failures + 1))
+    return
+  fi
   MSRV_SYNC_ROOT="${dir}" bash "${script}" > "${tmp}/out.txt" 2> "${tmp}/err.txt" || got=$?
   if [[ "${got}" -ne "${want}" ]]; then
     echo "FAIL ${name}: exit ${got}, wanted ${want}"
-  elif [[ "${want}" -ne 0 ]] && ! grep -q '^error: ' "${tmp}/err.txt"; then
-    echo "FAIL ${name}: exit ${got}, but no error: line on stderr"
+  elif [[ -n "${text}" ]] && ! grep -qF -- "error: ${text}" "${tmp}/err.txt"; then
+    echo "FAIL ${name}: stderr does not contain 'error: ${text}'"
   else
     echo "ok   ${name}"
     return
@@ -96,40 +101,58 @@ make_fixture "${good_version}" "${good_matrix}"
   cat "${manifest}"
 } > "${tmp}/manifest"
 mv "${tmp}/manifest" "${manifest}"
-expect "a rust-version in another table is ignored" "${fixture}" 0
+expect "a rust-version in a table before [workspace.package] is ignored" "${fixture}" 0
+
+make_fixture "${good_version}" "${good_matrix}"
+{
+  echo
+  echo '[workspace.metadata.other]'
+  echo 'rust-version = "9.9"'
+} >> "${manifest}"
+expect "a rust-version in a table after [workspace.package] is ignored" "${fixture}" 0
 
 make_fixture "${good_version}" 'toolchain: [stable, "1.94"]'
-expect "a different version fails" "${fixture}" 1
+expect "a different version fails" "${fixture}" 1 \
+  "rust-version in Cargo.toml is 1.95, but the ci.yml matrix uses 1.94"
 
 make_fixture '' "${good_matrix}"
-expect "a missing rust-version fails" "${fixture}" 1
+expect "a missing rust-version fails" "${fixture}" 1 \
+  "[workspace.package] rust-version in Cargo.toml is missing or not a version: ''"
 
 make_fixture 'rust-version = ""' "${good_matrix}"
-expect "an empty rust-version fails" "${fixture}" 1
+expect "an empty rust-version fails" "${fixture}" 1 \
+  "[workspace.package] rust-version in Cargo.toml is missing or not a version: ''"
 
 make_fixture "${good_version}" 'toolchain: [stable]'
-expect "a matrix without an MSRV entry fails" "${fixture}" 1
+expect "a matrix without an MSRV entry fails" "${fixture}" 1 \
+  "expected exactly one entry in double quotes other than stable in the ci.yml matrix, found: ''"
 
 make_fixture "${good_version}" 'toolchain: [stable, ""]'
-expect "an empty MSRV entry fails" "${fixture}" 1
+expect "an empty MSRV entry fails" "${fixture}" 1 \
+  "the MSRV entry in the ci.yml matrix is not a version: ''"
 
 # YAML reads an entry without quotes as a number, so 1.100 becomes 1.1.
 make_fixture "${good_version}" 'toolchain: [stable, 1.95]'
-expect "an MSRV entry without quotes fails" "${fixture}" 1
+expect "an MSRV entry without quotes fails" "${fixture}" 1 \
+  "expected exactly one entry in double quotes other than stable in the ci.yml matrix, found: '1.95'"
 
 make_fixture "${good_version}" 'toolchain: [stable, "1.94", "1.95"]'
-expect "two MSRV entries fail" "${fixture}" 1
+expect "two MSRV entries fail" "${fixture}" 1 \
+  "expected exactly one entry in double quotes other than stable in the ci.yml matrix, found: '\"1.94\""
 
 make_fixture "${good_version}" ''
-expect "a missing matrix line fails" "${fixture}" 1
+expect "a missing matrix line fails" "${fixture}" 1 \
+  "expected exactly one 'toolchain: [' line in ci.yml, found 0"
 
 make_fixture "${good_version}" "${good_matrix}"
 echo "        ${good_matrix}" >> "${workflow}"
-expect "two matrix lines fail" "${fixture}" 1
+expect "two matrix lines fail" "${fixture}" 1 \
+  "expected exactly one 'toolchain: [' line in ci.yml, found 2"
 
 make_fixture "${good_version}" "${good_matrix}"
 rm "${workflow}"
-expect "a missing ci.yml fails" "${fixture}" 1
+expect "a missing ci.yml fails" "${fixture}" 1 \
+  "${workflow} is missing"
 
 if [[ "${failures}" -ne 0 ]]; then
   echo "${failures} self-test case(s) failed" >&2
