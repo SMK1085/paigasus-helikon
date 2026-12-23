@@ -663,14 +663,21 @@ impl CutTurnRun {
             .next()
     }
 
-    /// Reset all running activities of the workflow.
+    /// Reset the pending activity of the workflow.
+    ///
+    /// Select it by its id. The server 1.31.2 does not know `match_all`.
     async fn reset_activity(&self) {
+        let activity_id = self
+            .pending_activity()
+            .await
+            .expect("no pending activity to reset")
+            .activity_id;
         self.service()
             .reset_activity(
                 ResetActivityRequest {
                     namespace: "default".to_owned(),
                     execution: self.execution(),
-                    activity: Some(reset_activity_request::Activity::MatchAll(true)),
+                    activity: Some(reset_activity_request::Activity::Id(activity_id)),
                     ..Default::default()
                 }
                 .into_request(),
