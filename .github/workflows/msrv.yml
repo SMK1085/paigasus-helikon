@@ -45,11 +45,18 @@ jobs:
         with:
           prefix-key: v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          # SMA-849: do not cache the target directory. The 10 GiB cache limit
+          # has no space for the target directory of the full workspace.
+          cache-targets: "false"
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
-          tool: cargo-msrv
-      # cargo-msrv has no --workspace flag; verify one representative crate
-      # whose rust-version inherits from [workspace.package]. Since every
-      # member uses `rust-version.workspace = true`, a green check on one
-      # inheriting crate is a green check on all of them.
-      - run: cargo msrv --path crates/paigasus-helikon-core verify
+          tool: cargo-msrv@0.19.6
+      # SMA-849: `--path` supplies the declared rust-version. The command after
+      # `--` is the check, and cargo-msrv runs it on exactly that version. Keep
+      # `--workspace`: the crates inherit one rust-version, but they have
+      # different dependencies, so one crate does not prove the others.
+      # This job is a required check. Do not add a path filter: a required
+      # check that does not report blocks the PR.
+      - run: >-
+          cargo msrv --path crates/paigasus-helikon-core verify --
+          cargo check --workspace --all-features --locked
