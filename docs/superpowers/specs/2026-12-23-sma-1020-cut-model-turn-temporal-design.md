@@ -1,6 +1,6 @@
 # SMA-1020: a cancelled model activity must not report a cut turn as a success
 
-Status: revised after the adversarial challenge, before GATE 1.
+Status: approved on 2026-12-23.
 
 ## Intent
 
@@ -66,8 +66,8 @@ Three facts decide the design:
 ## Non-goals
 
 - `invoke_tool`. A cancelled tool call returns its outcome as data, so the model can see
-  a false tool failure after a pause or a reset. That is a different contract. It needs
-  its own Linear issue.
+  a false tool failure after a pause or a reset. That is a different contract.
+  SMA-1021 tracks it.
 - A text-only stream that ends with no `Finish` and **no** cancel. It stays a success,
   as in core.
 - A grace period on the worker.
