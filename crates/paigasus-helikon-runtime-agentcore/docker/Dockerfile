@@ -25,13 +25,13 @@
 # acceptance checks, and docs/runbooks/agentcore-image-check.md for the full
 # runbook.
 
-# rust:1.94-alpine is the base image tag closest to (and satisfying) this
-# workspace's MSRV (1.94, see root CLAUDE.md); confirmed to exist for both amd64
-# and arm64/v8 via `docker manifest inspect rust:1.94-alpine` at implementation
+# rust:1.95-alpine is the base image tag closest to (and satisfying) this
+# workspace's MSRV (1.95, see root CLAUDE.md); confirmed to exist for both amd64
+# and arm64/v8 via `docker manifest inspect rust:1.95-alpine` at implementation
 # time. Not pinned to a base-image digest: the tag already carries the exact Rust
 # version we need, and `--locked` below still pins every crate dependency via
 # Cargo.lock regardless of which Alpine point release backs the tag.
-FROM rust:1.94-alpine AS builder
+FROM rust:1.95-alpine AS builder
 
 # aws-lc-rs (pulled in by the Anthropic provider's `reqwest`/rustls stack, and
 # transitively by rmcp's reqwest transport) builds C/assembly code at compile time

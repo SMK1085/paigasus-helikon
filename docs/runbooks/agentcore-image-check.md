@@ -61,7 +61,7 @@
   cannot parse. The script exports `DOCKER_BUILDKIT=1` itself, so a stale
   `DOCKER_BUILDKIT=0` in your environment cannot break it.
 - **An arm64 host for a native build** (e.g. Apple Silicon macOS, or an arm64
-  Linux box). The Dockerfile's builder stage is `rust:1.94-alpine`, published for
+  Linux box). The Dockerfile's builder stage is `rust:1.95-alpine`, published for
   both `amd64` and `arm64/v8` — on a non-arm64 host, add `docker buildx` with the
   `qemu` emulation binfmt handlers (`docker run --privileged --rm
   tonistiigi/binfmt --install arm64`) before running the script; the build will
