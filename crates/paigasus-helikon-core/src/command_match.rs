@@ -9,6 +9,8 @@ use std::collections::HashSet;
 mod allow_rules;
 mod cmd_exe;
 mod exact_value;
+#[cfg(test)]
+mod linear_time;
 mod privilege;
 mod shell_options;
 mod split_value;
@@ -2012,6 +2014,7 @@ fn read_word_marked(s: &str, start: usize) -> Word {
 
 #[cfg(test)]
 mod resolve_tests {
+    use super::linear_time::assert_linear;
     use super::*;
 
     /// The result of the sh rules. The rules for `cmd.exe` have their own test.
@@ -2490,46 +2493,32 @@ mod resolve_tests {
 
     #[test]
     fn many_unclear_wrapper_words_finish_in_linear_time() {
-        let lines = [
-            format!("sudo {}rm -rf /", "--x a ".repeat(100_000)),
-            "sudo --x a ".repeat(100_000),
-            format!("nice {}", "5 ".repeat(100_000)),
-            format!("env --x {}-- rm -rf /", "-u A ".repeat(100_000)),
-            format!("sudo {}", "--x bash -c 'rm x' ".repeat(100_000)),
-            // Many shell readings share one long `-c` value.
-            format!(
-                "sudo {}-c 'rm {}'",
-                "--x bash ".repeat(100_000),
-                "a".repeat(1_000_000)
-            ),
-            format!(
-                "sudo {}-c'rm {}'",
-                "--x bash ".repeat(100_000),
-                "a".repeat(1_000_000)
-            ),
-            // Many shell readings with many options. The last `-o` takes `-lc`,
-            // so the first and the last line have no command text.
-            format!("sudo {}-lc 'rm -rf /'", "--x bash -o ".repeat(100_000)),
-            format!("bash {}-c 'rm x'", "-o a ".repeat(100_000)),
-            format!("env -S '{}-lc rm'", "--x bash -o ".repeat(100_000)),
-            // `-oo` takes `--x` and `zsh`, so each shell has the same text.
-            format!(
-                "sudo {}a b -lc 'rm {}'",
-                "--x zsh -oo ".repeat(100_000),
-                "a".repeat(1_000_000)
-            ),
-            format!("env -S '{}a b -lc rm'", "--x zsh -oo ".repeat(100_000)),
-        ];
-        for line in &lines {
+        let lines = |n: usize| {
+            let long = "a".repeat(100 * n);
+            vec![
+                format!("sudo {}rm -rf /", "--x a ".repeat(n)),
+                "sudo --x a ".repeat(n),
+                format!("nice {}", "5 ".repeat(n)),
+                format!("env --x {}-- rm -rf /", "-u A ".repeat(n)),
+                format!("sudo {}", "--x bash -c 'rm x' ".repeat(n)),
+                // Many shell readings share one long `-c` value.
+                format!("sudo {}-c 'rm {}'", "--x bash ".repeat(n), long),
+                format!("sudo {}-c'rm {}'", "--x bash ".repeat(n), long),
+                // Many shell readings with many options. The last `-o` takes `-lc`,
+                // so the first and the last line have no command text.
+                format!("sudo {}-lc 'rm -rf /'", "--x bash -o ".repeat(n)),
+                format!("bash {}-c 'rm x'", "-o a ".repeat(n)),
+                format!("env -S '{}-lc rm'", "--x bash -o ".repeat(n)),
+                // `-oo` takes `--x` and `zsh`, so each shell has the same text.
+                format!("sudo {}a b -lc 'rm {}'", "--x zsh -oo ".repeat(n), long),
+                format!("env -S '{}a b -lc rm'", "--x zsh -oo ".repeat(n)),
+            ]
+        };
+        let n = 5_000;
+        assert_linear(n, lines, resolve_all);
+        for line in &lines(n) {
             let has_rm = line.contains("rm") && !line.contains("bash -o -lc");
-            let start = std::time::Instant::now();
             let all = resolve_all(line);
-            let time = start.elapsed();
-            assert!(
-                time < std::time::Duration::from_secs(5),
-                "slow: {time:?} for {:?}",
-                &line[..40]
-            );
             assert!(!all.is_empty());
             let names = command_names(line);
             let guard = resolve_all_for_guard(line);
@@ -2567,39 +2556,36 @@ mod resolve_tests {
 
     #[test]
     fn many_exact_split_values_stay_linear() {
-        let n = 20_000;
-        let long = "a".repeat(1_000_000);
-        let lines = [
-            format!("env {}", "-S '\"rm\" -x' ".repeat(n)),
-            format!("env -S '{}'", "-a \"rm\" ".repeat(n)),
-            format!("env -S \"{}\"", "-S 'rm -x' ".repeat(n)),
-            format!("env -S \"{}\"", "-a rm -S '-a rm -x' ".repeat(n / 2)),
-            // Many shells share one long command text.
-            format!(
-                "env -S \"{}-c 'rm {long}'\"",
-                "-a sh -S '-a sh' ".repeat(n / 2)
-            ),
-            format!(
-                "env -S \"{}\" -c 'rm {long}'",
-                "-a sh -S '-a sh' ".repeat(n / 2)
-            ),
-            // Many shells, each with its own `-c` part.
-            format!("env -S \"{}\"", "-a sh -S '-a sh -c rm' ".repeat(n / 2)),
-            format!("env {} 'rm x'", "-S '-a \"sh\" -c' ".repeat(n)),
-            // Each `--unset` has two readings.
-            format!("env {}rm -rf /{}", "--unset ".repeat(n), " x".repeat(n)),
-            format!("env -S '{}rm -rf /'", "--unset ".repeat(n)),
-            format!("env {}", "--unset rm ".repeat(n)),
-        ];
-        for line in &lines {
+        let lines = |n: usize| {
+            let long = "a".repeat(100 * n);
+            vec![
+                format!("env {}", "-S '\"rm\" -x' ".repeat(n)),
+                format!("env -S '{}'", "-a \"rm\" ".repeat(n)),
+                format!("env -S \"{}\"", "-S 'rm -x' ".repeat(n)),
+                format!("env -S \"{}\"", "-a rm -S '-a rm -x' ".repeat(n / 2)),
+                // Many shells share one long command text.
+                format!(
+                    "env -S \"{}-c 'rm {long}'\"",
+                    "-a sh -S '-a sh' ".repeat(n / 2)
+                ),
+                format!(
+                    "env -S \"{}\" -c 'rm {long}'",
+                    "-a sh -S '-a sh' ".repeat(n / 2)
+                ),
+                // Many shells, each with its own `-c` part.
+                format!("env -S \"{}\"", "-a sh -S '-a sh -c rm' ".repeat(n / 2)),
+                format!("env {} 'rm x'", "-S '-a \"sh\" -c' ".repeat(n)),
+                // Each `--unset` has two readings.
+                format!("env {}rm -rf /{}", "--unset ".repeat(n), " x".repeat(n)),
+                format!("env -S '{}rm -rf /'", "--unset ".repeat(n)),
+                format!("env {}", "--unset rm ".repeat(n)),
+            ]
+        };
+        let n = 2_000;
+        assert_linear(n, lines, resolve_all_for_guard);
+        for line in &lines(n) {
             let shown = &line[..40];
-            let start = std::time::Instant::now();
             let guard = resolve_all_for_guard(line);
-            let time = start.elapsed();
-            assert!(
-                time < std::time::Duration::from_secs(5),
-                "slow: {time:?} for {shown:?}"
-            );
             assert!(guard.iter().any(|g| g.command.program == "rm"), "{shown:?}");
             let total: usize = guard
                 .iter()
@@ -2617,29 +2603,22 @@ mod resolve_tests {
 
     #[test]
     fn a_chain_of_joined_split_forms_stays_linear() {
-        for (form, n) in [
-            ("--S", 100_000),
-            ("-S--S", 100_000),
-            ("-i-S", 100_000),
-            ("-S", 100_000),
-            // Long enough that quadratic work is more than the time limit.
-            ("-S--S", 800_000),
-        ] {
-            let chain = form.repeat(n);
-            for line in [
-                format!("env '{chain}rm -rf /'"),
-                format!("env -S '{chain}rm -rf /'"),
-                format!("env -S '{chain}rm' -rf /"),
-                format!("env -S '\"{chain}rm -rf /\"'"),
-            ] {
-                let start = std::time::Instant::now();
-                let guard = resolve_all_for_guard(&line);
-                let time = start.elapsed();
-                assert!(
-                    time < std::time::Duration::from_secs(30),
-                    "slow: {time:?} for {:?}",
-                    &line[..20]
-                );
+        for form in ["--S", "-S--S", "-i-S", "-S"] {
+            let lines = |n: usize| {
+                let chain = form.repeat(n);
+                vec![
+                    format!("env '{chain}rm -rf /'"),
+                    format!("env -S '{chain}rm -rf /'"),
+                    format!("env -S '{chain}rm' -rf /"),
+                    format!("env -S '\"{chain}rm -rf /\"'"),
+                ]
+            };
+            // A search for one byte in the rest of the chain is fast. So the
+            // chain must be long to show such quadratic work.
+            let n = 40_000;
+            assert_linear(n, lines, resolve_all_for_guard);
+            for line in &lines(n) {
+                let guard = resolve_all_for_guard(line);
                 assert!(guard.iter().any(|g| g.command.program == "rm"), "{form}");
             }
         }

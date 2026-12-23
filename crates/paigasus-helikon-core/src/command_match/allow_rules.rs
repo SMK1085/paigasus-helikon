@@ -703,6 +703,7 @@ fn can_name_another_program(word: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::command_match::linear_time::assert_linear;
     use crate::command_match::{resolve_for_allow_on, Platform};
 
     /// The result of the sh rules. The rules for `cmd.exe` have their own test.
@@ -1535,11 +1536,9 @@ mod tests {
     /// were read, this line needs a quadratic time.
     #[test]
     fn many_git_programs_read_each_option_once() {
-        let line = "nice -a git ".to_owned() + &"-C git ".repeat(100_000) + "log";
-        let start = std::time::Instant::now();
-        assert!(some(&line));
-        let time = start.elapsed();
-        assert!(time < std::time::Duration::from_secs(10), "slow: {time:?}");
+        let lines = |n| vec!["nice -a git ".to_owned() + &"-C git ".repeat(n) + "log"];
+        assert_linear(10_000, lines, some);
+        assert!(some(&lines(10_000)[0]));
     }
 
     #[test]
@@ -1590,49 +1589,42 @@ mod tests {
 
     #[test]
     fn long_lines_finish_in_linear_time() {
-        let n = 20_000;
-        for line in [
-            "TZ=UTC ls; ".repeat(n),
-            "TZ=UTC ".repeat(n) + "ls",
-            "TZ=UTC ".repeat(n),
-            "sudo ".to_owned() + &"TZ=UTC ".repeat(n) + "ls",
-            "sudo TZ=UTC ".repeat(n) + "ls",
-            "bash -c 'TZ=UTC ls'; ".repeat(n),
-            (0..n).map(|k| format!("bash -c 'ls {k}'; ")).collect(),
-            "ls &>f TZ=UTC ".repeat(n),
-            "nice -n 5 ".repeat(n) + "ls",
-            "nice -n 5 ls {a; ".repeat(n),
-            format!("nice -n {} ls", "{a".repeat(n)),
-            format!("nice -n {} ls", "{'.'a".repeat(n)),
-            format!("nice -n 5 {} ls", "<5 ".repeat(n)),
-            format!("nice -n 5 <{} ls", "5".repeat(n)),
-            format!("nice {} ls", "-n {5} ".repeat(n)),
-            "ls <&0 ".repeat(n),
-            "TZ=UTC <&0 ls &>f x; ".repeat(n),
-            format!("ksh '{}'", "TZ=UTC ls; ".repeat(n)),
-            "git status; ".repeat(n),
-            "git log ".to_owned() + &"-n5 ".repeat(n),
-            "git ".to_owned() + &"-C git ".repeat(n) + "status",
-            "find . ".to_owned() + &"-name x ".repeat(n),
-            "fd a ".to_owned() + &"-H ".repeat(n),
-            "nice ".to_owned() + &"-a git ".repeat(n),
-            "nice ".to_owned() + &"-a git -C ".repeat(n),
-            "nice ".to_owned() + &"-a find ".repeat(n),
-            "nice ".to_owned() + &"-a git rebase ".repeat(n),
-            "echo ".to_owned() + &"> a ".repeat(n),
-            "echo > a; ".repeat(n),
-            "ls ".to_owned() + &"/dev/ ".repeat(n),
-            "ls ".to_owned() + &"/dev/t\\\n".repeat(n),
-            "sudo ".repeat(n) + "ls",
-        ] {
-            let start = std::time::Instant::now();
-            let _ = some(&line);
-            let time = start.elapsed();
-            assert!(
-                time < std::time::Duration::from_secs(10),
-                "slow: {time:?} for {:?}",
-                &line[..30]
-            );
-        }
+        let lines = |n: usize| {
+            vec![
+                "TZ=UTC ls; ".repeat(n),
+                "TZ=UTC ".repeat(n) + "ls",
+                "TZ=UTC ".repeat(n),
+                "sudo ".to_owned() + &"TZ=UTC ".repeat(n) + "ls",
+                "sudo TZ=UTC ".repeat(n) + "ls",
+                "bash -c 'TZ=UTC ls'; ".repeat(n),
+                (0..n).map(|k| format!("bash -c 'ls {k}'; ")).collect(),
+                "ls &>f TZ=UTC ".repeat(n),
+                "nice -n 5 ".repeat(n) + "ls",
+                "nice -n 5 ls {a; ".repeat(n),
+                format!("nice -n {} ls", "{a".repeat(n)),
+                format!("nice -n {} ls", "{'.'a".repeat(n)),
+                format!("nice -n 5 {} ls", "<5 ".repeat(n)),
+                format!("nice -n 5 <{} ls", "5".repeat(n)),
+                format!("nice {} ls", "-n {5} ".repeat(n)),
+                "ls <&0 ".repeat(n),
+                "TZ=UTC <&0 ls &>f x; ".repeat(n),
+                format!("ksh '{}'", "TZ=UTC ls; ".repeat(n)),
+                "git status; ".repeat(n),
+                "git log ".to_owned() + &"-n5 ".repeat(n),
+                "git ".to_owned() + &"-C git ".repeat(n) + "status",
+                "find . ".to_owned() + &"-name x ".repeat(n),
+                "fd a ".to_owned() + &"-H ".repeat(n),
+                "nice ".to_owned() + &"-a git ".repeat(n),
+                "nice ".to_owned() + &"-a git -C ".repeat(n),
+                "nice ".to_owned() + &"-a find ".repeat(n),
+                "nice ".to_owned() + &"-a git rebase ".repeat(n),
+                "echo ".to_owned() + &"> a ".repeat(n),
+                "echo > a; ".repeat(n),
+                "ls ".to_owned() + &"/dev/ ".repeat(n),
+                "ls ".to_owned() + &"/dev/t\\\n".repeat(n),
+                "sudo ".repeat(n) + "ls",
+            ]
+        };
+        assert_linear(2_000, lines, some);
     }
 }

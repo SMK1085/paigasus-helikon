@@ -146,6 +146,7 @@ fn only_finds_a_program(segment: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::command_match::linear_time::assert_linear;
 
     #[test]
     fn a_path_and_upper_case_work_in_each_reading() {
@@ -357,32 +358,29 @@ mod tests {
 
     #[test]
     fn long_lines_finish_in_linear_time() {
-        let n = 100_000;
-        let lines = [
-            ("( ".repeat(n) + "sudo id", true),
-            ("! ".repeat(n) + "sudo id", true),
-            ("(".repeat(n) + "sudo id", true),
-            ("if ! ( ".repeat(n) + "x", false),
-            ("( ! x; ".repeat(n) + "sudo id", true),
-            ("command -v sudo; ".repeat(n), false),
-            ("/bin/bash -c 'echo x'; ".repeat(n), false),
-            ("/bin/bash -c ".repeat(n) + "x", false),
-            ("/usr/bin/env /bin/bash -c ".repeat(n) + "x", false),
-            (format!("env -S '{}x'", "/bin/bash -c ".repeat(n)), false),
-            ("! x &>f ".repeat(n), false),
-            ("<&0 ".repeat(n) + "sudo id", true),
-            ("<&0 ".repeat(n) + "x", false),
-        ];
-        for (line, expected) in &lines {
-            let start = std::time::Instant::now();
+        let lines = |n: usize| {
+            vec![
+                ("( ".repeat(n) + "sudo id", true),
+                ("! ".repeat(n) + "sudo id", true),
+                ("(".repeat(n) + "sudo id", true),
+                ("if ! ( ".repeat(n) + "x", false),
+                ("( ! x; ".repeat(n) + "sudo id", true),
+                ("command -v sudo; ".repeat(n), false),
+                ("/bin/bash -c 'echo x'; ".repeat(n), false),
+                ("/bin/bash -c ".repeat(n) + "x", false),
+                ("/usr/bin/env /bin/bash -c ".repeat(n) + "x", false),
+                (format!("env -S '{}x'", "/bin/bash -c ".repeat(n)), false),
+                ("! x &>f ".repeat(n), false),
+                ("<&0 ".repeat(n) + "sudo id", true),
+                ("<&0 ".repeat(n) + "x", false),
+            ]
+        };
+        let n = 10_000;
+        let texts = |n| lines(n).into_iter().map(|(line, _)| line).collect();
+        assert_linear(n, texts, runs_privilege_escalation);
+        for (line, expected) in &lines(n) {
             let hit = runs_privilege_escalation(line);
-            let time = start.elapsed();
             assert_eq!(hit, *expected, "{:?}", &line[..40]);
-            assert!(
-                time < std::time::Duration::from_secs(5),
-                "slow: {time:?} for {:?}",
-                &line[..40]
-            );
         }
     }
 }
