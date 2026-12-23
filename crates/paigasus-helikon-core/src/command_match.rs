@@ -2616,7 +2616,7 @@ mod resolve_tests {
     #[test]
     fn many_exact_split_values_stay_linear() {
         let lines = |n: usize| {
-            let long = "a".repeat(100 * n);
+            let long = "a".repeat(40 * n);
             vec![
                 format!("env {}", "-S '\"rm\" -x' ".repeat(n)),
                 format!("env -S '{}'", "-a \"rm\" ".repeat(n)),
@@ -2640,7 +2640,7 @@ mod resolve_tests {
                 format!("env {}", "--unset rm ".repeat(n)),
             ]
         };
-        let n = 2_000;
+        let n = 5_000;
         assert_linear(n, lines, resolve_all_for_guard);
         for line in &lines(n) {
             let shown = &line[..40];
