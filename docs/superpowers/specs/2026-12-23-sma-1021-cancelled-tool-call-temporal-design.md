@@ -1,7 +1,6 @@
 # SMA-1021: a cancelled tool activity must not give the model a false tool failure
 
-Status: draft, revised after the adversarial challenge. Sven selected approach A on
-2026-12-23.
+Status: approved by Sven on 2026-12-23, after the adversarial challenge.
 
 ## Intent
 
