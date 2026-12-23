@@ -230,11 +230,9 @@ pub enum Violation {
     /// An item came after the trigger item in `CancelOnItem`. A `Finish` among
     /// the followers gives the more specific `FinishOnCancel` instead.
     ///
-    /// The rule covers `Ok` and `Err` items. It is stricter than the core
-    /// contract text (`core/src/model.rs`, the `invoke` doc), which forbids
-    /// `Finish` on a cancel and says that the stream ends when the token
-    /// fires, but does not name other items. The rule follows the SMA-894
-    /// decision: no stream item after a cancel.
+    /// The rule covers `Ok` and `Err` items. It is the `Model::invoke` contract
+    /// (`core/src/model.rs`, SMA-959). It came from the SMA-894 decision: no
+    /// stream item after a cancel.
     EventAfterCancel,
     /// A `call_id` carried a number of name-bearing deltas other than one, or
     /// the name did not match the fixture's declared tool name (assertion 7).

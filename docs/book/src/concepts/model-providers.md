@@ -69,11 +69,15 @@ These live in `paigasus_helikon::core` (re-exported from
   mid-stream error.
   An `Err` item is also terminal: after an `Err`, implementations MUST NOT
   yield any item other than `Usage` snapshots for the same response.
-  Implementations that cannot honor cancellation MUST still terminate the
-  stream when the `CancellationToken` fires, ending it without emitting
-  `Finish`. The `Finish` and cancellation rules restate `Model::invoke`'s
-  existing public contract here, where third-party implementors will look
-  for them.
+  After the `CancellationToken` fires, the stream MUST NOT yield any item: no
+  `Ok` event (`Usage` and `Finish` included) and no `Err`. The `Usage`
+  exception after an `Err` does not apply after a cancel. Only a `poll_next`
+  call that was in progress when the token fired can still return its item.
+  Implementations MUST end the stream when the token fires, also when the
+  provider has no cancel operation. A stream that waits for the provider MUST
+  wake and end, so a token check only before each yield is not sufficient.
+  The `Finish` and cancellation rules restate `Model::invoke`'s existing public
+  contract here, where third-party implementors will look for them.
   When the provider reports malformed output or a bad tool call, a custom
   `Model` emits `Finish` with `FinishReason::MalformedOutput(raw)`. The `raw`
   value is the stop reason string of the provider.

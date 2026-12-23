@@ -63,13 +63,23 @@ pub trait Model: Send + Sync {
     /// - `Finish` is the terminal event; nothing follows it.
     /// - An `Err` item is terminal for every event except `Usage`: implementations MUST NOT yield
     ///   any item after an `Err` other than `Usage` snapshots for the same response.
+    /// - After the `cancel` token fires, the stream MUST NOT yield any item: no
+    ///   `Ok` event (`Usage` and `Finish` included) and no `Err`. The `Usage`
+    ///   exception after an `Err` does not apply after a cancel. The rule applies
+    ///   to each `poll_next` call that starts after the token fires. Only a
+    ///   `poll_next` call that was in progress when the token fired can still
+    ///   return its item, also a `Finish`. A `next().await` that was pending when
+    ///   the token fired polls again, so the rule applies to it.
     /// - Implementations MUST emit `Finish` at end-of-stream when a stop
     ///   reason was observed, and MUST NOT emit it on truncation with no stop
     ///   reason observed, on cancellation, or after a mid-stream error.
     ///
-    /// Implementations that cannot honor cancellation MUST still terminate
-    /// the stream when the [`CancellationToken`] fires (drop the underlying
-    /// connection and end the stream without emitting `Finish`).
+    /// When the [`CancellationToken`] fires, implementations MUST end the
+    /// stream, also when the provider has no cancel operation. In that case,
+    /// drop the underlying connection. A stream that waits for the provider MUST
+    /// wake and end, so a token check only before each yield is not sufficient.
+    /// These rules cover the stream only. If the token fires before `invoke`
+    /// returns, `invoke` can return an `Err` or a stream with no items.
     async fn invoke(
         &self,
         request: ModelRequest,
