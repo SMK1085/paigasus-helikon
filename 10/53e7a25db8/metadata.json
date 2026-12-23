@@ -1,0 +1,16 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "1053e7a25db8",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1020-runtime-temporal-a-model-activity-that-is",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-23-sma-1020-cut-model-turn-temporal-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/10/53e7a25db8/0/metadata.json",
+      "prompt": "/10/53e7a25db8/0/prompt.txt"
+    }
+  ]
+}
