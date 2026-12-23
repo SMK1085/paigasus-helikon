@@ -1335,7 +1335,8 @@ async fn paused_model_activity_reruns_the_turn_after_unpause() {
     let Some(addr) = gate() else {
         return;
     };
-    let run = CutTurnRun::start(&addr, None).await;
+    // One attempt: the server does not check the attempt limit for a paused activity.
+    let run = CutTurnRun::start(&addr, Some(1)).await;
     let activity_type = run
         .pending_activity()
         .await

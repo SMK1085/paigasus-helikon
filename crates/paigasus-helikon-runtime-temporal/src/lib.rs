@@ -283,8 +283,8 @@
 //!   [Heartbeats](#heartbeats)).
 //!
 //! After a pause, Temporal runs the call again when the operator unpauses the activity. This also
-//! occurs with `maximum_attempts: 1`. After a reset, `maximum_attempts: 1` fails the run. To stop
-//! the retry, add `ModelCallInterrupted` to
+//! occurs with `maximum_attempts: 1`. A pause uses one attempt, so fewer attempts remain for a
+//! later crash. After a reset, `maximum_attempts: 1` fails the run. To stop the retry, add `ModelCallInterrupted` to
 //! [`worker::RetryPolicyConfig::non_retryable_error_types`]. Then a pause or a reset of a running
 //! model call fails the run. If an operator resets attempt 2 or a later attempt, the server
 //! discards its result. The heartbeat timeout then ends that attempt.
@@ -307,7 +307,8 @@
 //!
 //! An activity sees an operator pause or reset only when heartbeats are on. A model call that is
 //! cancelled in this way before its `Finish` event is retried (see
-//! [Retry Semantics and Tool Idempotency](#retry-semantics-and-tool-idempotency)).
+//! [Retry Semantics and Tool Idempotency](#retry-semantics-and-tool-idempotency)). A cancelled
+//! tool call is not retried. It returns its outcome to the model as data.
 //!
 //! **Honest caveat — a starved live worker can trip the same timeout.** A `heartbeat_timeout`
 //! fires whenever the ticker stops polling, which happens both when the worker crashes (the

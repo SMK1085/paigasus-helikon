@@ -14,8 +14,9 @@ success. If the workflow continues, it accepts that turn as the model's answer.
 ## Evidence
 
 Read in the pinned sources: `temporalio-sdk` 1.0.0, `temporalio-sdk-core` 0.9.0, and
-the Temporal server at v1.32.3 (local CLI) and v1.31.2 (CLI 1.8.2, used in CI). Nobody
-has reproduced the defect against a live server yet. The live test below does that.
+the Temporal server at v1.32.3 (local CLI) and v1.31.2 (CLI 1.8.2, used in CI). The
+live tests below reproduced the defect on v1.32.3 before the fix. After a pause and
+after a reset, the run completed with the cut text.
 
 Core cancels an activity for six reasons:
 
@@ -185,6 +186,11 @@ items) return `Interrupted`. The two existing error tests change only their patt
     type `ModelCallInterrupted`. This proves that no timeout started attempt 2.
   - Before the fix, the run must return the cut text. If it does not, stop and correct
     the evidence above.
+- **New, pause.** The same model with `maximum_attempts: 1`. The test pauses the activity,
+  waits for the state `Paused`, and unpauses it. The run must return the text of
+  attempt 2. The server gives no `last_failure` in the history after an unpause. So the
+  test reads the failure type from the pending activity while it is paused.
+- **New, reset with `maximum_attempts: 1`.** The run must fail, with one model call.
 - **Changed, workflow cancel.** `BlockUntilCancelModel` gives `Finish` after the cancel,
   which the contract forbids. It must end with no item. The test
   `cancel_returns_cancelled_and_persists_partial` also sets heartbeats, and keeps the
