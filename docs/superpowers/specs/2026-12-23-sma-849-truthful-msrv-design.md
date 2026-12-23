@@ -6,14 +6,14 @@ Date: 2026-12-23. Size: small change.
 
 The workspace declares `rust-version = "1.94"`. A user on that version cannot
 build four of the published crates with the committed lock file. The declared value
-must be true, and CI must show a red signal when it becomes false again.
+must be true, and CI must block a merge when it becomes false again.
 
 ## Findings
 
 Measured on `ea3eac76` with the committed `Cargo.lock`.
 
 | Command: `cargo check --workspace --all-features --locked` | Result |
-|---|---|
+| --- | --- |
 | rustc 1.94.0 | fails: 22 AWS SDK crates need 1.94.1, three crates need 1.95 |
 | rustc 1.94.1 | fails: `parking_lot` 0.13.0, `parking_lot_core` 0.10.0 and `lock_api` 0.5.0 need 1.95 |
 | rustc 1.95.0 | passes |
@@ -52,11 +52,11 @@ CI did not find this, for two reasons:
 3. `msrv / verify` checks each workspace member with all features on exactly the
    declared version.
 4. The documents state the true rule and the true reason.
+5. `msrv / verify` is a required status check (Sven's decision at the spec gate).
 
 ## Non-goals
 
-- No new required check. The 1.95 legs and `msrv / verify` stay signals. A runbook
-  rule covers the release PR (section 6). Sven can change this at the spec gate.
+- The `test (…, 1.95)` legs do not become required checks. They stay signals.
 - No dependency change and no `Cargo.lock` change.
 - No change to `rust-toolchain.toml`. Local development stays on stable.
 - No change of `resolver = "2"`. See approach D.
@@ -135,6 +135,13 @@ The `rust-cache` step gets `cache-targets: "false"`. The repository uses 9.6 GiB
 of the 10 GiB cache limit, and a target directory for the full workspace does not
 fit. The job then compiles without a target cache on each run.
 
+**Required check.** `.github/rulesets/main-protection-checks.json` gets the context
+`verify`, which is the name that the job reports. No other workflow has a job with
+that name. The job keeps its name, because a new name would block each open PR
+until a rebase. The workflow has no path filter, so the check reports on each PR.
+It must never get one. The JSON file does not change GitHub: after the merge, the
+live ruleset must be updated, with Sven's approval.
+
 ### 4. Docker image
 
 `crates/paigasus-helikon-runtime-agentcore/docker/Dockerfile` and its comment
@@ -152,7 +159,9 @@ and `docs/runbooks/agentcore-image-check.md` name the tag and change with it.
 - `docs/runbooks/ci-architecture.md`: the names of the legs, a short section about
   the override by `rust-toolchain.toml`, and the third reduced cache entry
   (`verify`).
-- `docs/runbooks/release-ascend.md`: the rule from section 6.
+- `docs/runbooks/release-ascend.md`: the recovery from section 6.
+- The lists of required checks in `CLAUDE.md` and `CONTRIBUTING.md`: add `verify` and
+  the reason.
 - `crates/paigasus-helikon/Cargo.toml` and `BENCHMARKS.md`: old comments that name
   a 1.85 CI job and a 1.75 MSRV.
 - Comments in source files that report a dated observation on a `1.94` leg do not
@@ -170,8 +179,8 @@ only "updated the following local packages". The notes also make release-plz
 release each crate. No version is bumped by hand. The policy is a patch bump: an
 MSRV raise is not a breaking change here.
 
-`docs/runbooks/release-ascend.md` gets this rule: do not merge a release PR while
-`msrv / verify` is red. First merge a PR that raises `rust-version`. release-plz
+A red `msrv / verify` blocks a release PR. `docs/runbooks/release-ascend.md` gets the
+recovery: first merge a PR that raises `rust-version`. release-plz
 then makes the release PR again. A hand edit on the release PR is lost.
 
 The PR type is `fix`, with the scope `workspace`.
@@ -195,6 +204,7 @@ The PR type is `fix`, with the scope `workspace`.
 
 - The Linux and Windows legs run on the true MSRV for the first time. They can
   show a failure that macOS does not show. Correct such a failure in this PR.
-- A later `cargo update` can raise the floor again. The release PR then shows a
-  red `msrv / verify`. This is the purpose of the check, but the check does not
-  block the merge.
+- A later `cargo update` can raise the floor again. The release PR is then blocked
+  until a PR raises `rust-version`. This is the purpose of the check.
+- The required job compiles the workspace without a target cache and downloads
+  `cargo-msrv`. A download error blocks a merge until a rerun.
