@@ -20,7 +20,7 @@
 //! turn-0 model call is NOT re-executed) rather than restarting it.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -513,6 +513,8 @@ const SLOW_TOOL_TIME: Duration = Duration::from_secs(30);
 struct SlowTool {
     schema: serde_json::Value,
     probe: ToolProbe,
+    /// `true` if the cancel token fired before the call returned.
+    saw_cancel: Arc<AtomicBool>,
 }
 
 #[async_trait]
@@ -528,11 +530,13 @@ impl Tool<()> for SlowTool {
     }
     async fn invoke(
         &self,
-        _ctx: &ToolContext<()>,
+        ctx: &ToolContext<()>,
         _args: serde_json::Value,
     ) -> Result<ToolOutput, ToolError> {
         self.probe.enter();
         tokio::time::sleep(SLOW_TOOL_TIME).await;
+        self.saw_cancel
+            .store(ctx.cancel().is_cancelled(), Ordering::SeqCst);
         Ok(ToolOutput::new(serde_json::json!({ "ok": true })))
     }
 }
@@ -1755,9 +1759,11 @@ async fn reset_tool_that_ignores_the_cancel_keeps_its_result() {
         return;
     };
     let probe = ToolProbe::new();
+    let saw_cancel = Arc::new(AtomicBool::new(false));
     let tool = SlowTool {
         schema: serde_json::json!({ "type": "object" }),
         probe: probe.clone(),
+        saw_cancel: Arc::clone(&saw_cancel),
     };
     let (run, requests) =
         OperatorRun::start_tool(&addr, tool, &probe, 5, Duration::from_secs(60)).await;
@@ -1768,6 +1774,10 @@ async fn reset_tool_that_ignores_the_cancel_keeps_its_result() {
     let seen = tool_result_seen(&requests);
     assert_eq!(calls, 1, "the model saw: {seen}");
     assert!(seen.contains(r#"{"ok":true}"#), "the model saw: {seen}");
+    assert!(
+        saw_cancel.load(Ordering::SeqCst),
+        "the cancel reached the tool"
+    );
 }
 
 /// SMA-1021: the server runs no timeout for a paused activity. After the
@@ -1809,6 +1819,11 @@ async fn paused_tool_with_one_attempt_times_out_after_the_unpause() {
         seen.contains("tool activity failed"),
         "the model saw: {seen}"
     );
+    // The server gives the text of the timeout. Check only the common word.
+    assert!(
+        seen.to_lowercase().contains("timeout"),
+        "the failure is not a timeout: {seen}"
+    );
 }
 
 /// SMA-1021: a cancel of the full run during a tool call ends the run as
@@ -1824,6 +1839,10 @@ async fn cancel_during_a_tool_call_returns_cancelled() {
     let result = run.outcome().await;
     // Keep the worker until the tool ends.
     wait_for_file(&ended_path, Duration::from_secs(30)).await;
+    // Keep the worker longer. A retry can start only after the initial retry
+    // interval (200 ms). A stopped worker cannot run it, so `calls == 1` would
+    // not find a second run.
+    tokio::time::sleep(Duration::from_secs(3)).await;
     let (_client, _workflow_id, calls) = run.stop().await;
     let _ = std::fs::remove_file(&ended_path);
 
