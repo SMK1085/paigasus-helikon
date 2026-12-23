@@ -276,6 +276,17 @@
 //!   activity. This is the crash-resume acceptance criterion.
 //! - **Application-level errors**: These are marked non-retryable at the activity level (per
 //!   ADR-10 for models, or returned as outcomes for tools) and do not trigger retries.
+//! - **Interrupted model calls**: A model call that is cancelled before its `Finish` event is not
+//!   a model error. It fails with a retryable failure of type `ModelCallInterrupted`, and Temporal
+//!   runs the call again under `model_retry_policy`. The known triggers are an operator pause or
+//!   reset of the activity. An activity sees these only when `heartbeat_interval` is set (see
+//!   [Heartbeats](#heartbeats)).
+//!
+//! After a pause, Temporal runs the call again when the operator unpauses the activity. This also
+//! occurs with `maximum_attempts: 1`. After a reset, `maximum_attempts: 1` fails the run. To stop
+//! the retry after a reset, add `ModelCallInterrupted` to
+//! [`worker::RetryPolicyConfig::non_retryable_error_types`]. If an operator resets attempt 2 or a
+//! later attempt, the server discards its result. The heartbeat timeout then ends that attempt.
 //!
 //! **Tool idempotency under crash-retry:** Because a crashed tool activity retries on a live
 //! worker, **tool authors must implement idempotency** if a tool call cannot safely run twice.
@@ -292,6 +303,10 @@
 //! `ActivityOptions` (`render_instructions` never gets one — it is fast and does no network I/O).
 //! This **speeds reclamation of a crashed worker's in-flight attempt** well below the activity's
 //! full `start_to_close` bound.
+//!
+//! An activity sees an operator pause or reset only when heartbeats are on. A model call that is
+//! cancelled in this way before its `Finish` event is retried (see
+//! [Retry Semantics and Tool Idempotency](#retry-semantics-and-tool-idempotency)).
 //!
 //! **Honest caveat — a starved live worker can trip the same timeout.** A `heartbeat_timeout`
 //! fires whenever the ticker stops polling, which happens both when the worker crashes (the

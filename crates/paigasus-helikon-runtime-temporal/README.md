@@ -167,6 +167,7 @@ Heartbeats (`.heartbeat_interval(duration)`) are opt-in on the worker builder â€
 ### Retry Semantics
 
 - **Model errors**: Non-retryable per [ADR-10](https://smk1085.github.io/paigasus-helikon/contributing/adrs.html). Wrap your model in [`RetryingModel`](https://docs.rs/paigasus-helikon-runtime-tokio/latest/paigasus_helikon_runtime_tokio/struct.RetryingModel.html) if you want model retries.
+- **Interrupted model calls**: An operator pause or reset can cancel a model call before its `Finish` event, if `heartbeat_interval` is set. The call then fails with a retryable `ModelCallInterrupted` failure, and Temporal runs it again under `model_retry_policy`. After a pause, the call runs again when the operator unpauses the activity, also with `maximum_attempts: 1`. After a reset, `maximum_attempts: 1` fails the run.
 - **Tool errors**: Returned as outcomes, fed back to the model. Never fail the activity.
 - **Crash-retry**: If the activity worker crashes, Temporal retries it. Your tools must be idempotent unless you set `max_attempts: 1` to opt out of crash recovery.
 
