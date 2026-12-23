@@ -190,23 +190,22 @@ fn activity_spec(
 
 /// The retry policy of the tool activity.
 ///
-/// If `maximum_attempts` is 1, the policy also makes a cancelled call, a
-/// heartbeat timeout and a start-to-close timeout non-retryable. The attempt
-/// limit is not sufficient. The server permits one more run for each retryable
-/// failure of a paused activity, and it does not check the limit. It does check
-/// the non-retryable types first.
+/// If `maximum_attempts` is 1, the policy also makes a cancelled call
+/// non-retryable. The attempt limit is not sufficient. The server permits one
+/// more run for a retryable failure of a paused activity, and it does not check
+/// the limit. It does check the non-retryable types first. A paused activity
+/// gets no timeout, so only the failure that the worker reports needs this.
 fn tool_retry_policy(cfg: &RetryPolicyConfig) -> Option<RetryPolicy> {
     let mut policy = to_proto_retry_policy(cfg)?;
-    if policy.maximum_attempts == 1 {
-        for name in [
-            TOOL_CALL_INTERRUPTED_TYPE,
-            "TemporalTimeout:Heartbeat",
-            "TemporalTimeout:StartToClose",
-        ] {
-            if !policy.non_retryable_error_types.iter().any(|n| n == name) {
-                policy.non_retryable_error_types.push(name.to_owned());
-            }
-        }
+    if policy.maximum_attempts == 1
+        && !policy
+            .non_retryable_error_types
+            .iter()
+            .any(|name| name == TOOL_CALL_INTERRUPTED_TYPE)
+    {
+        policy
+            .non_retryable_error_types
+            .push(TOOL_CALL_INTERRUPTED_TYPE.to_owned());
     }
     Some(policy)
 }
@@ -701,19 +700,20 @@ mod tests {
     }
 
     #[test]
-    fn one_tool_attempt_makes_cancel_and_timeouts_non_retryable() {
+    fn one_tool_attempt_makes_a_cancelled_call_non_retryable() {
         let user = vec!["MyError".to_owned(), "ToolCallInterrupted".to_owned()];
         let (tool, model) = tool_retry_names(&cfg(None, None, None, Some(1), user));
         assert_eq!(
             tool.expect("tool retry policy present"),
-            [
-                "MyError",
-                "ToolCallInterrupted",
-                "TemporalTimeout:Heartbeat",
-                "TemporalTimeout:StartToClose",
-            ]
+            ["MyError", "ToolCallInterrupted"]
         );
         assert!(model.is_empty(), "got {model:?}");
+
+        let (tool, _) = tool_retry_names(&cfg(None, None, None, Some(1), Vec::new()));
+        assert_eq!(
+            tool.expect("tool retry policy present"),
+            ["ToolCallInterrupted"]
+        );
     }
 
     #[test]
