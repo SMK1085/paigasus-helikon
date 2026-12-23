@@ -116,6 +116,20 @@ If the tag already exists and only the release is missing, skip steps 2 to 4.
 
 **Rollout order for the SMA-745 change.** Run `sh scripts/apply-repo-config.sh` and set the three environment secrets before the merge. If the `release` environment does not exist when the workflow first runs, GitHub creates it without a branch policy. Thus the script must run before the merge. Merge only when no `release-plz` run is queued or in progress. After the first run on `main`, run `gh secret list --env release`. Make sure that it shows `RELEASE_PLZ_APP_CLIENT_ID`, `RELEASE_PLZ_APP_PRIVATE_KEY` and `CARGO_REGISTRY_TOKEN`. Then delete the three repository-level secrets. For a rollback, revert the workflow change. Restore the repository-level secrets before you do this.
 
+## A release PR with a red msrv check (SMA-849)
+
+**Symptom.** The required check `verify` of the `msrv` workflow fails on the `chore: release` PR.
+
+**Cause.** release-plz runs `cargo update` for the release PR (`dependencies_update = true`). A newer dependency can need a newer Rust version than `rust-version`. For example, `tokio` 1.55.0 moved to `parking_lot` 0.13, which needs Rust 1.95.
+
+**Recovery.** Do not edit the release PR, because release-plz overwrites it.
+
+1. Read the log of `verify`. Find each package that needs a newer Rust version, and the highest version that they need.
+2. Open a PR that raises `rust-version` in the root `Cargo.toml` to that version.
+3. In the same PR, change the MSRV value in the `ci.yml` matrix. The `fmt` job fails if the two values differ.
+4. In the same PR, change the image tag in `crates/paigasus-helikon-runtime-agentcore/docker/Dockerfile`, and the documents. No check reads them, so find them with `git grep`.
+5. Merge the PR. release-plz then makes the release PR again.
+
 ## Implementation status snapshot
 
 **Implementation status** (as of 2026-07-06): every crate in the workspace carries a real implementation and publishes to crates.io — the original ten (`paigasus-helikon-core`, `paigasus-helikon`, `paigasus-helikon-macros`, `paigasus-helikon-providers-openai`, `paigasus-helikon-providers-anthropic`, `paigasus-helikon-providers-bedrock` (SMA-329), `paigasus-helikon-sessions-sqlite`, `paigasus-helikon-runtime-tokio` (ascended from stub in SMA-346), `paigasus-helikon-mcp` (SMA-327), and `paigasus-helikon-tools` (SMA-328)) plus `paigasus-helikon-providers-gemini` (SMA-449), `paigasus-helikon-sessions-postgres`/`-sessions-redis` (SMA-330), `paigasus-helikon-runtime-axum` (SMA-331), and the last four ascends — `paigasus-helikon-runtime-temporal`, `paigasus-helikon-runtime-agentcore` (both SMA-332), `paigasus-helikon-evals`, and `paigasus-helikon-cli` (both SMA-333). The workspace was first published to crates.io in SMA-385; zero name-claim stubs remain. `paigasus-helikon-cli` publishes as a **binary** crate (`0.1.0`) — its lib target is internal (`missing_docs` opted out) and carries no stability guarantee, publishing only so `cargo install paigasus-helikon-cli` resolves. `paigasus-helikon-sessions-testkit` published in SMA-805 as `0.1.0`, a normal library crate; the three session backends keep a path-only dev-dependency on it.

@@ -12,9 +12,9 @@ entry is amortized across all iterations rather than charged per call; the
 measured loop is timed with `std::time::Instant` and divided by the iteration
 count. `std::hint::black_box` prevents the optimizer eliding the work.
 
-Criterion was deliberately avoided: its transitive `clap_lex 1.1.0` uses
-`edition2024`, which Cargo 1.75 cannot parse — adding it would break the
-workspace's Rust 1.75 MSRV.
+SMA-323 rejected Criterion, because the MSRV of that time could not build one
+of its dependencies. That reason is no longer valid. The bench stays
+dependency-free.
 
 **What it does NOT measure.** Network/provider latency, model invocation, or the
 full agent loop — only `Tool::invoke` dispatch.

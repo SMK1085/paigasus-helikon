@@ -8,11 +8,11 @@
 
 ## Workflow inventory
 
-`.github/workflows/ci.yml` runs nine jobs on every PR (the `commits` job is PR-only; the other eight also run on push to `main`): `fmt`, `clippy`, `test` (matrix: `{ubuntu, macos, windows} × {stable, 1.94}`, `fail-fast: false`), `build-no-default-features` (SMA-452: `cargo build --no-default-features` for both `paigasus-helikon-runtime-axum` and `paigasus-helikon-runtime-actix`, catching `openapi`-feature-gating regressions, plus a `cargo tree` assertion that axum does not leak into the `runtime-actix` feature graph, and (SMA-623) a `cargo tree` assertion that `vendored-protox` is active for the Temporal protos, and (SMA-822) a `cargo tree` assertion, `scripts/check-sqlite-scope.sh`, that `libsqlite3-sys` is absent from `sessions-postgres` and from the facade with only `sessions-postgres`, and present in `sessions-sqlite` and in `evals --features trace-sqlite`, and (SMA-897) a `cargo check` of `paigasus-helikon-providers-openai` with async-openai's `middleware` feature, which adds the `OpenAIError::Boxed` variant), `docs` (with `RUSTDOCFLAGS=-D warnings`), `doc-coverage` (nightly rustdoc `--show-coverage`, aggregated by `scripts/check-doc-coverage.sh`, gated at `DOC_COVERAGE_THRESHOLD` — default 80%), `commits` (SMA-335: `convco check` against the PR's commit range, gated by `if: github.event_name == 'pull_request'`), `sessions-it` (SMA-330: Postgres/Redis session integration suite, path-filtered, on both PR and push to `main`), and `markdown-lint` (SMA-581: `markdownlint-cli2` over every published Markdown surface, with the gated file set and rule policy in `.markdownlint-cli2.jsonc`; deliberately not path-filtered, because a path-filtered *required* check never reports on a PR touching no Markdown and blocks it forever). The `paigasus-helikon-cli` crate is excluded from both the `missing_docs` lint and the coverage aggregator until its public API stabilizes. Three of the six `test` legs are **required** — `ubuntu`, `macos` and `windows` on `stable`; the three `1.94` legs are signals. Windows was promoted in SMA-569: it is the only gate that exercises `spawn_capped`'s Windows timeout path (`cmd /C` spawning plus a `TerminateProcess`-based kill, which has no process-group semantics and assigns a real exit code), and the unix legs cannot fail on that path — SIGKILL makes `ExitStatus::code()` return `None` whether or not the bug is present, so a unix-only assertion is characterization, not regression.
+`.github/workflows/ci.yml` runs nine jobs on every PR (the `commits` job is PR-only; the other eight also run on push to `main`): `fmt`, `clippy`, `test` (matrix: `{ubuntu, macos, windows} × {stable, 1.95}`, `fail-fast: false`), `build-no-default-features` (SMA-452: `cargo build --no-default-features` for both `paigasus-helikon-runtime-axum` and `paigasus-helikon-runtime-actix`, catching `openapi`-feature-gating regressions, plus a `cargo tree` assertion that axum does not leak into the `runtime-actix` feature graph, and (SMA-623) a `cargo tree` assertion that `vendored-protox` is active for the Temporal protos, and (SMA-822) a `cargo tree` assertion, `scripts/check-sqlite-scope.sh`, that `libsqlite3-sys` is absent from `sessions-postgres` and from the facade with only `sessions-postgres`, and present in `sessions-sqlite` and in `evals --features trace-sqlite`, and (SMA-897) a `cargo check` of `paigasus-helikon-providers-openai` with async-openai's `middleware` feature, which adds the `OpenAIError::Boxed` variant), `docs` (with `RUSTDOCFLAGS=-D warnings`), `doc-coverage` (nightly rustdoc `--show-coverage`, aggregated by `scripts/check-doc-coverage.sh`, gated at `DOC_COVERAGE_THRESHOLD` — default 80%), `commits` (SMA-335: `convco check` against the PR's commit range, gated by `if: github.event_name == 'pull_request'`), `sessions-it` (SMA-330: Postgres/Redis session integration suite, path-filtered, on both PR and push to `main`), and `markdown-lint` (SMA-581: `markdownlint-cli2` over every published Markdown surface, with the gated file set and rule policy in `.markdownlint-cli2.jsonc`; deliberately not path-filtered, because a path-filtered *required* check never reports on a PR touching no Markdown and blocks it forever). The `paigasus-helikon-cli` crate is excluded from both the `missing_docs` lint and the coverage aggregator until its public API stabilizes. Three of the six `test` legs are **required** — `ubuntu`, `macos` and `windows` on `stable`; the three `1.95` legs are signals. Windows was promoted in SMA-569: it is the only gate that exercises `spawn_capped`'s Windows timeout path (`cmd /C` spawning plus a `TerminateProcess`-based kill, which has no process-group semantics and assigns a real exit code), and the unix legs cannot fail on that path — SIGKILL makes `ExitStatus::code()` return `None` whether or not the bug is present, so a unix-only assertion is characterization, not regression.
 
 ## Namespace sandbox tests (SMA-920)
 
-The `ubuntu-latest` legs of the `test` job (both `stable` and `1.94`) run the namespace sandbox tests of `paigasus-helikon-tools` after `cargo test --workspace`. That earlier step runs without `HELIKON_TEST_ROOTFS`, so the namespace tests skip there. These steps carry `if: runner.os == 'Linux'`:
+The `ubuntu-latest` legs of the `test` job (both `stable` and `1.95`) run the namespace sandbox tests of `paigasus-helikon-tools` after `cargo test --workspace`. That earlier step runs without `HELIKON_TEST_ROOTFS`, so the namespace tests skip there. These steps carry `if: runner.os == 'Linux'`:
 
 1. `os sandbox tools` checks that `script` (util-linux) and `jq` exist and installs them with `apt-get` if one is missing. The `ubuntu-24.04` image has both today, but the job must not depend on that. `harden_pty_ioctl_and_tty` fails without `script`.
 2. `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` lifts the AppArmor limit on unprivileged user namespaces. Ubuntu 24.04 sets the limit by default.
@@ -72,8 +72,8 @@ place. `scripts/check-cargo-profile-env-sync.sh` runs in `fmt` and fails if the
 cargo-visible workflow env is not byte-identical across all of them. If you add
 another `CARGO_*`/`RUST*` variable, add it everywhere or expect a red `fmt`.
 
-Two entries are deliberately reduced to buy headroom (SMA-618 PR 4):
-`test (macos-latest, 1.94)` caches nothing at all — an `if:` gates its cache step
+Three entries are deliberately reduced to buy headroom (SMA-618 PR 4, SMA-849):
+`test (macos-latest, 1.95)` caches nothing at all — an `if:` gates its cache step
 off, because it is a non-required signal leg and macOS is cheaper to rebuild cold
 than Windows — and `temporal-it` drops its workspace target via
 `cache-targets: "false"`, since it is signal-only, non-required and
@@ -82,6 +82,9 @@ Note what that input does **not** do: it removes only the workspace `target`
 dirs, and the entry still carries `~/.cargo/registry`, `~/.cargo/git`,
 `~/.cargo/bin`, `.crates.toml` and `.crates2.json` (`cache-bin` defaults to
 `true`).
+`msrv / verify` also drops its workspace target in the same way (SMA-849). The
+job is required, and it compiles the workspace without a target cache on each
+run.
 **When judging the budget, measure the peak with everything present, not a
 snapshot**: `temporal-it` and `sbom` are both legitimately absent from most
 inventories (path filter, tag scope), and a snapshot taken without them reads
@@ -95,7 +98,7 @@ deleting the fresh entries alongside the stale ones. **It replaces the default
 `v1-rust-...`. Grep for `v1-`.
 
 `trybuild_ui` runs on **ubuntu-stable and macOS-stable only** (SMA-618). The
-three `1.94` legs skip it because the `.stderr` snapshots pin rustc diagnostic
+three `1.95` legs skip it because the `.stderr` snapshots pin rustc diagnostic
 text byte-for-byte and that drifts across releases; windows-stable additionally
 skips it for cache budget — rust-cache preserves `target/tests/trybuild`, worth
 1.69 GiB on that entry, and the snapshots pass byte-identically on all three OSes
@@ -116,6 +119,39 @@ second writer that finishes first can install a thinner cache that is then never
 replaced. `scripts/check-cargo-profile-env-sync.sh` asserts this, and that the
 sites sharing a key declare the same `cache-targets`/`cache-directories`, since
 the cached path list is part of the cache version.
+
+## MSRV checks (SMA-849)
+
+CI examines the MSRV in three places:
+
+- The `test (…, 1.95)` legs compile and test the workspace. They are signals.
+- The `fmt` job runs `scripts/check-msrv-sync-selftest.sh` and then `scripts/check-msrv-sync.sh`.
+- The `verify` job of `msrv.yml` runs `cargo check` for the full workspace. It is a required check.
+
+**The toolchain override.** `dtolnay/rust-toolchain` installs the matrix toolchain and calls `rustup default`. The file `rust-toolchain.toml` has `channel = "stable"`, and it has priority over that default. Thus each `1.94` leg ran stable.
+
+Each MSRV leg now writes `RUSTUP_TOOLCHAIN` to `GITHUB_ENV`. This variable has priority over the file. The next step prints `rustc --version` and fails if the version is wrong. Do not move the variable to a job `env:`, because `check-cargo-profile-env-sync.sh` rejects it.
+
+**Old observations.** Some comments and documents report a dated observation on a `1.94` leg. Each observation from before this change came from stable. It does not show the behaviour of Rust 1.94.
+
+**The two versions.** The matrix value `1.95` is a channel, so it installs the highest 1.95 patch release. `verify` uses exactly 1.95.0. A leg thus cannot show a dependency that needs a later patch release, but `verify` can.
+
+**The sync check.** It compares the matrix value in `ci.yml` with `rust-version` in the root `Cargo.toml`. It does not read the Dockerfile or the documents.
+
+**The required check.** The command is:
+
+```bash
+cargo msrv --path crates/paigasus-helikon-core verify -- \
+  cargo check --workspace --all-features --locked
+```
+
+This command does not compile tests or examples. Only the `test` legs compile them on the MSRV.
+
+`.github/rulesets/main-protection-checks.json` lists the context `verify`, which is the job name. GitHub requires it only after a maintainer runs `scripts/apply-repo-config.sh`. `msrv.yml` must never get a path filter, because a required check that does not report blocks the PR.
+
+**The tool.** `msrv.yml` pins `cargo-msrv@0.19.6`, and a person must bump this pin. The upstream release file for 0.19.6 contains a build that reports itself as `0.20.0-beta.4`. This version in the CI log is expected.
+
+If a release PR has a red `verify`, read "A release PR with a red msrv check" in `docs/runbooks/release-ascend.md`.
 
 ## mdBook sync check (SMA-545)
 
