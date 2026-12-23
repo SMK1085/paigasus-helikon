@@ -406,8 +406,9 @@ fn tool_call_interrupted_to_activity_error(e: ToolCallInterrupted) -> ActivityEr
 /// to completion** (never drops it — no detached task leak). When
 /// `heartbeat_interval` is `Some`, `on_heartbeat` fires each tick until `work`
 /// completes, also after a cancel. Without these heartbeats, `work` that ends
-/// slowly can get a false heartbeat timeout. The `start_to_close` timeout of the
-/// activity limits an attempt that never ends.
+/// slowly can get a false heartbeat timeout. When an attempt reaches the
+/// `start_to_close` timeout of the activity, the server ends that attempt. This
+/// does not stop `work` on the worker.
 ///
 /// `on_heartbeat` returns a future because temporalio 0.7 made
 /// `ActivityContext::record_heartbeat` async (it performs payload conversion).
@@ -466,8 +467,9 @@ where
 /// contract) and then await `work` to completion, so callers still get a
 /// coherent result instead of a dropped future — and so this never leaks a
 /// detached task waiting on a cancellation signal that may never fire.
-/// Heartbeats continue during this wait. The `start_to_close` timeout of the
-/// activity limits an attempt that never ends.
+/// Heartbeats continue during this wait. When an attempt reaches the
+/// `start_to_close` timeout of the activity, the server ends that attempt. This
+/// does not stop `work` on the worker.
 async fn race_with_activity_cancellation<T>(
     activity_ctx: &ActivityContext,
     cancel: CancellationToken,
@@ -1470,12 +1472,15 @@ mod tests {
         let b2 = StdArc::clone(&beats);
         let cancels = StdArc::new(AtomicU32::new(0));
         let c2 = StdArc::clone(&cancels);
-        // The work ignores the cancel and ends late.
-        let work = async {
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        // The work ignores the cancel. It ends only after the second heartbeat,
+        // so the test does not depend on real time.
+        let second_beat = StdArc::new(tokio::sync::Notify::new());
+        let notify = StdArc::clone(&second_beat);
+        let work = async move {
+            second_beat.notified().await;
             3u8
         };
-        let result = race_loop(
+        let race = race_loop(
             work,
             async { /* cancelled: immediately */ },
             move || {
@@ -1484,12 +1489,19 @@ mod tests {
             Some(std::time::Duration::from_millis(10)),
             move || {
                 let b2 = StdArc::clone(&b2);
+                let notify = StdArc::clone(&notify);
                 async move {
-                    b2.fetch_add(1, Ordering::SeqCst);
+                    if b2.fetch_add(1, Ordering::SeqCst) == 1 {
+                        notify.notify_one();
+                    }
                 }
             },
-        )
-        .await;
+        );
+        // Without heartbeats after the cancel, the work never ends. The long
+        // timeout makes the test fail then, and not hang.
+        let result = tokio::time::timeout(std::time::Duration::from_secs(30), race)
+            .await
+            .expect("heartbeats continue after a cancel");
         assert_eq!(result, 3);
         let beats = beats.load(Ordering::SeqCst);
         assert!(
