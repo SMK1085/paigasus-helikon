@@ -91,6 +91,13 @@ jobs:
       # SMA-545: the book and the root README must match the workspace.
       - name: Check that the mdBook matches the workspace
         run: bash scripts/check-book-sync.sh
+      # SMA-849: this self-test proves that the check below fails on a different
+      # version and on each input that it cannot read.
+      - name: Self-test the MSRV sync check
+        run: bash scripts/check-msrv-sync-selftest.sh
+      # SMA-849: the MSRV legs of `test` must use the declared `rust-version`.
+      - name: Check that the MSRV legs match rust-version
+        run: bash scripts/check-msrv-sync.sh
 
   clippy:
     runs-on: ubuntu-latest
@@ -131,7 +138,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        toolchain: [stable, "1.94"]
+        toolchain: [stable, "1.95"]
     runs-on: ${{ matrix.os }}
     env:
       # Turn a silently-unenforcing sandbox into a hard failure (never green-by-skip).
@@ -147,21 +154,44 @@ jobs:
           toolchain: ${{ matrix.toolchain }}
       # SMA-618: save only from the default branch — see the note on `clippy`.
       #
-      # The `if:` drops caching for macos-1.94 alone, to buy headroom under the
-      # 10 GiB budget. That leg is a non-required signal: `1.94` coverage is
+      # The `if:` drops caching for macos-1.95 alone, to buy headroom under the
+      # 10 GiB budget. That leg is a non-required signal: `1.95` coverage is
       # what the row exists for, and the three required `stable` legs plus
-      # ubuntu/windows-1.94 keep their caches. It was chosen over windows-1.94
+      # ubuntu/windows-1.95 keep their caches. It was chosen over windows-1.95
       # (0.81 GiB, but ~25 min cold against macOS's ~15) and over any `stable`
       # leg (all required). Cost: this leg builds cold on every push, measured
       # 0.76 GiB of budget returned.
-      - if: ${{ !(matrix.os == 'macos-latest' && matrix.toolchain == '1.94') }}
+      - if: ${{ !(matrix.os == 'macos-latest' && matrix.toolchain == '1.95') }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # SMA-849: rust-toolchain.toml selects stable and has priority over the
+      # `rustup default` of the toolchain action, so this leg ran stable.
+      # RUSTUP_TOOLCHAIN has priority over the file. Do not move it to a job
+      # `env:`: the cargo-visible env must be the same in each workflow.
+      - if: matrix.toolchain != 'stable'
+        name: Select the MSRV toolchain
+        shell: bash
+        env:
+          MSRV: ${{ matrix.toolchain }}
+        run: echo "RUSTUP_TOOLCHAIN=${MSRV}" >> "$GITHUB_ENV"
+      - if: matrix.toolchain != 'stable'
+        name: Check that the MSRV toolchain is active
+        shell: bash
+        env:
+          MSRV: ${{ matrix.toolchain }}
+        run: |
+          set -euo pipefail
+          version="$(rustc --version)"
+          echo "${version}"
+          case "${version}" in
+            "rustc ${MSRV}."* | "rustc ${MSRV} "*) ;;
+            *) echo "::error::expected rustc ${MSRV}, got: ${version}"; exit 1 ;;
+          esac
       # SMA-618: `trybuild_ui` runs on ubuntu-stable and macOS-stable only.
       #
-      # It is skipped on every `1.94` leg for a reason that predates this ticket
+      # It is skipped on every `1.95` leg for a reason that predates this ticket
       # and must stay: the `.stderr` snapshots pin rustc diagnostic text
       # byte-for-byte, and that text drifts across releases.
       #
