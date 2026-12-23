@@ -141,6 +141,13 @@ that it has at that point.
   `env -S 'r\⏎m -rf /'` runs `rm` there, and the two splits miss it. A third reading
   makes the words of this `env` and walks over them. It adds its entries only when they
   can differ from the entries of GNU `env`.
+- The uutils reading also stops after `MAX_REENTRY_DEPTH` (3) nested splits, as the
+  exact reading does. A deeper value is one part. This is a named limit.
+- The uutils reading reads an `env` that is the value of an option, as in `-u env`, as a
+  program. The words after it are then read as its arguments, and this reading can lose
+  the program that uutils runs. For `env -S '-u env -S "a b" "rm" -rf /'` and
+  `env -u -S 'env -S "a b" r\⏎m -rf /'` (`⏎` is a newline), uutils runs the program,
+  and the names do not have it. This is a named limit.
 - `${NAME}` stays as literal text, as `$NAME` does elsewhere in the matcher. So
   `env -S '${P} x'` gives the program `${P}`. This is a named limit.
 - A part can now hold a space, for example in `env -S "-S 'rm -rf /'"`. So the comment

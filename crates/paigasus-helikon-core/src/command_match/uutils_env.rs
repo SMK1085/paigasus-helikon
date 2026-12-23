@@ -41,7 +41,15 @@ enum SplitWord<'a> {
 /// cannot differ from the reading of GNU `env`.
 ///
 /// A word can be the name `env` and not run it. Then the result can have a
-/// program too much, but the other readings stay.
+/// program too much.
+///
+/// This is also a limit. An `env` that is the value of an option, as in
+/// `-u env`, is read as a program. The words after it are then read as its
+/// arguments, and this reading can lose the program that uutils runs. For these
+/// two lines, the names do not have the program (`⏎` is a newline):
+///
+/// - `env -S '-u env -S "a b" "rm" -rf /'`
+/// - `env -u -S 'env -S "a b" r\⏎m -rf /'`
 ///
 /// A nested `env` splits a word again, at most [`MAX_REENTRY_DEPTH`] times. An
 /// `env` reads the words again only when a value before gave a word that can be

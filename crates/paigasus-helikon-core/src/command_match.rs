@@ -2605,7 +2605,8 @@ mod resolve_tests {
             .map(|g| g.arg_candidates.len() + g.extra_candidates.len())
             .sum();
         // uutils `env` gives the parts of each later value to the first `rm`.
-        // This reading adds two parts for each value.
+        // This reading adds four parts for each value: two `rm` entries with
+        // about two parts each. The total is 7 for each value.
         assert!(total <= 8 * 100_000, "{total}");
         // The public arguments have no extra parts.
         let all = resolve_all(&line);

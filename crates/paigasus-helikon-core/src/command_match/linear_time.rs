@@ -9,8 +9,18 @@ const GROWTH: usize = 16;
 /// more for the long line.
 const LIMIT: u32 = 3;
 /// Other programs can stop the process for some time. So the check uses the best
-/// time of a few runs. Linear work usually needs one run.
-const RUNS: usize = 15;
+/// time of up to this number of runs. The check stops at the first good run, so
+/// linear work usually needs one run.
+///
+/// A CPU quota, for example in a container, stops the process in each period.
+/// This can stop each long measurement and not the short one. So the number is
+/// high: then one long measurement can be without a stop.
+const MAX_RUNS: usize = 150;
+/// The check does at least this number of runs.
+const MIN_RUNS: usize = 15;
+/// After this time, the check does no run more than [`MIN_RUNS`]. Thus work
+/// that is not linear fails in a short time.
+const MAX_TIME: Duration = Duration::from_secs(20);
 
 /// Fail when the time of `run` for a line grows faster than the line. `lines`
 /// gives the lines for a number of repeats.
@@ -32,11 +42,14 @@ pub(super) fn assert_linear<T>(
     };
     for (short, long) in lines(repeats / GROWTH).iter().zip(&lines(repeats)) {
         let (mut many_short, mut one_long) = (Duration::MAX, Duration::MAX);
-        let is_linear = (0..RUNS).any(|_| {
-            many_short = many_short.min(time(short, GROWTH));
-            one_long = one_long.min(time(long, 1));
-            one_long < many_short * LIMIT
-        });
+        let start = Instant::now();
+        let is_linear = (1..=MAX_RUNS)
+            .take_while(|&run| run <= MIN_RUNS || start.elapsed() < MAX_TIME)
+            .any(|_| {
+                many_short = many_short.min(time(short, GROWTH));
+                one_long = one_long.min(time(long, 1));
+                one_long < many_short * LIMIT
+            });
         assert!(
             is_linear,
             "not linear: {many_short:?} for {GROWTH} lines of {} bytes, but {one_long:?} for {} bytes: {:?}",
