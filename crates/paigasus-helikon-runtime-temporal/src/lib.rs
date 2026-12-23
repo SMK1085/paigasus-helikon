@@ -301,9 +301,10 @@
 //! the server discards the result, also an `Ok` result. After the heartbeat timeout, the tool runs
 //! again, if the policy permits another attempt.
 //!
-//! A permission denial also goes to the model as usual, and it causes no retry. The activity cannot find the cause of an error. Thus a real tool error that arrives after the
-//! cancel also gives a `ToolCallInterrupted` failure. A retry also does the authorization again. An
-//! approval handler can thus get the same question twice.
+//! A permission denial also goes to the model as usual, and it causes no retry. The activity cannot
+//! find the cause of an error. Thus a real tool error that arrives after the cancel also gives a
+//! `ToolCallInterrupted` failure. A retry also does the authorization again. An approval handler
+//! can thus get the same question twice.
 //!
 //! If the policy permits more than one attempt (the default does), each pause permits one more run
 //! of the tool. To stop the retry, add `ToolCallInterrupted` to
@@ -328,9 +329,9 @@
 //!
 //! Some server versions (for example 1.31.2) do not start the `start_to_close` timeout again after
 //! the unpause, if it expired during the pause. If the worker crashed, the activity then stays
-//! open. Heartbeats prevent this.
+//! open. Heartbeats usually prevent this.
 //!
-//! There are two exceptions:
+//! There are two exceptions to the rule that a pause does not cause a second run:
 //!
 //! - A tool that panics while its activity is paused can run again.
 //! - A worker with an older version of this crate can schedule the call without the

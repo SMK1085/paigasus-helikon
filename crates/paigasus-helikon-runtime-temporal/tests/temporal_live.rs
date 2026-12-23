@@ -1783,6 +1783,9 @@ async fn reset_tool_that_ignores_the_cancel_keeps_its_result() {
 /// SMA-1021: the server runs no timeout for a paused activity. After the
 /// unpause, the start-to-close timeout ends the attempt. With one permitted
 /// attempt, the tool does not run again.
+///
+/// The heartbeat timer is the earliest timer when the pause starts. Thus server
+/// 1.31.2 also makes a new timer after the unpause.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn paused_tool_with_one_attempt_times_out_after_the_unpause() {
     let Some(addr) = gate() else {

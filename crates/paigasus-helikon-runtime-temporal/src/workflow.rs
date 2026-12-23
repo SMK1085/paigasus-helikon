@@ -439,14 +439,15 @@ async fn execute_tools(
                     .await
                 {
                     Ok(outcome) => outcome,
-                    // Tool-level errors are usually `Ok(ToolCallOutcome{ result:
-                    // Err(..) })`. An `Err` here means that the activity
-                    // failed. The cause is an infrastructure failure (for
-                    // example exhausted retries or an unregistered agent) or a
-                    // `ToolCallInterrupted` failure with no retry left: the
-                    // call was cancelled and ended with a tool error. Fold it into a tool-error outcome so
-                    // the loop stays total and the model sees a tool failure —
-                    // Task 9 validates the live crash-resume path.
+                    // Tool-level errors are usually `Ok(ToolCallOutcome{
+                    // result: Err(..) })`. An `Err` here means that the
+                    // activity failed. The cause is an infrastructure
+                    // failure (for example exhausted retries or an
+                    // unregistered agent) or a `ToolCallInterrupted` failure
+                    // with no retry left: the call was cancelled and ended
+                    // with a tool error. Fold it into a tool-error outcome
+                    // so the loop stays total and the model sees a tool
+                    // failure — Task 9 validates the live crash-resume path.
                     Err(err) => ToolCallOutcome {
                         call_id,
                         result: Err(format!(

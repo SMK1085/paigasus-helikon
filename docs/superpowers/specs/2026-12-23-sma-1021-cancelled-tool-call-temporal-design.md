@@ -158,7 +158,7 @@ timeout.
 | tool error after a pause | 1 | the activity closes, and the model gets the message |
 | tool error after a reset of attempt 1 | not 1 | the tool runs again |
 | tool error after a reset of attempt 1 | 1 | the activity closes, and the model gets the message |
-| timeout or worker crash while paused | 1 | the activity stays paused. After the unpause it closes, and the model gets the timeout message |
+| timeout or worker crash while paused | 1 | the activity stays paused. After the unpause it closes, and the model gets the timeout message. Server 1.31.2 can leave it open (see "New evidence") |
 
 A user who permits more than one attempt can add `ToolCallInterrupted` to
 `non_retryable_error_types`. A cancelled call then has the same result as for 1.
