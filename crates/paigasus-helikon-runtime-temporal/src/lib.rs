@@ -288,28 +288,30 @@
 //!   retryable failure of type `ToolCallInterrupted`. `tool_retry_policy` controls the retry. The
 //!   triggers and the `heartbeat_interval` condition are the same as for a model call.
 //!
-//! After a pause, Temporal runs the call again when the operator unpauses the activity. This also
-//! occurs with `maximum_attempts: 1`. A pause uses one attempt, so fewer attempts remain for a
-//! later crash. After a reset, `maximum_attempts: 1` fails the run. To stop the retry, add `ModelCallInterrupted` to
+//! For a model call, the following rules apply. After a pause, Temporal runs the model call again
+//! when the operator unpauses the activity. This also occurs with `maximum_attempts: 1`. A pause
+//! uses one attempt, so fewer attempts remain for a later crash. After a reset,
+//! `maximum_attempts: 1` fails the run. To stop the retry, add `ModelCallInterrupted` to
 //! [`worker::RetryPolicyConfig::non_retryable_error_types`]. Then a pause or a reset of a running
 //! model call fails the run. If an operator resets attempt 2 or a later attempt, the server
 //! discards its result. The heartbeat timeout then ends that attempt.
 //!
-//! For a tool call, an `Ok` result counts, also after a cancel. A permission denial also counts.
+//! For a tool call, the following rules apply. If the tool returns `Ok` after a cancel, the model
+//! gets that result. A permission denial also goes to the model as usual, and it causes no retry.
 //! The activity cannot find the cause of an error. Thus a real tool error that arrives after the
-//! cancel also causes a retry. A retry also does the authorization again. An approval handler can
-//! thus get the same question twice.
+//! cancel also gives a `ToolCallInterrupted` failure. A retry also does the authorization again. An
+//! approval handler can thus get the same question twice.
 //!
-//! If `maximum_attempts` is greater than 1, each pause permits one more run of the tool. To stop
-//! the retry, add `ToolCallInterrupted` to
+//! If the policy permits more than one attempt (the default does), each pause permits one more run
+//! of the tool. To stop the retry, add `ToolCallInterrupted` to
 //! [`worker::RetryPolicyConfig::non_retryable_error_types`]. A cancelled call then has the same
 //! result as with `maximum_attempts: 1`.
 //!
 //! **Tool idempotency under crash-retry:** A crashed tool activity runs again on a live worker.
 //! Thus **tool authors must implement idempotency** if a tool call cannot safely run twice. To
-//! stop a second run, set `maximum_attempts: 1` on the retry policy of the tool. A crash
-//! mid-tool-call then does not fail the run. The model gets a `tool activity failed: …` result,
-//! and the run continues.
+//! stop a second run, set `maximum_attempts: 1` in `tool_retry_policy`. This policy applies to all
+//! tools of the worker. A crash mid-tool-call then does not fail the run. The model gets a
+//! `tool activity failed: …` result, and the run continues.
 //!
 //! With `maximum_attempts: 1`, a pause or a reset does not cause a second run. The worker adds
 //! `ToolCallInterrupted` to the non-retryable types. If a cancelled call ends with an error, the
@@ -318,13 +320,14 @@
 //!
 //! The server runs no timeout for a paused activity. If the worker crashes during a pause, the
 //! activity stays paused. After the unpause, the timeout applies, and the usual attempt limit
-//! applies.
+//! applies. With `maximum_attempts: 1`, the activity then closes, the model gets the timeout
+//! message, and the run continues.
 //!
 //! There are two exceptions:
 //!
-//! - This rule does not cover a tool that panics while its activity is paused.
-//! - A worker of an older version can schedule the call without the `ToolCallInterrupted` name. A
-//!   pause can then cause a second run.
+//! - A tool that panics while its activity is paused can run again.
+//! - A worker with an older version of this crate can schedule the call without the
+//!   `ToolCallInterrupted` name. A pause can then cause a second run.
 //!
 //! # Heartbeats
 //!
