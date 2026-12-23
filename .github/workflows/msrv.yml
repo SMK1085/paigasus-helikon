@@ -48,6 +48,8 @@ jobs:
           # SMA-849: do not cache the target directory. The 10 GiB cache limit
           # has no space for the target directory of the full workspace.
           cache-targets: "false"
+      # SMA-849: the pin 0.19.6 is correct. The upstream release file for it
+      # reports itself as 0.20.0-beta.4, so that version in the log is expected.
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-msrv@0.19.6

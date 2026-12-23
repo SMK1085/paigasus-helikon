@@ -127,8 +127,11 @@ If the tag already exists and only the release is missing, skip steps 2 to 4.
 1. Read the log of `verify`. Find each package that needs a newer Rust version, and the highest version that they need.
 2. Open a PR that raises `rust-version` in the root `Cargo.toml` to that version.
 3. In the same PR, change the MSRV value in the `ci.yml` matrix. The `fmt` job fails if the two values differ.
-4. In the same PR, change the image tag in `crates/paigasus-helikon-runtime-agentcore/docker/Dockerfile`, and the documents. No check reads them, so find them with `git grep`.
-5. Merge the PR. release-plz then makes the release PR again.
+4. In the same PR, change the image tag in `crates/paigasus-helikon-runtime-agentcore/docker/Dockerfile`, and the documents. No required check compares them with `rust-version`, so find them with `git grep`. The `agentcore-image` job fails if the image tag is too old, but it is not a required check.
+5. In the same PR, add the MSRV note under `## [Unreleased]` in each crate CHANGELOG. Use the PR type `fix(workspace)`. Each crate inherits the value, and release-plz attributes a change by the files in it.
+6. Merge the PR. release-plz then makes the release PR again.
+
+A Dependabot PR can also raise the floor. Merge the same MSRV PR first. Then comment `@dependabot rebase` on the Dependabot PR.
 
 ## Implementation status snapshot
 
