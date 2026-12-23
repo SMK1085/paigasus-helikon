@@ -30,6 +30,30 @@ struct Arg {
     depth: usize,
 }
 
+/// What [`env_args`] knows before it reads the next word.
+#[derive(Clone, Copy)]
+struct State {
+    /// The next word is the value of an option.
+    is_value: bool,
+    /// Each word before is a flag. Then GNU `env` splits the same `-S`.
+    only_flags: bool,
+}
+
+impl State {
+    /// The state after the name `env`.
+    const START: Self = Self {
+        is_value: false,
+        only_flags: true,
+    };
+}
+
+/// The first split of one read: the index of its first part in the arguments,
+/// and the state before it.
+struct FirstSplit {
+    at: usize,
+    state: State,
+}
+
 /// Where the value of a word that uutils splits is.
 enum SplitWord<'a> {
     Joined(&'a str),
@@ -51,9 +75,16 @@ enum SplitWord<'a> {
 /// - `env -S '-u env -S "a b" "rm" -rf /'`
 /// - `env -u -S 'env -S "a b" r\⏎m -rf /'`
 ///
-/// A nested `env` splits a word again, at most [`MAX_REENTRY_DEPTH`] times. An
-/// `env` reads the words again only when a value before gave a word that can be
-/// split. Thus the work stays linear.
+/// A nested `env` splits a word again, at most [`MAX_REENTRY_DEPTH`] times. It
+/// reads the words again only when a split gave a word that can be split. It
+/// starts at the first split of the read before, because a new read of the words
+/// before that split gives the same result.
+///
+/// Thus the work stays linear. A read splits each word that it gets to and that
+/// can be split. So the first split of a read comes from a split of the read
+/// before, and at most [`MAX_REENTRY_DEPTH`] such splits follow one another. A
+/// read cannot go back past the words that were new a few reads before. So each
+/// word is read a limited number of times.
 pub(super) fn expand(words: &[&str], first: usize, names: Names) -> Option<Vec<(String, usize)>> {
     let is_env = |word: &str| names.wrapper(word) == Some("env");
     // Most lines have no such word, so they need no copy.
@@ -80,11 +111,21 @@ pub(super) fn expand(words: &[&str], first: usize, names: Names) -> Option<Vec<(
         if !runs_env {
             continue;
         }
-        let args = env_args(&mut rest, &mut differs);
-        if args.iter().any(|a| a.depth > 0 && can_split(a)) {
-            rest.extend(args.into_iter().rev());
-        } else {
-            out.extend(args);
+        // The number of `env` names in `out` that can read the next words.
+        let mut envs = 1;
+        let mut state = State::START;
+        while envs > 0 {
+            envs -= 1;
+            let (mut args, split) = env_args(&mut rest, state, &mut differs);
+            let again = split.filter(|s| args[s.at..].iter().any(|a| a.depth > 0 && can_split(a)));
+            let Some(split) = again else {
+                out.append(&mut args);
+                break;
+            };
+            rest.extend(args.drain(split.at..).rev());
+            envs += args.iter().filter(|a| is_env(&a.text)).count();
+            out.append(&mut args);
+            state = split.state;
         }
     }
     differs.then(|| out.into_iter().map(|a| (a.text, a.source)).collect())
@@ -93,18 +134,27 @@ pub(super) fn expand(words: &[&str], first: usize, names: Names) -> Option<Vec<(
 /// Take the arguments of one `env` from the end of `rest`, up to the first one
 /// that is not an option or an assignment. Split the `-S` values. Set `differs`
 /// when GNU `env` can read the arguments in another way.
-fn env_args(rest: &mut Vec<Arg>, differs: &mut bool) -> Vec<Arg> {
+fn env_args(
+    rest: &mut Vec<Arg>,
+    state: State,
+    differs: &mut bool,
+) -> (Vec<Arg>, Option<FirstSplit>) {
     let mut args: Vec<Arg> = Vec::new();
-    // The next word is the value of an option.
-    let mut is_value = false;
-    // Each word before is a flag. Then GNU `env` splits the same `-S`.
-    let mut only_flags = true;
+    let mut first_split = None;
+    let State {
+        mut is_value,
+        mut only_flags,
+    } = state;
     while let Some(arg) = rest.pop() {
         let text = arg.text.as_str();
         if !is_value && (text == "--" || !(text.starts_with('-') || text.contains('='))) {
             rest.push(arg);
             break;
         }
+        let before = State {
+            is_value,
+            only_flags,
+        };
         is_value = false;
         let split = split_word(text).filter(|_| can_split(&arg));
         let (value, source, depth) = match split {
@@ -122,6 +172,10 @@ fn env_args(rest: &mut Vec<Arg>, differs: &mut bool) -> Vec<Arg> {
                 continue;
             }
         };
+        first_split.get_or_insert(FirstSplit {
+            at: args.len(),
+            state: before,
+        });
         let parts = split_uutils(&value);
         *differs |= !only_flags
             || !has_split_option(text)
@@ -134,7 +188,7 @@ fn env_args(rest: &mut Vec<Arg>, differs: &mut bool) -> Vec<Arg> {
             depth: depth + 1,
         }));
     }
-    args
+    (args, first_split)
 }
 
 /// True when GNU `env` reads `word` as an option with a `-S` value.
@@ -325,6 +379,14 @@ mod tests {
                 format!("env -S '{}rm'", "#\n".repeat(n)),
                 format!("env {}rm", "-S '-S sudo' ".repeat(n)),
                 format!("env {}", "--split-stringsudo ".repeat(n)),
+                // The last `-S` has no value.
+                format!("env -S '{}-S'", "-u env ".repeat(n)),
+                // Each split gives a new word to split, after all the `env` words.
+                format!(
+                    "env -S '{}-S A=1 -u' {}",
+                    "-u env ".repeat(n),
+                    "x -S '-S A=1 -u' ".repeat(n)
+                ),
             ]
         };
         assert_linear(4_000, lines, resolve_all_for_guard);
