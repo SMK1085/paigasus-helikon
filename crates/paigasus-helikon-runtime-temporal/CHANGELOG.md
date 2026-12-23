@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `WorkerPosture::default().without_default_guards().with_guard_rules(GuardRule::destructive_defaults())`.
   `with_guard_rules` replaces the list, so put your own guards in the same
   `Vec`.
+- The minimum supported Rust version is now 1.95. Before, it was 1.94.
 
 ## [0.8.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-temporal-v0.8.7...paigasus-helikon-runtime-temporal-v0.8.8) - 2026-12-19
 

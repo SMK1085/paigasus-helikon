@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An entry `sudo` in the allow list does not permit these lines. A deny list entry `sudo` blocks the commands that start with `sudo`. Also add `doas`. The list does not match a name with a path, such as `/usr/bin/sudo`. The deny list and the guard still match `X` in `sudo -s X`.
 - A deny list `rm` now blocks `env -S 'sudo rm x'`.
 - An allow list `env`, `sudo` no longer permits `env -S 'sudo rm x'`, because `rm` is not in the list.
+- The minimum supported Rust version is now 1.95. Before, it was 1.94.
 
 ## [0.6.3](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-tools-v0.6.2...paigasus-helikon-tools-v0.6.3) - 2026-12-21
 

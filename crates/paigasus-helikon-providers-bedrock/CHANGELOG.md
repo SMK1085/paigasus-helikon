@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With behavior version `v2026_12_14` and the default SDK retries, this includes the first call, which sends one request before the refusal. That text does not contain `ExpiredTokenException`. The code stays in the error when the rejection is the last response that the SDK gets.
 - The error stays `ModelError::Transport`, so `RetryingModel` retries it.
 - Separate handles have separate records. Each handle sends one request. Reuse a handle or its clones.
+- The minimum supported Rust version is now 1.95. Before, it was 1.94.
 
 ## [0.5.10](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-bedrock-v0.5.9...paigasus-helikon-providers-bedrock-v0.5.10) - 2026-12-19
 
