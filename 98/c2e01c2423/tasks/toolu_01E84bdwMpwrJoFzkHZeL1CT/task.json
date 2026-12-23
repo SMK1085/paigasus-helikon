@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01E84bdwMpwrJoFzkHZeL1CT",
+  "agent_id": "aaf0be113b18ed076",
+  "subagent_type": "feature-factory:spec-challenger",
+  "task_description": "Adversarial challenge of spec",
+  "token_usage": {
+    "input_tokens": 32,
+    "cache_creation_tokens": 354571,
+    "cache_read_tokens": 3216651,
+    "output_tokens": 51356,
+    "api_call_count": 16
+  },
+  "started_at": "2026-12-23T19:51:14.183739+01:00",
+  "completed_at": "2026-12-23T19:58:12.946895+01:00"
+}
