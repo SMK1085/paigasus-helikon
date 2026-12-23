@@ -5,8 +5,8 @@ Date: 2026-12-23. Size: small change.
 ## Intent
 
 The workspace declares `rust-version = "1.94"`. A user on that version cannot
-build four of the published crates. The declared value must be true, and CI must
-fail when it becomes false again.
+build four of the published crates with the committed lock file. The declared value
+must be true, and CI must show a red signal when it becomes false again.
 
 ## Findings
 
@@ -27,6 +27,12 @@ Measured on `ea3eac76` with the committed `Cargo.lock`.
 - On 1.95.0, `cargo test --workspace --all-features --locked -- --skip trybuild_ui`
   passes on macOS arm64. With `rust-version = "1.95"`, clippy 1.100.0 passes with
   `-D warnings`.
+
+- The manifests alone demand 1.94.1 (AWS SDK). Only the lock file demands 1.95:
+  `tokio` 1.54.2 uses `parking_lot` 0.12, and our manifests accept it.
+- The channel `1.94` installs the highest patch version, 1.94.1. `cargo msrv`
+  used exactly 1.94.0. A correct `1.94` leg thus cannot show a dependency that
+  needs 1.94.1. Only `msrv / verify` can.
 
 CI did not find this, for two reasons:
 
@@ -49,24 +55,31 @@ CI did not find this, for two reasons:
 
 ## Non-goals
 
-- No new required check. The 1.95 legs and `msrv / verify` stay signals.
+- No new required check. The 1.95 legs and `msrv / verify` stay signals. A runbook
+  rule covers the release PR (section 6). Sven can change this at the spec gate.
 - No dependency change and no `Cargo.lock` change.
 - No change to `rust-toolchain.toml`. Local development stays on stable.
-- No change of `resolver = "2"`.
+- No change of `resolver = "2"`. See approach D.
 - No use of new 1.95 language or library features.
 
 ## Approaches
 
 **A. One workspace MSRV of 1.95 (selected).** It obeys the rule in CLAUDE.md and
 in the issue: raise the value to what cargo demands. It costs the users of the 17
-other crates one minor Rust version, although those crates build on 1.94.0.
+other crates one minor Rust version, although those crates build on 1.94.0. It
+also stops a user on 1.94.1 who holds an older `tokio` in their own lock file.
 
 **B. A separate `rust-version` for each crate.** It is more exact. It breaks the
 mandatory workspace inheritance, and it needs one CI check for each value.
 
 **C. Stay on 1.94 or 1.94.1 and hold `tokio` at 1.54.x in the lock file.** The
-rule forbids it. It also does not help library users, because their own lock file
-decides. The next `cargo update` of release-plz removes it.
+rule forbids it. The next `cargo update` of release-plz removes it.
+
+**D. The MSRV-aware resolver (`incompatible-rust-versions = "fallback"`).** With
+it, the `cargo update` of release-plz selects versions that support the declared
+MSRV, so the floor does not move without a decision. It also holds dependencies
+back without a message, which can include a security fix. That is against the rule
+to raise the MSRV and not to hold a dependency. Rejected for this issue.
 
 ## Design
 
@@ -78,21 +91,26 @@ Root `Cargo.toml`: `rust-version = "1.95"`. The members inherit it.
 
 - The matrix value `"1.94"` becomes `"1.95"`. The `if:` of the macOS cache step
   and the comments that name the leg change with it.
-- A new step after the `rust-cache` step selects the matrix toolchain. It uses
-  `shell: bash`, because the job also runs on Windows:
-  1. It writes `RUSTUP_TOOLCHAIN=<matrix.toolchain>` to `GITHUB_ENV`. This
-     variable has priority over `rust-toolchain.toml`, and each later cargo step
-     gets it.
-  2. The next step prints `rustc --version`. On a leg that is not `stable`, it
-     fails if the version does not start with the matrix value, or if the matrix
-     value is not equal to `rust-version` in the root `Cargo.toml`. This stops a
-     silent return of the defect, and it stops a bump of only one of the two
-     values.
-- The step must come after `rust-cache`. That action hashes each `RUST*`
-  variable into its key. A job-level `env:` is also not permitted:
-  `scripts/check-cargo-profile-env-sync.sh` rejects it.
-- The cache budget does not get a new entry. The two cached MSRV legs already
-  have their own entries, and the new entries replace them.
+- Two new steps after the `rust-cache` step run on the MSRV legs only
+  (`if: matrix.toolchain != 'stable'`), with `shell: bash` for Windows. The
+  required `stable` legs do not change.
+  1. The first step writes `RUSTUP_TOOLCHAIN=<matrix.toolchain>` to `GITHUB_ENV`.
+     This variable has priority over `rust-toolchain.toml`, and each later cargo
+     step gets it.
+  2. The second step prints `rustc --version`. It fails if the version does not
+     match `rustc <value>.*` or `rustc <value> *`. The dot or the space stops a
+     match of `1.9` with `1.95`.
+- A job-level `env:` is not permitted: `check-cargo-profile-env-sync.sh` rejects it.
+- The cache key of the MSRV leg stays different from the key of the stable leg.
+  At the pinned commit, `getRustVersions` in `src/config.ts` of rust-cache hashes
+  the version of each toolchain in `rustup toolchain list`, not only the active one.
+- The two cached MSRV legs get new keys. The old Linux and Windows entries
+  (0.85 and 0.86 GiB) stay until eviction. After the merge, delete these two
+  entries, with Sven's approval.
+
+A new step in the required `fmt` job compares the MSRV value in the `ci.yml` matrix
+with `rust-version` in the root `Cargo.toml`. It fails if they differ or if one of
+them is empty. This stops a bump of only one value.
 
 ### 3. `msrv.yml`
 
@@ -104,8 +122,14 @@ cargo msrv --path crates/paigasus-helikon-core verify -- \
 ```
 
 `--path` supplies the declared version. The command after `--` is the check, and
-cargo-msrv runs it on exactly that version (1.95.0). cargo-msrv 0.19.6 was tested
-in both directions: it exits 1 on the current tree and 0 with 1.95.
+cargo-msrv runs it on exactly that version (1.95.0). A local build of 0.19.6 was
+tested in both directions: it exits 1 on the current tree and 0 with 1.95.
+
+The tool gets a pin, `cargo-msrv@0.19.6`. CI downloads a binary for that release,
+and the binary reports itself as `0.20.0-beta.4`. The local test thus does not
+prove the CI binary. The PR log must show "Rust 1.95.0" and "Is compatible".
+
+The comment above the command has the false claim about one crate. Replace it.
 
 The `rust-cache` step gets `cache-targets: "false"`. The repository uses 9.6 GiB
 of the 10 GiB cache limit, and a target directory for the full workspace does not
@@ -120,12 +144,17 @@ and `docs/runbooks/agentcore-image-check.md` name the tag and change with it.
 ### 5. Documents
 
 - `README.md`: the MSRV badge.
-- `CONTRIBUTING.md` → "MSRV": the value, and the text about the two checks. The
-  sentence "verifying one representative crate is sufficient" is false. Replace it.
+- `CONTRIBUTING.md`: the "MSRV" section and the pre-PR checklist. Both have the old
+  command and the false claim that one representative crate is sufficient.
 - `CLAUDE.md`: the MSRV bullet (value and reason), the `cargo msrv` bullet (same
-  false claim), and the names of the matrix legs.
-- `docs/runbooks/ci-architecture.md`: the names of the legs, and a short section
-  about the override by `rust-toolchain.toml`.
+  false claim), the `msrv.yml` paragraph, the names of the matrix legs, and the
+  list of hand-bumped pins (`cargo-msrv` is new).
+- `docs/runbooks/ci-architecture.md`: the names of the legs, a short section about
+  the override by `rust-toolchain.toml`, and the third reduced cache entry
+  (`verify`).
+- `docs/runbooks/release-ascend.md`: the rule from section 6.
+- `crates/paigasus-helikon/Cargo.toml` and `BENCHMARKS.md`: old comments that name
+  a 1.85 CI job and a 1.75 MSRV.
 - Comments in source files that report a dated observation on a `1.94` leg do not
   change. They are history. Those observations came from a leg that ran stable;
   the new runbook section says so.
@@ -133,12 +162,17 @@ and `docs/runbooks/agentcore-image-check.md` name the tag and change with it.
 
 ### 6. Changelog and release
 
-The crates `providers-bedrock`, `runtime-actix`, `runtime-temporal` and the facade
-get a hand-written note under `## [Unreleased]`: the MSRV is now 1.95, and the
-dependency that causes it. These are the crates whose published declaration is
-false. The change to each `CHANGELOG.md` also makes release-plz release them. No
-version is bumped by hand. An MSRV raise is a patch bump here, as for the earlier
-raises on 0.x crates that release-plz made.
+Each of the 21 published crates gets a hand-written note under `## [Unreleased]`:
+the MSRV is now 1.95. Each crate inherits the value, so cargo refuses each new
+release on 1.94. `core` already has unreleased changes, so the next release
+publishes nearly all crates in any case. Without the note, their changelogs show
+only "updated the following local packages". The notes also make release-plz
+release each crate. No version is bumped by hand. The policy is a patch bump: an
+MSRV raise is not a breaking change here.
+
+`docs/runbooks/release-ascend.md` gets this rule: do not merge a release PR while
+`msrv / verify` is red. First merge a PR that raises `rust-version`. release-plz
+then makes the release PR again. A hand edit on the release PR is lost.
 
 The PR type is `fix`, with the scope `workspace`.
 
@@ -150,8 +184,12 @@ The PR type is `fix`, with the scope `workspace`.
   `check-cargo-profile-env-sync.sh` and `markdownlint-cli2`.
 - On the PR: the log of each `test (…, 1.95)` leg must show rustc 1.95.x in the
   new step. The conclusion of the job is not sufficient evidence.
-- The assertion step is tested locally with a wrong toolchain and with a wrong
-  `rust-version`. It must fail on both.
+- The PR run of `agentcore-image` must be green. It builds the new base image.
+- The two shell checks are tested locally. The toolchain check must fail on a wrong
+  toolchain and on `1.9`. The value check must fail on a difference, on an empty
+  value, and must pass with CRLF line ends.
+- A search for `1.94`, `1.85`, `1.75` and `representative` outside
+  `docs/superpowers/` and the changelogs must show only dated history.
 
 ## Risks
 
