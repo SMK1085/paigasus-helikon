@@ -402,10 +402,12 @@ fn tool_call_interrupted_to_activity_error(e: ToolCallInterrupted) -> ActivityEr
 
 /// Generic cancellation/heartbeat race, decoupled from `ActivityContext` so it
 /// is unit-testable. Polls `work` and `cancelled` before the heartbeat tick
-/// (`biased`). On cancellation it runs `on_cancel` then **awaits `work` to
-/// completion** (never drops it — no detached task leak). When
+/// (`biased`). On cancellation it runs `on_cancel` once, then **awaits `work`
+/// to completion** (never drops it — no detached task leak). When
 /// `heartbeat_interval` is `Some`, `on_heartbeat` fires each tick until `work`
-/// completes.
+/// completes, also after a cancel. Without these heartbeats, `work` that ends
+/// slowly can get a false heartbeat timeout. The `start_to_close` timeout of the
+/// activity limits an attempt that never ends.
 ///
 /// `on_heartbeat` returns a future because temporalio 0.7 made
 /// `ActivityContext::record_heartbeat` async (it performs payload conversion).
@@ -431,16 +433,18 @@ where
 {
     tokio::pin!(work, cancelled);
     let mut ticker = heartbeat_interval.map(tokio::time::interval);
+    let mut on_cancel = Some(on_cancel);
     loop {
         tokio::select! {
             biased;
             result = &mut work => return result,
-            () = &mut cancelled => {
-                // Heartbeats stop during wind-down. After a pause or a reset, a
-                // model that ends slowly can thus cause a heartbeat timeout.
-                // Still await `work` to completion so no detached task leaks.
-                on_cancel();
-                return work.await;
+            // The guard disables this branch after the first cancel. A future
+            // must not be polled again after it is complete. The loop continues,
+            // so the heartbeats continue and `work` is not dropped.
+            () = &mut cancelled, if on_cancel.is_some() => {
+                if let Some(on_cancel) = on_cancel.take() {
+                    on_cancel();
+                }
             }
             _ = async {
                 match ticker.as_mut() {
@@ -462,6 +466,8 @@ where
 /// contract) and then await `work` to completion, so callers still get a
 /// coherent result instead of a dropped future — and so this never leaks a
 /// detached task waiting on a cancellation signal that may never fire.
+/// Heartbeats continue during this wait. The `start_to_close` timeout of the
+/// activity limits an attempt that never ends.
 async fn race_with_activity_cancellation<T>(
     activity_ctx: &ActivityContext,
     cancel: CancellationToken,
@@ -1454,6 +1460,43 @@ mod tests {
             beats.load(Ordering::SeqCst) >= 1,
             "at least one heartbeat fired"
         );
+    }
+
+    #[tokio::test]
+    async fn race_loop_heartbeats_after_cancel() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::Arc as StdArc;
+        let beats = StdArc::new(AtomicU32::new(0));
+        let b2 = StdArc::clone(&beats);
+        let cancels = StdArc::new(AtomicU32::new(0));
+        let c2 = StdArc::clone(&cancels);
+        // The work ignores the cancel and ends late.
+        let work = async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            3u8
+        };
+        let result = race_loop(
+            work,
+            async { /* cancelled: immediately */ },
+            move || {
+                c2.fetch_add(1, Ordering::SeqCst);
+            },
+            Some(std::time::Duration::from_millis(10)),
+            move || {
+                let b2 = StdArc::clone(&b2);
+                async move {
+                    b2.fetch_add(1, Ordering::SeqCst);
+                }
+            },
+        )
+        .await;
+        assert_eq!(result, 3);
+        let beats = beats.load(Ordering::SeqCst);
+        assert!(
+            beats >= 2,
+            "heartbeats continue after a cancel, got {beats}"
+        );
+        assert_eq!(cancels.load(Ordering::SeqCst), 1, "on_cancel ran once");
     }
 
     #[tokio::test]
