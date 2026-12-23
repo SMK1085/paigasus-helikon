@@ -1,0 +1,51 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "b08e0542be5c",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1021-runtime-temporal-a-tool-activity-that-is",
+  "checkpoints_count": 5,
+  "files_touched": [
+    "crates/paigasus-helikon-runtime-temporal/src/lib.rs",
+    "crates/paigasus-helikon-runtime-temporal/src/workflow.rs",
+    "crates/paigasus-helikon-runtime-temporal/tests/temporal_live.rs",
+    "docs/superpowers/specs/2026-12-23-sma-1021-cancelled-tool-call-temporal-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/b0/8e0542be5c/0/metadata.json",
+      "transcript": "/b0/8e0542be5c/0/full.jsonl",
+      "compact_transcript": "/b0/8e0542be5c/0/transcript.jsonl",
+      "content_hash": "/b0/8e0542be5c/0/content_hash.txt",
+      "prompt": "/b0/8e0542be5c/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 38,
+    "cache_creation_tokens": 39687,
+    "cache_read_tokens": 3636048,
+    "output_tokens": 11744,
+    "api_call_count": 19,
+    "subagent_tokens": {
+      "input_tokens": 52,
+      "cache_creation_tokens": 514541,
+      "cache_read_tokens": 3600470,
+      "output_tokens": 28218,
+      "api_call_count": 23
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 60,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 10,
+      "credentialed_uri": 0,
+      "entropy": 50,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
