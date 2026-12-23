@@ -99,7 +99,9 @@ async fn exec_timeout_reports_timed_out_and_still_destroys() {
     let backend = ForkdBackend::builder(server.uri())
         .bearer_token("test-token")
         .snapshot("snap-1")
-        .timeout(Duration::from_millis(100))
+        // The timeout also applies to the request that makes the sandbox. So it
+        // must be sufficient for that request on a loaded CI host.
+        .timeout(Duration::from_secs(2))
         .build()
         .unwrap();
     let out = backend.run(ExecRequest::new("sleep 30")).await.unwrap();

@@ -10,11 +10,10 @@
 mod shell_run;
 
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use paigasus_helikon_core::command_match::command_names;
-use shell_run::{run_line, run_path, shells, XorShift, KILL};
+use shell_run::{run_all, run_line, run_path, shells, XorShift, KILL, SLOW_TIMEOUT, TIMEOUT};
 
 /// The seed for `shell`. It comes from the name only (FNV-1a), so that a missing
 /// shell does not change the lines of another shell. The lines are the same on
@@ -144,40 +143,32 @@ fn shell_options_match_real_shells() {
         .flat_map(|s| lines(s.name, has_terminal).into_iter().map(|l| (s.name, l)))
         .collect();
 
-    let next = AtomicUsize::new(0);
     let ran = Mutex::new(Vec::new());
     let problems = Mutex::new(Vec::new());
-    let workers = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-        .clamp(1, 8);
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some((name, line)) = jobs.get(i) else {
-                    break;
-                };
-                let run = run_line(&outer.argv, line, &path);
-                if run.timed_out {
-                    let text = format!("the run hit the time limit: {line}");
-                    problems.lock().unwrap().push(text);
-                }
-                if run.made.is_empty() {
-                    continue;
-                }
-                ran.lock().unwrap().push(*name);
-                let names = command_names(line);
-                if !names.iter().any(|n| n == "touch") {
-                    let text = format!("the shell ran touch: {line}, names {names:?}");
-                    problems.lock().unwrap().push(text);
-                }
-            });
+    let timeouts = run_all(jobs.len(), |i, limit| {
+        let (name, line) = &jobs[i];
+        let run = run_line(&outer.argv, line, &path, limit);
+        if run.timed_out {
+            return true;
         }
+        if !run.made.is_empty() {
+            ran.lock().unwrap().push(*name);
+            let names = command_names(line);
+            if !names.iter().any(|n| n == "touch") {
+                let text = format!("the shell ran touch: {line}, names {names:?}");
+                problems.lock().unwrap().push(text);
+            }
+        }
+        false
     });
 
     let ran = ran.into_inner().unwrap();
     let mut problems = problems.into_inner().unwrap();
+    problems.extend(
+        timeouts
+            .into_iter()
+            .map(|i| format!("the run hit the time limit: {}", jobs[i].1)),
+    );
     for shell in &tested {
         let n = ran.iter().filter(|name| **name == shell.name).count();
         println!("{}: {n} of {LINES} lines ran the command text", shell.name);
@@ -186,4 +177,18 @@ fn shell_options_match_real_shells() {
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn a_slow_run_gets_one_second_run() {
+    // Job 1 is slow once. Job 2 always hits the limit.
+    let runs = Mutex::new(Vec::new());
+    let late = run_all(4, |i, limit| {
+        runs.lock().unwrap().push((i, limit));
+        i == 2 || (i == 1 && limit == TIMEOUT)
+    });
+    assert_eq!(late, [2]);
+    let runs = runs.into_inner().unwrap();
+    assert_eq!(runs.len(), 6, "{runs:?}");
+    assert_eq!(runs[4..], [(1, SLOW_TIMEOUT), (2, SLOW_TIMEOUT)]);
 }

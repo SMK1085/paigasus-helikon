@@ -20,13 +20,12 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
 use paigasus_helikon_core::command_match::{resolve_for_allow, ResolvedCommand};
 use shell_run::{
-    find_on_path, run_line, run_line_with_stdin, run_path, shells, Shell, XorShift, KILL,
+    find_on_path, run_all, run_line, run_line_with_stdin, run_path, shells, Shell, XorShift, KILL,
 };
 
 /// The number of generated lines.
@@ -642,49 +641,38 @@ fn check(job: &Job<'_>, made: &[String]) -> Option<String> {
 
 /// Run all jobs on some threads.
 fn run_jobs(jobs: &[Job<'_>], path: &str) -> Results {
-    let next = AtomicUsize::new(0);
     let fired = Mutex::new(vec![false; jobs.len()]);
     let failures = Mutex::new(Vec::new());
-    let timeouts = Mutex::new(Vec::new());
-    let workers = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-        .clamp(1, 8);
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some(job) = jobs.get(i) else { break };
-                let run = if job.seeded && SOCKET_STDIN.contains(&job.line) {
-                    let (stdin, peer) = UnixStream::pair().expect("make a socket pair");
-                    let stdin = Stdio::from(OwnedFd::from(stdin));
-                    let run = run_line_with_stdin(&job.shell.argv, job.line, path, stdin);
-                    // The peer stays open during the run.
-                    drop(peer);
-                    run
-                } else {
-                    run_line(&job.shell.argv, job.line, path)
-                };
-                if run.timed_out {
-                    timeouts
-                        .lock()
-                        .unwrap()
-                        .push(format!("{}: {:?}", job.shell.name, job.line));
-                }
-                if run.made.is_empty() {
-                    continue;
-                }
-                fired.lock().unwrap()[i] = true;
-                if let Some(failure) = check(job, &run.made) {
-                    failures.lock().unwrap().push(failure);
-                }
-            });
+    let timeouts = run_all(jobs.len(), |i, limit| {
+        let job = &jobs[i];
+        let run = if job.seeded && SOCKET_STDIN.contains(&job.line) {
+            let (stdin, peer) = UnixStream::pair().expect("make a socket pair");
+            let stdin = Stdio::from(OwnedFd::from(stdin));
+            let run = run_line_with_stdin(&job.shell.argv, job.line, path, stdin, limit);
+            // The peer stays open during the run.
+            drop(peer);
+            run
+        } else {
+            run_line(&job.shell.argv, job.line, path, limit)
+        };
+        if run.timed_out {
+            return true;
         }
+        if !run.made.is_empty() {
+            fired.lock().unwrap()[i] = true;
+            if let Some(failure) = check(job, &run.made) {
+                failures.lock().unwrap().push(failure);
+            }
+        }
+        false
     });
     Results {
         failures: failures.into_inner().unwrap(),
         fired: fired.into_inner().unwrap(),
-        timeouts: timeouts.into_inner().unwrap(),
+        timeouts: timeouts
+            .into_iter()
+            .map(|i| format!("{}: {:?}", jobs[i].shell.name, jobs[i].line))
+            .collect(),
     }
 }
 
