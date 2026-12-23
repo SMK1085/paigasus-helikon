@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01AuTDfGoFaPbTpHbb9mNPCW",
+  "agent_id": "ad9ab43afa951a2ea",
+  "subagent_type": "general-purpose",
+  "task_description": "Review Task 4 (documents)",
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 118691,
+    "cache_read_tokens": 665549,
+    "output_tokens": 7146,
+    "api_call_count": 7
+  },
+  "started_at": "2026-12-23T21:16:52.779038+01:00",
+  "completed_at": "2026-12-23T21:17:45.746737+01:00"
+}
