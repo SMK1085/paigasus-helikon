@@ -123,6 +123,11 @@ make_fixture 'rust-version = ""' "${good_matrix}"
 expect "an empty rust-version fails" "${fixture}" 1 \
   "[workspace.package] rust-version in Cargo.toml is missing or not a version: ''"
 
+# The version in the comment is not the declared value.
+make_fixture "rust-version = '1.95' # before: \"1.94\"" 'toolchain: [stable, "1.94"]'
+expect "a version in a comment is not the declared version" "${fixture}" 1 \
+  "[workspace.package] rust-version in Cargo.toml is missing or not a version: ''"
+
 make_fixture "${good_version}" 'toolchain: [stable]'
 expect "a matrix without an MSRV entry fails" "${fixture}" 1 \
   "expected exactly one entry in double quotes other than stable in the ci.yml matrix, found: ''"

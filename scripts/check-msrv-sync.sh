@@ -8,6 +8,7 @@
 # version that the workspace does not declare.
 #
 # Rules:
+#   - The value of `rust-version` is in double quotes.
 #   - ci.yml has exactly one `toolchain: [...]` line.
 #   - That line has exactly one entry other than `stable`, in double quotes.
 #     YAML reads an entry without quotes as a number, so 1.100 becomes 1.1.
@@ -39,7 +40,7 @@ version_re='^[0-9]+\.[0-9]+(\.[0-9]+)?$'
 
 declared="$(tr -d '\r' < "$manifest" | awk '
   /^\[/ { in_table = ($0 ~ /^\[workspace\.package\]/) }
-  in_table && /^rust-version[[:space:]]*=/ { split($0, part, "\""); print part[2] }
+  in_table && /^rust-version[[:space:]]*=[[:space:]]*"/ { split($0, part, "\""); print part[2] }
 ')"
 [[ "$declared" =~ $version_re ]] \
   || fail "[workspace.package] rust-version in Cargo.toml is missing or not a version: '$declared'"
