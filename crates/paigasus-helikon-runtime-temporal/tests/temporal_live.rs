@@ -414,12 +414,38 @@ impl Model for FailingModel {
     }
 }
 
-/// A tool that blocks forever on EVERY invocation — every activity attempt hits
-/// its start-to-close timeout, so with a small `max_attempts` the tool activity
-/// fails at the infra level (exhausted retries), exercising the workflow's
-/// tool-activity-failure fold-in path.
+/// What a test can observe about the calls of a tool.
+#[derive(Clone)]
+struct ToolProbe {
+    /// Counts every `invoke`.
+    calls: Arc<AtomicU32>,
+    /// A call creates this file when it starts.
+    entered_path: PathBuf,
+}
+
+impl ToolProbe {
+    fn new() -> Self {
+        Self {
+            calls: Arc::new(AtomicU32::new(0)),
+            entered_path: fresh_temp_path("helikon-tool-entered"),
+        }
+    }
+
+    /// Record one call. Returns the number of earlier calls.
+    fn enter(&self) -> u32 {
+        let earlier = self.calls.fetch_add(1, Ordering::SeqCst);
+        touch(&self.entered_path);
+        earlier
+    }
+}
+
+/// A tool that blocks forever on EVERY invocation and ignores the cancel token.
+/// Every activity attempt hits its start-to-close timeout, so with a small
+/// `max_attempts` the tool activity fails at the infra level (exhausted
+/// retries), exercising the workflow's tool-activity-failure fold-in path.
 struct AlwaysBlockTool {
     schema: serde_json::Value,
+    probe: ToolProbe,
 }
 
 #[async_trait]
@@ -438,8 +464,76 @@ impl Tool<()> for AlwaysBlockTool {
         _ctx: &ToolContext<()>,
         _args: serde_json::Value,
     ) -> Result<ToolOutput, ToolError> {
+        self.probe.enter();
         std::future::pending::<()>().await;
         unreachable!("pending() never resolves");
+    }
+}
+
+/// A tool whose first call waits for the cancel and then returns an error. Each
+/// later call returns `{"ok": true}`.
+///
+/// The first call creates `ended_path` when it sees the cancel.
+struct CancelOnceTool {
+    schema: serde_json::Value,
+    probe: ToolProbe,
+    ended_path: PathBuf,
+}
+
+#[async_trait]
+impl Tool<()> for CancelOnceTool {
+    fn name(&self) -> &str {
+        "cancelonce"
+    }
+    fn description(&self) -> &str {
+        "fails on its first call after a cancel, then returns instantly"
+    }
+    fn schema(&self) -> &serde_json::Value {
+        &self.schema
+    }
+    async fn invoke(
+        &self,
+        ctx: &ToolContext<()>,
+        _args: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        if self.probe.enter() == 0 {
+            ctx.cancel().cancelled().await;
+            touch(&self.ended_path);
+            return Err(ToolError::Other(anyhow::anyhow!("cancelled by the token")));
+        }
+        Ok(ToolOutput::new(serde_json::json!({ "ok": true })))
+    }
+}
+
+/// The run time of a [`SlowTool`] call. It is longer than the heartbeat timeout.
+const SLOW_TOOL_TIME: Duration = Duration::from_secs(30);
+
+/// A tool that ignores the cancel token and returns `{"ok": true}` after
+/// [`SLOW_TOOL_TIME`].
+struct SlowTool {
+    schema: serde_json::Value,
+    probe: ToolProbe,
+}
+
+#[async_trait]
+impl Tool<()> for SlowTool {
+    fn name(&self) -> &str {
+        "slow"
+    }
+    fn description(&self) -> &str {
+        "ignores the cancel and returns late"
+    }
+    fn schema(&self) -> &serde_json::Value {
+        &self.schema
+    }
+    async fn invoke(
+        &self,
+        _ctx: &ToolContext<()>,
+        _args: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        self.probe.enter();
+        tokio::time::sleep(SLOW_TOOL_TIME).await;
+        Ok(ToolOutput::new(serde_json::json!({ "ok": true })))
     }
 }
 
@@ -560,7 +654,7 @@ fn start_worker_with<M: Model + 'static>(
 }
 
 // ---------------------------------------------------------------------------
-// Operator requests on a running model activity (SMA-1020)
+// Operator requests on a running activity (SMA-1020, SMA-1021)
 // ---------------------------------------------------------------------------
 
 /// The heartbeat interval. The activity sees an operator request only on a
@@ -568,21 +662,24 @@ fn start_worker_with<M: Model + 'static>(
 /// could hide the defect.
 const HEARTBEAT: Duration = Duration::from_secs(5);
 
-/// A run whose first model call is in progress.
-struct CutTurnRun {
+/// A run whose first call of one activity is in progress.
+struct OperatorRun {
     client: Client,
     workflow_id: String,
+    /// The short name of the activity, `call_model` or `invoke_tool`.
+    activity: &'static str,
+    /// Counts the calls of the model or of the tool that the activity runs.
     calls: Arc<AtomicU32>,
     entered_path: PathBuf,
+    /// The cancel token of the run.
+    cancel: CancellationToken,
     worker: WorkerHandle,
     run: tokio::task::JoinHandle<Result<RunResult, RunError>>,
 }
 
-impl CutTurnRun {
-    /// Start a worker and a run, and wait until the first model call runs.
-    async fn start(addr: &str, model_max_attempts: Option<u32>) -> Self {
-        let queue = format!("helikon-cutturn-{}", uuid::Uuid::new_v4());
-        let workflow_id = format!("helikon-cutturn-run-{}", uuid::Uuid::new_v4());
+impl OperatorRun {
+    /// Start a run whose first model call gives only a part of a turn.
+    async fn start_cut_turn(addr: &str, model_max_attempts: Option<u32>) -> Self {
         let entered_path = fresh_temp_path("helikon-cutturn-entered");
         let calls = Arc::new(AtomicU32::new(0));
         let agent = Arc::new(
@@ -594,28 +691,77 @@ impl CutTurnRun {
                 })
                 .build(),
         );
+        let knobs = WorkerKnobs {
+            tool_start_to_close: Duration::from_secs(5),
+            model_start_to_close: Duration::from_secs(60),
+            tool_max_attempts: 5,
+            model_max_attempts,
+            heartbeat: Some(HEARTBEAT),
+        };
+        Self::start(addr, agent, knobs, "call_model", calls, entered_path).await
+    }
 
-        let worker = start_worker_with(
-            addr.to_owned(),
-            queue.clone(),
-            Arc::clone(&agent),
-            WorkerKnobs {
-                tool_start_to_close: Duration::from_secs(5),
-                model_start_to_close: Duration::from_secs(60),
-                tool_max_attempts: 5,
-                model_max_attempts,
-                heartbeat: Some(HEARTBEAT),
-            },
+    /// Start a run whose first model turn calls `tool`. Also returns the log of
+    /// the model requests.
+    async fn start_tool<T: Tool<()> + 'static>(
+        addr: &str,
+        tool: T,
+        probe: &ToolProbe,
+        tool_max_attempts: u32,
+        tool_start_to_close: Duration,
+    ) -> (Self, RequestLog) {
+        let (model, _model_calls, requests) = scripted_model(Some(tool.name()), "done");
+        let agent = Arc::new(
+            LlmAgent::builder::<()>()
+                .name("operated")
+                .model(model)
+                .tool(tool)
+                .build(),
         );
+        let knobs = WorkerKnobs {
+            tool_start_to_close,
+            model_start_to_close: Duration::from_secs(60),
+            tool_max_attempts,
+            model_max_attempts: None,
+            heartbeat: Some(HEARTBEAT),
+        };
+        let run = Self::start(
+            addr,
+            agent,
+            knobs,
+            "invoke_tool",
+            Arc::clone(&probe.calls),
+            probe.entered_path.clone(),
+        )
+        .await;
+        (run, requests)
+    }
+
+    /// Start a worker and a run of `agent`, and wait until the first call creates
+    /// `entered_path`.
+    async fn start<M: Model + 'static>(
+        addr: &str,
+        agent: Arc<LlmAgent<(), M, String>>,
+        knobs: WorkerKnobs,
+        activity: &'static str,
+        calls: Arc<AtomicU32>,
+        entered_path: PathBuf,
+    ) -> Self {
+        let queue = format!("helikon-operator-{}", uuid::Uuid::new_v4());
+        let workflow_id = format!("helikon-operator-run-{}", uuid::Uuid::new_v4());
+
+        let worker = start_worker_with(addr.to_owned(), queue.clone(), Arc::clone(&agent), knobs);
 
         let mut config = TemporalRunnerConfig::new(queue);
         config.workflow_id = Some(workflow_id.clone());
         let runner = TemporalRunner::new(connect(addr).await, config);
+        let cancel = CancellationToken::new();
+        let cancel_for_run = cancel.clone();
         let run = tokio::spawn(async move {
             runner
                 .run(
                     agent.as_ref(),
-                    RunContext::ephemeral(()),
+                    RunContext::ephemeral(()).with_cancel(cancel_for_run),
                     AgentInput::from_user_text("go"),
                     RunConfig::default(),
                 )
@@ -627,8 +773,10 @@ impl CutTurnRun {
         Self {
             client: connect(addr).await,
             workflow_id,
+            activity,
             calls,
             entered_path,
+            cancel,
             worker,
             run,
         }
@@ -645,7 +793,7 @@ impl CutTurnRun {
         })
     }
 
-    /// The pending activity of the workflow, if there is one.
+    /// The pending activity of the type `self.activity`, if there is one.
     async fn pending_activity(&self) -> Option<PendingActivityInfo> {
         self.service()
             .describe_workflow_execution(
@@ -660,7 +808,21 @@ impl CutTurnRun {
             .into_inner()
             .pending_activities
             .into_iter()
-            .next()
+            .find(|info| {
+                info.activity_type
+                    .as_ref()
+                    .is_some_and(|t| t.name.ends_with(self.activity))
+            })
+    }
+
+    /// The full type name of the pending activity.
+    async fn pending_activity_type(&self) -> String {
+        self.pending_activity()
+            .await
+            .expect("the activity is pending")
+            .activity_type
+            .expect("a pending activity has a type")
+            .name
     }
 
     /// Reset the pending activity of the workflow.
@@ -683,20 +845,97 @@ impl CutTurnRun {
                 .into_request(),
             )
             .await
-            .expect("reset the running model activity");
+            .expect("reset the running activity");
     }
 
-    /// Wait for the end of the run, then stop the worker.
-    async fn finish(self) -> (Result<RunResult, RunError>, Client, String, u32) {
-        let result = tokio::time::timeout(Duration::from_secs(60), self.run)
+    /// Pause the pending activity of the workflow.
+    async fn pause_activity(&self) {
+        let activity_type = self.pending_activity_type().await;
+        self.service()
+            .pause_activity(
+                PauseActivityRequest {
+                    namespace: "default".to_owned(),
+                    execution: self.execution(),
+                    activity: Some(pause_activity_request::Activity::Type(activity_type)),
+                    ..Default::default()
+                }
+                .into_request(),
+            )
+            .await
+            .expect("pause the running activity");
+    }
+
+    /// Wait until the activity is paused. Then no attempt runs.
+    async fn wait_paused(&self) -> PendingActivityInfo {
+        let start = std::time::Instant::now();
+        loop {
+            let info = self
+                .pending_activity()
+                .await
+                .expect("the paused activity stays pending, but it is complete");
+            if info.state() == PendingActivityState::Paused {
+                return info;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "the activity is not in the Paused state: {info:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    /// Unpause the paused activity.
+    async fn unpause_activity(&self) {
+        let activity_type = self.pending_activity_type().await;
+        self.service()
+            .unpause_activity(
+                UnpauseActivityRequest {
+                    namespace: "default".to_owned(),
+                    execution: self.execution(),
+                    activity: Some(unpause_activity_request::Activity::Type(activity_type)),
+                    ..Default::default()
+                }
+                .into_request(),
+            )
+            .await
+            .expect("unpause the activity");
+    }
+
+    /// Wait for the end of the run. Call it only one time.
+    async fn outcome(&mut self) -> Result<RunResult, RunError> {
+        tokio::time::timeout(Duration::from_secs(60), &mut self.run)
             .await
             .expect("the run resolves within 60s")
-            .expect("run task did not panic");
+            .expect("run task did not panic")
+    }
+
+    /// Stop the worker.
+    async fn stop(self) -> (Client, String, u32) {
         self.worker.stop().await;
         let _ = std::fs::remove_file(&self.entered_path);
         let calls = self.calls.load(Ordering::SeqCst);
-        (result, self.client, self.workflow_id, calls)
+        (self.client, self.workflow_id, calls)
     }
+
+    /// Wait for the end of the run, then stop the worker.
+    async fn finish(mut self) -> (Result<RunResult, RunError>, Client, String, u32) {
+        let result = self.outcome().await;
+        let (client, workflow_id, calls) = self.stop().await;
+        (result, client, workflow_id, calls)
+    }
+}
+
+/// The text of the tool result that the model got in its second request.
+fn tool_result_seen(requests: &RequestLog) -> String {
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2, "two model requests: {requests:?}");
+    requests[1]
+        .iter()
+        .find_map(|item| match item {
+            Item::ToolResult { content, .. } => Some(text_of(content)),
+            _ => None,
+        })
+        .expect("the second model request has a tool result")
 }
 
 /// The type name of an application failure.
@@ -708,8 +947,13 @@ fn application_failure_type(failure: &Failure) -> Option<&str> {
 }
 
 /// The `type` of the `last_failure` on the `ActivityTaskStarted` event of the
-/// `call_model` activity. It is the failure of the attempt before the last one.
-async fn last_failure_type_of_model_activity(client: &Client, workflow_id: &str) -> Option<String> {
+/// first `activity` (`call_model` or `invoke_tool`). It is the failure of the
+/// attempt before the last one.
+async fn last_failure_type_of_activity(
+    client: &Client,
+    workflow_id: &str,
+    activity: &str,
+) -> Option<String> {
     let events = client
         .get_workflow_handle::<UntypedWorkflow>(workflow_id)
         .fetch_history(WorkflowFetchHistoryOptions::default())
@@ -723,13 +967,13 @@ async fn last_failure_type_of_model_activity(client: &Client, workflow_id: &str)
             Some(Attributes::ActivityTaskScheduledEventAttributes(a))
                 if a.activity_type
                     .as_ref()
-                    .is_some_and(|t| t.name.ends_with("call_model")) =>
+                    .is_some_and(|t| t.name.ends_with(activity)) =>
             {
                 Some(event.event_id)
             }
             _ => None,
         })
-        .expect("history has a scheduled call_model activity");
+        .expect("history has a scheduled activity of this type");
 
     let started = events
         .iter()
@@ -741,7 +985,7 @@ async fn last_failure_type_of_model_activity(client: &Client, workflow_id: &str)
             }
             _ => None,
         })
-        .expect("history has a started call_model activity");
+        .expect("history has a started activity of this type");
 
     started
         .last_failure
@@ -1240,12 +1484,14 @@ async fn tool_infra_failure_folds_into_run_and_persists() {
     let queue = format!("helikon-toolinfra-{}", uuid::Uuid::new_v4());
 
     let (model, _calls, _requests) = scripted_model(Some("alwaysblock"), "recovered");
+    let probe = ToolProbe::new();
     let agent = Arc::new(
         LlmAgent::builder::<()>()
             .name("toolfailer")
             .model(model)
             .tool(AlwaysBlockTool {
                 schema: serde_json::json!({ "type": "object" }),
+                probe: probe.clone(),
             })
             .build(),
     );
@@ -1279,6 +1525,7 @@ async fn tool_infra_failure_folds_into_run_and_persists() {
     .expect("tool-infra-failure run resolves within 90s (no hang)");
 
     worker.stop().await;
+    let _ = std::fs::remove_file(&probe.entered_path);
 
     let run = result.expect("run folds the tool failure and completes Ok");
     assert_eq!(run.final_output, "recovered");
@@ -1312,7 +1559,7 @@ async fn reset_model_activity_reruns_the_turn() {
     let Some(addr) = gate() else {
         return;
     };
-    let run = CutTurnRun::start(&addr, None).await;
+    let run = OperatorRun::start_cut_turn(&addr, None).await;
     run.reset_activity().await;
 
     let (result, client, workflow_id, calls) = run.finish().await;
@@ -1321,7 +1568,7 @@ async fn reset_model_activity_reruns_the_turn() {
     assert_eq!(calls, 2);
     // Read the history. This proves that no timeout started attempt 2.
     assert_eq!(
-        last_failure_type_of_model_activity(&client, &workflow_id)
+        last_failure_type_of_activity(&client, &workflow_id, "call_model")
             .await
             .as_deref(),
         Some("ModelCallInterrupted")
@@ -1336,45 +1583,9 @@ async fn paused_model_activity_reruns_the_turn_after_unpause() {
         return;
     };
     // One attempt: the server does not check the attempt limit for a paused activity.
-    let run = CutTurnRun::start(&addr, Some(1)).await;
-    let activity_type = run
-        .pending_activity()
-        .await
-        .expect("the model activity is pending")
-        .activity_type
-        .expect("a pending activity has a type")
-        .name;
-    run.service()
-        .pause_activity(
-            PauseActivityRequest {
-                namespace: "default".to_owned(),
-                execution: run.execution(),
-                activity: Some(pause_activity_request::Activity::Type(
-                    activity_type.clone(),
-                )),
-                ..Default::default()
-            }
-            .into_request(),
-        )
-        .await
-        .expect("pause the running model activity");
-
-    // Wait until the activity is paused. Then no attempt runs.
-    let start = std::time::Instant::now();
-    let paused = loop {
-        let info = run
-            .pending_activity()
-            .await
-            .expect("the paused model activity stays pending, but it is complete");
-        if info.state() == PendingActivityState::Paused {
-            break info;
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(30),
-            "the activity is not in the Paused state: {info:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    };
+    let run = OperatorRun::start_cut_turn(&addr, Some(1)).await;
+    run.pause_activity().await;
+    let paused = run.wait_paused().await;
     assert_eq!(run.calls.load(Ordering::SeqCst), 1);
     // This proves that attempt 1 ended with the interrupted failure, and not
     // with a timeout. Read it before the unpause: the server (1.32.3) does not
@@ -1387,18 +1598,7 @@ async fn paused_model_activity_reruns_the_turn_after_unpause() {
         Some("ModelCallInterrupted")
     );
 
-    run.service()
-        .unpause_activity(
-            UnpauseActivityRequest {
-                namespace: "default".to_owned(),
-                execution: run.execution(),
-                activity: Some(unpause_activity_request::Activity::Type(activity_type)),
-                ..Default::default()
-            }
-            .into_request(),
-        )
-        .await
-        .expect("unpause the model activity");
+    run.unpause_activity().await;
 
     let (result, _client, _workflow_id, calls) = run.finish().await;
     let result = result.expect("the run completes");
@@ -1413,7 +1613,7 @@ async fn reset_with_one_attempt_fails_the_run() {
     let Some(addr) = gate() else {
         return;
     };
-    let run = CutTurnRun::start(&addr, Some(1)).await;
+    let run = OperatorRun::start_cut_turn(&addr, Some(1)).await;
     run.reset_activity().await;
 
     let (result, _client, _workflow_id, calls) = run.finish().await;
@@ -1423,6 +1623,213 @@ async fn reset_with_one_attempt_fails_the_run() {
         err.to_string()
             .contains("cancelled before the turn was complete"),
         "got {err}"
+    );
+    assert_eq!(calls, 1);
+}
+
+/// The message of a tool call that was cancelled and that has no more attempts.
+const CUT_TOOL_MESSAGE: &str = "it can have run in part: cancelled by the token";
+
+/// A [`CancelOnceTool`] run with `tool_max_attempts`. Also returns the model
+/// request log and the `ended_path` of the tool.
+async fn start_cancel_once_run(
+    addr: &str,
+    tool_max_attempts: u32,
+) -> (OperatorRun, RequestLog, PathBuf) {
+    let probe = ToolProbe::new();
+    let ended_path = fresh_temp_path("helikon-tool-ended");
+    let tool = CancelOnceTool {
+        schema: serde_json::json!({ "type": "object" }),
+        probe: probe.clone(),
+        ended_path: ended_path.clone(),
+    };
+    let (run, requests) = OperatorRun::start_tool(
+        addr,
+        tool,
+        &probe,
+        tool_max_attempts,
+        Duration::from_secs(60),
+    )
+    .await;
+    (run, requests, ended_path)
+}
+
+/// SMA-1021: an operator reset cancels the running tool activity. The tool error
+/// after the cancel must not reach the model. Temporal runs the tool call again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reset_tool_activity_reruns_the_call() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let (run, requests, ended_path) = start_cancel_once_run(&addr, 5).await;
+    run.reset_activity().await;
+
+    let (result, client, workflow_id, calls) = run.finish().await;
+    let _ = std::fs::remove_file(&ended_path);
+    assert_eq!(result.expect("the run completes").final_output, "done");
+    let seen = tool_result_seen(&requests);
+    assert_eq!(calls, 2, "the model saw: {seen}");
+    assert!(seen.contains(r#"{"ok":true}"#), "the model saw: {seen}");
+    assert!(!seen.contains("cancelled"), "the model saw: {seen}");
+    // Read the history. This proves that no timeout started attempt 2.
+    assert_eq!(
+        last_failure_type_of_activity(&client, &workflow_id, "invoke_tool")
+            .await
+            .as_deref(),
+        Some("ToolCallInterrupted")
+    );
+}
+
+/// SMA-1021: an operator pause cancels the running tool activity. After the
+/// unpause, Temporal runs the tool call again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn paused_tool_activity_reruns_the_call_after_unpause() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let (run, requests, ended_path) = start_cancel_once_run(&addr, 5).await;
+    run.pause_activity().await;
+    let paused = run.wait_paused().await;
+    assert_eq!(run.calls.load(Ordering::SeqCst), 1);
+    // This proves that attempt 1 ended with the interrupted failure, and not
+    // with a timeout.
+    assert_eq!(
+        paused
+            .last_failure
+            .as_ref()
+            .and_then(application_failure_type),
+        Some("ToolCallInterrupted")
+    );
+
+    run.unpause_activity().await;
+
+    let (result, _client, _workflow_id, calls) = run.finish().await;
+    let _ = std::fs::remove_file(&ended_path);
+    assert_eq!(result.expect("the run completes").final_output, "done");
+    let seen = tool_result_seen(&requests);
+    assert_eq!(calls, 2, "the model saw: {seen}");
+    assert!(seen.contains(r#"{"ok":true}"#), "the model saw: {seen}");
+}
+
+/// SMA-1021: with one permitted attempt, a pause does not run the tool again.
+/// The server must not wait for an unpause.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pause_with_one_tool_attempt_does_not_rerun() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let (run, requests, ended_path) = start_cancel_once_run(&addr, 1).await;
+    run.pause_activity().await;
+
+    let (result, _client, _workflow_id, calls) = run.finish().await;
+    let _ = std::fs::remove_file(&ended_path);
+    assert_eq!(result.expect("the run completes").final_output, "done");
+    let seen = tool_result_seen(&requests);
+    assert_eq!(calls, 1, "the model saw: {seen}");
+    assert!(seen.contains(CUT_TOOL_MESSAGE), "the model saw: {seen}");
+}
+
+/// SMA-1021: with one permitted attempt, a reset does not run the tool again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reset_with_one_tool_attempt_does_not_rerun() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let (run, requests, ended_path) = start_cancel_once_run(&addr, 1).await;
+    run.reset_activity().await;
+
+    let (result, _client, _workflow_id, calls) = run.finish().await;
+    let _ = std::fs::remove_file(&ended_path);
+    assert_eq!(result.expect("the run completes").final_output, "done");
+    let seen = tool_result_seen(&requests);
+    assert_eq!(calls, 1, "the model saw: {seen}");
+    assert!(seen.contains(CUT_TOOL_MESSAGE), "the model saw: {seen}");
+}
+
+/// SMA-1021: an operator reset cancels a tool that ignores the cancel. The tool
+/// runs longer than the heartbeat timeout. The heartbeats continue, so the server
+/// accepts its result and does not run the tool again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reset_tool_that_ignores_the_cancel_keeps_its_result() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let probe = ToolProbe::new();
+    let tool = SlowTool {
+        schema: serde_json::json!({ "type": "object" }),
+        probe: probe.clone(),
+    };
+    let (run, requests) =
+        OperatorRun::start_tool(&addr, tool, &probe, 5, Duration::from_secs(60)).await;
+    run.reset_activity().await;
+
+    let (result, _client, _workflow_id, calls) = run.finish().await;
+    assert_eq!(result.expect("the run completes").final_output, "done");
+    let seen = tool_result_seen(&requests);
+    assert_eq!(calls, 1, "the model saw: {seen}");
+    assert!(seen.contains(r#"{"ok":true}"#), "the model saw: {seen}");
+}
+
+/// SMA-1021: the server runs no timeout for a paused activity. After the
+/// unpause, the start-to-close timeout ends the attempt. With one permitted
+/// attempt, the tool does not run again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn paused_tool_with_one_attempt_times_out_after_the_unpause() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let probe = ToolProbe::new();
+    let tool = AlwaysBlockTool {
+        schema: serde_json::json!({ "type": "object" }),
+        probe: probe.clone(),
+    };
+    let (run, requests) =
+        OperatorRun::start_tool(&addr, tool, &probe, 1, Duration::from_secs(20)).await;
+    // The attempt started before this moment.
+    let started = tokio::time::Instant::now();
+    run.pause_activity().await;
+
+    // Wait until after the start-to-close timeout.
+    tokio::time::sleep_until(started + Duration::from_secs(25)).await;
+    let info = run
+        .pending_activity()
+        .await
+        .expect("the paused activity stays pending");
+    // The state is `PauseRequested` while the attempt runs.
+    assert!(info.paused, "the activity is paused: {info:?}");
+    assert_eq!(info.attempt, 1, "{info:?}");
+    assert_eq!(run.calls.load(Ordering::SeqCst), 1);
+    run.unpause_activity().await;
+
+    let (result, _client, _workflow_id, calls) = run.finish().await;
+    assert_eq!(result.expect("the run completes").final_output, "done");
+    let seen = tool_result_seen(&requests);
+    assert_eq!(calls, 1, "the model saw: {seen}");
+    assert!(
+        seen.contains("tool activity failed"),
+        "the model saw: {seen}"
+    );
+}
+
+/// SMA-1021: a cancel of the full run during a tool call ends the run as
+/// cancelled. The tool does not run again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cancel_during_a_tool_call_returns_cancelled() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let (mut run, _requests, ended_path) = start_cancel_once_run(&addr, 5).await;
+    run.cancel.cancel();
+
+    let result = run.outcome().await;
+    // Keep the worker until the tool ends.
+    wait_for_file(&ended_path, Duration::from_secs(30)).await;
+    let (_client, _workflow_id, calls) = run.stop().await;
+    let _ = std::fs::remove_file(&ended_path);
+
+    assert!(
+        matches!(result, Err(RunError::Cancelled)),
+        "a cancelled run maps to Err(RunError::Cancelled): {result:?}"
     );
     assert_eq!(calls, 1);
 }
