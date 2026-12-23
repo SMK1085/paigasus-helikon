@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "84a6487d067a",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1021-runtime-temporal-a-tool-activity-that-is",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-runtime-temporal/src/activities.rs",
+    "crates/paigasus-helikon-runtime-temporal/src/workflow.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/84/a6487d067a/0/metadata.json",
+      "transcript": "/84/a6487d067a/0/full.jsonl",
+      "compact_transcript": "/84/a6487d067a/0/transcript.jsonl",
+      "content_hash": "/84/a6487d067a/0/content_hash.txt",
+      "prompt": "/84/a6487d067a/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 49166,
+    "cache_read_tokens": 1804449,
+    "output_tokens": 13348,
+    "api_call_count": 7,
+    "subagent_tokens": {
+      "input_tokens": 22,
+      "cache_creation_tokens": 117762,
+      "cache_read_tokens": 1124473,
+      "output_tokens": 10279,
+      "api_call_count": 11
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 23,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 10,
+      "credentialed_uri": 0,
+      "entropy": 13,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
