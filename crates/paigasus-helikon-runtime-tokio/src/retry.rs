@@ -179,14 +179,17 @@ impl<M: Model + 'static> Model for RetryingModel<M> {
         let s = stream! {
             let mut attempt: u32 = 0;
             loop {
-                // (1) Invoke the inner model. The invoke call itself is not raced
-                // with cancellation: for lazy-stream providers (HTTP/SSE) the
-                // future resolves immediately, so racing it would let a
-                // pre-cancelled token skip the invoke entirely (counter-intuitive
-                // and would break the attempt-count contract). Cancellation is
-                // honoured at the two points where real latency occurs: the
-                // first-item peek and the backoff sleep.
-                let model_stream_result = inner.invoke(request.clone(), cancel.clone()).await;
+                // (1) Invoke the inner model. The select is `biased` and the
+                // `invoke` arm is first. If the token already fired, the inner
+                // `invoke` is still called and polled once, so the attempt
+                // count stays correct. A pending `invoke` ends the stream when
+                // the token fires. No `Err` becomes an item after a cancel
+                // (SMA-959).
+                let model_stream_result = tokio::select! {
+                    biased;
+                    r = inner.invoke(request.clone(), cancel.clone()) => r,
+                    () = cancel.cancelled() => return,
+                };
 
                 let mut model_stream = match model_stream_result {
                     Ok(s) => s,
@@ -201,6 +204,9 @@ impl<M: Model + 'static> Model for RetryingModel<M> {
                                 continue;
                             }
                             None => {
+                                if cancel.is_cancelled() {
+                                    return;
+                                }
                                 yield Err(e);
                                 return;
                             }
@@ -412,6 +418,8 @@ mod decorator_tests {
         OkThenErr(ModelError),
         /// `invoke` itself returns this error instead of a stream.
         InvokeErr(ModelError),
+        /// `invoke` counts the call and then never returns.
+        InvokePending,
     }
 
     impl Clone for Resp {
@@ -421,6 +429,7 @@ mod decorator_tests {
                 Resp::Ok => Resp::Ok,
                 Resp::OkThenErr(e) => Resp::OkThenErr(clone_err(e)),
                 Resp::InvokeErr(e) => Resp::InvokeErr(clone_err(e)),
+                Resp::InvokePending => Resp::InvokePending,
             }
         }
     }
@@ -486,6 +495,9 @@ mod decorator_tests {
             if let Resp::InvokeErr(e) = resp {
                 return Err(e);
             }
+            if let Resp::InvokePending = resp {
+                std::future::pending::<()>().await;
+            }
             let s = stream! {
                 match resp {
                     Resp::ErrFirst(e) => yield Err(e),
@@ -498,6 +510,7 @@ mod decorator_tests {
                         yield Err(e);
                     }
                     Resp::InvokeErr(_) => unreachable!("returned before the stream"),
+                    Resp::InvokePending => unreachable!("invoke never returns"),
                 }
             };
             Ok(Box::pin(s))
@@ -669,6 +682,76 @@ mod decorator_tests {
         // covers the PRE-FIRED path only; `cancel_during_backoff_ends_stream`
         // covers the actual backoff sleep.
         assert!(stream.next().await.is_none());
+        assert_eq!(model.calls(), 1);
+    }
+
+    /// Contract pin (SMA-959): an `Err` from the inner `invoke` does not become a
+    /// stream item after a cancel. Control: `quota_exceeded_from_invoke_is_not_retried`.
+    #[tokio::test]
+    async fn prefired_cancel_hides_an_invoke_error() {
+        let quota = || ModelError::QuotaExceeded {
+            message: "q".to_owned(),
+        };
+        for (name, error, policy) in [
+            ("not retryable", quota(), zero_backoff()),
+            (
+                "attempts exhausted",
+                ModelError::Unavailable,
+                zero_backoff().max_attempts(1),
+            ),
+            ("retry permitted", ModelError::Unavailable, zero_backoff()),
+        ] {
+            let model = ScriptModel::new(vec![Resp::InvokeErr(error), Resp::Ok]);
+            let cancel = CancellationToken::new();
+            cancel.cancel();
+            let retrying = RetryingModel::shared(Arc::clone(&model), policy);
+            let items = drain(retrying.invoke(ModelRequest::new(), cancel).await.unwrap()).await;
+            assert!(items.is_empty(), "{name}: got {items:?}");
+            assert_eq!(model.calls(), 1, "{name}");
+        }
+    }
+
+    /// Contract pin (SMA-959): a cancel ends the stream while the inner `invoke`
+    /// is pending. The timeout makes a failure visible instead of a hang.
+    #[tokio::test(start_paused = true)]
+    async fn cancel_during_a_pending_invoke_ends_stream() {
+        let model = ScriptModel::new(vec![Resp::InvokePending]);
+        let cancel = CancellationToken::new();
+        let retrying = RetryingModel::shared(Arc::clone(&model), zero_backoff());
+        let stream = retrying
+            .invoke(ModelRequest::new(), cancel.clone())
+            .await
+            .unwrap();
+
+        let handle = tokio::spawn(drain(stream));
+
+        // Let the spawned task run until the inner `invoke` is pending.
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(model.calls(), 1);
+        cancel.cancel();
+
+        let items = tokio::time::timeout(Duration::from_secs(1), handle)
+            .await
+            .expect("the stream must end after a cancel")
+            .unwrap();
+        assert!(items.is_empty(), "got {items:?}");
+        assert_eq!(model.calls(), 1);
+    }
+
+    /// Contract pin (SMA-959): a token that already fired ends a pending inner
+    /// `invoke`, after one call.
+    #[tokio::test(start_paused = true)]
+    async fn prefired_cancel_ends_a_pending_invoke() {
+        let model = ScriptModel::new(vec![Resp::InvokePending]);
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let retrying = RetryingModel::shared(Arc::clone(&model), zero_backoff());
+        let stream = retrying.invoke(ModelRequest::new(), cancel).await.unwrap();
+
+        let items = tokio::time::timeout(Duration::from_secs(1), drain(stream))
+            .await
+            .expect("the stream must end after a cancel");
+        assert!(items.is_empty(), "got {items:?}");
         assert_eq!(model.calls(), 1);
     }
 
