@@ -75,11 +75,16 @@ mod tests {
         assert_eq!(t, "openai stream error: m");
     }
 
-    /// The two paths give the same variant, except for a 400, 401, 403 or 404
-    /// that is not an account limit, a context-length error or a content
-    /// filter. An HTTP status of that list gives `Rejected`. An in-band error
-    /// keeps `Refused` or `Other`, because the server already accepted the
-    /// request. The Anthropic provider makes the same split.
+    /// The two paths give the same variant, with two exceptions.
+    ///
+    /// The first is a 400, 401, 403, 404 or 413 that is not an account limit,
+    /// a context-length error or a content filter. An HTTP status of that list
+    /// gives `Rejected`. An in-band error keeps `Refused` or `Other`, because
+    /// the server already accepted the request. The Anthropic provider makes
+    /// the same split.
+    ///
+    /// The second is the type `api_error`. Only an in-band error gives
+    /// `Unavailable` for it. An HTTP answer maps by its status.
     #[test]
     fn parity_with_http_path() {
         let rows: &[(&str, &str, &str)] = &[
@@ -102,6 +107,22 @@ mod tests {
             (r#"{"message":"m","code":"403"}"#, "refused", "rejected"),
             (r#"{"message":"m","code":"400"}"#, "other", "rejected"),
             (r#"{"message":"m","code":"404"}"#, "other", "rejected"),
+            (r#"{"message":"m","code":"413"}"#, "other", "rejected"),
+            (
+                r#"{"message":"m","type":"api_error","code":"400"}"#,
+                "unavailable",
+                "rejected",
+            ),
+            (
+                r#"{"message":"m","type":"api_error","code":"401"}"#,
+                "unavailable",
+                "rejected",
+            ),
+            (
+                r#"{"message":"m","type":"api_error","code":"422"}"#,
+                "unavailable",
+                "other",
+            ),
             (
                 r#"{"message":"m","type":"content_filter","code":"500"}"#,
                 "unavailable",

@@ -481,6 +481,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_422_with_type_api_error_is_not_unavailable() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(422).set_body_raw(
+                    br#"{"error":{"message":"m","type":"api_error","param":null,"code":null}}"#
+                        .to_vec(),
+                    "application/json",
+                ),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let r = post_sse(
+            reqwest::Client::new(),
+            config(&server.uri()),
+            "/chat/completions",
+            &json!({"a":1}),
+        )
+        .await;
+        match r {
+            Err(ModelError::Other(e)) => {
+                assert!(e.to_string().contains("422"), "{e}")
+            }
+            other => panic!("expected Other, got {:?}", other.err()),
+        }
+    }
+
+    #[tokio::test]
     async fn error_status_is_one_request() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))

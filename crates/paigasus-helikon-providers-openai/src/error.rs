@@ -12,7 +12,8 @@
 //! `ContextLengthExceeded`, and the type `content_filter` maps to `Refused`.
 //! Then an HTTP 400, 401, 403, 404 or 413 maps to `Rejected` with the status,
 //! the error type and the message. `RetryingModel` does not retry `Rejected`.
-//! The type `api_error` then maps to `Unavailable`, an in-band 401 or 403
+//! An in-band error with the type `api_error` then maps to `Unavailable`
+//! (an HTTP answer does not use this rule), an in-band 401 or 403
 //! code maps to `Refused`, and anything else maps to `Other`. The transport
 //! passes the `Retry-After` value (whole seconds) of a 429 response into
 //! `RateLimited`.
@@ -89,7 +90,8 @@ pub(crate) enum ErrorOrigin {
 /// - HTTP status 400, 401, 403, 404 or 413 →
 ///   `Rejected { status, error_type, message }`. `error_type` is `ty`, or an
 ///   empty string.
-/// - Type `api_error` → `Unavailable`.
+/// - In-band type `api_error` → `Unavailable`. An HTTP answer maps by its
+///   status.
 /// - In-band status 401 or 403 → `Refused { reason: message }`.
 /// - Anything else → `Other`.
 ///
@@ -138,7 +140,7 @@ pub(crate) fn classify_api_error(
             message: message.to_owned(),
         };
     }
-    if ty == Some("api_error") {
+    if ty == Some("api_error") && matches!(origin, ErrorOrigin::Stream(_)) {
         return ModelError::Unavailable;
     }
     if matches!(status_u16, Some(401 | 403)) {
@@ -345,6 +347,16 @@ mod tests {
             matches!(&e, ModelError::Rejected { status: 400, error_type, .. } if error_type == "api_error"),
             "{e:?}"
         );
+    }
+
+    /// The `api_error` rule is for the stream path only. An HTTP answer maps
+    /// by its status.
+    #[test]
+    fn http_error_with_type_api_error_is_not_unavailable() {
+        for st in [405u16, 408, 409, 422] {
+            let e = http(st, None, Some("api_error"), "m");
+            assert!(matches!(e, ModelError::Other(_)), "{st}: {e:?}");
+        }
     }
 
     #[test]
