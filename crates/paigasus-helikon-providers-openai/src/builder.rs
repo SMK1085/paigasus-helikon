@@ -17,6 +17,20 @@ enum AuthSource {
     Bearer(String),
 }
 
+/// The request field that carries the output token limit on Chat Completions.
+///
+/// The limit is [`paigasus_helikon_core::ModelSettings::max_output_tokens`].
+/// Set this with [`OpenAiModelBuilder::output_limit_field`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum OutputLimitField {
+    /// `max_tokens`. OpenAI reasoning models refuse it on Chat Completions.
+    #[default]
+    MaxTokens,
+    /// `max_completion_tokens`, which OpenAI reasoning models need.
+    MaxCompletionTokens,
+}
+
 /// Fluent builder for [`OpenAiModel`].
 #[derive(Debug, Clone)]
 pub struct OpenAiModelBuilder {
@@ -28,6 +42,7 @@ pub struct OpenAiModelBuilder {
     project: Option<String>,
     http_client: Option<reqwest::Client>,
     capabilities_override: Option<ModelCapabilities>,
+    output_limit_field: OutputLimitField,
 }
 
 /// Construction-time errors. Runtime errors flow through
@@ -54,6 +69,7 @@ impl OpenAiModelBuilder {
             project: None,
             http_client: None,
             capabilities_override: None,
+            output_limit_field: OutputLimitField::default(),
         }
     }
 
@@ -99,6 +115,15 @@ impl OpenAiModelBuilder {
         self
     }
 
+    /// Choose the field that carries the output token limit on Chat
+    /// Completions. The default is [`OutputLimitField::MaxTokens`]. OpenAI
+    /// reasoning models refuse `max_tokens` on Chat Completions. The
+    /// Responses backend ignores this value and sends `max_output_tokens`.
+    pub fn output_limit_field(mut self, field: OutputLimitField) -> Self {
+        self.output_limit_field = field;
+        self
+    }
+
     /// Resolve auth, validate base URL, look up capabilities, produce [`OpenAiModel`].
     pub fn build(self) -> Result<OpenAiModel, BuildError> {
         let api_key = match &self.auth {
@@ -139,6 +164,7 @@ impl OpenAiModelBuilder {
             http,
             config,
             caps,
+            self.output_limit_field,
         ))
     }
 }

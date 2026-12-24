@@ -9,7 +9,7 @@ use paigasus_helikon_core::{
     CancellationToken, Model, ModelCapabilities, ModelError, ModelEvent, ModelRequest,
 };
 
-use crate::builder::OpenAiModelBuilder;
+use crate::builder::{OpenAiModelBuilder, OutputLimitField};
 use crate::capabilities::Backend;
 
 /// OpenAI provider — supports both Chat Completions and the Responses API.
@@ -22,6 +22,7 @@ pub struct OpenAiModel {
     pub(crate) http: reqwest::Client,
     pub(crate) config: OpenAIConfig,
     pub(crate) capabilities: ModelCapabilities,
+    pub(crate) output_limit_field: OutputLimitField,
 }
 
 impl OpenAiModel {
@@ -41,6 +42,7 @@ impl OpenAiModel {
         http: reqwest::Client,
         config: OpenAIConfig,
         capabilities: ModelCapabilities,
+        output_limit_field: OutputLimitField,
     ) -> Self {
         Self {
             model_id,
@@ -48,6 +50,7 @@ impl OpenAiModel {
             http,
             config,
             capabilities,
+            output_limit_field,
         }
     }
 }

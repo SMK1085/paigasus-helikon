@@ -139,6 +139,8 @@ let model = OpenAiModel::responses("gpt-6-luna").build()?;
 - Use `chat(id)` with `base_url` for an OpenAI-compatible server. Such a server often serves only Chat Completions.
 - The Responses API stores responses by default (`store: true`). The adapter does not change this.
 
+On Chat Completions, the adapter sends `ModelSettings.max_output_tokens` as `max_tokens`. OpenAI reasoning models refuse `max_tokens` on Chat Completions. For such a model, set `.output_limit_field(OutputLimitField::MaxCompletionTokens)` on the builder. The adapter then sends `max_completion_tokens`. The Responses API ignores this option and always uses `max_output_tokens`.
+
 The adapter sends each request once and does not retry. HTTP 429 gives `RateLimited`, with the `Retry-After` value when the server sends whole seconds. The codes `insufficient_quota`, `billing_not_active` and `billing_hard_limit_reached` (in `code` or in `type`) and HTTP 402 give `QuotaExceeded`. This applies on the HTTP path and on both streams.
 
 | Answer | `ModelError` |

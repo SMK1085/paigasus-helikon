@@ -26,6 +26,7 @@ use serde_json::Value;
 use crate::backend::event::{parse_json, parse_value, ParseFailure};
 use crate::backend::inband::map_inband_error;
 use crate::backend::transport::post_sse;
+use crate::builder::OutputLimitField;
 use crate::error::model_error_kind;
 use crate::model::OpenAiModel;
 use crate::translate::{
@@ -200,7 +201,10 @@ fn build_request(
         builder.top_p(p);
     }
     if let Some(m) = request.model_settings.max_output_tokens {
-        builder.max_tokens(m);
+        match model.output_limit_field {
+            OutputLimitField::MaxTokens => builder.max_tokens(m),
+            OutputLimitField::MaxCompletionTokens => builder.max_completion_tokens(m),
+        };
     }
     if let Some(tc) = &request.model_settings.tool_choice {
         builder.tool_choice(translate_tool_choice(tc));
@@ -2097,6 +2101,32 @@ mod tests {
             serde_json::to_value(build_request(&model, &req, true).unwrap()).unwrap()
         };
         assert_eq!(body(typed), body(plain));
+    }
+
+    // ---- SMA-1028: the output limit field -------------------------------
+
+    fn limit_body(builder: crate::OpenAiModelBuilder) -> serde_json::Value {
+        let model = builder.api_key("sk-test").build().unwrap();
+        let mut req = ModelRequest::new();
+        req.model_settings.max_output_tokens = Some(64);
+        serde_json::to_value(build_request(&model, &req, true).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn max_tokens_is_the_default() {
+        let body = limit_body(OpenAiModel::chat("gpt-4o"));
+        assert_eq!(body["max_tokens"], 64);
+        assert!(body.get("max_completion_tokens").is_none(), "{body}");
+    }
+
+    #[test]
+    fn max_completion_tokens_is_sent_when_selected() {
+        let body = limit_body(
+            OpenAiModel::chat("gpt-4o")
+                .output_limit_field(crate::OutputLimitField::MaxCompletionTokens),
+        );
+        assert_eq!(body["max_completion_tokens"], 64);
+        assert!(body.get("max_tokens").is_none(), "{body}");
     }
 
     // ---- SMA-893: no payload text in logs or error texts ----------------

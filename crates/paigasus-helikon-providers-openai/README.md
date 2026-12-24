@@ -29,6 +29,8 @@ Use `OpenAiModel::responses(id)` for the Responses API. Use `OpenAiModel::chat(i
 - Use `chat(id)` with `base_url` for an OpenAI-compatible server. Such a server often serves only Chat Completions.
 - The Responses API stores responses by default (`store: true`). The adapter does not change this.
 
+On Chat Completions, the adapter sends `ModelSettings.max_output_tokens` as `max_tokens`. OpenAI reasoning models refuse `max_tokens` on Chat Completions. For such a model, set `.output_limit_field(OutputLimitField::MaxCompletionTokens)` on the builder. The adapter then sends `max_completion_tokens`. The Responses API ignores this option and always uses `max_output_tokens`.
+
 ## Streaming tool calls
 
 Chat Completions streams a tool call's function name as a per-delta fragment,

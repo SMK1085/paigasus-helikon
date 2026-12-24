@@ -28,5 +28,5 @@ mod model;
 mod test_tracing;
 mod translate;
 
-pub use builder::{BuildError, OpenAiModelBuilder};
+pub use builder::{BuildError, OpenAiModelBuilder, OutputLimitField};
 pub use model::OpenAiModel;
