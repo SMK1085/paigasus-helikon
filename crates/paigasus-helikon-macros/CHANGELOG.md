@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-macros-v0.2.7...paigasus-helikon-macros-v0.2.8) - 2026-12-24
+
+### Fixed
+
+- *(providers-openai)* in-band api_error rule, tolerant 4xx read, provider name, url redaction ([#530](https://github.com/SMK1085/paigasus-helikon/pull/530))
+
 ## [0.2.7](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-macros-v0.2.6...paigasus-helikon-macros-v0.2.7) - 2026-12-23
 
 ### Fixed

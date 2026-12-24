@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.13](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.12...paigasus-helikon-providers-openai-v0.6.13) - 2026-12-24
+
+### Fixed
+
+- *(providers-openai)* in-band api_error rule, tolerant 4xx read, provider name, url redaction ([#530](https://github.com/SMK1085/paigasus-helikon/pull/530))
+
 ### Upgrade notes
 
 - An HTTP answer with the error type `api_error` now maps by its status. Before, a status such as 405, 408, 409 or 422 gave `ModelError::Unavailable`, and `RetryingModel` retried it. It now gives `Other`, and `RetryingModel` does not retry it. An error inside a stream with this type still gives `Unavailable`. This replaces the `api_error` note of 0.6.12 for HTTP answers.
