@@ -2,20 +2,21 @@
 //! implementation. Internally dispatches via a [`Backend`] enum to the
 //! Chat-Completions or Responses-API code paths.
 
-use async_openai::config::OpenAIConfig;
+use std::fmt;
+
+use async_openai::config::{Config, OpenAIConfig};
 use async_trait::async_trait;
 use futures_core::stream::BoxStream;
 use paigasus_helikon_core::{
     CancellationToken, Model, ModelCapabilities, ModelError, ModelEvent, ModelRequest,
 };
 
-use crate::builder::{OpenAiModelBuilder, OutputLimitField};
+use crate::builder::{redact_userinfo, OpenAiModelBuilder, OutputLimitField};
 use crate::capabilities::Backend;
 
 /// OpenAI provider — supports both Chat Completions and the Responses API.
 ///
 /// Construct via [`Self::chat`] or [`Self::responses`].
-#[derive(Debug)]
 pub struct OpenAiModel {
     pub(crate) model_id: String,
     pub(crate) backend: Backend,
@@ -23,6 +24,24 @@ pub struct OpenAiModel {
     pub(crate) config: OpenAIConfig,
     pub(crate) capabilities: ModelCapabilities,
     pub(crate) output_limit_field: OutputLimitField,
+    provider_name: String,
+}
+
+/// Never writes the userinfo of the base URL. `OpenAIConfig` hides the key,
+/// but it writes the base URL as it is.
+impl fmt::Debug for OpenAiModel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let base = redact_userinfo(self.config.api_base());
+        f.debug_struct("OpenAiModel")
+            .field("model_id", &self.model_id)
+            .field("provider_name", &self.provider_name)
+            .field("backend", &self.backend)
+            .field("http", &self.http)
+            .field("config", &self.config.clone().with_api_base(base))
+            .field("capabilities", &self.capabilities)
+            .field("output_limit_field", &self.output_limit_field)
+            .finish()
+    }
 }
 
 impl OpenAiModel {
@@ -43,6 +62,7 @@ impl OpenAiModel {
         config: OpenAIConfig,
         capabilities: ModelCapabilities,
         output_limit_field: OutputLimitField,
+        provider_name: String,
     ) -> Self {
         Self {
             model_id,
@@ -51,6 +71,7 @@ impl OpenAiModel {
             config,
             capabilities,
             output_limit_field,
+            provider_name,
         }
     }
 }
@@ -73,7 +94,7 @@ impl Model for OpenAiModel {
     }
 
     fn provider(&self) -> &str {
-        "openai"
+        &self.provider_name
     }
 
     fn model(&self) -> &str {
@@ -93,5 +114,18 @@ mod tests {
             .unwrap();
         assert_eq!(m.provider(), "openai");
         assert_eq!(m.model(), "gpt-4o");
+    }
+
+    #[test]
+    fn provider_name_sets_the_provider_of_both_backends() {
+        for builder in [OpenAiModel::chat("m"), OpenAiModel::responses("m")] {
+            let m = builder
+                .provider_name("openai_compatible")
+                .api_key("sk-test")
+                .build()
+                .unwrap();
+            assert_eq!(m.provider(), "openai_compatible");
+            assert_eq!(m.model(), "m");
+        }
     }
 }

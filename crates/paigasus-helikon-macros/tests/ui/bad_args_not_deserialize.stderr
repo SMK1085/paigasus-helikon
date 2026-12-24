@@ -4,12 +4,12 @@ error[E0277]: the trait bound `A: serde::de::DeserializeOwned` is not satisfied
 16 | #[tool]
    | ^^^^^^^ unsatisfied trait bound
    |
-help: the trait `for<'de> _serde::Deserialize<'de>` is not implemented for `A`
+help: the trait `for<'de> serde::Deserialize<'de>` is not implemented for `A`
   --> tests/ui/bad_args_not_deserialize.rs:10:1
    |
 10 | struct A {}
    | ^^^^^^^^
-   = help: the following other types implement trait `_serde::Deserialize<'de>`:
+   = help: the following other types implement trait `serde::Deserialize<'de>`:
              &'a Path
              &'a [u8]
              &'a str

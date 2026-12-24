@@ -3907,6 +3907,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_with_type_api_error_is_unavailable() {
+        let body =
+            sse_failed(r#","error":{"code":"upstream-error","type":"api_error","message":"m"}"#);
+        let items = run_responses(&body).await;
+        assert!(
+            matches!(items.last(), Some(Err(ModelError::Unavailable))),
+            "{items:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn failed_without_error_object() {
         let items = run_responses(&sse_failed("")).await;
         assert!(

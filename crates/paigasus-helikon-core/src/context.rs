@@ -886,6 +886,137 @@ where
     }
 }
 
+/// Re-export of [`tokio_util::sync::CancellationToken`] so downstream
+/// crates need not depend on `tokio-util` directly.
+pub use tokio_util::sync::CancellationToken;
+
+/// Registry of hooks active for one run.
+///
+/// Today the surface is intentionally minimal — just `new`, `push`,
+/// `iter`, and `is_empty`. The agent-loop ticket grows this when it
+/// needs per-event filtering.
+pub struct HookRegistry<Ctx>
+where
+    Ctx: Send + Sync + 'static,
+{
+    hooks: Vec<Arc<dyn Hook<Ctx>>>,
+}
+
+impl<Ctx> HookRegistry<Ctx>
+where
+    Ctx: Send + Sync + 'static,
+{
+    /// Construct an empty registry.
+    pub fn new() -> Self {
+        Self { hooks: Vec::new() }
+    }
+
+    /// Register a hook.
+    pub fn push(&mut self, hook: Arc<dyn Hook<Ctx>>) {
+        self.hooks.push(hook);
+    }
+
+    /// Iterate over registered hooks in registration order.
+    pub fn iter(&self) -> impl Iterator<Item = &Arc<dyn Hook<Ctx>>> {
+        self.hooks.iter()
+    }
+
+    /// `true` if no hooks are registered.
+    pub fn is_empty(&self) -> bool {
+        self.hooks.is_empty()
+    }
+}
+
+impl<Ctx> Default for HookRegistry<Ctx>
+where
+    Ctx: Send + Sync + 'static,
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<Ctx> Clone for HookRegistry<Ctx>
+where
+    Ctx: Send + Sync + 'static,
+{
+    fn clone(&self) -> Self {
+        Self {
+            hooks: self.hooks.clone(),
+        }
+    }
+}
+
+/// Carrier for per-run trace-level attributes (Langfuse `session.id` /
+/// `user.id` / `tags`) that the agent loop stamps onto the run and turn
+/// spans. Construct an empty handle with [`TracerHandle::default`] or a
+/// populated one via [`TracerHandle::builder`].
+#[derive(Debug, Clone, Default)]
+pub struct TracerHandle {
+    session_id: Option<String>,
+    user_id: Option<String>,
+    tags: Vec<String>,
+}
+
+impl TracerHandle {
+    /// Start building a populated handle.
+    pub fn builder() -> TracerHandleBuilder {
+        TracerHandleBuilder::default()
+    }
+
+    /// Langfuse session id, if set.
+    pub fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
+    }
+
+    /// Langfuse user id, if set.
+    pub fn user_id(&self) -> Option<&str> {
+        self.user_id.as_deref()
+    }
+
+    /// Langfuse trace tags (possibly empty).
+    pub fn tags(&self) -> &[String] {
+        &self.tags
+    }
+}
+
+/// Consuming builder for [`TracerHandle`].
+#[derive(Debug, Default)]
+pub struct TracerHandleBuilder {
+    session_id: Option<String>,
+    user_id: Option<String>,
+    tags: Vec<String>,
+}
+
+impl TracerHandleBuilder {
+    /// Set the Langfuse session id.
+    pub fn with_session_id(mut self, id: impl Into<String>) -> Self {
+        self.session_id = Some(id.into());
+        self
+    }
+
+    /// Set the Langfuse user id.
+    pub fn with_user_id(mut self, id: impl Into<String>) -> Self {
+        self.user_id = Some(id.into());
+        self
+    }
+
+    /// Append one Langfuse trace tag.
+    pub fn with_tag(mut self, tag: impl Into<String>) -> Self {
+        self.tags.push(tag.into());
+        self
+    }
+
+    /// Finish building the [`TracerHandle`].
+    pub fn build(self) -> TracerHandle {
+        TracerHandle {
+            session_id: self.session_id,
+            user_id: self.user_id,
+            tags: self.tags,
+        }
+    }
+}
+
 #[cfg(test)]
 mod runcontext_tests {
     use super::*;
@@ -1453,136 +1584,5 @@ mod runcontext_tests {
         assert!(!ctx.cancel().is_cancelled());
         token.cancel();
         assert!(ctx.cancel().is_cancelled());
-    }
-}
-
-/// Re-export of [`tokio_util::sync::CancellationToken`] so downstream
-/// crates need not depend on `tokio-util` directly.
-pub use tokio_util::sync::CancellationToken;
-
-/// Registry of hooks active for one run.
-///
-/// Today the surface is intentionally minimal — just `new`, `push`,
-/// `iter`, and `is_empty`. The agent-loop ticket grows this when it
-/// needs per-event filtering.
-pub struct HookRegistry<Ctx>
-where
-    Ctx: Send + Sync + 'static,
-{
-    hooks: Vec<Arc<dyn Hook<Ctx>>>,
-}
-
-impl<Ctx> HookRegistry<Ctx>
-where
-    Ctx: Send + Sync + 'static,
-{
-    /// Construct an empty registry.
-    pub fn new() -> Self {
-        Self { hooks: Vec::new() }
-    }
-
-    /// Register a hook.
-    pub fn push(&mut self, hook: Arc<dyn Hook<Ctx>>) {
-        self.hooks.push(hook);
-    }
-
-    /// Iterate over registered hooks in registration order.
-    pub fn iter(&self) -> impl Iterator<Item = &Arc<dyn Hook<Ctx>>> {
-        self.hooks.iter()
-    }
-
-    /// `true` if no hooks are registered.
-    pub fn is_empty(&self) -> bool {
-        self.hooks.is_empty()
-    }
-}
-
-impl<Ctx> Default for HookRegistry<Ctx>
-where
-    Ctx: Send + Sync + 'static,
-{
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<Ctx> Clone for HookRegistry<Ctx>
-where
-    Ctx: Send + Sync + 'static,
-{
-    fn clone(&self) -> Self {
-        Self {
-            hooks: self.hooks.clone(),
-        }
-    }
-}
-
-/// Carrier for per-run trace-level attributes (Langfuse `session.id` /
-/// `user.id` / `tags`) that the agent loop stamps onto the run and turn
-/// spans. Construct an empty handle with [`TracerHandle::default`] or a
-/// populated one via [`TracerHandle::builder`].
-#[derive(Debug, Clone, Default)]
-pub struct TracerHandle {
-    session_id: Option<String>,
-    user_id: Option<String>,
-    tags: Vec<String>,
-}
-
-impl TracerHandle {
-    /// Start building a populated handle.
-    pub fn builder() -> TracerHandleBuilder {
-        TracerHandleBuilder::default()
-    }
-
-    /// Langfuse session id, if set.
-    pub fn session_id(&self) -> Option<&str> {
-        self.session_id.as_deref()
-    }
-
-    /// Langfuse user id, if set.
-    pub fn user_id(&self) -> Option<&str> {
-        self.user_id.as_deref()
-    }
-
-    /// Langfuse trace tags (possibly empty).
-    pub fn tags(&self) -> &[String] {
-        &self.tags
-    }
-}
-
-/// Consuming builder for [`TracerHandle`].
-#[derive(Debug, Default)]
-pub struct TracerHandleBuilder {
-    session_id: Option<String>,
-    user_id: Option<String>,
-    tags: Vec<String>,
-}
-
-impl TracerHandleBuilder {
-    /// Set the Langfuse session id.
-    pub fn with_session_id(mut self, id: impl Into<String>) -> Self {
-        self.session_id = Some(id.into());
-        self
-    }
-
-    /// Set the Langfuse user id.
-    pub fn with_user_id(mut self, id: impl Into<String>) -> Self {
-        self.user_id = Some(id.into());
-        self
-    }
-
-    /// Append one Langfuse trace tag.
-    pub fn with_tag(mut self, tag: impl Into<String>) -> Self {
-        self.tags.push(tag.into());
-        self
-    }
-
-    /// Finish building the [`TracerHandle`].
-    pub fn build(self) -> TracerHandle {
-        TracerHandle {
-            session_id: self.session_id,
-            user_id: self.user_id,
-            tags: self.tags,
-        }
     }
 }

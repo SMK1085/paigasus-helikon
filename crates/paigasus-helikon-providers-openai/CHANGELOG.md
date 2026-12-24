@@ -7,11 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- An HTTP answer with the error type `api_error` now maps by its status. Before, a status such as 405, 408, 409 or 422 gave `ModelError::Unavailable`, and `RetryingModel` retried it. It now gives `Other`, and `RetryingModel` does not retry it. An error inside a stream with this type still gives `Unavailable`. This replaces the `api_error` note of 0.6.12 for HTTP answers.
+- A 4xx error object with an integer `code` or with no `message` now maps by its fields. Before, a status other than 401, 402, 403 and 429 read such an object as malformed. It can now give `ContextLengthExceeded`, `QuotaExceeded`, `Refused`, `Rejected` with the error type, or `Other` with the server message. With no `message`, the error text names the status and says that the object has no message.
+- `OpenAiModelBuilder::provider_name` sets the name that `Model::provider` returns, and that traces record as `gen_ai.provider.name`. The default is `"openai"`.
+- The user name and password of a `base_url` now show as `<redacted>` in the `Debug` output of the builder and the model, in `BuildError::InvalidBaseUrl` and in the text of a `Transport` error.
+
 ## [0.6.12](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.11...paigasus-helikon-providers-openai-v0.6.12) - 2026-12-24
 
 ### Fixed
 
 - *(providers-openai)* SMA-1028 align error classes, add max_completion_tokens, redact builder debug ([#528](https://github.com/SMK1085/paigasus-helikon/pull/528))
+
+### Upgrade notes
+
+- SMA-1028: an HTTP 401 or 403 now gives `ModelError::Rejected`. Before, it gave `Refused`. A `match` on `Refused` for bad credentials must also read `Rejected`.
+- SMA-1028: an HTTP 400, 404 or 413 now gives `ModelError::Rejected`. Before, it gave `Other`.
+- SMA-1028: `RetryingModel` does not retry `Rejected`. The account-limit, context-length and content-filter results do not change. An error inside a stream keeps `Refused` or `Other` for these codes.
+- SMA-1028: an error with the type `api_error` that none of these rules matches now gives `Unavailable`, and `RetryingModel` retries it.
 
 ## [0.6.11](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.10...paigasus-helikon-providers-openai-v0.6.11) - 2026-12-23
 
