@@ -7,13 +7,12 @@
 use std::time::Duration;
 
 use async_openai::config::{Config, OpenAIConfig};
-use async_openai::error::{ApiErrorResponse, WrappedError};
 use eventsource_stream::Eventsource;
 use futures_core::stream::BoxStream;
 use futures_util::StreamExt;
 use paigasus_helikon_core::ModelError;
 
-use crate::error::{classify_api_error, map_api_error_response, read_error_fields, ErrorOrigin};
+use crate::error::{classify_api_error, read_error_fields, ErrorOrigin};
 
 /// A stream of raw SSE `data:` strings.
 pub(crate) type SseStream = BoxStream<'static, Result<String, ModelError>>;
@@ -146,23 +145,21 @@ async fn read_limited_body(mut response: reqwest::Response) -> Result<Vec<u8>, &
 ///
 /// `body` is the body, or the reason that `read_limited_body` stopped.
 ///
-/// Every 5xx status gives `Unavailable`. A 429, 402, 401 or 403 status reads
-/// the `error` object of the body, if there is one, and classifies it. An
-/// account-limit code gives `QuotaExceeded`. Any other 429 gives
-/// `RateLimited`, with the `Retry-After` value (whole seconds) from
-/// `headers`. A 402 with no `error` object gives `QuotaExceeded`. A 401 or
-/// 403 with no `error` object gives `Rejected` with an empty type. A 401 or
-/// 403 object with no message gives `Rejected` with a fixed reason as the
-/// message. For these four statuses, an unread body gives the same variant
-/// as a body with no `error` object.
+/// Every 5xx status gives `Unavailable`. Every other status reads the `error`
+/// object of the body, if there is one, with `read_error_fields`, and
+/// classifies it. This read is tolerant, as the in-band read is: a compatible
+/// server can send an integer `code` or no `message`. For an object with no
+/// message, the error text of the result is a fixed reason.
 ///
-/// For another 4xx status the error text can hold the server's error message
-/// from the JSON error object. A body that is read and is not that object
-/// gives the "malformed" text. An unread body gives the "body not read"
-/// text. For a 400, 404 or 413, these two texts are the message of a
-/// `Rejected` with an empty type. For another status, they are the text of
-/// `Other`. A body that is not that object never reaches the error text. No
-/// response body reaches a log line.
+/// With no `error` object, or with an unread body, the status gives the
+/// error. A 429 gives `RateLimited`, with the `Retry-After` value (whole
+/// seconds) from `headers`. A 402 gives `QuotaExceeded`. A 400, 401, 403,
+/// 404 or 413 gives `Rejected` with an empty type. Another status gives
+/// `Other`. For a 401 or 403, the message says that the body holds no error
+/// object. For the other statuses, a body that is read gives the "malformed"
+/// text. An unread body gives the "body not read" text. A body that is not an
+/// error object never reaches the error text. No response body reaches a log
+/// line.
 pub(crate) fn map_error_status(
     status: reqwest::StatusCode,
     headers: &reqwest::header::HeaderMap,
@@ -172,95 +169,74 @@ pub(crate) fn map_error_status(
         return ModelError::Unavailable;
     }
     let retry_after_ms = parse_retry_after_ms(headers);
-    let tolerant = [
-        reqwest::StatusCode::TOO_MANY_REQUESTS,
-        reqwest::StatusCode::PAYMENT_REQUIRED,
-        reqwest::StatusCode::UNAUTHORIZED,
-        reqwest::StatusCode::FORBIDDEN,
-    ]
-    .contains(&status);
-    if tolerant {
-        let parsed = body
-            .ok()
-            .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok());
-        if let Some(error) = parsed
-            .as_ref()
-            .and_then(|v| v.get("error"))
-            .and_then(serde_json::Value::as_object)
-        {
-            let f = read_error_fields(error);
-            let mapped = classify_api_error(
-                ErrorOrigin::Http(status),
-                f.code.as_deref(),
-                f.ty.as_deref(),
-                &f.message,
-                retry_after_ms,
-            );
-            // A 401 or 403 object with no message gives an empty message.
-            // Give the message a text that says why it is empty.
-            return match mapped {
-                ModelError::Rejected {
-                    status: code,
-                    error_type,
-                    message,
-                } if message.is_empty() => ModelError::Rejected {
-                    status: code,
-                    error_type,
-                    message: format!(
-                        "openai http {status}: error object has no message ({} bytes)",
-                        body.map_or(0, <[u8]>::len)
-                    ),
-                },
-                other => other,
-            };
+    let parsed = body
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok());
+    if let Some(error) = parsed
+        .as_ref()
+        .and_then(|v| v.get("error"))
+        .and_then(serde_json::Value::as_object)
+    {
+        let f = read_error_fields(error);
+        let mapped = classify_api_error(
+            ErrorOrigin::Http(status),
+            f.code.as_deref(),
+            f.ty.as_deref(),
+            &f.message,
+            retry_after_ms,
+        );
+        if !f.message.is_empty() {
+            return mapped;
         }
-        return match status {
-            reqwest::StatusCode::TOO_MANY_REQUESTS => ModelError::RateLimited { retry_after_ms },
-            reqwest::StatusCode::PAYMENT_REQUIRED => ModelError::QuotaExceeded {
-                message: "openai http 402 payment required".into(),
+        let no_message = format!(
+            "openai http {status}: error object has no message ({} bytes)",
+            body.map_or(0, <[u8]>::len)
+        );
+        return match mapped {
+            ModelError::Rejected {
+                status, error_type, ..
+            } => ModelError::Rejected {
+                status,
+                error_type,
+                message: no_message,
             },
-            _ => ModelError::Rejected {
-                status: status.as_u16(),
-                error_type: String::new(),
-                message: match body {
-                    Ok(b) => format!(
-                        "openai http {status}: no openai error object ({} bytes)",
-                        b.len()
-                    ),
-                    Err(r) => format!("openai http {status}: error body not read ({r})"),
-                },
+            ModelError::Other(_) => ModelError::Other(anyhow::Error::msg(no_message)),
+            ModelError::QuotaExceeded { .. } => ModelError::QuotaExceeded {
+                message: no_message,
             },
+            ModelError::Refused { .. } => ModelError::Refused { reason: no_message },
+            other => other,
         };
     }
-    // A 400, 404 or 413 with no readable error object is still a rejection.
-    let without_fields = |message: String| match status.as_u16() {
+    let not_an_object = || match body {
+        Ok(b) => format!(
+            "malformed openai error response (status {status}, {} bytes)",
+            b.len()
+        ),
+        Err(r) => format!("openai error response body not read (status {status}, {r})"),
+    };
+    match status.as_u16() {
+        429 => ModelError::RateLimited { retry_after_ms },
+        402 => ModelError::QuotaExceeded {
+            message: "openai http 402 payment required".into(),
+        },
+        code @ (401 | 403) => ModelError::Rejected {
+            status: code,
+            error_type: String::new(),
+            message: match body {
+                Ok(b) => format!(
+                    "openai http {status}: no openai error object ({} bytes)",
+                    b.len()
+                ),
+                Err(r) => format!("openai http {status}: error body not read ({r})"),
+            },
+        },
         code @ (400 | 404 | 413) => ModelError::Rejected {
             status: code,
             error_type: String::new(),
-            message,
+            message: not_an_object(),
         },
-        _ => ModelError::Other(anyhow::Error::msg(message)),
-    };
-    let bytes = match body {
-        Ok(b) => b,
-        Err(r) => {
-            return without_fields(format!(
-                "openai error response body not read (status {status}, {r})"
-            ))
-        }
-    };
-    match serde_json::from_slice::<WrappedError>(bytes) {
-        Ok(wrapped) => map_api_error_response(
-            ApiErrorResponse {
-                status_code: status,
-                api_error: wrapped.error,
-            },
-            retry_after_ms,
-        ),
-        Err(_) => without_fields(format!(
-            "malformed openai error response (status {status}, {} bytes)",
-            bytes.len()
-        )),
+        _ => ModelError::Other(anyhow::Error::msg(not_an_object())),
     }
 }
 
@@ -506,6 +482,81 @@ mod tests {
                 assert!(e.to_string().contains("422"), "{e}")
             }
             other => panic!("expected Other, got {:?}", other.err()),
+        }
+    }
+
+    /// A compatible server can send an integer `code` or no `message`. Each
+    /// status that reads a body keeps the fields that it can read.
+    #[test]
+    fn a_4xx_error_object_is_read_tolerantly() {
+        use reqwest::header::HeaderMap;
+        use reqwest::StatusCode;
+        let h = HeaderMap::new();
+        for code in [400u16, 404, 413] {
+            let status = StatusCode::from_u16(code).unwrap();
+            let body = format!(r#"{{"error":{{"message":"kept","type":"t","code":{code}}}}}"#);
+            match map_error_status(status, &h, Ok(body.as_bytes())) {
+                ModelError::Rejected {
+                    error_type,
+                    message,
+                    ..
+                } => {
+                    assert_eq!(error_type, "t", "{code}");
+                    assert_eq!(message, "kept", "{code}");
+                }
+                other => panic!("{code}: expected Rejected, got {other:?}"),
+            }
+        }
+        // The context-length code is read with no `message`.
+        let body = br#"{"error":{"code":"context_length_exceeded"}}"#;
+        let e = map_error_status(StatusCode::BAD_REQUEST, &h, Ok(body));
+        assert!(matches!(e, ModelError::ContextLengthExceeded), "{e:?}");
+        // Another status keeps the message in `Other`.
+        let body = br#"{"error":{"message":"kept","code":422}}"#;
+        let e = map_error_status(StatusCode::UNPROCESSABLE_ENTITY, &h, Ok(body));
+        assert!(matches!(e, ModelError::Other(_)), "{e:?}");
+        assert!(e.to_string().contains("kept"), "{e}");
+    }
+
+    #[test]
+    fn a_4xx_error_object_with_no_message_keeps_a_reason() {
+        use reqwest::header::HeaderMap;
+        use reqwest::StatusCode;
+        let h = HeaderMap::new();
+        let body = br#"{"error":{}}"#;
+        for code in [400u16, 404, 413, 422] {
+            let status = StatusCode::from_u16(code).unwrap();
+            let expected = format!(
+                "openai http {status}: error object has no message ({} bytes)",
+                body.len()
+            );
+            match map_error_status(status, &h, Ok(body)) {
+                ModelError::Rejected { message, .. } if code != 422 => {
+                    assert_eq!(message, expected)
+                }
+                ModelError::Other(e) if code == 422 => assert_eq!(e.to_string(), expected),
+                other => panic!("{code}: got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_quota_or_refusal_object_with_no_message_keeps_a_reason() {
+        use reqwest::header::HeaderMap;
+        use reqwest::StatusCode;
+        for body in [
+            &br#"{"error":{"code":"insufficient_quota"}}"#[..],
+            &br#"{"error":{"type":"content_filter"}}"#[..],
+        ] {
+            let expected = format!(
+                "openai http 400 Bad Request: error object has no message ({} bytes)",
+                body.len()
+            );
+            match map_error_status(StatusCode::BAD_REQUEST, &HeaderMap::new(), Ok(body)) {
+                ModelError::QuotaExceeded { message } => assert_eq!(message, expected),
+                ModelError::Refused { reason } => assert_eq!(reason, expected),
+                other => panic!("got {other:?}"),
+            }
         }
     }
 
