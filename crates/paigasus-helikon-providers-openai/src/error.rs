@@ -337,6 +337,16 @@ mod tests {
         assert!(matches!(e, ModelError::ContextLengthExceeded), "{e:?}");
     }
 
+    /// The status rule runs before the `api_error` rule.
+    #[test]
+    fn http_400_with_type_api_error_is_rejected_not_unavailable() {
+        let e = http(400, None, Some("api_error"), "m");
+        assert!(
+            matches!(&e, ModelError::Rejected { status: 400, error_type, .. } if error_type == "api_error"),
+            "{e:?}"
+        );
+    }
+
     #[test]
     fn inband_api_error_is_unavailable() {
         let e = classify_api_error(

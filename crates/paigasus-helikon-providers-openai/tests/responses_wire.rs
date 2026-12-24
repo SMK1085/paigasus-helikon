@@ -11,7 +11,7 @@ use futures_util::StreamExt;
 use paigasus_helikon_core::{
     CancellationToken, ContentPart, FinishReason, Item, Model, ModelEvent, ModelRequest,
 };
-use paigasus_helikon_providers_openai::OpenAiModel;
+use paigasus_helikon_providers_openai::{OpenAiModel, OutputLimitField};
 use serde_json::json;
 use wiremock::matchers::{body_partial_json, body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -283,4 +283,39 @@ async fn assistant_text_in_history_reaches_the_wire() {
         sent["input"][1],
         json!({"type": "message", "role": "assistant", "content": "Your balance is 1234.56 USD."})
     );
+}
+
+/// `output_limit_field` is a Chat Completions option. The Responses backend
+/// always sends the limit as `max_output_tokens` (SMA-1028).
+#[tokio::test]
+async fn output_limit_field_does_not_change_the_responses_body() {
+    let server = MockServer::start().await;
+    let body = sse(&[completed_event(1, 1, 1)]);
+    Mock::given(method("POST"))
+        .and(path("/responses"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(body.as_bytes(), "text/event-stream"))
+        .mount(&server)
+        .await;
+
+    let model = OpenAiModel::responses("gpt-5")
+        .api_key("sk-test")
+        .base_url(server.uri())
+        .output_limit_field(OutputLimitField::MaxCompletionTokens)
+        .build()
+        .unwrap();
+    let mut req = ModelRequest::new();
+    req.messages = vec![user("hi")];
+    req.model_settings.max_output_tokens = Some(64);
+
+    let stream = model.invoke(req, CancellationToken::new()).await.unwrap();
+    for item in stream.collect::<Vec<_>>().await {
+        item.expect("event was Err");
+    }
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let sent: serde_json::Value = requests[0].body_json().unwrap();
+    assert_eq!(sent["max_output_tokens"], 64, "{sent}");
+    assert!(sent.get("max_completion_tokens").is_none(), "{sent}");
+    assert!(sent.get("max_tokens").is_none(), "{sent}");
 }
