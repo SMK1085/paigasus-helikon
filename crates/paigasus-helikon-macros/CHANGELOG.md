@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.7](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-macros-v0.2.6...paigasus-helikon-macros-v0.2.7) - 2026-12-23
+
+### Fixed
+
+- *(workspace)* SMA-849 raise the msrv to 1.95 and verify it for the full workspace ([#527](https://github.com/SMK1085/paigasus-helikon/pull/527))
+
 ### Upgrade notes
 
 - The minimum supported Rust version is now 1.95. Before, it was 1.94.

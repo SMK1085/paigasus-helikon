@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.4](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-tools-v0.6.3...paigasus-helikon-tools-v0.6.4) - 2026-12-23
+
+### Fixed
+
+- *(workspace)* SMA-849 raise the msrv to 1.95 and verify it for the full workspace ([#527](https://github.com/SMK1085/paigasus-helikon/pull/527))
+- *(core)* SMA-1005 close eight gaps in the command guards ([#522](https://github.com/SMK1085/paigasus-helikon/pull/522))
+- *(core)* SMA-977 make a bash allow rule refuse a line it cannot read ([#518](https://github.com/SMK1085/paigasus-helikon/pull/518))
+- *(core)* SMA-984 read a wrapper inside an env -S value ([#516](https://github.com/SMK1085/paigasus-helikon/pull/516))
+- *(core)* SMA-985 give the sudo reading for sudo -s and sudo -i ([#515](https://github.com/SMK1085/paigasus-helikon/pull/515))
+- *(core)* SMA-971 read wrapper option values in the bash rules and the command guard ([#511](https://github.com/SMK1085/paigasus-helikon/pull/511))
+
+### Other
+
+- *(core)* SMA-1024 keep two time-limited tests stable on a slow runner ([#526](https://github.com/SMK1085/paigasus-helikon/pull/526))
+
 ### Fixed
 
 - A `BashTool` allow list now refuses a line that can run a command that the parser did not read. Examples are `echo $(env)`, `` echo `env` ``, `X=$(env)`, a here-document and `bash -c 'echo $(env)'`. Before, an allow list of `echo` permitted `echo $(env)`. The deny list does not change.
