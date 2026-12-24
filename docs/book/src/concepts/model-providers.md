@@ -141,11 +141,20 @@ let model = OpenAiModel::responses("gpt-6-luna").build()?;
 
 The adapter sends each request once and does not retry. HTTP 429 gives `RateLimited`, with the `Retry-After` value when the server sends whole seconds. The codes `insufficient_quota`, `billing_not_active` and `billing_hard_limit_reached` (in `code` or in `type`) and HTTP 402 give `QuotaExceeded`. This applies on the HTTP path and on both streams.
 
-For every error status except 5xx, the adapter reads up to 16 KiB of the body for up to 2 seconds to find the code. If the body is late, too large or fails to read, a 429 gives `RateLimited` and a 402 gives `QuotaExceeded`. A 401 or 403 gives `Refused`, and the reason names why the body was not read. A 401 or 403 body with no `error` object also gives `Refused`. Any other status gives `Other`, and the text names the status and the reason.
+| Answer | `ModelError` |
+| --- | --- |
+| HTTP 400, 401, 403, 404 or 413 | `Rejected { status, error_type, message }` |
+| HTTP 429 | `RateLimited` |
+| HTTP 5xx | `Unavailable` |
+| An in-band error with the type `api_error` | `Unavailable` |
+
+The account-limit, context-length and content-filter rules run before the `Rejected` row. `RetryingModel` does not retry `Rejected`.
+
+For every error status except 5xx, the adapter reads up to 16 KiB of the body for up to 2 seconds to find the code. If the body is late, too large or fails to read, a 429 gives `RateLimited` and a 402 gives `QuotaExceeded`. A 400, 401, 403, 404 or 413 gives `Rejected` with an empty type, and the message names why the body was not read. A malformed body of these statuses also gives `Rejected` with an empty type. Any other status gives `Other`, and the text names the status and the reason.
 
 Every HTTP 5xx status gives `Unavailable`. To retry these errors, wrap the model in `RetryingModel`. See [Retrying transient errors](#retrying-transient-errors).
 
-An error object inside a Chat stream, a Responses `error` event and a Responses `response.failed` event give the same `ModelError` variant as an HTTP error with the same code. This applies to an error object that the HTTP path can parse. Only the Chat stream reads the error object in a tolerant way. It reads an integer `code` and a missing `message`. The HTTP path does the same for status 429, 402, 401 and 403. For another status, the HTTP path gives `Other` for such an object. The Responses events are typed events. An `error` event needs a string `message`, and its `code` is a string or null. A `response.failed` error object needs a string `code` and a string `message`. An event that does not fit gives `Other` from the parse failure, with no code mapping.
+An error object inside a Chat stream, a Responses `error` event and a Responses `response.failed` event give the same `ModelError` variant as an HTTP error with the same code, with two differences. Where an HTTP 400, 401, 403, 404 or 413 gives `Rejected`, an in-band 401 or 403 code gives `Refused` and an in-band 400, 404 or 413 code gives `Other`. An in-band error with the type `api_error` gives `Unavailable`. This applies to an error object that the HTTP path can parse. Only the Chat stream reads the error object in a tolerant way. It reads an integer `code` and a missing `message`. The HTTP path does the same for status 429, 402, 401 and 403. For another status, the HTTP path reads such an object as malformed. It then gives `Rejected` for a 400, 404 or 413, and `Other` for the rest. The Responses events are typed events. An `error` event needs a string `message`, and its `code` is a string or null. A `response.failed` error object needs a string `code` and a string `message`. An event that does not fit gives `Other` from the parse failure, with no code mapping.
 
 Their `Other` text starts with `openai stream error`. The exception is a `response.failed` event with no error object. Its text is `response.failed with no error details`. `RetryingModel` retries such an error only when it is the first item of the stream. It does not retry one that comes after content. See [Retrying transient errors](#retrying-transient-errors).
 

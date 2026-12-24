@@ -9,10 +9,13 @@
 //! The rules run in this order: a 5xx status maps to `Unavailable`, an
 //! account-limit code or a 402 status maps to `QuotaExceeded`, a 429
 //! status maps to `RateLimited`, the code `context_length_exceeded` maps to
-//! `ContextLengthExceeded`, the type `content_filter` maps to `Refused`, a
-//! 401 or 403 status maps to `Refused` (bad credentials), and anything else
-//! maps to `Other`. The transport passes the `Retry-After` value (whole
-//! seconds) of a 429 response into `RateLimited`.
+//! `ContextLengthExceeded`, and the type `content_filter` maps to `Refused`.
+//! Then an HTTP 400, 401, 403, 404 or 413 maps to `Rejected` with the status,
+//! the error type and the message. `RetryingModel` does not retry `Rejected`.
+//! The type `api_error` then maps to `Unavailable`, an in-band 401 or 403
+//! code maps to `Refused`, and anything else maps to `Other`. The transport
+//! passes the `Retry-After` value (whole seconds) of a 429 response into
+//! `RateLimited`.
 //!
 //! The crate does not match on `OpenAIError`, so it compiles with every
 //! async-openai feature set (SMA-897).
@@ -83,7 +86,11 @@ pub(crate) enum ErrorOrigin {
 /// - Status 429 → `RateLimited { retry_after_ms }`.
 /// - Code `context_length_exceeded` → `ContextLengthExceeded`.
 /// - Type `content_filter` → `Refused { reason: message }`.
-/// - Status 401 or 403 → `Refused { reason: message }`.
+/// - HTTP status 400, 401, 403, 404 or 413 →
+///   `Rejected { status, error_type, message }`. `error_type` is `ty`, or an
+///   empty string.
+/// - Type `api_error` → `Unavailable`.
+/// - In-band status 401 or 403 → `Refused { reason: message }`.
 /// - Anything else → `Other`.
 ///
 /// `retry_after_ms` only affects a 429 status.
@@ -117,7 +124,24 @@ pub(crate) fn classify_api_error(
     if code == Some("context_length_exceeded") {
         return ModelError::ContextLengthExceeded;
     }
-    if ty == Some("content_filter") || matches!(status_u16, Some(401 | 403)) {
+    if ty == Some("content_filter") {
+        return ModelError::Refused {
+            reason: message.to_owned(),
+        };
+    }
+    if let (ErrorOrigin::Http(_), Some(status @ (400 | 401 | 403 | 404 | 413))) =
+        (origin, status_u16)
+    {
+        return ModelError::Rejected {
+            status,
+            error_type: ty.unwrap_or("").to_owned(),
+            message: message.to_owned(),
+        };
+    }
+    if ty == Some("api_error") {
+        return ModelError::Unavailable;
+    }
+    if matches!(status_u16, Some(401 | 403)) {
         return ModelError::Refused {
             reason: message.to_owned(),
         };
@@ -256,12 +280,88 @@ mod tests {
     }
 
     #[test]
-    fn maps_401_to_refused() {
+    fn maps_http_401_to_rejected() {
         let e = api_response(401, "invalid api key", None, None);
         match map_api_error_response(e, None) {
-            ModelError::Refused { reason } => assert!(reason.contains("invalid api key")),
-            other => panic!("expected Refused, got {other:?}"),
+            ModelError::Rejected {
+                status,
+                error_type,
+                message,
+            } => {
+                assert_eq!(status, 401);
+                assert_eq!(error_type, "");
+                assert_eq!(message, "invalid api key");
+            }
+            other => panic!("expected Rejected, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn maps_http_400_401_403_404_413_to_rejected() {
+        for st in [400u16, 401, 403, 404, 413] {
+            match http(st, None, Some("invalid_request_error"), "kept") {
+                ModelError::Rejected {
+                    status,
+                    error_type,
+                    message,
+                } => {
+                    assert_eq!(status, st);
+                    assert_eq!(error_type, "invalid_request_error", "{st}");
+                    assert_eq!(message, "kept", "{st}");
+                }
+                other => panic!("{st}: expected Rejected, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn http_422_stays_other() {
+        let e = http(422, None, Some("invalid_request_error"), "m");
+        assert!(matches!(e, ModelError::Other(_)), "{e:?}");
+    }
+
+    #[test]
+    fn content_filter_at_400_stays_refused() {
+        let e = http(400, None, Some("content_filter"), "blocked");
+        assert!(matches!(e, ModelError::Refused { .. }), "{e:?}");
+    }
+
+    #[test]
+    fn context_length_at_400_stays_context_length_exceeded() {
+        let e = http(
+            400,
+            Some("context_length_exceeded"),
+            Some("invalid_request_error"),
+            "m",
+        );
+        assert!(matches!(e, ModelError::ContextLengthExceeded), "{e:?}");
+    }
+
+    #[test]
+    fn inband_api_error_is_unavailable() {
+        let e = classify_api_error(
+            ErrorOrigin::Stream(None),
+            Some("upstream-error"),
+            Some("api_error"),
+            "upstream stream error",
+            None,
+        );
+        assert!(matches!(e, ModelError::Unavailable), "{e:?}");
+    }
+
+    #[test]
+    fn inband_401_stays_refused() {
+        let e = classify_api_error(
+            ErrorOrigin::Stream(Some(reqwest::StatusCode::UNAUTHORIZED)),
+            Some("401"),
+            None,
+            "m",
+            None,
+        );
+        assert!(
+            matches!(&e, ModelError::Refused { reason } if reason == "m"),
+            "{e:?}"
+        );
     }
 
     #[test]
@@ -295,7 +395,7 @@ mod tests {
 
     #[test]
     fn maps_generic_api_error_to_other() {
-        let e = api_response(400, "kaboom", None, None);
+        let e = api_response(422, "kaboom", None, None);
         match map_api_error_response(e, None) {
             ModelError::Other(_) => {}
             other => panic!("expected Other, got {other:?}"),

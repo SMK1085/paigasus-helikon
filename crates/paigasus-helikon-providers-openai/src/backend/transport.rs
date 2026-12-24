@@ -151,14 +151,17 @@ async fn read_limited_body(mut response: reqwest::Response) -> Result<Vec<u8>, &
 /// account-limit code gives `QuotaExceeded`. Any other 429 gives
 /// `RateLimited`, with the `Retry-After` value (whole seconds) from
 /// `headers`. A 402 with no `error` object gives `QuotaExceeded`. A 401 or
-/// 403 with no `error` object gives `Refused`. A 401 or 403 object with no
-/// message gives `Refused` with a fixed reason. For these four statuses, an
-/// unread body gives the same variant as a body with no `error` object.
+/// 403 with no `error` object gives `Rejected` with an empty type. A 401 or
+/// 403 object with no message gives `Rejected` with a fixed reason as the
+/// message. For these four statuses, an unread body gives the same variant
+/// as a body with no `error` object.
 ///
 /// For another 4xx status the error text can hold the server's error message
 /// from the JSON error object. A body that is read and is not that object
 /// gives the "malformed" text. An unread body gives the "body not read"
-/// text. A body that is not that object never reaches the error text. No
+/// text. For a 400, 404 or 413, these two texts are the message of a
+/// `Rejected` with an empty type. For another status, they are the text of
+/// `Other`. A body that is not that object never reaches the error text. No
 /// response body reaches a log line.
 pub(crate) fn map_error_status(
     status: reqwest::StatusCode,
@@ -193,27 +196,33 @@ pub(crate) fn map_error_status(
                 &f.message,
                 retry_after_ms,
             );
-            // A 401 or 403 object with no message gives an empty reason.
-            // Give the reason a text that says why it is empty.
-            if let ModelError::Refused { reason } = &mapped {
-                if reason.is_empty() {
-                    return ModelError::Refused {
-                        reason: format!(
-                            "openai http {status}: error object has no message ({} bytes)",
-                            body.map_or(0, <[u8]>::len)
-                        ),
-                    };
-                }
-            }
-            return mapped;
+            // A 401 or 403 object with no message gives an empty message.
+            // Give the message a text that says why it is empty.
+            return match mapped {
+                ModelError::Rejected {
+                    status: code,
+                    error_type,
+                    message,
+                } if message.is_empty() => ModelError::Rejected {
+                    status: code,
+                    error_type,
+                    message: format!(
+                        "openai http {status}: error object has no message ({} bytes)",
+                        body.map_or(0, <[u8]>::len)
+                    ),
+                },
+                other => other,
+            };
         }
         return match status {
             reqwest::StatusCode::TOO_MANY_REQUESTS => ModelError::RateLimited { retry_after_ms },
             reqwest::StatusCode::PAYMENT_REQUIRED => ModelError::QuotaExceeded {
                 message: "openai http 402 payment required".into(),
             },
-            _ => ModelError::Refused {
-                reason: match body {
+            _ => ModelError::Rejected {
+                status: status.as_u16(),
+                error_type: String::new(),
+                message: match body {
                     Ok(b) => format!(
                         "openai http {status}: no openai error object ({} bytes)",
                         b.len()
@@ -223,10 +232,19 @@ pub(crate) fn map_error_status(
             },
         };
     }
+    // A 400, 404 or 413 with no readable error object is still a rejection.
+    let without_fields = |message: String| match status.as_u16() {
+        code @ (400 | 404 | 413) => ModelError::Rejected {
+            status: code,
+            error_type: String::new(),
+            message,
+        },
+        _ => ModelError::Other(anyhow::Error::msg(message)),
+    };
     let bytes = match body {
         Ok(b) => b,
         Err(r) => {
-            return ModelError::Other(anyhow::anyhow!(
+            return without_fields(format!(
                 "openai error response body not read (status {status}, {r})"
             ))
         }
@@ -239,7 +257,7 @@ pub(crate) fn map_error_status(
             },
             retry_after_ms,
         ),
-        Err(_) => ModelError::Other(anyhow::anyhow!(
+        Err(_) => without_fields(format!(
             "malformed openai error response (status {status}, {} bytes)",
             bytes.len()
         )),
@@ -376,7 +394,7 @@ mod tests {
         let err = br#"{"error":{"message":"m","type":"t","param":null,"code":null}}"#;
         assert!(matches!(
             map_error_status(StatusCode::UNAUTHORIZED, &HeaderMap::new(), Ok(err)),
-            ModelError::Refused { .. }
+            ModelError::Rejected { status: 401, .. }
         ));
         assert!(matches!(
             map_error_status(StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new(), Ok(err)),
@@ -395,7 +413,10 @@ mod tests {
             &HeaderMap::new(),
             Ok(b"<html>SMA893_SENTINEL_t</html>"),
         );
-        assert!(matches!(e, ModelError::Other(_)));
+        assert!(
+            matches!(e, ModelError::Rejected { status: 400, .. }),
+            "{e:?}"
+        );
         let text = e.to_string();
         assert!(!text.contains("SMA893_SENTINEL_t"), "{text}");
         assert!(
@@ -485,7 +506,7 @@ mod tests {
     fn stopped_read_gives_other_with_the_reason() {
         use reqwest::header::HeaderMap;
         use reqwest::StatusCode;
-        for code in [304u16, 400, 404, 413, 422] {
+        for code in [304u16, 422] {
             let status = StatusCode::from_u16(code).unwrap();
             let e = map_error_status(status, &HeaderMap::new(), Err("timeout"));
             assert!(matches!(e, ModelError::Other(_)), "{code}: {e:?}");
@@ -494,6 +515,39 @@ mod tests {
             assert!(text.contains(&code.to_string()), "{text}");
             assert!(text.contains("timeout"), "{text}");
             assert!(!text.contains("malformed"), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_unread_or_malformed_4xx_body_gives_rejected_with_an_empty_type() {
+        use reqwest::header::HeaderMap;
+        use reqwest::StatusCode;
+        for code in [400u16, 404, 413] {
+            let status = StatusCode::from_u16(code).unwrap();
+            let rows: [(Result<&[u8], &'static str>, String); 2] = [
+                (
+                    Err("timeout"),
+                    format!("openai error response body not read (status {status}, timeout)"),
+                ),
+                (
+                    Ok(b"<html>SMA1028</html>"),
+                    format!("malformed openai error response (status {status}, 20 bytes)"),
+                ),
+            ];
+            for (body, expected) in rows {
+                match map_error_status(status, &HeaderMap::new(), body) {
+                    ModelError::Rejected {
+                        status,
+                        error_type,
+                        message,
+                    } => {
+                        assert_eq!(status, code);
+                        assert_eq!(error_type, "");
+                        assert_eq!(message, expected);
+                    }
+                    other => panic!("{code}: expected Rejected, got {other:?}"),
+                }
+            }
         }
     }
 
@@ -520,34 +574,39 @@ mod tests {
     }
 
     #[test]
-    fn status_401_and_403_give_refused() {
+    fn status_401_and_403_give_rejected() {
         use reqwest::header::HeaderMap;
         use reqwest::StatusCode;
         let h = HeaderMap::new();
         for status in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
             // The body was not read.
             match map_error_status(status, &h, Err("too_large")) {
-                ModelError::Refused { reason } => assert_eq!(
-                    reason,
+                ModelError::Rejected { message, .. } => assert_eq!(
+                    message,
                     format!("openai http {status}: error body not read (too_large)")
                 ),
-                other => panic!("{status}: expected Refused, got {other:?}"),
+                other => panic!("{status}: expected Rejected, got {other:?}"),
             }
             // The body was read, and it has no `error` object.
             let bodies: [&[u8]; 3] = [b"", b"<html>SMA916_SENTINEL</html>", br#"{"error":"text"}"#];
             for body in bodies {
                 match map_error_status(status, &h, Ok(body)) {
-                    ModelError::Refused { reason } => {
+                    ModelError::Rejected {
+                        error_type,
+                        message,
+                        ..
+                    } => {
+                        assert_eq!(error_type, "");
                         assert_eq!(
-                            reason,
+                            message,
                             format!(
                                 "openai http {status}: no openai error object ({} bytes)",
                                 body.len()
                             )
                         );
-                        assert!(!reason.contains("SMA916_SENTINEL"), "{reason}");
+                        assert!(!message.contains("SMA916_SENTINEL"), "{message}");
                     }
-                    other => panic!("{status}: expected Refused, got {other:?}"),
+                    other => panic!("{status}: expected Rejected, got {other:?}"),
                 }
             }
             // An integer `code` keeps the server message.
@@ -556,8 +615,8 @@ mod tests {
                 status.as_u16()
             );
             match map_error_status(status, &h, Ok(body.as_bytes())) {
-                ModelError::Refused { reason } => assert_eq!(reason, "No credentials"),
-                other => panic!("{status}: expected Refused, got {other:?}"),
+                ModelError::Rejected { message, .. } => assert_eq!(message, "No credentials"),
+                other => panic!("{status}: expected Rejected, got {other:?}"),
             }
             // An account-limit type gives `QuotaExceeded`.
             let body = format!(
@@ -584,15 +643,15 @@ mod tests {
             ];
             for body in &bodies {
                 match map_error_status(status, &HeaderMap::new(), Ok(body.as_bytes())) {
-                    ModelError::Refused { reason } => assert_eq!(
-                        reason,
+                    ModelError::Rejected { message, .. } => assert_eq!(
+                        message,
                         format!(
                             "openai http {status}: error object has no message ({} bytes)",
                             body.len()
                         ),
                         "{body}"
                     ),
-                    other => panic!("{status} {body}: expected Refused, got {other:?}"),
+                    other => panic!("{status} {body}: expected Rejected, got {other:?}"),
                 }
             }
         }
@@ -616,7 +675,7 @@ mod tests {
             &json!({"a":1}),
         )
         .await;
-        assert!(matches!(r, Err(ModelError::Other(_))));
+        assert!(matches!(r, Err(ModelError::Rejected { status: 400, .. })));
         let lines: Vec<_> = crate::test_tracing::captured_with_debug()
             .into_iter()
             .filter(|(_, f)| f.contains("error body not read"))

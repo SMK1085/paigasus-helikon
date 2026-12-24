@@ -94,42 +94,51 @@ async fn timed_error(model: &impl Model) -> ModelError {
 }
 
 fn assert_not_read_400(e: &ModelError) {
-    match e {
-        ModelError::Other(inner) => assert_eq!(
-            inner.to_string(),
-            "openai error response body not read (status 400 Bad Request, timeout)"
-        ),
-        other => panic!("expected Other, got {other:?}"),
-    }
+    assert_rejected(
+        e,
+        400,
+        "openai error response body not read (status 400 Bad Request, timeout)",
+    );
 }
 
-fn assert_refused(e: &ModelError, expected: &str) {
+/// Assert a `Rejected` error with an empty type.
+fn assert_rejected(e: &ModelError, status: u16, expected: &str) {
     match e {
-        ModelError::Refused { reason } => assert_eq!(reason, expected),
-        other => panic!("expected Refused, got {other:?}"),
+        ModelError::Rejected {
+            status: got,
+            error_type,
+            message,
+        } => {
+            assert_eq!(*got, status);
+            assert_eq!(error_type, "");
+            assert_eq!(message, expected);
+        }
+        other => panic!("expected Rejected, got {other:?}"),
     }
 }
 
 #[tokio::test]
-async fn stalled_400_body_gives_other() {
+async fn stalled_400_body_gives_rejected() {
     let base = stall_server("400 Bad Request").await;
     let e = timed_error(&chat(base)).await;
     assert_not_read_400(&e);
 }
 
 #[tokio::test]
-async fn stalled_401_and_403_bodies_give_refused() {
+async fn stalled_401_and_403_bodies_give_rejected() {
     let base = stall_server("401 Unauthorized").await;
     let e = timed_error(&chat(base)).await;
-    assert_refused(
+    assert_rejected(
         &e,
+        401,
         "openai http 401 Unauthorized: error body not read (timeout)",
     );
 
     let base = stall_server("403 Forbidden").await;
     let e = timed_error(&chat(base)).await;
-    assert_refused(
+    assert_rejected(
         &e,
+        403,
         "openai http 403 Forbidden: error body not read (timeout)",
     );
 }
@@ -197,18 +206,17 @@ async fn cut_server(accepts: Arc<AtomicUsize>) -> String {
 }
 
 #[tokio::test]
-async fn cut_400_body_gives_other() {
+async fn cut_400_body_gives_rejected() {
     let base = cut_server(Arc::new(AtomicUsize::new(0))).await;
     let e = tokio::time::timeout(Duration::from_secs(10), first_item(&chat(base)))
         .await
         .expect("no result within 10 seconds")
         .expect_err("a 400 gives an Err");
-    match &e {
-        ModelError::Other(inner) => {
-            assert!(inner.to_string().contains("read_error"), "{inner}")
-        }
-        other => panic!("expected Other, got {other:?}"),
-    }
+    assert_rejected(
+        &e,
+        400,
+        "openai error response body not read (status 400 Bad Request, read_error)",
+    );
 }
 
 #[tokio::test]
@@ -224,7 +232,10 @@ async fn cut_400_body_is_not_retried() {
         .await
         .expect("no result within 10 seconds")
         .expect_err("a 400 gives an Err");
-    assert!(matches!(e, ModelError::Other(_)), "got {e:?}");
+    assert!(
+        matches!(e, ModelError::Rejected { status: 400, .. }),
+        "got {e:?}"
+    );
     assert_eq!(accepts.load(Ordering::SeqCst), 1);
 }
 
@@ -244,12 +255,11 @@ async fn wiremock_400(body: Vec<u8>) -> (MockServer, OpenAiModel) {
 async fn body_over_the_limit_loses_its_code() {
     let (_server, model) = wiremock_400(padded_json_body(CONTEXT_BODY, LIMIT + 1)).await;
     let e = first_item(&model).await.expect_err("a 400 gives an Err");
-    match &e {
-        ModelError::Other(inner) => {
-            assert!(inner.to_string().contains("too_large"), "{inner}")
-        }
-        other => panic!("expected Other, got {other:?}"),
-    }
+    assert_rejected(
+        &e,
+        400,
+        "openai error response body not read (status 400 Bad Request, too_large)",
+    );
 }
 
 /// Control: a body of exactly the limit is read whole.
