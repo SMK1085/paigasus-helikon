@@ -1,7 +1,7 @@
-//! The client-side durable [`Runner`](paigasus_helikon_core::Runner)
+//! The client-side durable [`Runner`]
 //! implementation.
 //!
-//! [`TemporalRunner`](crate::runner::TemporalRunner) implements
+//! [`TemporalRunner`] implements
 //! [`paigasus_helikon_core::Runner`] by starting the durable agent-loop
 //! workflow (the crate-internal `workflow` module) on a Temporal task queue,
 //! awaiting its total [`crate::payloads::DurableRunOutcome`], and mapping that
