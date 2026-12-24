@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.12](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.11...paigasus-helikon-providers-openai-v0.6.12) - 2026-12-24
+
+### Fixed
+
+- *(providers-openai)* SMA-1028 align error classes, add max_completion_tokens, redact builder debug ([#528](https://github.com/SMK1085/paigasus-helikon/pull/528))
+
 ## [0.6.11](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.10...paigasus-helikon-providers-openai-v0.6.11) - 2026-12-23
 
 ### Fixed
