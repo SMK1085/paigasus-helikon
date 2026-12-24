@@ -7,11 +7,12 @@
 use std::time::Duration;
 
 use async_openai::config::{Config, OpenAIConfig};
-use eventsource_stream::Eventsource;
+use eventsource_stream::{EventStreamError, Eventsource};
 use futures_core::stream::BoxStream;
 use futures_util::StreamExt;
 use paigasus_helikon_core::ModelError;
 
+use crate::builder::redact_userinfo;
 use crate::error::{classify_api_error, read_error_fields, ErrorOrigin};
 
 /// A stream of raw SSE `data:` strings.
@@ -29,14 +30,15 @@ pub(crate) async fn post_sse<B: serde::Serialize>(
     path: &'static str,
     body: &B,
 ) -> Result<SseStream, ModelError> {
+    let url = config.url(path);
     let response = http
-        .post(config.url(path))
+        .post(&url)
         .query(&config.query())
         .headers(config.headers())
         .json(body)
         .send()
         .await
-        .map_err(|e| ModelError::Transport(e.to_string()))?;
+        .map_err(|e| transport_error(e, &url))?;
 
     let status = response.status();
     if !status.is_success() {
@@ -72,13 +74,29 @@ pub(crate) async fn post_sse<B: serde::Serialize>(
                     yield Ok(event.data);
                 }
                 Err(e) => {
-                    yield Err(ModelError::Transport(e.to_string()));
+                    yield Err(match e {
+                        EventStreamError::Transport(e) => transport_error(e, &url),
+                        other => ModelError::Transport(other.to_string()),
+                    });
                     break;
                 }
             }
         }
     };
     Ok(stream.boxed())
+}
+
+/// Make a `Transport` error that names the URL without its userinfo.
+///
+/// reqwest puts the URL in its error text. It removes the userinfo only from a
+/// URL with an authority, so `user:password@host` (no scheme) keeps the
+/// password.
+fn transport_error(e: reqwest::Error, url: &str) -> ModelError {
+    ModelError::Transport(format!(
+        "{} for url ({})",
+        e.without_url(),
+        redact_userinfo(url)
+    ))
 }
 
 /// The time limit for the read of an error body.

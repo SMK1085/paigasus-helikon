@@ -1,8 +1,8 @@
 //! Read an in-band error object from a chat stream chunk (SMA-902).
 //!
 //! The server can send an error object inside a stream chunk, after the HTTP
-//! status line. This read is more tolerant than `WrappedError` on purpose
-//! (spec decision 3). It takes `code` as a string or an integer. It treats a
+//! status line. This read is tolerant on purpose (spec decision 3), and the
+//! HTTP error path uses it too. It takes `code` as a string or an integer. It treats a
 //! `message` that is not a string as empty. It ignores all other keys, and it
 //! never fails.
 
