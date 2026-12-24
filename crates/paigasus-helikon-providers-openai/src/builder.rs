@@ -9,12 +9,25 @@ use crate::capabilities::{self, Backend};
 use crate::model::OpenAiModel;
 use async_openai::config::OpenAIConfig;
 use paigasus_helikon_core::ModelCapabilities;
+use std::fmt;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 enum AuthSource {
     Env,
     ApiKey(String),
     Bearer(String),
+}
+
+/// Never writes the key or the token. [`OpenAiModelBuilder`] derives `Debug`
+/// and depends on this.
+impl fmt::Debug for AuthSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Env => "Env",
+            Self::ApiKey(_) => "ApiKey(<redacted>)",
+            Self::Bearer(_) => "Bearer(<redacted>)",
+        })
+    }
 }
 
 /// The request field that carries the output token limit on Chat Completions.
@@ -288,5 +301,30 @@ mod tests {
         assert!(!model.capabilities().reasoning);
         assert!(!model.capabilities().server_managed_state);
         assert!(!model.capabilities().tools);
+    }
+
+    #[test]
+    fn builder_debug_redacts_the_key_and_the_bearer() {
+        for (builder, secret) in [
+            (
+                OpenAiModel::chat("m").api_key("sk-test-SECRET-1"),
+                "SECRET-1",
+            ),
+            (OpenAiModel::chat("m").bearer("tok-SECRET-2"), "SECRET-2"),
+        ] {
+            let out = format!("{builder:?}");
+            assert!(out.contains("<redacted>"), "{out}");
+            assert!(!out.contains(secret), "{out}");
+        }
+    }
+
+    #[test]
+    fn built_model_debug_has_no_key() {
+        let model = OpenAiModel::chat("m")
+            .api_key("sk-test-SECRET-3")
+            .build()
+            .unwrap();
+        let out = format!("{model:?}");
+        assert!(!out.contains("SECRET-3"), "{out}");
     }
 }
