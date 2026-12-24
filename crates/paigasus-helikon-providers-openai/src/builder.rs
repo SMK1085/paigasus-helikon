@@ -56,6 +56,7 @@ pub struct OpenAiModelBuilder {
     http_client: Option<reqwest::Client>,
     capabilities_override: Option<ModelCapabilities>,
     output_limit_field: OutputLimitField,
+    provider_name: String,
 }
 
 /// Construction-time errors. Runtime errors flow through
@@ -83,6 +84,7 @@ impl OpenAiModelBuilder {
             http_client: None,
             capabilities_override: None,
             output_limit_field: OutputLimitField::default(),
+            provider_name: "openai".to_owned(),
         }
     }
 
@@ -101,6 +103,16 @@ impl OpenAiModelBuilder {
     /// Override the base URL (LiteLLM, vLLM, Azure-via-proxy, etc.).
     pub fn base_url(mut self, url: impl Into<String>) -> Self {
         self.base_url = Some(url.into());
+        self
+    }
+
+    /// Set the name that [`Model::provider`] returns. The default is
+    /// `"openai"`. Set it for an OpenAI-compatible server, so that traces do
+    /// not name OpenAI in `gen_ai.provider.name`. It changes no request.
+    ///
+    /// [`Model::provider`]: paigasus_helikon_core::Model::provider
+    pub fn provider_name(mut self, name: impl Into<String>) -> Self {
+        self.provider_name = name.into();
         self
     }
 
@@ -178,6 +190,7 @@ impl OpenAiModelBuilder {
             config,
             caps,
             self.output_limit_field,
+            self.provider_name,
         ))
     }
 }

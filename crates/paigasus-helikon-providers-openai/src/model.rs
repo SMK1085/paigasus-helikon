@@ -23,6 +23,7 @@ pub struct OpenAiModel {
     pub(crate) config: OpenAIConfig,
     pub(crate) capabilities: ModelCapabilities,
     pub(crate) output_limit_field: OutputLimitField,
+    provider_name: String,
 }
 
 impl OpenAiModel {
@@ -43,6 +44,7 @@ impl OpenAiModel {
         config: OpenAIConfig,
         capabilities: ModelCapabilities,
         output_limit_field: OutputLimitField,
+        provider_name: String,
     ) -> Self {
         Self {
             model_id,
@@ -51,6 +53,7 @@ impl OpenAiModel {
             config,
             capabilities,
             output_limit_field,
+            provider_name,
         }
     }
 }
@@ -73,7 +76,7 @@ impl Model for OpenAiModel {
     }
 
     fn provider(&self) -> &str {
-        "openai"
+        &self.provider_name
     }
 
     fn model(&self) -> &str {
@@ -93,5 +96,18 @@ mod tests {
             .unwrap();
         assert_eq!(m.provider(), "openai");
         assert_eq!(m.model(), "gpt-4o");
+    }
+
+    #[test]
+    fn provider_name_sets_the_provider_of_both_backends() {
+        for builder in [OpenAiModel::chat("m"), OpenAiModel::responses("m")] {
+            let m = builder
+                .provider_name("openai_compatible")
+                .api_key("sk-test")
+                .build()
+                .unwrap();
+            assert_eq!(m.provider(), "openai_compatible");
+            assert_eq!(m.model(), "m");
+        }
     }
 }
