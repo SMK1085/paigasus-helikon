@@ -44,12 +44,21 @@ impl fmt::Debug for BaseUrl {
 ///
 /// It works on the text, because a URL that fails to parse can also hold a
 /// password. It removes all text from the scheme to the last `@`. It can thus
-/// hide more than the userinfo, but not less.
+/// hide more than the userinfo, but not less. A scheme counts only when it is
+/// at the start of the text, because a password can also hold `://`.
 pub(crate) fn redact_userinfo(url: &str) -> String {
     let Some(at) = url.rfind('@') else {
         return url.to_owned();
     };
-    let start = url[..at].find("://").map_or(0, |i| i + 3);
+    let is_scheme = |s: &str| {
+        s.starts_with(|c: char| c.is_ascii_alphabetic())
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    };
+    let start = url[..at]
+        .find("://")
+        .filter(|&i| is_scheme(&url[..i]))
+        .map_or(0, |i| i + 3);
     format!("{}<redacted>{}", &url[..start], &url[at..])
 }
 
@@ -396,6 +405,18 @@ mod tests {
         assert_eq!(
             redact_userinfo("http://u@host/v1"),
             "http://<redacted>@host/v1"
+        );
+    }
+
+    /// A password can hold `://`. Without a scheme, that is not a scheme end.
+    #[test]
+    fn redact_userinfo_reads_a_scheme_only_at_the_start() {
+        for url in ["user:SECRET://pw@host", "//user:SECRET://pw@host"] {
+            assert_eq!(redact_userinfo(url), "<redacted>@host", "{url}");
+        }
+        assert_eq!(
+            redact_userinfo("git+ssh://u:SECRET@host"),
+            "git+ssh://<redacted>@host"
         );
     }
 
