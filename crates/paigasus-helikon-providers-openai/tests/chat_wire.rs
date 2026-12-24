@@ -11,8 +11,8 @@ use futures_util::StreamExt;
 use paigasus_helikon_core::{
     CancellationToken, ContentPart, FinishReason, Item, Model, ModelEvent, ModelRequest,
 };
-use paigasus_helikon_providers_openai::OpenAiModel;
-use wiremock::matchers::{method, path};
+use paigasus_helikon_providers_openai::{OpenAiModel, OutputLimitField};
+use wiremock::matchers::{body_partial_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn user_msg(text: &str) -> Item {
@@ -180,4 +180,54 @@ async fn rate_limit_is_not_retried() {
         let _: Vec<_> = stream.collect().await;
     }
     // `MockServer` verifies `.expect(1)` on drop.
+}
+
+/// The request on the wire carries the output limit in the selected field,
+/// and only in that field (SMA-1028).
+#[tokio::test]
+async fn the_wire_body_carries_the_selected_limit_field() {
+    for (field, sent, absent) in [
+        (
+            OutputLimitField::MaxTokens,
+            "max_tokens",
+            "max_completion_tokens",
+        ),
+        (
+            OutputLimitField::MaxCompletionTokens,
+            "max_completion_tokens",
+            "max_tokens",
+        ),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .and(body_partial_json(serde_json::json!({ sent: 64 })))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(&b"data: [DONE]\n\n"[..], "text/event-stream"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let model = OpenAiModel::chat("gpt-4o")
+            .api_key("sk-test")
+            .base_url(server.uri())
+            .output_limit_field(field)
+            .build()
+            .unwrap();
+        let mut req = ModelRequest::new();
+        req.messages = vec![user_msg("hi")];
+        req.model_settings.max_output_tokens = Some(64);
+
+        let stream = model.invoke(req, CancellationToken::new()).await.unwrap();
+        for item in stream.collect::<Vec<_>>().await {
+            item.expect("event was Err");
+        }
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1, "{field:?}");
+        let body: serde_json::Value = requests[0].body_json().unwrap();
+        assert!(body.get(absent).is_none(), "{field:?}: {body}");
+    }
 }

@@ -29,6 +29,8 @@ Use `OpenAiModel::responses(id)` for the Responses API. Use `OpenAiModel::chat(i
 - Use `chat(id)` with `base_url` for an OpenAI-compatible server. Such a server often serves only Chat Completions.
 - The Responses API stores responses by default (`store: true`). The adapter does not change this.
 
+On Chat Completions, the adapter sends `ModelSettings.max_output_tokens` as `max_tokens`. OpenAI reasoning models refuse `max_tokens` on Chat Completions. For such a model, set `.output_limit_field(OutputLimitField::MaxCompletionTokens)` on the builder. The adapter then sends `max_completion_tokens`. The Responses API ignores this option and always uses `max_output_tokens`.
+
 ## Streaming tool calls
 
 Chat Completions streams a tool call's function name as a per-delta fragment,
@@ -42,11 +44,20 @@ carries arguments has its name emitted at end-of-stream, before `Finish`.
 
 The crate sends each request once. It does not retry. To retry transient errors, wrap the model in `RetryingModel` from `paigasus-helikon-runtime-tokio` (ADR-10).
 
+| Answer | `ModelError` |
+| --- | --- |
+| HTTP 400, 401, 403, 404 or 413 | `Rejected { status, error_type, message }` |
+| HTTP 429 | `RateLimited` |
+| HTTP 5xx | `Unavailable` |
+| An in-band error with the type `api_error` | `Unavailable` |
+
+The account-limit, context-length and content-filter rules run before the `Rejected` row. `RetryingModel` does not retry `Rejected`.
+
 HTTP 429 gives `ModelError::RateLimited`, unless the body names an account limit. It holds the `Retry-After` value when the server sends whole seconds. Every HTTP 5xx status gives `ModelError::Unavailable`. `RetryingModel` retries both errors.
 
 The codes `insufficient_quota`, `billing_not_active` and `billing_hard_limit_reached`, and HTTP 402, give `ModelError::QuotaExceeded`. `RetryingModel` does not retry it.
 
-The adapter reads up to 16 KiB of the body of every error status except 5xx, for up to 2 s. If the body is late, too large or fails to read, a 429 gives `RateLimited` and a 402 gives `QuotaExceeded`. A 401 or 403 gives `Refused`, and the reason names why the body was not read. A 401 or 403 body with no `error` object also gives `Refused`. Any other status gives `Other`, and the text names the status and the reason. Through a LiteLLM `base_url`, an upstream quota error gives `RateLimited` for an HTTP 429 and `Unavailable` for an in-stream error. `RetryingModel` retries both. For a LiteLLM proxy, use `paigasus-helikon-providers-litellm`.
+The adapter reads up to 16 KiB of the body of every error status except 5xx, for up to 2 s. If the body is late, too large or fails to read, a 429 gives `RateLimited` and a 402 gives `QuotaExceeded`. A 400, 401, 403, 404 or 413 gives `Rejected` with an empty type, and the message names why the body was not read. A malformed body of these statuses also gives `Rejected` with an empty type. Any other status gives `Other`, and the text names the status and the reason. Through a LiteLLM `base_url`, an upstream quota error gives `RateLimited` for an HTTP 429 and `Unavailable` for an in-stream error. `RetryingModel` retries both. For a LiteLLM proxy, use `paigasus-helikon-providers-litellm`.
 
 No log line of this crate holds a response body. An unparseable SSE stream event gives `ModelError::Other`, and its payload never reaches a log line or an error text. The text of this error starts with `malformed openai stream event:`. Three exceptions apply to the Responses API. After the terminal event of the turn, the stream drops an unparseable event and gives no error. Before the terminal event, the stream also drops an unparseable event of a type that this crate does not read.
 
@@ -58,7 +69,7 @@ The error text and the DEBUG log line of a parse failure can hold two short item
 
 For each stream, one WARN line lists the removed item types that async-openai does not know. It keeps at most eight distinct names. The DEBUG line of a removed item can hold the item `type`, with the same pattern and the same `invalid` rule as the event type.
 
-A Chat stream chunk can carry an in-band `{"error": {...}}` object. A Responses stream can carry an `error` event or a `response.failed` event. Each of these gives the same `ModelError` variant as an HTTP error with the same code. This applies to an error object that the HTTP path can parse. Only the Chat stream reads the error object in a tolerant way. It reads an integer `code` and a missing `message`. The HTTP path does the same for status 429, 402, 401 and 403. For another status, the HTTP path gives `Other` for such an object. The Responses events are typed events. An `error` event needs a string `message`, and its `code` is a string or null. A `response.failed` error object needs a string `code` and a string `message`. An event that does not fit gives `Other` from the parse failure, with no code mapping. A 5xx code gives `Unavailable`. An account-limit code (`insufficient_quota`, `billing_not_active` or `billing_hard_limit_reached`, in `code` or `type`) gives `QuotaExceeded`. A 429 code gives `RateLimited` with no `retry_after_ms`. A 401 or 403 code gives `Refused`. The code `context_length_exceeded` gives `ContextLengthExceeded`, and the type `content_filter` gives `Refused`. A 3-digit code from 400 to 599 is the status. These known codes give the variant of their status: `rate_limit_exceeded`, `invalid_api_key` and `server_error`. These known types do the same: `throttling_error`, `authentication_error`, `server_error` and `internal_server_error`. Anything else gives `Other`.
+A Chat stream chunk can carry an in-band `{"error": {...}}` object. A Responses stream can carry an `error` event or a `response.failed` event. Each of these gives the same `ModelError` variant as an HTTP error with the same code, with one exception. Where an HTTP 400, 401, 403, 404 or 413 gives `Rejected`, an in-band error gives the variant that this paragraph names. This applies to an error object that the HTTP path can parse. Only the Chat stream reads the error object in a tolerant way. It reads an integer `code` and a missing `message`. The HTTP path does the same for status 429, 402, 401 and 403. For another status, the HTTP path reads such an object as malformed. It then gives `Rejected` for a 400, 404 or 413, and `Other` for the rest. The Responses events are typed events. An `error` event needs a string `message`, and its `code` is a string or null. A `response.failed` error object needs a string `code` and a string `message`. An event that does not fit gives `Other` from the parse failure, with no code mapping. A 5xx code gives `Unavailable`. An account-limit code (`insufficient_quota`, `billing_not_active` or `billing_hard_limit_reached`, in `code` or `type`) gives `QuotaExceeded`. A 429 code gives `RateLimited` with no `retry_after_ms`. The type `api_error` gives `Unavailable`. Any other 401 or 403 code gives `Refused`, with or without a type. The code `context_length_exceeded` gives `ContextLengthExceeded`, and the type `content_filter` gives `Refused`. A 3-digit code from 400 to 599 is the status. These known codes give the variant of their status: `rate_limit_exceeded`, `invalid_api_key` and `server_error`. These known types do the same: `throttling_error`, `authentication_error`, `server_error` and `internal_server_error`. Anything else gives `Other`.
 
 The `Other` text of these errors starts with `openai stream error`. The exception is a `response.failed` event with no error object. Its text is `response.failed with no error details`. It holds the server message, as the HTTP `Other` text does. It never holds the type or the code string. An `"error"` key on a Chat chunk that is not a JSON object, for example `null` or a string, does not fail the turn.
 

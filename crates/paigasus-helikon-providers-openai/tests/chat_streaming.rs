@@ -500,3 +500,40 @@ async fn inband_error_after_finish_chunk_has_no_finish() {
         "{items:?}"
     );
 }
+
+/// The terminal error frame of the Paigasus gateway after some content.
+///
+/// Provenance: HAND-AUTHORED. It copies `TERMINAL_SSE_ERROR` of the gateway.
+#[tokio::test]
+async fn the_gateway_upstream_error_frame_is_unavailable() {
+    let body = concat!(
+        r#"data: {"id":"c1","object":"chat.completion.chunk","created":0,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"hel"},"finish_reason":null}]}"#,
+        "\n\n",
+        r#"data: {"error":{"message":"upstream stream error","type":"api_error","param":null,"code":"upstream-error"}}"#,
+        "\n\n",
+    );
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(body.as_bytes(), "text/event-stream"))
+        .mount(&server)
+        .await;
+    let model = OpenAiModel::chat("gpt-4o")
+        .api_key("sk-test")
+        .base_url(server.uri())
+        .build()
+        .unwrap();
+    let mut req = ModelRequest::new();
+    req.messages = vec![user("hi")];
+    let stream = model.invoke(req, CancellationToken::new()).await.unwrap();
+    let items: Vec<_> = stream.collect().await;
+
+    assert!(
+        matches!(items.first(), Some(Ok(ModelEvent::TokenDelta { .. }))),
+        "{items:?}"
+    );
+    assert!(
+        matches!(items.last(), Some(Err(ModelError::Unavailable))),
+        "{items:?}"
+    );
+}

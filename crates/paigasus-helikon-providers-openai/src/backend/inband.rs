@@ -75,63 +75,95 @@ mod tests {
         assert_eq!(t, "openai stream error: m");
     }
 
+    /// The two paths give the same variant, except for a 400, 401, 403 or 404
+    /// that is not an account limit, a context-length error or a content
+    /// filter. An HTTP status of that list gives `Rejected`. An in-band error
+    /// keeps `Refused` or `Other`, because the server already accepted the
+    /// request. The Anthropic provider makes the same split.
     #[test]
     fn parity_with_http_path() {
-        let rows: &[(&str, &str)] = &[
-            (r#"{"message":"m","code":"429"}"#, "rate_limited"),
-            (r#"{"message":"m","code":"500"}"#, "unavailable"),
-            (r#"{"message":"m","code":"503"}"#, "unavailable"),
-            (r#"{"message":"m","code":"401"}"#, "refused"),
-            (r#"{"message":"m","code":"403"}"#, "refused"),
-            (r#"{"message":"m","code":"400"}"#, "other"),
-            (r#"{"message":"m","code":"404"}"#, "other"),
+        let rows: &[(&str, &str, &str)] = &[
+            (
+                r#"{"message":"m","code":"429"}"#,
+                "rate_limited",
+                "rate_limited",
+            ),
+            (
+                r#"{"message":"m","code":"500"}"#,
+                "unavailable",
+                "unavailable",
+            ),
+            (
+                r#"{"message":"m","code":"503"}"#,
+                "unavailable",
+                "unavailable",
+            ),
+            (r#"{"message":"m","code":"401"}"#, "refused", "rejected"),
+            (r#"{"message":"m","code":"403"}"#, "refused", "rejected"),
+            (r#"{"message":"m","code":"400"}"#, "other", "rejected"),
+            (r#"{"message":"m","code":"404"}"#, "other", "rejected"),
             (
                 r#"{"message":"m","type":"content_filter","code":"500"}"#,
+                "unavailable",
                 "unavailable",
             ),
             (
                 r#"{"message":"m","type":"content_filter","code":"429"}"#,
                 "rate_limited",
+                "rate_limited",
             ),
             (
                 r#"{"message":"m","type":"server_error","code":"context_length_exceeded"}"#,
+                "unavailable",
                 "unavailable",
             ),
             (
                 r#"{"message":"m","type":"throttling_error","code":null}"#,
                 "rate_limited",
+                "rate_limited",
             ),
             (
                 r#"{"message":"m","type":"authentication_error","code":null}"#,
                 "refused",
+                "rejected",
             ),
             (
                 r#"{"message":"m","type":"invalid_request_error","param":"messages","code":"400"}"#,
                 "other",
+                "rejected",
             ),
             (
                 r#"{"message":"m","code":"insufficient_quota","type":"insufficient_quota"}"#,
+                "quota_exceeded",
                 "quota_exceeded",
             ),
             (
                 r#"{"message":"m","code":"insufficient_quota"}"#,
                 "quota_exceeded",
+                "quota_exceeded",
             ),
             (
                 r#"{"message":"m","code":"billing_not_active","type":"billing_not_active"}"#,
+                "quota_exceeded",
                 "quota_exceeded",
             ),
             (
                 r#"{"message":"m","code":"billing_not_active"}"#,
                 "quota_exceeded",
+                "quota_exceeded",
             ),
             (
                 r#"{"message":"m","code":"billing_hard_limit_reached"}"#,
                 "quota_exceeded",
+                "quota_exceeded",
             ),
-            (r#"{"message":"m","code":"402"}"#, "quota_exceeded"),
+            (
+                r#"{"message":"m","code":"402"}"#,
+                "quota_exceeded",
+                "quota_exceeded",
+            ),
         ];
-        for (e, expected) in rows {
+        for (e, stream_kind, http_kind) in rows {
             let map = obj(e);
             let code = map.get("code").and_then(Value::as_str);
             let ty = map.get("type").and_then(Value::as_str);
@@ -142,13 +174,12 @@ mod tests {
                 &HeaderMap::new(),
                 Ok(format!("{{\"error\":{e}}}").as_bytes()),
             );
-            assert_eq!(model_error_kind(&stream), *expected, "stream kind for {e}");
-            assert_eq!(model_error_kind(&http), *expected, "http kind for {e}");
             assert_eq!(
-                std::mem::discriminant(&stream),
-                std::mem::discriminant(&http),
-                "parity for {e}"
+                model_error_kind(&stream),
+                *stream_kind,
+                "stream kind for {e}"
             );
+            assert_eq!(model_error_kind(&http), *http_kind, "http kind for {e}");
         }
     }
 }
