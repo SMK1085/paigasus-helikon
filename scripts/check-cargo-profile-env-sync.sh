@@ -38,6 +38,12 @@
 #      without this step, `main` saves old builds again after a partial match.
 #   6. All sites declare the same prefix-key. With two prefixes, a reader never
 #      finds the entry of its writer.
+#   7. The parser reads each rust-cache step: one row for each non-comment line
+#      that contains `Swatinem/rust-cache@`.
+#
+# Limit of assertion 5: only the `if:`, `shell:` and `run:` of the clean-build
+# step are examined. Other keys on that step, such as `working-directory:`, are
+# not examined.
 #
 # Known limitation, accepted for the same reason check-advisory-ignore-sync.sh
 # accepts its own: this is a line-oriented parser, not a YAML parser. It depends
@@ -276,6 +282,14 @@ prefix_first=""
 prefix_first_file=""
 for f in "${cached[@]}"; do
   name="$(basename "${f}")"
+  # A reformat or an awk failure can give no row for a step. The assertions
+  # below would then pass with nothing to examine, so compare the counts first.
+  rows="$(cache_step_inputs "${f}")"
+  parsed="$(grep -c . <<< "${rows}" || true)"
+  written="$(grep -v '^[[:space:]]*#' "${f}" | grep -c 'Swatinem/rust-cache@' || true)"
+  if [[ "${parsed}" != "${written}" ]]; then
+    problems+=("${name}: could not read each rust-cache step (${written} in the file, ${parsed} read)")
+  fi
   while IFS=$'\t' read -r sk si ct cd id pk next_if next_shell next_run _; do
     [[ -n "${sk:-}" ]] || continue
 
@@ -299,7 +313,7 @@ for f in "${cached[@]}"; do
 
     [[ "${sk}" != "-" ]] || continue
     sk_rows+=("${sk}"$'\t'"${si}"$'\t'"${ct}"$'\t'"${cd}"$'\t'"${name}")
-  done < <(cache_step_inputs "${f}")
+  done <<< "${rows}"
 done
 
 # --- assertion 3: one writer, and one path list, per shared-key -----------

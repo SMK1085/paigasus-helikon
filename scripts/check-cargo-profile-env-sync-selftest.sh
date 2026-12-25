@@ -70,8 +70,9 @@ reader_steps() {
     "          save-if: false"
 }
 
-# Print <text> with <old> replaced by <new>. A missing <old> stops the
-# self-test, because the fixture would not change.
+# Print <text> with <old> replaced by <new>. A missing <old> gives an error and
+# no text. The `exit` ends only the `$(...)` subshell of the caller.
+# make_workflow then stops the self-test, because the steps are empty.
 #   swap <text> <old> <new>
 swap() {
   local text="$1" old="$2" new="$3"
@@ -88,6 +89,12 @@ swap() {
 #   make_workflow <dir> <name> <env-body> [extra-job-yaml] [steps-yaml]
 make_workflow() {
   local dir="$1" name="$2" env_body="$3" extra="${4:-}" steps="${5:-}"
+  # An empty steps argument is a failed `swap`. Do not use the default steps
+  # then, because the case would pass without a test of its fixture (SMA-1027).
+  if [[ $# -ge 5 && -z "${steps}" ]]; then
+    echo "selftest error: empty steps for ${dir}/${name}.yml" >&2
+    exit 2
+  fi
   [[ -n "${steps}" ]] || steps="$(writer_steps)
       - run: cargo build"
   mkdir -p "${dir}"
@@ -335,6 +342,35 @@ d="${tmp}/two-prefixes"
 make_site "${d}" alpha "$(writer_steps)"
 make_site "${d}" beta "$(swap "$(writer_steps)" "prefix-key: v2" "prefix-key: v1")"
 expect 1 "different prefix-key values fail" "${d}" "prefix-key"
+
+# --- case 28: a different shell: on the clean-build step --------------------
+d="${tmp}/other-shell"
+make_site "${d}" alpha "$(swap "$(writer_steps)" "shell: bash" "shell: sh")"
+expect 1 "a different shell: text fails" "${d}" "${needs_step}"
+
+# --- case 29: a cache step that the parser cannot read ----------------------
+# A step list at four spaces is valid YAML, but the parser reads steps at six.
+# The check must not pass with no row for the step (SMA-1027).
+d="${tmp}/four-spaces"
+make_workflow "${d}" alpha "  CARGO_TERM_COLOR: always"
+cat > "${d}/beta.yml" <<'YAML'
+name: beta
+on:
+  push:
+    branches: [main]
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+    # Swatinem/rust-cache v2.9.2
+    - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+    - run: cargo build
+YAML
+expect 1 "a step list at four spaces fails" "${d}" \
+  "could not read each rust-cache step"
 
 echo
 if [[ "${failures}" == "0" ]]; then
