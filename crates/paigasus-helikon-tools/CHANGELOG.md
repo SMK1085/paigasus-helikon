@@ -37,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `BashTool` allow list now refuses `sudo -s`, each other `sudo` without a readable command, `unset`, and a `/dev/tcp/` or `/dev/udp/` path.
 - On Windows, a `BashTool` allow list now refuses a line that `cmd.exe` reads in another way than `sh`.
 - A `BashTool` allow list now refuses a line that hides another command behind a redirect. Before, each allow list permitted `>&-reboot`, a list of `git` permitted `git status; >&-bash<f`, and a list of `ls` permitted `>! ls bash x`.
-- The `BashTool` deny list now reads the command after a redirect, an assignment or a substitution that hid it. So a deny list of `rm` blocks `<&1 rm x`, `>&-rm x`, `{fd}<f rm x`, `X=$(date +%s) rm x`, `env $(cat .env) rm x` and `>! f rm x`.
+- The `BashTool` deny list now reads the command after a redirect, an assignment or a substitution that hid it. So a deny list of `rm` blocks `<&1 rm x`, `>&-rm x`, `{fd}<f rm x`, `X=$(date +%s) rm x`, `env $(cat .env) rm x`, `env $VARS rm x` and `>! f rm x`.
 - The `BashTool` deny list now reads the commands after a comment that has a quote, the quotes and escapes in an `env -S` value, and forms such as `bash -lc 'x'` and `ksh -c 'x'`.
 
 ### Upgrade notes

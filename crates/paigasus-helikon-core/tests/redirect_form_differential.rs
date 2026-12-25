@@ -113,9 +113,15 @@ fn line(form: &str) -> String {
     format!(": > f; {before}{form}touch c{after}")
 }
 
-/// A line that is not a form before a command: a here-document in a quoted
-/// substitution, and then a form.
-const AFTER_HERE_DOCUMENT: &str = "echo \"$(cat <<'E'\nfine\nE\n)\"; <&0 touch c";
+/// Lines that are not a form before a command. Each line needs one of the shells.
+const MORE_LINES: &[&str] = &[
+    // A here-document in a quoted substitution, and then a form.
+    "echo \"$(cat <<'E'\nfine\nE\n)\"; <&0 touch c",
+    // In bash and dash, the `!` is the file. In zsh, `touch` is the file.
+    ": > f; <&0 >! touch c",
+    // The variable gives an assignment.
+    "VARS=A=b; env $VARS touch c",
+];
 
 /// Whether the first `bash` on the `PATH` has at least version `major.minor`.
 fn bash_at_least(tested: &[Shell], major: u32, minor: u32) -> bool {
@@ -158,9 +164,13 @@ fn a_program_that_a_shell_runs_is_a_name() {
     let lines: Vec<String> = FORMS
         .iter()
         .map(|(form, _)| line(form))
-        .chain([AFTER_HERE_DOCUMENT.to_owned()])
+        .chain(MORE_LINES.iter().map(|line| (*line).to_owned()))
         .collect();
-    let needs: Vec<Needs> = FORMS.iter().map(|(_, n)| *n).chain([Any]).collect();
+    let needs: Vec<Needs> = FORMS
+        .iter()
+        .map(|(_, n)| *n)
+        .chain(MORE_LINES.iter().map(|_| Any))
+        .collect();
     let jobs: Vec<(usize, &Shell)> = (0..lines.len())
         .flat_map(|n| tested.iter().map(move |shell| (n, shell)))
         .collect();

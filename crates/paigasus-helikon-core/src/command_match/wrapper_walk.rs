@@ -200,8 +200,8 @@ struct State {
     /// True for the main state. The main state reads each unknown option as a
     /// flag.
     main: bool,
-    /// True after an operand of `env` (an assignment, or a word that has only `_`
-    /// characters, which can be one) or of `timeout` (the duration). GNU getopt in
+    /// True after an operand of `env` (an assignment, or a word for which
+    /// [`can_be_env_operand`] is true) or of `timeout` (the duration). GNU getopt in
     /// these wrappers stops at the first operand, so a word that starts with `-`
     /// can then be the program.
     operand: bool,
@@ -785,9 +785,9 @@ fn read_exact_parts(
 /// `next`. For a part of the split at spaces and tabs, `done` gets the states
 /// that found the program; for a word and for a part of the exact split, `done`
 /// is `None` and such a state ends. There is one exception: after `env`, a word
-/// that has only `_` characters is a program, and a state that is not main also
-/// continues after it. `splits` gets the state and the value for
-/// each value that the caller must give to [`read_exact`].
+/// for which [`can_be_env_operand`] is true is a program, and a state that is not
+/// main also continues after it. `splits` gets the state and the value for each
+/// value that the caller must give to [`read_exact`].
 ///
 /// For a nested value of the split at spaces and tabs, `step` calls itself to
 /// read the value again. The
@@ -997,10 +997,9 @@ fn step<'a>(
         push(next, state);
     } else {
         program(walker, &mut done, state.main);
-        // The rewrite writes `_` for a substitution, so joined substitutions give a
-        // word of only `_`. After `env`, they can give an assignment, as in
+        // A substitution or a variable after `env` can give an assignment, as in
         // `env $(cat .env) rm x`. So the next word can be the program too.
-        if wrapper == "env" && word.bytes().all(|b| b == b'_') && !is_part {
+        if wrapper == "env" && can_be_env_operand(word) && !is_part {
             push(
                 next,
                 State {
@@ -1011,6 +1010,31 @@ fn step<'a>(
             );
         }
     }
+}
+
+/// Whether an expansion gives all of `word`, so that it can be an assignment for
+/// `env`, or nothing. The word has only these parts: a `_`, which the rewrite writes
+/// for a substitution, and a variable or special parameter, such as `$x`, `$1` or
+/// `$@`.
+///
+/// A word with `$(`, `${` or `$[` is not one. The source text can cut it at a blank,
+/// as in `env $(echo rm x) ls`, and then the next word is in the substitution.
+fn can_be_env_operand(mut word: &str) -> bool {
+    let is_replaced = |text: &str| text.bytes().all(|b| b == b'_');
+    while let Some((before, name)) = word.split_once('$') {
+        if !is_replaced(before) {
+            return false;
+        }
+        let after = name.trim_start_matches(|c: char| c == '_' || c.is_ascii_alphanumeric());
+        word = if after.len() < name.len() {
+            after
+        } else if let Some(after) = name.strip_prefix(['@', '*', '#', '?', '-', '!', '$']) {
+            after
+        } else {
+            return false;
+        };
+    }
+    is_replaced(word)
 }
 
 /// The value that `env` reads when `value` is a joined `-S` value of a part.
@@ -1045,6 +1069,7 @@ fn has_macos_form(part: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::linear_time::assert_linear;
     use super::*;
 
     fn run(words: &[&str]) -> Walk {
@@ -1079,6 +1104,40 @@ mod tests {
         assert_eq!(
             w.readings.iter().map(|r| r.main).collect::<Vec<_>>(),
             [true, false]
+        );
+    }
+
+    /// A variable after `env` can give an assignment, or nothing.
+    #[test]
+    fn a_variable_after_env() {
+        for word in [
+            "$x", "$VARS", "$_", "$1", "$12", "$@", "$*", "$#", "$?", "$-", "$!", "$$", "_$x",
+            "__$1", "$A$B", "$1_", "$1$x_$?",
+        ] {
+            assert_eq!(progs(&["env", word, "x"]), [word, "x"]);
+            assert_eq!(progs(&["env", "-i", word, word, "x"]), [word, word, "x"]);
+            assert_eq!(progs(&["sudo", word, "x"]), [word]);
+            let w = run(&["env", word, "x"]);
+            assert_eq!(
+                w.readings.iter().map(|r| r.main).collect::<Vec<_>>(),
+                [true, false]
+            );
+        }
+        // The source text can cut these words at a blank, or other text is joined.
+        for word in [
+            "$", "_$", "$(a", "$A$(a", "${a", "$[a", "_$(a", "$A/b", "$?b", "a$x", "$x.", "$é",
+        ] {
+            assert_eq!(progs(&["env", word, "x"]), [word]);
+        }
+        assert_eq!(progs(&["env", "$x", "echo", "x"]), ["$x", "echo"]);
+    }
+
+    #[test]
+    fn many_variables_after_env_stay_linear() {
+        assert_linear(
+            10_000,
+            |n| vec!["env $x ".repeat(n), "env ".to_owned() + &"$x ".repeat(n)],
+            |text| run(&line(text)).readings.len(),
         );
     }
 

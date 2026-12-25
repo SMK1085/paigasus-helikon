@@ -24,9 +24,9 @@ mod wrapper_walk;
 
 pub(crate) use cmd_exe::Platform;
 pub(crate) use privilege::runs_privilege_escalation;
-use redirect_rewrite::rewrite;
 #[cfg(test)]
 pub(crate) use redirect_rewrite::HIDING;
+use redirect_rewrite::{rewrite, Bang};
 use shell_options::{ShellTexts, TextPlace};
 use wrapper_walk::{Names, Split, SplitValues, Walk};
 
@@ -555,8 +555,9 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 ///   is a socket or `SSH_CLIENT` is set. `BashTool` gives a null stdin and a
 ///   clean environment with its host backend.
 /// - `sudo <&0 rm x` gives `None` without need.
-/// - `<&0 x` gives the programs `0` and `x`, and the zsh form `>! f x` gives `f`
-///   and `x`. The shell runs only `x`. A caller must permit both names.
+/// - `<&0 x` gives the programs `0` and `x`, and the shell runs only `x`. `>! f x`
+///   gives `f` and `x`, because zsh runs `x` and bash runs `f`. A caller must
+///   permit both names.
 /// - `sudoedit` and `SUDO` are other names, so only a rule with that exact name
 ///   matches them.
 /// - On Windows, `cmd.exe` looks for a program in the current directory first.
@@ -1053,7 +1054,12 @@ pub(crate) fn resolve_all_for_guard(command: &str) -> Vec<GuardCommand> {
 ///
 /// The same texts of the rewritten line come after them. See
 /// [`redirect_rewrite::rewrite`]. They are only added, so no reading of the source
-/// line is lost. The list has at most six texts.
+/// line is lost.
+///
+/// In zsh, the `!` of `>! f` is a part of the operator, and in bash it is the file.
+/// The rewrite removes it. When it removes a `!`, the texts of the rewritten line
+/// with each `!` in its place come last. One shell runs the line, so one choice for
+/// the full line is sufficient. The list has at most nine texts.
 fn readings(command: &str) -> Vec<Cow<'_, str>> {
     let mut texts = Vec::new();
     add_texts(&mut texts, |comments| Some(join_lines(command, comments)));
@@ -1061,7 +1067,17 @@ fn readings(command: &str) -> Vec<Cow<'_, str>> {
     if NO_REWRITE.get() {
         return texts;
     }
-    add_texts(&mut texts, |comments| join_rewritten(command, comments));
+    let mut removed_bang = false;
+    add_texts(&mut texts, |comments| {
+        let (text, removed) = rewrite(command, comments, Bang::Operator);
+        removed_bang |= removed;
+        join_rewritten(text, comments)
+    });
+    if removed_bang {
+        add_texts(&mut texts, |comments| {
+            join_rewritten(rewrite(command, comments, Bang::File).0, comments)
+        });
+    }
     texts
 }
 
@@ -1070,7 +1086,7 @@ fn readings(command: &str) -> Vec<Cow<'_, str>> {
 /// for a mode without a text.
 fn add_texts<'a>(
     texts: &mut Vec<Cow<'a, str>>,
-    text_of: impl Fn(Comments) -> Option<(Cow<'a, str>, bool)>,
+    mut text_of: impl FnMut(Comments) -> Option<(Cow<'a, str>, bool)>,
 ) {
     for comments in [Comments::Read, Comments::Ignore, Comments::Remove] {
         let Some((text, removed_quote)) = text_of(comments) else {
@@ -1082,10 +1098,10 @@ fn add_texts<'a>(
     }
 }
 
-/// [`join_lines`] of the rewritten `command`. `None` when the rewrite changes
+/// [`join_lines`] of `text`, which [`rewrite`] gave. `None` when the rewrite changed
 /// nothing.
-fn join_rewritten(command: &str, comments: Comments) -> Option<(Cow<'static, str>, bool)> {
-    let Cow::Owned(rewritten) = rewrite(command, comments) else {
+fn join_rewritten(text: Cow<'_, str>, comments: Comments) -> Option<(Cow<'static, str>, bool)> {
+    let Cow::Owned(rewritten) = text else {
         return None;
     };
     let (joined, removed_quote) = join_lines(&rewritten, comments);
@@ -2368,6 +2384,43 @@ mod resolve_tests {
                 "< 0 a \n< 0 c",
             ]
         );
+    }
+
+    /// The `!` of `>!` is a part of the operator in zsh and the file in bash.
+    #[test]
+    fn both_meanings_of_an_exclamation_mark_are_read() {
+        assert_eq!(
+            readings("<&0 >! touch ls"),
+            ["<&0 >! touch ls", "< 0 > touch ls", "< 0 >! touch ls"]
+        );
+        // The source line has the second meaning, so it is there once.
+        assert_eq!(readings(">! f ls"), [">! f ls", "> f ls"]);
+        // No redirect has a `!`, so there is no second rewritten text.
+        assert_eq!(readings("<&0 ! a!"), ["<&0 ! a!", "< 0 ! a!"]);
+        // The largest list: three comment modes with three texts each.
+        assert_eq!(readings("<&0 >! a # it's \\\n<&0 >! b").len(), 9);
+        // The `!` in the comment has a meaning only in some of the modes.
+        assert_eq!(
+            readings("<&0 a # it's >! b\n<&0 >! c"),
+            [
+                "<&0 a # it's >! b\n<&0 >! c",
+                "<&0 a \n<&0 >! c",
+                "< 0 a # it's >! b\n< 0 > c",
+                "< 0 a # it's >! b\n<&0 >! c",
+                "< 0 a \n< 0 > c",
+                "< 0 a # it's >! b\n< 0 >! c",
+                "< 0 a \n< 0 >! c",
+            ]
+        );
+        // The allow check needs each program of both meanings.
+        let programs: Vec<String> = sh_allow("<&0 >! touch ls")
+            .expect("the check reads the line")
+            .into_iter()
+            .map(|c| c.program)
+            .collect();
+        for program in ["0", "touch", "ls"] {
+            assert!(programs.iter().any(|p| p == program), "{programs:?}");
+        }
     }
 
     #[test]

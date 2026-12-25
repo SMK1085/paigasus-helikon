@@ -16,15 +16,28 @@ use std::borrow::Cow;
 
 use super::Comments;
 
+/// How to read the `!` directly after a redirect operator, as in `>! f x`.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Bang {
+    /// The `!` is a part of the operator, as in zsh. The file is `f`, and the shell
+    /// runs `x`.
+    Operator,
+    /// The `!` is the file, as in bash and dash. The shell runs `f x`.
+    File,
+}
+
 /// `command` with each form that the parser misreads written in a form that it
-/// reads. Borrows the input when there is nothing to change.
+/// reads. Borrows the input when there is nothing to change. Also gives `true` when
+/// the scan removed a `!`. Only then can [`Bang::File`] give another text.
 ///
 /// `comments` tells how to read a `#` that is not in a substitution, a subshell or
 /// an array. In these, a `#` at the start of a word always starts a comment.
-pub(super) fn rewrite(command: &str, comments: Comments) -> Cow<'_, str> {
-    let edits = Scanner::new(command, comments).scan();
+pub(super) fn rewrite(command: &str, comments: Comments, bang: Bang) -> (Cow<'_, str>, bool) {
+    let mut scanner = Scanner::new(command, comments, bang);
+    scanner.scan();
+    let (edits, removed_bang) = (scanner.edits, scanner.removed_bang);
     if edits.is_empty() {
-        return Cow::Borrowed(command);
+        return (Cow::Borrowed(command), removed_bang);
     }
     let mut out = String::with_capacity(command.len() + edits.len());
     let mut copied = 0;
@@ -34,7 +47,7 @@ pub(super) fn rewrite(command: &str, comments: Comments) -> Cow<'_, str> {
         copied = edit.to;
     }
     out.push_str(&command[copied..]);
-    Cow::Owned(out)
+    (Cow::Owned(out), removed_bang)
 }
 
 /// Replace `from..to` of the source with `text`.
@@ -118,6 +131,9 @@ struct Scanner<'a> {
     /// The next byte to read.
     i: usize,
     comments: Comments,
+    bang: Bang,
+    /// The scan removed a `!` of a redirect operator.
+    removed_bang: bool,
     edits: Vec<Edit>,
     /// The levels that are open around `top`.
     outer: Vec<Level>,
@@ -135,11 +151,13 @@ struct Scanner<'a> {
 }
 
 impl<'a> Scanner<'a> {
-    fn new(command: &'a str, comments: Comments) -> Self {
+    fn new(command: &'a str, comments: Comments, bang: Bang) -> Self {
         Self {
             bytes: command.as_bytes(),
             i: 0,
             comments,
+            bang,
+            removed_bang: false,
             edits: Vec::new(),
             outer: Vec::new(),
             top: Level {
@@ -161,7 +179,7 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    fn scan(mut self) -> Vec<Edit> {
+    fn scan(&mut self) {
         while let Some(&c) = self.bytes.get(self.i) {
             let line_start = self.line_start;
             self.track_line_start(c);
@@ -179,7 +197,6 @@ impl<'a> Scanner<'a> {
                 self.read_unquoted(c);
             }
         }
-        self.edits
     }
 
     /// The number of levels around the level that `c` closes with all that is open
@@ -503,6 +520,10 @@ impl<'a> Scanner<'a> {
 
     /// Read the rest of a redirect operator with a `>` that ends at `after`. With
     /// `both`, an `&` is before the `>`.
+    ///
+    /// With [`Bang::File`], a `!` stays and is the start of the target. The parser
+    /// reads `>!` and `>&!` in this way without a change. Of `>>&!`, only the `&` goes
+    /// away, because `>>&` is an operator of zsh only.
     fn read_output(&mut self, mut after: usize, both: bool) {
         let (mut at, mut c) = self.peek(after);
         let append = c == Some(b'>');
@@ -511,17 +532,25 @@ impl<'a> Scanner<'a> {
             (at, c) = self.peek(after);
         }
         self.go_to(after, Place::Target);
+        let is_operator = self.bang == Bang::Operator;
         match c {
             Some(b'|') => self.i = at + 1,
-            Some(b'!') => self.remove_operator_part(at, at + 1),
+            Some(b'!') if is_operator => self.remove_bang(at, at + 1),
             Some(b'&') if !both => match self.peek(at + 1) {
                 (_, Some(b'&')) => {}
-                (last, Some(b'|' | b'!')) => self.remove_operator_part(at, last + 1),
+                (last, Some(b'|')) => self.remove_operator_part(at, last + 1),
+                (last, Some(b'!')) if is_operator => self.remove_bang(at, last + 1),
                 _ if append => self.remove_operator_part(at, at + 1),
                 _ => self.read_copy(at + 1),
             },
             _ => {}
         }
+    }
+
+    /// Remove the end of a zsh operator, which has a `!`. The target is next.
+    fn remove_bang(&mut self, from: usize, to: usize) {
+        self.removed_bang = true;
+        self.remove_operator_part(from, to);
     }
 
     /// Remove the end of a zsh operator. The target is next.
@@ -712,6 +741,11 @@ mod tests {
     use super::super::linear_time::assert_linear;
     use super::*;
 
+    /// The text of [`super::rewrite`] that reads a `!` as zsh does.
+    fn rewrite(command: &str, comments: Comments) -> Cow<'_, str> {
+        super::rewrite(command, comments, Bang::Operator).0
+    }
+
     /// The modes to check for `text`. Without a `#`, each mode gives the same
     /// result.
     fn modes(text: &str) -> &'static [Comments] {
@@ -822,6 +856,44 @@ mod tests {
             ("< =(echo a b) x", "< _ x"),
         ]);
         same(&["<<-E x", "<<E x", "&>|f x", ">>|f x", "x =y"]);
+    }
+
+    /// With [`Bang::File`], each `!` stays, and the other forms are rewritten.
+    #[test]
+    fn an_exclamation_mark_as_the_file() {
+        for (text, operator, file) in [
+            (">! f x", "> f x", ">! f x"),
+            ("<&0 >! x", "< 0 > x", "< 0 >! x"),
+            ("<&0 >>! x", "< 0 >> x", "< 0 >>! x"),
+            ("<&0 &>! x", "< 0 &> x", "< 0 &>! x"),
+            ("<&0 &>>! x", "< 0 &>> x", "< 0 &>>! x"),
+            ("<&0 >&! x", "< 0 > x", "< 0 >&! x"),
+            ("<&0 >>&! x", "< 0 >> x", "< 0 >>! x"),
+            ("<&0 >!f x", "< 0 >f x", "< 0 >!f x"),
+            ("{fd}>! x", "> x", ">! x"),
+            (">! a >! x", "> a > x", ">! a >! x"),
+            (">&|f >! x", ">f > x", ">f >! x"),
+            // The `!` is in a substitution that goes away.
+            ("$(a >! b) x", "_ x", "_ x"),
+        ] {
+            for &mode in modes(text) {
+                let (got, removed) = super::rewrite(text, mode, Bang::Operator);
+                assert_eq!(got, operator, "{text:?}");
+                assert!(removed, "{text:?}");
+                let (got, removed) = super::rewrite(text, mode, Bang::File);
+                assert_eq!(got, file, "{text:?}");
+                assert!(!removed, "{text:?}");
+            }
+        }
+        for text in [
+            "", "a!", "! <&0 x", "> ! x", ">& ! x", "'>!' x", ">\\! x", ">&|! x",
+        ] {
+            assert!(
+                !super::rewrite(text, Comments::Read, Bang::Operator).1,
+                "{text:?}"
+            );
+        }
+        assert!(!super::rewrite("a # >! b", Comments::Read, Bang::Operator).1);
     }
 
     #[test]
@@ -1072,6 +1144,7 @@ mod tests {
                 "{a[0]}<f ",
                 "<<- E ",
                 ">! f ",
+                "<&0 >! ",
                 ">>&| f ",
                 "X+=1 ",
                 "a[1 + 1]=x ",
@@ -1111,7 +1184,11 @@ mod tests {
             lines
         };
         for mode in [Comments::Read, Comments::Ignore, Comments::Remove] {
-            assert_linear(10_000, lines, |line| rewrite(line, mode).len());
+            for bang in [Bang::Operator, Bang::File] {
+                assert_linear(10_000, lines, |line| {
+                    super::rewrite(line, mode, bang).0.len()
+                });
+            }
         }
     }
 }

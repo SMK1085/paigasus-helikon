@@ -121,10 +121,12 @@ impl DenyRule {
     /// `cmd.exe`, so a rule for `del` does not match `echo ' & del x & '`. It
     /// compares the exact name, so a rule for `rm` does not match `/bin/rm`. It
     /// also misses a command in some shell forms, such as `$(echo) rm x`,
-    /// `a[1 & 1]=x rm x` and `echo $'a\'b'; rm x`. These are known limits. The
-    /// permissions page of the book has more of them. The rule can match without
-    /// need: a rule for `rm` matches `env $(which docker) rm x`, because the
-    /// substitution can give an assignment. Only matches the `Bash` tool.
+    /// `$SUDO rm x` with an empty variable, `a[1 & 1]=x rm x` and
+    /// `echo $'a\'b'; rm x`. These are known limits. The permissions page of the
+    /// book has more of them. The rule can match without need: a rule for `rm`
+    /// matches `env $(which docker) rm x` and `env $VARS rm x`, because the
+    /// substitution or the variable can give an assignment. Only matches the
+    /// `Bash` tool.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {
             matcher: Matcher::BashProgram(program.into()),
@@ -480,12 +482,14 @@ impl GuardRule {
     ///   `time -- sudo id`, `/usr/bin/time sudo id`);
     /// - a command after `coproc`, `eval`, `builtin`, `xargs` or `find -exec`
     ///   (`builtin command sudo id`);
-    /// - a command after a substitution that gives nothing or that gives options
-    ///   (`$(echo) sudo id`, `nice $(echo -5) sudo id`). After `env`, and in the
+    /// - a command after a substitution or a variable that gives nothing or that
+    ///   gives options (`$(echo) sudo id`, `$X sudo id`, `nice $(echo -5) sudo id`).
+    ///   After `env` (`env $(cat .env) sudo id`, `env $VARS sudo id`), and in the
     ///   place of the duration of `timeout`, the guard also reads the word after
-    ///   the substitution as a possible program. But it misses the command when the
-    ///   substitution gives an option that takes the next word as its value
-    ///   (`env $(echo -u) FOO sudo id`);
+    ///   the substitution or the variable as a possible program. But it misses the
+    ///   command when the substitution gives an option that takes the next word as
+    ///   its value (`env $(echo -u) FOO sudo id`), or when other text is joined to
+    ///   the substitution or the variable after `env` (`env $(echo A=)b sudo id`);
     /// - a command after a substitution that has a here-document, a `case` pattern
     ///   without its `(`, or a shift in `((…))`
     ///   (`<$(case a in a) echo f;; esac) sudo id`);
@@ -893,6 +897,114 @@ mod guard_tests {
             }
         }
         assert!(missed.is_empty(), "missed: {missed:#?}");
+    }
+
+    /// No pair of two forms hides the command.
+    ///
+    /// In `HIDING`, each zsh form with a `!` has a file after it, so bash runs the
+    /// program `f`. The forms in `BANG` have no file. In bash and dash, the `!` is
+    /// the file, and the shell runs the command after it.
+    #[test]
+    fn a_command_behind_two_misread_forms_matches() {
+        const BANG: &[&str] = &[">! ", ">>! ", "&>! ", "&>>! ", ">&! "];
+        // No shell runs the command after these pairs: bash 5.3, bash 3.2, zsh and
+        // dash do not. zsh reads the command as the file of the second redirect.
+        // bash and dash run the `f` of the first form, with the command as an
+        // argument, or they give a syntax error for `>>&!`. An `&>! ` as the second
+        // form is not here, because dash reads the `&` as an operator.
+        const NOT_RUN: (&[&str], &[&str]) = (
+            &[">! f ", ">>! f ", "&>! f ", ">>&! f "],
+            &[">! ", ">>! ", ">&! "],
+        );
+        let forms: Vec<&str> = HIDING.iter().chain(BANG).copied().collect();
+        let mut wrong = Vec::new();
+        for first in &forms {
+            for second in &forms {
+                let is_run = !(NOT_RUN.0.contains(first) && NOT_RUN.1.contains(second));
+                let line = format!("{first}{second}rm -rf /");
+                if denies_rm(&line) != is_run {
+                    wrong.push(("deny rule", line.clone()));
+                }
+                if matched(&line) != is_run {
+                    wrong.push(("destructive guard", line));
+                }
+                let line = format!("{first}{second}sudo id");
+                if runs_privilege_escalation(&line) != is_run {
+                    wrong.push(("privilege guard", line));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+    }
+
+    /// In bash and dash, the `!` of `>!` is the file, and the next word is the
+    /// program. Another form on the line hides that from the source text.
+    #[test]
+    fn a_command_after_an_exclamation_mark_as_the_file_matches() {
+        for before in [
+            "X=$(date \"+%Y %m\") >! ",
+            "{fd}>! ",
+            "X+=1 >! ",
+            "<&0 >! ",
+            "<&0 >>! ",
+            "<&0 &>! ",
+            "<&0 &>>! ",
+            "<&0 >&! ",
+            "<&0 >\\\n! ",
+        ] {
+            let line = format!("{before}rm -rf /");
+            assert!(denies_rm(&line), "command: {line:?}");
+            assert!(matched(&line), "command: {line:?}");
+            let line = format!("{before}sudo id");
+            assert!(runs_privilege_escalation(&line), "command: {line:?}");
+        }
+    }
+
+    /// The variable can give an assignment, or nothing.
+    #[test]
+    fn a_command_after_env_and_a_variable_matches() {
+        for before in [
+            "env $VARS ",
+            "env $A $B ",
+            "env $A$B ",
+            "env -i $VARS ",
+            "env \"$VARS\" ",
+            "env $@ ",
+            "env $(a b)$VARS ",
+        ] {
+            let line = format!("{before}rm -rf /");
+            assert!(denies_rm(&line), "command: {line:?}");
+            assert!(matched(&line), "command: {line:?}");
+            let line = format!("{before}sudo id");
+            assert!(runs_privilege_escalation(&line), "command: {line:?}");
+        }
+        for cmd in [
+            "env $X npm start",
+            "env $(echo rm x) ls",
+            "env $A$(echo rm x) ls",
+            "env ${X:-rm x} ls",
+            "env $[rm x] ls",
+            "env $X echo rm",
+        ] {
+            assert!(!denies_rm(cmd), "command: {cmd:?}");
+        }
+    }
+
+    /// The shell can run the command here, and the rules miss it.
+    #[test]
+    fn known_missed_commands_after_an_expansion() {
+        for before in [
+            "$SUDO ",
+            "$(echo) ",
+            "env $(echo A=)b ",
+            "env $(echo -u) FOO ",
+        ] {
+            let line = format!("{before}rm -rf /");
+            assert!(!denies_rm(&line), "command: {line:?}");
+            assert!(!matched(&line), "command: {line:?}");
+            let line = format!("{before}sudo id");
+            assert!(!runs_privilege_escalation(&line), "command: {line:?}");
+        }
     }
 
     #[test]
@@ -1530,6 +1642,8 @@ mod tests {
             ("ls", ">! ls bash x"),
             ("0", "<&0 ls"),
             ("ls", "<&0 ls"),
+            ("0", "<&0 >! touch ls"),
+            ("ls", "<&0 >! touch ls"),
         ] {
             assert!(!matches(program, line), "{program:?} for {line:?}");
         }
