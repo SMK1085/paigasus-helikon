@@ -43,8 +43,10 @@ fi
 # ---------- The stub gh ----------
 
 # The stub records each call as one line. It saves a copy of each '--input'
-# body as bodies/<line number of the call>.json. A file 'fail-list' or
-# 'fail-get' makes that read print its JSON and then exit 1.
+# body as bodies/<line number of the call>.json. A file 'fail-list', 'fail-get',
+# 'fail-get-<id>', 'fail-post' or 'fail-put-<id>' makes that call print its JSON
+# and then exit 1. A file 'signal' holds a signal name. The list read sends that
+# signal to the script.
 cat > "${tmp}/bin/gh" <<'STUB'
 #!/bin/sh
 printf '%s\n' "$*" >> "$STUB_DIR/calls.log"
@@ -65,14 +67,22 @@ case "$#:$*" in
     "4:api /apps/dependabot --jq .id") cat "$STUB_DIR/app_id" ;;
     "3:api --paginate $repo/rulesets?includes_parents=false&per_page=100")
         cat "$STUB_DIR/list.json"
+        [ ! -e "$STUB_DIR/signal" ] || kill -s "$(cat "$STUB_DIR/signal")" "$PPID"
         [ ! -e "$STUB_DIR/fail-list" ] || exit 1
         ;;
     "2:api $repo/rulesets/"*)
         cat "$STUB_DIR/live-${2##*/}.json" || exit 1
         [ ! -e "$STUB_DIR/fail-get" ] || exit 1
+        [ ! -e "$STUB_DIR/fail-get-${2##*/}" ] || exit 1
         ;;
-    "6:api -X POST $repo/rulesets --input "*) echo '{}' ;;
-    "6:api -X PUT $repo/rulesets/"*" --input "*) echo '{}' ;;
+    "6:api -X POST $repo/rulesets --input "*)
+        echo '{}'
+        [ ! -e "$STUB_DIR/fail-post" ] || exit 1
+        ;;
+    "6:api -X PUT $repo/rulesets/"*" --input "*)
+        echo '{}'
+        [ ! -e "$STUB_DIR/fail-put-${4##*/}" ] || exit 1
+        ;;
     *":api -X PATCH $repo -F "*) echo '{}' ;;
     "6:api -X PUT $repo/environments/release --input "*) echo '{}' ;;
     "3:api --paginate $policies")
@@ -87,6 +97,20 @@ case "$#:$*" in
 esac
 STUB
 chmod +x "${tmp}/bin/gh"
+
+# The stub mktemp makes the temporary directory of the script in a known place,
+# so that a case can see that the script removed it. macOS 'mktemp -d' does not
+# read TMPDIR.
+REAL_MKTEMP="$(command -v mktemp)"
+cat > "${tmp}/bin/mktemp" <<'STUB'
+#!/bin/sh
+[ "$*" = "-d" ] || exit 97
+dir="$("$REAL_MKTEMP" -d "$STUB_DIR/work.XXXXXX")" || exit 1
+printf '%s\n' "$dir" >> "$STUB_DIR/work.log"
+printf '%s\n' "$dir"
+STUB
+chmod +x "${tmp}/bin/mktemp"
+export REAL_MKTEMP
 
 export STUB_DIR
 export GH_TOKEN=invalid
@@ -240,6 +264,66 @@ check_case() {
   no_write
 }
 
+# The writes are the calls that start with 'api -X'. The path of an '--input'
+# file changes with each run, so the assertion removes it.
+# wanted_writes <line>...: exactly these writes, in this order.
+wanted_writes() {
+  printf '%s\n' "$@" > "${tmp}/wanted.txt"
+  { grep -E '^api -X ' "${calls}" || true; } | sed 's/ --input .*$/ --input/' > "${tmp}/writes.txt"
+  diff "${tmp}/wanted.txt" "${tmp}/writes.txt" > "${tmp}/diff.txt" \
+    || fail "${name}: the writes are not correct: $(cat "${tmp}/diff.txt")"
+}
+
+# sent <start of the call> <ruleset file>: the body of that call is the
+# rendered file.
+sent() {
+  local number
+  number="$(grep -nF -- "$1 --input " "${calls}" | cut -d: -f1 | sed -n "${3:-1}p")"
+  sed 's/"DEPENDABOT_APP_ID"/29110/g' "$2" > "${tmp}/rendered.json"
+  if [[ -z "${number}" ]]; then
+    fail "${name}: no call '$1'"
+  elif ! cmp -s "${tmp}/rendered.json" "${STUB_DIR}/bodies/${number}.json"; then
+    fail "${name}: the body of '$1' is not the rendered file ${2##*/}"
+  fi
+}
+
+# signal_case <signal> <wanted exit code>: the script gets the signal during the
+# list read. It stops, writes nothing and removes its temporary directory.
+signal_case() {
+  local got=0
+  name="$1 stops the run"
+  reset
+  echo "$1" > "${STUB_DIR}/signal"
+  : > "${calls}"
+  sh "${script}" > "${tmp}/out.txt" 2> "${tmp}/err.txt" || got=$?
+  if [[ "${got}" -ne "$2" ]]; then
+    fail "${name}: exit ${got}, wanted $2"
+  elif [[ ! -s "${STUB_DIR}/work.log" ]]; then
+    fail "${name}: the script made no temporary directory"
+  elif [[ -e "$(head -n 1 "${STUB_DIR}/work.log")" ]]; then
+    fail "${name}: the temporary directory is not removed"
+  else
+    echo "ok   ${name}"
+  fi
+  no_write
+}
+
+repo_url="repos/selftest/fake-repo"
+put_1="api -X PUT ${repo_url}/rulesets/1"
+put_2="api -X PUT ${repo_url}/rulesets/2"
+post="api -X POST ${repo_url}/rulesets"
+patch="api -X PATCH ${repo_url} -F allow_merge_commit=false -F allow_rebase_merge=false"
+patch="${patch} -F allow_squash_merge=true -F delete_branch_on_merge=true"
+patch="${patch} -f squash_merge_commit_title=PR_TITLE -f squash_merge_commit_message=BLANK"
+environment="api -X PUT ${repo_url}/environments/release"
+
+# all_puts: the writes of a run with two live rulesets.
+all_puts() {
+  wanted_writes "${put_1} --input" "${put_2} --input" "${patch}" "${environment} --input"
+  sent "${put_1}" "${rulesets}/a.json"
+  sent "${put_2}" "${rulesets}/b.json"
+}
+
 # ---------- --check: no difference ----------
 
 reset
@@ -353,6 +437,16 @@ edit "${rulesets}/a.json" "${pr}.dismiss_stale_reviews_on_push = true"
 check_case "a file-only parameter is printed" 0 \
   "CHANGED rules.pull_request.parameters.dismiss_stale_reviews_on_push: file only, the PUT adds it"
 
+reset
+edit_live 1 '.bypass_actors += [{actor_id: 7, actor_type: "Team", bypass_mode: "always"}]'
+check_case "a live-only bypass actor is printed" 0 \
+  'CHANGED bypass_actors["Team:7"]: live only, the PUT removes it'
+
+reset
+edit_live 1 '(.bypass_actors[] | select(.actor_id == 5) | .new_field) = 1'
+check_case "a live-only field of a bypass actor fails" 1 \
+  'UNDECLARED bypass_actors["RepositoryRole:5"].new_field'
+
 # ---------- --check: notes ----------
 
 reset
@@ -404,6 +498,71 @@ check_case "no ruleset file stops" 1 "ERROR: no ruleset file"
 reset
 echo abc > "${STUB_DIR}/app_id"
 check_case "an App ID that is not a number stops" 1 "ERROR: Could not resolve dependabot App ID"
+
+# ---------- Apply ----------
+
+reset
+run_case "a run with no difference writes all" 0 "Applied 2 rulesets"
+all_puts
+no_text 'UNDECLARED|CHANGED|WARNING'
+
+reset
+edit "${rulesets}/a.json" "${pr}.require_code_owner_review = false"
+run_case "a run with only changed items writes all" 0 \
+  "CHANGED rules.pull_request.parameters.require_code_owner_review"
+all_puts
+no_text 'UNDECLARED|WARNING'
+
+reset
+edit_live 1 '.new_field = 1'
+run_case "an undeclared item stops the writes" 1 "UNDECLARED new_field"
+has_text "--allow-removals"
+no_write
+
+reset
+edit_live 1 '.new_field = 1'
+edit_live 2 '.other_field = 1'
+run_case "--allow-removals writes with a warning" 0 \
+  "WARNING: main-protection-reviews: UNDECLARED new_field" --allow-removals
+has_text "WARNING: main-protection-checks: UNDECLARED other_field"
+all_puts
+
+reset
+edit_live 1 '.new_field = 1'
+touch "${STUB_DIR}/fail-get-2"
+run_case "--allow-removals does not pass a failed read" 1 \
+  "ERROR: cannot read the live ruleset 'main-protection-checks'" --allow-removals
+no_write
+
+reset
+echo '[]' > "${STUB_DIR}/list.json"
+run_case "a first run creates all rulesets" 0 "Applied 2 rulesets"
+wanted_writes "${post} --input" "${post} --input" "${patch}" "${environment} --input"
+sent "${post}" "${rulesets}/a.json" 1
+sent "${post}" "${rulesets}/b.json" 2
+
+reset
+touch "${STUB_DIR}/fail-put-2"
+run_case "a failed update stops the run" 1 "ERROR: cannot update the ruleset 'main-protection-checks'"
+wanted_writes "${put_1} --input" "${put_2} --input"
+
+reset
+echo '[]' > "${STUB_DIR}/list.json"
+touch "${STUB_DIR}/fail-post"
+run_case "a failed create stops the run" 1 "ERROR: cannot create the ruleset 'main-protection-reviews'"
+wanted_writes "${post} --input"
+
+# ---------- Signals ----------
+
+signal_case TERM 143
+
+# A shell cannot trap a signal that was ignored when it started. Shells start
+# background jobs with INT ignored.
+if sh -c 'trap "exit 0" INT; kill -s INT "$$"; exit 1'; then
+  signal_case INT 130
+else
+  echo "skip INT stops the run: INT is ignored in this shell"
+fi
 
 # ---------- Arguments ----------
 

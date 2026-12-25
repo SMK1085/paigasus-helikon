@@ -4,7 +4,24 @@
 #
 # Usage:
 #   gh auth login              # one-time; needs `repo` scope minimum
-#   sh scripts/apply-repo-config.sh
+#   sh scripts/apply-repo-config.sh                    # compare, then write
+#   sh scripts/apply-repo-config.sh --check            # compare only, no write
+#   sh scripts/apply-repo-config.sh --allow-removals   # write, also if items
+#                                                      # can be removed
+#
+# The check: before the first write, the script compares each ruleset file with
+# the live ruleset of the same name (scripts/ruleset-drift.jq). An undeclared
+# item is an item that only the live ruleset has. A write can remove it.
+# Without a flag, the script then stops and writes nothing. With
+# --allow-removals, it prints a warning for each item and writes. All other
+# differences are printed only. An error stops the script also with
+# --allow-removals.
+#
+# Exit codes:
+#   0    success. For --check: no undeclared item.
+#   1    an error, or a stop because of an undeclared item (see stderr)
+#   130  INT
+#   143  TERM
 #
 # What this script does:
 #   1. Preflight: ensure `gh` is authenticated and `jq` is installed.
@@ -15,7 +32,8 @@
 #      endpoint cannot resolve private Apps. See CONTRIBUTING.md
 #      "Repo configuration" for the rationale.)
 #   3. For each .github/rulesets/*.json, substitute the dependabot
-#      placeholder and POST (create) or PUT (update) via the rulesets API.
+#      placeholder and compare the result with the live ruleset. Then POST
+#      (create) or PUT (update) that same result via the rulesets API.
 #   4. Apply merge-method and squash-format settings via a direct
 #      `gh api -X PATCH /repos/{owner}/{repo}` call. (Not `gh repo edit`:
 #      its `--enable-X=false` toggles are silently dropped, and it doesn't
@@ -160,6 +178,11 @@ if [ "$undeclared" -gt 0 ] && [ "$MODE" != "allow" ]; then
     exit 1
 fi
 
+if [ "$undeclared" -gt 0 ]; then
+    awk -F '\t' '$1 == "UNDECLARED" { print "WARNING: " $2 }' "$tmp_dir/differences" >&2 \
+        || die "cannot print the warnings"
+fi
+
 if [ "$MODE" = "check" ]; then
     echo "Check complete: no undeclared item. Nothing was written."
     exit 0
@@ -167,15 +190,20 @@ fi
 
 # ---------- Apply rulesets ----------
 
+# Each write sends the file that the script compared, to the ID that the script
+# read the live ruleset from.
 for rendered in "$tmp_dir/rendered"/*.json; do
-    name="$(jq -r '.name' "$rendered")"
-    existing_id="$(jq -r --arg name "$name" '.[] | select(.name == $name) | .id' "$tmp_dir/list.json")"
+    base="${rendered##*/}"
+    name="$(jq -r '.name' "$rendered")" || die "cannot read the name in $base"
+    existing_id="$(cat "$tmp_dir/ids/$base")" || die "cannot read the ID of '$name'"
 
     if [ -z "$existing_id" ]; then
-        gh api -X POST "repos/$REPO/rulesets" --input "$rendered" >/dev/null
+        gh api -X POST "repos/$REPO/rulesets" --input "$rendered" >/dev/null \
+            || die "cannot create the ruleset '$name'"
         printf '  %-30s created\n' "$name"
     else
-        gh api -X PUT "repos/$REPO/rulesets/$existing_id" --input "$rendered" >/dev/null
+        gh api -X PUT "repos/$REPO/rulesets/$existing_id" --input "$rendered" >/dev/null \
+            || die "cannot update the ruleset '$name'"
         printf '  %-30s updated\n' "$name"
     fi
 done
