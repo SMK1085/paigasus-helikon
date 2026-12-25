@@ -34,6 +34,24 @@ REPO="SMK1085/paigasus-helikon"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 RULESET_DIR="$SCRIPT_DIR/../.github/rulesets"
 
+die() {
+    echo "ERROR: $*" >&2
+    exit 1
+}
+
+# ---------- Arguments ----------
+
+MODE=apply
+if [ "$#" -gt 1 ]; then
+    die "too many arguments. Use no argument, --check or --allow-removals."
+elif [ "$#" -eq 1 ]; then
+    case "$1" in
+        --check) MODE=check ;;
+        --allow-removals) MODE=allow ;;
+        *) die "unknown argument '$1'. Use no argument, --check or --allow-removals." ;;
+    esac
+fi
+
 # ---------- 1. Preflight ----------
 
 if ! gh auth status >/dev/null 2>&1; then
@@ -48,27 +66,35 @@ if ! command -v jq >/dev/null 2>&1; then
     exit 1
 fi
 
+# The signal traps exit, so the script cannot continue after Ctrl-C.
+tmp_dir="$(mktemp -d)"
+trap 'rm -rf "${tmp_dir:?}"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 # ---------- 2. Resolve App IDs ----------
 
-DEPENDABOT_APP_ID="$(gh api /apps/dependabot --jq .id)"
-if [ -z "$DEPENDABOT_APP_ID" ]; then
-    echo "ERROR: Could not resolve dependabot App ID via /apps/dependabot." >&2
-    exit 1
-fi
+# No 'gh' call before the first write is in a pipe: 'sh' has no 'pipefail'.
+gh api /apps/dependabot --jq .id > "$tmp_dir/app_id" \
+    || die "Could not resolve dependabot App ID via /apps/dependabot."
+DEPENDABOT_APP_ID="$(cat "$tmp_dir/app_id")"
+case "$DEPENDABOT_APP_ID" in
+    '' | *[!0-9]*) die "Could not resolve dependabot App ID via /apps/dependabot." ;;
+esac
 
 echo "Resolved App IDs: dependabot=$DEPENDABOT_APP_ID"
 
-# ---------- 3. Apply rulesets ----------
+# ---------- 3. Compare the rulesets ----------
 
-EXISTING_RULESETS_JSON="$(gh api "repos/$REPO/rulesets")"
+mkdir "$tmp_dir/rendered" "$tmp_dir/ids" "$tmp_dir/live"
 
-tmp_file="$(mktemp)"
-trap 'rm -f "$tmp_file"' EXIT INT TERM
-
+# Render all files first. The writes send the same files that the script
+# compares.
 RULESET_COUNT=0
 for ruleset_file in "$RULESET_DIR"/*.json; do
+    [ -f "$ruleset_file" ] || die "no ruleset file in $RULESET_DIR"
     RULESET_COUNT=$((RULESET_COUNT + 1))
-    name="$(jq -r '.name' < "$ruleset_file")"
+    rendered="$tmp_dir/rendered/${ruleset_file##*/}"
     # Substitute the dependabot placeholder (a quoted string token) with
     # the resolved bare numeric ID. The quoted-token approach keeps the
     # committed JSON parseable while still producing a numerically-typed
@@ -77,17 +103,79 @@ for ruleset_file in "$RULESET_DIR"/*.json; do
     # at apply time).
     sed \
         -e "s/\"DEPENDABOT_APP_ID\"/$DEPENDABOT_APP_ID/g" \
-        "$ruleset_file" > "$tmp_file"
+        "$ruleset_file" > "$rendered" || die "cannot render $ruleset_file"
+    jq -e '.name | strings' "$rendered" >> "$tmp_dir/names" \
+        || die "cannot read the name in $ruleset_file"
+done
 
-    existing_id="$(printf '%s' "$EXISTING_RULESETS_JSON" \
-        | jq -r --arg name "$name" '.[] | select(.name == $name) | .id' \
-        | head -1)"
+gh api --paginate "repos/$REPO/rulesets?includes_parents=false&per_page=100" > "$tmp_dir/pages.json" \
+    || die "cannot read the list of live rulesets"
+# '--paginate' prints one JSON array per page. 'jq -s' joins the pages.
+jq -s 'add' "$tmp_dir/pages.json" > "$tmp_dir/list.json" \
+    || die "cannot read the list of live rulesets"
+jq -e 'type == "array"' "$tmp_dir/list.json" >/dev/null \
+    || die "cannot read the list of live rulesets: it is not an array"
+
+: > "$tmp_dir/differences"
+for rendered in "$tmp_dir/rendered"/*.json; do
+    base="${rendered##*/}"
+    name="$(jq -r '.name' "$rendered")" || die "cannot read the name in $base"
+    jq -r --arg name "$name" '.[] | select(.name == $name) | .id' "$tmp_dir/list.json" \
+        > "$tmp_dir/ids/$base" || die "cannot find the live ruleset '$name'"
+    matches=$(($(wc -l < "$tmp_dir/ids/$base")))
+    if [ "$matches" -gt 1 ]; then
+        die "more than one live ruleset has the name '$name'"
+    elif [ "$matches" -eq 0 ]; then
+        echo "$name: no live ruleset, the script creates it"
+        continue
+    fi
+    existing_id="$(cat "$tmp_dir/ids/$base")"
+    gh api "repos/$REPO/rulesets/$existing_id" > "$tmp_dir/live/$base" \
+        || die "cannot read the live ruleset '$name'"
+    jq -n -r --arg name "$name" \
+        --slurpfile live "$tmp_dir/live/$base" \
+        --slurpfile file "$rendered" \
+        -f "$SCRIPT_DIR/ruleset-drift.jq" >> "$tmp_dir/differences" \
+        || die "cannot compare the ruleset '$name'"
+done
+
+jq -r --slurpfile names "$tmp_dir/names" \
+    '.[] | .name | select(. as $live | any($names[]; . == $live) | not)
+        | "\(.): no file, the script does not change it"' \
+    "$tmp_dir/list.json" || die "cannot read the list of live rulesets"
+
+cut -f2- "$tmp_dir/differences" || die "cannot print the differences"
+
+# The result comes from the text of each line, never from an exit code.
+undeclared="$(awk -F '\t' '$1 == "UNDECLARED" { n++ } END { print n + 0 }' "$tmp_dir/differences")" \
+    || die "cannot count the undeclared items"
+
+if [ "$undeclared" -gt 0 ] && [ "$MODE" != "allow" ]; then
+    echo "ERROR: $undeclared undeclared item(s) in the live rulesets. Nothing was written." >&2
+    echo "       A write can remove them. Do one of these:" >&2
+    echo "       1. To keep an item, declare it in the ruleset file in .github/rulesets/." >&2
+    echo "       2. To remove the items, run the script with --allow-removals." >&2
+    echo "       3. If GitHub documents a top-level field as read-only, add it to" >&2
+    echo "          server_fields in scripts/ruleset-drift.jq." >&2
+    exit 1
+fi
+
+if [ "$MODE" = "check" ]; then
+    echo "Check complete: no undeclared item. Nothing was written."
+    exit 0
+fi
+
+# ---------- Apply rulesets ----------
+
+for rendered in "$tmp_dir/rendered"/*.json; do
+    name="$(jq -r '.name' "$rendered")"
+    existing_id="$(jq -r --arg name "$name" '.[] | select(.name == $name) | .id' "$tmp_dir/list.json")"
 
     if [ -z "$existing_id" ]; then
-        gh api -X POST "repos/$REPO/rulesets" --input "$tmp_file" >/dev/null
+        gh api -X POST "repos/$REPO/rulesets" --input "$rendered" >/dev/null
         printf '  %-30s created\n' "$name"
     else
-        gh api -X PUT "repos/$REPO/rulesets/$existing_id" --input "$tmp_file" >/dev/null
+        gh api -X PUT "repos/$REPO/rulesets/$existing_id" --input "$rendered" >/dev/null
         printf '  %-30s updated\n' "$name"
     fi
 done
@@ -123,8 +211,8 @@ gh api -X PATCH "repos/$REPO" \
 
 ENV_NAME="release"
 
-printf '%s\n' '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' > "$tmp_file"
-gh api -X PUT "repos/$REPO/environments/$ENV_NAME" --input "$tmp_file" >/dev/null
+printf '%s\n' '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' > "$tmp_dir/environment.json"
+gh api -X PUT "repos/$REPO/environments/$ENV_NAME" --input "$tmp_dir/environment.json" >/dev/null
 
 # `--paginate` prints one JSON object per page. `jq -s` joins the pages, and
 # the filter makes one flat array of the branch policies.
