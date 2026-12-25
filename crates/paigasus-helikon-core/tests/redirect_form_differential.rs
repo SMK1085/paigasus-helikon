@@ -5,8 +5,10 @@
 //! directly before or after the form, because zsh writes to the file `-ls` there
 //! and runs the next word (SMA-1031). When the run makes the file `c`, the shell
 //! ran `touch`, so `command_names` must have `touch`. Each line with a need must
-//! also make `c` in one shell at least, when the host meets its need. Thus a form
-//! that no shell reads as its comment says makes the test fail.
+//! also make `c` in one shell at least, when the host meets its need. With the
+//! need `ZSH`, zsh itself must make `c`, because another shell does not show the
+//! zsh meaning. Thus a form that no shell reads as its comment says makes the
+//! test fail.
 //!
 //! Each file that a line names is relative, so each run writes in its own
 //! temporary directory.
@@ -25,7 +27,8 @@ use paigasus_helikon_core::command_match::command_names;
 use shell_run::{find_on_path, run_all, run_line, run_path, shells, Shell, KILL};
 
 /// What the host needs so that one shell at least must run the command of a
-/// form. A form can run in more shells than its need names.
+/// form. With `ZSH`, zsh itself must run it. A form can run in more shells than
+/// its need names.
 #[derive(Clone, Copy)]
 enum Needs {
     /// The host has one of the shells.
@@ -130,8 +133,9 @@ const MORE_LINES: &[(&str, Needs)] = &[
     (">! ls >&-ls touch c", ZSH),
 ];
 
-/// Each line, with the needs that the host must all meet so that one shell at
-/// least must make the file. A line without needs does not have to make it.
+/// Each line, with the needs that the host must all meet so that the line must
+/// make the file. When one of the needs is `ZSH`, zsh must make it. A line without
+/// needs does not have to make it.
 fn all_lines() -> Vec<(String, Option<[Needs; 2]>)> {
     let mut lines = Vec::new();
     for &(form, need) in FORMS {
@@ -202,7 +206,7 @@ fn a_program_that_a_shell_runs_is_a_name() {
             return true;
         }
         if run.made.iter().any(|name| name == "c") {
-            made.lock().unwrap().push(n);
+            made.lock().unwrap().push((n, shell.name));
             let names = command_names(line);
             if !names.iter().any(|name| name == "touch") {
                 let text = format!("{} ran touch: {line:?}, names {names:?}", shell.name);
@@ -237,7 +241,13 @@ fn a_program_that_a_shell_runs_is_a_name() {
         };
         if !needs.iter().all(|&need| met(need)) {
             skipped.push(line.as_str());
-        } else if !made.contains(&n) {
+            continue;
+        }
+        let needs_zsh = needs.iter().any(|need| matches!(need, Needs::Shell("zsh")));
+        if !made
+            .iter()
+            .any(|&(m, shell)| m == n && (!needs_zsh || shell == "zsh"))
+        {
             silent.push(line.as_str());
         }
     }
@@ -252,7 +262,7 @@ fn a_program_that_a_shell_runs_is_a_name() {
     );
     if !silent.is_empty() {
         problems.push(format!(
-            "{} lines made no file in any shell: {silent:?}",
+            "{} lines made no file in a shell that must make it: {silent:?}",
             silent.len()
         ));
     }
