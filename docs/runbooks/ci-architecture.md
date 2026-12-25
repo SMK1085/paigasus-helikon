@@ -90,8 +90,9 @@ difference of 0.57 GiB.
 
 The present value is `prefix-key: v2` (SMA-1027). The `v1-` entries contained old
 builds from partial matches, and an exact match on such an entry keeps it. The
-new value makes all of them unreachable. SMA-618 set `v1` for the same reason,
-when it changed the debug info. `prefix-key` **replaces the default `v0-rust`
+new value makes all of them unreachable. SMA-618 set `v1` to make its
+generation easy to find. The change of the debug info had already made each `v0-`
+entry unreachable. `prefix-key` **replaces the default `v0-rust`
 string in full**, so keys read `v2-<job>-<os>-<arch>-...`, not `v2-rust-...`.
 The keys of `test` also have the toolchain, for example
 `v2-stable-test-Windows_NT-x64-...`.
@@ -286,11 +287,11 @@ SMA-618 found two independent causes of the overage. First, every `Swatinem/rust
 used the default `save-if: true`, so every PR job saved its own entry scoped to
 `refs/pull/N/merge` — read a handful of times, then dead, but evicting `main`'s
 entries while it lived. Second, `main`'s own footprint — 15 entries across five
-workflows — exceeds 10 GB by itself, independent of any PR activity; that half
+workflows — exceeded 10 GB by itself, independent of any PR activity; that half
 was out of scope for SMA-618 PR 1. (That 15-entry count
 itself carries a caveat: `sessions-it` and `temporal-it` gate their cache steps
 behind path filters, so it holds only on a push that touches both `ci.yml` and
-`integration.yml` — most `main` pushes see 13. See "Actions cache budget"
+`integration.yml` — most `main` pushes saw 13. See "Actions cache budget"
 below.) SMA-618 PR 1 fixed the first cause and added the guards below.
 
 **PR jobs restore but no longer save.** There are twelve `Swatinem/rust-cache`
@@ -333,7 +334,7 @@ cache-bearing workflow. That addition is itself cache-key-invalidating —
 `CARGO_TERM_COLOR` is one of the hashed prefixes, so adding it where it was
 previously absent changes the key exactly as removing a cached path does (see
 `cache-targets: false` below) — so `msrv.yml`'s `verify` and `bench.yml`'s
-`bench` entries are each orphaned once and run cold once under this PR, the
+`bench` entries are each orphaned once and run cold once under SMA-618 PR 1, the
 same cost as `audit` and `deny`.
 
 **A second `fmt` step runs `scripts/check-release-gaps-selftest.sh` (SMA-745).** The self-test runs `scripts/check-release-gaps.sh` with fake `curl` and `gh` commands. It also checks that `release-plz.yml` keeps `permission-workflows: write`, `environment: release`, `id: release` and the gap report step. No PR runs `release-plz.yml`. These checks are the only protection before the merge.
@@ -371,7 +372,7 @@ gh api repos/SMK1085/paigasus-helikon/actions/caches --paginate \
 Live on 2026-09-06, mid-way through this work, the repository measured **10.08
 GiB across 7 entries** — still over the 10 GB limit, because the stale
 PR-scoped entries from before this fix had not yet aged out and `main`'s own
-15-entry footprint (Cause 2, above) is untouched by this PR.
+15-entry footprint (Cause 2, above) was not changed by SMA-618 PR 1.
 
 **One workflow deletes entries, but only replaced ones.** `cache-prune.yml`
 (SMA-1027) deletes replaced entries of `main`. See "Growth at each release"
@@ -404,7 +405,7 @@ other refs.
 **Cause.** `rust-cache` puts a hash of `Cargo.lock`, without the workspace
 members, into the key. A release updates third-party crates, so the key changes.
 The restore step then finds no exact match and restores an older entry with the
-same toolchain hash. It removes only artifacts that are older than one week. The
+same environment hash. It removes only artifacts that are older than one week. The
 save step keeps each artifact whose crate name is in the dependency graph, and it
 does not compare versions. Thus the new entry holds the old and the new builds of
 a crate.
@@ -490,7 +491,9 @@ GITHUB_REPOSITORY=SMK1085/paigasus-helikon bash scripts/prune-actions-cache.sh -
 ```
 
 A dry run on a list with `v1-` keys puts the stable and 1.95 legs in one group,
-because those keys have no toolchain part. This is correct for that list.
+because those keys have no toolchain part. The rule then shows the older
+of these entries as a deletion. This is expected, because no `v2` job reads a
+`v1-` entry.
 
 **The `workflow_run` trigger is not tested before the merge.** If the workflow
 does not start after a `ci` run on `main`, use a last job in `ci.yml` instead.
@@ -504,7 +507,7 @@ That job needs `needs:` on the jobs that save a cache, a condition for a `push` 
   such as `sessions-it`. The effect is one cold start of a short job.
 - If a person runs an old `main` run again, its entry can become the newest one.
   The effect is one cold run.
-- `doc-coverage` and the 1.95 legs also hash the stable toolchain of the runner
+- `doc-coverage` and the Windows 1.95 leg also hash the stable toolchain of the runner
   image. If GitHub uses two image versions at the same time, one replaces the
   entry of the other. The effect is some cold runs. To keep both would cost about
   1.8 GiB.

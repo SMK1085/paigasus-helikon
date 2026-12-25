@@ -269,13 +269,12 @@ bash scripts/apply-repo-config-selftest.sh           # the repo config script st
 
 The Markdown gate needs Node (>= 22). `check-doc-coverage.sh`,
 `check-breaking-cascade.sh`, `check-breaking-cascade-selftest.sh`,
-`check-release-gaps-selftest.sh` and `prune-actions-cache-selftest.sh` need `jq`.
-Everything else in that list needs only the Rust
-toolchain — except `check-doc-coverage.sh` and `check-cargo-profile-env-sync.sh`,
-which both use `mapfile` and so need bash >= 4.0. macOS ships bash 3.2, on which
-they fail with `mapfile: command not found`; `brew install bash` alongside the
-Rust toolchain is the fix.
-`apply-repo-config-selftest.sh` also needs `jq`.
+`check-release-gaps-selftest.sh`, `prune-actions-cache-selftest.sh` and
+`apply-repo-config-selftest.sh` need `jq`.
+`check-doc-coverage.sh`, `check-cargo-profile-env-sync.sh` and its self-test use
+`mapfile`, so they need bash >= 4.0. macOS ships bash 3.2, on which they fail with
+`mapfile: command not found`. Use `brew install bash` to correct this. All other
+items in that list need only the Rust toolchain.
 `markdownlint-cli2` is pinned exactly in `package-lock.json` and is
 **not** tracked by Dependabot — bumping it is a deliberate act, like
 `NIGHTLY_TOOLCHAIN`. `npx markdownlint-cli2 --fix` resolves most findings
