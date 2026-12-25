@@ -198,8 +198,9 @@ struct State {
     /// flag.
     main: bool,
     /// True after an operand of `env` (an assignment, or a word that has only `_`
-    /// characters, which can be one) or of `timeout` (the duration). GNU getopt in these wrappers stops at the first operand, so
-    /// a word that starts with `-` can then be the program.
+    /// characters, which can be one) or of `timeout` (the duration). GNU getopt in
+    /// these wrappers stops at the first operand, so a word that starts with `-`
+    /// can then be the program.
     operand: bool,
     /// True when only the exact split of a value gives this state. Such a state
     /// is not main, and it never changes another state. So the readings of the

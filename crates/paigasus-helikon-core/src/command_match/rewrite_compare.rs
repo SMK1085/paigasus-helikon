@@ -95,6 +95,12 @@ fn faults(old: &Results, new: &Results) -> Vec<&'static str> {
     if old.allowed.is_none() && new.allowed.is_some() {
         faults.push("the allow check reads a line that it refused");
     }
+    if let (Some(old), Some(new)) = (&old.allowed, &new.allowed) {
+        // An allow list needs each program, so a lost one could permit the line.
+        if !old.iter().all(|program| new.contains(program)) {
+            faults.push("a program of the allow check is lost");
+        }
+    }
     // The spec accepts a new match when the old list was empty, as for `>&-ls`.
     let was_empty = old.allowed.as_ref().is_some_and(Vec::is_empty);
     if new.allow_rule().is_some() && !was_empty && old.allow_rule() != new.allow_rule() {
@@ -144,37 +150,61 @@ fn generated_lines() -> Vec<String> {
     lines
 }
 
+/// The numbers of lines that show that the check does work.
+#[derive(Default)]
+struct Counts {
+    /// The lines with a new name.
+    new_name: usize,
+    /// The lines for which the result of a guard changes.
+    changed_guard: usize,
+    /// The lines that the allow check reads with the rewritten texts.
+    allowed: usize,
+}
+
 #[test]
 fn the_rewrite_only_adds() {
     let lines = generated_lines();
     // `without_rewrite` applies to one thread, so each thread compares its lines
-    // itself. It gives the faults and the number of lines with a new name.
+    // itself. It gives the faults and the numbers of lines.
     let compare = |lines: &[String]| {
         let destructive = GuardRule::destructive_defaults();
-        let (mut wrong, mut with_new_name) = (Vec::new(), 0);
+        let (mut wrong, mut counts) = (Vec::new(), Counts::default());
         for line in lines {
             let args = json!({ "command": line });
             let old = without_rewrite(|| Results::of(line, &args, &destructive));
             let new = Results::of(line, &args, &destructive);
             wrong.extend(faults(&old, &new).into_iter().map(|f| (f, line.clone())));
-            with_new_name += usize::from(!new.names.is_subset(&old.names));
+            counts.new_name += usize::from(!new.names.is_subset(&old.names));
+            counts.changed_guard += usize::from(old.guards != new.guards);
+            counts.allowed += usize::from(new.allowed.is_some());
         }
-        (wrong, with_new_name)
+        (wrong, counts)
     };
     let threads = thread::available_parallelism().map_or(1, usize::from);
-    let (mut wrong, mut with_new_name) = (Vec::new(), 0);
+    let (mut wrong, mut total) = (Vec::new(), Counts::default());
     thread::scope(|scope| {
         let parts: Vec<_> = lines
             .chunks(lines.len().div_ceil(threads))
             .map(|part| scope.spawn(move || compare(part)))
             .collect();
         for part in parts {
-            let (faults, new_names) = part.join().unwrap();
+            let (faults, counts) = part.join().unwrap();
             wrong.extend(faults);
-            with_new_name += new_names;
+            total.new_name += counts.new_name;
+            total.changed_guard += counts.changed_guard;
+            total.allowed += counts.allowed;
         }
     });
-    println!("{} lines, {with_new_name} with a new name", lines.len());
+    let Counts {
+        new_name,
+        changed_guard,
+        allowed,
+    } = total;
+    println!(
+        "{} lines, {new_name} with a new name, {changed_guard} with a changed guard result, \
+         {allowed} that the allow check reads",
+        lines.len()
+    );
     assert!(
         wrong.is_empty(),
         "{} faults, the first are: {:#?}",
@@ -182,8 +212,10 @@ fn the_rewrite_only_adds() {
         &wrong[..wrong.len().min(20)]
     );
     assert!(lines.len() > 1_000, "{} lines", lines.len());
+    assert!(new_name >= 100, "{new_name} lines with a new name");
     assert!(
-        with_new_name >= 100,
-        "{with_new_name} lines with a new name"
+        changed_guard >= 100,
+        "{changed_guard} lines with a changed guard result"
     );
+    assert!(allowed >= 100, "{allowed} lines that the allow check reads");
 }

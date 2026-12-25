@@ -84,6 +84,9 @@ struct Level {
     replaced: bool,
     /// The level has a here-document. Its end is not sure, so its text stays.
     keep: bool,
+    /// The level is a subscript that read a `<<`. When the guess fails, the `<<`
+    /// is a here-document of the level below.
+    guessed_here: bool,
     /// The level is a string, or a string is open between it and the nearest
     /// command level. Then a `'` is an ordinary character.
     in_string: bool,
@@ -146,6 +149,7 @@ impl<'a> Scanner<'a> {
                 first_edit: 0,
                 replaced: false,
                 keep: false,
+                guessed_here: false,
                 in_string: false,
                 outer_here: None,
             },
@@ -473,18 +477,27 @@ impl<'a> Scanner<'a> {
             self.go_to(at + 1, Place::Target);
             return;
         }
-        if self.top.kind == Kind::Command {
-            self.top.keep = true;
-            if !self.outer.is_empty() {
-                self.here = Some(self.outer.len());
-            }
-        }
+        self.mark_here();
         self.go_to(after, Place::Target);
         if c == Some(b'-') {
             if matches!(self.peek(at + 1).1, Some(b' ' | b'\t')) {
                 self.edit(at, at + 1, "");
             }
             self.i = at + 1;
+        }
+    }
+
+    /// Mark that the top level read a `<<`.
+    fn mark_here(&mut self) {
+        match self.top.kind {
+            Kind::Command => {
+                self.top.keep = true;
+                if !self.outer.is_empty() {
+                    self.here = Some(self.outer.len());
+                }
+            }
+            Kind::Subscript(_) => self.top.guessed_here = true,
+            _ => {}
         }
     }
 
@@ -554,6 +567,7 @@ impl<'a> Scanner<'a> {
             first_edit: self.edits.len(),
             replaced: false,
             keep: false,
+            guessed_here: false,
             in_string,
             outer_here: self.here,
         };
@@ -571,13 +585,17 @@ impl<'a> Scanner<'a> {
         self.top.replaced = true;
     }
 
-    /// Remove the top level from the stack and give its mark to the level below.
+    /// Remove the top level from the stack and give its marks to the level below.
     /// Its edits stay. Gives `None` for the line itself, which stays open.
     fn pop(&mut self) -> Option<Level> {
         let mut below = self.outer.pop()?;
         below.keep |= self.top.keep;
         self.here = self.top.outer_here;
-        Some(std::mem::replace(&mut self.top, below))
+        let level = std::mem::replace(&mut self.top, below);
+        if level.guessed_here {
+            self.mark_here();
+        }
+        Some(level)
     }
 
     /// Close the level with `outer` levels around it, and all that is open in it.
@@ -596,6 +614,13 @@ impl<'a> Scanner<'a> {
     /// Close the top level at its closer, which is the next byte.
     fn close(&mut self) {
         let end = self.i + 1;
+        if matches!(
+            self.top.kind,
+            Kind::Subscript(Subscript::Assignment | Subscript::Descriptor)
+        ) {
+            // The guess has its `]`, so each `<<` in it is a shift.
+            self.top.guessed_here = false;
+        }
         let Some(level) = self.pop() else { return };
         let is_subshell = level.kind == Kind::Command && !level.replaced;
         let place = if is_subshell {
@@ -682,18 +707,32 @@ mod tests {
     use super::super::linear_time::assert_linear;
     use super::*;
 
+    /// The modes to check for `text`. Without a `#`, each mode gives the same
+    /// result.
+    fn modes(text: &str) -> &'static [Comments] {
+        if text.contains('#') {
+            &[Comments::Read]
+        } else {
+            &[Comments::Read, Comments::Ignore, Comments::Remove]
+        }
+    }
+
     /// Check each text and its result.
     fn changed(rows: &[(&str, &str)]) {
         for (text, expected) in rows {
-            assert_eq!(rewrite(text, Comments::Read), *expected, "{text:?}");
+            for &mode in modes(text) {
+                assert_eq!(rewrite(text, mode), *expected, "{text:?}");
+            }
         }
     }
 
     /// Check that each text gives no edit.
     fn same(texts: &[&str]) {
         for text in texts {
-            let got = rewrite(text, Comments::Read);
-            assert!(matches!(got, Cow::Borrowed(_)), "{text:?} gives {got:?}");
+            for &mode in modes(text) {
+                let got = rewrite(text, mode);
+                assert!(matches!(got, Cow::Borrowed(_)), "{text:?} gives {got:?}");
+            }
         }
     }
 
@@ -937,6 +976,33 @@ mod tests {
         same(&["cat <<E\n'a\n) <&0 b' c"]);
     }
 
+    /// A `<<` in a guess that fails is a here-document of the level below.
+    #[test]
+    fn here_document_in_a_subscript_guess() {
+        same(&[
+            "M=$(tr a[ b <<E\n1) y\nE\n) z",
+            "M=$(tr {a[ b <<E\n1) y\nE\n) z",
+            "M=$(tr a[(b[ <<E\n1) y\nE\n) z",
+            // The inner bracket closes, but the guess fails.
+            "M=$(tr a[(b <<E)\n1) y\nE\n) z",
+        ]);
+        changed(&[
+            // The `)` at the start of a line closes the level below.
+            (
+                "echo \"$(tr a[ b <<'E'\ndon't\nE\n)\"; <&0 c",
+                "echo \"$(tr a[ b <<'E'\ndon't\nE\n)\"; < 0 c",
+            ),
+            // The end of the level below ends the guess.
+            ("X=`tr a[ <<E` <&0 c", "X=`tr a[ <<E` < 0 c"),
+            // Level 0 has no closer.
+            ("tr a[ <<E\n) <&0 c", "tr a[ <<E\n) < 0 c"),
+            // With its `]`, it is a shift.
+            ("a[1<<2]=x c", "a=x c"),
+            ("a[(1<<2)]=x c", "a=x c"),
+            ("X=$(a[1<<2]=x c) d", "X=_ d"),
+        ]);
+    }
+
     #[test]
     fn brackets_in_a_subscript() {
         changed(&[
@@ -1033,6 +1099,8 @@ mod tests {
             lines.push("$(<<a ".to_owned() + &"(".repeat(n) + &"\n)".repeat(n));
             lines.push("$(<<a `".to_owned() + &"\n)".repeat(n));
             lines.push(("$(<<a ".to_owned() + &"(".repeat(8) + "\n)").repeat(n));
+            lines.push("`".to_owned() + &"$(".repeat(n) + "`");
+            lines.push("$(a[ <<b\n".repeat(n) + &"\n)".repeat(n));
             lines.push("a[(".repeat(n));
             lines.push("a[".to_owned() + &"(".repeat(n) + &"]".repeat(n));
             lines
