@@ -8,8 +8,9 @@
 //! a shell.
 //!
 //! The scan reads the line once, from left to right, with a stack of open levels.
-//! It does not search for the end of a level, and it does not walk over the stack.
-//! So the time is linear in the length of the line.
+//! It does not search for the end of a level. A character can close more than one
+//! level, but each level is popped at most once. So the time is linear in the length
+//! of the line.
 
 #![cfg_attr(not(test), allow(dead_code))]
 
@@ -68,7 +69,7 @@ enum Subscript {
     Assignment,
     /// `{NAME[…]`, which can be a named descriptor.
     Descriptor,
-    /// A `[` in a subscript.
+    /// A `[` or a `(` in a subscript.
     Nested,
 }
 
@@ -88,6 +89,8 @@ struct Level {
     /// The level is a string, or a string is open between it and the nearest
     /// command level. Then a `'` is an ordinary character.
     in_string: bool,
+    /// The value of [`Scanner::here`] when the level opened.
+    outer_here: Option<usize>,
 }
 
 /// The place of the scan in a word.
@@ -121,6 +124,11 @@ struct Scanner<'a> {
     /// The number of levels in `outer` when the open backtick level opened. There
     /// is at most one such level, because the next backtick always closes it.
     backtick: Option<usize>,
+    /// The number of levels in `outer` when the innermost open level that read a
+    /// `<<` itself was the top level. It is never the line itself.
+    here: Option<usize>,
+    /// Only blanks are between the start of the line of text and `i`.
+    line_start: bool,
     place: Place,
     hidden: Hidden,
 }
@@ -141,8 +149,11 @@ impl<'a> Scanner<'a> {
                 replaced: false,
                 keep: false,
                 in_string: false,
+                outer_here: None,
             },
             backtick: None,
+            here: None,
+            line_start: true,
             place: Place::Start,
             hidden: Hidden::No,
         }
@@ -150,8 +161,10 @@ impl<'a> Scanner<'a> {
 
     fn scan(mut self) -> Vec<Edit> {
         while let Some(&c) = self.bytes.get(self.i) {
-            if c == b'`' && self.backtick.is_some() {
-                self.close_backtick();
+            let line_start = self.line_start;
+            self.track_line_start(c);
+            if let Some(outer) = self.level_to_close(c, line_start) {
+                self.close_with_inner(outer);
             } else if self.hidden != Hidden::No {
                 self.read_hidden(c);
             } else if c == b'\\' {
@@ -165,6 +178,30 @@ impl<'a> Scanner<'a> {
             }
         }
         self.edits
+    }
+
+    /// The number of levels around the level that `c` closes with all that is open
+    /// in it. `line_start` tells that only blanks are before `c` on its line.
+    fn level_to_close(&self, c: u8, line_start: bool) -> Option<usize> {
+        match c {
+            b'`' => self.backtick,
+            // The level must be in the open backticks, when there are any.
+            b')' if line_start => self.here.filter(|&here| Some(here) > self.backtick),
+            _ => None,
+        }
+    }
+
+    /// Set `line_start` for the byte after `c`, the next byte. A `\` and a newline
+    /// change nothing, also in single quotes and in a comment.
+    fn track_line_start(&mut self, c: u8) {
+        let is_continued = match c {
+            b'\\' => self.bytes.get(self.i + 1) == Some(&b'\n'),
+            b'\n' => self.hidden != Hidden::No && self.bytes[..self.i].ends_with(b"\\"),
+            _ => false,
+        };
+        if !is_continued && !matches!(c, b' ' | b'\t') {
+            self.line_start = c == b'\n';
+        }
     }
 
     /// The first index from `from` that is not a `\` and a newline, and its byte.
@@ -256,7 +293,7 @@ impl<'a> Scanner<'a> {
     fn read_unquoted(&mut self, c: u8) {
         let next = self.i + 1;
         if matches!(self.top.kind, Kind::Subscript(_))
-            && matches!(c, b')' | b'}' | b'\n' | b';' | b'&' | b'|')
+            && matches!(c, b')' | b']' | b'}' | b'\n' | b';' | b'&' | b'|')
         {
             // It was not a subscript. Read `c` again in the level below.
             self.pop();
@@ -332,6 +369,9 @@ impl<'a> Scanner<'a> {
             (Kind::Arithmetic, _) => self.open(Kind::Arithmetic, b']', start, after),
             (Kind::Subscript(_), b'[') => {
                 self.open(Kind::Subscript(Subscript::Nested), b']', start, after);
+            }
+            (Kind::Subscript(_), _) => {
+                self.open(Kind::Subscript(Subscript::Nested), b')', start, after);
             }
             (_, b'(') => self.go_to(after, Place::Start),
             _ => self.go_to(after, Place::Word),
@@ -437,6 +477,9 @@ impl<'a> Scanner<'a> {
         }
         if self.top.kind == Kind::Command {
             self.top.keep = true;
+            if !self.outer.is_empty() {
+                self.here = Some(self.outer.len());
+            }
         }
         self.go_to(after, Place::Target);
         if c == Some(b'-') {
@@ -514,6 +557,7 @@ impl<'a> Scanner<'a> {
             replaced: false,
             keep: false,
             in_string,
+            outer_here: self.here,
         };
         self.outer.push(std::mem::replace(&mut self.top, level));
         let place = match kind {
@@ -534,15 +578,18 @@ impl<'a> Scanner<'a> {
     fn pop(&mut self) -> Option<Level> {
         let mut below = self.outer.pop()?;
         below.keep |= self.top.keep;
+        self.here = self.top.outer_here;
         Some(std::mem::replace(&mut self.top, below))
     }
 
-    /// Close the open backtick level at the backtick, with all that is open in it.
-    fn close_backtick(&mut self) {
-        if let Some(outer) = self.backtick.take() {
-            while self.outer.len() > outer {
-                self.pop();
-            }
+    /// Close the level with `outer` levels around it, and all that is open in it.
+    /// Its closer is the next byte.
+    fn close_with_inner(&mut self, outer: usize) {
+        while self.outer.len() > outer {
+            self.pop();
+        }
+        if self.backtick == Some(outer) {
+            self.backtick = None;
         }
         self.hidden = Hidden::No;
         self.close();
@@ -779,6 +826,80 @@ mod tests {
         same(&[">a[1 2]=f x", ">X+=1 x", "a[1;b]=y x"]);
     }
 
+    /// The text of a here-document can have an open quote or bracket. The `)` at
+    /// the start of a line still closes the substitution.
+    #[test]
+    fn here_document_in_a_quoted_substitution() {
+        for text in [
+            "${ a", "sad :(", "don't", "# it's", "text", "a \"b", "a[(", "`",
+        ] {
+            for end in [")", "  )", "\t)", "\\\n)"] {
+                let line = format!("echo \"$(cat <<'E'\n{text}\nE\n{end}\"; <&0 c");
+                let expected = format!("echo \"$(cat <<'E'\n{text}\nE\n{end}\"; < 0 c");
+                if text == "`" {
+                    // The open backtick level is in the substitution. It stays open.
+                    same(&[line.as_str()]);
+                } else {
+                    changed(&[(line.as_str(), expected.as_str())]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn closer_at_the_start_of_a_line() {
+        changed(&[
+            // Two levels with a here-document.
+            (
+                "echo \"$(cat <<A\n$(cat <<B\ndon't\nB\n)\nsad :(\nA\n)\"; <&0 c",
+                "echo \"$(cat <<A\n$(cat <<B\ndon't\nB\n)\nsad :(\nA\n)\"; < 0 c",
+            ),
+            // The outer level gets only the mark, so its `'` still hides a `)`.
+            (
+                "X=$( (cat <<E\ny\nE\n) 'a\n)' b) <&0 c",
+                "X=$( (cat <<E\ny\nE\n) 'a\n)' b) < 0 c",
+            ),
+            // All in backticks.
+            (
+                "X=`echo \"$(cat <<E\ndon't\nE\n)\"; <&0 c` <&0 d",
+                "X=`echo \"$(cat <<E\ndon't\nE\n)\"; < 0 c` < 0 d",
+            ),
+            // The level is outside the backticks, or it is the backtick level.
+            ("$(cat <<E\n`a\n)` b\n) <&0 c", "$(cat <<E\n_ b\n) < 0 c"),
+            ("`cat <<E\n)\nE\n` <&0 c", "`cat <<E\n)\nE\n` < 0 c"),
+            // The backtick closed the level.
+            (
+                "X=(`$(cat <<E` 'b\n)' c) <&0 d",
+                "X=(`$(cat <<E` 'b\n)' c) < 0 d",
+            ),
+            // A `\` and a newline do not start a line.
+            (
+                "$(cat <<E\nE\necho 'a\\\n)' b) <&0 c",
+                "$(cat <<E\nE\necho 'a\\\n)' b) < 0 c",
+            ),
+            // No here-document.
+            ("X=$(a\n) c", "X=_ c"),
+            ("X=$(a 'b\n)' c) d", "X=_ d"),
+            ("X=(a\nb\n) c", "X=_ c"),
+        ]);
+        // Level 0 has no closer.
+        same(&["cat <<E\n'a\n) <&0 b' c"]);
+    }
+
+    #[test]
+    fn brackets_in_a_subscript() {
+        changed(&[
+            ("a[(1 + 1)]=x c", "a=x c"),
+            ("a[((1+1)*2)]=x c", "a=x c"),
+            ("a[(b[0])]+=x c", "a=x c"),
+            ("{a[(1)]}<f x", "<f x"),
+            ("echo a[(; <&0 c", "echo a[(; < 0 c"),
+            ("a[(1]=x c", "a=x c"),
+        ]);
+        // The `(` has its own `)`, so nothing closes the `$(`.
+        same(&["$(echo a[() x"]);
+    }
+
     #[test]
     fn comment_modes() {
         let line = "echo # <&0 x\n<&0 y";
@@ -856,6 +977,13 @@ mod tests {
             lines.push("$(".repeat(n) + &"`x` ".repeat(n));
             lines.push("$(".repeat(n) + &")".repeat(n));
             lines.push("\"${x:-".repeat(n) + &"'".repeat(n));
+            lines.push("\"$(<<a '\n".repeat(n));
+            lines.push("\"$(<<a ".repeat(n) + &"\n)".repeat(n));
+            lines.push("$(<<a ".to_owned() + &"(".repeat(n) + &"\n)".repeat(n));
+            lines.push("$(<<a `".to_owned() + &"\n)".repeat(n));
+            lines.push(("$(<<a ".to_owned() + &"(".repeat(8) + "\n)").repeat(n));
+            lines.push("a[(".repeat(n));
+            lines.push("a[".to_owned() + &"(".repeat(n) + &"]".repeat(n));
             lines
         };
         for mode in [Comments::Read, Comments::Ignore, Comments::Remove] {
