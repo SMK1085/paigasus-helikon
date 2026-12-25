@@ -93,6 +93,8 @@ These limits stay, and the book names those that it does not name today. No issu
 - **A shift in `((…))` in a substitution**: `X=$( ((y = 1 << 2)); echo b) rm x`. The scan cannot know this
   from a here-document in two subshells.
 - **A substitution that gives nothing, as the first word**: `$(echo) rm x` runs `rm`.
+- **Quotes of `cmd.exe`.** The parser reads `'` and `\"` as `sh` does on each platform. So on Windows
+  `echo it's & sudo id` and `echo \" & sudo id` hide the second command. It is a miss today too.
 - **Windows names for deny rules and the destructive guards.** They compare exact names on
   each platform, so a rule for `rm` does not match `/bin/rm` or `rm.exe`, and
   `bash.exe -c 'rm x'` is not followed. To change that is a change of the rule contract.
@@ -241,8 +243,10 @@ would lose that match, and the issue forbids that.
 - On Windows, `cmd.exe` does not read `\` as an escape. So `runs_at` at depth 0 also reads the
   line with each `\` outside double quotes written as `/`. Outside quotes, a `"` after a `\` opens a
   string, and in a string `\"` does not end it. `C:\Windows\System32\sudo.exe id` is then
-  `C:/Windows/System32/sudo.exe id`. The first reading stays. Text in quotes does not change,
+  `C:/Windows/System32/sudo.exe id`. The first reading stays. Text in double quotes does not change,
   because `bash.exe` reads its payload with `\` as an escape. A payload is not read in this second way.
+  In `cmd.exe` a `'` is an ordinary character, so a `\` in single quotes changes too. The guard then asks for
+  `bash.exe -c 'C:\sudo.exe id'` without need, and that is accepted.
 
 ### Changed results
 
