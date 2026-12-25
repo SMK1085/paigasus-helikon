@@ -1,0 +1,21 @@
+Verify that the hooks are still working after the entire update
+
+---
+
+/login
+
+---
+
+yes
+
+---
+
+okay then update the docs
+
+---
+
+do a small PR
+
+---
+
+no dicard everything
