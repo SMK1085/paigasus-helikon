@@ -9,12 +9,13 @@
 # entry share it only while they declare byte-identical values for all of them.
 #
 # Drift fails nothing on its own: the keys simply diverge, an extra
-# multi-gigabyte entry appears, the repository crosses GitHub's fixed and
-# un-raisable 10 GB cache limit, LRU eviction resumes, and CI legs start running
+# multi-gigabyte entry appears, the repository crosses GitHub's 10 GB cache
+# limit (the default, enforced at 10 GiB; SMA-618 chose not to pay to raise
+# it), LRU eviction resumes, and CI legs start running
 # cold on a random rotation — the exact condition SMA-618 exists to remove,
 # returning silently and with no red gate. This script is the red gate.
 #
-# Two assertions:
+# Assertions on the cargo-visible environment:
 #
 #   1. Every workflow containing a `Swatinem/rust-cache` step declares an
 #      identical set of *workflow-level* `env:` entries whose names match the
@@ -24,6 +25,19 @@
 #      the cache step runs; step-level env on a *different* step is not, which
 #      is why RUSTDOCFLAGS on ci.yml's `docs` job (set on the `cargo doc` step,
 #      which runs after the cache step) is legitimate and is not flagged.
+#
+# Assertions on the form of each rust-cache site (SMA-1027):
+#
+#   3. Each shared-key has at most one site that can save, and all its sites
+#      declare the same cache-targets and cache-directories.
+#   4. Each save-if is the `main` expression or a literal `false`. A step
+#      without save-if saves entries for pull requests.
+#   5. A step that can save and that caches `target` has `id: rust-cache`, and
+#      the next step of its job has the exact `if:`, `shell:` and `run:` text of
+#      the clean-build step. rust-cache keeps artifacts by crate name. Thus,
+#      without this step, `main` saves old builds again after a partial match.
+#   6. All sites declare the same prefix-key. With two prefixes, a reader never
+#      finds the entry of its writer.
 #
 # Known limitation, accepted for the same reason check-advisory-ignore-sync.sh
 # accepts its own: this is a line-oriented parser, not a YAML parser. It depends
@@ -129,26 +143,57 @@ cache_step_env() {
 }
 
 # Emit one TSV row per rust-cache step: shared-key, save-if, cache-targets,
-# cache-directories. Empty fields become "-". Same whole-block buffering as
+# cache-directories, id, prefix-key, then the if:, shell: and run: of the next
+# step in the same job. Empty fields become "-". Same whole-block buffering as
 # cache_step_env, and for the same reason: YAML mapping keys are unordered.
+#
+# The row of a cache step is held until the next step block ends. A line that is
+# indented less than six ends the job, and thus ends the search (SMA-1027).
+# Comment lines are skipped first, so that a comment is not a step, a key, or
+# the end of a job.
 cache_step_inputs() {
   awk -v OFS='\t' '
     function indent(s,   n) { n = 0; while (substr(s, n + 1, 1) == " ") n++; return n }
     function val(line,   v) { sub(/^[^:]*:[[:space:]]*/, "", line); gsub(/^["\x27]|["\x27]$/, "", line); return line }
-    function flush() {
-      if (has_cache) {
-        print (sk == "" ? "-" : sk), (si == "" ? "-" : si), (ct == "" ? "-" : ct), (cd == "" ? "-" : cd), FILENAME
-      }
-      has_cache = 0; sk = ""; si = ""; ct = ""; cd = ""
+    # The exact text after "key: ". val() would remove the last quote of an if:.
+    function raw(line) { sub(/^[^:]*: /, "", line); return line }
+    function field(v) { return v == "" ? "-" : v }
+    function emit(nif, nsh, nrun) {
+      if (held != "") print held, field(nif), field(nsh), field(nrun), FILENAME
+      held = ""
     }
+    # End the current step block.
+    function flush() {
+      if (instep) {
+        emit(sif, ssh, srun)
+        if (has_cache) {
+          held = field(sk) OFS field(si) OFS field(ct) OFS field(cd) OFS field(id) OFS field(pk)
+        }
+      }
+      instep = 0; has_cache = 0
+      sk = ""; si = ""; ct = ""; cd = ""; id = ""; pk = ""; sif = ""; ssh = ""; srun = ""
+    }
+    /^[[:space:]]*#/ { next }
+    /^[[:space:]]*$/ { next }
+    indent($0) < 6 { flush(); emit(); next }
     /^      - / { flush(); instep = 1 }
-    instep && $0 !~ /^[[:space:]]*$/ && indent($0) < 6 && $0 !~ /^      - / { flush(); instep = 0 }
-    instep && /Swatinem\/rust-cache@/ { has_cache = 1 }
-    instep && /^ *shared-key:/        { sk = val($0) }
-    instep && /^ *save-if:/           { si = val($0) }
-    instep && /^ *cache-targets:/     { ct = val($0) }
-    instep && /^ *cache-directories:/ { cd = val($0) }
-    END { flush() }
+    !instep { next }
+    {
+      # Give the first key of a step the same indent as its other keys.
+      line = $0
+      sub(/^      - /, "        ", line)
+    }
+    line ~ /Swatinem\/rust-cache@/      { has_cache = 1 }
+    line ~ /^ *shared-key:/             { sk = val(line) }
+    line ~ /^ *save-if:/                { si = val(line) }
+    line ~ /^ *cache-targets:/          { ct = val(line) }
+    line ~ /^ *cache-directories:/      { cd = val(line) }
+    line ~ /^ *prefix-key:/             { pk = val(line) }
+    line ~ /^        id:/               { id = val(line) }
+    line ~ /^        if:/               { sif = raw(line) }
+    line ~ /^        shell:/            { ssh = raw(line) }
+    line ~ /^        run:/              { srun = raw(line) }
+    END { flush(); emit() }
   ' "$1" || true
 }
 
@@ -219,20 +264,50 @@ for f in "${cached[@]}"; do
   done < <(cache_step_env "${f}")
 done
 
+# --- assertions 4 to 6: the form of each rust-cache site ------------------
+# The expected texts of the save-if value and the clean-build step (SMA-1027).
+main_save_if="\${{ github.ref == 'refs/heads/main' }}"
+clean_if="github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'"
+clean_shell="bash"
+clean_run="rm -rf target"
+
+declare -a sk_rows=()
+prefix_first=""
+prefix_first_file=""
+for f in "${cached[@]}"; do
+  name="$(basename "${f}")"
+  while IFS=$'\t' read -r sk si ct cd id pk next_if next_shell next_run _; do
+    [[ -n "${sk:-}" ]] || continue
+
+    if [[ "${si}" != "false" && "${si}" != "${main_save_if}" ]]; then
+      problems+=("${name}: save-if must be ${main_save_if} or false, but it is '${si}'")
+    fi
+
+    if [[ "${si}" != "false" && "${ct}" != "false" ]]; then
+      if [[ "${id}" != "rust-cache" || "${next_if}" != "${clean_if}" ||
+            "${next_shell}" != "${clean_shell}" || "${next_run}" != "${clean_run}" ]]; then
+        problems+=("${name}: a rust-cache step that saves target needs 'id: rust-cache' and must be followed by the clean-build step (if: ${clean_if}; shell: ${clean_shell}; run: ${clean_run})")
+      fi
+    fi
+
+    if [[ -z "${prefix_first_file}" ]]; then
+      prefix_first="${pk}"
+      prefix_first_file="${name}"
+    elif [[ "${pk}" != "${prefix_first}" ]]; then
+      problems+=("${name}: prefix-key '${pk}' differs from '${prefix_first}' in ${prefix_first_file}; all sites need the same value")
+    fi
+
+    [[ "${sk}" != "-" ]] || continue
+    sk_rows+=("${sk}"$'\t'"${si}"$'\t'"${ct}"$'\t'"${cd}"$'\t'"${name}")
+  done < <(cache_step_inputs "${f}")
+done
+
 # --- assertion 3: one writer, and one path list, per shared-key -----------
 # rust-cache never overwrites an existing key, so a second writer that finishes
 # first can install a thinner cache that is then never replaced. And
 # @actions/cache folds the cached path list into the cache *version*, so two
 # sites sharing a key with different cache-targets/cache-directories silently
 # miss each other rather than sharing.
-declare -a sk_rows=()
-for f in "${cached[@]}"; do
-  while IFS=$'\t' read -r sk si ct cd _; do
-    [[ -n "${sk:-}" && "${sk}" != "-" ]] || continue
-    sk_rows+=("${sk}"$'\t'"${si}"$'\t'"${ct}"$'\t'"${cd}"$'\t'"$(basename "${f}")")
-  done < <(cache_step_inputs "${f}")
-done
-
 if [[ "${#sk_rows[@]}" -gt 0 ]]; then
   while IFS= read -r key; do
     [[ -n "${key}" ]] || continue
@@ -264,14 +339,13 @@ if [[ "${#problems[@]}" == "0" ]]; then
 fi
 
 {
-  echo "error: the cargo-visible environment has drifted between workflows"
+  echo "error: the rust-cache sites are not in the required form"
   echo
   printf '  %s\n' "${problems[@]}"
   echo
-  echo "These variable names are hashed into the rust-cache cache key, so drift"
-  echo "silently splits a shared cache entry in two and pushes the repository"
-  echo "back over GitHub's 10 GB limit. See docs/runbooks/ci-architecture.md"
-  echo "-> Actions cache budget."
+  echo "Such a difference fails nothing else. It can split a shared cache entry,"
+  echo "or make entries grow, until the repository is over GitHub's 10 GB limit."
+  echo "See docs/runbooks/ci-architecture.md -> Actions cache budget."
 } >&2
 
 exit 1
