@@ -22,7 +22,7 @@ that the design found, with no follow-up issues.
 | Copy, later | `rm -rf <&0 /`, `tee <&0 /etc/passwd` | guard miss | all |
 | Copy, later | `bash <&0 -c 'rm -rf /'`, `timeout <&0 5 rm -rf /` | miss | all |
 | Named descriptor | `{fd}<f rm …`, `{fd}>f …`, `{fd}<&0 …`, `{fd}<<<x …`, `{a[0]}<f …` | miss | bash 5.3 |
-| Blank in a target | `<$(echo f) rm …`, `` <`echo f` …``, `<"$(echo "f")" …`, `<&$((0 + 0)) …` | miss | all |
+| Blank in a target | `<$(echo f) rm …`, `` <`echo f` …``, `>"$(echo "a b")" …`, `<&$((0 + 0)) …` | miss | all |
 | Blank in a target | `< <(echo a b) rm …`, `<<<$(echo a b) …` | miss | bash, zsh |
 | Blank in a target | `<${x:-f } rm …` | miss | bash |
 | Blank in an assignment | `X=$(echo a b) rm …`, `X="$(echo "a b")" …`, `X=$((1 + 2)) …` | miss | all |
