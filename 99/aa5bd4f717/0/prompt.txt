@@ -1,0 +1,5 @@
+/feature-pipeline SMA-1027
+
+---
+
+A with both parts
