@@ -465,8 +465,9 @@ has_text "Read the CHANGED lines before you apply."
 
 reset
 echo '[{"id":1,"name":"main-protection-reviews"}]' > "${STUB_DIR}/list.json"
-check_case "a ruleset that is only in the files is a note" 0 \
-  "main-protection-checks: no live ruleset, the script creates it"
+check_case "a ruleset that is only in the files is a changed item" 0 \
+  "main-protection-checks: CHANGED no live ruleset, the script creates it"
+has_text "no undeclared item, 1 changed item(s)."
 
 reset
 edit "${STUB_DIR}/list.json" '. + [{id: 99, name: "extra"}]'

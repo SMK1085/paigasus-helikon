@@ -76,7 +76,7 @@ A different argument, or more than one argument, is an error before any `gh` cal
 1. Preflight and App ID, as today. The App ID must be a number.
 2. Render each ruleset file into a temporary directory. No ruleset file: error.
 3. Get the list of live rulesets with `includes_parents=false` and all pages.
-4. For each file, find the live ruleset with the same name. No match: note that the script will create it.
+4. For each file, find the live ruleset with the same name. No match: a "changed" line says that the script creates it.
    More than one match: error. Else get the live ruleset by ID and compare.
 5. Print all differences of all rulesets. Then stop, or continue with the writes.
 6. The writes send the same rendered files that step 4 compared, and use the IDs from step 4.

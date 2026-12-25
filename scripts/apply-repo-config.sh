@@ -150,7 +150,8 @@ for rendered in "$tmp_dir/rendered"/*.json; do
     if [ "$matches" -gt 1 ]; then
         die "more than one live ruleset has the name '$name'"
     elif [ "$matches" -eq 0 ]; then
-        echo "$name: no live ruleset, the script creates it"
+        printf 'CHANGED\t%s: CHANGED no live ruleset, the script creates it\n' "$name" \
+            >> "$tmp_dir/differences"
         continue
     fi
     existing_id="$(cat "$tmp_dir/ids/$base")"
