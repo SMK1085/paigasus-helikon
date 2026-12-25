@@ -40,6 +40,7 @@ bash scripts/check-book-sync.sh                      # the mdBook matches the wo
 bash scripts/check-book-sync-selftest.sh             # the book check still fails on each drift form (fmt runs it)
 bash scripts/check-msrv-sync.sh                      # the ci.yml MSRV legs match rust-version (fmt runs it)
 bash scripts/check-msrv-sync-selftest.sh             # the MSRV sync check still fails on bad input (fmt runs it)
+bash scripts/apply-repo-config-selftest.sh           # the repo config script still stops before an unsafe write (fmt runs it)
 ```
 
 The full list lives in `CONTRIBUTING.md` (single source of truth for contributor policies).

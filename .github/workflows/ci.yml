@@ -98,6 +98,10 @@ jobs:
       # SMA-849: the MSRV legs of `test` must use the declared `rust-version`.
       - name: Check that the MSRV legs match rust-version
         run: bash scripts/check-msrv-sync.sh
+      # SMA-1026: this self-test proves that the repo config script stops before
+      # a write can remove a live ruleset item. It does not connect to GitHub.
+      - name: Self-test the repo config script
+        run: bash scripts/apply-repo-config-selftest.sh
 
   clippy:
     runs-on: ubuntu-latest

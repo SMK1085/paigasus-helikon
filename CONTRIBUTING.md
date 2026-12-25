@@ -263,6 +263,7 @@ bash scripts/check-book-sync.sh                      # the mdBook matches the wo
 bash scripts/check-book-sync-selftest.sh             # the book check still fails on each drift form (fmt runs it)
 bash scripts/check-msrv-sync.sh                      # the ci.yml MSRV legs match rust-version (fmt runs it)
 bash scripts/check-msrv-sync-selftest.sh             # the MSRV sync check still fails on bad input (fmt runs it)
+bash scripts/apply-repo-config-selftest.sh           # the repo config script still stops before an unsafe write (fmt runs it)
 ```
 
 The Markdown gate needs Node (>= 22); everything else in that list needs only the
@@ -270,6 +271,7 @@ Rust toolchain — except `check-doc-coverage.sh` and `check-cargo-profile-env-s
 which both use `mapfile` and so need bash >= 4.0. macOS ships bash 3.2, on which
 they fail with `mapfile: command not found`; `brew install bash` alongside the
 Rust toolchain is the fix.
+`apply-repo-config-selftest.sh` also needs `jq`.
 `markdownlint-cli2` is pinned exactly in `package-lock.json` and is
 **not** tracked by Dependabot — bumping it is a deliberate act, like
 `NIGHTLY_TOOLCHAIN`. `npx markdownlint-cli2 --fix` resolves most findings
@@ -342,21 +344,30 @@ Please do not file public issues for vulnerabilities. See [SECURITY.md](./SECURI
 ## Repo configuration
 
 Branch protection, branch-name enforcement, CODEOWNERS, and merge-method
-settings are checked in as JSON + a POSIX `sh` apply script:
+settings are checked in as JSON + a POSIX `sh` apply script. The script uses a
+`jq` program to compare the rulesets:
 
 | File | Purpose |
 | --- | --- |
 | `.github/CODEOWNERS` | Review routing — currently `* @SMK1085`. |
 | `.github/rulesets/main-protection-checks.json` | Required status checks, linear history, no force-push, no deletion. Enforced on admins (no bypass). Required contexts: `fmt`, `clippy`, `test (ubuntu-latest, stable)`, `test (macos-latest, stable)` (required because it is the only gate that compiles and runs the Seatbelt backend), `test (windows-latest, stable)` (required because it is the only gate that exercises the Windows timeout path in `paigasus-helikon-tools` — `cmd /C` process spawning and a `TerminateProcess`-based kill, which unlike the unix path has no process-group semantics and assigns a real exit code; SMA-569), `docs`, `doc-coverage`, `book-build`, `commits`, `pr-title`, `audit`, `deny`, `sessions-it` (required because it is the only gate that runs the Postgres/Redis session backends against live servers), `build-no-default-features` (required because it is the only gate that compiles both `runtime-axum` and `runtime-actix` with `--no-default-features`, catching `openapi`-feature-gating regressions, plus a `cargo tree` assertion that axum does not leak into the `runtime-actix` feature graph), `markdown-lint` (required because it is the only gate that lints the published Markdown surfaces — the mdBook, every crate README, the repo-root docs, and the runbooks — against `.markdownlint-cli2.jsonc`), `verify` (the `msrv` workflow; required because it is the only gate that checks each workspace member on exactly the declared MSRV. A release PR once made that value false; SMA-849). |
-| `.github/rulesets/main-protection-reviews.json` | 1 approval, dismiss stale, CODEOWNERS review, thread resolution. Admin role bypass — solo-maintainer self-merge is intentional and will auto-engage for non-admins once a second human joins. |
+| `.github/rulesets/main-protection-reviews.json` | 1 approval, dismiss stale, CODEOWNERS review, thread resolution. It also requires one more approval for a Copilot pull request without a human collaborator (`require_extra_approval_for_unattributed_changes`). `required_reviewers` is empty. Admin role bypass — solo-maintainer self-merge is intentional and will auto-engage for non-admins once a second human joins. |
 | `.github/rulesets/branch-names.json` | `creation` / `update` / `deletion` blocked on branches not under `refs/heads/feature/**`, `refs/heads/hotfix/**`, `refs/heads/release-plz-**`, `refs/heads/entire/checkpoints/**/*`, or `refs/heads/main`. `release-plz-**` lets release-plz delete its merged release branches; `entire/checkpoints/**/*` lets the Entire pre-push hook sync session checkpoints to `entire/checkpoints/v1` (SMA-780). Other `entire/` branches stay blocked. Use `**/*`, not a trailing `**`, for a branch name with more than one `/` level: GitHub matches with `fnmatch` path rules, and `refs/heads/entire/**` does not match `entire/checkpoints/v1`. Enforces the *prefix* portion of the documented branch-naming convention (full regex isn't enforceable on user-owned repository rulesets — `branch_name_pattern` is org-only). Bypass: dependabot (resolved at apply time) + the maintainer's private release-plz App `paigasusbot` (hardcoded ID — private Apps can't be looked up via the public `/apps/{slug}` endpoint). |
-| `scripts/apply-repo-config.sh` | Idempotent applier. Resolves bot App IDs at apply time and POST/PUTs each ruleset; sets merge methods + squash-commit format via a direct `gh api -X PATCH` call (not `gh repo edit` — its boolean toggles silently drop `=false` and it doesn't expose `--squash-merge-commit-title`). |
+| `scripts/apply-repo-config.sh` | Idempotent applier. Before the first write, it compares each ruleset file with the live ruleset (`scripts/ruleset-drift.jq`). Without `--allow-removals`, it stops if a live ruleset has an item that its file does not declare. Resolves bot App IDs at apply time and POST/PUTs each ruleset; sets merge methods + squash-commit format via a direct `gh api -X PATCH` call (not `gh repo edit` — its boolean toggles silently drop `=false` and it doesn't expose `--squash-merge-commit-title`). |
 
-To re-apply (or replay on a fork) after `gh auth login`:
+To re-apply after `gh auth login`, first compare without a write. Then apply:
 
 ```bash
-sh scripts/apply-repo-config.sh
+sh scripts/apply-repo-config.sh --check   # compare only, no write
+sh scripts/apply-repo-config.sh           # compare, then write
 ```
+
+The script stops before its first write if a live ruleset has an item that its
+file does not declare. To keep the item, declare it in the file. To remove it,
+run the script with `--allow-removals`. See
+`docs/runbooks/ci-architecture.md` → "Repo config drift check (SMA-1026)".
+
+On a fork, first change `REPO` in the script to the name of the fork.
 
 The script also creates the `release` GitHub environment (SMA-745). The
 environment allows deployments from the `main` branch only, and has no
@@ -372,9 +383,9 @@ you delete the repository-level secrets, run `gh secret list --env release`.
 Make sure that it shows all three secrets. See
 `docs/runbooks/release-ascend.md`.
 
-There is no drift-check CI job — divergence is detected by the next maintainer
-running the script, which is acceptable for the current cadence. A
-follow-up can add one if needed.
+There is no drift-check CI job. The next maintainer who runs the script, or
+`--check`, finds a difference. This is sufficient, because the script runs
+rarely. CI runs only the self-test of the script.
 
 ## Releases
 

@@ -196,6 +196,27 @@ To fix a finding, add or remove the item. A renamed heading is also a finding. R
 
 Some lists have no guard. The root `README.md` crate list uses bold short forms that no exact rule matches. The per-provider sections of `model-providers.md` and the runtime table in `runtimes.md` stay unguarded. A new provider or runtime needs its own section, which a reviewer sees.
 
+## Repo config drift check (SMA-1026)
+
+`scripts/apply-repo-config.sh` sends a full `PUT` for each file in `.github/rulesets/`. A `PUT` can remove a live item that the file does not declare. On 2026-12-25, `main-protection-reviews` had two such parameters. Thus the script compares each file with the live ruleset of the same name before its first write. The comparison program is `scripts/ruleset-drift.jq`.
+
+`sh scripts/apply-repo-config.sh --check` compares only and writes nothing. The comparison needs a token with write access to the rulesets, so CI does not run it. The `fmt` job runs `scripts/apply-repo-config-selftest.sh`, which uses a stub `gh` and does not connect to GitHub.
+
+The script prints one line for each difference. `UNDECLARED` is an item that only the live ruleset has, such as a parameter or a rule type. Without a flag, the script then stops and writes nothing. `CHANGED` is each other difference, such as a different value or a required check on one side only. The script prints it and continues, so read these lines before you apply.
+
+**If the script stops because of an `UNDECLARED` item**, do one of these:
+
+1. To keep the item, declare it in the ruleset file in `.github/rulesets/`.
+2. To remove the item, run the script with `--allow-removals`.
+3. If GitHub documents a top-level field as read-only, add it to `server_fields` in `scripts/ruleset-drift.jq`.
+
+**Recovery, if a run removed or changed an item that you need.** Get the earlier state from one of these sources:
+
+- The output that you saved before the run. Before a run that changes a protection, save the output of `gh api repos/{owner}/{repo}/rulesets/{id}` for each ruleset.
+- The ruleset history of GitHub: `gh api repos/{owner}/{repo}/rulesets/{id}/history` lists the versions. `gh api repos/{owner}/{repo}/rulesets/{id}/history/{version_id}` shows one version.
+
+Put the item back into the ruleset file, then run the script again. The ruleset history does not contain the merge settings or the `release` environment.
+
 ## protoc and protox
 
 **The workspace compiles its `.proto` files with `protox`, not with a system `protoc`** (SMA-623). Only two build scripts in the dependency graph compile `.proto` files: `temporalio-protos` (through `tonic-prost-build`) and `prost-wkt-types` (through `prost-build`). The root `Cargo.toml` enables `vendored-protox` on `temporalio-client`. The feature goes through `temporalio-common` to `temporalio-protos`, which also enables it on `prost-wkt-types`. Both build scripts then call `protox::compile` and `skip_protoc_run()`. `temporalio-sdk` and `temporalio-sdk-core` do not forward the feature, so it must stay on `temporalio-client` or `temporalio-common`. SMA-623 measured the change: the generated Rust code is byte-identical to the `protoc` output (the order of the `impl` blocks in `temporalio-common`'s `payload_visitor_impl.rs` changes between any two builds, because that build script iterates a `HashSet`), and the cache cost is about 10.4 MB compressed per cache entry that compiles `runtime-temporal`. The full measurements are in `docs/superpowers/specs/2026-09-25-sma-623-vendored-protox-design.md`.
