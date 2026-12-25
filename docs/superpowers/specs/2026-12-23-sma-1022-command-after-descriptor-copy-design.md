@@ -98,6 +98,8 @@ These limits stay, and the book names those that it does not name today. No issu
 - **A substitution that gives options after a wrapper**: `nice $(echo -5) rm x` runs `rm`. The matcher reads
   `_` as the program. Only `env` is read past it, and there an option that takes the next word as its value
   still hides the command: `env $(echo -u) FOO rm x`. The same applies to `timeout $(echo -s) KILL 5 rm x`.
+- **A continued line between `>` and `!`, with a second `>!` on the line**: zsh reads that `!` as a file, but the scan
+  reads it as a part of the operator. The line is contrived.
 - **Quotes of `cmd.exe`.** The parser reads `'` and `\"` as `sh` does on each platform. So on Windows
   `echo it's & sudo id`, `echo "C:\dir\" & sudo id` and `echo \" & C:\x\sudo.exe id` hide the second
   command. They are a miss today too. The `-c` payload of `bash.exe` in double quotes is also read as `sh` reads it.
@@ -126,8 +128,9 @@ A new module `command_match/redirect_rewrite.rs` has one function:
 
 ```rust
 /// `command` with each form that the parser misreads written in a form that it
-/// reads. Borrows the input when there is nothing to change.
-pub(super) fn rewrite(command: &str, comments: Comments) -> Cow<'_, str>
+/// reads. Borrows the input when there is nothing to change. Also gives `true` when
+/// the scan removed a `!`.
+pub(super) fn rewrite(command: &str, comments: Comments, bang: Bang) -> (Cow<'_, str>, bool)
 ```
 
 It reads the line once, from left to right, with a stack of levels. It collects edits and
