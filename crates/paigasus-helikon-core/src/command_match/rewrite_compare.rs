@@ -1,0 +1,189 @@
+//! The check that the rewritten texts only add names and matches (SMA-1022).
+//!
+//! The check makes lines with the forms that the parser misreads. It compares the
+//! results for each line with the results without the rewritten texts.
+
+use std::collections::BTreeSet;
+use std::thread;
+
+use serde_json::{json, Value};
+
+use super::{
+    command_names, resolve_for_allow_on, runs_privilege_escalation, without_rewrite, Platform,
+    HIDING,
+};
+use crate::permission::GuardRule;
+
+/// Forms that are not in [`HIDING`]: other substitutions, and texts that open a
+/// level and do not close it.
+const MORE_FORMS: &[&str] = &[
+    "$(a b)",
+    "\"$(a \"b\")\"",
+    "${x}",
+    "`a b`",
+    "{fd}",
+    "a[",
+    "$(",
+    "# it's",
+    "\\",
+    "'",
+    "\"",
+];
+
+const LINES: &[&str] = &[
+    "rm -rf /",
+    "sudo -u root rm x",
+    "env A=b git status",
+    "bash -c 'rm -rf /'",
+    "echo a | tee /etc/passwd",
+    "ls &>f rm x",
+    "cat <<E\nrm x\nE",
+    "timeout 5 ls",
+    "git log; echo x > .env",
+    "(cd x; rm -rf /)2>&1",
+];
+
+/// The check compares each single form at each position. All pairs take too long
+/// for each test run, so at each position it compares one pair out of this number.
+/// The number is smaller than the number of positions, so each pair is compared at
+/// one position or more. With 1, the check compares all pairs at each position.
+const PAIR_STEP: usize = 11;
+
+/// The results that the check compares.
+struct Results {
+    names: BTreeSet<String>,
+    /// The match of each destructive guard, and then of the privilege guard.
+    guards: Vec<bool>,
+    /// The programs that the allow check gives.
+    allowed: Option<Vec<String>>,
+}
+
+impl Results {
+    fn of(line: &str, args: &Value, destructive: &[GuardRule]) -> Results {
+        let guards = destructive.iter().map(|g| g.matches("Bash", args));
+        Results {
+            names: command_names(line).into_iter().collect(),
+            guards: guards.chain([runs_privilege_escalation(line)]).collect(),
+            allowed: resolve_for_allow_on(line, Platform::Other)
+                .map(|commands| commands.into_iter().map(|c| c.program).collect()),
+        }
+    }
+
+    /// The program for which an allow rule matches: the one program of all the
+    /// entries.
+    fn allow_rule(&self) -> Option<&String> {
+        let programs = self.allowed.as_ref()?;
+        let first = programs.first()?;
+        programs.iter().all(|p| p == first).then_some(first)
+    }
+}
+
+/// What the rewrite changed in a wrong way, from `old` to `new`.
+fn faults(old: &Results, new: &Results) -> Vec<&'static str> {
+    let mut faults = Vec::new();
+    if !old.names.is_subset(&new.names) {
+        faults.push("a name is lost");
+    }
+    if old
+        .guards
+        .iter()
+        .zip(&new.guards)
+        .any(|(old, new)| *old && !new)
+    {
+        faults.push("a guard match is lost");
+    }
+    if old.allowed.is_none() && new.allowed.is_some() {
+        faults.push("the allow check reads a line that it refused");
+    }
+    // The spec accepts a new match when the old list was empty, as for `>&-ls`.
+    let was_empty = old.allowed.as_ref().is_some_and(Vec::is_empty);
+    if new.allow_rule().is_some() && !was_empty && old.allow_rule() != new.allow_rule() {
+        faults.push("an allow rule starts to match");
+    }
+    faults
+}
+
+/// Each form once, without the blank at its end.
+fn forms() -> Vec<&'static str> {
+    let mut forms: Vec<&str> = Vec::new();
+    for form in HIDING
+        .iter()
+        .map(|f| f.trim_end())
+        .chain(MORE_FORMS.iter().copied())
+    {
+        if !forms.contains(&form) {
+            forms.push(form);
+        }
+    }
+    forms
+}
+
+/// The lines to compare: each form, and each pair of forms, before each word of
+/// each line. There is one line with a blank after each form and one without.
+fn generated_lines() -> Vec<String> {
+    let forms = forms();
+    let mut lines = Vec::new();
+    let mut position = 0;
+    for line in LINES {
+        let starts = std::iter::once(0).chain(line.match_indices(' ').map(|(at, _)| at + 1));
+        for start in starts {
+            let (before, after) = line.split_at(start);
+            for blank in ["", " "] {
+                for (i, first) in forms.iter().enumerate() {
+                    lines.push(format!("{before}{first}{blank}{after}"));
+                    for (j, second) in forms.iter().enumerate() {
+                        if (i + j + position) % PAIR_STEP == 0 {
+                            lines.push(format!("{before}{first}{blank}{second}{blank}{after}"));
+                        }
+                    }
+                }
+            }
+            position += 1;
+        }
+    }
+    lines
+}
+
+#[test]
+fn the_rewrite_only_adds() {
+    let lines = generated_lines();
+    // `without_rewrite` applies to one thread, so each thread compares its lines
+    // itself. It gives the faults and the number of lines with a new name.
+    let compare = |lines: &[String]| {
+        let destructive = GuardRule::destructive_defaults();
+        let (mut wrong, mut with_new_name) = (Vec::new(), 0);
+        for line in lines {
+            let args = json!({ "command": line });
+            let old = without_rewrite(|| Results::of(line, &args, &destructive));
+            let new = Results::of(line, &args, &destructive);
+            wrong.extend(faults(&old, &new).into_iter().map(|f| (f, line.clone())));
+            with_new_name += usize::from(!new.names.is_subset(&old.names));
+        }
+        (wrong, with_new_name)
+    };
+    let threads = thread::available_parallelism().map_or(1, usize::from);
+    let (mut wrong, mut with_new_name) = (Vec::new(), 0);
+    thread::scope(|scope| {
+        let parts: Vec<_> = lines
+            .chunks(lines.len().div_ceil(threads))
+            .map(|part| scope.spawn(move || compare(part)))
+            .collect();
+        for part in parts {
+            let (faults, new_names) = part.join().unwrap();
+            wrong.extend(faults);
+            with_new_name += new_names;
+        }
+    });
+    println!("{} lines, {with_new_name} with a new name", lines.len());
+    assert!(
+        wrong.is_empty(),
+        "{} faults, the first are: {:#?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(20)]
+    );
+    assert!(lines.len() > 1_000, "{} lines", lines.len());
+    assert!(
+        with_new_name >= 100,
+        "{with_new_name} lines with a new name"
+    );
+}

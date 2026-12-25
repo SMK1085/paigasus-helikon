@@ -13,6 +13,8 @@ mod exact_value;
 mod linear_time;
 mod privilege;
 mod redirect_rewrite;
+#[cfg(test)]
+mod rewrite_compare;
 mod shell_options;
 mod split_value;
 mod unread_scan;

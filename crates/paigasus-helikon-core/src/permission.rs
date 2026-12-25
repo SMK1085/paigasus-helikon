@@ -1510,6 +1510,26 @@ mod tests {
     }
 
     #[test]
+    fn an_allow_rule_reads_the_command_behind_a_form() {
+        let matches = |program: &str, line: &str| {
+            AllowRule::bash_command(program).matches("Bash", &cmd(line))
+        };
+        for (program, line) in [
+            ("git", "git status; >&-bash<f"),
+            ("ls", ">! ls bash x"),
+            ("0", "<&0 ls"),
+            ("ls", "<&0 ls"),
+        ] {
+            assert!(!matches(program, line), "{program:?} for {line:?}");
+        }
+        assert!(matches("ls", "ls"));
+        // On Windows, the allow check refuses this copy (SMA-1003).
+        if cfg!(not(windows)) {
+            assert!(matches("ls", ">&-ls"));
+        }
+    }
+
+    #[test]
     fn deny_rule_still_does_not_read_a_substitution() {
         // A documented limit (SMA-977). Change it only on purpose.
         assert!(!DenyRule::bash_command("env").matches("Bash", &cmd("echo $(env)")));

@@ -222,6 +222,32 @@ async fn bash_allow_reads_the_command_after_an_ampersand_redirect() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn an_allow_list_reads_the_command_behind_a_form() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tool = |allowed: &[&str]| -> BashTool {
+        BashTool::builder(HostBackend::builder(Sandbox::open(tmp.path()).unwrap()).build())
+            .allow_commands(allowed.iter().copied())
+            .build()
+    };
+    // bash runs `touch c` here.
+    for line in [">&-touch c", "<&0 echo x"] {
+        let err = tool(&["echo"])
+            .invoke(&tool_ctx(), serde_json::json!({ "command": line }))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ToolError::Denied { .. }), "{line:?}");
+    }
+    assert!(!tmp.path().join("c").exists(), "the hidden command ran");
+    // The matcher also reads the descriptor as a program.
+    let out = tool(&["0", "echo"])
+        .invoke(&tool_ctx(), serde_json::json!({ "command": "<&0 echo x" }))
+        .await
+        .unwrap();
+    assert_eq!(out.content["exit_code"], 0);
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn bash_deny_matches_compound_subcommand() {
     let tmp = tempfile::tempdir().unwrap();
     let tool: BashTool =
