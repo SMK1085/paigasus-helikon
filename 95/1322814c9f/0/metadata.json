@@ -1,0 +1,328 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "951322814c9f",
+  "session_id": "53f65547-1062-418c-9364-fd9c225b7f66",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-25T12:29:08.739946Z",
+  "branch": "feature/sma-1022-the-deny-rules-and-the-destructive-guard",
+  "checkpoints_count": 1,
+  "files_touched": [
+    ".github/rulesets/main-protection-checks.json",
+    ".github/workflows/ci.yml",
+    ".github/workflows/msrv.yml",
+    "BENCHMARKS.md",
+    "CLAUDE.md",
+    "CONTRIBUTING.md",
+    "Cargo.lock",
+    "Cargo.toml",
+    "README.md",
+    "crates/paigasus-helikon-cli/CHANGELOG.md",
+    "crates/paigasus-helikon-cli/Cargo.toml",
+    "crates/paigasus-helikon-core/CHANGELOG.md",
+    "crates/paigasus-helikon-core/Cargo.toml",
+    "crates/paigasus-helikon-core/src/context.rs",
+    "crates/paigasus-helikon-core/tests/allow_scan_differential.rs",
+    "crates/paigasus-helikon-core/tests/common/shell_run.rs",
+    "crates/paigasus-helikon-core/tests/shell_option_differential.rs",
+    "crates/paigasus-helikon-evals/CHANGELOG.md",
+    "crates/paigasus-helikon-evals/Cargo.toml",
+    "crates/paigasus-helikon-macros/CHANGELOG.md",
+    "crates/paigasus-helikon-macros/Cargo.toml",
+    "crates/paigasus-helikon-macros/tests/ui/bad_args_not_deserialize.stderr",
+    "crates/paigasus-helikon-macros/tests/ui/bad_out_not_serialize.stderr",
+    "crates/paigasus-helikon-mcp/CHANGELOG.md",
+    "crates/paigasus-helikon-mcp/Cargo.toml",
+    "crates/paigasus-helikon-providers-anthropic/CHANGELOG.md",
+    "crates/paigasus-helikon-providers-anthropic/Cargo.toml",
+    "crates/paigasus-helikon-providers-bedrock/CHANGELOG.md",
+    "crates/paigasus-helikon-providers-bedrock/Cargo.toml",
+    "crates/paigasus-helikon-providers-gemini/CHANGELOG.md",
+    "crates/paigasus-helikon-providers-gemini/Cargo.toml",
+    "crates/paigasus-helikon-providers-litellm/CHANGELOG.md",
+    "crates/paigasus-helikon-providers-litellm/Cargo.toml",
+    "crates/paigasus-helikon-providers-openai/CHANGELOG.md",
+    "crates/paigasus-helikon-providers-openai/Cargo.toml",
+    "crates/paigasus-helikon-providers-openai/README.md",
+    "crates/paigasus-helikon-providers-openai/src/backend/chat.rs",
+    "crates/paigasus-helikon-providers-openai/src/backend/inband.rs",
+    "crates/paigasus-helikon-providers-openai/src/backend/responses.rs",
+    "crates/paigasus-helikon-providers-openai/src/backend/transport.rs",
+    "crates/paigasus-helikon-providers-openai/src/builder.rs",
+    "crates/paigasus-helikon-providers-openai/src/error.rs",
+    "crates/paigasus-helikon-providers-openai/src/lib.rs",
+    "crates/paigasus-helikon-providers-openai/src/model.rs",
+    "crates/paigasus-helikon-providers-openai/tests/chat_streaming.rs",
+    "crates/paigasus-helikon-providers-openai/tests/chat_wire.rs",
+    "crates/paigasus-helikon-providers-openai/tests/error_body_limit_wire.rs",
+    "crates/paigasus-helikon-providers-openai/tests/responses_wire.rs",
+    "crates/paigasus-helikon-runtime-actix/CHANGELOG.md",
+    "crates/paigasus-helikon-runtime-actix/Cargo.toml",
+    "crates/paigasus-helikon-runtime-agentcore/CHANGELOG.md",
+    "crates/paigasus-helikon-runtime-agentcore/Cargo.toml",
+    "crates/paigasus-helikon-runtime-agentcore/README.md",
+    "crates/paigasus-helikon-runtime-agentcore/docker/Dockerfile",
+    "crates/paigasus-helikon-runtime-axum/CHANGELOG.md",
+    "crates/paigasus-helikon-runtime-axum/Cargo.toml",
+    "crates/paigasus-helikon-runtime-temporal/CHANGELOG.md",
+    "crates/paigasus-helikon-runtime-temporal/Cargo.toml",
+    "crates/paigasus-helikon-runtime-temporal/README.md",
+    "crates/paigasus-helikon-runtime-temporal/src/activities.rs",
+    "crates/paigasus-helikon-runtime-temporal/src/lib.rs",
+    "crates/paigasus-helikon-runtime-temporal/src/runner.rs",
+    "crates/paigasus-helikon-runtime-temporal/src/worker.rs",
+    "crates/paigasus-helikon-runtime-temporal/src/workflow.rs",
+    "crates/paigasus-helikon-runtime-temporal/tests/temporal_live.rs",
+    "crates/paigasus-helikon-runtime-tokio/CHANGELOG.md",
+    "crates/paigasus-helikon-runtime-tokio/Cargo.toml",
+    "crates/paigasus-helikon-sessions-postgres/CHANGELOG.md",
+    "crates/paigasus-helikon-sessions-postgres/Cargo.toml",
+    "crates/paigasus-helikon-sessions-redis/CHANGELOG.md",
+    "crates/paigasus-helikon-sessions-redis/Cargo.toml",
+    "crates/paigasus-helikon-sessions-sqlite/CHANGELOG.md",
+    "crates/paigasus-helikon-sessions-sqlite/Cargo.toml",
+    "crates/paigasus-helikon-sessions-testkit/CHANGELOG.md",
+    "crates/paigasus-helikon-sessions-testkit/Cargo.toml",
+    "crates/paigasus-helikon-tools/CHANGELOG.md",
+    "crates/paigasus-helikon-tools/Cargo.toml",
+    "crates/paigasus-helikon-tools/tests/forkd_backend.rs",
+    "crates/paigasus-helikon/CHANGELOG.md",
+    "crates/paigasus-helikon/Cargo.toml",
+    "docs/book/src/concepts/model-providers.md",
+    "docs/book/src/concepts/runtimes.md",
+    "docs/runbooks/agentcore-image-check.md",
+    "docs/runbooks/ci-architecture.md",
+    "docs/runbooks/forkd-live-validation.md",
+    "docs/runbooks/release-ascend.md",
+    "docs/superpowers/plans/2026-12-23-sma-1021-cancelled-tool-call-temporal.md",
+    "docs/superpowers/plans/2026-12-23-sma-849-truthful-msrv.md",
+    "docs/superpowers/specs/2026-12-23-sma-1021-cancelled-tool-call-temporal-design.md",
+    "docs/superpowers/specs/2026-12-23-sma-849-truthful-msrv-design.md",
+    "scripts/check-msrv-sync-selftest.sh",
+    "scripts/check-msrv-sync.sh"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-6",
+  "turn_id": "e1874430e831",
+  "checkpoint_transcript_start": 2531,
+  "transcript_lines_at_start": 2531,
+  "compact_transcript_start": 197,
+  "token_usage": {
+    "input_tokens": 6,
+    "cache_creation_tokens": 14830,
+    "cache_read_tokens": 951856,
+    "output_tokens": 2297,
+    "api_call_count": 3
+  },
+  "session_token_usage": {
+    "input_tokens": 248,
+    "cache_creation_tokens": 919462,
+    "cache_read_tokens": 22268379,
+    "output_tokens": 179221,
+    "api_call_count": 116,
+    "subagent_tokens": {
+      "input_tokens": 508,
+      "cache_creation_tokens": 4631068,
+      "cache_read_tokens": 29412404,
+      "output_tokens": 507095,
+      "api_call_count": 238
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 82,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 82,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "prompt-skill-claude-code-feature-pipeline-2026-12-23T14:34:08.843019Z",
+      "event_type": "prompt_invocation",
+      "skill": {
+        "name": "feature-pipeline"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "prompt_slash_command",
+        "confidence": "explicit"
+      },
+      "turn_id": "ddbe1fd6963d",
+      "timestamp": "2026-12-23T14:34:08.843019Z",
+      "native": {
+        "command": "/feature-pipeline"
+      },
+      "collapse": {
+        "target": "user_message",
+        "label": "/feature-pipeline",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01SbJSwMu8a8MvbeHrCW3xCq",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:using-git-worktrees"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "36065aa7872a",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 121,
+        "end": 122,
+        "entry_ids": [
+          "e773d260-c5b1-4880-be9d-bd9ddc379949"
+        ],
+        "tool_use_id": "toolu_01SbJSwMu8a8MvbeHrCW3xCq"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01SbJSwMu8a8MvbeHrCW3xCq"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:using-git-worktrees",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01PVCGUWuXWyyUkvbTxfgoaN",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:brainstorming"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "36065aa7872a",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 122,
+        "end": 123,
+        "entry_ids": [
+          "dad4458a-7e7a-4ea5-af15-e8646491a486"
+        ],
+        "tool_use_id": "toolu_01PVCGUWuXWyyUkvbTxfgoaN"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01PVCGUWuXWyyUkvbTxfgoaN"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:brainstorming",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_013qYUVadCgaNwg7jP8unjMT",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:writing-plans"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "0e5127173204",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 948,
+        "end": 949,
+        "entry_ids": [
+          "dfd889ac-c339-47a6-b4c5-6b0616fa2c30"
+        ],
+        "tool_use_id": "toolu_013qYUVadCgaNwg7jP8unjMT"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_013qYUVadCgaNwg7jP8unjMT"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:writing-plans",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01BaXbZqaZXU5Dje8wyBGpu3",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:subagent-driven-development"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "0e5127173204",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 1097,
+        "end": 1098,
+        "entry_ids": [
+          "e0e2c3c0-6653-4fa0-8644-5d3cae9e295e"
+        ],
+        "tool_use_id": "toolu_01BaXbZqaZXU5Dje8wyBGpu3"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01BaXbZqaZXU5Dje8wyBGpu3"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:subagent-driven-development",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01EtPei9wvsBxxSfsetSRuuf",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "feature-factory:local-review"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "e1874430e831",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 2530,
+        "end": 2531,
+        "entry_ids": [
+          "8f895f69-05c2-444f-945a-b6fea613e866"
+        ],
+        "tool_use_id": "toolu_01EtPei9wvsBxxSfsetSRuuf"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01EtPei9wvsBxxSfsetSRuuf"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: feature-factory:local-review",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 32
+  }
+}
