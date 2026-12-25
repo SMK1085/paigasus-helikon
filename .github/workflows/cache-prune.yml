@@ -1,0 +1,51 @@
+name: cache-prune
+
+# SMA-1027. Each change of the lockfile or of the environment gives a new
+# Actions cache entry. The old entry stays and uses a part of the 10 GiB budget
+# (see cache-budget.yml). This workflow deletes the replaced entries of `main`
+# after each `ci` run on `main`. scripts/prune-actions-cache.sh has the rule.
+#
+# Security: this job can delete cache entries. A `workflow_run` job runs with
+# the permissions below, also when a fork pull request started the `ci` run. The
+# `branches` filter is not sufficient, because a fork branch can have the name
+# `main`. Thus the job condition permits only a dispatch, or a `ci` run that was
+# a `push` in this repository. The job checks out the default branch and runs no
+# code from a pull request.
+#
+# Fallback: the `workflow_run` trigger can be tested only after the merge. If
+# this workflow does not start after a `ci` run on `main`, use a last job in
+# ci.yml instead. That job needs `needs:` on the jobs that save a cache, a
+# condition for a `push` on `main`, and `actions: write` on the job only.
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: cache-prune
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write   # required to delete Actions cache entries
+
+jobs:
+  prune:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Delete replaced Actions cache entries
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/prune-actions-cache.sh

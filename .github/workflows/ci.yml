@@ -64,6 +64,10 @@ jobs:
       # parser still parses; it is hermetic mktemp work and runs in ~0.5s.
       - name: Self-test the cargo-visible env parser
         run: bash scripts/check-cargo-profile-env-sync-selftest.sh
+      # SMA-1027: no PR runs cache-prune.yml, so this self-test is the only
+      # check of the cache deletion script before a merge.
+      - name: Self-test the cache prune script
+        run: bash scripts/prune-actions-cache-selftest.sh
       # No PR runs release-plz.yml, so this self-test and its static guards
       # are the only pre-merge check of the gap report (SMA-745).
       - name: Self-test the release gap report
@@ -170,9 +174,10 @@ jobs:
       #
       # SMA-1027: the 1.95 legs on macOS and Linux have no cache, to stay below
       # the 10 GiB budget. These legs are not required checks. Without a cache,
-      # the Linux leg takes about 3 minutes longer and saves about 0.93 GiB.
-      # The `if:` compares with `stable`, because check-msrv-sync.sh does not
-      # examine a copy of the version here.
+      # the Linux leg takes about 3 minutes longer. This removes about 0.93 GiB
+      # from the budget. windows-1.95 keeps its cache, because a cold build
+      # there takes about 10 minutes longer. The `if:` compares with `stable`,
+      # because check-msrv-sync.sh does not examine a copy of the version here.
       #
       # SMA-1027: `key` puts the two Windows toolchains in different groups for
       # cache-prune.yml. Without it, only the environment hash is different.
