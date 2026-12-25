@@ -208,8 +208,8 @@ refuses these lines, so only the deny rules and the guards have the cost.
 ### A substitution after `env`
 
 `env $(cat .env) rm x` is a usual line, and the rewrite gives `env _ rm x`. The walk in
-`wrapper_walk.rs` takes `_` as the program and stops. So for `env` only, a word that is exactly
-`_` gives the reading `_`, and the walk also continues after it, as for an assignment. The main
+`wrapper_walk.rs` takes `_` as the program and stops. So for `env` only, a word that has only `_`
+characters (`env $(a)$(b) rm x` gives `__`) is a reading, and the walk also continues after it, as for an assignment. The main
 reading, and thus `resolve_command`, does not change. This is not done for `sudo`: in
 `sudo $(which docker) rm x`, the substitution is the program, and a rule for `rm` must not match.
 `env $(which docker) rm x` gives such a match without need, and that is accepted.
@@ -301,7 +301,7 @@ would lose that match, and the issue forbids that.
 - `privilege.rs`: `bash <&0 -c 'sudo id'` and `timeout <&0 5 sudo id` move from the limits to
   the matches. The Windows forms match with `Platform::Windows` and not with
   `Platform::Other`. `echo C:\sudo.exe` does not match. `C:\"Program Files"\sudo.exe id` matches.
-- `wrapper_walk.rs`: `env _ x`, `env _ _ x`, and `sudo _ x` with no reading `x`.
+- `wrapper_walk.rs`: `env _ x`, `env _ _ x`, `env __ x`, and `sudo _ x` with no reading `x`.
 - **A generated comparison in the crate.** It puts each form at each word position of a set of
   lines. It compares the result with and without the rewritten texts: names and guard matches
   are a superset, `None` stays `None`, and an allow rule does not start to match, except when
