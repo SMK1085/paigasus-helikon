@@ -672,6 +672,7 @@ pub(crate) const HIDING: &[&str] = &[
     "<$(echo f) ",
     "<`echo f` ",
     "<\"$(echo \"f\")\" ",
+    ">\"$(echo \"a b\")\" ",
     "<&$((0 + 0)) ",
     "< <(echo a b) ",
     "<<<$(echo a b) ",

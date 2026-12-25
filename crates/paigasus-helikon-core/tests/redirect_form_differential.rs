@@ -62,14 +62,15 @@ const FORMS: &[(&str, Needs)] = &[
     (">&-", BASH),
     ("2>&-", BASH),
     (">& -", BASH),
-    ("{fd}<f ", Bash(5, 3)),
-    ("{fd}>f ", Bash(5, 3)),
-    ("{fd}<&0 ", Bash(5, 3)),
-    ("{fd}<<<x ", Bash(5, 3)),
-    ("{a[0]}<f ", Bash(5, 3)),
+    ("{fd}<f ", Bash(4, 1)),
+    ("{fd}>f ", Bash(4, 1)),
+    ("{fd}<&0 ", Bash(4, 1)),
+    ("{fd}<<<x ", Bash(4, 1)),
+    ("{a[0]}<f ", Bash(4, 1)),
     ("<$(echo f) ", Any),
     ("<`echo f` ", Any),
     ("<\"$(echo \"f\")\" ", Any),
+    (">\"$(echo \"a b\")\" ", Any),
     ("<&$((0 + 0)) ", Any),
     ("< <(echo a b) ", BashOrZsh),
     ("<<<$(echo a b) ", BashOrZsh),
@@ -204,21 +205,22 @@ fn a_program_that_a_shell_runs_is_a_name() {
         Bash(major, minor) => bash_at_least(&tested, major, minor),
         Program(program) => find_on_path(program).is_some(),
     };
-    let mut skipped = 0;
+    let mut skipped = Vec::new();
     let mut silent = Vec::new();
     for (n, need) in needs.into_iter().enumerate() {
         if !met(need) {
-            skipped += 1;
+            skipped.push(lines[n].as_str());
         } else if !made.contains(&n) {
             silent.push(lines[n].as_str());
         }
     }
     println!(
         "shells {names:?}; {} lines; {} runs; the file `c` was made in {} runs; \
-         {skipped} lines skipped; {:.1?}",
+         {} lines skipped: {skipped:?}; {:.1?}",
         lines.len(),
         jobs.len(),
         made.len(),
+        skipped.len(),
         start.elapsed()
     );
     if !silent.is_empty() {
