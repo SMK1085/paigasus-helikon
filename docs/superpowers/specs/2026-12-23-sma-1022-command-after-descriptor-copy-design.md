@@ -82,6 +82,13 @@ These limits stay, and the book names those that it does not name today. No issu
 - **A substitution with a `case` pattern without its `(`, or with a here-document**, before a
   command: `<$(case a in a) echo f;; esac) rm x`. In bash 5.3, also a `{ …; }` in a `${ …; }`.
   A full shell parser is necessary.
+- **A later form after a quoted substitution with a here-document**, when the text has an open
+  quote or bracket and the `)` of the substitution is not the first character of its line:
+  `"$(cat <<E`, `don't`, `E`, `true)"; <&0 rm x`.
+- **A subscript with `;`, `&` or `|` in it**: `a[1 & 1]=x rm x`. These characters end the guess, because
+  `echo a[; <&0 rm x` must stay a match.
+- **A shift in `((…))` in a substitution**: `X=$( ((y = 1 << 2)); echo b) rm x`. The scan cannot know this
+  from a here-document in two subshells.
 - **A substitution that gives nothing, as the first word**: `$(echo) rm x` runs `rm`.
 - **Windows names for deny rules and the destructive guards.** They compare exact names on
   each platform, so a rule for `rm` does not match `/bin/rm` or `rm.exe`, and
@@ -133,17 +140,22 @@ comment that starts after a rewritten `-` is seen there too.
   when it does not close, they are necessary (`rm a[ <&0 -rf /`).
 - In a **string**, only `\`, `"`, `` ` ``, `$(`, `$((`, `$[` and `${` have a meaning.
 - In a **parameter**, **arithmetic** and **subscript** level, the openers are those of a string,
-  with `'` as below. In an arithmetic level a `(` or a `[`, and in a subscript a `[`, also opens
-  one more level of the same kind. So `$[a[1] + 2]` and `a[b[0]]=x` close at the right place. No
+  with `'` as below. In an arithmetic level and in a subscript, a `(` or a `[` also opens one
+  more level of the same kind. So `$[a[1] + 2]`, `a[b[0]]=x` and `a[(1 + 1)]=x` close at the right place. No
   other `(`, `<(` or `>(` opens a level there, and a `#` starts no comment.
 - Single quotes hide their text in each level except a string. They are ordinary text in a
   parameter, arithmetic or subscript level when a string is open between it and the nearest
   command level (or level 0). The level stores this when it opens.
-- A closer closes only the top level, with two exceptions:
+- A closer closes only the top level, with three exceptions:
   - A backtick closes the open backtick level with all that is open in it, also a `'` or a
     comment, as the shells do. The scan stores the index of that level.
   - A subscript level is only a guess. Another closer, a newline, `;`, `&` or `|` ends it. That
     character is then read again in the level below, so the `)` in `$(echo a[)` closes the `$(`.
+  - A `)` that is the first character of a line, after blanks, closes the innermost open level that read a
+    `<<` itself, with all that is open in it, also a `'` or a comment. This is the usual end of
+    `"$(cat <<'E'`, a text, `E`, `)"`. The text can have an open `'`, `(` or `${`, and without this
+    rule that hides each later form. The scan stores the index of that level. Level 0 has no
+    closer, so the rule does not apply to it.
 - Outside a string, a `\` hides the next character. A `\` and a newline are read as nothing. In
   a comment, a newline ends the comment, also after a `\`.
 - A `#` at the start of a word starts a comment. At level 0 this applies only with
@@ -175,7 +187,8 @@ Details:
   the list ends the substitution too early. The comment rule in a command level has the same
   purpose.
 - A level without its end, or with the mark "keep", is not replaced. The edits inside it stay. So
-  an open `$(` or `${` in a here-document does not hide a later form.
+  an open `$(` or `${` in a here-document does not hide a later form, unless a string is open around it. For
+  that case, see the rule for a `)` at the start of a line.
 - When a substitution becomes `_`, the edits inside it are dropped. The other readings still
   have its text, so a match such as `rm` in `<$(true; rm x) ls` stays.
 - A subshell `( … )` is a level but not a substitution, so its edits stay.
@@ -270,7 +283,8 @@ would lose that match, and the issue forbids that.
   `X=$(((1 + 2) * 3)) x`, `>|$(echo a b) x`, `>{fd}>f`, and `echo a # c\` with `<&0 x` on the next
   line. Also `rm a[ <&0 -rf /`, `$[a[1] + 2]`, `a[b[0]]=x`, `X=$(echo a[) x`,
   `echo "$(echo ${x:-'a}'})"; <&0 x`, `echo "${a:-${b:-don't}}"; <&0 x`, `echo "${x#<(}"; <&0 x`,
-  and a here-document with an open `${` before `<&0 x`.
+  and a here-document with an open `${` before `<&0 x`. The same in `echo "$(cat <<'E'` … `)"; <&0 x`,
+  with the texts `${ a`, `sad :(`, `don't` and `# it's`, and `a[(1 + 1)]=x c`.
 - `permission.rs`: each line of the first table for the deny rule, the destructive guards and
   the privilege guard, also in `bash -c '…'`, after `;`, and with `&>f` before the command.
   `>&-# it's`, a newline and `rm -rf /`. The lines that must not match are in a second list.
