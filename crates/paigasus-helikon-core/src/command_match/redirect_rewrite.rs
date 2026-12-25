@@ -624,8 +624,9 @@ impl<'a> Scanner<'a> {
 }
 
 /// Texts that hide the command after them from the parser. There is one text for
-/// each form in the table of the misread forms of SMA-1022, and one with a `(` in
-/// a subscript. The tests put a command directly after each text.
+/// each form of the table of the misread forms of SMA-1022 that comes before the
+/// command. There is also one with a `(` in a subscript, and one with two joined
+/// substitutions after `env`. The tests put a command directly after each text.
 #[cfg(test)]
 pub(crate) const HIDING: &[&str] = &[
     "<&1 ",
@@ -659,6 +660,7 @@ pub(crate) const HIDING: &[&str] = &[
     "X=(a b) ",
     "timeout $(echo 5) ",
     "env $(echo A=b) ",
+    "env $(a)$(b) ",
     "X+=1 ",
     "a[1]=x ",
     "a[1 + 1]=x ",

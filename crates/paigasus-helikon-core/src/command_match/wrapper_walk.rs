@@ -197,8 +197,8 @@ struct State {
     /// True for the main state. The main state reads each unknown option as a
     /// flag.
     main: bool,
-    /// True after an operand of `env` (an assignment) or of `timeout` (the
-    /// duration). GNU getopt in these wrappers stops at the first operand, so
+    /// True after an operand of `env` (an assignment, or a word that has only `_`
+    /// characters, which can be one) or of `timeout` (the duration). GNU getopt in these wrappers stops at the first operand, so
     /// a word that starts with `-` can then be the program.
     operand: bool,
     /// True when only the exact split of a value gives this state. Such a state
@@ -780,7 +780,9 @@ fn read_exact_parts(
 /// Apply the word `word` to one state. Push the states that come after it to
 /// `next`. For a part of the split at spaces and tabs, `done` gets the states
 /// that found the program; for a word and for a part of the exact split, `done`
-/// is `None` and such a state ends. `splits` gets the state and the value for
+/// is `None` and such a state ends. There is one exception: after `env`, a word
+/// that has only `_` characters is a program, and a state that is not main also
+/// continues after it. `splits` gets the state and the value for
 /// each value that the caller must give to [`read_exact`].
 ///
 /// For a nested value of the split at spaces and tabs, `step` calls itself to
@@ -991,10 +993,10 @@ fn step<'a>(
         push(next, state);
     } else {
         program(walker, &mut done, state.main);
-        // The rewrite writes `_` for a substitution. After `env`, the substitution
-        // can give an assignment, as in `env $(cat .env) rm x`. So the next word
-        // can be the program too.
-        if wrapper == "env" && word == "_" && !is_part {
+        // The rewrite writes `_` for a substitution, so joined substitutions give a
+        // word of only `_`. After `env`, they can give an assignment, as in
+        // `env $(cat .env) rm x`. So the next word can be the program too.
+        if wrapper == "env" && word.bytes().all(|b| b == b'_') && !is_part {
             push(
                 next,
                 State {
@@ -1064,6 +1066,8 @@ mod tests {
     fn a_replaced_substitution_after_env() {
         assert_eq!(progs(&line("env _ x")), ["_", "x"]);
         assert_eq!(progs(&line("env _ _ x")), ["_", "_", "x"]);
+        assert_eq!(progs(&line("env __ x")), ["__", "x"]);
+        assert_eq!(progs(&line("env _a x")), ["_a"]);
         assert_eq!(progs(&line("env -i _ x")), ["_", "x"]);
         assert_eq!(progs(&line("sudo _ x")), ["_"]);
         assert_eq!(progs(&line("env _x y")), ["_x"]);

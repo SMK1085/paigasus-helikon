@@ -2341,7 +2341,17 @@ mod resolve_tests {
         assert_eq!(readings("echo x").len(), 1);
         assert_eq!(readings("<&0 ls"), ["<&0 ls", "< 0 ls"]);
         assert_eq!(without_rewrite(|| programs("<&0 ls")), ["0"]);
-        assert!(readings("<&0 a # it's <&0 b\n<&0 c").len() <= 6);
+        assert_eq!(
+            readings("<&0 a # it's <&0 b\n<&0 c"),
+            [
+                "<&0 a # it's <&0 b\n<&0 c",
+                "<&0 a \n<&0 c",
+                // The rewritten texts: `Read`, `Ignore` and `Remove`.
+                "< 0 a # it's <&0 b\n< 0 c",
+                "< 0 a # it's <&0 b\n<&0 c",
+                "< 0 a \n< 0 c",
+            ]
+        );
     }
 
     #[test]

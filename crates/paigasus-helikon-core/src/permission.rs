@@ -901,6 +901,19 @@ mod guard_tests {
         }
     }
 
+    /// Only one comment mode of the rewrite finds each command. The first line
+    /// needs `Ignore`, and the second needs `Read`.
+    #[test]
+    fn a_command_that_one_comment_mode_finds_matches() {
+        for cmd in [
+            "echo a # ; <&0 rm -rf /",
+            "echo a # $(\n<&0 rm -rf /\necho )",
+        ] {
+            assert!(matched(cmd), "command: {cmd:?}");
+            assert!(!without_rewrite(|| matched(cmd)), "command: {cmd:?}");
+        }
+    }
+
     #[test]
     fn a_command_after_a_quoted_here_document_matches() {
         let cmd = "echo \"$(cat <<'E'\ndon't\nE\n)\"; <&0 rm -rf /";
