@@ -1,7 +1,10 @@
-//! The check that the rewritten texts only add names and matches (SMA-1022).
+//! The checks that the rewritten texts only add names and matches.
 //!
-//! The check makes lines with the forms that the parser misreads. It compares the
-//! results for each line with the results without the rewritten texts.
+//! The checks make lines with the forms that the parser misreads. There are two
+//! comparisons for each line. The first one compares the results with the results
+//! without the rewritten texts (SMA-1022). The second one compares them with the
+//! state before SMA-1031, which had no text with the zsh meaning of `>&-word`.
+//! The first comparison cannot show that a match of that state is not lost.
 
 use std::collections::BTreeSet;
 use std::thread;
@@ -9,8 +12,8 @@ use std::thread;
 use serde_json::{json, Value};
 
 use super::{
-    command_names, resolve_for_allow_on, runs_privilege_escalation, without_rewrite, Platform,
-    HIDING,
+    command_names, readings, resolve_for_allow_on, runs_privilege_escalation, without_dash_word,
+    without_rewrite, Platform, HIDING,
 };
 use crate::permission::GuardRule;
 
@@ -28,6 +31,7 @@ const MORE_FORMS: &[&str] = &[
     "\\",
     "'",
     "\"",
+    ">&-ls",
 ];
 
 const LINES: &[&str] = &[
@@ -78,7 +82,7 @@ impl Results {
     }
 }
 
-/// What the rewrite changed in a wrong way, from `old` to `new`.
+/// What the rewritten texts changed in a wrong way, from `old` to `new`.
 fn faults(old: &Results, new: &Results) -> Vec<&'static str> {
     let mut faults = Vec::new();
     if !old.names.is_subset(&new.names) {
@@ -157,23 +161,30 @@ struct Counts {
     new_name: usize,
     /// The lines for which the result of a guard changes.
     changed_guard: usize,
-    /// The lines that the allow check reads with the rewritten texts.
+    /// The lines that the allow check reads with all texts.
     allowed: usize,
 }
 
-#[test]
-fn the_rewrite_only_adds() {
+/// Compare the results for each generated line with the results of its old state.
+/// Fail on each fault, and give the numbers of lines.
+///
+/// `old_of` gives the results of the old state, and a fault that [`faults`] cannot
+/// see. It gets the line, and the function that gives the results of the line. The
+/// test switches apply to one thread, so each thread calls it itself.
+fn compare(
+    old_of: impl Fn(&str, &dyn Fn() -> Results) -> (Results, Option<&'static str>) + Sync,
+) -> Counts {
     let lines = generated_lines();
-    // `without_rewrite` applies to one thread, so each thread compares its lines
-    // itself. It gives the faults and the numbers of lines.
-    let compare = |lines: &[String]| {
+    let compare_part = |part: &[String]| {
         let destructive = GuardRule::destructive_defaults();
         let (mut wrong, mut counts) = (Vec::new(), Counts::default());
-        for line in lines {
+        for line in part {
             let args = json!({ "command": line });
-            let old = without_rewrite(|| Results::of(line, &args, &destructive));
-            let new = Results::of(line, &args, &destructive);
-            wrong.extend(faults(&old, &new).into_iter().map(|f| (f, line.clone())));
+            let results = || Results::of(line, &args, &destructive);
+            let (old, fault) = old_of(line, &results);
+            let new = results();
+            let found = fault.into_iter().chain(faults(&old, &new));
+            wrong.extend(found.map(|f| (f, line.clone())));
             counts.new_name += usize::from(!new.names.is_subset(&old.names));
             counts.changed_guard += usize::from(old.guards != new.guards);
             counts.allowed += usize::from(new.allowed.is_some());
@@ -185,7 +196,7 @@ fn the_rewrite_only_adds() {
     thread::scope(|scope| {
         let parts: Vec<_> = lines
             .chunks(lines.len().div_ceil(threads))
-            .map(|part| scope.spawn(move || compare(part)))
+            .map(|part| scope.spawn(|| compare_part(part)))
             .collect();
         for part in parts {
             let (faults, counts) = part.join().unwrap();
@@ -195,15 +206,13 @@ fn the_rewrite_only_adds() {
             total.allowed += counts.allowed;
         }
     });
-    let Counts {
-        new_name,
-        changed_guard,
-        allowed,
-    } = total;
     println!(
-        "{} lines, {new_name} with a new name, {changed_guard} with a changed guard result, \
-         {allowed} that the allow check reads",
-        lines.len()
+        "{} lines, {} with a new name, {} with a changed guard result, \
+         {} that the allow check reads",
+        lines.len(),
+        total.new_name,
+        total.changed_guard,
+        total.allowed
     );
     assert!(
         wrong.is_empty(),
@@ -212,10 +221,34 @@ fn the_rewrite_only_adds() {
         &wrong[..wrong.len().min(20)]
     );
     assert!(lines.len() > 1_000, "{} lines", lines.len());
+    total
+}
+
+#[test]
+fn the_rewrite_only_adds() {
+    let Counts {
+        new_name,
+        changed_guard,
+        allowed,
+    } = compare(|_, results| (without_rewrite(results), None));
     assert!(new_name >= 100, "{new_name} lines with a new name");
     assert!(
         changed_guard >= 100,
         "{changed_guard} lines with a changed guard result"
     );
     assert!(allowed >= 100, "{allowed} lines that the allow check reads");
+}
+
+#[test]
+fn the_dash_word_text_only_adds() {
+    let counts = compare(|line, results| {
+        // The texts of the baseline must be first, and in the same order.
+        let texts = without_dash_word(|| readings(line));
+        let changed = !readings(line).starts_with(&texts);
+        let fault = changed.then_some("a text of the baseline changed");
+        (without_dash_word(results), fault)
+    });
+    // Without this limit, the check passes when `readings` does not add the text.
+    let new_name = counts.new_name;
+    assert!(new_name >= 100, "{new_name} lines with a new name");
 }
