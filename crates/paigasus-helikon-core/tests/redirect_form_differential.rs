@@ -68,7 +68,7 @@ const FORMS: &[(&str, Needs)] = &[
     ("{fd}>f ", Bash(4, 1)),
     ("{fd}<&0 ", Bash(4, 1)),
     ("{fd}<<<x ", Bash(4, 1)),
-    ("{a[0]}<f ", Bash(4, 1)),
+    ("{a[0]}<f ", Bash(4, 3)),
     ("<$(echo f) ", Any),
     ("<`echo f` ", Any),
     ("<\"$(echo \"f\")\" ", Any),

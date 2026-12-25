@@ -333,7 +333,7 @@ would lose that match, and the issue forbids that.
   it gives little evidence for this change.
 - **A differential test** runs the forms with a harmless program in the shells that the existing
   tests use. When a shell runs the program, `command_names` must give it. Each form must run in
-  one shell at least, when that shell is installed: a named descriptor needs bash 4.1, and
+  one shell at least, when that shell is installed: a named descriptor needs bash 4.1 (4.3 for an array element), and
   the zsh forms need zsh. Linux CI has no zsh, so macOS CI checks these. The program makes a file,
   because a redirect can take its output.
 - The linear-time tests get each form repeated, and `<$(`, `X="$(`, `` <` ``, `<${`, `a[` and `{a[`
