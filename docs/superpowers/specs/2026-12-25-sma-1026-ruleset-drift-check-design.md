@@ -186,4 +186,6 @@ The mdBook and the crate READMEs do not change, because this work has no effect 
 - A person can change the live ruleset between the check and the `PUT`. The time is short, and the repository has one maintainer.
 - A changed value is printed only. A weaker value in the file is thus still applied. The files are the declaration, and
   their changes get a review in a PR.
+- A new live-only field inside an entry of an array without a key (such as `required_reviewers`) is printed as
+  "changed" and does not stop the script.
 - The script does not compare the merge settings or the environment.

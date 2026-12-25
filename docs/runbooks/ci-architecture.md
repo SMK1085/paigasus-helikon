@@ -204,6 +204,8 @@ Some lists have no guard. The root `README.md` crate list uses bold short forms 
 
 The script prints one line for each difference. `UNDECLARED` is an item that only the live ruleset has, such as a parameter or a rule type. Without a flag, the script then stops and writes nothing. `CHANGED` is each other difference, such as a different value or a required check on one side only. The script prints it and continues, so read these lines before you apply.
 
+**Known limit.** A new live-only field inside an entry of an array without a key (such as `required_reviewers`) is printed as "changed" and does not stop the script.
+
 **If the script stops because of an `UNDECLARED` item**, do one of these:
 
 1. To keep the item, declare it in the ruleset file in `.github/rulesets/`.

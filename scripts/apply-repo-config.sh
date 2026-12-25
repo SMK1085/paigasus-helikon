@@ -22,6 +22,8 @@
 #   1    an error, or a stop because of an undeclared item (see stderr)
 #   130  INT
 #   143  TERM
+# A failed write in step 4 or 5 (below) stops the script with the exit code of
+# `gh`. That code is not always 1.
 #
 # What this script does:
 #   1. Preflight: ensure `gh` is authenticated and `jq` is installed.

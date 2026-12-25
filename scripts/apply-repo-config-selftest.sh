@@ -274,11 +274,12 @@ wanted_writes() {
     || fail "${name}: the writes are not correct: $(cat "${tmp}/diff.txt")"
 }
 
-# sent <start of the call> <ruleset file>: the body of that call is the
-# rendered file.
+# sent <start of the call> <ruleset file> [n]: the body of that call is the
+# rendered file. If more than one call has this start, n selects the call. The
+# default is 1.
 sent() {
   local number
-  number="$(grep -nF -- "$1 --input " "${calls}" | cut -d: -f1 | sed -n "${3:-1}p")"
+  number="$(grep -nF -- "$1 --input " "${calls}" | cut -d: -f1 | sed -n "${3:-1}p" || true)"
   sed 's/"DEPENDABOT_APP_ID"/29110/g' "$2" > "${tmp}/rendered.json"
   if [[ -z "${number}" ]]; then
     fail "${name}: no call '$1'"
