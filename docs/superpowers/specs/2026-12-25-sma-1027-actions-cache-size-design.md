@@ -78,7 +78,7 @@ Sites: `clippy`, `test`, `build-no-default-features`, `doc-coverage` and `sessio
 
 Sites that do not change: `docs` never saves. `audit`, `deny`, `msrv` and `integration` do not cache `target`. `sbom.yml` never runs on `main`; its `save-if` becomes a literal `false`, so the guard in part 4 can read that fact.
 
-Cost: a `main` run with a new key builds cold. It blocks no pull request. The key changes when a third-party crate in `Cargo.lock` changes, when a member `Cargo.toml` changes (its version and path-dependency versions do not count), or when the toolchain changes. This is frequent: 4 of 9 logged `main` runs from 23 to 25 December had a new key. Measured on `main`:
+Cost: a `main` run with a new key builds cold. It blocks no pull request. The key changes when a third-party crate in `Cargo.lock` changes, when a member `Cargo.toml` changes (its version and path-dependency versions do not count), or when the toolchain changes. This is frequent: of 9 logged `main` runs from 23 to 25 December, 4 had a new lockfile hash, and one more had a new stable toolchain. Measured on `main`:
 
 | Job | Cold (s) | Partial match (s) |
 | -- | -- | -- |

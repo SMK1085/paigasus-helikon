@@ -15,7 +15,8 @@ name: cache-prune
 # Fallback: the `workflow_run` trigger can be tested only after the merge. If
 # this workflow does not start after a `ci` run on `main`, use a last job in
 # ci.yml instead. That job needs `needs:` on the jobs that save a cache, a
-# condition for a `push` on `main`, and `actions: write` on the job only.
+# condition with `!cancelled()` for a `push` on `main`, and `actions: write` on
+# the job only. Without `!cancelled()`, one failed job stops the prune.
 
 on:
   workflow_run:

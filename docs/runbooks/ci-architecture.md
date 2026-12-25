@@ -455,7 +455,8 @@ cache step, and this step directly after it: `clippy`, `test`,
 deletes `target` only when `main` has no exact match. Where the cache step is
 skipped, no `target` exists. Pull requests keep their partial matches. The cost is that a
 `main` run with a new key builds cold, and that run blocks no pull request. A new
-key is frequent: 4 of 9 logged `main` runs from 23 to 25 December 2026 had one.
+key is frequent: of 9 logged `main` runs from 23 to 25 December 2026, 4 had a new
+lockfile hash, and one more had a new stable toolchain.
 The design has the measured times
 (`docs/superpowers/specs/2026-12-25-sma-1027-actions-cache-size-design.md`).
 
@@ -497,8 +498,9 @@ of these entries as a deletion. This is expected, because no `v2` job reads a
 
 **The `workflow_run` trigger is not tested before the merge.** If the workflow
 does not start after a `ci` run on `main`, use a last job in `ci.yml` instead.
-That job needs `needs:` on the jobs that save a cache, a condition for a `push` on
-`main`, and `actions: write` on the job only.
+That job needs `needs:` on the jobs that save a cache, a condition with
+`!cancelled()` for a `push` on `main`, and `actions: write` on the job only.
+Without `!cancelled()`, one failed job stops the prune.
 
 **Accepted limits.**
 
