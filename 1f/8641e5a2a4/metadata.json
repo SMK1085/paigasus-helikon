@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "1f8641e5a2a4",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1027-the-actions-cache-is-above-its-10-gib-limit",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-25-sma-1027-actions-cache-size-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/1f/8641e5a2a4/0/metadata.json",
+      "transcript": "/1f/8641e5a2a4/0/full.jsonl",
+      "compact_transcript": "/1f/8641e5a2a4/0/transcript.jsonl",
+      "content_hash": "/1f/8641e5a2a4/0/content_hash.txt",
+      "prompt": "/1f/8641e5a2a4/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 6,
+    "cache_creation_tokens": 20147,
+    "cache_read_tokens": 632644,
+    "output_tokens": 4525,
+    "api_call_count": 3,
+    "subagent_tokens": {
+      "input_tokens": 26,
+      "cache_creation_tokens": 326878,
+      "cache_read_tokens": 1207290,
+      "output_tokens": 43268,
+      "api_call_count": 13
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 21,
+    "layers": {
+      "betterleaks": 11,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 3,
+      "credentialed_uri": 1,
+      "entropy": 11,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
