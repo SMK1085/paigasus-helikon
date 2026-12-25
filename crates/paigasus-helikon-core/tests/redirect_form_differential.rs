@@ -17,12 +17,11 @@ mod shell_run;
 
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
 use paigasus_helikon_core::command_match::command_names;
-use shell_run::{find_on_path, run_line, run_path, shells, Shell, KILL};
+use shell_run::{find_on_path, run_all, run_line, run_path, shells, Shell, KILL};
 
 /// What the host needs so that one shell at least must run the command of a
 /// form. A form can run in more shells than its need names.
@@ -175,41 +174,32 @@ fn a_program_that_a_shell_runs_is_a_name() {
         .flat_map(|n| tested.iter().map(move |shell| (n, shell)))
         .collect();
 
-    let next = AtomicUsize::new(0);
     let made = Mutex::new(Vec::new());
     let problems = Mutex::new(Vec::new());
-    let workers = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-        .clamp(1, 8);
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some(&(n, shell)) = jobs.get(i) else {
-                    break;
-                };
-                let line = &lines[n];
-                let run = run_line(&shell.argv, line, &path);
-                if run.timed_out {
-                    let text = format!("{}: the run hit the time limit: {line:?}", shell.name);
-                    problems.lock().unwrap().push(text);
-                }
-                if !run.made.iter().any(|name| name == "c") {
-                    continue;
-                }
-                made.lock().unwrap().push(n);
-                let names = command_names(line);
-                if !names.iter().any(|name| name == "touch") {
-                    let text = format!("{} ran touch: {line:?}, names {names:?}", shell.name);
-                    problems.lock().unwrap().push(text);
-                }
-            });
+    let timeouts = run_all(jobs.len(), |i, limit| {
+        let (n, shell) = jobs[i];
+        let line = &lines[n];
+        let run = run_line(&shell.argv, line, &path, limit);
+        if run.timed_out {
+            return true;
         }
+        if run.made.iter().any(|name| name == "c") {
+            made.lock().unwrap().push(n);
+            let names = command_names(line);
+            if !names.iter().any(|name| name == "touch") {
+                let text = format!("{} ran touch: {line:?}, names {names:?}", shell.name);
+                problems.lock().unwrap().push(text);
+            }
+        }
+        false
     });
 
     let made = made.into_inner().unwrap();
     let mut problems = problems.into_inner().unwrap();
+    problems.extend(timeouts.into_iter().map(|i| {
+        let (n, shell) = jobs[i];
+        format!("{}: the run hit the time limit: {:?}", shell.name, lines[n])
+    }));
     let names: Vec<&str> = tested.iter().map(|s| s.name).collect();
     let met = |need: Needs| match need {
         Any => true,
