@@ -270,8 +270,9 @@ would lose that match, and the issue forbids that.
 ## Safety arguments
 
 - **No lost match:** `readings` only adds texts at the end of the list, and the Windows reading
-  is one more text. The change for `env` only adds an entry. On Windows, more words are wrappers. When such a
-  wrapper is itself the program, the guard also compares the word of the line, as before. Deny rules and guards match when one entry matches.
+  is one more text. The change for `env` only adds an entry. On Windows, more words are wrappers, and
+  that can hide a word such as `(sudo)\\env.exe`. So the guard there also reads each segment with the names of the
+  other platforms, which are the names of the baseline. Deny rules and guards match when one entry matches.
 - **No `None` becomes `Some`:** `has_unread_form` and the other text rules read the original
   line. Each check on entries or segments refuses when one is a hit, so more of them can only
   give more `None`.
