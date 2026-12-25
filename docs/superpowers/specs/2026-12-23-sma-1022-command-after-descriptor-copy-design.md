@@ -94,7 +94,8 @@ These limits stay, and the book names those that it does not name today. No issu
   from a here-document in two subshells.
 - **A substitution that gives nothing, as the first word**: `$(echo) rm x` runs `rm`.
 - **Quotes of `cmd.exe`.** The parser reads `'` and `\"` as `sh` does on each platform. So on Windows
-  `echo it's & sudo id` and `echo \" & sudo id` hide the second command. It is a miss today too.
+  `echo it's & sudo id`, `echo "C:\dir\" & sudo id` and `echo \" & C:\x\sudo.exe id` hide the second
+  command. They are a miss today too. The `-c` payload of `bash.exe` in double quotes is also read as `sh` reads it.
 - **Windows names for deny rules and the destructive guards.** They compare exact names on
   each platform, so a rule for `rm` does not match `/bin/rm` or `rm.exe`, and
   `bash.exe -c 'rm x'` is not followed. To change that is a change of the rule contract.
@@ -269,7 +270,8 @@ would lose that match, and the issue forbids that.
 ## Safety arguments
 
 - **No lost match:** `readings` only adds texts at the end of the list, and the Windows reading
-  is one more text. The change for `env` only adds an entry. Deny rules and guards match when one entry matches.
+  is one more text. The change for `env` only adds an entry. On Windows, more words are wrappers. When such a
+  wrapper is itself the program, the guard also compares the word of the line, as before. Deny rules and guards match when one entry matches.
 - **No `None` becomes `Some`:** `has_unread_form` and the other text rules read the original
   line. Each check on entries or segments refuses when one is a hit, so more of them can only
   give more `None`.
