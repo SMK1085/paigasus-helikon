@@ -1,0 +1,50 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "ca39262e946d",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1027-the-actions-cache-is-above-its-10-gib-limit",
+  "checkpoints_count": 4,
+  "files_touched": [
+    ".github/workflows/cache-prune.yml",
+    "docs/runbooks/ci-architecture.md",
+    "docs/superpowers/specs/2026-12-25-sma-1027-actions-cache-size-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/ca/39262e946d/0/metadata.json",
+      "transcript": "/ca/39262e946d/0/full.jsonl",
+      "compact_transcript": "/ca/39262e946d/0/transcript.jsonl",
+      "content_hash": "/ca/39262e946d/0/content_hash.txt",
+      "prompt": "/ca/39262e946d/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 22,
+    "cache_creation_tokens": 29827,
+    "cache_read_tokens": 3683059,
+    "output_tokens": 7989,
+    "api_call_count": 11,
+    "subagent_tokens": {
+      "input_tokens": 58,
+      "cache_creation_tokens": 432877,
+      "cache_read_tokens": 3220609,
+      "output_tokens": 45075,
+      "api_call_count": 28
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 80,
+    "layers": {
+      "betterleaks": 33,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 5,
+      "credentialed_uri": 3,
+      "entropy": 54,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

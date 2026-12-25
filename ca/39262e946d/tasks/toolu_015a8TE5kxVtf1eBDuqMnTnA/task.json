@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_015a8TE5kxVtf1eBDuqMnTnA",
+  "agent_id": "a811ae32ccfe052f0",
+  "subagent_type": "general-purpose",
+  "task_description": "Final whole-branch review for SMA-1027",
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 168191,
+    "cache_read_tokens": 906675,
+    "output_tokens": 17103,
+    "api_call_count": 8
+  },
+  "started_at": "2026-12-26T00:21:14.781901+01:00",
+  "completed_at": "2026-12-26T00:23:51.661002+01:00"
+}
