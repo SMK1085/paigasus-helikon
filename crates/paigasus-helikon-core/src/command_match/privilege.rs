@@ -130,7 +130,28 @@ fn segment_runs(
     if only_finds_a_program(segment) {
         return false;
     }
-    let names = Names::Base(platform);
+    // When a word is a wrapper, the walk can give only the name of the wrapper, and
+    // not the word. The names of Windows find more wrappers, so they can hide the
+    // `sudo` of `(sudo)\\env.exe`. The other names read such a word as a program.
+    names_run(segment, Names::Base(platform), depth, platform, followed)
+        || (platform == Platform::Windows
+            && names_run(
+                segment,
+                Names::Base(Platform::Other),
+                depth,
+                platform,
+                followed,
+            ))
+}
+
+/// [`segment_runs`] for one way to find the wrappers and the shells.
+fn names_run(
+    segment: &str,
+    names: Names,
+    depth: usize,
+    platform: Platform,
+    followed: &mut HashSet<String>,
+) -> bool {
     let (commands, _) = resolve_readings(segment, names);
     commands.into_iter().any(|cmd| {
         let program = cmd.command.program.as_str();
@@ -437,6 +458,69 @@ mod tests {
         }
     }
 
+    /// A word can have a name before a `)` and also be the path of a wrapper. The
+    /// walk can give only the name of the wrapper, and not the word.
+    #[test]
+    fn windows_reads_the_word_of_a_wrapper_as_a_name_too() {
+        for line in [
+            r"(sudo)\\env.exe",
+            r"('C:\x\sudo')\\env",
+            // The state of the first `env` replaces the state of the last word.
+            r"env --x -u 'sudo)\env'",
+        ] {
+            assert!(runs_on(line, Platform::Windows), "{line:?}");
+        }
+        assert!(runs_on(r"(sudo)\\env.exe", Platform::Other));
+        assert!(!runs_on(r"('C:\x\sudo')\\env", Platform::Other));
+        assert!(runs_on(r"env --x -u 'sudo)\env'", Platform::Other));
+    }
+
+    /// The names of Windows find more wrappers and shells than the names of the
+    /// other platforms. They must not hide a match that the other names give.
+    #[test]
+    fn the_names_of_windows_lose_no_match() {
+        let words = [
+            r"(sudo)\\",
+            r"'sudo)\'",
+            r"'C:\x\sudo)\'",
+            r"('C:\x\sudo')\\",
+            "'sudo)/'",
+            r"'C:\x\'",
+            "",
+        ];
+        let names = ["env", "nice", "timeout", "sudo", "command", "bash", "sh"];
+        let starts = [
+            "",
+            "env ",
+            "env --x -u ",
+            "sudo --x -u ",
+            "nice -n ",
+            "x=1 ",
+        ];
+        let ends = ["", " id", " -x", " -c id", " env", " nice.exe", " 5 su"];
+        let (mut count, mut lost) = (0, Vec::new());
+        for (word, name) in words.iter().flat_map(|w| names.map(|n| (w, n))) {
+            for (extension, start) in ["", ".exe"].iter().flat_map(|e| starts.map(|s| (e, s))) {
+                for end in ends {
+                    let line = format!("{start}{word}{name}{extension}{end}");
+                    let segment = without_leading_words(&line);
+                    let (commands, _) = resolve_readings(segment, Names::Base(Platform::Other));
+                    let is_match = commands.iter().any(|c| {
+                        std::iter::once(&c.command.program)
+                            .chain(&c.wrappers)
+                            .any(|name| is_privileged(name, Platform::Windows))
+                    });
+                    count += usize::from(is_match);
+                    if is_match && !runs_on(&line, Platform::Windows) {
+                        lost.push(line);
+                    }
+                }
+            }
+        }
+        assert!(count >= 100, "{count} matches");
+        assert!(lost.is_empty(), "{} lost: {lost:#?}", lost.len());
+    }
+
     #[test]
     fn a_backslash_outside_double_quotes_becomes_a_slash() {
         for (line, expected) in [
@@ -482,7 +566,7 @@ mod tests {
         let texts = |n| lines(n).into_iter().map(|(line, _)| line).collect();
         assert_linear(n, texts, runs_privilege_escalation);
         let windows_texts = |n: usize| {
-            ["a\\b ", "\\\"", "bash.exe -c "]
+            ["a\\b ", "\\\"", "bash.exe -c ", r"a\\env.exe "]
                 .iter()
                 .map(|form| form.repeat(n))
                 .collect()
