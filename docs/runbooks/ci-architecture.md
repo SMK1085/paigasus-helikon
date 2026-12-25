@@ -1,7 +1,7 @@
 # CI Architecture Reference
 
 > **Scope:** why the CI, integration and supply-chain workflows are shaped the way
-> they are, and the incidents that shaped them (SMA-306/330/335/452/457/458/479/486/487/581/618/623/687).
+> they are, and the incidents that shaped them (SMA-306/330/335/452/457/458/479/486/487/581/618/623/687/1027).
 > This runbook is **not** linked from the public mdBook — it lives standalone under
 > `docs/runbooks/` to avoid linkcheck coupling. It holds the *rationale and incident
 > history*; the operative rules stay in `CLAUDE.md`.
@@ -72,40 +72,40 @@ place. `scripts/check-cargo-profile-env-sync.sh` runs in `fmt` and fails if the
 cargo-visible workflow env is not byte-identical across all of them. If you add
 another `CARGO_*`/`RUST*` variable, add it everywhere or expect a red `fmt`.
 
-Three entries are deliberately reduced to buy headroom (SMA-618 PR 4, SMA-849):
-`test (macos-latest, 1.95)` caches nothing at all — an `if:` gates its cache step
-off, because it is a non-required signal leg and macOS is cheaper to rebuild cold
-than Windows — and `temporal-it` drops its workspace target via
-`cache-targets: "false"`, since it is signal-only, non-required and
-path-filtered, so its target cache was written on few pushes and read on fewer.
-Note what that input does **not** do: it removes only the workspace `target`
-dirs, and the entry still carries `~/.cargo/registry`, `~/.cargo/git`,
-`~/.cargo/bin`, `.crates.toml` and `.crates2.json` (`cache-bin` defaults to
-`true`).
-`msrv / verify` also drops its workspace target in the same way (SMA-849). The
-job is required, and it compiles the workspace without a target cache on each
-run.
-**When judging the budget, measure the peak with everything present, not a
-snapshot**: `temporal-it` and `sbom` are both legitimately absent from most
-inventories (path filter, tag scope), and a snapshot taken without them reads
-0.57 GiB lower than the real ceiling.
+Four entries are deliberately reduced to get headroom (SMA-618 PR 4, SMA-849,
+SMA-1027). `test (macos-latest, 1.95)` and `test (ubuntu-latest, 1.95)` have no
+cache: the `if:` on the cache step of `test` permits only the `stable` legs and
+`windows-latest`. Neither leg is a required check. `temporal-it` drops its
+workspace target with `cache-targets: "false"`, because it is signal-only,
+non-required and path-filtered, so few runs wrote or read its target cache. This
+input removes only the workspace `target` directories. The entry still contains
+`~/.cargo/registry`, `~/.cargo/git`, `~/.cargo/bin`, `.crates.toml` and
+`.crates2.json` (`cache-bin` is `true` by default). `msrv / verify` also drops its
+workspace target in this way (SMA-849). That job is required, and it compiles the
+workspace without a target cache on each run.
+**When you examine the budget, measure the peak with all entries present.**
+`temporal-it` has a path filter, so an inventory can be without its entry.
+`sbom` never saves an entry. SMA-618 also counted `sbom` here and measured a
+difference of 0.57 GiB.
 
-`prefix-key: v1` was bumped in the same change. Its only job is to make the
-generation boundary greppable: every `v0-` key predates the debug-info change and
-is unreachable, so a post-merge purge can target `v0-` precisely instead of
-deleting the fresh entries alongside the stale ones. **It replaces the default
-`v0-rust` string in full**, so keys read `v1-<job>-<os>-<arch>-...` — not
-`v1-rust-...`. Grep for `v1-`.
+The present value is `prefix-key: v2` (SMA-1027). The `v1-` entries contained old
+builds from partial matches, and an exact match on such an entry keeps it. The
+new value makes all of them unreachable. SMA-618 set `v1` for the same reason,
+when it changed the debug info. `prefix-key` **replaces the default `v0-rust`
+string in full**, so keys read `v2-<job>-<os>-<arch>-...`, not `v2-rust-...`.
+The keys of `test` also have the toolchain, for example
+`v2-stable-test-Windows_NT-x64-...`.
 
-`trybuild_ui` runs on **ubuntu-stable and macOS-stable only** (SMA-618). The
-three `1.95` legs skip it because the `.stderr` snapshots pin rustc diagnostic
-text byte-for-byte and that drifts across releases; windows-stable additionally
-skips it for cache budget — rust-cache preserves `target/tests/trybuild`, worth
-1.69 GiB on that entry, and the snapshots pass byte-identically on all three OSes
-so Windows adds no distinct signal. The selector is a matrix expression, and the
-obvious form of it is a trap: `${{ cond && '' || '--skip …' }}` always yields the
-skip, because the empty string is falsy in GitHub expressions. Keep the non-empty
-value in the true branch.
+`trybuild_ui` runs on **Linux stable only** (SMA-1027; SMA-618 also ran it on
+macOS stable). The `1.95` legs skip it because the `.stderr` snapshots pin rustc
+diagnostic text byte-for-byte, and that text drifts across releases. The macOS
+and Windows stable legs skip it for cache budget. rust-cache preserves
+`target/tests/trybuild`, which SMA-618 measured as 1.69 GiB on the Windows entry.
+The snapshots are byte-identical on all three systems, so macOS and Windows give
+no different signal. The selector is a matrix expression, and its obvious form is
+a trap: `${{ cond && '' || '--skip …' }}` always gives the skip, because the empty
+string is falsy in GitHub expressions. Keep the non-empty value in the true
+branch.
 
 **Realised saving: 16.5% of total cache bytes**, not the 60-75% projected —
 14-29% on the `test` legs, 8-11% on the smaller build jobs, and exactly 0% on
@@ -282,29 +282,27 @@ binaries. Full derivation, the two-cause breakdown, and the size-reduction
 work reserved for the follow-up PR live in
 `docs/superpowers/specs/2026-09-06-sma-618-actions-cache-budget-design.md`.
 
-Two independent causes fed the overage. First, every `Swatinem/rust-cache` site
+SMA-618 found two independent causes of the overage. First, every `Swatinem/rust-cache` site
 used the default `save-if: true`, so every PR job saved its own entry scoped to
 `refs/pull/N/merge` — read a handful of times, then dead, but evicting `main`'s
 entries while it lived. Second, `main`'s own footprint — 15 entries across five
 workflows — exceeds 10 GB by itself, independent of any PR activity; that half
-is out of scope for this PR and addressed separately. (That 15-entry count
+was out of scope for SMA-618 PR 1. (That 15-entry count
 itself carries a caveat: `sessions-it` and `temporal-it` gate their cache steps
 behind path filters, so it holds only on a push that touches both `ci.yml` and
 `integration.yml` — most `main` pushes see 13. See "Actions cache budget"
-below.) This PR (SMA-618, PR 1) fixes the first cause and adds the guards
-below; it does not close the ticket by itself.
+below.) SMA-618 PR 1 fixed the first cause and added the guards below.
 
-**PR jobs restore but no longer save.** All twelve `Swatinem/rust-cache` sites
-across the seven workflows that use it (`ci.yml`, `msrv.yml`, `bench.yml`,
-`audit.yml`, `deny.yml`, `integration.yml`, `sbom.yml`) now carry `save-if: ${{
-github.ref == 'refs/heads/main' }}`. `save-if` gates only the action's save
-(post) step — the restore step is unconditional, and a `refs/pull/N/merge` run
-can still read an entry that `main` wrote, so a PR is no colder than before.
-What it no longer does is write a competing `refs/pull/N/merge` entry that
-evicts `main`'s. `sbom.yml` is triggered only on `paigasus-helikon-v*` tag pushes, so its
-`save-if` expression is never true and the step is permanently restore-only —
-intended, and commented in the file, because `main` never runs the `sbom` job
-and there is no `sbom`-keyed entry for a tag build to restore either.
+**PR jobs restore but no longer save.** There are twelve `Swatinem/rust-cache`
+sites in seven workflows (`ci.yml`, `msrv.yml`, `bench.yml`, `audit.yml`,
+`deny.yml`, `integration.yml`, `sbom.yml`). Ten sites have `save-if: ${{
+github.ref == 'refs/heads/main' }}`. Two sites have a literal `save-if: false`:
+`docs` in `ci.yml`, which reads the entry that `clippy` writes, and `sbom.yml`
+(SMA-1027). `sbom.yml` runs only on `paigasus-helikon-v*` tag pushes, so it never
+saves. `save-if` gates only the save (post) step of the action. The restore step
+has no condition, so a `refs/pull/N/merge` run can still read an entry that
+`main` wrote. It does not write an entry that competes with the entries of
+`main`.
 
 **`audit` and `deny` cache no target directory.** Neither job compiles the
 workspace — `audit` runs `cargo audit` and `deny` runs `cargo deny check`
@@ -375,8 +373,12 @@ GiB across 7 entries** — still over the 10 GB limit, because the stale
 PR-scoped entries from before this fix had not yet aged out and `main`'s own
 15-entry footprint (Cause 2, above) is untouched by this PR.
 
+**One workflow deletes entries, but only replaced ones.** `cache-prune.yml`
+(SMA-1027) deletes replaced entries of `main`. See "Growth at each release"
+below.
+
 **Purging every cache entry** requires `actions: write`. No workflow in this
-repository performs the purge — it is a developer-machine operation, run with
+repository does a full purge. It is a developer-machine operation, run with
 a personal access token carrying that scope; the workflow `GITHUB_TOKEN` is
 never involved:
 
@@ -387,8 +389,172 @@ gh api --paginate repos/SMK1085/paigasus-helikon/actions/caches \
     repos/SMK1085/paigasus-helikon/actions/caches/{}
 ```
 
-This is **not a one-time operation**. Any PR still based on pre-merge `main`
-runs the *old* workflow definitions — the ones without `save-if` — on its next
-push, and keeps writing `refs/pull/N/merge` entries until it is rebased onto a
-`main` that carries this fix. Re-purge as needed, or wait for the outstanding
-PRs to rebase or merge, before trusting a fresh measurement.
+At the time of SMA-618, this was **not a one-time operation**. A PR based on
+the earlier `main` ran the *old* workflow definitions — the ones without `save-if` — on its next
+push, and wrote `refs/pull/N/merge` entries until a rebase onto a `main` with
+the fix. Before you trust a new measurement, examine the list for entries of
+other refs.
+
+### Growth at each release (SMA-1027)
+
+**Symptom.** On 2026-12-25, after release PR #533, the cache held 11.05 GB
+(10.29 GiB) in 9 entries. The entries `metadata`, `audit`, `deny` and
+`sessions-it` were gone. No check failed.
+
+**Cause.** `rust-cache` puts a hash of `Cargo.lock`, without the workspace
+members, into the key. A release updates third-party crates, so the key changes.
+The restore step then finds no exact match and restores an older entry with the
+same toolchain hash. It removes only artifacts that are older than one week. The
+save step keeps each artifact whose crate name is in the dependency graph, and it
+does not compare versions. Thus the new entry holds the old and the new builds of
+a crate.
+
+**Sizes.** A new stable `rustc` on 2026-12-24 made all stable legs start with no
+cache. That gave sizes without old files. The sizes are in GiB.
+
+| Entry | Cold save | Later size |
+| --- | --- | --- |
+| `test` Linux, stable | 1.62 | 2.18, after two lockfile changes |
+| `test` macOS, stable | 1.64 | 2.33, after two lockfile changes |
+| `doc-coverage` | 0.95 | 1.18, after two lockfile changes |
+| `test` Windows, stable | 0.86 | 0.93, after one change; the older generation had 1.92 |
+| `test` Linux, 1.95 | 0.93 | 1.48 |
+| `test` Windows, 1.95 | 0.88 | 1.42 |
+
+A full set at cold sizes is about 8.85 GiB, which is above the 8.5 GiB warning
+level. Thus a stop of the growth is necessary, but it is not sufficient.
+
+**Decision.** Sven selected option A on 2026-12-25, because it adds the least
+time.
+
+| Option | Full set (projection) | Cost |
+| --- | --- | --- |
+| **A. No cache for Linux 1.95, no `trybuild_ui` on macOS (selected)** | about 7.2 GiB | Linux 1.95 takes about 3 minutes longer |
+| B. No cache for Linux 1.95 and Windows 1.95 | about 7.05 GiB | Windows 1.95 takes about 10 minutes longer |
+| C. No cache for `doc-coverage` | about 7.9 GiB | A required check takes 4 to 6 minutes longer |
+
+The 7.2 GiB is a projection, not a measurement. It contains an estimate of about
+0.7 GiB for the macOS saving. The estimate is the difference between the cold
+Linux stable entry, which has the `trybuild` graph, and the cold Linux 1.95 entry,
+which does not. The measured numbers follow after the merge.
+
+**The clean-build step.** Each job that saves `target` has `id: rust-cache` on its
+cache step, and this step directly after it: `clippy`, `test`,
+`build-no-default-features`, `doc-coverage` and `sessions-it` in `ci.yml`, and
+`bench.yml`.
+
+```yaml
+      - name: Drop a partly matching target before main saves it
+        if: github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: rm -rf target
+```
+
+`cache-hit` is `true` only for an exact match. Thus, after a restore, the step
+deletes `target` only when `main` has no exact match. Where the cache step is
+skipped, no `target` exists. Pull requests keep their partial matches. The cost is that a
+`main` run with a new key builds cold, and that run blocks no pull request. A new
+key is frequent: 4 of 9 logged `main` runs from 23 to 25 December 2026 had one.
+The design has the measured times
+(`docs/superpowers/specs/2026-12-25-sma-1027-actions-cache-size-design.md`).
+
+**The removal of replaced entries.** `cache-prune.yml` runs
+`scripts/prune-actions-cache.sh`. It starts when a `ci` run on `main` completes,
+or by `workflow_dispatch`. For a `workflow_run` event, the job runs only if the
+`ci` run was a `push` in this repository. It has `actions: write` and
+`contents: read`, it checks out the default branch, and it runs no code from a
+pull request. One run is active at a time, and a new run does not cancel it.
+
+The rule:
+
+- It examines only entries of `refs/heads/main`.
+- The key must have the form `v<n>-<name>-<8 hex>-<8 hex>`. The two hashes are the
+  environment hash and the lockfile hash.
+- A group is the key without the two hashes. The entry with the newest
+  `created_at` stays. For the same time, the entry with the highest ID stays. The
+  script deletes the others by ID.
+- It never deletes entries of other refs, or keys with a different form, for
+  example npm keys.
+
+The `test` cache step has `key: ${{ matrix.toolchain }}`, so the two Windows
+toolchains are in different groups. The rule ignores the environment hash, so it
+also removes the old generation after a new stable `rustc`. The script gives a
+`::warning::` line for a `v<n>-` key of `main` with a different form, because a
+`rust-cache` update can change the form. A failed list call or a failed deletion
+gives a warning, and the run stays green. A 404 on a deletion counts as deleted.
+`scripts/prune-actions-cache-selftest.sh` tests the rule with a fake `gh`, and the
+`fmt` job runs it. To see the deletions without doing them:
+
+```bash
+GITHUB_REPOSITORY=SMK1085/paigasus-helikon bash scripts/prune-actions-cache.sh --dry-run
+```
+
+A dry run on a list with `v1-` keys puts the stable and 1.95 legs in one group,
+because those keys have no toolchain part. This is correct for that list.
+
+**The `workflow_run` trigger is not tested before the merge.** If the workflow
+does not start after a `ci` run on `main`, use a last job in `ci.yml` instead.
+That job needs `needs:` on the jobs that save a cache, a condition for a `push` on
+`main`, and `actions: write` on the job only.
+
+**Accepted limits.**
+
+- Between the first save and the end of the `ci` run, old and new entries exist
+  together. GitHub can remove entries in this time, also a small current entry
+  such as `sessions-it`. The effect is one cold start of a short job.
+- If a person runs an old `main` run again, its entry can become the newest one.
+  The effect is one cold run.
+- `doc-coverage` and the 1.95 legs also hash the stable toolchain of the runner
+  image. If GitHub uses two image versions at the same time, one replaces the
+  entry of the other. The effect is some cold runs. To keep both would cost about
+  1.8 GiB.
+- A changed job name or MSRV leaves one old group with no newer entry. GitHub
+  removes it after 7 days without use, or a person deletes it.
+
+**The guard.** `scripts/check-cargo-profile-env-sync.sh` also checks the form of
+each `rust-cache` site:
+
+- Each `save-if` is the `main` expression or a literal `false`.
+- A step that can save and that caches `target` has `id: rust-cache`, and the next
+  step has the exact `if:`, `shell:` and `run:` text of the clean-build step. The
+  check does not examine other keys of that step.
+- All sites have the same `prefix-key`.
+- The parser reads each `rust-cache` step.
+
+**If the full set is not below 8.5 GiB,** the next step is to stop the cache for
+Windows 1.95 (about 0.88 GiB). After that, Sven decides about `doc-coverage`.
+
+#### Verification after the merge
+
+Only `main` saves entries, so some criteria can only be proven after the merge.
+Linear closes SMA-1027 at the merge. Open the issue again until the criteria are
+proven.
+
+1. Delete the `v1-` entries directly after the merge, before the first `v2-`
+   saves. No `v2` job can read them, and they can push new entries out. This
+   deletion needs Sven's approval. Get it before the merge.
+
+   ```bash
+   gh api --paginate repos/SMK1085/paigasus-helikon/actions/caches \
+     --jq '.actions_caches[] | select(.key | startswith("v1-")) | .id' \
+   | xargs -I{} gh api --method DELETE \
+       repos/SMK1085/paigasus-helikon/actions/caches/{}
+   ```
+
+2. Measure after the first `main` run, with the measurement procedure above.
+   `sessions-it` and `temporal-it` both run, because their path filters include
+   the changed workflow files.
+3. Measure again after the next `main` run with a changed `Cargo.lock`.
+4. Write the final numbers into this section in a follow-up change.
+
+| Acceptance criterion | State |
+| --- | --- |
+| 1. After a full `main` run, these entries are present and the total is below 8.5 GiB: `metadata`, `stable-test` (Linux, macOS, Windows), `1.95-test` (Windows), `build-no-default-features`, `doc-coverage`, `sessions-it`, `verify`, `audit`, `deny`, `temporal-it` and npm. | Open |
+| 2. After the next `main` run with a changed `Cargo.lock`, when `cache-prune.yml` is complete, the total is below 8.5 GiB. | Open |
+| 3. After that run, each entry that contains `target` is within 5% of its first `v2` size. | Open |
+| 4. One `cache-prune.yml` run that `workflow_run` started deleted at least one replaced entry. | Open |
+| 5. This section has the measured numbers and the decision. | Open: the decision is here, the measured numbers are not |
+| 6. `scripts/check-cargo-profile-env-sync.sh` passes. | Checked before the merge; the `fmt` job runs it |
+
+A low total alone is not proof, because removed entries also make it low. Thus
+criterion 1 also lists the entries.

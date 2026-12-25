@@ -254,6 +254,7 @@ npx markdownlint-cli2                                # reads .markdownlint-cli2.
 bash scripts/check-markdownlint-config.sh            # asserts that config is in force
 bash scripts/check-cargo-profile-env-sync.sh         # cargo-visible workflow env is uniform
 bash scripts/check-cargo-profile-env-sync-selftest.sh # …and its parser still parses (fmt runs both)
+bash scripts/prune-actions-cache-selftest.sh          # the cache prune rule still deletes only replaced entries (fmt runs it)
 bash scripts/check-release-gaps-selftest.sh            # release gap report + release-plz.yml guards (fmt runs it)
 bash scripts/check-breaking-cascade-selftest.sh      # the cascade guard keeps its rule (fmt runs it)
 bash scripts/check-breaking-cascade.sh                 # breaking bump needs breaking dependents (PR only; fmt runs it)
@@ -266,8 +267,11 @@ bash scripts/check-msrv-sync-selftest.sh             # the MSRV sync check still
 bash scripts/apply-repo-config-selftest.sh           # the repo config script still stops before an unsafe write (fmt runs it)
 ```
 
-The Markdown gate needs Node (>= 22); everything else in that list needs only the
-Rust toolchain — except `check-doc-coverage.sh` and `check-cargo-profile-env-sync.sh`,
+The Markdown gate needs Node (>= 22). `check-doc-coverage.sh`,
+`check-breaking-cascade.sh`, `check-breaking-cascade-selftest.sh`,
+`check-release-gaps-selftest.sh` and `prune-actions-cache-selftest.sh` need `jq`.
+Everything else in that list needs only the Rust
+toolchain — except `check-doc-coverage.sh` and `check-cargo-profile-env-sync.sh`,
 which both use `mapfile` and so need bash >= 4.0. macOS ships bash 3.2, on which
 they fail with `mapfile: command not found`; `brew install bash` alongside the
 Rust toolchain is the fix.
