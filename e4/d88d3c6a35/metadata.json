@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "e4d88d3c6a35",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1022-the-deny-rules-and-the-destructive-guard",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-core/tests/redirect_form_differential.rs",
+    "docs/superpowers/specs/2026-12-23-sma-1022-command-after-descriptor-copy-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/e4/d88d3c6a35/0/metadata.json",
+      "transcript": "/e4/d88d3c6a35/0/full.jsonl",
+      "compact_transcript": "/e4/d88d3c6a35/0/transcript.jsonl",
+      "content_hash": "/e4/d88d3c6a35/0/content_hash.txt",
+      "prompt": "/e4/d88d3c6a35/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 26,
+    "cache_creation_tokens": 170665,
+    "cache_read_tokens": 3285726,
+    "output_tokens": 8401,
+    "api_call_count": 12,
+    "subagent_tokens": {
+      "input_tokens": 48,
+      "cache_creation_tokens": 660926,
+      "cache_read_tokens": 5749223,
+      "output_tokens": 9105,
+      "api_call_count": 20
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 103,
+    "layers": {
+      "betterleaks": 1,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 102,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
