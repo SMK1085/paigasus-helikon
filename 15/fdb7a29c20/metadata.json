@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "15fdb7a29c20",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1022-the-deny-rules-and-the-destructive-guard",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-23-sma-1022-command-after-descriptor-copy-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/15/fdb7a29c20/0/metadata.json",
+      "transcript": "/15/fdb7a29c20/0/full.jsonl",
+      "compact_transcript": "/15/fdb7a29c20/0/transcript.jsonl",
+      "content_hash": "/15/fdb7a29c20/0/content_hash.txt",
+      "prompt": "/15/fdb7a29c20/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 2,
+    "cache_creation_tokens": 1896,
+    "cache_read_tokens": 261778,
+    "output_tokens": 1244,
+    "api_call_count": 1,
+    "subagent_tokens": {
+      "input_tokens": 4,
+      "cache_creation_tokens": 9216,
+      "cache_read_tokens": 442124,
+      "output_tokens": 3196,
+      "api_call_count": 2
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 68,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 68,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
