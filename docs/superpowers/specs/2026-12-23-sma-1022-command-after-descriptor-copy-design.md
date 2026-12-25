@@ -94,7 +94,8 @@ These limits stay, and the book names those that it does not name today. No issu
   from a here-document in two subshells.
 - **A substitution that gives nothing, as the first word**: `$(echo) rm x` runs `rm`.
 - **A substitution that gives options after a wrapper**: `nice $(echo -5) rm x` runs `rm`. The matcher reads
-  `_` as the program. Only `env` is read past it.
+  `_` as the program. Only `env` is read past it, and there an option that takes the next word as its value
+  still hides the command: `env $(echo -u) FOO rm x`. The same applies to `timeout $(echo -s) KILL 5 rm x`.
 - **Quotes of `cmd.exe`.** The parser reads `'` and `\"` as `sh` does on each platform. So on Windows
   `echo it's & sudo id`, `echo "C:\dir\" & sudo id` and `echo \" & C:\x\sudo.exe id` hide the second
   command. They are a miss today too. The `-c` payload of `bash.exe` in double quotes is also read as `sh` reads it.
