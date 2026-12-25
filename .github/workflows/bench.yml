@@ -34,8 +34,14 @@ jobs:
           toolchain: stable
       # SMA-618: save only from the default branch — see the note on `clippy`.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
         with:
-          prefix-key: v1
+          prefix-key: v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # SMA-1027: see the note on clippy.
+      - name: Drop a partly matching target before main saves it
+        if: github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: rm -rf target
       - name: Run tool-dispatch benchmark
         run: cargo bench -p paigasus-helikon --bench tool_dispatch

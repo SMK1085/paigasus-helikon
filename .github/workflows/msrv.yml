@@ -43,7 +43,7 @@ jobs:
       # SMA-618: save only from the default branch — see the note on `clippy`.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          prefix-key: v1
+          prefix-key: v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
           # SMA-849: do not cache the target directory. The 10 GiB cache limit
           # has no space for the target directory of the full workspace.

@@ -132,10 +132,19 @@ jobs:
       # thinner cache could win the key and then never be replaced, because
       # rust-cache does not overwrite an existing key.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
         with:
-          prefix-key: v1
+          prefix-key: v2
           shared-key: metadata
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # SMA-1027: rust-cache keeps artifacts by crate name. Thus a partial match
+      # carries old builds into the new entry, and each entry grows. When `main`
+      # has no exact match, this step deletes `target` before the build. Pull
+      # requests keep their partial matches.
+      - name: Drop a partly matching target before main saves it
+        if: github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: rm -rf target
       - run: cargo clippy --workspace --all-features --all-targets -- -D warnings
 
   test:
@@ -159,19 +168,26 @@ jobs:
           toolchain: ${{ matrix.toolchain }}
       # SMA-618: save only from the default branch — see the note on `clippy`.
       #
-      # The `if:` drops caching for macos-1.95 alone, to buy headroom under the
-      # 10 GiB budget. That leg is a non-required signal: `1.95` coverage is
-      # what the row exists for, and the three required `stable` legs plus
-      # ubuntu/windows-1.95 keep their caches. It was chosen over windows-1.95
-      # (0.81 GiB, but ~25 min cold against macOS's ~15) and over any `stable`
-      # leg (all required). Cost: this leg builds cold on every push, measured
-      # 0.76 GiB of budget returned. The `if:` compares with `stable`, because
-      # check-msrv-sync.sh does not examine a copy of the version here.
-      - if: ${{ !(matrix.os == 'macos-latest' && matrix.toolchain != 'stable') }}
+      # SMA-1027: the 1.95 legs on macOS and Linux have no cache, to stay below
+      # the 10 GiB budget. These legs are not required checks. Without a cache,
+      # the Linux leg takes about 3 minutes longer and saves about 0.93 GiB.
+      # The `if:` compares with `stable`, because check-msrv-sync.sh does not
+      # examine a copy of the version here.
+      #
+      # SMA-1027: `key` puts the two Windows toolchains in different groups for
+      # cache-prune.yml. Without it, only the environment hash is different.
+      - if: ${{ matrix.toolchain == 'stable' || matrix.os == 'windows-latest' }}
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          prefix-key: v1
+          prefix-key: v2
+          key: ${{ matrix.toolchain }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # SMA-1027: see the note on clippy.
+      - name: Drop a partly matching target before main saves it
+        if: github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: rm -rf target
       # SMA-849: rust-toolchain.toml selects stable and has priority over the
       # `rustup default` of the toolchain action, so this leg ran stable.
       # RUSTUP_TOOLCHAIN has priority over the file. Do not move it to a job
@@ -195,18 +211,18 @@ jobs:
             "rustc ${MSRV}."* | "rustc ${MSRV} "*) ;;
             *) echo "::error::expected rustc ${MSRV}, got: ${version}"; exit 1 ;;
           esac
-      # SMA-618: `trybuild_ui` runs on ubuntu-stable and macOS-stable only.
+      # SMA-1027: `trybuild_ui` runs on Linux stable only.
       #
-      # It is skipped on every `1.95` leg for a reason that predates this ticket
+      # It is skipped on every `1.95` leg for a reason that predates SMA-618
       # and must stay: the `.stderr` snapshots pin rustc diagnostic text
       # byte-for-byte, and that text drifts across releases.
       #
-      # It is additionally skipped on windows-stable for cache budget. rust-cache
+      # It is also skipped on macOS and Windows, for cache budget. rust-cache
       # deliberately preserves `target/tests/trybuild` (see its `cleanup.ts`), and
-      # that nested dependency graph measured as the difference between the two
-      # Windows entries at one commit: 2.76 GiB with it, 1.07 without. The
-      # snapshots pass byte-identically on all three OSes, so Windows contributes
-      # no distinct signal, and ubuntu + macOS still run all 21 cases.
+      # that nested dependency graph measured as the difference between two
+      # Windows entries at one commit: 2.76 GiB with it, 1.07 without (SMA-618).
+      # The snapshots pass byte-identically on all three OSes, so macOS and
+      # Windows give no different signal. Linux stable still runs all the cases.
       #
       # CAREFUL with the expression form. The obvious shape,
       #   ${{ cond && '' || '-- --skip trybuild_ui' }}
@@ -216,7 +232,7 @@ jobs:
       # non-empty value in the true branch, as below.
       - run: >-
           cargo test --workspace --all-features
-          ${{ (matrix.toolchain != 'stable' || matrix.os == 'windows-latest') && '-- --skip trybuild_ui' || '' }}
+          ${{ (matrix.toolchain != 'stable' || matrix.os != 'ubuntu-latest') && '-- --skip trybuild_ui' || '' }}
       # SMA-920: the namespace sandbox tests run on the ubuntu legs only. The steps above run
       # `cargo test --workspace` without HELIKON_TEST_ROOTFS, so there the namespace tests skip.
       # `script` (util-linux) is needed by one test, and `jq` by the masked /proc step. Both are
@@ -303,9 +319,15 @@ jobs:
           toolchain: stable
       # SMA-618: save only from the default branch — see the note on `clippy`.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
         with:
-          prefix-key: v1
+          prefix-key: v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # SMA-1027: see the note on clippy.
+      - name: Drop a partly matching target before main saves it
+        if: github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: rm -rf target
       - run: cargo build -p paigasus-helikon-runtime-axum --no-default-features
       - run: cargo build -p paigasus-helikon-runtime-actix --no-default-features
       # SMA-461: every agentcore protocol mode (mcp/a2a/ag-ui/ws) is default-on and
@@ -385,7 +407,7 @@ jobs:
       # expression: exactly one job may write a shared key.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          prefix-key: v1
+          prefix-key: v2
           shared-key: metadata
           save-if: false
       - run: cargo doc --workspace --all-features --no-deps
@@ -407,9 +429,15 @@ jobs:
           toolchain: ${{ env.NIGHTLY_TOOLCHAIN }}
       # SMA-618: save only from the default branch — see the note on `clippy`.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
         with:
-          prefix-key: v1
+          prefix-key: v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # SMA-1027: see the note on clippy.
+      - name: Drop a partly matching target before main saves it
+        if: github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: rm -rf target
       - run: bash scripts/check-doc-coverage.sh
         env:
           NIGHTLY_CHANNEL: ${{ env.NIGHTLY_TOOLCHAIN }}
@@ -457,10 +485,16 @@ jobs:
           toolchain: stable
       # SMA-618: save only from the default branch — see the note on `clippy`.
       - if: steps.filter.outputs.sessions == 'true'
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          prefix-key: v1
+          prefix-key: v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # SMA-1027: see the note on clippy.
+      - name: Drop a partly matching target before main saves it
+        if: github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: rm -rf target
       - if: steps.filter.outputs.sessions == 'true'
         name: Start Postgres + Redis
         run: |
