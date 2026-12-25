@@ -222,6 +222,45 @@ async fn bash_allow_reads_the_command_after_an_ampersand_redirect() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn an_allow_list_reads_the_command_behind_a_form() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tool = |allowed: &[&str]| -> BashTool {
+        BashTool::builder(HostBackend::builder(Sandbox::open(tmp.path()).unwrap()).build())
+            .allow_commands(allowed.iter().copied())
+            .build()
+    };
+    // bash runs `touch` in the first two lines. Only the first line shows the fix of
+    // SMA-1022: before it, the list permitted the line. The other lines were denied
+    // before it too, and stay denied.
+    for line in [">&-touch echo", ">&-touch c", "<&0 echo x"] {
+        let err = tool(&["echo"])
+            .invoke(&tool_ctx(), serde_json::json!({ "command": line }))
+            .await
+            .expect_err(line);
+        assert!(matches!(err, ToolError::Denied { .. }), "{line:?}");
+    }
+    for file in ["echo", "c"] {
+        assert!(!tmp.path().join(file).exists(), "the hidden command ran");
+    }
+    // zsh runs `ls` here, but bash and dash run `touch ls`. The list has `ls` and
+    // the name that the matcher gives for the descriptor, and not `touch`.
+    let line = "<&0 >! touch ls";
+    let err = tool(&["0", "ls"])
+        .invoke(&tool_ctx(), serde_json::json!({ "command": line }))
+        .await
+        .expect_err(line);
+    assert!(matches!(err, ToolError::Denied { .. }), "{line:?}");
+    assert!(!tmp.path().join("ls").exists(), "the hidden command ran");
+    // The matcher also reads the descriptor as a program.
+    let out = tool(&["0", "echo"])
+        .invoke(&tool_ctx(), serde_json::json!({ "command": "<&0 echo x" }))
+        .await
+        .unwrap();
+    assert_eq!(out.content["exit_code"], 0);
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn bash_deny_matches_compound_subcommand() {
     let tmp = tempfile::tempdir().unwrap();
     let tool: BashTool =

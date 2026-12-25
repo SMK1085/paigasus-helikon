@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A `BashTool` allow list now refuses a line that hides another command behind a redirect. Before, each allow list permitted `>&-reboot`, a list of `git` permitted `git status; >&-bash<f`, and a list of `ls` permitted `>! ls bash x` (not on Windows).
+- The `BashTool` deny list now reads the command after a redirect, an assignment or a substitution that hid it. So a deny list of `rm` blocks `<&1 rm x`, `>&-rm x`, `{fd}<f rm x`, `X=$(date +%s) rm x`, `env $(cat .env) rm x`, `env $VARS rm x` and `>! f rm x`.
+
+### Upgrade notes
+
+- An allow list needs each name that the matcher gives for a line. `<&0 ls` now needs `0` and `ls`, and `>! f ls` needs `f` and `ls`. Before, `0` or `f` was sufficient.
+- A deny list can now block some lines without need. For example, a deny list of `rm` blocks `env $(which docker) rm x` and `env $DOCKER rm x`.
+
 ## [0.6.5](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-tools-v0.6.4...paigasus-helikon-tools-v0.6.5) - 2026-12-24
 
 ### Other

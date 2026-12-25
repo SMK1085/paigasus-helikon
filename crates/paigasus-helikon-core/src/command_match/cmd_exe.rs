@@ -12,7 +12,7 @@ use super::wrapper_walk::base_name;
 use super::{is_wrapper, COMMAND_HIDERS, SHELLS};
 
 /// The shell of the host backend.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Platform {
     /// The backend runs `cmd /C`.
     Windows,

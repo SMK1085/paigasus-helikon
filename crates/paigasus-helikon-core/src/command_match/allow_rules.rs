@@ -849,7 +849,8 @@ mod tests {
         }
     }
 
-    /// The parser reads `<&0 x` as a command `0`, but the shell runs `x`.
+    /// The first reading of `<&0 x` gives the command `0`. The shell runs `x`, and
+    /// the rewritten reading gives `x`.
     #[test]
     fn an_assignment_after_a_copied_input_is_refused() {
         for line in [
@@ -1030,8 +1031,9 @@ mod tests {
         }
     }
 
-    /// The caller reads no payload after a `<&0`. Here the `-c` word is not
-    /// the first word after the options, so it is no shell text.
+    /// The first reading gives the command `0`, so it has no payload. The rewritten
+    /// reading gives `bash` and its payload. Here the `-c` word is not the first
+    /// word after the options, so it is no shell text.
     #[test]
     fn a_payload_after_a_script_word_is_read() {
         for line in ["<&0 bash x -c 'PATH=. ls'", "<&0 bash -- -c 'PATH=. ls'"] {
@@ -1623,6 +1625,9 @@ mod tests {
                 "ls ".to_owned() + &"/dev/ ".repeat(n),
                 "ls ".to_owned() + &"/dev/t\\\n".repeat(n),
                 "sudo ".repeat(n) + "ls",
+                "<&-x ".repeat(n),
+                "env _ ".repeat(n) + "ls",
+                "echo a[ ".repeat(n),
             ]
         };
         assert_linear(2_000, lines, some);

@@ -12,6 +12,9 @@ mod exact_value;
 #[cfg(test)]
 mod linear_time;
 mod privilege;
+mod redirect_rewrite;
+#[cfg(test)]
+mod rewrite_compare;
 mod shell_options;
 mod split_value;
 mod unread_scan;
@@ -21,6 +24,9 @@ mod wrapper_walk;
 
 pub(crate) use cmd_exe::Platform;
 pub(crate) use privilege::runs_privilege_escalation;
+#[cfg(test)]
+pub(crate) use redirect_rewrite::HIDING;
+use redirect_rewrite::{rewrite, Bang};
 use shell_options::{ShellTexts, TextPlace};
 use wrapper_walk::{Names, Split, SplitValues, Walk};
 
@@ -155,6 +161,12 @@ fn join_lines(command: &str, comments: Comments) -> (Cow<'_, str>, bool) {
 /// redirection (`>|file`, `2>&1`, `>&2`, `&>file`) is never treated as a control
 /// operator, and operators inside `'…'` / `"…"` are ignored. Empty segments are
 /// dropped.
+///
+/// There is one exception: the `&` of a `<&` ends a command. So `<&0 rm x` gives
+/// `<` and `0 rm x`, and [`resolve_command`] gives the program `0` for the second
+/// part. [`resolve_all`] and [`command_names`] also read the line in another form,
+/// and they give `rm` too. A caller that uses this function with
+/// [`resolve_command`] does not get that reading.
 ///
 /// It does not join continued lines, because it returns parts of its input.
 /// [`resolve_command`] and [`resolve_all`] join them first.
@@ -366,6 +378,13 @@ fn c_payload(args: &[String]) -> Option<&str> {
 /// and runs that text. So `ls &>file dir` gives the programs `ls` and `dir`. A
 /// command can appear more than once, because some text is read in two ways.
 ///
+/// Some redirects, assignments and substitutions hide the command after them. For
+/// a line with such a form, the function also reads a text with the form written
+/// in a simple way, and it adds the entries of that text. So `<&0 ls` gives `0`
+/// and `ls`, and `X=$(echo a b) ls` gives `a` and `ls`. In the added text, `_` is
+/// in the place of a substitution. So `_` can be a program, as for `$(echo) x`,
+/// and most lines with a substitution give their commands twice.
+///
 /// After a wrapper, a word can be an option value or the program. Then the
 /// segment gives one entry for each possible program, in source order. So
 /// `sudo -h host rm x` gives `sudo`, `host` and `rm`.
@@ -524,8 +543,6 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 ///   somebody prepared in files or with a symbolic link can run a program
 ///   through a permitted `git` line. Treat a rule for `git` as a rule for any
 ///   program.
-/// - The `.git` rule does not read the zsh forms `>!`, `>>!`, `>>&`, `>&!` and
-///   `&>!`.
 /// - ksh makes two words from `\{,}{a}`, and the `git` rule permits it.
 /// - Other programs run a command from an option, such as `tar`, `rsync`,
 ///   `sed`, `awk`, `vim`, `man`, `rg --pre`, `sort --compress-program` and
@@ -538,7 +555,9 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 ///   is a socket or `SSH_CLIENT` is set. `BashTool` gives a null stdin and a
 ///   clean environment with its host backend.
 /// - `sudo <&0 rm x` gives `None` without need.
-/// - `<&0 x` gives the program `0`, so a rule for `0` matches it.
+/// - `<&0 x` gives the programs `0` and `x`, and the shell runs only `x`. `>! f x`
+///   gives `f` and `x`, because zsh runs `x` and bash runs `f`. A caller must
+///   permit both names.
 /// - `sudoedit` and `SUDO` are other names, so only a rule with that exact name
 ///   matches them.
 /// - On Windows, `cmd.exe` looks for a program in the current directory first.
@@ -956,7 +975,7 @@ pub(crate) struct GuardCommand {
     /// The index of the program in the words of the segment without the redirect
     /// targets, as in [`SegmentReading::words`]. `None` when the program is a part
     /// of a word, or when there is no program. Only the allow check reads it, so a
-    /// wrapper that [`Names::Base`] finds in a path has `None`.
+    /// wrapper that only [`Names::Base`] finds, for example in a path, has `None`.
     word: Option<usize>,
 }
 
@@ -1032,17 +1051,86 @@ pub(crate) fn resolve_all_for_guard(command: &str) -> Vec<GuardCommand> {
 /// text reads comments, and the second reads `#` as an ordinary character. The
 /// third text has no comments. It is there only when a removed comment has a
 /// quote, because only then can a comment change how the next lines are read.
+///
+/// The same texts of the rewritten line come after them. See
+/// [`redirect_rewrite::rewrite`]. They are only added, so no reading of the source
+/// line is lost.
+///
+/// In zsh, the `!` of `>! f` is a part of the operator, and in bash it is the file.
+/// The rewrite removes it. When it removes a `!`, the texts of the rewritten line
+/// with each `!` in its place come last. One shell runs the line, so one choice for
+/// the full line is sufficient. The list has at most nine texts.
 fn readings(command: &str) -> Vec<Cow<'_, str>> {
-    let mut texts = vec![join_continued_lines(command, Comments::Read)];
-    let ignore = join_continued_lines(command, Comments::Ignore);
-    if ignore != texts[0] {
-        texts.push(ignore);
+    let mut texts = Vec::new();
+    add_texts(&mut texts, |comments| Some(join_lines(command, comments)));
+    #[cfg(test)]
+    if NO_REWRITE.get() {
+        return texts;
     }
-    let (bare, removed_quote) = join_lines(command, Comments::Remove);
-    if removed_quote && !texts.contains(&bare) {
-        texts.push(bare);
+    let mut removed_bang = false;
+    add_texts(&mut texts, |comments| {
+        let (text, removed) = rewrite(command, comments, Bang::Operator);
+        removed_bang |= removed;
+        join_rewritten(text, comments)
+    });
+    if removed_bang {
+        add_texts(&mut texts, |comments| {
+            join_rewritten(rewrite(command, comments, Bang::File).0, comments)
+        });
     }
     texts
+}
+
+/// Add the text of each comment mode to `texts`, when it is not there. `text_of`
+/// gives the text, and `true` when a removed comment has a quote. It gives `None`
+/// for a mode without a text.
+fn add_texts<'a>(
+    texts: &mut Vec<Cow<'a, str>>,
+    mut text_of: impl FnMut(Comments) -> Option<(Cow<'a, str>, bool)>,
+) {
+    for comments in [Comments::Read, Comments::Ignore, Comments::Remove] {
+        let Some((text, removed_quote)) = text_of(comments) else {
+            continue;
+        };
+        if (comments != Comments::Remove || removed_quote) && !texts.contains(&text) {
+            texts.push(text);
+        }
+    }
+}
+
+/// [`join_lines`] of `text`, which [`rewrite`] gave. `None` when the rewrite changed
+/// nothing.
+fn join_rewritten(text: Cow<'_, str>, comments: Comments) -> Option<(Cow<'static, str>, bool)> {
+    let Cow::Owned(rewritten) = text else {
+        return None;
+    };
+    let (joined, removed_quote) = join_lines(&rewritten, comments);
+    let joined = match joined {
+        Cow::Owned(joined) => Some(joined),
+        Cow::Borrowed(_) => None,
+    };
+    Some((Cow::Owned(joined.unwrap_or(rewritten)), removed_quote))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// True while [`without_rewrite`] runs on this thread.
+    static NO_REWRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The result of `run`. In `run`, on this thread, [`readings`] gives no rewritten
+/// text.
+#[cfg(test)]
+pub(crate) fn without_rewrite<T>(run: impl FnOnce() -> T) -> T {
+    /// Puts the old value back, also after a panic.
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            NO_REWRITE.set(self.0);
+        }
+    }
+    let _restore = Restore(NO_REWRITE.replace(true));
+    run()
 }
 
 /// Give `visit` each segment and each dash part of each reading of `command`.
@@ -1051,7 +1139,9 @@ fn readings(command: &str) -> Vec<Cow<'_, str>> {
 ///
 /// [`split_operators`] ends a segment at the `&` of a `<&`, so the next segment
 /// starts with the descriptor, as `0 ls` in `<&0 ls`. The shell runs the words
-/// after the descriptor, so they are one more segment.
+/// after the descriptor, so they are one more segment. The rewritten texts of
+/// [`readings`] give these words too. The segment stays, because without it a
+/// refusal of the allow check can go away.
 fn segment_readings(command: &str, visit: &mut dyn FnMut(&SegmentReading<'_>)) {
     for text in readings(command) {
         let mut after_copied_input = false;
@@ -1717,8 +1807,9 @@ pub(crate) fn legacy_program(segment: &str) -> Option<(String, Vec<String>)> {
 ///
 /// The closing tag is required. The split can cut a command that writes, so
 /// that it ends with `>`, as in `</dev/null >/etc/passwd A=${x%>;*}`. Such a
-/// command does not end with a closing tag. One contrived form is still missed:
-/// `</dev/null >/etc/passwd A=${x%</x>;*}`.
+/// command does not end with a closing tag. One contrived form looks like markup
+/// all the same: `</dev/null >/etc/passwd A=${x%</x>;*}`. The guards find it in
+/// the rewritten text, which has `A=_`. See [`readings`].
 ///
 /// `words` must include the redirect targets.
 fn looks_like_markup(segment: &str, words: &[Word]) -> bool {
@@ -2276,6 +2367,77 @@ mod resolve_tests {
     }
 
     #[test]
+    fn a_command_after_a_misread_form_is_an_entry() {
+        assert_eq!(programs("<&0 ls"), ["0", "ls"]);
+        assert!(programs("X=$(echo a b) ls").contains(&"ls".to_owned()));
+        assert_eq!(readings("echo x").len(), 1);
+        assert_eq!(readings("<&0 ls"), ["<&0 ls", "< 0 ls"]);
+        assert_eq!(without_rewrite(|| programs("<&0 ls")), ["0"]);
+        assert_eq!(
+            readings("<&0 a # it's <&0 b\n<&0 c"),
+            [
+                "<&0 a # it's <&0 b\n<&0 c",
+                "<&0 a \n<&0 c",
+                // The rewritten texts: `Read`, `Ignore` and `Remove`.
+                "< 0 a # it's <&0 b\n< 0 c",
+                "< 0 a # it's <&0 b\n<&0 c",
+                "< 0 a \n< 0 c",
+            ]
+        );
+    }
+
+    /// The `!` of `>!` is a part of the operator in zsh and the file in bash.
+    #[test]
+    fn both_meanings_of_an_exclamation_mark_are_read() {
+        assert_eq!(
+            readings("<&0 >! touch ls"),
+            ["<&0 >! touch ls", "< 0 > touch ls", "< 0 >! touch ls"]
+        );
+        // The source line has the second meaning, so it is there once.
+        assert_eq!(readings(">! f ls"), [">! f ls", "> f ls"]);
+        // No redirect has a `!`, so there is no second rewritten text.
+        assert_eq!(readings("<&0 ! a!"), ["<&0 ! a!", "< 0 ! a!"]);
+        // The largest list: three comment modes with three texts each.
+        assert_eq!(readings("<&0 >! a # it's \\\n<&0 >! b").len(), 9);
+        // The `!` in the comment has a meaning only in some of the modes.
+        assert_eq!(
+            readings("<&0 a # it's >! b\n<&0 >! c"),
+            [
+                "<&0 a # it's >! b\n<&0 >! c",
+                "<&0 a \n<&0 >! c",
+                "< 0 a # it's >! b\n< 0 > c",
+                "< 0 a # it's >! b\n<&0 >! c",
+                "< 0 a \n< 0 > c",
+                "< 0 a # it's >! b\n< 0 >! c",
+                "< 0 a \n< 0 >! c",
+            ]
+        );
+        // The allow check needs each program of both meanings.
+        let programs: Vec<String> = sh_allow("<&0 >! touch ls")
+            .expect("the check reads the line")
+            .into_iter()
+            .map(|c| c.program)
+            .collect();
+        for program in ["0", "touch", "ls"] {
+            assert!(programs.iter().any(|p| p == program), "{programs:?}");
+        }
+    }
+
+    #[test]
+    fn lines_with_a_misread_form_stay_none_for_allow() {
+        for line in [
+            "<&- ls",
+            "<&0 PATH=. ls",
+            "{fd}<f ls",
+            "<$(echo f) ls",
+            "X=$(echo a b) ls",
+            "sudo <&0 ls",
+        ] {
+            assert!(sh_allow(line).is_none(), "{line:?}");
+        }
+    }
+
+    #[test]
     fn segment_readings_gives_each_segment_and_each_dash_part() {
         let mut got = Vec::new();
         segment_readings("TZ=UTC '' ls 'a b' >f; sudo CI=1 x &>g TZ=x y", &mut |s| {
@@ -2312,7 +2474,12 @@ mod resolve_tests {
                 ">f y",
                 "<",
                 "$? a",
-                "a"
+                "a",
+                // The segments of the rewritten text.
+                "ls 3< 0 x &>f y",
+                "ls 3< 0 x",
+                ">f y",
+                "< $? a"
             ]
         );
         for ((text, words, assignments), (t, w, a)) in got.iter().zip(want) {
@@ -2336,7 +2503,6 @@ mod resolve_tests {
             ("dd of=/etc)", &["of=/etc"]),
             ("tee \"/etc)\"", &["/etc)"]),
             (r"tee /etc\)", &["/etc)"]),
-            ("tee $(mktemp)", &["$(mktemp)"]),
             (
                 "tee /dev/null)/.git/config",
                 &["/dev/null", "/dev/null)/.git/config"],
@@ -2349,6 +2515,11 @@ mod resolve_tests {
         for (cmd, want) in cases {
             assert_eq!(last_candidates(cmd), *want, "command: {cmd}");
         }
+        // The last entry is of the rewritten text, so the source text needs its own
+        // check.
+        let cmd = "tee $(mktemp)";
+        assert_eq!(without_rewrite(|| last_candidates(cmd)), ["$(mktemp)"]);
+        assert_eq!(last_candidates(cmd), ["_"]);
     }
 
     #[test]
@@ -2839,7 +3010,8 @@ mod resolve_tests {
             .into_iter()
             .map(|c| c.program)
             .collect();
-        assert_eq!(programs, vec!["$(ls", "rm"]);
+        // The last two are of the rewritten text.
+        assert_eq!(programs, vec!["$(ls", "rm", "_", "rm"]);
     }
 
     #[test]
@@ -3740,7 +3912,7 @@ mod resolve_all_tests {
             // The wrapper counts also in a segment that looks like markup.
             (
                 "echo a | </dev/null sudo -s A=${x%</x>;*}",
-                &["echo", "sudo", "*}"],
+                &["echo", "sudo", "*}", "echo", "sudo"],
             ),
         ];
         for (cmd, want) in cases {
@@ -3754,6 +3926,8 @@ mod resolve_all_tests {
 
     #[test]
     fn an_ampersand_redirect_is_read_both_ways() {
+        // A line with a substitution gives its commands again, from the rewritten
+        // text.
         let cases: &[(&str, &[&str])] = &[
             ("echo x &>f rm y", &["echo", "rm"]),
             ("echo x&>f rm y", &["echo", "rm"]),
@@ -3761,16 +3935,19 @@ mod resolve_all_tests {
             ("echo x &>|f rm y", &["echo", "rm"]),
             ("echo x &>f sudo -s", &["echo", "sudo"]),
             ("echo a &>f b &>g c", &["echo", "b", "c"]),
-            ("echo x &>log_$(date +%s) rm y", &["echo", "rm"]),
-            ("echo $(a &>f rm y) z", &["echo", "rm"]),
+            (
+                "echo x &>log_$(date +%s) rm y",
+                &["echo", "rm", "echo", "rm"],
+            ),
+            ("echo $(a &>f rm y) z", &["echo", "rm", "echo"]),
             ("bash -c 'echo x' &>f rm y", &["bash", "echo", "rm"]),
             ("echo x &>f bash -c 'rm y'", &["echo", "bash", "rm"]),
-            ("echo $(a &>/dev/null) x", &["echo"]),
-            ("echo `a &>/dev/null` x", &["echo"]),
-            ("echo `a &>/dev/null` `b &>/dev/null` x", &["echo"]),
+            ("echo $(a &>/dev/null) x", &["echo", "echo"]),
+            ("echo `a &>/dev/null` x", &["echo", "echo"]),
+            ("echo `a &>/dev/null` `b &>/dev/null` x", &["echo", "echo"]),
             ("echo x &>f", &["echo"]),
-            ("echo x &> b_$(date +%s).log", &["echo"]),
-            ("echo x &> b_`date +%s`.log", &["echo"]),
+            ("echo x &> b_$(date +%s).log", &["echo", "echo"]),
+            ("echo x &> b_`date +%s`.log", &["echo", "echo"]),
             ("echo x &>f # quiet", &["echo"]),
             ("echo x &>f 2>&1 # quiet", &["echo"]),
             ("echo x # c &>f rm y", &["echo", "rm"]),
