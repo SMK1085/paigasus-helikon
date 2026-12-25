@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::cmd_exe::Platform;
 use super::exact_value::{ExactText, ExactValue, PartPlace, Tail};
 use super::shell_options::{ShellTexts, TextPlace, MORE_SHELLS};
 use super::split_value::split_exact;
@@ -23,8 +24,9 @@ pub(super) enum Names {
     /// destructive guards use this mode.
     Exact,
     /// The base name of the word is equal to the name, without case. So
-    /// `/usr/bin/env` is `env`. Only the privilege guard uses this mode.
-    Base,
+    /// `/usr/bin/env` is `env`. On Windows, `ENV.EXE` and `C:\x\env.exe` are `env`
+    /// too. See [`Platform::base_name`]. Only the privilege guard uses this mode.
+    Base(Platform),
 }
 
 impl Names {
@@ -32,7 +34,7 @@ impl Names {
     pub(super) fn wrapper(self, word: &str) -> Option<&'static str> {
         match self {
             Names::Exact => wrapper_name(word),
-            Names::Base => find_base(WRAPPERS, word),
+            Names::Base(platform) => find_base(WRAPPERS, word, platform),
         }
     }
 
@@ -42,7 +44,7 @@ impl Names {
             .into_iter()
             .find_map(|shells| match self {
                 Names::Exact => shells.iter().copied().find(|&s| s == word),
-                Names::Base => find_base(shells, word),
+                Names::Base(platform) => find_base(shells, word, platform),
             })
     }
 
@@ -58,8 +60,9 @@ pub(super) fn base_name(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 
-fn find_base(names: &[&'static str], word: &str) -> Option<&'static str> {
-    let base = base_name(word);
+/// The item of `names` that is the base name of `word` on `platform`, without case.
+fn find_base(names: &[&'static str], word: &str, platform: Platform) -> Option<&'static str> {
+    let base = platform.base_name(word);
     names
         .iter()
         .copied()

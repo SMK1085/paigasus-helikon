@@ -3,10 +3,13 @@
 //!
 //! The guard reads more than the deny rules do. It removes the words that can
 //! come before a command, such as `(` and `if`. It also follows a wrapper and a
-//! shell that is written as a path or in upper case ([`Names::Base`]). It reads
-//! the text after the descriptor of a `<&`. The deny rules and the other guards
-//! do not use this reading.
+//! shell that is written as a path or in upper case, or on Windows with the
+//! extension of a program file ([`Names::Base`]). It reads the text after the
+//! descriptor of a `<&`. On Windows, it also reads each `\` as a part of a path
+//! ([`with_slashes`]). The deny rules and the other guards do not use this
+//! reading.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use super::cmd_exe::Platform;
@@ -39,6 +42,60 @@ fn runs_on(command: &str, platform: Platform) -> bool {
 fn runs_at(command: &str, depth: usize, platform: Platform) -> bool {
     // As in `resolve_into`, each text at this depth is followed once.
     let mut followed = HashSet::new();
+    if text_runs(command, depth, platform, &mut followed) {
+        return true;
+    }
+    // Only `cmd.exe` reads a `\` as a part of a path. A shell reads the text at
+    // the next depths, and there a `\` is an escape.
+    if depth > 0 || platform != Platform::Windows {
+        return false;
+    }
+    match with_slashes(command) {
+        Cow::Owned(text) => text_runs(&text, depth, platform, &mut followed),
+        Cow::Borrowed(_) => false,
+    }
+}
+
+/// `command` with each `\` outside double quotes written as `/`, because `cmd.exe`
+/// does not read a `\` as an escape. Borrows the input when there is no such `\`.
+///
+/// A `"` after such a `\` opens a string, as in `C:\"Program Files"\x.exe`. In a
+/// string, a `\` hides the next character, as the parser reads it.
+fn with_slashes(command: &str) -> Cow<'_, str> {
+    let mut out = String::with_capacity(command.len());
+    let (mut in_string, mut changed) = (false, false);
+    let mut chars = command.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if in_string => {
+                out.push(c);
+                out.extend(chars.next());
+            }
+            '\\' => {
+                out.push('/');
+                changed = true;
+            }
+            _ => {
+                in_string ^= c == '"';
+                out.push(c);
+            }
+        }
+    }
+    if changed {
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(command)
+    }
+}
+
+/// True when a command of one of the [`readings`] of `command` runs one of
+/// [`PROGRAMS`].
+fn text_runs(
+    command: &str,
+    depth: usize,
+    platform: Platform,
+    followed: &mut HashSet<String>,
+) -> bool {
     readings(command).iter().any(|text| {
         let mut after_copied_input = false;
         split_operators(text).into_iter().any(|segment| {
@@ -53,11 +110,11 @@ fn runs_at(command: &str, depth: usize, platform: Platform) -> bool {
                 .into_iter()
                 .flatten()
                 .any(|segment| {
-                    segment_runs(segment, depth, platform, &mut followed)
+                    segment_runs(segment, depth, platform, followed)
                         || (segment.contains("&>")
-                            && dash_texts(segment).into_iter().any(|(_, text)| {
-                                segment_runs(text, depth, platform, &mut followed)
-                            }))
+                            && dash_texts(segment)
+                                .into_iter()
+                                .any(|(_, text)| segment_runs(text, depth, platform, followed)))
                 })
         })
     })
@@ -73,7 +130,8 @@ fn segment_runs(
     if only_finds_a_program(segment) {
         return false;
     }
-    let (commands, _) = resolve_readings(segment, Names::Base);
+    let names = Names::Base(platform);
+    let (commands, _) = resolve_readings(segment, names);
     commands.into_iter().any(|cmd| {
         let program = cmd.command.program.as_str();
         let privileged = |name: &str| is_privileged(name, platform);
@@ -83,7 +141,7 @@ fn segment_runs(
         if depth == MAX_REENTRY_DEPTH {
             return false;
         }
-        let payload = Names::Base
+        let payload = names
             .is_c_shell(program)
             .then(|| c_payload(&cmd.command.args))
             .flatten();
@@ -345,15 +403,55 @@ mod tests {
             assert!(runs_on(line, Platform::Windows), "{line:?}");
             assert!(!runs_on(line, Platform::Other), "{line:?}");
         }
-        // The parser removes a `\` without quotes, as sh does.
-        let unquoted = r"C:\Windows\System32\sudo.exe id";
-        assert!(!runs_on(unquoted, Platform::Windows));
         for line in ["sudo id", "/usr/bin/sudo id"] {
             assert!(runs_on(line, Platform::Windows), "{line:?}");
         }
         assert!(!runs_on("sudoedit.exe f", Platform::Windows));
         // The public function reads the line for the host.
         assert_eq!(runs_privilege_escalation("sudo.exe id"), cfg!(windows));
+    }
+
+    #[test]
+    fn windows_follows_program_files_and_reads_backslash_paths() {
+        for line in [
+            "bash.exe -c 'sudo id'",
+            "env.exe sudo id",
+            "ENV.EXE FOO=1 BASH.EXE -lc 'sudo id'",
+            r"'C:\x\bash.exe' -c 'sudo id'",
+            r"C:\Windows\System32\sudo.exe id",
+            r"echo a & C:\Windows\System32\sudo.exe id",
+            r#"C:\"Program Files"\sudo.exe id"#,
+            r"C:\x\env.exe C:\y\sudo.exe id",
+        ] {
+            assert!(runs_on(line, Platform::Windows), "{line:?}");
+            assert!(!runs_on(line, Platform::Other), "{line:?}");
+        }
+        for line in [
+            r"echo C:\sudo.exe",
+            r"type C:\x\sudo.exe",
+            "bash.exe -c 'echo sudo'",
+            r#"echo "C:\sudo.exe id""#,
+            r#"bash.exe -c "C:\sudo.exe id""#,
+        ] {
+            assert!(!runs_on(line, Platform::Windows), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_backslash_outside_double_quotes_becomes_a_slash() {
+        for (line, expected) in [
+            (r"C:\x\é.exe id", "C:/x/é.exe id"),
+            (r#"C:\"a \b"\c"#, r#"C:/"a \b"/c"#),
+            (r#""a\"b\c" \d"#, r#""a\"b\c" /d"#),
+            (r#""a\\" \b"#, r#""a\\" /b"#),
+            ("x\\", "x/"),
+        ] {
+            assert_eq!(with_slashes(line), expected, "{line:?}");
+        }
+        for line in ["", "echo x", r#"echo "C:\x""#, "\"x\\"] {
+            let got = with_slashes(line);
+            assert!(matches!(got, Cow::Borrowed(_)), "{line:?} gives {got:?}");
+        }
     }
 
     #[test]
@@ -383,6 +481,13 @@ mod tests {
         let n = 10_000;
         let texts = |n| lines(n).into_iter().map(|(line, _)| line).collect();
         assert_linear(n, texts, runs_privilege_escalation);
+        let windows_texts = |n: usize| {
+            ["a\\b ", "\\\"", "bash.exe -c "]
+                .iter()
+                .map(|form| form.repeat(n))
+                .collect()
+        };
+        assert_linear(n, windows_texts, |line| runs_on(line, Platform::Windows));
         for (line, expected) in &lines(n) {
             let hit = runs_privilege_escalation(line);
             assert_eq!(hit, *expected, "{:?}", &line[..40]);

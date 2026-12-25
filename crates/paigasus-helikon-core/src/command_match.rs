@@ -962,7 +962,7 @@ pub(crate) struct GuardCommand {
     /// The index of the program in the words of the segment without the redirect
     /// targets, as in [`SegmentReading::words`]. `None` when the program is a part
     /// of a word, or when there is no program. Only the allow check reads it, so a
-    /// wrapper that [`Names::Base`] finds in a path has `None`.
+    /// wrapper that only [`Names::Base`] finds, for example in a path, has `None`.
     word: Option<usize>,
 }
 
