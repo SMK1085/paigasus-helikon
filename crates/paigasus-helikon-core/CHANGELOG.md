@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.11](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.10...paigasus-helikon-core-v0.9.11) - 2026-12-25
+
+### Fixed
+
+- *(core)* SMA-1022 read the command behind redirects, assignments and substitutions in the guards and rules ([#532](https://github.com/SMK1085/paigasus-helikon/pull/532))
+
 ### Fixed
 
 - The guards and the deny rules now read the command after a redirect that hid it: a copied or closed descriptor (`<&1 rm -rf /`, `>&-rm -rf /`), a named descriptor (`{fd}<f rm -rf /`) and `<<- E`. The destructive guard also matches `rm -rf <&0 /`, and the privilege guard also matches `bash <&0 -c 'sudo id'` and `timeout <&0 5 sudo id`.

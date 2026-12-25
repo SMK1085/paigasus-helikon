@@ -1382,9 +1382,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.15.0"
+version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915"
+checksum = "7739e4728d64ba8d226aaa7b43327ae0f9c96845bd55e846e2611132900b3be4"
 dependencies = [
  "find-msvc-tools",
  "jobserver",
@@ -2555,9 +2555,9 @@ dependencies = [
 
 [[package]]
 name = "hashify"
-version = "0.3.2"
+version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "04a037b1848eada162d6534c206770180e6bfc0eaa97292250c3e7179d8b1f73"
+checksum = "f1966622962302c79db357eb51f3ef711f31f484722dabda3fb1874d5edd82eb"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4042,7 +4042,7 @@ checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
 
 [[package]]
 name = "paigasus-helikon"
-version = "0.14.6"
+version = "0.14.7"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4084,7 +4084,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-cli"
-version = "0.1.78"
+version = "0.1.79"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4109,7 +4109,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-core"
-version = "0.9.10"
+version = "0.9.11"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -4147,7 +4147,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-evals"
-version = "0.4.11"
+version = "0.4.12"
 dependencies = [
  "anyhow",
  "arrow",
@@ -4189,7 +4189,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-mcp"
-version = "0.4.10"
+version = "0.4.11"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -4232,7 +4232,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-providers-anthropic"
-version = "0.5.13"
+version = "0.5.14"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -4259,7 +4259,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-providers-bedrock"
-version = "0.5.12"
+version = "0.5.13"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -4290,7 +4290,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-providers-gemini"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -4314,7 +4314,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-providers-litellm"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -4336,7 +4336,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-providers-openai"
-version = "0.6.13"
+version = "0.6.14"
 dependencies = [
  "anyhow",
  "async-openai",
@@ -4363,7 +4363,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-runtime-actix"
-version = "0.5.10"
+version = "0.5.11"
 dependencies = [
  "actix-web",
  "actix-ws",
@@ -4385,7 +4385,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-runtime-agentcore"
-version = "0.6.13"
+version = "0.6.14"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4412,7 +4412,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-runtime-axum"
-version = "0.5.10"
+version = "0.5.11"
 dependencies = [
  "async-trait",
  "axum",
@@ -4450,7 +4450,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-runtime-temporal"
-version = "0.8.10"
+version = "0.8.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4476,7 +4476,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-runtime-tokio"
-version = "0.4.10"
+version = "0.4.11"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -4494,7 +4494,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-sessions-postgres"
-version = "0.4.10"
+version = "0.4.11"
 dependencies = [
  "async-trait",
  "paigasus-helikon-core",
@@ -4506,7 +4506,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-sessions-redis"
-version = "0.4.10"
+version = "0.4.11"
 dependencies = [
  "async-trait",
  "paigasus-helikon-core",
@@ -4519,7 +4519,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-sessions-sqlite"
-version = "0.4.10"
+version = "0.4.11"
 dependencies = [
  "async-trait",
  "jiff",
@@ -4534,7 +4534,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-sessions-testkit"
-version = "0.4.10"
+version = "0.4.11"
 dependencies = [
  "async-trait",
  "futures-core",
@@ -4546,7 +4546,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-tools"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4662,9 +4662,9 @@ dependencies = [
 
 [[package]]
 name = "pastey"
-version = "0.2.3"
+version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
+checksum = "7a28d003a040eac4d70a6c40185593e79451f27a6e870dcdfb90b53fa7b2083b"
 
 [[package]]
 name = "pbjson"
