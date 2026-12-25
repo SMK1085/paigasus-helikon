@@ -125,7 +125,8 @@ impl DenyRule {
     /// `echo $'a\'b'; rm x`. These are known limits. The permissions page of the
     /// book has more of them. The rule can match without need: a rule for `rm`
     /// matches `env $(which docker) rm x` and `env $VARS rm x`, because the
-    /// substitution or the variable can give an assignment. Only matches the
+    /// substitution or the variable can give an assignment. It also matches
+    /// `<&1 >&-echo rm x`, for which bash runs only `echo`. Only matches the
     /// `Bash` tool.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {

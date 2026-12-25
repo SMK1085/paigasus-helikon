@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The guards and the deny rules now also read the zsh meaning of `>&-word`, a write to the file `-word`, when another form that hides a command is on the line. So they match `<&1 >&-ls rm -rf /`, also in `zsh -c '…'`.
+- An `AllowRule::bash_command` rule for `ls` no longer matches `>! ls >&-ls touch c`, for which zsh runs `touch`.
+
+### Upgrade notes
+
+- `resolve_all`, `command_names` and `resolve_for_allow` now give more entries for some lines with `>&-word`. For example, `<&1 >&-ls touch c` gives `1`, `ls` and `touch`, because bash runs `ls` and zsh runs `touch`. A caller that checks a list of names needs all three.
+- A deny rule for `rm` matches `<&1 >&-echo rm x`. This match is without need in bash, which runs only `echo`.
+
 ## [0.9.11](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.10...paigasus-helikon-core-v0.9.11) - 2026-12-25
 
 ### Fixed
@@ -18,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The guards and the deny rules now read the command after a redirect that hid it: a copied or closed descriptor (`<&1 rm -rf /`, `>&-rm -rf /`), a named descriptor (`{fd}<f rm -rf /`) and `<<- E`. The destructive guard also matches `rm -rf <&0 /`, and the privilege guard also matches `bash <&0 -c 'sudo id'` and `timeout <&0 5 sudo id`.
 - The guards and the deny rules now read the command after an assignment or a substitution that hid it, such as `X=$(date +%s) rm -rf /`, `X=(a b) rm x`, `a[1]=x rm x`, `X+=1 rm x`, `<$(echo f) rm x` and `timeout $(echo 5) rm x`. After `env`, they also read the word after a substitution or a variable, as in `env $(cat .env) rm x` and `env $VARS rm x`.
 - The guards and the deny rules now read the zsh redirects `>!`, `>>!`, `&>!`, `>&|`, `>&!`, `>>&`, `>>&|` and `>>&!`, and `=(…)` as a target. So they match `>! f rm -rf /` and `echo x >! .env`. They also read the `!` as the file, as bash and dash do, so they match `<&0 >! rm -rf /`.
-- An `AllowRule::bash_command` rule no longer matches a line that hides another command behind a redirect. Before, a rule for `git` allowed `git status; >&-bash<f`, and a rule for `ls` allowed `>! ls bash x`. The rules also refuse the zsh redirects into `.git`, such as `echo x >! .git/config`.
+- An `AllowRule::bash_command` rule no longer matches some lines that hide another command behind a redirect. Before, a rule for `git` allowed `git status; >&-bash<f`, and a rule for `ls` allowed `>! ls bash x`. The rules also refuse the zsh redirects into `.git`, such as `echo x >! .git/config`.
 - `resolve_for_allow` now gives the program `reboot` for `>&-reboot`. Before, it gave an empty list.
 - On Windows, the privilege guard now follows a wrapper and a shell with the extension of a program file, and it reads a path with `\` without quotes. So it matches `env.exe sudo id`, `bash.exe -c 'sudo id'` and `C:\Windows\System32\sudo.exe id`.
 
@@ -27,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The privilege guard now asks for more lines, such as `X=$(date +%s) sudo id`, `env $VARS sudo id` and, on Windows, `bash.exe -c 'sudo id'`. An agent without an approval handler is denied for these lines, also in `Bypass` mode.
 - `resolve_all`, `command_names` and `resolve_for_allow` now give more entries for a line with a redirect that hid a command. For example, `resolve_all("<&0 ls")` gives `0` and `ls`, and before it gave only `0`. Some commands are there twice. For a line with an assignment or a substitution, this applies to `resolve_all` and `command_names`, because `resolve_for_allow` gives `None`. There, the name `_` can be in the list in the place of a substitution.
 - An allow rule for `0` no longer matches `<&0 ls`, and an allow rule for `f` no longer matches `>! f ls`. A caller that checks a list of names needs `0` and `ls` for the first line, and `f` and `ls` for the second.
-- An allow rule for `ls` now matches `>&-ls` (not on Windows). Before, the line had no program and the rule did not match. The line runs only `ls`.
+- An allow rule for `ls` now matches `>&-ls` (not on Windows). Before, the line had no program and the rule did not match. bash runs only `ls` for this line. zsh does not run `ls`: it runs `$NULLCMD` (by default `cat`) and writes to the file `-ls`.
 - A guard or a deny rule can now match some lines without need. Examples are `echo x >!/etc/passwd`, which bash writes to the file `!/etc/passwd`, and `env $(which docker) rm x` or `env $DOCKER rm x` for a deny rule for `rm`. On Windows, the privilege guard also asks for `bash.exe -c 'C:\sudo.exe id'`.
 
 ## [0.9.10](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.9...paigasus-helikon-core-v0.9.10) - 2026-12-24

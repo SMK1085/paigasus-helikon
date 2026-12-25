@@ -381,9 +381,11 @@ fn c_payload(args: &[String]) -> Option<&str> {
 /// Some redirects, assignments and substitutions hide the command after them. For
 /// a line with such a form, the function also reads a text with the form written
 /// in a simple way, and it adds the entries of that text. So `<&0 ls` gives `0`
-/// and `ls`, and `X=$(echo a b) ls` gives `a` and `ls`. In the added text, `_` is
-/// in the place of a substitution. So `_` can be a program, as for `$(echo) x`,
-/// and most lines with a substitution give their commands twice.
+/// and `ls`, and `X=$(echo a b) ls` gives `a` and `ls`. A line can have more
+/// than one such text, because bash and zsh read `>! f x` and `>&-f x`
+/// differently. In an added text, `_` is in the place of a substitution. So `_`
+/// can be a program, as for `$(echo) x`, and most lines with a substitution give
+/// their commands twice.
 ///
 /// After a wrapper, a word can be an option value or the program. Then the
 /// segment gives one entry for each possible program, in source order. So
@@ -556,8 +558,9 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 ///   clean environment with its host backend.
 /// - `sudo <&0 rm x` gives `None` without need.
 /// - `<&0 x` gives the programs `0` and `x`, and the shell runs only `x`. `>! f x`
-///   gives `f` and `x`, because zsh runs `x` and bash runs `f`. A caller must
-///   permit both names.
+///   gives `f` and `x`, because zsh runs `x` and bash runs `f`. `<&1 >&-f x`
+///   gives `1`, `f` and `x`, because bash runs `f` and zsh runs `x`. A caller
+///   must permit each name.
 /// - `sudoedit` and `SUDO` are other names, so only a rule with that exact name
 ///   matches them.
 /// - On Windows, `cmd.exe` looks for a program in the current directory first.

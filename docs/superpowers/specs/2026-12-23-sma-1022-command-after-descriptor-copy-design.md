@@ -279,7 +279,8 @@ would lose that match, and the issue forbids that.
   `echo x &>f rm ${A%)} -rf /`. The test and the rustdoc of `looks_like_markup` change.
 - `env _ x` gives `env`, `_` and `x`.
 - **Accepted:** an allow rule for `ls` now matches `>&-ls`. Before, the list of programs was
-  empty and the rule did not match. The line runs `ls` and no other program.
+  empty and the rule did not match. bash runs only `ls` for this line. zsh does not run `ls`: it
+  runs `$NULLCMD` (by default `cat`) and writes to the file `-ls`.
 
 ## Safety arguments
 
