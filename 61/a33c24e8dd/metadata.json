@@ -1,0 +1,51 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "61a33c24e8dd",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1027-the-actions-cache-is-above-its-10-gib-limit",
+  "checkpoints_count": 4,
+  "files_touched": [
+    ".github/workflows/cache-prune.yml",
+    ".github/workflows/ci.yml",
+    "scripts/prune-actions-cache-selftest.sh",
+    "scripts/prune-actions-cache.sh"
+  ],
+  "sessions": [
+    {
+      "metadata": "/61/a33c24e8dd/0/metadata.json",
+      "transcript": "/61/a33c24e8dd/0/full.jsonl",
+      "compact_transcript": "/61/a33c24e8dd/0/transcript.jsonl",
+      "content_hash": "/61/a33c24e8dd/0/content_hash.txt",
+      "prompt": "/61/a33c24e8dd/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 20,
+    "cache_creation_tokens": 23182,
+    "cache_read_tokens": 2940604,
+    "output_tokens": 6468,
+    "api_call_count": 10,
+    "subagent_tokens": {
+      "input_tokens": 48,
+      "cache_creation_tokens": 312233,
+      "cache_read_tokens": 2110399,
+      "output_tokens": 34616,
+      "api_call_count": 23
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 58,
+    "layers": {
+      "betterleaks": 33,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 5,
+      "credentialed_uri": 3,
+      "entropy": 32,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
