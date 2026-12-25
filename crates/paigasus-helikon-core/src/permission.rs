@@ -960,6 +960,45 @@ mod guard_tests {
         }
     }
 
+    /// In zsh, `>&-ls` writes to the file `-ls`, and the next word is the program.
+    /// Another form on the line hides that from the source text.
+    #[test]
+    fn a_command_after_a_dash_word_as_the_file_matches() {
+        let mut lines: Vec<String> = [
+            "<&1 >&-ls rm -rf /",
+            "X=$(echo a b) >&-ls rm -rf /",
+            "<&1 >&-ls bash -c 'rm -rf /'",
+            ">! ls >&-ls rm -rf /",
+            "zsh -c '<&1 >&-ls rm -rf /'",
+            "{fd}>&-ls rm -rf /",
+            "<&1 >& -ls rm -rf /",
+            "<&1 2>&-ls rm -rf /",
+            "<&1 >&-'a b' rm -rf /",
+            "<&1 >&-$(a b) rm -rf /",
+            "<&1 >&-a >&-b rm -rf /",
+            "echo a; (echo b; <&1 >&-ls rm -rf /)",
+            "<&1 >&-é rm -rf /",
+            // Only the text that mixes the two shells gives this match.
+            ">! f >&-rm -rf /",
+        ]
+        .map(String::from)
+        .to_vec();
+        lines.extend(HIDING.iter().map(|form| format!("{form}>&-ls rm -rf /")));
+        for line in &lines {
+            assert!(denies_rm(line), "command: {line:?}");
+            assert!(matched(line), "command: {line:?}");
+        }
+        assert!(matched("<&1 2>&-ls tee /etc/passwd"));
+        for line in [
+            "X=$(echo a b) >&-ls sudo id",
+            ">! ls >&-ls sudo id",
+            // A match also without the zsh text.
+            "<&1 >&-ls sudo id",
+        ] {
+            assert!(runs_privilege_escalation(line), "command: {line:?}");
+        }
+    }
+
     /// The variable can give an assignment, or nothing.
     #[test]
     fn a_command_after_env_and_a_variable_matches() {
@@ -1644,6 +1683,7 @@ mod tests {
             ("ls", "<&0 ls"),
             ("0", "<&0 >! touch ls"),
             ("ls", "<&0 >! touch ls"),
+            ("ls", ">! ls >&-ls touch c"),
         ] {
             assert!(!matches(program, line), "{program:?} for {line:?}");
         }
