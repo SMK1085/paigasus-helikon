@@ -128,9 +128,14 @@ lines that do not match. The present assertion that `ls` matches `>&-ls` stays.
         // The largest list: three comment modes with four texts each.
         assert_eq!(readings("<&0 >! a >&-b # it's \\\n<&0 >! c >&-d").len(), 12);
         // The `>&-b` in the comment has a meaning only in some of the modes.
-        let texts = readings("<&0 a # it's >&-b\n<&0 c");
-        assert!(texts.contains(&"< 0 a # it's >&-b\n< 0 c".into()), "{texts:?}");
-        assert!(texts.contains(&"< 0 a # it's >&- b\n<&0 c".into()), "{texts:?}");
+        assert_eq!(
+            readings("<&0 a # >&-b\n<&0 c"),
+            [
+                "<&0 a # >&-b\n<&0 c",
+                "< 0 a # >&-b\n< 0 c",
+                "< 0 a # >&- b\n< 0 c",
+            ]
+        );
 
         for line in [
             "<&1 >&-ls touch c",
