@@ -11,11 +11,15 @@
 #
 # The check: before the first write, the script compares each ruleset file with
 # the live ruleset of the same name (scripts/ruleset-drift.jq). An undeclared
-# item is an item that only the live ruleset has. A write can remove it.
-# Without a flag, the script then stops and writes nothing. With
-# --allow-removals, it prints a warning for each item and writes. All other
-# differences are printed only. An error stops the script also with
-# --allow-removals.
+# item is a field, parameter or rule that only the live ruleset has. A write
+# can remove it. Without a flag, the script then stops and writes nothing.
+# With --allow-removals, it prints a warning for each item and writes. All
+# other differences are printed only, as CHANGED lines. An error stops the
+# script also with --allow-removals.
+#
+# Caution: an array entry that is only live, such as a required check or a
+# bypass actor, does not stop the script. The script prints it as CHANGED and
+# the write removes it. Read the CHANGED lines of --check before you apply.
 #
 # Exit codes:
 #   0    success. For --check: no undeclared item.
@@ -186,7 +190,14 @@ if [ "$undeclared" -gt 0 ]; then
 fi
 
 if [ "$MODE" = "check" ]; then
-    echo "Check complete: no undeclared item. Nothing was written."
+    changed="$(awk -F '\t' '$1 == "CHANGED" { n++ } END { print n + 0 }' "$tmp_dir/differences")" \
+        || die "cannot count the changed items"
+    if [ "$changed" -gt 0 ]; then
+        echo "Check complete: no undeclared item, $changed changed item(s). Nothing was written."
+        echo "Read the CHANGED lines before you apply. A write can remove a live-only entry."
+    else
+        echo "Check complete: no undeclared item, no changed item. Nothing was written."
+    fi
     exit 0
 fi
 

@@ -27,7 +27,7 @@ Today `main-protection-reviews` (ID 16572919) has two such parameters:
 ## Goals
 
 1. The review file and the live review ruleset have the same parameters.
-2. The apply script stops before its first write if a live ruleset has an item that its file does not declare.
+2. The apply script stops before its first write if a live ruleset has a field, parameter or rule that its file does not declare.
 3. A maintainer can run the comparison alone, without a write.
 
 ## Non-goals

@@ -202,7 +202,7 @@ Some lists have no guard. The root `README.md` crate list uses bold short forms 
 
 `sh scripts/apply-repo-config.sh --check` compares only and writes nothing. The comparison needs a token with write access to the rulesets, so CI does not run it. The `fmt` job runs `scripts/apply-repo-config-selftest.sh`, which uses a stub `gh` and does not connect to GitHub.
 
-The script prints one line for each difference. `UNDECLARED` is an item that only the live ruleset has, such as a parameter or a rule type. Without a flag, the script then stops and writes nothing. `CHANGED` is each other difference, such as a different value or a required check on one side only. The script prints it and continues, so read these lines before you apply.
+The script prints one line for each difference. `UNDECLARED` is a field, parameter or rule that only the live ruleset has. Without a flag, the script then stops and writes nothing. `CHANGED` is each other difference, such as a different value, or a required check or bypass actor on one side only. The script prints it and continues. The write removes a live-only array entry, so read the `CHANGED` lines before you apply.
 
 **Known limit.** A new live-only field inside an entry of an array without a key (such as `required_reviewers`) is printed as "changed" and does not stop the script.
 

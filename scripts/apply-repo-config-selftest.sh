@@ -28,14 +28,19 @@ calls="${STUB_DIR}/calls.log"
 mkdir -p "${tree}/scripts" "${tmp}/bin" "${tmp}/empty"
 cp "${repo_root}/scripts/ruleset-drift.jq" "${tree}/scripts/"
 
-real_repo_line='REPO="SMK1085/paigasus-helikon"'
-if [[ "$(grep -cxF "${real_repo_line}" "${repo_root}/scripts/apply-repo-config.sh")" != "1" ]]; then
-  echo "error: apply-repo-config.sh does not contain exactly one line ${real_repo_line}" >&2
+# A fork changes the value of REPO, so the self-test accepts each value.
+real_script="${repo_root}/scripts/apply-repo-config.sh"
+repo_line='^REPO="[^"]*"$'
+if [[ "$(grep -c "${repo_line}" "${real_script}" || true)" != "1" ]]; then
+  echo "error: apply-repo-config.sh does not contain exactly one line REPO=\"...\"" >&2
   exit 1
 fi
-sed 's|^REPO="SMK1085/paigasus-helikon"$|REPO="selftest/fake-repo"|' \
-  "${repo_root}/scripts/apply-repo-config.sh" > "${script}"
-if ! grep -qxF 'REPO="selftest/fake-repo"' "${script}" || grep -qF 'SMK1085/paigasus-helikon' "${script}"; then
+real_repo="$(sed -n 's|^REPO="\([^"]*\)"$|\1|p' "${real_script}")"
+sed "s|${repo_line}|REPO=\"selftest/fake-repo\"|" "${real_script}" > "${script}"
+# The copy must have one assignment of REPO only, with the false name.
+if [[ "$(grep -E '^[[:space:]]*((export|readonly)[[:space:]]+)?REPO=' "${script}" || true)" \
+  != 'REPO="selftest/fake-repo"' ]] \
+  || { [[ -n "${real_repo}" ]] && grep -qF -- "${real_repo}" "${script}"; }; then
   echo "error: the copy of the script still names the live repository" >&2
   exit 1
 fi
@@ -328,7 +333,9 @@ all_puts() {
 # ---------- --check: no difference ----------
 
 reset
-check_case "same content passes" 0 "no undeclared item"
+check_case "same content passes" 0 \
+  "Check complete: no undeclared item, no changed item. Nothing was written."
+no_text 'Read the CHANGED lines'
 no_text 'UNDECLARED|CHANGED|no live ruleset|no file'
 for id in 1 2; do
   grep -qxF "api repos/selftest/fake-repo/rulesets/${id}" "${calls}" \
@@ -447,6 +454,12 @@ reset
 edit_live 1 '(.bypass_actors[] | select(.actor_id == 5) | .new_field) = 1'
 check_case "a live-only field of a bypass actor fails" 1 \
   'UNDECLARED bypass_actors["RepositoryRole:5"].new_field'
+
+reset
+edit_live 2 "${checks} += [{context: \"old\"}, {context: \"older\"}]"
+check_case "the last message counts the changed items" 0 \
+  "Check complete: no undeclared item, 2 changed item(s). Nothing was written."
+has_text "Read the CHANGED lines before you apply."
 
 # ---------- --check: notes ----------
 
