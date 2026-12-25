@@ -634,6 +634,7 @@ fn is_protected_path(path: &str) -> bool {
 #[cfg(test)]
 mod guard_tests {
     use super::*;
+    use crate::command_match::{runs_privilege_escalation, without_rewrite, HIDING};
     use serde_json::json;
 
     fn matched(cmd: &str) -> bool {
@@ -843,14 +844,132 @@ mod guard_tests {
         for cmd in [
             "rm -rf ~/`ls >|f`",
             "zsh -c 'ls <->|tee /etc/passwd'",
+            "echo x >|>( tee /etc/passwd)",
+        ] {
+            assert!(!matched(cmd), "command: {cmd:?}");
+        }
+    }
+
+    fn denies_rm(cmd: &str) -> bool {
+        DenyRule::bash_command("rm").matches("Bash", &json!({ "command": cmd }))
+    }
+
+    #[test]
+    fn a_command_behind_a_misread_form_matches() {
+        let lines = |h: &str, c: &str| {
+            let mut lines = vec![
+                format!("{h}{c}"),
+                format!("echo a; {h}{c}"),
+                format!("echo x &>f {h}{c}"),
+            ];
+            if !h.contains('\'') {
+                lines.push(format!("bash -c '{h}{c}'"));
+            }
+            lines
+        };
+        let mut missed = Vec::new();
+        for h in HIDING {
+            for line in lines(h, "rm -rf /") {
+                if !denies_rm(&line) {
+                    missed.push(("deny rule", line.clone()));
+                }
+                if !matched(&line) {
+                    missed.push(("destructive guard", line));
+                }
+            }
+            for line in lines(h, "sudo id") {
+                if !runs_privilege_escalation(&line) {
+                    missed.push(("privilege guard", line));
+                }
+            }
+        }
+        assert!(missed.is_empty(), "missed: {missed:#?}");
+    }
+
+    #[test]
+    fn words_after_a_later_copy_match() {
+        for cmd in [
+            "rm -rf <&0 /",
+            "tee <&0 /etc/passwd",
+            "bash <&0 -c 'rm -rf /'",
+            "timeout <&0 5 rm -rf /",
+            ">&-# it's\nrm -rf /",
+            "X=(\n a # it's )\n b\n)\nrm -rf /",
+            "X=(\n a # b)\n)\nrm -rf /",
+        ] {
+            assert!(matched(cmd), "command: {cmd:?}");
+        }
+    }
+
+    #[test]
+    fn a_command_after_a_quoted_here_document_matches() {
+        let cmd = "echo \"$(cat <<'E'\ndon't\nE\n)\"; <&0 rm -rf /";
+        assert!(denies_rm(cmd));
+        assert!(matched(cmd));
+    }
+
+    #[test]
+    fn misread_forms_without_a_hidden_command_do_not_match() {
+        for cmd in [
+            "echo x <&0",
+            "cat <&0",
+            "echo {fd} rm",
+            "X=$(echo rm) ls",
+            "diff <(sort a) <(sort b)",
+            "echo \"$(date)\" > out.txt",
+            "tee >(grep sudo) <f",
+            "X=$(\n# a) rm -rf / is not safe\necho b\n)",
+            "echo <&0 rm -rf /",
+        ] {
+            assert!(!denies_rm(cmd), "command: {cmd:?}");
+            assert!(!matched(cmd), "command: {cmd:?}");
+            // The privilege guard reads the text after a descriptor as a command.
+            // So it has a known match for the shape of the last line.
+            if cmd != "echo <&0 rm -rf /" {
+                assert!(!runs_privilege_escalation(cmd), "command: {cmd:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_message_in_a_here_document_gives_no_new_match() {
+        let results = |cmd: &str| (denies_rm(cmd), matched(cmd), runs_privilege_escalation(cmd));
+        let messages = [
+            "MSG=$(cat <<EOF\n1) sudo apt install x\nEOF\n)",
+            "MSG=$(cat <<EOF\n1) rm -rf / is dangerous\nEOF\n)",
+            "git commit -m \"$(cat <<'EOF'\nfix: ask before sudo (see 1)\n\n1) do not run rm -rf / here\nEOF\n)\"",
+        ];
+        for cmd in messages {
+            let old = without_rewrite(|| results(cmd));
+            assert_eq!(results(cmd), old, "command: {cmd:?}");
+        }
+        for cmd in &messages[..2] {
+            assert!(!matched(cmd), "command: {cmd:?}");
+            assert!(!runs_privilege_escalation(cmd), "command: {cmd:?}");
+        }
+    }
+
+    #[test]
+    fn a_carriage_return_does_not_hide_a_command() {
+        for c in ["rm -rf /\r\n", "rm -rf /\r\necho a\r\n"] {
+            let hidden = format!("<&1 {c}");
+            assert_eq!(matched(&hidden), matched(c), "command: {hidden:?}");
+            assert!(denies_rm(&hidden), "command: {hidden:?}");
+        }
+    }
+
+    /// The source line hides the dangerous part from the guard. The rewritten text
+    /// has it.
+    #[test]
+    fn clobber_lines_that_the_rewrite_reads() {
+        for cmd in [
             "</dev/null >/etc/passwd A=${x%</x>;*}",
             "</dev/null >/etc/passwd >|b A=${x%</x>;*}",
-            "echo x >|>( tee /etc/passwd)",
             "echo x &>${A#(}f rm -rf /",
             "echo x &>f rm ${A%)} -rf /",
             "echo `a | b` &>f rm `x` -rf /",
         ] {
-            assert!(!matched(cmd), "command: {cmd:?}");
+            assert!(matched(cmd), "command: {cmd:?}");
         }
     }
 

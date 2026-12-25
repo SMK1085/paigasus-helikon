@@ -314,6 +314,8 @@ mod tests {
             "<&0 if sudo id",
             "ls <&0 &>f sudo id",
             "env <&0 sudo id",
+            "bash <&0 -c 'sudo id'",
+            "timeout <&0 5 sudo id",
         ] {
             assert!(runs_privilege_escalation(line), "{line:?}");
         }
@@ -322,12 +324,10 @@ mod tests {
         }
     }
 
-    /// Named limits, and lines for which the guard asks without need.
+    /// Lines for which the guard asks without need. It reads the text after the
+    /// descriptor as a command.
     #[test]
-    fn an_input_descriptor_between_a_command_and_its_words() {
-        for line in ["bash <&0 -c 'sudo id'", "timeout <&0 5 sudo id"] {
-            assert!(!runs_privilege_escalation(line), "{line:?}");
-        }
+    fn an_input_descriptor_before_an_argument_is_an_unneeded_match() {
         for line in ["echo <&0 sudo", "command -v <&0 sudo"] {
             assert!(runs_privilege_escalation(line), "{line:?}");
         }
@@ -373,6 +373,11 @@ mod tests {
                 ("! x &>f ".repeat(n), false),
                 ("<&0 ".repeat(n) + "sudo id", true),
                 ("<&0 ".repeat(n) + "x", false),
+                ("<$(".repeat(n) + "x", false),
+                ("X=\"$(".repeat(n) + "x", false),
+                ("a[1]=x ".repeat(n) + "sudo id", true),
+                ("$(a b) ".repeat(n), false),
+                ("env _ ".repeat(n) + "sudo id", true),
             ]
         };
         let n = 10_000;

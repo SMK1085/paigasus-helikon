@@ -1623,6 +1623,9 @@ mod tests {
                 "ls ".to_owned() + &"/dev/ ".repeat(n),
                 "ls ".to_owned() + &"/dev/t\\\n".repeat(n),
                 "sudo ".repeat(n) + "ls",
+                "<&-x ".repeat(n),
+                "env _ ".repeat(n) + "ls",
+                "echo a[ ".repeat(n),
             ]
         };
         assert_linear(2_000, lines, some);

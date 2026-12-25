@@ -12,8 +12,6 @@
 //! level, but each level is popped at most once. So the time is linear in the length
 //! of the line.
 
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::borrow::Cow;
 
 use super::Comments;
@@ -624,6 +622,57 @@ impl<'a> Scanner<'a> {
         }
     }
 }
+
+/// Texts that hide the command after them from the parser. There is one text for
+/// each form in the table of the misread forms of SMA-1022, and one with a `(` in
+/// a subscript. The tests put a command directly after each text.
+#[cfg(test)]
+pub(crate) const HIDING: &[&str] = &[
+    "<&1 ",
+    "<& 1 ",
+    "0<&0 ",
+    "<&$fd ",
+    "<&- ",
+    "<&-",
+    "<& -",
+    ">&-",
+    "2>&-",
+    ">& -",
+    "{fd}<f ",
+    "{fd}>f ",
+    "{fd}<&0 ",
+    "{fd}<<<x ",
+    "{a[0]}<f ",
+    "<$(echo f) ",
+    "<`echo f` ",
+    "<\"$(echo \"f\")\" ",
+    "<&$((0 + 0)) ",
+    "< <(echo a b) ",
+    "<<<$(echo a b) ",
+    "<${x:-f } ",
+    "X=$(echo a b) ",
+    "X=\"$(echo \"a b\")\" ",
+    "X=$((1 + 2)) ",
+    "X=$((1 << 2)) ",
+    "X=$[1 + 2] ",
+    "X=<(echo a b) ",
+    "X=(a b) ",
+    "timeout $(echo 5) ",
+    "env $(echo A=b) ",
+    "X+=1 ",
+    "a[1]=x ",
+    "a[1 + 1]=x ",
+    "a[(1 + 1)]=x ",
+    "<<- E ",
+    ">! f ",
+    ">>! f ",
+    "&>! f ",
+    ">&|f ",
+    ">>& f ",
+    ">>&! f ",
+    ">>&| f ",
+    "< =(echo a b) ",
+];
 
 #[cfg(test)]
 mod tests {

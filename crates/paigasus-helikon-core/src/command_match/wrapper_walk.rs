@@ -991,6 +991,19 @@ fn step<'a>(
         push(next, state);
     } else {
         program(walker, &mut done, state.main);
+        // The rewrite writes `_` for a substitution. After `env`, the substitution
+        // can give an assignment, as in `env $(cat .env) rm x`. So the next word
+        // can be the program too.
+        if wrapper == "env" && word == "_" && !is_part {
+            push(
+                next,
+                State {
+                    main: false,
+                    operand: true,
+                    ..state
+                },
+            );
+        }
     }
 }
 
@@ -1043,6 +1056,22 @@ mod tests {
 
     fn line(text: &str) -> Vec<&str> {
         text.split(' ').collect()
+    }
+
+    /// `_` is a substitution that the rewrite replaced. `env` can read it as an
+    /// assignment.
+    #[test]
+    fn a_replaced_substitution_after_env() {
+        assert_eq!(progs(&line("env _ x")), ["_", "x"]);
+        assert_eq!(progs(&line("env _ _ x")), ["_", "_", "x"]);
+        assert_eq!(progs(&line("env -i _ x")), ["_", "x"]);
+        assert_eq!(progs(&line("sudo _ x")), ["_"]);
+        assert_eq!(progs(&line("env _x y")), ["_x"]);
+        let w = run(&line("env _ x"));
+        assert_eq!(
+            w.readings.iter().map(|r| r.main).collect::<Vec<_>>(),
+            [true, false]
+        );
     }
 
     #[test]
