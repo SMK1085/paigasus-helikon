@@ -652,6 +652,10 @@ impl<'a> Scanner<'a> {
 /// each form of the table of the misread forms of SMA-1022 that comes before the
 /// command. There is also one with a `(` in a subscript, and one with two joined
 /// substitutions after `env`. The tests put a command directly after each text.
+///
+/// Two texts do not hide the command: `<"$(echo "f")" ` and `X=$((1 << 2)) `. The
+/// parser finds the command after them also without the rewrite. They are
+/// regression cases.
 #[cfg(test)]
 pub(crate) const HIDING: &[&str] = &[
     "<&1 ",

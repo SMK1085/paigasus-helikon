@@ -49,6 +49,9 @@ const ZSH: Needs = Needs::Shell("zsh");
 /// `HIDING` in `src/command_match/redirect_rewrite.rs` must have the same forms.
 /// An integration test cannot see `HIDING`, so this is a copy with needs.
 ///
+/// Two forms do not hide the command: `<"$(echo "f")" ` and `X=$((1 << 2)) `. The
+/// parser always found the command after them. They are regression cases.
+///
 /// One form is not the same text. `HIDING` has `env $(a)$(b) `, which starts the
 /// programs `a` and `b` of the host. Here the two substitutions use `echo`.
 const FORMS: &[(&str, Needs)] = &[

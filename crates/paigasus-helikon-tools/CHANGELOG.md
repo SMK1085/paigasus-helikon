@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `BashTool` allow list now refuses a variable assignment that is not on a safe list, a program that runs a command from its arguments (such as `xargs` or `find -exec`), many `git` forms and an output redirect into `.git`.
 - A `BashTool` allow list now refuses `sudo -s`, each other `sudo` without a readable command, `unset`, and a `/dev/tcp/` or `/dev/udp/` path.
 - On Windows, a `BashTool` allow list now refuses a line that `cmd.exe` reads in another way than `sh`.
+- A `BashTool` allow list now refuses a line that hides another command behind a redirect. Before, each allow list permitted `>&-reboot`, a list of `git` permitted `git status; >&-bash<f`, and a list of `ls` permitted `>! ls bash x`.
+- The `BashTool` deny list now reads the command after a redirect, an assignment or a substitution that hid it. So a deny list of `rm` blocks `<&1 rm x`, `>&-rm x`, `{fd}<f rm x`, `X=$(date +%s) rm x`, `env $(cat .env) rm x` and `>! f rm x`.
 - The `BashTool` deny list now reads the commands after a comment that has a quote, the quotes and escapes in an `env -S` value, and forms such as `bash -lc 'x'` and `ksh -c 'x'`.
 
 ### Upgrade notes
@@ -45,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On Windows, it also refuses `git diff HEAD^`, `git log --format=%h` and each line with a quote or a `\`.
 - In `DontAsk` mode, a line that an allow list permitted before can now be denied. The reason says that the allow list cannot check the line.
 - The refused lines include `echo ${HOME:-/tmp}`, `cat <<EOF`, `[ -f "$x" ]`, `env FOO=1 make`, `time make`, `bash script.sh`, `bash -c "echo $HOME"`, `x='a[1]'` and `COLUMNS=80`. The plain form still passes, for example `echo "$HOME"` (not on Windows) and `make`.
+- An allow list needs each name that the matcher gives for a line. `<&0 ls` now needs `0` and `ls`, and `>! f ls` needs `f` and `ls`. Before, `0` or `f` was sufficient.
+- A deny list can now block some lines without need. For example, a deny list of `rm` blocks `env $(which docker) rm x`.
 - The `BashTool` lists now read the options of each wrapper. They use the new readings of `paigasus-helikon-core`.
 - An allow list `echo` now permits `timeout 5s echo x`. Before, it denied it.
 - An allow list `echo` now denies `echo 'id' | sudo -sp echo`. Before, it permitted it.

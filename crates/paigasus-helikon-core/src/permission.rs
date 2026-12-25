@@ -119,9 +119,12 @@ impl DenyRule {
     /// `sudo -h host rm x`. The rule does not see a program in a command
     /// substitution, such as `echo $(env)`. It does not read the syntax of
     /// `cmd.exe`, so a rule for `del` does not match `echo ' & del x & '`. It
-    /// can miss a command on a line with a `<&` redirect. A rule for `rm`
-    /// misses `<&1 rm -rf /`, but it matches `rm -rf <&0 /`. These are known
-    /// limits. Only matches the `Bash` tool.
+    /// compares the exact name, so a rule for `rm` does not match `/bin/rm`. It
+    /// also misses a command in some shell forms, such as `$(echo) rm x`,
+    /// `a[1 & 1]=x rm x` and `echo $'a\'b'; rm x`. These are known limits. The
+    /// permissions page of the book has the full list. The rule can match without
+    /// need: a rule for `rm` matches `env $(which docker) rm x`, because the
+    /// substitution can give an assignment. Only matches the `Bash` tool.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {
             matcher: Matcher::BashProgram(program.into()),
@@ -459,18 +462,15 @@ impl GuardRule {
     ///
     /// The guard compares base names without case, so it also matches
     /// `/usr/bin/sudo id`. On Windows, the base name also has no extension of a
-    /// program file, so it matches `sudo.exe id`. It reads the command after a
+    /// program file, so it matches `sudo.exe id`, `bash.exe -c 'sudo id'` and
+    /// `C:\Windows\System32\sudo.exe id`. It reads the command after a
     /// wrapper (`timeout 5 sudo id`), in a shell command text (`bash -lc 'sudo
     /// id'`), after the descriptor of a `<&` (`<&0 sudo id`), and after `(`, `{`,
     /// `!`, `time`, `if`, `then`, `elif`, `else`, `while`, `until`, `do` and
     /// `exec`. It does not match `command -v sudo`, which only looks for the
     /// program.
     ///
-    /// The guard is not a sandbox. A deny rule and a guard can miss a command on
-    /// a line with a `<&` redirect. A deny rule for `rm` and the destructive
-    /// guard miss `<&1 rm -rf /`. The destructive guard also misses
-    /// `rm -rf <&0 /`, but a deny rule for `rm` matches it. This guard does not
-    /// read these forms:
+    /// The guard is not a sandbox. It does not read these forms:
     ///
     /// - a command substitution (`$(sudo id)`), a `case` branch or a function body;
     /// - `exec` with an option (`exec -a x sudo id`, `exec -c sudo id`);
@@ -480,16 +480,22 @@ impl GuardRule {
     ///   `time -- sudo id`, `/usr/bin/time sudo id`);
     /// - a command after `coproc`, `eval`, `builtin`, `xargs` or `find -exec`
     ///   (`builtin command sudo id`);
-    /// - a command with a `<&` redirect between a shell or a wrapper and its
-    ///   words (`bash <&0 -c 'sudo id'`, `timeout <&0 5 sudo id`), or with a
-    ///   blank in the word after `<&` (`<&$(echo 0) sudo id`);
-    /// - on Windows, a command after a shell or a wrapper with an extension
-    ///   (`bash.exe -c 'sudo id'`, `env.exe sudo id`), and a path with `\`
-    ///   without quotes (`C:\Windows\System32\sudo.exe id`);
+    /// - a command after a substitution that gives nothing or that gives options
+    ///   (`$(echo) sudo id`, `nice $(echo -5) sudo id`), but `env $(a) sudo id` is
+    ///   read;
+    /// - a command after a substitution that has a here-document, a `case` pattern
+    ///   without its `(`, or a shift in `((…))`
+    ///   (`<$(case a in a) echo f;; esac) sudo id`);
+    /// - a command after a subscript with an operator (`a[1 & 1]=x sudo id`), or
+    ///   after a `\'` in a `$'…'` string (`echo $'a\'b'; sudo id`);
+    /// - on Windows, a command after quotes that `cmd.exe` reads in another way
+    ///   than sh (`echo it's & sudo id`), and a program in a `-c` payload in double
+    ///   quotes with doubled backslashes (`bash.exe -c "C:\\x\\sudo.exe id"`);
     /// - a program with another name, such as `sudoedit`.
     ///
-    /// It can ask without need, for example for `echo <&0 sudo` or for a
-    /// here-document line that starts with `sudo`.
+    /// It can ask without need, for example for `echo <&0 sudo`, for
+    /// `env $(which docker) sudo id` or for a here-document line that starts with
+    /// `sudo`. On Windows, it also asks for `bash.exe -c 'C:\sudo.exe id'`.
     ///
     /// [`RunContext`] runs this guard after the destructive guards. Without an
     /// [`ApprovalHandler`], the call is denied, also in

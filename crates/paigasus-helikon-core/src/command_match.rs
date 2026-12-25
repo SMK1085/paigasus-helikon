@@ -162,6 +162,12 @@ fn join_lines(command: &str, comments: Comments) -> (Cow<'_, str>, bool) {
 /// operator, and operators inside `'…'` / `"…"` are ignored. Empty segments are
 /// dropped.
 ///
+/// There is one exception: the `&` of a `<&` ends a command. So `<&0 rm x` gives
+/// `<` and `0 rm x`, and [`resolve_command`] gives the program `0` for the second
+/// part. [`resolve_all`] and [`command_names`] also read the line in another form,
+/// and they give `rm` too. A caller that uses this function with
+/// [`resolve_command`] does not get that reading.
+///
 /// It does not join continued lines, because it returns parts of its input.
 /// [`resolve_command`] and [`resolve_all`] join them first.
 pub fn split_operators(command: &str) -> Vec<&str> {
@@ -372,6 +378,13 @@ fn c_payload(args: &[String]) -> Option<&str> {
 /// and runs that text. So `ls &>file dir` gives the programs `ls` and `dir`. A
 /// command can appear more than once, because some text is read in two ways.
 ///
+/// Some redirects, assignments and substitutions hide the command after them. For
+/// a line with such a form, the function also reads a text with the form written
+/// in a simple way, and it adds the entries of that text. So `<&0 ls` gives `0`
+/// and `ls`, and `X=$(echo a b) ls` gives `a` and `ls`. In the added text, `_` is
+/// in the place of a substitution. So `_` can be a program, as for `$(echo) x`,
+/// and most lines with a substitution give their commands twice.
+///
 /// After a wrapper, a word can be an option value or the program. Then the
 /// segment gives one entry for each possible program, in source order. So
 /// `sudo -h host rm x` gives `sudo`, `host` and `rm`.
@@ -530,8 +543,6 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 ///   somebody prepared in files or with a symbolic link can run a program
 ///   through a permitted `git` line. Treat a rule for `git` as a rule for any
 ///   program.
-/// - The `.git` rule does not read the zsh forms `>!`, `>>!`, `>>&`, `>&!` and
-///   `&>!`.
 /// - ksh makes two words from `\{,}{a}`, and the `git` rule permits it.
 /// - Other programs run a command from an option, such as `tar`, `rsync`,
 ///   `sed`, `awk`, `vim`, `man`, `rg --pre`, `sort --compress-program` and
@@ -544,7 +555,8 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 ///   is a socket or `SSH_CLIENT` is set. `BashTool` gives a null stdin and a
 ///   clean environment with its host backend.
 /// - `sudo <&0 rm x` gives `None` without need.
-/// - `<&0 x` gives the program `0`, so a rule for `0` matches it.
+/// - `<&0 x` gives the programs `0` and `x`, and the zsh form `>! f x` gives `f`
+///   and `x`. The shell runs only `x`. A caller must permit both names.
 /// - `sudoedit` and `SUDO` are other names, so only a rule with that exact name
 ///   matches them.
 /// - On Windows, `cmd.exe` looks for a program in the current directory first.
@@ -1111,7 +1123,9 @@ pub(crate) fn without_rewrite<T>(run: impl FnOnce() -> T) -> T {
 ///
 /// [`split_operators`] ends a segment at the `&` of a `<&`, so the next segment
 /// starts with the descriptor, as `0 ls` in `<&0 ls`. The shell runs the words
-/// after the descriptor, so they are one more segment.
+/// after the descriptor, so they are one more segment. The rewritten texts of
+/// [`readings`] give these words too. The segment stays, because without it a
+/// refusal of the allow check can go away.
 fn segment_readings(command: &str, visit: &mut dyn FnMut(&SegmentReading<'_>)) {
     for text in readings(command) {
         let mut after_copied_input = false;
