@@ -93,6 +93,8 @@ These limits stay, and the book names those that it does not name today. No issu
 - **A shift in `((…))` in a substitution**: `X=$( ((y = 1 << 2)); echo b) rm x`. The scan cannot know this
   from a here-document in two subshells.
 - **A substitution that gives nothing, as the first word**: `$(echo) rm x` runs `rm`.
+- **A substitution or a variable joined to other text after `env`**: `env $(echo A=)b rm x`.
+- **An empty variable as the first word**: `$SUDO rm x` runs `rm`. The book has the general form, `$CMD arg`.
 - **A substitution that gives options after a wrapper**: `nice $(echo -5) rm x` runs `rm`. The matcher reads
   `_` as the program. Only `env` is read past it, and there an option that takes the next word as its value
   still hides the command: `env $(echo -u) FOO rm x`. The same applies to `timeout $(echo -s) KILL 5 rm x`.
@@ -205,6 +207,10 @@ Details:
   text around it stays, so `>/etc/$(date +%s) x` is `>/etc/_ x`, which the write guard matches.
 - `{fd}` and the zsh forms are read for each shell, because the matcher does not know the shell.
   So `echo x >!/etc/passwd` is a match, although bash writes to the file `!/etc/passwd`.
+- **The two meanings of `>!`.** In bash and dash, the `!` of `>! rm x` is the file, and `rm` is the program. The source text
+  is then the correct one, but another form on the line can make it wrong: `<&0 >! rm x`. So when
+  the rewrite removes a `!`, there is also a rewritten text that leaves each `!` in its place. One shell runs the line, so
+  one choice for the full line is sufficient.
 
 **Why each word.** The first draft replaced a substitution only in a target and an assignment.
 That needs the kind of each word, and it misses `timeout $(echo 5) rm x`. The cost of the
@@ -216,7 +222,9 @@ refuses these lines, so only the deny rules and the guards have the cost.
 `env $(cat .env) rm x` is a usual line, and the rewrite gives `env _ rm x`. The walk in
 `wrapper_walk.rs` takes `_` as the program and stops. So for `env` only, a word that has only `_`
 characters (`env $(a)$(b) rm x` gives `__`) is a reading, and the walk also continues after it, as for an assignment. The main
-reading, and thus `resolve_command`, does not change. This is not done for `sudo`: in
+reading, and thus `resolve_command`, does not change. The same applies to a word that is a variable, such as
+`$VARS` or `$1`, also after `_` characters (`_$x`), because `env $VARS rm x` and `env ${VARS} rm x` run the same command. It
+does not apply to a word with `$(`, `${` or `$[`, which the source text can cut at a blank. This is not done for `sudo`: in
 `sudo $(which docker) rm x`, the substitution is the program, and a rule for `rm` must not match.
 `env $(which docker) rm x` gives such a match without need, and that is accepted.
 
@@ -225,7 +233,7 @@ reading, and thus `resolve_command`, does not change. This is not done for `sudo
 `readings` makes its list as today. Then it makes the same list from the rewritten text (the
 rewrite and `join_lines` get the same comment mode), and adds each text that is not in the
 list. A mode for which the rewrite changes nothing adds no text, but the other modes are still
-read. The list has at most six texts.
+read. With the second text for a `!`, the list has at most nine texts.
 
 The consumers do not change for this: `resolve_into` (deny rules, destructive guards,
 `resolve_all`, `command_names`), `segment_readings` (the refusals of the allow check) and
@@ -284,7 +292,7 @@ would lose that match, and the issue forbids that.
 - **Linear:** the rewrite reads each byte once, pushes at most one stack entry for it, and drops
   each edit at most once. It does not search for the end of a level, and it does not walk the stack:
   the mark "keep", the open backtick and the open string are stored. The list of texts is at
-  most twice as long.
+  most three times as long.
 
 ## Tests
 
