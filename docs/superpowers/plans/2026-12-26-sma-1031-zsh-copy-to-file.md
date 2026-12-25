@@ -29,7 +29,7 @@ of today can be lost. No consumer of `readings` changes.
 Each line has its test in Task 1.
 
 - More than one `>&-word` on the line (`<&1 >&-a >&-b rm -rf /`): the rule and the guard match.
-- The form in a later command, a subshell or a payload (`echo a; (<&1 >&-ls rm -rf /)`): they match.
+- The form in a later command, a subshell or a payload (`echo a; (echo b; <&1 >&-ls rm -rf /)`): they match.
 - A usual close of a descriptor (`cmd 2>&-`, `cmd >&- 2>&-`): no additional text and no additional name.
 - A `>&-word` at the end, with no command after it (`<&1 >&-ls`): the names do not change and nothing panics.
 - A word that is not ASCII (`<&1 >&-é rm -rf /`): it matches, with no panic at a byte index.
@@ -71,7 +71,7 @@ The doc comments of the enum and the struct are in the spec, section "The rewrit
             "<&1 >&-'a b' rm -rf /",
             "<&1 >&-$(a b) rm -rf /",
             "<&1 >&-a >&-b rm -rf /",
-            "echo a; (<&1 >&-ls rm -rf /)",
+            "echo a; (echo b; <&1 >&-ls rm -rf /)",
             "<&1 >&-é rm -rf /",
             // Only the text that mixes the two shells gives this match.
             ">! f >&-rm -rf /",
