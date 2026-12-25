@@ -86,6 +86,8 @@ These limits stay, and the book names those that it does not name today. No issu
   quote or bracket and the `)` of the substitution is not the first character of its line:
   `"$(cat <<E`, `don't`, `E`, `true)"; <&0 rm x`. The same applies when the text has one backtick without
   its partner, because the `)` does not end an open backtick level.
+  It also applies when a line of the text starts with a `)` between two parts with an open quote. To know the real end,
+  the scan must read the delimiter.
 - **A subscript with `;`, `&` or `|` in it**: `a[1 & 1]=x rm x`. These characters end the guess, because
   `echo a[; <&0 rm x` must stay a match.
 - **A shift in `((…))` in a substitution**: `X=$( ((y = 1 << 2)); echo b) rm x`. The scan cannot know this
