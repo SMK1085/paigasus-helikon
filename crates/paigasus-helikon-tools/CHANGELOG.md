@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.6](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-tools-v0.6.5...paigasus-helikon-tools-v0.6.6) - 2026-12-25
+
+### Fixed
+
+- *(core)* SMA-1022 read the command behind redirects, assignments and substitutions in the guards and rules ([#532](https://github.com/SMK1085/paigasus-helikon/pull/532))
+
 ### Fixed
 
 - A `BashTool` allow list now refuses a line that hides another command behind a redirect. Before, each allow list permitted `>&-reboot`, a list of `git` permitted `git status; >&-bash<f`, and a list of `ls` permitted `>! ls bash x` (not on Windows).
