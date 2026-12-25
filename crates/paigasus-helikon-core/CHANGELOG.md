@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- The privilege guard and the destructive guard now ask for more lines, such as `X=$(echo a b) >&-ls sudo id` (privilege guard) and `<&1 >&-ls rm -rf /` (destructive guard). An agent without an approval handler is denied for these lines, also in `Bypass` mode.
 - `resolve_all`, `command_names` and `resolve_for_allow` now give more entries for some lines with `>&-word`. For example, `<&1 >&-ls touch c` gives `1`, `ls` and `touch`, because bash runs `ls` and zsh runs `touch`. A caller that checks a list of names needs all three.
 - A deny rule for `rm` matches `<&1 >&-echo rm x`. This match is without need in bash, which runs only `echo`.
 
