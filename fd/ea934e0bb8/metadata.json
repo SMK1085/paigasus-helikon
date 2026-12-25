@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "fdea934e0bb8",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1031-in-zsh-the-deny-rules-and-the-destructive",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "crates/paigasus-helikon-core/CHANGELOG.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/fd/ea934e0bb8/0/metadata.json",
+      "transcript": "/fd/ea934e0bb8/0/full.jsonl",
+      "compact_transcript": "/fd/ea934e0bb8/0/transcript.jsonl",
+      "content_hash": "/fd/ea934e0bb8/0/content_hash.txt",
+      "prompt": "/fd/ea934e0bb8/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 34896,
+    "cache_read_tokens": 2271010,
+    "output_tokens": 7381,
+    "api_call_count": 8,
+    "subagent_tokens": {
+      "input_tokens": 42,
+      "cache_creation_tokens": 302939,
+      "cache_read_tokens": 1565536,
+      "output_tokens": 25804,
+      "api_call_count": 21
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 39,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 39,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

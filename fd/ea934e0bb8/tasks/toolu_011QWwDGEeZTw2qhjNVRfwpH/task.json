@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_011QWwDGEeZTw2qhjNVRfwpH",
+  "agent_id": "ae6db599c9c27a931",
+  "subagent_type": "general-purpose",
+  "task_description": "Whole-branch review of SMA-1031",
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 140984,
+    "cache_read_tokens": 804432,
+    "output_tokens": 13231,
+    "api_call_count": 9
+  },
+  "started_at": "2026-12-26T00:47:31.715358+01:00",
+  "completed_at": "2026-12-26T00:55:14.479587+01:00"
+}
