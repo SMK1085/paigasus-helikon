@@ -35,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The new function `command_match::resolve_for_allow` resolves a line for an allow check. It gives `None` when the line can run a command that the parser did not read. Otherwise it gives the same result as `resolve_all`.
-- The new function `GuardRule::privilege_escalation_defaults` gives a guard that asks before a line that runs `sudo`, `doas`, `su`, `pkexec` or `run0`. Each `RunContext` has this guard. `without_default_guards` turns it off too.
+- The new function `GuardRule::privilege_escalation_defaults` gives a guard that asks before a line that runs `sudo`, `doas`, `su`, `pkexec` or `run0`. Each `RunContext` has this guard. `without_default_guards` turns it off too. On Windows, the guard also matches `sudo.exe id`, `bash.exe -c 'sudo id'`, `env.exe sudo id` and `C:\Windows\System32\sudo.exe id`, and it asks without need for `bash.exe -c 'C:\sudo.exe id'`.
 
 ### Fixed
 
@@ -53,11 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An allow rule now refuses a program that runs a command from its arguments, such as `xargs`, `find -exec` or `busybox`, many `git` forms, and an output redirect into `.git`.
 - On Windows, an allow rule now refuses a line that `cmd.exe` reads in another way than `sh`, such as `echo ' & del x & '`.
 - An allow rule now refuses `sudo` without a readable command (`sudo -s`), `unset`, and a `/dev/tcp/` or `/dev/udp/` path.
-- The guards and the deny rules now read the command after a redirect that hid it: a copied or closed descriptor (`<&1 rm -rf /`, `rm -rf <&0 /`, `>&-rm -rf /`), a named descriptor (`{fd}<f rm -rf /`) and `<<- E`.
+- The guards and the deny rules now read the command after a redirect that hid it: a copied or closed descriptor (`<&1 rm -rf /`, `>&-rm -rf /`), a named descriptor (`{fd}<f rm -rf /`) and `<<- E`. The destructive guard also matches `rm -rf <&0 /`.
 - The guards and the deny rules now read the command after an assignment or a substitution that hid it, such as `X=$(date +%s) rm -rf /`, `X=(a b) rm x`, `a[1]=x rm x`, `X+=1 rm x`, `<$(echo f) rm x`, `timeout $(echo 5) rm x` and `env $(cat .env) rm x`.
 - The guards and the deny rules now read the zsh redirects `>!`, `>>!`, `&>!`, `>&|`, `>&!`, `>>&`, `>>&|` and `>>&!`, and `=(…)` as a target. So they match `>! f rm -rf /` and `echo x >! .env`.
-- An `AllowRule::bash_command` rule no longer matches a line that hides another command behind a redirect. Before, a rule for `git` allowed `git status; >&-bash<f`, and a rule for `ls` allowed `>! ls bash x`. For `>&-reboot`, `resolve_for_allow` gave an empty list, and now it gives `reboot`. An allow rule also refuses the zsh redirects into `.git`, such as `echo x >! .git/config`.
-- On Windows, the privilege guard now matches `bash.exe -c 'sudo id'`, `env.exe sudo id` and `C:\Windows\System32\sudo.exe id` without quotes.
+- An `AllowRule::bash_command` rule no longer matches a line that hides another command behind a redirect. Before, a rule for `git` allowed `git status; >&-bash<f`, and a rule for `ls` allowed `>! ls bash x`. The rules also refuse the zsh redirects into `.git`, such as `echo x >! .git/config`.
 
 ### Upgrade notes
 
@@ -71,10 +70,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An allow rule for `eval`, `source`, `.`, `exec`, `time`, `trap`, a shell keyword or another word that hides a command now matches nothing.
 - Some lines that the scan reports run no other command, for example `${HOME}>f` and `echo a[1]=x`.
 - These lines also ask now: `bash -c "echo $HOME"` (use single quotes), `echo $HOME; bash -c 'echo x'`, `x='a[1]'`, `COLUMNS=80`, `exit $x` and `alias ll='ls -l'`. An allow rule for `alias`, `hash`, `repeat`, `noglob`, `emulate`, `zstyle`, `zmodload`, `autoload`, `sched`, `setopt` or `unsetopt` now matches nothing. `zsh -f -c '…'` now asks. Each line with a `zsh` now asks, also `zsh -c 'echo x'`.
-- `resolve_all`, `command_names` and `resolve_for_allow` now give more entries for a line with a redirect, an assignment or a substitution that hid a command. For example, `resolve_all("<&0 ls")` gives `0` and `ls`, and before it gave only `0`. Some commands are there twice, for example on most lines with a substitution. The name `_` can be in the list in the place of a substitution.
+- `resolve_all` and `command_names` now give more entries for a line with a redirect, an assignment or a substitution that hid a command. For example, `resolve_all("<&0 ls")` gives `0` and `ls`, and before it gave only `0`. Some commands are there twice, for example on most lines with a substitution. The name `_` can be in the list in the place of a substitution.
 - An allow rule for `0` no longer matches `<&0 ls`, and an allow rule for `f` no longer matches `>! f ls`. A caller that checks a list of names needs `0` and `ls` for the first line, and `f` and `ls` for the second.
 - An allow rule for `ls` now matches `>&-ls` (not on Windows). Before, the line had no program and the rule did not match. The line runs only `ls`.
-- A guard or a deny rule can now match some lines without need. Examples are `echo x >!/etc/passwd`, which bash writes to the file `!/etc/passwd`, and `env $(which docker) rm x` for a deny rule for `rm`. On Windows, the privilege guard also asks for `bash.exe -c 'C:\sudo.exe id'`.
+- A guard or a deny rule can now match some lines without need. Examples are `echo x >!/etc/passwd`, which bash writes to the file `!/etc/passwd`, and `env $(which docker) rm x` for a deny rule for `rm`.
 - The new function `seed_conversation(history, input)` builds the seed conversation of a run. It adds the user message "Continue." when the run has no new input and the history ends with an assistant message or holds no turn.
 - A custom `Runner` must use `seed_conversation`. It must not build `history ++ input` itself.
 - `resume` now works after a failed finalizing call. It also works after compaction, when the history holds only a summary.

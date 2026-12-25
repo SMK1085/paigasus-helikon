@@ -160,7 +160,7 @@ The guard does not read each form. It does not find `sudo` in these lines:
 - `$(echo) sudo id` and some other shell forms. See "A deny rule and a guard miss a command in some shell forms" in [Scope & limitations](#scope--limitations).
 - On Windows, a command after quotes that `cmd.exe` reads in another way than `sh`, such as `echo it's & sudo id`.
 
-It also does not match other programs, such as `sudoedit`. It can ask without need, for example for `echo <&0 sudo`, for `env $(which docker) sudo id` or for a here-document line that starts with `sudo`. On Windows, it also asks for `bash.exe -c 'C:\sudo.exe id'`. The rustdoc of `GuardRule::privilege_escalation_defaults` has the full list.
+It also does not match other programs, such as `sudoedit`. It can ask without need, for example for `echo <&0 sudo`, for `env $(which docker) sudo id` or for a here-document line that starts with `sudo`. On Windows, it also asks for `bash.exe -c 'C:\sudo.exe id'`. The rustdoc of `GuardRule::privilege_escalation_defaults` has more of the known limits.
 
 ### Operator-aware deny matching
 
@@ -403,7 +403,7 @@ The v1 Bash guard and deny-matching are pragmatic, not based on a full POSIX she
 - **A deny rule and a guard do not read `"$@"`.** A rule for `rm` does not match `sh -c '"$@"' _ rm x`.
 - **A deny rule and a guard do not read the syntax of `cmd.exe`.** They read quotes as `sh` does, also on Windows. So a rule for `del` does not match `echo ' & del x & '` or `echo it's & del x`, and the privilege guard does not match `echo "C:\dir\" & sudo id` or `echo \" & C:\x\sudo.exe id`. The guard also misses a program in a `-c` payload in double quotes with doubled backslashes, as in `bash.exe -c "C:\\x\\sudo.exe id"`.
 - **A deny rule and a guard miss a command in some shell forms.** They read the command after most redirects, assignments and substitutions, as in `<&1 rm -rf /` and `X=$(date +%s) rm -rf /`. But a deny rule for `rm` does not match these lines, and the guards have the same limits for most of them:
-  - A substitution that gives nothing, or that gives options, before the command: `$(echo) rm x` and `nice $(echo -5) rm x`. The matcher reads the substitution as the program. This does not apply after `env`, or to the duration of `timeout`: there, the matcher also reads the next words.
+  - A substitution that gives nothing, or that gives options, before the command: `$(echo) rm x` and `nice $(echo -5) rm x`. The matcher reads the substitution as the program. After `env`, and in the place of the duration of `timeout`, the matcher also reads the word after the substitution as a possible program. But it still misses the command when the substitution gives an option that takes the next word as its value, as in `env $(echo -u) FOO rm x`.
   - A later command in a substitution, after a redirect or an assignment such as those above: `X=$(true; <&0 rm x)`.
   - A command after a substitution that has a here-document or a `case` pattern without its `(`: `<$(case a in a) echo f;; esac) rm x`. In bash 5.3, also after a `{ …; }` in a `${ …; }`: `X=${ { echo a; }; } rm x`.
   - A command after a quoted substitution with a here-document, as in `"$(cat <<E … )"; <&0 rm x`. This occurs only for some texts: a text with an open quote, an open `(` or `${` or a single backtick, or a text with a line that starts with `)`.
@@ -412,7 +412,7 @@ The v1 Bash guard and deny-matching are pragmatic, not based on a full POSIX she
 
   An allow rule and an allow list refuse each of these lines.
 - **A deny rule and a guard can match these forms without need.** The matcher does not know which shell runs the line, or what a substitution gives. bash writes `echo x >!/etc/passwd` to a file with the name `!/etc/passwd`, but zsh writes to `/etc/passwd`, so the guard asks. A deny rule for `rm` matches `env $(which docker) rm x`.
-- **A descriptor or a file name can count as a program.** `<&0 ls` has the programs `0` and `ls`, and the zsh form `>! f ls` has `f` and `ls`. So an allow rule for `ls` does not match these lines, and a `BashTool` allow list needs both names.
+- **A descriptor or a file name can count as a program.** `<&0 ls` has the programs `0` and `ls`, `cat <&0` has `cat` and `0`, and the zsh form `>! f ls` has `f` and `ls`. So an allow rule for `ls` or `cat` does not match these lines, and a `BashTool` allow list needs both names of a line.
 - **Names with a path or an extension** are not matched by a rule for the plain name. A rule for `sudo` does not match `/usr/bin/sudo`. A rule for `rm` and the destructive guard do not match `/bin/rm` or `rm.exe`, and they do not follow `bash.exe -c 'rm x'`. Only the privilege guard compares base names.
 - **A `${NAME}` in an `env -S` value stays as text.** So the matcher does not know the program in `env -S '${P} x'`. A `-S` value nested more than three levels deep is not split again.
 - **An unknown wrapper option gives extra possible programs.** So a deny rule can match without need: a rule for `rm` matches `sudo -h host rm`. A `BashTool` allow list then also needs each possible program: for `nice --x y rm`, it needs `nice`, `y` and `rm`. The list refuses each line in which `sudo` or `doas` is a possible program. An empty word has the same effect: `nice '' -n 5 rm` also gives the program `-n`.

@@ -122,7 +122,7 @@ impl DenyRule {
     /// compares the exact name, so a rule for `rm` does not match `/bin/rm`. It
     /// also misses a command in some shell forms, such as `$(echo) rm x`,
     /// `a[1 & 1]=x rm x` and `echo $'a\'b'; rm x`. These are known limits. The
-    /// permissions page of the book has the full list. The rule can match without
+    /// permissions page of the book has more of them. The rule can match without
     /// need: a rule for `rm` matches `env $(which docker) rm x`, because the
     /// substitution can give an assignment. Only matches the `Bash` tool.
     pub fn bash_command(program: impl Into<String>) -> Self {
@@ -481,8 +481,11 @@ impl GuardRule {
     /// - a command after `coproc`, `eval`, `builtin`, `xargs` or `find -exec`
     ///   (`builtin command sudo id`);
     /// - a command after a substitution that gives nothing or that gives options
-    ///   (`$(echo) sudo id`, `nice $(echo -5) sudo id`), but `env $(a) sudo id` is
-    ///   read;
+    ///   (`$(echo) sudo id`, `nice $(echo -5) sudo id`). After `env`, and in the
+    ///   place of the duration of `timeout`, the guard also reads the word after
+    ///   the substitution as a possible program. But it misses the command when the
+    ///   substitution gives an option that takes the next word as its value
+    ///   (`env $(echo -u) FOO sudo id`);
     /// - a command after a substitution that has a here-document, a `case` pattern
     ///   without its `(`, or a shift in `((…))`
     ///   (`<$(case a in a) echo f;; esac) sudo id`);
@@ -908,12 +911,14 @@ mod guard_tests {
     }
 
     /// Only one comment mode of the rewrite finds each command. The first line
-    /// needs `Ignore`, and the second needs `Read`.
+    /// needs `Ignore`, the second needs `Read`, and the third needs `Remove`.
     #[test]
     fn a_command_that_one_comment_mode_finds_matches() {
         for cmd in [
             "echo a # ; <&0 rm -rf /",
             "echo a # $(\n<&0 rm -rf /\necho )",
+            // The first `#` starts a comment with a quote. The second `#` starts none.
+            "make # it's\nv=${l%% #*}; rm -rf /",
         ] {
             assert!(matched(cmd), "command: {cmd:?}");
             assert!(!without_rewrite(|| matched(cmd)), "command: {cmd:?}");
