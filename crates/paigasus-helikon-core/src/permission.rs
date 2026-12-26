@@ -1028,8 +1028,8 @@ mod guard_tests {
             // bash and zsh read arithmetic here, and dash runs the command.
             "((rm))",
             "cat <<E\n`rm x` is dangerous\nE",
-            // A `case` pattern in an open `(`.
-            "(case x in a) b;; rm) c;; esac)",
+            // A pattern with its own `(`.
+            "case x in (a) b;; (rm) c;; esac",
         ] {
             assert!(denies_rm(line), "command: {line:?}");
         }
@@ -1116,6 +1116,33 @@ mod guard_tests {
             ),
             ("case \"$x\" in rm|mv) echo x;; esac", &["mv", "rm"]),
             ("cat <<E\nrm) removes files\nE", &["rm"]),
+            // A pattern of a `case` in an open `(`.
+            ("(case x in a) b;; rm) c;; esac)", &["rm"]),
+            // A branch opens a `(` and closes it in a later segment.
+            (
+                "case $1 in\n start) PID=$(ps ax | grep x);;\n docker) echo b;;\nesac",
+                &["docker"],
+            ),
+            (
+                "case $1 in\n build) (cd src; make);;\n docker) echo b;;\nesac",
+                &["docker"],
+            ),
+            (
+                "case $(uname | tr A-Z a-z) in linux) echo a;; docker) echo b;; esac",
+                &["docker"],
+            ),
+            (
+                "case $1 in a) (cd x && ls) && y;; docker) echo b;; esac; docker) z",
+                &["docker"],
+            ),
+            (
+                "for f in *; do case $f in *.txt) mv $(ls | head) x;; docker) :;; esac; done",
+                &["docker"],
+            ),
+            (
+                "case $1 in a) (cd x; ls);; esac\ncat <<E\ndocker) removes\nE",
+                &["docker"],
+            ),
             // The `(` of a case in a substitution is closed after `esac`.
             (
                 "x=$(case $a in b) echo 1;; esac)\ncase $1 in docker) :;; esac",
@@ -1141,8 +1168,26 @@ mod guard_tests {
             "`cd x; reboot`",
             "case x in x) (cd y; reboot);; esac",
             "x=1; (cd \"a)\"; reboot)",
+            "(f() { :; }; reboot)",
+            "(echo $((1+2)); reboot)",
+            "([[ x =~ (b) ]]; reboot)",
+            "(a=(1 2 3); reboot)",
+            "(echo \")\"; reboot)",
         ] {
             let rule = DenyRule::bash_command("reboot");
+            let args = json!({ "command": line });
+            assert!(rule.matches("Bash", &args), "command: {line:?}");
+        }
+    }
+
+    /// A quoted `esac` and a word that ends in `esac` do not end a `case`.
+    #[test]
+    fn only_the_word_esac_ends_a_case() {
+        for line in [
+            "(case x in \"esac\") z;; c) w;; esac; docker)",
+            "(case x in my-esac) z;; c) w;; esac; docker)",
+        ] {
+            let rule = DenyRule::bash_command("docker");
             let args = json!({ "command": line });
             assert!(rule.matches("Bash", &args), "command: {line:?}");
         }

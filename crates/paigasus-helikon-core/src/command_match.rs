@@ -24,7 +24,7 @@ mod wrapper_options;
 mod wrapper_walk;
 
 pub(crate) use cmd_exe::Platform;
-use command_position::{OpenCases, OpenOpeners};
+use command_position::{OpenCases, OpenItems};
 pub(crate) use privilege::runs_privilege_escalation;
 #[cfg(test)]
 pub(crate) use redirect_rewrite::HIDING;
@@ -972,11 +972,11 @@ pub(crate) struct GuardCommand {
     pub(crate) enclosed_arg: Option<String>,
     /// The wrappers that the parser removed before the program, in source order.
     pub(crate) wrappers: Vec<String>,
-    /// For [`command_names`] only: the [`Word::ends_at_closer`] of the program,
-    /// and an opener is open before the text of the command. False when the
-    /// program is a part of a word. A wrapper needs no such field, because it is
-    /// equal to an entry of [`WRAPPERS`] and so has no closer.
-    program_ends_at_closer: bool,
+    /// For [`command_names`] only: the [`Word::closer_at`] of the program, when
+    /// that closer also closes an opener of the line. `None` when the program is
+    /// a part of a word. A wrapper needs no such field, because it is equal to
+    /// an entry of [`WRAPPERS`] and so has no closer.
+    program_closer_at: Option<usize>,
     /// More argument candidates for the guards only, in the form of
     /// `arg_candidates`. They are not in `command.args`. The first `rm`, `tee`
     /// or `dd` reading of a segment gets the parts of each later split value
@@ -1030,7 +1030,7 @@ pub fn command_names(command: &str) -> Vec<String> {
     let mut names = Vec::new();
     for mut g in resolve_all_for_guard(command) {
         names.append(&mut g.wrappers);
-        let ends_at_closer = g.program_ends_at_closer;
+        let ends_at_closer = g.program_closer_at.is_some();
         if let Some(command) = g.into_public() {
             let before = ends_at_closer
                 .then(|| before_closer(&command.program))
@@ -1050,16 +1050,18 @@ fn before_closer(name: &str) -> Option<&str> {
     (end > 0).then(|| &name[..end])
 }
 
-/// Set [`Word::ends_at_closer`]. `words` must include the redirect targets,
-/// because they can have an opener, as in `$(f x)`. One pass, so the work is
-/// linear.
+/// Set [`Word::closer_at`]. `words` must include the redirect targets, because
+/// they can have an opener, as in `$(f x)`. One pass, so the work is linear.
 fn mark_names_that_end_at_a_closer(words: &mut [Word]) {
     let mut depth = 0usize;
     let mut in_ticks = false;
     for word in words {
         let closer = word.text.find([')', '`']);
         let is_open = depth > 0 || in_ticks;
-        word.ends_at_closer = !is_open && closer.is_some_and(|c| word.marks.contains(&c));
+        word.closer_at = closer
+            .filter(|_| !is_open)
+            .and_then(|c| word.marks.iter().position(|&m| m == c))
+            .map(|k| word.mark_offsets[k]);
         for &mark in &word.marks {
             match word.text.as_bytes()[mark] {
                 b'(' => depth += 1,
@@ -1349,39 +1351,49 @@ fn resolve_joined(
     out: &mut Vec<GuardCommand>,
 ) {
     let mut cases = OpenCases::default();
-    let mut openers = OpenOpeners::default();
+    let mut open = OpenItems::default();
     for seg in split_operators(command) {
         if texts == Texts::Segments {
-            resolve_text(seg, false, depth, texts, followed, out);
+            resolve_text(seg, seg, &[], depth, texts, followed, out);
             continue;
         }
-        let open = openers.advance(seg, cases);
         // The entries of the segment itself always stay. Then come the commands
         // after a keyword, an opener, a `case` pattern or a function head.
-        for text in std::iter::once(seg).chain(cases.commands(seg)) {
-            resolve_text(text, open.before(seg, text), depth, texts, followed, out);
+        let commands = cases.commands(seg);
+        let closers = open.follow(&cases.advance(seg));
+        for text in std::iter::once(seg).chain(commands) {
+            resolve_text(seg, text, &closers, depth, texts, followed, out);
         }
-        cases.advance(seg);
     }
 }
 
-/// Add the commands of `text`, a segment or the part of it after such words.
-/// `is_open` is true when an opener is open before `text`.
+/// Add the commands of `text`, which is `segment` or the part of it after such
+/// words. `closers` are the places in `segment` that close an opener.
 fn resolve_text(
+    segment: &str,
     text: &str,
-    is_open: bool,
+    closers: &[usize],
     depth: usize,
     texts: Texts,
     followed: &mut HashSet<String>,
     out: &mut Vec<GuardCommand>,
 ) {
     for mut cmd in resolve_segment(text) {
-        cmd.program_ends_at_closer &= is_open;
+        keep_closer_of_the_line(&mut cmd, segment, text, closers);
         push_command(cmd, depth, texts, followed, out);
     }
     if text.contains("&>") {
-        resolve_dash_parts(text, is_open, depth, texts, followed, out);
+        resolve_dash_parts(segment, text, closers, depth, texts, followed, out);
     }
+}
+
+/// Keep [`GuardCommand::program_closer_at`] only when it is one of `closers`.
+/// `cmd` is a command of `text`, which is a part of `segment`.
+fn keep_closer_of_the_line(cmd: &mut GuardCommand, segment: &str, text: &str, closers: &[usize]) {
+    let start = text.as_ptr() as usize - segment.as_ptr() as usize;
+    cmd.program_closer_at = cmd
+        .program_closer_at
+        .filter(|&at| closers.binary_search(&(start + at)).is_ok());
 }
 
 /// Add `cmd`, and then the commands of its command texts: first the `bash -c`
@@ -1411,22 +1423,24 @@ fn push_command(
     }
 }
 
-/// Add the commands that only dash runs in `segment`: the ones after each `&>`,
+/// Add the commands that only dash runs in `dashed`, which is `segment` or a
+/// part of it, as for [`resolve_text`]: the ones after each `&>`,
 /// and the part before the first `&>` when it has only a wrapper. For
 /// `sudo -u root &>f echo x`, the bash reading gives only `echo`. In all other
 /// cases the bash reading has the first part. It always has the redirects. For
 /// the first part, each entry with a wrapper as the program is added.
 fn resolve_dash_parts(
     segment: &str,
-    is_open: bool,
+    dashed: &str,
+    closers: &[usize],
     depth: usize,
     texts: Texts,
     followed: &mut HashSet<String>,
     out: &mut Vec<GuardCommand>,
 ) {
-    for (is_first, text) in dash_texts(segment) {
+    for (is_first, text) in dash_texts(dashed) {
         for mut cmd in resolve_segment(text) {
-            cmd.program_ends_at_closer &= is_open;
+            keep_closer_of_the_line(&mut cmd, segment, text, closers);
             let is_new = if is_first {
                 is_wrapper(&cmd.command.program)
             } else {
@@ -1625,7 +1639,7 @@ fn read_segment(segment: &str, names: Names) -> SegmentParts {
             arg_candidates: Vec::new(),
             enclosed_arg: None,
             wrappers: Vec::new(),
-            program_ends_at_closer: false,
+            program_closer_at: None,
             extra_candidates: Vec::new(),
             shell_texts: Vec::new(),
             word: None,
@@ -1657,7 +1671,7 @@ fn read_segment(segment: &str, names: Names) -> SegmentParts {
                 .collect(),
             enclosed_arg,
             wrappers: Vec::new(),
-            program_ends_at_closer: words[first].ends_at_closer,
+            program_closer_at: words[first].closer_at,
             extra_candidates: Vec::new(),
             shell_texts,
             word: Some(first),
@@ -1867,7 +1881,7 @@ fn wrapper_entries(
         let (args, arg_candidates) = args.into_iter().unzip();
         // A program that is a part of a word is not equal to the word.
         let is_word = texts[r.at] == r.program;
-        let program_ends_at_closer = is_word && words[r.at].ends_at_closer;
+        let program_closer_at = words[r.at].closer_at.filter(|_| is_word);
         out.push(GuardCommand {
             command: ResolvedCommand {
                 program: r.program,
@@ -1885,7 +1899,7 @@ fn wrapper_entries(
                 None
             },
             wrappers,
-            program_ends_at_closer,
+            program_closer_at,
             extra_candidates,
             shell_texts: r.shell_texts,
             word: is_word.then_some(r.at),
@@ -2038,10 +2052,11 @@ struct Word {
     end: usize,
     mark_offsets: Vec<usize>,
     is_redirect_target: bool,
-    /// True when the first `)` or backtick of `text` has no quotes, and no
-    /// opener in an earlier word of the segment is open. Then it can be joined
-    /// to a command name. See [`mark_names_that_end_at_a_closer`].
-    ends_at_closer: bool,
+    /// The place in the segment of the first `)` or backtick of `text`, when it
+    /// has no quotes and no opener in an earlier word of the segment is open.
+    /// Then it can be joined to a command name. See
+    /// [`mark_names_that_end_at_a_closer`].
+    closer_at: Option<usize>,
 }
 
 impl Word {
@@ -2057,7 +2072,7 @@ impl Word {
             start: self.start,
             end: self.end,
             is_redirect_target: self.is_redirect_target,
-            ends_at_closer: is_same && self.ends_at_closer,
+            closer_at: self.closer_at.filter(|_| is_same),
         }
     }
 }
@@ -2314,7 +2329,7 @@ fn read_word_marked(s: &str, start: usize) -> Word {
         end: i,
         mark_offsets,
         is_redirect_target: false,
-        ends_at_closer: false,
+        closer_at: None,
     }
 }
 
@@ -4137,7 +4152,7 @@ mod resolve_all_tests {
     #[test]
     fn a_closer_in_a_name_changes_only_the_deny_names() {
         let names = command_names("(reboot)");
-        assert_eq!(names, ["(reboot)", "reboot)", "reboot"]);
+        assert_eq!(names, ["(reboot)", "(reboot", "reboot)", "reboot"]);
         assert!(resolve_for_allow("(reboot)").is_none());
         assert_eq!(resolve_all("tee a)")[0].args, ["a)"]);
         // The allow check reads the names without the new ones.
@@ -4151,6 +4166,17 @@ mod resolve_all_tests {
         super::linear_time::assert_linear(
             16_000,
             |n| vec![format!("a{}", ")".repeat(n)), "a) x;".repeat(n / 4)],
+            command_names,
+        );
+        // Each item of the stack of openers and cases.
+        let repeated = ["(", "`", "case x in ", "(case x in ", "esac "];
+        super::linear_time::assert_linear(
+            16_000,
+            |n| {
+                let line = |text: &str| format!("{} a)", text.repeat(n / text.len()));
+                let lines = |text: &str| [line(text), line(&format!("{text};"))];
+                repeated.iter().flat_map(|text| lines(text)).collect()
+            },
             command_names,
         );
     }

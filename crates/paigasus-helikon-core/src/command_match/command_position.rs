@@ -24,11 +24,6 @@ const AFTER_CLOSER: &[&str] = &["then", "do", "else", "elif"];
 pub(super) struct OpenCases(usize);
 
 impl OpenCases {
-    /// True when a `case` is open.
-    fn any(self) -> bool {
-        self.0 > 0
-    }
-
     /// The commands that `segment` can have after the words before them. They
     /// borrow from `segment`. The list does not have `segment` itself, an empty
     /// text or the same text two times. It also does not have a text that only
@@ -69,6 +64,7 @@ impl OpenCases {
     }
 
     /// Go on to the next segment. Call it one time for each source segment, in
+    /// source order. Returns the marks of the segment for [`OpenItems`], in
     /// source order.
     ///
     /// The count can be too high, as after the here-document line
@@ -76,10 +72,10 @@ impl OpenCases {
     /// A count that is too low can hide the command of a later branch. This is a
     /// limit after a here-document line `esac` in a branch, and after a pattern
     /// such as `y|esac)`, because the operator split cuts it at the `|`.
-    pub(super) fn advance(&mut self, segment: &str) {
+    pub(super) fn advance(&mut self, segment: &str) -> Vec<(usize, Mark)> {
         let line = skip_leading_words(segment).rest;
         let branch = self.branch(segment).and_then(|branch| branch.rest);
-        let ends_case = [line, branch].into_iter().flatten().any(|rest| {
+        let esac = [line, branch].into_iter().flatten().find(|rest| {
             let before = &segment[..segment.len() - rest.len()];
             // `(esac)` is a pattern.
             !before.trim_end_matches(BLANKS).ends_with('(')
@@ -87,8 +83,16 @@ impl OpenCases {
                     after.is_empty() || after.starts_with([' ', '\t', ')', '`'])
                 })
         });
-        self.0 += self.scan(segment).cases;
-        self.0 = self.0.saturating_sub(usize::from(ends_case));
+        let esac = esac.map(|rest| segment.len() - rest.len());
+        let scan = self.scan(segment);
+        self.0 += scan.cases;
+        self.0 = self.0.saturating_sub(usize::from(esac.is_some()));
+        let mut marks = scan.marks;
+        if let Some(at) = esac {
+            let index = marks.partition_point(|&(offset, _)| offset < at);
+            marks.insert(index, (at, Mark::Esac));
+        }
+        marks
     }
 
     /// The reading of `segment` as a pattern of an open `case` and its command.
@@ -105,6 +109,7 @@ impl OpenCases {
     fn scan(self, segment: &str) -> Scan<'_> {
         let bytes = segment.as_bytes();
         let mut starts = Vec::new();
+        let mut marks = Vec::new();
         let mut cases = 0;
         // True when a word can start at `i`.
         let mut at_word = true;
@@ -125,6 +130,13 @@ impl OpenCases {
                 continue;
             }
             let mut next = after_character(bytes, i);
+            // A quoted character does not come here as `c`.
+            match c {
+                b'(' => marks.push((i, Mark::Open)),
+                b')' => marks.push((i, Mark::Close)),
+                b'`' => marks.push((i, Mark::Backtick)),
+                _ => {}
+            }
             match c {
                 b'(' | b'`' => at_command = true,
                 // The `)` of a pattern or of a function head.
@@ -141,6 +153,7 @@ impl OpenCases {
                         at_command |= matches!(*word, "do" | "{");
                     } else if at_command && is_case(text) {
                         cases += 1;
+                        marks.push((i, Mark::Case));
                         at_command = false;
                     } else {
                         names_function = is_word("function");
@@ -169,80 +182,90 @@ impl OpenCases {
         Scan {
             after_closers: texts.map(|(&start, end)| &segment[start..end]).collect(),
             cases,
+            marks,
         }
     }
 }
 
-/// The openers of one text that are still open: each `(` without quotes, and an
-/// odd backtick. The number can be too high, but it is not too low, except
-/// after a here-document line or a comment that has a `)`.
+/// A part of a segment that changes [`OpenItems`].
+#[derive(Clone, Copy)]
+pub(super) enum Mark {
+    Open,
+    Close,
+    Backtick,
+    /// The word `case` where a command can start.
+    Case,
+    /// The word `esac` that ends a `case`.
+    Esac,
+}
+
+/// What is open in one text, as a stack over its segments. Each item is pushed
+/// and popped one time at most, so the work is linear.
 #[derive(Default)]
-pub(super) struct OpenOpeners {
-    parens: usize,
-    in_backticks: bool,
+pub(super) struct OpenItems {
+    stack: Vec<Item>,
+    /// The place in `stack` of the backtick. There is one at most.
+    backtick: Option<usize>,
+    /// The places in `stack` of the `case` words.
+    cases: Vec<usize>,
 }
 
-impl OpenOpeners {
-    /// Go over `segment`. Call it one time for each source segment, in source
-    /// order, with the `case` state before the segment.
+#[derive(PartialEq)]
+enum Item {
+    Paren,
+    Backtick,
+    Case,
+}
+
+impl OpenItems {
+    /// Follow the marks of the next segment. Returns the offsets of the `)` and
+    /// backticks in it that close an opener, in order.
     ///
-    /// In a `case`, a `)` can end a pattern. So it lowers the number only when
-    /// its `(` is in the segment, after the word `case`.
-    pub(super) fn advance(&mut self, segment: &str, cases: OpenCases) -> OpenAt {
-        let mut changes = vec![(0, self.any())];
-        let mut in_case = cases.any();
-        // The `(` of this segment that a `)` can close.
-        let mut own = 0usize;
-        for word in tokenize(segment).0 {
-            // The `)` of `esac)` comes after the `case`.
-            if ends_with_word(&word.text, "esac") {
-                in_case = false;
-            }
-            for (&mark, &offset) in word.marks.iter().zip(&word.mark_offsets) {
-                match word.text.as_bytes()[mark] {
-                    b'(' => {
-                        self.parens += 1;
-                        own += 1;
+    /// A `)` closes a `(` only when the `(` is on the top. With a `case` on the
+    /// top, it ends a pattern. A comment or a here-document line can have a
+    /// `case` or `esac` that no shell reads, and then a closer can be missing.
+    pub(super) fn follow(&mut self, marks: &[(usize, Mark)]) -> Vec<usize> {
+        let mut closers = Vec::new();
+        for &(at, mark) in marks {
+            match mark {
+                Mark::Open => self.stack.push(Item::Paren),
+                Mark::Close => {
+                    if self.stack.last() == Some(&Item::Paren) {
+                        self.stack.pop();
+                        closers.push(at);
                     }
-                    b')' if own > 0 || !in_case => {
-                        own = own.saturating_sub(1);
-                        self.parens = self.parens.saturating_sub(1);
-                    }
-                    b')' => {}
-                    _ => self.in_backticks = !self.in_backticks,
                 }
-                changes.push((offset + 1, self.any()));
-            }
-            // The `(` of `(case` comes before the `case`.
-            if ends_with_word(&word.text, "case") {
-                (in_case, own) = (true, 0);
+                Mark::Backtick => match self.backtick {
+                    Some(place) => {
+                        self.take_from(place);
+                        closers.push(at);
+                    }
+                    None => {
+                        self.backtick = Some(self.stack.len());
+                        self.stack.push(Item::Backtick);
+                    }
+                },
+                Mark::Case => {
+                    self.cases.push(self.stack.len());
+                    self.stack.push(Item::Case);
+                }
+                Mark::Esac => {
+                    if let Some(&place) = self.cases.last() {
+                        self.take_from(place);
+                    }
+                }
             }
         }
-        OpenAt(changes)
+        closers
     }
 
-    fn any(&self) -> bool {
-        self.parens > 0 || self.in_backticks
-    }
-}
-
-/// True when the word `text`, without closers at its end, ends with `name` and
-/// no letter or digit comes before it, as in `(case` and `esac)`.
-fn ends_with_word(text: &str, name: &str) -> bool {
-    text.trim_end_matches([')', '`'])
-        .strip_suffix(name)
-        .is_some_and(|before| !before.ends_with(char::is_alphanumeric))
-}
-
-/// For each place of a segment, whether an opener is open before it: the offsets
-/// where this can change, in order.
-pub(super) struct OpenAt(Vec<(usize, bool)>);
-
-impl OpenAt {
-    /// The state before `text`, which is a part of `segment`.
-    pub(super) fn before(&self, segment: &str, text: &str) -> bool {
-        let at = text.as_ptr() as usize - segment.as_ptr() as usize;
-        self.0[self.0.partition_point(|&(offset, _)| offset <= at) - 1].1
+    /// Take away the item at `place` and all above it.
+    fn take_from(&mut self, place: usize) {
+        self.stack.truncate(place);
+        self.backtick = self.backtick.filter(|&b| b < place);
+        while self.cases.last().is_some_and(|&c| c >= place) {
+            self.cases.pop();
+        }
     }
 }
 
@@ -255,6 +278,8 @@ struct Scan<'a> {
     /// The number of `case` words that can start a command, also in a
     /// substitution. It can be too high.
     cases: usize,
+    /// Each `(`, `)` and backtick without quotes, and each `case` of `cases`.
+    marks: Vec<(usize, Mark)>,
 }
 
 /// The result of [`skip_leading_words`].
