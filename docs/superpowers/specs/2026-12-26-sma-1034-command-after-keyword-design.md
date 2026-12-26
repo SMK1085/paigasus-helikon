@@ -190,7 +190,9 @@ goes on it, and so does the word `case` where a command can start. A `)` takes a
 When a `case` is on the top, the `)` ends a pattern and changes nothing. An `esac` takes away its `case` and all above it.
 A name gets the additional name only when its closer takes an opener away. So `docker)` gives no `docker` in
 `case $1 in start) (a; b);; docker) c;; esac`, and in a here-document line `docker) removes files`. After a wrong `case` or
-`esac` in a comment or a here-document, the additional name can be missing, as today. The allow check also reads the names of the parser, for its
+`esac` in a comment or a here-document, the additional name can be missing, as today. The same occurs when an
+`esac` is not at the start of a segment (`(case x in x) (:) esac; reboot)`), and for an argument `case` after a word such as
+`do` (`(echo do case; reboot)`). The allow check also reads the names of the parser, for its
 own lists. It uses a private function without these additional names, so its results do not change. `resolve_all`
 does not change. The privilege guard already reads such a name.
 
