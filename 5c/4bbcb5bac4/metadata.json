@@ -1,0 +1,52 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "5c4bbcb5bac4",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1034-the-deny-rules-and-the-destructive-guard",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "crates/paigasus-helikon-core/src/command_match.rs",
+    "crates/paigasus-helikon-core/src/command_match/command_position.rs",
+    "crates/paigasus-helikon-core/src/permission.rs",
+    "crates/paigasus-helikon-core/tests/command_position_differential.rs",
+    "docs/superpowers/specs/2026-12-26-sma-1034-command-after-keyword-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/5c/4bbcb5bac4/0/metadata.json",
+      "transcript": "/5c/4bbcb5bac4/0/full.jsonl",
+      "compact_transcript": "/5c/4bbcb5bac4/0/transcript.jsonl",
+      "content_hash": "/5c/4bbcb5bac4/0/content_hash.txt",
+      "prompt": "/5c/4bbcb5bac4/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 26,
+    "cache_creation_tokens": 151592,
+    "cache_read_tokens": 3754417,
+    "output_tokens": 12981,
+    "api_call_count": 12,
+    "subagent_tokens": {
+      "input_tokens": 108,
+      "cache_creation_tokens": 601103,
+      "cache_read_tokens": 7925728,
+      "output_tokens": 91011,
+      "api_call_count": 52
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 92,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 92,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
