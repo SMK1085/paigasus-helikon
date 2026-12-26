@@ -15,6 +15,9 @@ const KEYWORDS: &[&str] = &[
     "{", "!", "if", "then", "elif", "else", "while", "until", "do", "exec", "time",
 ];
 
+/// The keywords that can come directly after a closer.
+const AFTER_CLOSER: &[&str] = &["then", "do", "else", "elif"];
+
 /// The number of open `case` commands of one text. A pattern such as `x)` has a
 /// meaning only in a `case`.
 #[derive(Clone, Copy, Default)]
@@ -49,7 +52,7 @@ impl OpenCases {
         // The texts after a closer do not overlap, so only the texts before them
         // can be the same. This keeps the work linear.
         let first = texts.len();
-        for text in after_closers(segment) {
+        for text in self.scan(segment).after_closers {
             let Some(text) = skip_leading_words(text).rest else {
                 continue;
             };
@@ -63,22 +66,23 @@ impl OpenCases {
     /// Go on to the next segment. Call it one time for each source segment, in
     /// source order.
     ///
-    /// The count can be wrong, as after the here-document line `case law in 2020`.
-    /// Then [`commands`](Self::commands) only gives more texts.
+    /// The count can be too high, as after the here-document line
+    /// `case law in 2020`. Then [`commands`](Self::commands) only gives more texts.
+    /// A count that is too low can hide the command of a later branch. This is a
+    /// limit after a here-document line `esac` in a branch, and after a pattern
+    /// such as `y|esac)`, because the operator split cuts it at the `|`.
     pub(super) fn advance(&mut self, segment: &str) {
-        let line = skip_leading_words(segment);
-        let branch = self.branch(segment);
-        let after_closers: usize = after_closers(segment)
-            .into_iter()
-            .map(|text| skip_leading_words(text).cases)
-            .sum();
-        let in_branch = branch.as_ref().map_or(0, |b| b.cases);
-        self.0 += line.cases.max(in_branch) + after_closers;
-        let ends_case = [line.rest, branch.and_then(|b| b.rest)]
-            .into_iter()
-            .flatten()
-            .filter_map(|rest| rest.strip_prefix("esac"))
-            .any(|after| after.is_empty() || after.starts_with([' ', '\t', ')', '`']));
+        let line = skip_leading_words(segment).rest;
+        let branch = self.branch(segment).and_then(|branch| branch.rest);
+        let ends_case = [line, branch].into_iter().flatten().any(|rest| {
+            let before = &segment[..segment.len() - rest.len()];
+            // `(esac)` is a pattern.
+            !before.trim_end_matches(BLANKS).ends_with('(')
+                && rest.strip_prefix("esac").is_some_and(|after| {
+                    after.is_empty() || after.starts_with([' ', '\t', ')', '`'])
+                })
+        });
+        self.0 += self.scan(segment).cases;
         self.0 = self.0.saturating_sub(usize::from(ends_case));
     }
 
@@ -89,6 +93,90 @@ impl OpenCases {
             .flatten()
             .map(skip_leading_words)
     }
+
+    /// Go over `segment` one time, for the parts that are not only at its start.
+    /// Each step looks at a fixed number of characters or moves behind what it
+    /// read, so the work is linear.
+    fn scan(self, segment: &str) -> Scan<'_> {
+        let bytes = segment.as_bytes();
+        let mut starts = Vec::new();
+        let mut cases = 0;
+        // True when a word can start at `i`.
+        let mut at_word = true;
+        // True when the next word can be a keyword.
+        let mut at_command = true;
+        // True when only blanks come between a closer and `i`.
+        let mut after_closer = false;
+        // True when only blanks come between a `(` and `i`.
+        let mut after_paren = false;
+        // True when the next word is the name of a function.
+        let mut names_function = false;
+        let mut i = 0;
+        while i < bytes.len() {
+            let c = bytes[i];
+            if matches!(c, b' ' | b'\t') {
+                at_word = true;
+                i += 1;
+                continue;
+            }
+            let mut next = after_character(bytes, i);
+            match c {
+                b'(' | b'`' => at_command = true,
+                // The `)` of a pattern or of a function head.
+                b')' => at_command = self.0 + cases > 0 || after_paren,
+                _ if at_word => {
+                    let text = &segment[i..];
+                    let after_function = std::mem::take(&mut names_function);
+                    let is_word = |word: &str| starts_with_word(text, word);
+                    if after_closer && AFTER_CLOSER.iter().any(|word| is_word(word)) {
+                        starts.push(i);
+                        at_command = true;
+                    } else if let Some(word) = KEYWORDS.iter().find(|word| is_word(word)) {
+                        // These two also come after a name, as in `for i do`.
+                        at_command |= matches!(*word, "do" | "{");
+                    } else if at_command && is_case(text) {
+                        cases += 1;
+                        at_command = false;
+                    } else {
+                        names_function = is_word("function");
+                        at_command &= after_function
+                            || names_function
+                            || ["coproc", "-p", "--"].into_iter().any(is_word);
+                    }
+                }
+                // The rest of a word does not change the state of the word.
+                _ => {}
+            }
+            let closing_word = ["}", "]]"].into_iter().find(|word| {
+                let after = bytes[i..].strip_prefix(word.as_bytes());
+                at_word && after.is_some_and(|after| matches!(after, [b' ' | b'\t', ..]))
+            });
+            if let Some(word) = closing_word {
+                next = i + word.len();
+            }
+            after_closer = c == b')' || closing_word.is_some();
+            after_paren = c == b'(';
+            at_word = matches!(c, b'(' | b')' | b'`');
+            i = next;
+        }
+        let ends = starts.iter().skip(1).copied().chain([segment.len()]);
+        let texts = starts.iter().zip(ends);
+        Scan {
+            after_closers: texts.map(|(&start, end)| &segment[start..end]).collect(),
+            cases,
+        }
+    }
+}
+
+/// The result of [`OpenCases::scan`].
+struct Scan<'a> {
+    /// The texts that start at one of [`AFTER_CLOSER`] directly after an unquoted
+    /// `)` or a word `}` or `]]`, as in `if (true) then rm x`. Each text ends at the
+    /// next one, so they do not overlap.
+    after_closers: Vec<&'a str>,
+    /// The number of `case` words that can start a command, also in a
+    /// substitution. It can be too high.
+    cases: usize,
 }
 
 /// The result of [`skip_leading_words`].
@@ -96,8 +184,6 @@ struct Skipped<'a> {
     /// The text after the words. `None` when a `case` has no `in` or no full
     /// pattern in the text.
     rest: Option<&'a str>,
-    /// The number of `case` words that were skipped.
-    cases: usize,
     /// The text from the first function head, `$(`, backtick or `coproc(` that was
     /// skipped. For a head without a name, it is the text after its `(`.
     with_opener: Option<&'a str>,
@@ -108,7 +194,6 @@ struct Skipped<'a> {
 /// of the text, so the work is linear.
 fn skip_leading_words(text: &str) -> Skipped<'_> {
     let mut rest = text;
-    let mut cases = 0;
     let mut with_opener = None;
     loop {
         rest = rest.trim_start_matches(BLANKS);
@@ -135,12 +220,10 @@ fn skip_leading_words(text: &str) -> Skipped<'_> {
             }
             "for" | "select" => after_loop_name(after),
             "function" => after_function_name(after),
-            "case" if after.is_empty() || after.starts_with(BLANKS) => {
-                cases += 1;
+            _ if is_case(rest) => {
                 let Some(command) = after_case_in(after).and_then(after_pattern) else {
                     return Skipped {
                         rest: None,
-                        cases,
                         with_opener,
                     };
                 };
@@ -151,7 +234,6 @@ fn skip_leading_words(text: &str) -> Skipped<'_> {
         let Some(next) = next else {
             return Skipped {
                 rest: Some(rest),
-                cases,
                 with_opener,
             };
         };
@@ -164,6 +246,19 @@ fn skip_leading_words(text: &str) -> Skipped<'_> {
 fn split_word(text: &str) -> (&str, &str) {
     let text = text.trim_start_matches(BLANKS);
     text.split_at(text.find([' ', '\t', '(', '<', '>']).unwrap_or(text.len()))
+}
+
+/// True when `text` starts with the keyword `word`, which ends as in
+/// [`split_word`]. It does not look for the end of a longer word.
+fn starts_with_word(text: &str, word: &str) -> bool {
+    text.strip_prefix(word)
+        .is_some_and(|after| after.is_empty() || after.starts_with([' ', '\t', '(', '<', '>']))
+}
+
+/// True when `text` starts with the word `case`, which only a blank can end.
+fn is_case(text: &str) -> bool {
+    text.strip_prefix("case")
+        .is_some_and(|after| after.is_empty() || after.starts_with(BLANKS))
 }
 
 /// `text` without the word `option` at its start.
@@ -272,37 +367,6 @@ fn after_character(bytes: &[u8], i: usize) -> usize {
     end + 1
 }
 
-/// The texts that start at a `then`, `do`, `else` or `elif` directly after an
-/// unquoted `)` or a word `}`, as in `if (true) then rm x`. Each text ends at the
-/// next one, so they do not overlap.
-fn after_closers(segment: &str) -> Vec<&str> {
-    let bytes = segment.as_bytes();
-    let mut starts = Vec::new();
-    // True when only blanks come between a closer and `i`.
-    let mut after_closer = false;
-    // True when a word can start at `i`.
-    let mut at_word = true;
-    let mut i = 0;
-    while i < bytes.len() {
-        let c = bytes[i];
-        let is_blank = matches!(c, b' ' | b'\t');
-        if after_closer && matches!(c, b't' | b'd' | b'e') {
-            // Only a keyword can start here, so each word is read at most once.
-            let (word, _) = split_word(&segment[i..]);
-            if matches!(word, "then" | "do" | "else" | "elif") {
-                starts.push(i);
-            }
-        }
-        let is_brace = c == b'}' && at_word && matches!(bytes.get(i + 1), Some(b' ' | b'\t'));
-        after_closer = c == b')' || is_brace || (after_closer && is_blank);
-        at_word = is_blank || c == b')';
-        i = after_character(bytes, i);
-    }
-    let ends = starts.iter().skip(1).copied().chain([segment.len()]);
-    let texts = starts.iter().zip(ends);
-    texts.map(|(&start, end)| &segment[start..end]).collect()
-}
-
 /// True for `command -v x` and `command -V x`, which only look for `x`. The
 /// option words stop at the first other word, so this is false for
 /// `command -p sudo -v`.
@@ -397,6 +461,21 @@ mod tests {
         "(false) else rm x",
         "(a) elif rm x",
         "`if (true) then rm x",
+        "if [[ -d . ]] then rm x",
+        "while [[ -d . ]] do rm x",
+        "case z in x) y=$(case a in a) :;; esac);; z) rm x",
+        "case z in x) y=`case a in a) :;; esac`;; z) rm x",
+        "case z in x) y=$( ! case a in a) :;; esac);; z) rm x",
+        "case z in x) y=$(time -p case a in a) :;; esac);; z) rm x",
+        "case z in x) y=$(f() { case a in a) :;; esac; });; z) rm x",
+        "case z in x) y=$(f() case a in a) :;; esac);; z) rm x",
+        "case z in x) y=$(function f case a in a) :;; esac);; z) rm x",
+        "case z in x) y=$(for i do case a in a) :;; esac; done);; z) rm x",
+        "case z in x) y=$(if (a) then case a in a) :;; esac; fi);; z) rm x",
+        "case z in x) y=$(case a in a) case b in b) :;; esac;; esac);; z) rm x",
+        "case z in x) cat <(case a in a) :;; esac);; z) rm x",
+        "case x in y) :;; (esac) :;; x) rm x",
+        "case x in y) :;; ( esac ) :;; x) rm x",
         "(true) then case x in\nx) rm x",
         "case x in x) if (a) then case y in y) :;; esac; fi;; z) rm x",
     ];
@@ -437,6 +516,8 @@ mod tests {
             "echo \"(a) then rm x\"",
             "echo \\) then rm x",
             "echo a} then rm x",
+            "echo a]] then rm x",
+            "[[ -d . ]] thenx rm x",
             "echo a) \"then\" rm x",
             "if command -v rm",
             "! command -V rm",
@@ -453,6 +534,11 @@ mod tests {
             ("case x in x) :;; esac; y) rm x", false),
             ("$(case x in x) :;; esac); y) rm x", false),
             ("`case x in x) :;; esac`; y) rm x", false),
+            ("echo $(case x in x) :;; esac); y) rm x", false),
+            ("x=1; (true) then case x in x) :;; esac; y) rm x", false),
+            ("echo case; y) rm x", false),
+            ("echo (a) case; y) rm x", false),
+            ("1) case x\n2) rm x", false),
             ("case x in x) :;; esac\n1) rm x", false),
             ("case x in x) case y in y) :;; esac;; z) rm x", true),
             // Without need: this can be a line of a here-document.
@@ -523,6 +609,19 @@ mod tests {
             "case x in ",
             "case x in (",
             "(a) then ",
+            ")t",
+            ")e",
+            ")then",
+            "]] do ",
+            "(case ",
+            "$(case x in ",
+            "case x in x) $(case ",
+            "coproc ",
+            "coproc N (",
+            "function f ",
+            "for i do ",
+            "time -p ",
+            "a' '",
         ];
         let lines = |n: usize| forms.iter().map(|f| f.repeat(n) + "rm x").collect();
         assert_linear(10_000, lines, |line| commands(line).len());

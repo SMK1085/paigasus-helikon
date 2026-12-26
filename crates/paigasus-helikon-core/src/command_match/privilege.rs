@@ -6,11 +6,11 @@
 //! [`command_position`](super::command_position). But the guard reads more than
 //! the deny rules do. It also follows a wrapper and a shell that is written as a
 //! path or in upper case, or on Windows with the extension of a program file
-//! ([`Names::Base`]). It reads the text after the
-//! descriptor of a `<&`. The rewritten texts of [`readings`] have such a command
-//! too, but the step stays so that no match is lost, as for `echo <&0 sudo`. On
-//! Windows, it also reads each `\` as a part of a path ([`with_slashes`]). The
-//! deny rules and the other guards do not use these parts of the reading.
+//! ([`Names::Base`]). It reads the text after the descriptor of a `<&`. The
+//! rewritten texts of [`readings`] have such a command too, but the step stays so
+//! that no match is lost, as for `echo <&0 sudo`. On Windows, it also reads each
+//! `\` as a part of a path ([`with_slashes`]). The deny rules and the other guards
+//! do not use these parts of the reading.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -304,6 +304,11 @@ mod tests {
             // The opener is a part of the path.
             "($(a=b)/usr/bin/sudo id)",
             "{ sudo () { id; }; }",
+            "if [[ -d . ]] then sudo id; fi",
+            "while [[ -d . ]] do sudo id; done",
+            "case z in x) y=$(case a in a) echo 1;; esac);; z) sudo id;; esac",
+            "case z in x) echo $(case a in a) echo 1;; esac);; z) sudo id;; esac",
+            "case x in y) :;; (esac) :;; x) sudo id;; esac",
         ] {
             assert!(runs_privilege_escalation(line), "{line:?}");
         }
