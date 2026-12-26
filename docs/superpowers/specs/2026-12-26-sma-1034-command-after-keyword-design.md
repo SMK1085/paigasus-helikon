@@ -176,6 +176,11 @@ So `if true; then rm -rf /; fi` gives `if`, `true`, `then`, `rm`, `fi`. The clos
 
 `segment_readings`, which only the allow check uses, does not change.
 
+**A name with a closer.** A command without arguments can touch the closer, as in `(reboot)`, `$(env)` and
+`(cd x; reboot)`. Its program is then `reboot)`, and a deny rule for `reboot` misses it. So `command_names` also gives
+the text before the first `)` or backtick of each name, directly after the name. Only deny checks use this
+function. `resolve_all` and the allow check do not change. The privilege guard already reads such a name.
+
 ### The privilege guard (`privilege.rs`)
 
 `text_runs` reads each variant and each dash part of a segment, and also each text that `commands` gives for
