@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.12](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.11...paigasus-helikon-core-v0.9.12) - 2026-12-26
+
+### Fixed
+
+- *(core)* SMA-1031 read a word after an output copy also as the file, as zsh does ([#536](https://github.com/SMK1085/paigasus-helikon/pull/536))
+
 ### Fixed
 
 - The guards and the deny rules now also read the zsh meaning of `>&-word`, a write to the file `-word`, when another form that hides a command is on the line. So they match `<&1 >&-ls rm -rf /`, also in `zsh -c '…'`.

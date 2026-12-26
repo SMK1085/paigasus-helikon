@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.12](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-sessions-postgres-v0.4.11...paigasus-helikon-sessions-postgres-v0.4.12) - 2026-12-26
+
+### Other
+
+- updated the following local packages: paigasus-helikon-core
+
 ## [0.4.11](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-sessions-postgres-v0.4.10...paigasus-helikon-sessions-postgres-v0.4.11) - 2026-12-25
 
 ### Other
