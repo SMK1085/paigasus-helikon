@@ -1,0 +1,35 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "ef85731c1934",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1034-the-deny-rules-and-the-destructive-guard",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "crates/paigasus-helikon-core/CHANGELOG.md",
+    "crates/paigasus-helikon-core/src/permission.rs",
+    "docs/book/src/concepts/permissions-guardrails-hooks.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/ef/85731c1934/0/metadata.json",
+      "transcript": "/ef/85731c1934/0/full.jsonl",
+      "compact_transcript": "/ef/85731c1934/0/transcript.jsonl",
+      "content_hash": "/ef/85731c1934/0/content_hash.txt",
+      "prompt": "/ef/85731c1934/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 92,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 92,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
