@@ -23,6 +23,7 @@ use paigasus_helikon_core::{
 };
 
 use crate::backend::event::{parse_json, parse_value, ParseFailure, SafeType};
+use crate::backend::inband::map_inband_error;
 use crate::backend::transport::post_sse;
 use crate::error::{classify_api_error, inband_status, model_error_kind, ErrorOrigin};
 use crate::model::OpenAiModel;
@@ -42,7 +43,12 @@ use serde_json::Value;
 /// (SMA-901), and `parse_value` builds the typed event. Neither step puts
 /// payload text in an error or a log line. [`ResponsesTranslator`] then turns the events into a
 /// `BoxStream<Result<ModelEvent, ModelError>>`. Before the pre-pass, the translator reads the raw
-/// JSON for the layout of the response ([`ResponsesTranslator::observe`]).
+/// JSON for the layout of the response ([`ResponsesTranslator::observe`]) and for the removed
+/// input items ([`ResponsesTranslator::note_removed_input`]).
+///
+/// An `error` event does not go to the typed parse. The loop maps it from the raw JSON
+/// ([`ResponsesTranslator::on_error_event`]), because a gateway can send it with no
+/// `sequence_number` (SMA-983).
 ///
 /// Cancellation via [`CancellationToken`] is honoured at both the initial
 /// request future and each poll of the upstream SSE stream (`tokio::select!`
@@ -72,6 +78,7 @@ pub(crate) async fn invoke(
     let http = model.http.clone();
     let config = model.config.clone();
     let origin = origin_of(model);
+    let model_id = model.model_id.clone();
 
     let s = stream! {
         let post_fut = post_sse(http, config, "/responses", &body);
@@ -131,9 +138,20 @@ pub(crate) async fn invoke(
                         .get("type")
                         .and_then(Value::as_str)
                         .map_or_else(|| "none".to_owned(), |t| SafeType::new(t).as_str().to_owned());
-                    // Before the pre-pass, which removes the reasoning items
-                    // and the messages.
+                    // Before the typed parse, which needs a `sequence_number`.
+                    if value.get("type").and_then(Value::as_str) == Some("error") {
+                        match translator.on_error_event(&value) {
+                            Some(e) => {
+                                yield Err(e);
+                                return;
+                            }
+                            None => continue,
+                        }
+                    }
+                    // Before the pre-pass, which removes the reasoning items,
+                    // the messages and `input_transformations`.
                     translator.observe(&value);
+                    translator.note_removed_input(&value, &model_id);
                     match prune_unread(&mut value) {
                         Prune::SkipEvent { item_type } => {
                             translator.note_removed_items(std::slice::from_ref(&item_type));
@@ -715,6 +733,55 @@ impl ResponsesTranslator {
         }
     }
 
+    /// Log how many input items the provider removed (SMA-983).
+    ///
+    /// A `response.completed` or `response.incomplete` event can have an
+    /// `input_transformations` list. A list with entries gives one INFO line
+    /// with the number of entries and `model`, the configured model name. The
+    /// line holds no entry. It writes nothing after the terminal event.
+    pub(crate) fn note_removed_input(&self, event: &Value, model: &str) {
+        let terminal = matches!(
+            event.get("type").and_then(Value::as_str),
+            Some("response.completed" | "response.incomplete")
+        );
+        if self.terminal_emitted || !terminal {
+            return;
+        }
+        let removed = event
+            .get("response")
+            .and_then(|r| r.get("input_transformations"))
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        if removed > 0 {
+            tracing::info!(
+                target: "paigasus::openai::responses",
+                removed_items = removed,
+                model,
+                "the provider removed input items"
+            );
+        }
+    }
+
+    /// Map a raw `error` event, then apply [`Self::gate_stream_error`] (SMA-983).
+    ///
+    /// The fields are in the event itself, or in its `error` object when it
+    /// has one. In the first case the `type` value is the event type `error`,
+    /// which no classification rule matches. The WARN line holds no message.
+    pub(crate) fn on_error_event(&mut self, event: &Value) -> Option<ModelError> {
+        let error = event
+            .get("error")
+            .and_then(Value::as_object)
+            .or_else(|| event.as_object())?;
+        let err = self.gate_stream_error(map_inband_error(error), "error_event")?;
+        tracing::warn!(
+            target: "paigasus::openai::responses",
+            kind = "api_error",
+            variant = model_error_kind(&err),
+            "Responses API error event"
+        );
+        Some(err)
+    }
+
     /// The `ProviderData` event of the response, if it has one.
     fn layout_event(&mut self) -> Option<ModelEvent> {
         self.capture.as_mut().and_then(Capture::finish)
@@ -1289,7 +1356,8 @@ impl ResponsesTranslator {
                 Err(err)
             }
 
-            // Error event from the server.
+            // Error event from the server. `invoke` does not send one here: it
+            // maps the raw JSON with `on_error_event`.
             ResponseStreamEvent::ResponseError(e) => {
                 let code = e.code.as_deref();
                 let err = classify_api_error(
@@ -3997,6 +4065,107 @@ mod tests {
             last_err_text(&items),
             "response.failed with no error details"
         );
+    }
+
+    /// The bytes of `RESPONSES_TERMINAL_SSE_ERROR` of the Paigasus gateway.
+    /// The frame has no `sequence_number` (SMA-983).
+    const GATEWAY_ERROR_FRAME: &str = "\n\nevent: error\ndata: {\"type\":\"error\",\"code\":\"upstream-error\",\"message\":\"upstream stream error\",\"param\":null}\n\n";
+
+    #[tokio::test]
+    async fn the_gateway_error_frame_is_unavailable() {
+        test_tracing::start();
+        let body = format!("{GOOD_DELTA}{GATEWAY_ERROR_FRAME}");
+        let items = run_responses(&body).await;
+        assert!(
+            matches!(items.last(), Some(Err(ModelError::Unavailable))),
+            "{items:?}"
+        );
+        assert_eq!(items.len(), 2, "{items:?}");
+        let warns = test_tracing::captured();
+        assert_eq!(warns.len(), 1, "{warns:?}");
+        assert!(warns[0].1.contains("api_error"), "{warns:?}");
+        assert!(warns[0].1.contains("unavailable"), "{warns:?}");
+        crate::backend::test_support::assert_no_sentinel_in_logs("upstream stream error");
+    }
+
+    #[tokio::test]
+    async fn an_error_event_reads_an_integer_code() {
+        let items = run_responses("data: {\"type\":\"error\",\"code\":503}\n\n").await;
+        assert!(
+            matches!(items.last(), Some(Err(ModelError::Unavailable))),
+            "{items:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_error_event_reads_a_nested_error_object() {
+        let body = "data: {\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"message\":\"m\"}}\n\n";
+        let items = run_responses(body).await;
+        assert!(
+            matches!(items.last(), Some(Err(ModelError::Unavailable))),
+            "{items:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_error_event_after_the_terminal_event_is_dropped() {
+        let body = format!("{GOOD_DELTA}{COMPLETED}{GATEWAY_ERROR_FRAME}");
+        let items = run_responses(&body).await;
+        assert_dropped_after_terminal(&items);
+    }
+
+    /// A terminal event of type `response.{status}`. `extra` is more keys of
+    /// its `response` object. The response model is not the configured model.
+    fn terminal_with(status: &str, extra: &str) -> String {
+        format!(
+            "data: {{\"type\":\"response.{status}\",\"sequence_number\":2,\"response\":{{\"id\":\"resp_07\",\"object\":\"response\",\"created_at\":1,\"model\":\"vendor-model\",\"output\":[],\"status\":\"{status}\"{extra}}}}}\n\n"
+        )
+    }
+
+    fn removed_input_lines() -> Vec<(String, String)> {
+        test_tracing::captured_with_debug()
+            .into_iter()
+            .filter(|(_, f)| f.contains("removed_items="))
+            .collect()
+    }
+
+    const TWO_REMOVED: &str = r#","input_transformations":[{"type":"x","reason":"SENTINEL"},{}]"#;
+
+    #[tokio::test]
+    async fn removed_input_items_are_logged_once() {
+        for status in ["completed", "incomplete"] {
+            test_tracing::start();
+            // The second terminal event comes after the end. It logs nothing.
+            let event = terminal_with(status, TWO_REMOVED);
+            let items = run_responses(&format!("{event}{event}")).await;
+            assert!(items.iter().all(|i| i.is_ok()), "{items:?}");
+            let lines = removed_input_lines();
+            assert_eq!(lines.len(), 1, "{status}: {lines:?}");
+            assert_eq!(test_tracing::captured_info(), lines, "{status}");
+            let (target, fields) = &lines[0];
+            assert_eq!(target, "paigasus::openai::responses");
+            assert!(fields.contains("removed_items=2;"), "{fields}");
+            assert!(fields.contains("model=\"gpt-5\";"), "{fields}");
+            assert_no_sentinel(&items, "SENTINEL");
+        }
+    }
+
+    #[tokio::test]
+    async fn no_removed_input_items_give_no_log_line() {
+        let bodies = [
+            terminal_with("completed", ""),
+            terminal_with("completed", r#","input_transformations":[]"#),
+            terminal_with("completed", r#","input_transformations":null"#),
+            terminal_with("completed", r#","input_transformations":{"a":1}"#),
+            terminal_with("failed", TWO_REMOVED),
+        ];
+        for body in bodies {
+            test_tracing::start();
+            let items = run_responses(&body).await;
+            assert!(!items.is_empty(), "{body}");
+            let lines = removed_input_lines();
+            assert!(lines.is_empty(), "{body}: {lines:?}");
+        }
     }
 
     #[tokio::test]

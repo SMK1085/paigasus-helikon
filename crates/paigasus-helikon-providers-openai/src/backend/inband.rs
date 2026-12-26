@@ -1,10 +1,10 @@
-//! Read an in-band error object from a chat stream chunk (SMA-902).
+//! Read an in-band error object from a stream (SMA-902, SMA-983).
 //!
-//! The server can send an error object inside a stream chunk, after the HTTP
-//! status line. This read is tolerant on purpose (spec decision 3), and the
-//! HTTP error path uses it too. It takes `code` as a string or an integer. It treats a
-//! `message` that is not a string as empty. It ignores all other keys, and it
-//! never fails.
+//! The server can send an error object inside a Chat Completions chunk or as a
+//! Responses `error` event, after the HTTP status line. This read is tolerant
+//! on purpose (spec decision 3), and the HTTP error path uses it too. It takes
+//! `code` as a string or an integer. It treats a `message` that is not a string
+//! as empty. It ignores all other keys, and it never fails.
 
 use paigasus_helikon_core::ModelError;
 use serde_json::{Map, Value};

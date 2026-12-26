@@ -180,6 +180,18 @@ pub(crate) fn captured_with_debug() -> Vec<(String, String)> {
     })
 }
 
+/// `(target, rendered fields)` for every INFO event, and only INFO, on this
+/// thread since [`start`].
+pub(crate) fn captured_info() -> Vec<(String, String)> {
+    CAPTURED.with(|c| {
+        c.borrow()
+            .iter()
+            .filter(|(l, _, _)| *l == tracing::Level::INFO)
+            .map(|(_, t, f)| (t.clone(), f.clone()))
+            .collect()
+    })
+}
+
 /// Just the targets of [`captured`], in emission order.
 pub(crate) fn targets() -> Vec<String> {
     captured().into_iter().map(|(t, _)| t).collect()
