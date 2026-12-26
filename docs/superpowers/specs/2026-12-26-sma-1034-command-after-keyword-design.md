@@ -168,8 +168,12 @@ Without an open `case`, a `)` has no meaning. So the here-document line `1) rm t
 
 `resolve_joined` keeps one `OpenCases` for each text. For each segment, it adds the entries of the segment
 as today. Then it adds the entries of each text of `commands` in the same way, with `push_command` and
-`resolve_dash_parts`. The entries of the segment itself always stay. The safety of the allow check depends on
-that, so a comment says it.
+`resolve_dash_parts`. The entries of the segment itself always stay.
+
+The allow check does not read the texts of `commands`. It reads the entries as before, through a private option of the
+same functions. So its result is the same as today for each line by construction. The review of the implementation
+showed why this is necessary: bash runs `echo } do for x` as a plain `echo`, and with the new entries the check refused
+that line.
 
 So `if true; then rm -rf /; fi` gives `if`, `true`, `then`, `rm`, `fi`. The closers at the end, as in
 `rm -rf /)`, are already read correctly for `(cd x; rm -rf /)`.
@@ -180,7 +184,11 @@ So `if true; then rm -rf /; fi` gives `if`, `true`, `then`, `rm`, `fi`. The clos
 `(cd x; reboot)`. Its program is then `reboot)`, and a deny rule for `reboot` misses it. So `command_names` also gives
 the text before the first `)` or backtick of such a name, directly after the name. It does this only when the opener
 of the closer is not in an earlier word of the same text. In `X=$(which docker)`, the `docker)` is an argument of
-`which`, so a deny rule for `docker` must not newly match. The allow check also reads the names of the parser, for its
+`which`, so a deny rule for `docker` must not newly match. Also, an opener must be open before the name in the full
+text. In `case $1 in start) a;; docker) b;; esac` and in a here-document line `rm) removes files`, the `)` closes
+nothing, so there is no additional name. `resolve_joined` counts the open openers over the segments. In an open `case`,
+a `)` without an opener in its segment does not lower the count, because it can end a pattern. So the count can only be
+too high. The allow check also reads the names of the parser, for its
 own lists. It uses a private function without these additional names, so its results do not change. `resolve_all`
 does not change. The privilege guard already reads such a name.
 
@@ -195,7 +203,8 @@ is not sensible that a deny rule finds the command of a `case` branch and the pr
 
 - `resolve_all` and `command_names` give more entries for these lines. `resolve_for_allow` gives `None` for
   each of them, before and after.
-- Without need, a rule can match: the body of a function that nobody calls, `((rm))`, the text after a `)` in
+- Without need, a rule can match: the text after an argument `}` or `]]` and a keyword (`echo } then rm x`), a `case`
+  pattern in an open `(` or `$(` (`(case x in a) b;; rm) c;; esac)`), the body of a function that nobody calls, `((rm))`, the text after a `)` in
   an open `case`, and a line of a here-document that starts with one of these forms. Examples are
   `` `rm -rf /` is dangerous `` and the Python line `if env == "prod":` with a deny rule for `env`. The first word
   of such a line already counts as a command today, as in `env = 1`.
@@ -218,6 +227,7 @@ The book and the rustdoc name them.
 - A branch after a here-document line `esac`, or after a pattern with the word `esac` behind a `|`, in the same
   `case`: `case x in y|esac) :;; x) rm x;; esac`.
 - A pattern with a group and text after it in zsh: `(a|b)*) rm x`.
+- A command after a wrapper with a substitution, all in a substitution: `$(timeout $(echo 5) rm x)`.
 - `coproc N while …`, `timeout 5 time rm x` and `/usr/bin/time rm x`.
 
 ## Safety arguments
@@ -227,11 +237,8 @@ The book and the rustdoc name them.
   none of these words is one of `PROGRAMS`. A function head such as `sudo()` has the program `sudo()`, which the
   guard does not match today. The pattern step cannot remove a match, because it is a separate reading. The guard
   already ignores a text for which `only_finds_a_program` is true.
-- **No `None` becomes `Some`:** more entries can only refuse more.
-- **Each `Some` stays the same:** `command_of` gives another text only after an opener without quotes or
-  after a word in `COMMAND_HIDERS` or `NAME_READERS` (`for`, `select`), or after an unquoted `)` or a `}`
-  that needs one of them before it. The one exception is a lone `} then x`, which is a syntax error. The
-  allow check already refuses `(`, and the comparison test covers `}`.
+- **The allow check does not change:** it does not read the new texts and the new names, so no `None` becomes `Some`,
+  and each `Some` stays the same.
 - **Linear:** each loop only moves forward, and a pattern without a `)` ends it. The texts of reading 3 do not
   overlap. So the parser resolves at most five times the length of a segment.
 
