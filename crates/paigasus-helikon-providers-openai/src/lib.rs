@@ -30,3 +30,4 @@ mod translate;
 
 pub use builder::{BuildError, OpenAiModelBuilder, OutputLimitField};
 pub use model::OpenAiModel;
+pub use translate::layout::PROVIDER_DATA_KEY;

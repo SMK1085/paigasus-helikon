@@ -18,15 +18,19 @@ use async_stream::stream;
 use futures_core::stream::BoxStream;
 use futures_util::StreamExt;
 use paigasus_helikon_core::{
-    CancellationToken, FinishReason, ModelError, ModelEvent, ModelRequest, ResponseFormat,
-    ToolChoice,
+    CancellationToken, FinishReason, Model as _, ModelError, ModelEvent, ModelRequest,
+    ResponseFormat, ToolChoice,
 };
 
 use crate::backend::event::{parse_json, parse_value, ParseFailure, SafeType};
 use crate::backend::transport::post_sse;
 use crate::error::{classify_api_error, inband_status, model_error_kind, ErrorOrigin};
 use crate::model::OpenAiModel;
-use crate::translate::{request::to_responses_input, tools::to_strict_schema};
+use crate::translate::{
+    layout::{Capture, Origin},
+    request::to_responses_input,
+    tools::to_strict_schema,
+};
 use serde_json::Value;
 
 /// Entry point for the Responses API backend. Always streams.
@@ -37,7 +41,8 @@ use serde_json::Value;
 /// then removes the output items and fields that the translator does not read
 /// (SMA-901), and `parse_value` builds the typed event. Neither step puts
 /// payload text in an error or a log line. [`ResponsesTranslator`] then turns the events into a
-/// `BoxStream<Result<ModelEvent, ModelError>>`.
+/// `BoxStream<Result<ModelEvent, ModelError>>`. Before the pre-pass, the translator reads the raw
+/// JSON for the layout of the response ([`ResponsesTranslator::observe`]).
 ///
 /// Cancellation via [`CancellationToken`] is honoured at both the initial
 /// request future and each poll of the upstream SSE stream (`tokio::select!`
@@ -66,6 +71,10 @@ pub(crate) async fn invoke(
     let body = build_request(model, &request)?;
     let http = model.http.clone();
     let config = model.config.clone();
+    let origin = Origin {
+        provider: model.provider().to_owned(),
+        model: model.model_id.clone(),
+    };
 
     let s = stream! {
         let post_fut = post_sse(http, config, "/responses", &body);
@@ -84,7 +93,7 @@ pub(crate) async fn invoke(
             }
         };
 
-        let mut translator = ResponsesTranslator::new();
+        let mut translator = ResponsesTranslator::with_origin(origin);
         loop {
             let next = tokio::select! {
                 biased;
@@ -125,6 +134,9 @@ pub(crate) async fn invoke(
                         .get("type")
                         .and_then(Value::as_str)
                         .map_or_else(|| "none".to_owned(), |t| SafeType::new(t).as_str().to_owned());
+                    // Before the pre-pass, which removes the reasoning items
+                    // and the messages.
+                    translator.observe(&value);
                     match prune_unread(&mut value) {
                         Prune::SkipEvent { item_type } => {
                             translator.note_removed_items(std::slice::from_ref(&item_type));
@@ -379,6 +391,10 @@ fn translate_tool_choice(tc: &ToolChoice) -> ToolChoiceParam {
 ///   and `in_progress` give `Finish { Length }`, so the loop refuses the
 ///   turn's tool calls. Each logs one WARN with the status. See
 ///   `completed_finish`.
+///
+///   Before `Usage`, `response.completed` and `response.incomplete` give one
+///   `ProviderData` with the layout of the response, when the response has a
+///   reasoning item or a `phase` (SMA-980, see `translate::layout`).
 /// - `response.incomplete` → `Usage` + `Finish` per `incomplete_details.reason`
 ///   - `"content_filter"` → `Finish { ContentFilter }`
 ///   - every other reason (`"max_output_tokens"`, `"max_messages"`,
@@ -491,6 +507,8 @@ pub(crate) struct ResponsesTranslator {
     unknown_items: Vec<String>,
     /// `true` once the "removed output items" WARN line was written.
     items_warned: bool,
+    /// The layout of the response. `None` gives no `ProviderData` event.
+    capture: Option<Capture>,
 }
 
 impl Drop for ResponsesTranslator {
@@ -660,7 +678,28 @@ impl ResponsesTranslator {
             seen_items: HashSet::new(),
             unknown_items: Vec::new(),
             items_warned: false,
+            capture: None,
         }
+    }
+
+    /// Create a translator that also captures the layout of the response of
+    /// `origin` (SMA-980).
+    pub(crate) fn with_origin(origin: Origin) -> Self {
+        let mut translator = Self::new();
+        translator.capture = Some(Capture::new(origin));
+        translator
+    }
+
+    /// Read one raw event for the layout. See [`Capture::observe`].
+    pub(crate) fn observe(&mut self, event: &Value) {
+        if let Some(capture) = &mut self.capture {
+            capture.observe(event);
+        }
+    }
+
+    /// The `ProviderData` event of the response, if it has one.
+    fn layout_event(&mut self) -> Option<ModelEvent> {
+        self.capture.as_mut().and_then(Capture::finish)
     }
 
     /// Decide the `name` field of an item's first `ToolCallDelta`.
@@ -1185,6 +1224,7 @@ impl ResponsesTranslator {
                     .map(|d| d.reason.as_str());
                 let finish =
                     completed_finish(&e.response.status, reason, !self.emitted_items.is_empty());
+                out.extend(self.layout_event());
                 out.extend(terminal_events(e.response.usage, finish));
                 Ok(out)
             }
@@ -1198,7 +1238,9 @@ impl ResponsesTranslator {
                     .map(|d| d.reason.as_str());
                 let resolved = incomplete_finish(reason, &e.response.status);
                 self.warn_unresolved_pending();
-                Ok(terminal_events(e.response.usage, resolved))
+                let mut out: Vec<ModelEvent> = self.layout_event().into_iter().collect();
+                out.extend(terminal_events(e.response.usage, resolved));
+                Ok(out)
             }
 
             // Terminal: response failed — emit error on the outer stream.
@@ -4162,5 +4204,116 @@ mod tests {
         let body = store_body(OpenAiModel::responses("gpt-5").store(true));
         assert_eq!(body["store"], true);
         assert!(body.get("include").is_none(), "{body}");
+    }
+
+    // ---- SMA-980: the layout of a response ------------------------------
+
+    /// One SSE `data:` line.
+    fn sse(event: serde_json::Value) -> String {
+        format!("data: {event}\n\n")
+    }
+
+    /// A `done` event of a reasoning item, then a terminal event of `kind`.
+    fn reasoning_then_terminal(kind: &str, status: &str) -> String {
+        let done = serde_json::json!({
+            "type":"response.output_item.done","sequence_number":1,"output_index":0,
+            "item":{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"enc"}
+        });
+        let terminal = serde_json::json!({
+            "type":kind,"sequence_number":2,
+            "response":{
+                "id":"resp_01","object":"response","created_at":1,"model":"gpt-5",
+                "output":[],"status":status,
+                "usage":{
+                    "input_tokens":10,"output_tokens":50,
+                    "input_tokens_details":{"cached_tokens":0},
+                    "output_tokens_details":{"reasoning_tokens":0},
+                    "total_tokens":60
+                }
+            }
+        });
+        format!("{}{}", sse(done), sse(terminal))
+    }
+
+    #[tokio::test]
+    async fn provider_data_comes_before_usage_and_finish() {
+        for (kind, status) in [
+            ("response.completed", "completed"),
+            ("response.incomplete", "incomplete"),
+        ] {
+            let items = run_responses(&reasoning_then_terminal(kind, status)).await;
+            let [Ok(ModelEvent::ProviderData {
+                provider,
+                call_id,
+                data,
+            }), Ok(ModelEvent::Usage { .. }), Ok(ModelEvent::Finish { .. })] = items.as_slice()
+            else {
+                panic!("{kind}: {items:?}");
+            };
+            assert_eq!(provider, "openai_responses", "{kind}");
+            assert_eq!(*call_id, None, "{kind}");
+            assert_eq!(
+                *data,
+                serde_json::json!({
+                    "v":1,
+                    "origin":{"provider":"openai","model":"gpt-5"},
+                    "items":[{
+                        "type":"reasoning",
+                        "item":{"id":"rs_1","summary":[],"encrypted_content":"enc"}
+                    }]
+                }),
+                "{kind}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_response_gives_no_provider_data() {
+        let body = reasoning_then_terminal("response.failed", "failed");
+        let items = run_responses(&body).await;
+        assert!(matches!(items.as_slice(), [Err(_)]), "{items:?}");
+    }
+
+    #[tokio::test]
+    async fn the_recorded_stream_gives_a_layout() {
+        const RECORDED: &str =
+            include_str!("../../tests/fixtures/responses_reasoning_then_call_recorded.txt");
+        // The expected reasoning item is the one of the `done` event. The
+        // terminal event has another `encrypted_content`.
+        let mut reasoning = RECORDED
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|data| serde_json::from_str::<Value>(data).unwrap())
+            .find(|event| {
+                event["type"] == "response.output_item.done" && event["item"]["type"] == "reasoning"
+            })
+            .expect("a reasoning item")["item"]
+            .clone();
+        reasoning.as_object_mut().unwrap().remove("type");
+
+        let items = run_responses(RECORDED).await;
+        let layouts: Vec<&Value> = items
+            .iter()
+            .filter_map(|item| match item {
+                Ok(ModelEvent::ProviderData { data, .. }) => Some(data),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            layouts,
+            [&serde_json::json!({
+                "v":1,
+                "origin":{"provider":"openai","model":"gpt-5"},
+                "items":[
+                    {"type":"reasoning","item":reasoning},
+                    {
+                        "type":"call",
+                        "id":"fc_0224549faa6981de006af880e75b6c87d2b70d638d726edce1",
+                        "call_id":"call_pWcQsnwOb3ELYRerIHi8UbHO",
+                        "arguments":"{\"city\":\"Lima\",\"unit\":\"c\"}"
+                    }
+                ]
+            })]
+        );
     }
 }
