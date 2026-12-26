@@ -123,18 +123,20 @@ impl DenyRule {
     /// of a substitution that is not at the start of a command, as in `echo $(env)`
     /// or `X=$(env)`, or after a redirect or a wrapper, as in `>f $(env)`. It does
     /// not read the syntax of `cmd.exe`, so a rule for `del` does not match
-    /// `echo ' & del x & '`. It
-    /// compares the exact name, so a rule for `rm` does not match `/bin/rm`. It
-    /// also misses a command in some shell forms, such as `$(echo) rm x`,
-    /// `$SUDO rm x` with an empty variable, `a[1 & 1]=x rm x` and
-    /// `echo $'a\'b'; rm x`. These are known limits. The permissions page of the
+    /// `echo ' & del x & '`. It compares the exact name, so a rule for `rm` does
+    /// not match `/bin/rm`. It does not read the text of `eval` and `trap`, as in
+    /// `trap 'rm x' EXIT`, or a command after a `{` directly after `))`, as in
+    /// `for ((i=0;i<3;i++)) { rm x; }`. It also misses a command in some shell
+    /// forms, such as `$(echo) rm x`, `$SUDO rm x` with an empty variable,
+    /// `a[1 & 1]=x rm x` and `echo $'a\'b'; rm x`. These are known limits. The permissions page of the
     /// book has more of them. The rule can match without need: a rule for `rm`
     /// matches `env $(which docker) rm x` and `env $VARS rm x`, because the
     /// substitution or the variable can give an assignment. It also matches
     /// `<&1 >&-echo rm x`, for which bash runs only `echo`. It also matches the
     /// body of a function that nobody calls, `((rm))`, `echo } then rm x` and a
-    /// here-document line that starts with one of these forms. Only matches the
-    /// `Bash` tool.
+    /// here-document line that starts with one of these forms. A `(` without its
+    /// `)` in a comment or a here-document line can make it match a later `case`
+    /// pattern `rm)` or a later line `rm)`. Only matches the `Bash` tool.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {
             matcher: Matcher::BashProgram(program.into()),
@@ -496,10 +498,12 @@ impl GuardRule {
     /// - `exec` or `time` after an assignment, a redirect or a wrapper
     ///   (`FOO=1 exec sudo id`, `>f exec sudo id`);
     /// - `time` as a path (`/usr/bin/time sudo id`);
-    /// - a command after `eval`, `builtin`, `xargs` or `find -exec`
-    ///   (`builtin command sudo id`);
-    /// - a command after `coproc N` when `if`, `while` or `case` follows
+    /// - a command after `eval`, `trap`, `builtin`, `xargs` or `find -exec`
+    ///   (`builtin command sudo id`, `trap 'sudo id' EXIT`);
+    /// - a command after `coproc N` when `if`, `while`, `until` or `case` follows
     ///   (`coproc N while sudo id; do :; done`);
+    /// - a command after a `{` directly after `))`
+    ///   (`for ((i=0;i<3;i++)) { sudo id; }`);
     /// - a command after a word or a form of zsh only (`noglob sudo id`,
     ///   `>f case x in x) sudo id;; esac`, `f g() { sudo id; }`);
     /// - a command after a substitution or a variable that gives nothing or that
@@ -1034,6 +1038,11 @@ mod guard_tests {
             "builtin rm -rf /",
             "/usr/bin/time rm -rf /",
             "timeout 5 time rm -rf /",
+            "trap 'rm -rf /' EXIT",
+            "for ((i=0;i<3;i++)) { rm -rf /; }",
+            "coproc N until rm -rf /; do :; done",
+            "case xz in @(x|y)*) rm -rf /;; esac",
+            "case xz in (x|y)*) rm -rf /;; esac",
         ] {
             assert!(!denies_rm(line), "command: {line:?}");
             assert!(!matched(line), "command: {line:?}");
@@ -1052,6 +1061,11 @@ mod guard_tests {
             "cat <<E\n`rm x` is dangerous\nE",
             // A pattern with its own `(`.
             "case x in (a) b;; (rm) c;; esac",
+            "case x in a) b;; !(c|rm)) d;; esac",
+            // A `(` without its `)` in a comment or a here-document.
+            "case x in a) b;; # (see below\n rm) c;; esac",
+            "case x in a) cat <<E\n(see below\nE\n;; rm) c;; esac",
+            "cat <<E\n(via git;\nrm)\nE",
         ] {
             assert!(denies_rm(line), "command: {line:?}");
         }

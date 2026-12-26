@@ -10,14 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The deny rules and the destructive guards now read the command after a shell keyword, `!`, `{`, a `case` pattern and a function head, and after a `(`, `$(` or backtick at the start of a command. So they match `if true; then rm -rf /; fi`, `! rm -rf /`, `{ rm -rf /; }`, `case x in x) rm -rf /;; esac`, `f() { rm -rf /; }; f`, `(rm -rf /)` and `$(rm -rf /)`. Before, they took the word before the command as the program.
-- A deny rule also matches a program name that touches its closer. So a rule for `reboot` matches `(reboot)` and `(cd x; reboot)`, and a rule for `env` matches `$(env)`.
+- A deny rule also matches a program name that touches its closer. So a rule for `reboot` matches `(reboot)` and `(cd x; reboot)`, and a rule for `env` matches `$(env)`. The closer must end a subshell or a substitution, so a rule for `docker` does not match `[[ $x =~ ^(git|docker)$ ]]`.
 - The privilege guard now asks for `case x in x) sudo id;; esac`, `f() { sudo id; }`, `$(sudo id)` and `time -p sudo id`.
 
 ### Upgrade notes
 
 - The deny rules and the guards now match more lines. A deny rule refuses them. A guard asks, so an agent without an approval handler is denied for these lines, also in `Bypass` mode.
-- `resolve_all` and `command_names` now give more entries for these lines. For example, `resolve_all("if rm x")` gives `if` and `rm`, and before it gave only `if`. `command_names` also gives names that `resolve_all` does not give: for `(reboot)`, it gives `reboot`. `resolve_for_allow` is not changed, so no allow rule and no allow list changes.
-- A guard or a deny rule can now match some lines without need. Examples for a deny rule for `rm` are the body of a function that nobody calls (`f() { rm x; }`), `((rm))`, `echo } then rm x`, the pattern `(rm)` in `case x in (a) b;; (rm) c;; esac` and a here-document line `` `rm x` is dangerous ``. A deny rule for `env` matches the Python line `if env == "prod":` in a here-document.
+- `resolve_all` and `command_names` now give more entries for these lines. For example, `resolve_all("if rm x")` gives `if` and `rm`, and before it gave only `if`. `command_names` also gives names that `resolve_all` does not give: for `(reboot)`, it gives `reboot`. `resolve_for_allow` gives the same result as before, so no allow rule and no `BashTool` allow list changes.
+- A host with its own allow check on `resolve_all` must use `resolve_for_allow`, because `resolve_all` can now give more programs. For example, it gives `echo` and `rm` for `echo } then rm x`, and the shell runs only `echo`.
+- A guard or a deny rule can now match some lines without need. Examples for a deny rule for `rm` are the body of a function that nobody calls (`f() { rm x; }`), `((rm))`, `echo } then rm x`, the pattern `(rm)` in `case x in (a) b;; (rm) c;; esac`, a here-document line `` `rm x` is dangerous `` and a `case` pattern `rm)` after a comment with a `(` that has no `)`. A deny rule for `env` matches the Python line `if env == "prod":` in a here-document.
 
 ## [0.9.12](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.11...paigasus-helikon-core-v0.9.12) - 2026-12-26
 
