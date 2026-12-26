@@ -30,15 +30,19 @@
 //! [`PROVIDER_DATA_KEY`]. Keep these parts in the stored history, and do not
 //! change them. The shape of their data is private. The next request sends a
 //! reasoning item back only to a model with the same provider name and the
-//! same model name. With `store(false)`, the item must also have encrypted
-//! content, and the output item that followed it must be in the request.
+//! same model name. The output item that followed it must also be in the
+//! request. With `store(false)`, the item must also have encrypted content.
+//! A request with `previous_response_id` ignores these parts.
 //!
 //! The provider sends a request one more time, with no reasoning items, after
 //! an HTTP 400 with the code `invalid_encrypted_content`, if the request had a
 //! reasoning item. It does the same after an HTTP 404, if the request had a
-//! reasoning item without encrypted content. Each later request of that
-//! history is then also sent two times. To stop this, remove the parts with
-//! `provider == PROVIDER_DATA_KEY` from the stored history.
+//! reasoning item without encrypted content. A 404 for a different reason
+//! also gives this second request. The provider writes one WARN line. If the
+//! second request also fails, you get its error. Each later request of that
+//! history with the same model and settings is then also sent two times. To
+//! stop this, remove the parts with `provider == PROVIDER_DATA_KEY` from the
+//! stored history.
 //!
 //! OpenAI can also remove reasoning items and give no error. From GPT-6.2 on,
 //! this can occur if the history before a reasoning item changed. When OpenAI

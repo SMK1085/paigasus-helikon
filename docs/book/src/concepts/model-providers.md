@@ -175,14 +175,14 @@ The Responses backend sends the reasoning of earlier turns back to the model. It
 - With `store(false)`, the item has `encrypted_content`.
 - The output item that followed the reasoning item is also in the request.
 
-A host has one task: keep the `ProviderData` parts in the stored history, and do not change them. The shape of the `data` is private.
+A host must keep the `ProviderData` parts in the stored history, and must not change them. It must also keep the order of the items, because the tool calls of a response must directly follow their assistant message. The shape of the `data` is private.
 
 The adapter sends one request a second time, with no reasoning items, in two cases:
 
 - The answer is HTTP 400 with the code `invalid_encrypted_content`, and the request had a reasoning item.
 - The answer is HTTP 404, and the request had a reasoning item without `encrypted_content`. This is the expected answer if OpenAI deleted the stored response. The answer has no code, so a 404 for a different reason also gives a second request.
 
-The adapter writes one WARN line with no vendor text. If the second request also fails, you get its error. There is no third request. The refused item stays in your history, so each later request of that history is also sent two times, and the model does not get the earlier reasoning. To stop this, remove every part with `provider == PROVIDER_DATA_KEY` from the stored history.
+The adapter writes one WARN line with no vendor text. If the second request also fails, you get its error. There is no third request. The refused item stays in your history, so each later request of that history with the same model and settings is also sent two times, and the model does not get the earlier reasoning. To stop this, remove every part with `provider == PROVIDER_DATA_KEY` from the stored history.
 
 OpenAI can also remove reasoning items from a request and give no error. From GPT-6.2 on, this can occur if the history before a reasoning item changed. The model loses that reasoning. When OpenAI reports removed input items, the adapter writes one INFO line with `removed_items` and the model name.
 
