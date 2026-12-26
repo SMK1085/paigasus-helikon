@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.13](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.12...paigasus-helikon-core-v0.9.13) - 2026-12-26
+
+### Fixed
+
+- *(core)* SMA-1034 read the command after a shell keyword or an opener ([#541](https://github.com/SMK1085/paigasus-helikon/pull/541))
+
 ### Fixed
 
 - The deny rules and the destructive guards now read the command after a shell keyword, `!`, `{`, a `case` pattern and a function head, and after a `(`, `$(` or backtick at the start of a command. So they match `if true; then rm -rf /; fi`, `! rm -rf /`, `{ rm -rf /; }`, `case x in x) rm -rf /;; esac`, `f() { rm -rf /; }; f`, `(rm -rf /)` and `$(rm -rf /)`. Before, they took the word before the command as the program.

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-tools-v0.6.7...paigasus-helikon-tools-v0.6.8) - 2026-12-26
+
+### Fixed
+
+- *(core)* SMA-1034 read the command after a shell keyword or an opener ([#541](https://github.com/SMK1085/paigasus-helikon/pull/541))
+
 ### Fixed
 
 - The `BashTool` deny list now reads the command after a shell keyword, `!`, `{`, a `case` pattern and a function head, and after a `(`, `$(` or backtick at the start of a command. So a deny entry for `rm` refuses `if true; then rm -rf .; fi` and `(rm -rf .)`. The allow list is not changed.
