@@ -178,8 +178,11 @@ So `if true; then rm -rf /; fi` gives `if`, `true`, `then`, `rm`, `fi`. The clos
 
 **A name with a closer.** A command without arguments can touch the closer, as in `(reboot)`, `$(env)` and
 `(cd x; reboot)`. Its program is then `reboot)`, and a deny rule for `reboot` misses it. So `command_names` also gives
-the text before the first `)` or backtick of each name, directly after the name. Only deny checks use this
-function. `resolve_all` and the allow check do not change. The privilege guard already reads such a name.
+the text before the first `)` or backtick of such a name, directly after the name. It does this only when the opener
+of the closer is not in an earlier word of the same text. In `X=$(which docker)`, the `docker)` is an argument of
+`which`, so a deny rule for `docker` must not newly match. The allow check also reads the names of the parser, for its
+own lists. It uses a private function without these additional names, so its results do not change. `resolve_all`
+does not change. The privilege guard already reads such a name.
 
 ### The privilege guard (`privilege.rs`)
 
