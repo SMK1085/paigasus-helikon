@@ -1025,16 +1025,55 @@ mod guard_tests {
         for line in [
             "f() { rm x; }",
             "((rm x))",
+            // bash and zsh read arithmetic here, and dash runs the command.
+            "((rm))",
             "cat <<E\n`rm x` is dangerous\nE",
         ] {
             assert!(denies_rm(line), "command: {line:?}");
         }
-        // A program directly before a `)` keeps the `)` in its name, as in
-        // `(cd x; rm)`. So this form does not match.
-        assert!(!denies_rm("((rm))"));
         let env = DenyRule::bash_command("env");
         let line = "cat <<E\nif env == \"prod\":\nE";
         assert!(env.matches("Bash", &json!({ "command": line })));
+    }
+
+    /// A command without arguments can touch the closer.
+    #[test]
+    fn a_program_name_that_touches_a_closer_matches() {
+        let denies = |name: &str, line: &str| {
+            DenyRule::bash_command(name).matches("Bash", &json!({ "command": line }))
+        };
+        let mut missed = Vec::new();
+        for line in [
+            "(reboot)",
+            "$(reboot)",
+            "`reboot`",
+            "(cd x; reboot)",
+            "(reboot)2>&1",
+            "if (reboot) then :; fi",
+            "case x in x) (reboot);; esac",
+            "f() (reboot)",
+            "(timeout 5 reboot)",
+            "{ (reboot); }",
+            "bash -c '(reboot)'",
+        ] {
+            if !denies("reboot", line) {
+                missed.push(line);
+            }
+        }
+        for line in ["(env)", "$(env)"] {
+            if !denies("env", line) {
+                missed.push(line);
+            }
+        }
+        assert!(missed.is_empty(), "missed: {missed:#?}");
+        for line in [
+            "echo (reboot",
+            "echo $(reboot)",
+            "(rebooted)",
+            "(echo reboot)",
+        ] {
+            assert!(!denies("reboot", line), "command: {line:?}");
+        }
     }
 
     #[test]
@@ -1266,7 +1305,10 @@ mod guard_tests {
             "X=$(\n# a) rm -rf / is not safe\necho b\n)",
             "echo <&0 rm -rf /",
         ] {
-            assert!(!denies_rm(cmd), "command: {cmd:?}");
+            // A deny rule also reads the text before a closer of a name. So it
+            // has a known match for the last word of this substitution.
+            let is_known = cmd == "X=$(echo rm) ls";
+            assert_eq!(denies_rm(cmd), is_known, "command: {cmd:?}");
             assert!(!matched(cmd), "command: {cmd:?}");
             // The privilege guard reads the text after a descriptor as a command.
             // So it has a known match for the shape of the last line.

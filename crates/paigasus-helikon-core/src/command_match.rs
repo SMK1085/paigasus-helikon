@@ -760,7 +760,7 @@ fn resolve_for_allow_at(
             }
         }
     }
-    if command_names(text)
+    if parsed_names(text)
         .iter()
         .any(|n| cmd_exe::hides_a_command(n, platform))
     {
@@ -1017,6 +1017,26 @@ struct SegmentReading<'t> {
 /// with no program after it comes only as a program. Use it for deny checks
 /// only. For an allow check, use [`resolve_all`].
 pub fn command_names(command: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for name in parsed_names(command) {
+        let before = before_closer(&name).map(str::to_owned);
+        names.push(name);
+        names.extend(before);
+    }
+    names
+}
+
+/// The text before the first `)` or backtick of `name`, when it is not empty and
+/// not `name`. A command without arguments can touch the closer, as in
+/// `(reboot)`.
+fn before_closer(name: &str) -> Option<&str> {
+    let end = name.find([')', '`'])?;
+    (end > 0).then(|| &name[..end])
+}
+
+/// The names of [`command_names`] as the parser reads them. The allow check uses
+/// these, because more names there would refuse more lines.
+fn parsed_names(command: &str) -> Vec<String> {
     let mut names = Vec::new();
     for mut g in resolve_all_for_guard(command) {
         names.append(&mut g.wrappers);
@@ -4015,6 +4035,26 @@ mod resolve_all_tests {
     fn recurses_into_shell_c() {
         assert!(programs("bash -c 'rm -rf /'").contains(&"rm".to_string()));
         assert!(programs("sh -c \"echo hi && rm x\"").contains(&"rm".to_string()));
+    }
+
+    /// Only the deny checks read the text before a closer of a name.
+    #[test]
+    fn a_closer_in_a_name_changes_only_the_deny_names() {
+        let names = command_names("(reboot)");
+        assert_eq!(names, ["(reboot)", "(reboot", "reboot)", "reboot"]);
+        assert!(resolve_for_allow("(reboot)").is_none());
+        assert_eq!(resolve_all("tee a)")[0].args, ["a)"]);
+        // The allow check reads the names without the new ones.
+        assert!(resolve_for_allow("\"exec)\" x").is_some());
+    }
+
+    #[test]
+    fn command_names_stay_linear_with_many_closers() {
+        super::linear_time::assert_linear(
+            16_000,
+            |n| vec![format!("a{}", ")".repeat(n)), "a) x;".repeat(n / 4)],
+            command_names,
+        );
     }
 
     #[test]
