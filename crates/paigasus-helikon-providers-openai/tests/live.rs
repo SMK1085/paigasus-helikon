@@ -522,13 +522,114 @@ impl Tool<()> for ChainTool {
         args: serde_json::Value,
     ) -> Result<ToolOutput, ToolError> {
         let value = match args["key"].as_str() {
-            Some("start") => "The number is under the key `vault-7`.",
+            // Each sum, because a model can add wrongly.
+            Some(key) if key.starts_with("k-") => "The number is under the key `vault-7`.",
             Some("vault-7") => "The number is 48213.",
             _ => "No value for this key.",
         };
         Ok(ToolOutput::new(serde_json::json!(value)))
     }
 }
+
+/// One tool loop with `store(false)`. It asserts the result of the loop and
+/// the log lines. It gives `true` if a turn with a tool call also had a
+/// reasoning item, because only then a later request sends the item back.
+async fn replay_attempt(model: OpenAiModel, label: &str) -> bool {
+    capture_lines();
+    // The checks of the log lines mean nothing without a capture.
+    tracing::info!("live replay canary");
+    let agent = LlmAgent::builder::<()>()
+        .name("lookup")
+        .model(model)
+        .instructions("You find values with the lookup tool.")
+        .tool(ChainTool {
+            schema: serde_json::json!({
+                "type": "object",
+                "properties": {"key": {"type": "string"}},
+            }),
+        })
+        .build();
+    let events: Vec<AgentEvent> = agent
+        .run(
+            RunContext::ephemeral(()),
+            AgentInput::from_user_text(
+                "Take the sum of all prime numbers below 60 that do not contain the \
+                 digit 3. Look up the key `k-N`, where N is that sum, and follow what \
+                 it says. Do not guess.",
+            ),
+        )
+        .await
+        .expect("run starts")
+        .collect()
+        .await;
+
+    let mut tool_turns = 0;
+    let mut turn_has_tool = false;
+    let mut turn_has_reasoning = false;
+    let mut proof = false;
+    let mut reasoning_items = 0;
+    let mut last = String::new();
+    for ev in &events {
+        match ev {
+            AgentEvent::RunFailed { error } => panic!("{label}: run failed: {error}"),
+            AgentEvent::TurnStarted { .. } => {
+                turn_has_tool = false;
+                turn_has_reasoning = false;
+            }
+            AgentEvent::ToolOutputItem { .. } => {
+                tool_turns += usize::from(!turn_has_tool);
+                turn_has_tool = true;
+                proof |= turn_has_reasoning;
+            }
+            AgentEvent::MessageOutput {
+                item: Item::AssistantMessage { content, .. },
+            } => {
+                last = content
+                    .iter()
+                    .filter_map(|p| match p {
+                        ContentPart::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                for part in content {
+                    if let ContentPart::ProviderData { data, .. } = part {
+                        let count = data["items"].as_array().map_or(0, |items| {
+                            items.iter().filter(|i| i["type"] == "reasoning").count()
+                        });
+                        reasoning_items += count;
+                        turn_has_reasoning |= count > 0;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    println!(
+        "[live] SMA-980 {label}: tool_turns={tool_turns} \
+         reasoning_items={reasoning_items} proof={proof} text={last:?}"
+    );
+    assert!(!last.trim().is_empty(), "{label}: no final text");
+    assert!(tool_turns >= 2, "{label}: tool_turns={tool_turns}");
+    LINES.with(|lines| {
+        let lines = lines.borrow();
+        assert!(
+            lines.iter().any(|l| l.contains("live replay canary")),
+            "{label}: the capture sees no line"
+        );
+        assert!(
+            !lines.iter().any(|l| l.contains("removed_items")),
+            "{label}: the API removed input items"
+        );
+        assert!(
+            !lines.iter().any(|l| l.contains("refused reasoning item")),
+            "{label}: the API refused a reasoning item"
+        );
+    });
+    proof
+}
+
+/// The attempts for each model to get a turn with reasoning and a tool call.
+const REPLAY_ATTEMPTS: usize = 6;
 
 /// SMA-980: a tool loop with `store(false)` sends the reasoning items back.
 /// The API must accept them and must not remove one.
@@ -545,88 +646,21 @@ async fn responses_tool_loop_without_store() {
         }
     }
     for model_id in models {
-        capture_lines();
-        // The check for `removed_items` means nothing without a capture.
-        tracing::info!("live replay canary");
-        let agent = LlmAgent::builder::<()>()
-            .name("lookup")
-            .model(
-                OpenAiModel::responses(model_id.as_str())
-                    .store(false)
-                    .build()
-                    .unwrap(),
-            )
-            .instructions("You find values with the lookup tool.")
-            .tool(ChainTool {
-                schema: serde_json::json!({
-                    "type": "object",
-                    "properties": {"key": {"type": "string"}},
-                }),
-            })
-            .build();
-        let events: Vec<AgentEvent> = agent
-            .run(
-                RunContext::ephemeral(()),
-                AgentInput::from_user_text(
-                    "Look up the key `start` and follow what it says. \
-                     Then tell me the number.",
-                ),
-            )
-            .await
-            .expect("run starts")
-            .collect()
-            .await;
-
-        let mut tool_turns = 0;
-        let mut turn_has_tool = false;
-        let mut reasoning_items = 0;
-        let mut last = String::new();
-        for ev in &events {
-            match ev {
-                AgentEvent::RunFailed { error } => panic!("{model_id}: run failed: {error}"),
-                AgentEvent::TurnStarted { .. } => turn_has_tool = false,
-                AgentEvent::ToolOutputItem { .. } => {
-                    tool_turns += usize::from(!turn_has_tool);
-                    turn_has_tool = true;
-                }
-                AgentEvent::MessageOutput {
-                    item: Item::AssistantMessage { content, .. },
-                } => {
-                    last = content
-                        .iter()
-                        .filter_map(|p| match p {
-                            ContentPart::Text { text } => Some(text.as_str()),
-                            _ => None,
-                        })
-                        .collect();
-                    for part in content {
-                        if let ContentPart::ProviderData { data, .. } = part {
-                            reasoning_items += data["items"].as_array().map_or(0, |items| {
-                                items.iter().filter(|i| i["type"] == "reasoning").count()
-                            });
-                        }
-                    }
-                }
-                _ => {}
+        let mut proof = false;
+        for attempt in 1..=REPLAY_ATTEMPTS {
+            let model = OpenAiModel::responses(model_id.as_str())
+                .store(false)
+                .build()
+                .unwrap();
+            proof = replay_attempt(model, &format!("{model_id} attempt {attempt}")).await;
+            if proof {
+                break;
             }
         }
-        // Zero reasoning items means that this run did not test the replay.
-        println!(
-            "[live] SMA-980 {model_id}: tool_turns={tool_turns} \
-             reasoning_items={reasoning_items} text={last:?}"
+        assert!(
+            proof,
+            "{model_id}: the model did not reason in a turn with a tool call, \
+             in {REPLAY_ATTEMPTS} attempts. The run did not test the replay."
         );
-        assert!(!last.trim().is_empty(), "{model_id}: no final text");
-        assert!(tool_turns >= 2, "{model_id}: tool_turns={tool_turns}");
-        LINES.with(|lines| {
-            let lines = lines.borrow();
-            assert!(
-                lines.iter().any(|l| l.contains("live replay canary")),
-                "{model_id}: the capture sees no line"
-            );
-            assert!(
-                !lines.iter().any(|l| l.contains("removed_items")),
-                "{model_id}: the API removed input items"
-            );
-        });
     }
 }
