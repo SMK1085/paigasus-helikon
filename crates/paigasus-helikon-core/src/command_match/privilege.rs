@@ -1,30 +1,33 @@
 //! The reading of the privilege guard: does a line run `sudo`, `doas`, `su`,
 //! `pkexec` or `run0`?
 //!
-//! The guard reads more than the deny rules do. It removes the words that can
-//! come before a command, such as `(` and `if`. It also follows a wrapper and a
-//! shell that is written as a path or in upper case, or on Windows with the
-//! extension of a program file ([`Names::Base`]). It reads the text after the
-//! descriptor of a `<&`. The rewritten texts of [`readings`] have such a command
-//! too, but the step stays so that no match is lost, as for `echo <&0 sudo`. On
-//! Windows, it also reads each `\` as a part of a path ([`with_slashes`]). The
-//! deny rules and the other guards do not use this reading.
+//! The guard reads the command after the words that can come before it, such as
+//! `(` and `if`. The deny rules read it too, with the same module
+//! [`command_position`](super::command_position). But the guard reads more than
+//! the deny rules do. It also follows a wrapper and a shell that is written as a
+//! path or in upper case, or on Windows with the extension of a program file
+//! ([`Names::Base`]). It reads the text after the descriptor of a `<&`. The
+//! rewritten texts of [`readings`] have such a command too, but the step stays so
+//! that no match is lost, as for `echo <&0 sudo`. On Windows, it also reads each
+//! `\` as a part of a path ([`with_slashes`]). The deny rules and the other guards
+//! do not use these parts of the reading.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
 
 use super::cmd_exe::Platform;
+use super::command_position::{only_finds_a_program, OpenCases};
 use super::wrapper_walk::Names;
 use super::{
-    after_descriptor, c_payload, dash_texts, is_env_assignment, readings, resolve_readings,
-    split_operators, tokenize, MAX_REENTRY_DEPTH,
+    after_descriptor, c_payload, dash_texts, readings, resolve_readings, split_operators,
+    MAX_REENTRY_DEPTH,
 };
 
 /// The programs that run a command as another user.
 const PROGRAMS: &[&str] = &["sudo", "doas", "su", "pkexec", "run0"];
 
-/// The words that can come before a command in a segment. The shell reads them
-/// only when they have no quotes.
+/// The words of [`without_leading_words`].
+#[cfg(test)]
 const LEADING_WORDS: &[&str] = &[
     "{", "!", "time", "if", "then", "elif", "else", "while", "until", "do", "exec",
 ];
@@ -99,6 +102,7 @@ fn text_runs(
 ) -> bool {
     readings(command).iter().any(|text| {
         let mut after_copied_input = false;
+        let mut cases = OpenCases::default();
         split_operators(text).into_iter().any(|segment| {
             // The shell runs the words after the descriptor of a `<&`. In bash,
             // `<&-sudo` closes the input and runs `sudo`.
@@ -107,42 +111,59 @@ fn text_runs(
                 .then(|| segment.strip_prefix('-'))
                 .flatten();
             after_copied_input = segment.ends_with('<');
-            [Some(segment), after, glued]
+            // Each variant uses the state before the segment.
+            let found = [Some(segment), after, glued]
                 .into_iter()
                 .flatten()
                 .any(|segment| {
-                    segment_runs(segment, depth, platform, followed)
+                    segment_runs(segment, cases, depth, platform, followed)
                         || (segment.contains("&>")
-                            && dash_texts(segment)
-                                .into_iter()
-                                .any(|(_, text)| segment_runs(text, depth, platform, followed)))
-                })
+                            && dash_texts(segment).into_iter().any(|(_, text)| {
+                                segment_runs(text, cases, depth, platform, followed)
+                            }))
+                });
+            cases.advance(segment);
+            found
         })
     })
 }
 
+/// True when `segment`, or a command after the words at its start, runs one of
+/// [`PROGRAMS`]. `cases` is the state before the segment.
 fn segment_runs(
     segment: &str,
+    cases: OpenCases,
     depth: usize,
     platform: Platform,
     followed: &mut HashSet<String>,
 ) -> bool {
-    let segment = without_leading_words(segment);
-    if only_finds_a_program(segment) {
-        return false;
-    }
-    // When a word is a wrapper, the walk can give only the name of the wrapper, and
-    // not the word. The names of Windows find more wrappers, so they can hide the
-    // `sudo` of `(sudo)\\env.exe`. The other names read such a word as a program.
-    names_run(segment, Names::Base(platform), depth, platform, followed)
-        || (platform == Platform::Windows
-            && names_run(
-                segment,
-                Names::Base(Platform::Other),
-                depth,
-                platform,
-                followed,
-            ))
+    let commands = cases.commands(segment);
+    // The state before SMA-1034, for the comparison test.
+    #[cfg(test)]
+    let (segment, commands) = if super::command_position::is_off() {
+        (without_leading_words(segment), Vec::new())
+    } else {
+        (segment, commands)
+    };
+    let mut texts = std::iter::once(segment).chain(commands);
+    texts.any(|text| {
+        if only_finds_a_program(text) {
+            return false;
+        }
+        // When a word is a wrapper, the walk can give only the name of the wrapper,
+        // and not the word. The names of Windows find more wrappers, so they can
+        // hide the `sudo` of `(sudo)\\env.exe`. The other names read such a word as
+        // a program.
+        names_run(text, Names::Base(platform), depth, platform, followed)
+            || (platform == Platform::Windows
+                && names_run(
+                    text,
+                    Names::Base(Platform::Other),
+                    depth,
+                    platform,
+                    followed,
+                ))
+    })
 }
 
 /// [`segment_runs`] for one way to find the wrappers and the shells.
@@ -189,8 +210,9 @@ fn is_privileged(name: &str, platform: Platform) -> bool {
         .any(|name| PROGRAMS.iter().any(|p| name.eq_ignore_ascii_case(p)))
 }
 
-/// `segment` without each `(` and each of [`LEADING_WORDS`] at its start. It
-/// only moves the start of the text, so the work is linear.
+/// `segment` without each `(` and each of [`LEADING_WORDS`] at its start. This is
+/// the state before SMA-1034. The comparison test needs it, not changed.
+#[cfg(test)]
 fn without_leading_words(segment: &str) -> &str {
     let mut rest = segment;
     loop {
@@ -205,22 +227,6 @@ fn without_leading_words(segment: &str) -> &str {
         }
         rest = &rest[end..];
     }
-}
-
-/// True for `command -v x` and `command -V x`, which only look for `x`. The
-/// option words stop at the first other word, so this is false for
-/// `command -p sudo -v`.
-fn only_finds_a_program(segment: &str) -> bool {
-    let (words, _) = tokenize(segment);
-    let mut words = words
-        .iter()
-        .filter(|w| !w.is_redirect_target)
-        .map(|w| w.text.as_str())
-        .skip_while(|w| is_env_assignment(w));
-    words.next() == Some("command")
-        && words
-            .take_while(|w| w.starts_with('-') && *w != "--")
-            .any(|w| w.contains(['v', 'V']))
 }
 
 #[cfg(test)]
@@ -286,6 +292,55 @@ mod tests {
     }
 
     #[test]
+    fn the_guard_reads_the_command_after_each_form() {
+        for line in [
+            "case x in x) sudo id;; esac",
+            "f() { sudo id; }; f",
+            "$(sudo id)",
+            "`sudo id`",
+            "if (true) then sudo id; fi",
+            "for i do sudo id; done",
+            "time -p sudo id",
+            "time -- sudo id",
+            "coproc sudo id",
+            "case é in é) sudo id;; esac",
+            "case $(cat f) in x) sudo id;; esac",
+            "case x in x) (cd /srv; sudo make install);; esac",
+            "<&0 if sudo id",
+            "case x in\nx)\n(sudo id)\n;; esac",
+            "bash -c 'case x in x) sudo id;; esac'",
+            // The opener is a part of the path.
+            "($(a=b)/usr/bin/sudo id)",
+            "{ sudo () { id; }; }",
+            "if [[ -d . ]] then sudo id; fi",
+            "while [[ -d . ]] do sudo id; done",
+            "case z in x) y=$(case a in a) echo 1;; esac);; z) sudo id;; esac",
+            "case z in x) echo $(case a in a) echo 1;; esac);; z) sudo id;; esac",
+            "case x in y) :;; (esac) :;; x) sudo id;; esac",
+        ] {
+            assert!(runs_privilege_escalation(line), "{line:?}");
+        }
+        for line in [
+            "if command -v sudo; then :; fi",
+            "case $x in sudo|x) echo a;; esac",
+            "echo $(sudo id)",
+            "f() { command -v sudo; }",
+            "case x in x) echo sudo;; esac",
+        ] {
+            assert!(!runs_privilege_escalation(line), "{line:?}");
+        }
+    }
+
+    /// A line for which the guard asks without need. The segment `su) echo a`
+    /// can also be the end of a subshell, as in `(true; su)`.
+    #[test]
+    fn a_later_pattern_with_the_name_of_a_program_is_an_unneeded_match() {
+        assert!(runs_privilege_escalation(
+            "case $x in sudo|su) echo a;; esac"
+        ));
+    }
+
+    #[test]
     fn a_closer_can_touch_the_name() {
         for line in [
             "(sudo)2>&1",
@@ -327,10 +382,7 @@ mod tests {
             "FOO=1 time sudo id",
             ">f time sudo id",
             "timeout 5 time sudo id",
-            "time -p sudo id",
-            "time -- sudo id",
             "/usr/bin/time sudo id",
-            "coproc sudo id",
             "eval sudo id",
             "builtin command sudo id",
             "xargs sudo id",
@@ -444,6 +496,7 @@ mod tests {
             r"echo a & C:\Windows\System32\sudo.exe id",
             r#"C:\"Program Files"\sudo.exe id"#,
             r"C:\x\env.exe C:\y\sudo.exe id",
+            r"f() { C:\x\sudo.exe id; }",
         ] {
             assert!(runs_on(line, Platform::Windows), "{line:?}");
             assert!(!runs_on(line, Platform::Other), "{line:?}");
@@ -561,6 +614,8 @@ mod tests {
                 ("a[1]=x ".repeat(n) + "sudo id", true),
                 ("$(a b) ".repeat(n), false),
                 ("env _ ".repeat(n) + "sudo id", true),
+                ("case x in x) ".repeat(n) + "sudo id", true),
+                ("(a) then ".repeat(n) + "x", false),
             ]
         };
         let n = 10_000;

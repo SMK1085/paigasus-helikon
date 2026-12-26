@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The `BashTool` deny list now reads the command after a shell keyword, `!`, `{`, a `case` pattern and a function head, and after a `(`, `$(` or backtick at the start of a command. So a deny entry for `rm` refuses `if true; then rm -rf .; fi` and `(rm -rf .)`. The allow list is not changed.
+
+### Upgrade notes
+
+- A deny list now refuses more lines, such as `if true; then rm x; fi` with a deny list of `rm`. The allow list is not changed.
+
 ## [0.6.7](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-tools-v0.6.6...paigasus-helikon-tools-v0.6.7) - 2026-12-26
 
 ### Fixed

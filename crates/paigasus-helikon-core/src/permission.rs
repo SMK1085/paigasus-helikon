@@ -116,18 +116,27 @@ impl DenyRule {
     /// command, because dash runs it. So a rule for `rm` matches `which &>file rm`.
     /// After a wrapper, a word can be an option value or the program. Then the
     /// rule matches if one possible program matches, so a rule for `rm` matches
-    /// `sudo -h host rm x`. The rule does not see a program in a command
-    /// substitution, such as `echo $(env)`. It does not read the syntax of
-    /// `cmd.exe`, so a rule for `del` does not match `echo ' & del x & '`. It
-    /// compares the exact name, so a rule for `rm` does not match `/bin/rm`. It
-    /// also misses a command in some shell forms, such as `$(echo) rm x`,
-    /// `$SUDO rm x` with an empty variable, `a[1 & 1]=x rm x` and
-    /// `echo $'a\'b'; rm x`. These are known limits. The permissions page of the
+    /// `sudo -h host rm x`. The rule also reads the command after a shell keyword,
+    /// `!`, `{`, `(`, `$(`, a backtick, a `case` pattern and a function head, so a
+    /// rule for `rm` matches `if rm x; then :; fi`, `(rm x)` and `f() { rm x; }`.
+    /// A rule for `env` matches `$(env)`. The rule does not see the first program
+    /// of a substitution that is not at the start of a command, as in `echo $(env)`
+    /// or `X=$(env)`, or after a redirect or a wrapper, as in `>f $(env)`. It does
+    /// not read the syntax of `cmd.exe`, so a rule for `del` does not match
+    /// `echo ' & del x & '`. It compares the exact name, so a rule for `rm` does
+    /// not match `/bin/rm`. It does not read the text of `eval` and `trap`, as in
+    /// `trap 'rm x' EXIT`, or a command after a `{` directly after `))`, as in
+    /// `for ((i=0;i<3;i++)) { rm x; }`. It also misses a command in some shell
+    /// forms, such as `$(echo) rm x`, `$SUDO rm x` with an empty variable,
+    /// `a[1 & 1]=x rm x` and `echo $'a\'b'; rm x`. These are known limits. The permissions page of the
     /// book has more of them. The rule can match without need: a rule for `rm`
     /// matches `env $(which docker) rm x` and `env $VARS rm x`, because the
     /// substitution or the variable can give an assignment. It also matches
-    /// `<&1 >&-echo rm x`, for which bash runs only `echo`. Only matches the
-    /// `Bash` tool.
+    /// `<&1 >&-echo rm x`, for which bash runs only `echo`. It also matches the
+    /// body of a function that nobody calls, `((rm))`, `echo } then rm x` and a
+    /// here-document line that starts with one of these forms. A `(` without its
+    /// `)` in a comment or a here-document line can make it match a later `case`
+    /// pattern `rm)` or a later line `rm)`. Only matches the `Bash` tool.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {
             matcher: Matcher::BashProgram(program.into()),
@@ -437,6 +446,10 @@ impl GuardRule {
 
     /// The always-on destructive guard set: `rm -rf /`, `rm -rf ~`, and
     /// protected-path writes. All default to [`GuardAction::Ask`].
+    ///
+    /// The guards read the command after the same words as
+    /// [`DenyRule::bash_command`], so they also match `if true; then rm -rf /; fi`
+    /// and `$(rm -rf /)`.
     pub fn destructive_defaults() -> Vec<GuardRule> {
         vec![
             GuardRule {
@@ -468,21 +481,31 @@ impl GuardRule {
     /// program file, so it matches `sudo.exe id`, `bash.exe -c 'sudo id'` and
     /// `C:\Windows\System32\sudo.exe id`. It reads the command after a
     /// wrapper (`timeout 5 sudo id`), in a shell command text (`bash -lc 'sudo
-    /// id'`), after the descriptor of a `<&` (`<&0 sudo id`), and after `(`, `{`,
-    /// `!`, `time`, `if`, `then`, `elif`, `else`, `while`, `until`, `do` and
-    /// `exec`. It does not match `command -v sudo`, which only looks for the
-    /// program.
+    /// id'`), after the descriptor of a `<&` (`<&0 sudo id`), and after `(`, `$(`,
+    /// a backtick, `{`, `!`, `if`, `then`, `elif`, `else`, `while`, `until`, `do`,
+    /// `exec`, `time` (also with `-p` and `--`), `coproc`, a `case` pattern and a
+    /// function head. So it matches `$(sudo id)`, `case x in x) sudo id;; esac`
+    /// and `f() { sudo id; }`. It does not match `command -v sudo`, which only
+    /// looks for the program.
     ///
     /// The guard is not a sandbox. It does not read these forms:
     ///
-    /// - a command substitution (`$(sudo id)`), a `case` branch or a function body;
+    /// - the first command of a substitution that is not at the start of a command,
+    ///   or that is in double quotes. A redirect, an assignment or a wrapper before
+    ///   the opener also stops the reading (`echo $(sudo id)`, `X=$(sudo id)`,
+    ///   `"$(sudo id)"`, `>f $(sudo id)`, `nohup $(sudo id)`);
     /// - `exec` with an option (`exec -a x sudo id`, `exec -c sudo id`);
     /// - `exec` or `time` after an assignment, a redirect or a wrapper
     ///   (`FOO=1 exec sudo id`, `>f exec sudo id`);
-    /// - `time` with an option or as a path (`time -p sudo id`,
-    ///   `time -- sudo id`, `/usr/bin/time sudo id`);
-    /// - a command after `coproc`, `eval`, `builtin`, `xargs` or `find -exec`
-    ///   (`builtin command sudo id`);
+    /// - `time` as a path (`/usr/bin/time sudo id`);
+    /// - a command after `eval`, `trap`, `builtin`, `xargs` or `find -exec`
+    ///   (`builtin command sudo id`, `trap 'sudo id' EXIT`);
+    /// - a command after `coproc N` when `if`, `while`, `until` or `case` follows
+    ///   (`coproc N while sudo id; do :; done`);
+    /// - a command after a `{` directly after `))`
+    ///   (`for ((i=0;i<3;i++)) { sudo id; }`);
+    /// - a command after a word or a form of zsh only (`noglob sudo id`,
+    ///   `>f case x in x) sudo id;; esac`, `f g() { sudo id; }`);
     /// - a command after a substitution or a variable that gives nothing or that
     ///   gives options (`$(echo) sudo id`, `$X sudo id`, `nice $(echo -5) sudo id`).
     ///   After `env` (`env $(cat .env) sudo id`, `env $VARS sudo id`), and in the
@@ -491,9 +514,11 @@ impl GuardRule {
     ///   command when the substitution gives an option that takes the next word as
     ///   its value (`env $(echo -u) FOO sudo id`), or when other text is joined to
     ///   the substitution or the variable after `env` (`env $(echo A=)b sudo id`);
-    /// - a command after a substitution that has a here-document, a `case` pattern
-    ///   without its `(`, or a shift in `((…))`
-    ///   (`<$(case a in a) echo f;; esac) sudo id`);
+    /// - a command after a substitution that has a here-document or a shift in
+    ///   `((…))` (`X=$( ((y = 1 << 2)); echo b) sudo id`);
+    /// - a command after a substitution that has a `case` pattern without its `(`,
+    ///   when more text or a newline comes between `esac` and the `)`, or a word is
+    ///   joined to the `)` (`X=$(case a in a) echo f;; esac; echo g) sudo id`);
     /// - a command after a subscript with an operator (`a[1 & 1]=x sudo id`), or
     ///   after a `\'` in a `$'…'` string (`echo $'a\'b'; sudo id`);
     /// - on Windows, a command after quotes that `cmd.exe` reads in another way
@@ -502,8 +527,9 @@ impl GuardRule {
     /// - a program with another name, such as `sudoedit`.
     ///
     /// It can ask without need, for example for `echo <&0 sudo`, for
-    /// `env $(which docker) sudo id` or for a here-document line that starts with
-    /// `sudo`. On Windows, it also asks for `bash.exe -c 'C:\sudo.exe id'`.
+    /// `env $(which docker) sudo id`, for `case $x in sudo|su) echo a;; esac` or
+    /// for a here-document line that starts with `sudo`. On Windows, it also asks for
+    /// `bash.exe -c 'C:\sudo.exe id'`.
     ///
     /// [`RunContext`] runs this guard after the destructive guards. Without an
     /// [`ApprovalHandler`], the call is denied, also in
@@ -866,6 +892,424 @@ mod guard_tests {
 
     fn denies_rm(cmd: &str) -> bool {
         DenyRule::bash_command("rm").matches("Bash", &json!({ "command": cmd }))
+    }
+
+    /// The lines of SMA-1034: a shell runs the command in each of them.
+    const AFTER_A_WORD: &[&str] = &[
+        // The table of the issue.
+        "! rm -rf /",
+        "{ rm -rf /; }",
+        "(rm -rf /)",
+        "if true; then rm -rf /; fi",
+        "if rm -rf /; then :; fi",
+        "if false; then :; else rm -rf /; fi",
+        "for i in 1; do rm -rf /; done",
+        "while true; do rm -rf /; done",
+        "until rm -rf /; do :; done",
+        "case x in x) rm -rf /;; esac",
+        "f() { rm -rf /; }; f",
+        "time rm -rf /",
+        "$(rm -rf /)",
+        // More forms that at least one shell runs.
+        "if false; then :; elif rm -rf /; then :; fi",
+        "set a; for i do rm -rf /; done",
+        "case x in (x) rm -rf /;; esac",
+        "case x in y) :;; a|x) rm -rf /;; esac",
+        "f () { rm -rf /; }; f",
+        "f() (rm -rf /); f",
+        "function f { rm -rf /; }; f",
+        "exec rm -rf /",
+        "time -p rm -rf /",
+        "time -- rm -rf /",
+        "coproc rm -rf /",
+        "coproc N { rm -rf /; }",
+        "!(rm -rf /)",
+        "if(true) then rm -rf /; fi",
+        "if (true) then rm -rf /; fi",
+        "while (true) do rm -rf /; break; done",
+        "if { true; } then rm -rf /; fi",
+        "if (false) then :; else rm -rf /; fi",
+        "for ((;;)) do rm -rf /; break; done",
+        "case \"x\" in \"x\") rm -rf /;; esac",
+        "case \")\" in \")\") rm -rf /;; esac",
+        "case x in x) (cd .; rm -rf /);; esac",
+        "case x\nin x) rm -rf /;; esac",
+        "f ( ) { rm -rf /; }; f",
+        "git-x() { rm -rf /; }; git-x",
+        "a::b() { rm -rf /; }; a::b",
+        "set a; select i do rm -rf /; break; done <<< 1",
+        "! <&1 rm -rf /",
+        // Nested forms, a `case` in a `bash -c` text, names that are not ASCII and
+        // a `)` in a comment.
+        "if ! { (timeout 5 rm -rf /); }; then :; fi",
+        "case x in x) bash -c 'if true; then rm -rf /; fi';; esac",
+        "case é in é) rm -rf /;; esac",
+        "é() { rm -rf /; }",
+        "if true # it is)\nthen\n\trm -rf /\nfi",
+        // A closer `]]`, and a `case` in a substitution in a branch.
+        "if [[ -d . ]] then rm -rf /; fi",
+        "case z in x) y=$(case a in a) echo 1;; esac);; z) rm -rf /;; esac",
+    ];
+
+    #[test]
+    fn a_command_after_a_keyword_or_an_opener_matches() {
+        let mut missed = Vec::new();
+        for line in AFTER_A_WORD {
+            let mut lines = vec![(*line).to_owned()];
+            if !line.contains('\'') {
+                lines.push(format!("bash -c '{line}'"));
+            }
+            for line in lines {
+                if !denies_rm(&line) {
+                    missed.push(("deny rule", line.clone()));
+                }
+                if !matched(&line) {
+                    missed.push(("destructive guard", line));
+                }
+            }
+        }
+        assert!(missed.is_empty(), "missed: {missed:#?}");
+    }
+
+    #[test]
+    fn a_keyword_and_a_misread_form_do_not_hide_the_command() {
+        let mut missed = Vec::new();
+        for h in HIDING {
+            for line in [
+                format!("! {h}rm -rf /"),
+                format!("if {h}rm -rf /; then :; fi"),
+                format!("case x in x) {h}rm -rf /;; esac"),
+            ] {
+                if !denies_rm(&line) {
+                    missed.push(("deny rule", line.clone()));
+                }
+                if !matched(&line) {
+                    missed.push(("destructive guard", line));
+                }
+            }
+        }
+        assert!(missed.is_empty(), "missed: {missed:#?}");
+    }
+
+    #[test]
+    fn a_write_after_a_keyword_matches() {
+        for line in [
+            "if true; then tee /etc/passwd; fi",
+            "(tee /etc/passwd)",
+            "case x in x) tee /etc/passwd;; esac",
+        ] {
+            assert!(matched(line), "command: {line:?}");
+        }
+    }
+
+    #[test]
+    fn text_that_only_looks_like_a_keyword_does_not_match() {
+        for line in [
+            "echo if rm -rf /",
+            "\"if\" rm -rf /",
+            "\\! rm -rf /",
+            "echo \"(rm -rf /)\"",
+            "cat <<E\n1) rm -rf / is wrong\nE",
+            "cat <<E\nDo not run `rm -rf /`\nE",
+            "case \"$x\" in rm|mv) echo x;; esac",
+            "if command -v rm; then :; fi",
+            "case x in x) :;; esac\n1) rm -rf / is wrong",
+        ] {
+            assert!(!denies_rm(line), "command: {line:?}");
+            assert!(!matched(line), "command: {line:?}");
+        }
+    }
+
+    /// Known limits. Change them only on purpose.
+    #[test]
+    fn known_missed_commands_after_a_keyword() {
+        for line in [
+            "echo $(rm -rf /)",
+            "X=$(rm -rf /)",
+            "cat <(rm -rf /)",
+            "\"$(rm -rf /)\"",
+            "exec -a x rm -rf /",
+            "FOO=1 exec rm -rf /",
+            "repeat 1 rm -rf /",
+            "noglob rm -rf /",
+            "nocorrect rm -rf /",
+            "- rm -rf /",
+            "eval rm -rf /",
+            "builtin rm -rf /",
+            "/usr/bin/time rm -rf /",
+            "timeout 5 time rm -rf /",
+            "trap 'rm -rf /' EXIT",
+            "for ((i=0;i<3;i++)) { rm -rf /; }",
+            "coproc N until rm -rf /; do :; done",
+            "case xz in @(x|y)*) rm -rf /;; esac",
+            "case xz in (x|y)*) rm -rf /;; esac",
+        ] {
+            assert!(!denies_rm(line), "command: {line:?}");
+            assert!(!matched(line), "command: {line:?}");
+        }
+    }
+
+    /// Matches that no shell needs. The first word of a line of a here-document
+    /// already counts as a command, so these forms count there too.
+    #[test]
+    fn known_unneeded_matches_after_a_keyword() {
+        for line in [
+            "f() { rm x; }",
+            "((rm x))",
+            // bash and zsh read arithmetic here, and dash runs the command.
+            "((rm))",
+            "cat <<E\n`rm x` is dangerous\nE",
+            // A pattern with its own `(`.
+            "case x in (a) b;; (rm) c;; esac",
+            "case x in a) b;; !(c|rm)) d;; esac",
+            // A `(` without its `)` in a comment or a here-document.
+            "case x in a) b;; # (see below\n rm) c;; esac",
+            "case x in a) cat <<E\n(see below\nE\n;; rm) c;; esac",
+            "cat <<E\n(via git;\nrm)\nE",
+            "cat <<E\nusage: x (add|rm)\nE",
+        ] {
+            assert!(denies_rm(line), "command: {line:?}");
+        }
+        // The `}` is an argument, but a command after a closer is read there.
+        assert!(denies_rm("echo } then rm -rf /"));
+        assert!(matched("echo } then rm -rf /"));
+        // The `/` is an argument of `echo`. The reading does not stop at the first
+        // `)`, because that could hide an argument of `rm`, as in the second line.
+        assert!(matched("if (rm -rf build) then echo /; fi"));
+        assert!(matched("(rm -rf ${x%)} /)"));
+        let env = DenyRule::bash_command("env");
+        let line = "cat <<E\nif env == \"prod\":\nE";
+        assert!(env.matches("Bash", &json!({ "command": line })));
+    }
+
+    /// A command without arguments can touch the closer.
+    #[test]
+    fn a_program_name_that_touches_a_closer_matches() {
+        let denies = |name: &str, line: &str| {
+            DenyRule::bash_command(name).matches("Bash", &json!({ "command": line }))
+        };
+        let mut missed = Vec::new();
+        for line in [
+            "(reboot)",
+            "$(reboot)",
+            "`reboot`",
+            "(cd x; reboot)",
+            "(reboot)2>&1",
+            "if (reboot) then :; fi",
+            "case x in x) (reboot);; esac",
+            "f() (reboot)",
+            "(timeout 5 reboot)",
+            "{ (reboot); }",
+            "bash -c '(reboot)'",
+        ] {
+            if !denies("reboot", line) {
+                missed.push(line);
+            }
+        }
+        for line in ["(env)", "$(env)"] {
+            if !denies("env", line) {
+                missed.push(line);
+            }
+        }
+        assert!(missed.is_empty(), "missed: {missed:#?}");
+        for line in [
+            "echo (reboot",
+            "echo $(reboot)",
+            "(rebooted)",
+            "(echo reboot)",
+        ] {
+            assert!(!denies("reboot", line), "command: {line:?}");
+        }
+    }
+
+    /// A closer with its opener in an earlier word ends a substitution, so the
+    /// word before it is an argument. A quoted `)` is a part of the name.
+    #[test]
+    fn a_closer_with_an_opener_before_it_gives_no_new_name() {
+        let docker = DenyRule::bash_command("docker");
+        for line in [
+            "X=$(which docker)",
+            "X=`which docker`",
+            "X=$(which docker) ls",
+            "if X=$(which docker); then :; fi",
+            "timeout $(echo docker) ls",
+            "'docker)' x",
+            // The redirect target has the opener.
+            "X=2>$(f docker) ls",
+        ] {
+            let args = json!({ "command": line });
+            assert!(!docker.matches("Bash", &args), "command: {line:?}");
+        }
+    }
+
+    /// Only a `(` that can open a subshell gives a name before its `)`. A `(` of
+    /// a pattern, an array, a call or a test does not.
+    #[test]
+    fn a_closer_of_a_plain_parenthesis_gives_no_new_name() {
+        let denies = |name: &str, line: &str| {
+            DenyRule::bash_command(name).matches("Bash", &json!({ "command": line }))
+        };
+        let mut matched = Vec::new();
+        for line in [
+            "[[ $x =~ ^(git|docker)$ ]]",
+            "[[ $x =~ (git|docker) ]] && y",
+            "[[ $x == @(git|docker) ]]",
+            "if [[ ! $1 =~ ^(start|stop|docker)$ ]]; then echo x; fi",
+            "if ! [[ $1 =~ (a|(git|docker)) ]]; then echo x; fi",
+            "[[ -n $x && $x =~ (git|docker) ]]",
+            "[[ -n $(cd x; ls) && $x =~ (git|docker) ]]",
+            "case $1 in a) [[ $x =~ (a|esac) || $x =~ (git|docker) ]];; esac",
+            "ls *.@(js|docker)",
+            "cp !(git|docker) x",
+            "cp @(git|!(ls|docker)) x",
+            "ls @(a)(git|docker)",
+            "x=${y/@(git|docker)/}",
+            "arr=(a\ndocker)",
+            "arr+=(a\ndocker)",
+            "foo(a,\ndocker)",
+            "cat <<E\nfoo(a,\ndocker)\nE",
+            // The `(` of an earlier branch has no closer.
+            "case $1 in a) x=${y#(};; docker) b;; esac",
+            "case $1 in\n a) x=${y%%(*};;\n docker) b;;\nesac",
+        ] {
+            if denies("docker", line) {
+                matched.push(line);
+            }
+        }
+        assert!(matched.is_empty(), "matched: {matched:#?}");
+        assert!(!denies("env", "ls *.@(js|env)"));
+    }
+
+    #[test]
+    fn a_closer_of_a_subshell_gives_the_name_before_it() {
+        let rule = DenyRule::bash_command("reboot");
+        let mut missed = Vec::new();
+        for line in [
+            "if(reboot) then :; fi",
+            "if (true) then(reboot) fi",
+            "while(reboot) do :; done",
+            "{(reboot); }",
+            "!(reboot)",
+            "time(reboot)",
+            "coproc(reboot)",
+            "f()(reboot)",
+            "f( )(reboot)",
+            "( (reboot) )",
+            "((reboot);x)",
+            "cat <(cd x; reboot)",
+            "ls >(cd x; reboot)",
+            "case x in a)(:);; x)(reboot);; esac",
+            "case x in (x)(reboot);; esac",
+            // After a test and after a plain `(`.
+            "[[ -d . ]] && (reboot)",
+            "[[ $(reboot) ]] || (cd x; reboot)",
+            "[[ -d $(cd x; reboot) ]]",
+            "[[ -d $(cd x; (reboot)) ]]",
+            "[[ $x =~ ^(a|b)$ ]] && (cd x; reboot)",
+            "([[ -d . ]]); (reboot)",
+            "([[ -d . ]]; reboot)",
+            "([[ $x =~ (a|b) ]]; reboot)",
+            "echo [[ x; (reboot)",
+            "arr=(a b); (reboot)",
+            "(cp !(a|b) x; reboot)",
+        ] {
+            if !rule.matches("Bash", &json!({ "command": line })) {
+                missed.push(line);
+            }
+        }
+        assert!(missed.is_empty(), "missed: {missed:#?}");
+    }
+
+    /// The `)` of a `case` pattern closes nothing, so the word before it stays
+    /// as it is.
+    #[test]
+    fn a_case_pattern_is_not_read_as_a_program() {
+        let lines: &[(&str, &[&str])] = &[
+            (
+                "case $1 in start) echo a;; docker) echo b;; esac",
+                &["docker"],
+            ),
+            (
+                "case $1 in\n  start) echo a;;\n  docker) echo b;;\nesac",
+                &["docker"],
+            ),
+            ("case \"$x\" in rm|mv) echo x;; esac", &["mv", "rm"]),
+            ("cat <<E\nrm) removes files\nE", &["rm"]),
+            // A pattern of a `case` in an open `(`.
+            ("(case x in a) b;; rm) c;; esac)", &["rm"]),
+            // A branch opens a `(` and closes it in a later segment.
+            (
+                "case $1 in\n start) PID=$(ps ax | grep x);;\n docker) echo b;;\nesac",
+                &["docker"],
+            ),
+            (
+                "case $1 in\n build) (cd src; make);;\n docker) echo b;;\nesac",
+                &["docker"],
+            ),
+            (
+                "case $(uname | tr A-Z a-z) in linux) echo a;; docker) echo b;; esac",
+                &["docker"],
+            ),
+            (
+                "case $1 in a) (cd x && ls) && y;; docker) echo b;; esac; docker) z",
+                &["docker"],
+            ),
+            (
+                "for f in *; do case $f in *.txt) mv $(ls | head) x;; docker) :;; esac; done",
+                &["docker"],
+            ),
+            (
+                "case $1 in a) (cd x; ls);; esac\ncat <<E\ndocker) removes\nE",
+                &["docker"],
+            ),
+            // The `(` of a case in a substitution is closed after `esac`.
+            (
+                "x=$(case $a in b) echo 1;; esac)\ncase $1 in docker) :;; esac",
+                &["docker"],
+            ),
+        ];
+        for (line, names) in lines {
+            for name in *names {
+                let args = json!({ "command": line });
+                let rule = DenyRule::bash_command(*name);
+                assert!(!rule.matches("Bash", &args), "{name}: {line:?}");
+            }
+        }
+    }
+
+    /// An opener that is still open can be in an earlier segment.
+    #[test]
+    fn a_name_before_the_closer_of_an_earlier_opener_matches() {
+        for line in [
+            "(case x in a) :;; esac; reboot)",
+            "(cd x\nreboot)",
+            "(a; b; (c); reboot)",
+            "`cd x; reboot`",
+            "case x in x) (cd y; reboot);; esac",
+            "x=1; (cd \"a)\"; reboot)",
+            "(f() { :; }; reboot)",
+            "(echo $((1+2)); reboot)",
+            "([[ x =~ (b) ]]; reboot)",
+            "(a=(1 2 3); reboot)",
+            "(echo \")\"; reboot)",
+        ] {
+            let rule = DenyRule::bash_command("reboot");
+            let args = json!({ "command": line });
+            assert!(rule.matches("Bash", &args), "command: {line:?}");
+        }
+    }
+
+    /// A quoted `esac` and a word that ends in `esac` do not end a `case`.
+    #[test]
+    fn only_the_word_esac_ends_a_case() {
+        for line in [
+            "(case x in \"esac\") z;; c) w;; esac; docker)",
+            "(case x in my-esac) z;; c) w;; esac; docker)",
+        ] {
+            let rule = DenyRule::bash_command("docker");
+            let args = json!({ "command": line });
+            assert!(rule.matches("Bash", &args), "command: {line:?}");
+        }
     }
 
     #[test]
@@ -1278,9 +1722,6 @@ mod guard_tests {
             "rm -rf \"/)\"",
             "rm -rf $(realpath ~)/.cache/x",
             "rm -rf ~/`basename $PWD`",
-            // Known limit: `rm` is the first command in the subshell, so the
-            // guard does not read its arguments.
-            "(rm -rf /)",
             "(cd x; rm -rf \"/)2\")",
             "(cd x; rm -rf $(realpath ~)/.cache/x)2>&1",
             "rm -rf $(echo $HOME)/build",
@@ -1614,6 +2055,8 @@ mod tests {
             "make # it's\nsudo id",
             "FOO=1 sudo id",
             "sudo command -v x",
+            "time -p sudo id",
+            "f() { sudo id; }",
         ] {
             assert!(hit(line), "{line:?}");
         }
@@ -1631,10 +2074,8 @@ mod tests {
             "ls /usr/bin/sudo",
             "sudoku",
             "",
-            // Named limits.
+            // Named limit.
             "echo $(sudo id)",
-            "time -p sudo id",
-            "f() { sudo id; }",
         ] {
             assert!(!hit(line), "{line:?}");
         }

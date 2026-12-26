@@ -139,9 +139,6 @@ impl BashTool<()> {
 
 impl<Ctx> BashTool<Ctx> {
     fn check_command_allowed(&self, command: &str) -> Result<(), ToolError> {
-        let resolved = paigasus_helikon_core::command_match::resolve_all(command);
-        let programs: Vec<&str> = resolved.iter().map(|c| c.program.as_str()).collect();
-
         // Deny if ANY wrapper or program of ANY sub-command is denied.
         let names = paigasus_helikon_core::command_match::command_names(command);
         if let Some(bad) = names
@@ -154,14 +151,26 @@ impl<Ctx> BashTool<Ctx> {
         }
         // With an allowlist, ALL sub-command programs must be allowed.
         if let Some(allow) = &self.allow_commands {
-            if let Some(bad) = programs.iter().find(|p| !allow.iter().any(|a| a == *p)) {
+            // The allow check must read the whole line. A form that the
+            // parser does not read could run a program that is not listed.
+            // `resolve_all` can also give the words after `echo }`, so only the
+            // programs of the allow check can permit or refuse a line.
+            let checked = paigasus_helikon_core::command_match::resolve_for_allow(command);
+            let is_checked = checked.is_some();
+            // For a line that the check refuses, `resolve_all` can give a
+            // program for a better reason.
+            let resolved = checked
+                .unwrap_or_else(|| paigasus_helikon_core::command_match::resolve_all(command));
+            if let Some(bad) = resolved
+                .iter()
+                .map(|c| &c.program)
+                .find(|p| !allow.contains(p))
+            {
                 return Err(ToolError::Denied {
                     reason: format!("command `{bad}` is not in the allow list"),
                 });
             }
-            // The allow check must read the whole line. A form that the
-            // parser does not read could run a program that is not listed.
-            if paigasus_helikon_core::command_match::resolve_for_allow(command).is_none() {
+            if !is_checked {
                 tracing::debug!(
                     target: "paigasus::tools::exec",
                     "the allow list refused a command line that it cannot read"

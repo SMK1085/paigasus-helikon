@@ -19,12 +19,11 @@
 mod shell_run;
 
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Instant;
 
 use paigasus_helikon_core::command_match::command_names;
-use shell_run::{find_on_path, run_all, run_line, run_path, shells, Shell, KILL};
+use shell_run::{bash_at_least, find_on_path, run_all, run_line, run_path, shells, Shell, KILL};
 
 /// What the host needs so that one shell at least must run the command of a
 /// form. With `ZSH`, zsh itself must run it. A form can run in more shells than
@@ -151,24 +150,6 @@ fn all_lines() -> Vec<(String, Option<[Needs; 2]>)> {
         lines.push((more.to_owned(), Some([need, Any])));
     }
     lines
-}
-
-/// Whether the first `bash` on the `PATH` has at least version `major.minor`.
-fn bash_at_least(tested: &[Shell], major: u32, minor: u32) -> bool {
-    let test = format!(
-        "(( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= {} ))",
-        major * 100 + minor
-    );
-    tested
-        .iter()
-        .find(|s| s.name == "bash")
-        .is_some_and(|bash| {
-            Command::new(&bash.argv[0])
-                .args(["-c", &test])
-                .stdin(Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success())
-        })
 }
 
 #[test]

@@ -285,6 +285,15 @@ async fn bash_deny_matches_compound_subcommand() {
         .await
         .unwrap_err();
     assert!(matches!(err, ToolError::Denied { .. }));
+    // after a keyword: the shell runs `rm` (SMA-1034).
+    let err = tool
+        .invoke(
+            &tool_ctx(),
+            serde_json::json!({ "command": "if true; then rm -rf .; fi" }),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ToolError::Denied { .. }));
     // benign compound is allowed and runs.
     let ok = tool
         .invoke(
@@ -294,6 +303,43 @@ async fn bash_deny_matches_compound_subcommand() {
         .await
         .unwrap();
     assert_eq!(ok.content["exit_code"], 0);
+}
+
+/// In `echo } then mv x`, the words after `echo` are arguments. The deny list
+/// also reads `mv` there, but the allow list must not refuse the line.
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_allow_list_does_not_read_a_command_after_a_closer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tool: BashTool =
+        BashTool::builder(HostBackend::builder(Sandbox::open(tmp.path()).unwrap()).build())
+            .allow_commands(["echo"])
+            .build();
+    let ok = tool
+        .invoke(
+            &tool_ctx(),
+            serde_json::json!({ "command": "echo } then mv x" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok.content["stdout"], "} then mv x\n");
+    for (command, reason) in [
+        ("echo a; ls", "command `ls` is not in the allow list"),
+        (
+            "if true; then ls; fi",
+            "command `if` is not in the allow list",
+        ),
+        ("echo $(echo a)", "the allow list cannot check"),
+    ] {
+        let err = tool
+            .invoke(&tool_ctx(), serde_json::json!({ "command": command }))
+            .await
+            .unwrap_err();
+        let ToolError::Denied { reason: got } = err else {
+            panic!("{command:?} gives {err:?}");
+        };
+        assert!(got.contains(reason), "{command:?} gives {got:?}");
+    }
 }
 
 #[cfg(unix)]

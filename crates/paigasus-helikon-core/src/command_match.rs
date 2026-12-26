@@ -8,6 +8,7 @@ use std::collections::HashSet;
 
 mod allow_rules;
 mod cmd_exe;
+mod command_position;
 mod exact_value;
 #[cfg(test)]
 mod linear_time;
@@ -23,6 +24,7 @@ mod wrapper_options;
 mod wrapper_walk;
 
 pub(crate) use cmd_exe::Platform;
+use command_position::{OpenCases, OpenItems};
 pub(crate) use privilege::runs_privilege_escalation;
 #[cfg(test)]
 pub(crate) use redirect_rewrite::HIDING;
@@ -387,6 +389,12 @@ fn c_payload(args: &[String]) -> Option<&str> {
 /// can be a program, as for `$(echo) x`, and most lines with a substitution give
 /// their commands twice.
 ///
+/// A segment can start with a shell keyword such as `if`, with `!`, `{`, `(`,
+/// `$(` or a backtick, with a `case` pattern or with a function head. Then it
+/// also gives the entries of the command after these words. So `if rm x` gives
+/// `if` and `rm`, `(rm x)` gives `(rm` and `rm`, and `f() { rm x; }` gives `f()`,
+/// `rm` and `}`. The function can thus read a segment more than once.
+///
 /// After a wrapper, a word can be an option value or the program. Then the
 /// segment gives one entry for each possible program, in source order. So
 /// `sudo -h host rm x` gives `sudo`, `host` and `rm`.
@@ -416,6 +424,8 @@ fn c_payload(args: &[String]) -> Option<&str> {
 /// group and the last entry of the other two groups have them too. Each other
 /// shell entry has, at most, its first `-c` word and the value of it. All other
 /// entries have no arguments and no redirects, also when the command has them.
+/// When a segment is read more than once, this applies to each reading
+/// separately.
 pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
     resolve_all_for_guard(command)
         .into_iter()
@@ -620,9 +630,10 @@ const NAME_READERS: &[&str] = &[
     "zregexparse",
 ];
 
-/// Programs and keywords that run or hide another command. The parser does not
-/// read the command after them. Each line with one of them is a hit. The list
-/// is checked against the wrappers too, because `command` is a wrapper.
+/// Programs and keywords that run or hide another command. For the allow check,
+/// each line with one of them is a hit. The list is checked against the wrappers
+/// too, because `command` is a wrapper. The deny rules read the command after
+/// the shell keywords, but not after the others, such as `eval`.
 ///
 /// `alias` and `hash` change the command that a later name runs. The zsh
 /// words `repeat`, `emulate`, `noglob`, `nocorrect` and `-` run the command
@@ -705,7 +716,12 @@ fn resolve_for_allow_at(
     // continuation removed. bash removes a continuation before it splits words.
     let joined = text.replace("\\\n", "");
     let texts = [text, joined.as_str()];
-    let cmds = resolve_all(text);
+    // As `resolve_all`, without the commands after a keyword or an opener. The
+    // other rules refuse those lines, and more entries would refuse more.
+    let cmds: Vec<ResolvedCommand> = resolve_texts(text, Texts::Segments)
+        .into_iter()
+        .filter_map(GuardCommand::into_public)
+        .collect();
     // Each text rule reads the whole text, so it runs once for the line, not
     // once for each entry. A shell entry can keep only its `-c` word and
     // value, so the script check also reads the words of the text. The outer
@@ -757,7 +773,7 @@ fn resolve_for_allow_at(
             }
         }
     }
-    if command_names(text)
+    if parsed_names(text)
         .iter()
         .any(|n| cmd_exe::hides_a_command(n, platform))
     {
@@ -964,6 +980,11 @@ pub(crate) struct GuardCommand {
     pub(crate) enclosed_arg: Option<String>,
     /// The wrappers that the parser removed before the program, in source order.
     pub(crate) wrappers: Vec<String>,
+    /// For [`command_names`] only: the [`Word::closer_at`] of the program, when
+    /// that closer also closes an opener of the line. `None` when the program is
+    /// a part of a word. A wrapper needs no such field, because it is equal to
+    /// an entry of [`WRAPPERS`] and so has no closer.
+    program_closer_at: Option<usize>,
     /// More argument candidates for the guards only, in the form of
     /// `arg_candidates`. They are not in `command.args`. The first `rm`, `tee`
     /// or `dd` reading of a segment gets the parts of each later split value
@@ -1012,10 +1033,68 @@ struct SegmentReading<'t> {
 /// program of [`resolve_all`], and it can contain a name more than once. Each
 /// removed wrapper comes before the first program after it. A removed wrapper
 /// with no program after it comes only as a program. Use it for deny checks
-/// only. For an allow check, use [`resolve_all`].
+/// only. For an allow check, use [`resolve_for_allow`].
+///
+/// The list also has the programs after a keyword, an opener, a `case` pattern
+/// or a function head, as [`resolve_all`] describes. It can also have names that
+/// [`resolve_all`] does not have. A command without arguments can touch the
+/// closer, as in `(reboot)`, `$(env)` and `(cd x; reboot)`. Then the list also
+/// has the name without the closer, here `reboot` or `env`. In
+/// `X=$(which docker)`, `docker)` is an argument of `which`, so the list does not
+/// have `docker`. It also does not have `docker` for the `case` pattern
+/// `docker)`, or when the closer does not end a subshell or a substitution, as
+/// in `[[ $x =~ ^(git|docker)$ ]]` and `cp !(git|docker) x`.
 pub fn command_names(command: &str) -> Vec<String> {
     let mut names = Vec::new();
     for mut g in resolve_all_for_guard(command) {
+        names.append(&mut g.wrappers);
+        let ends_at_closer = g.program_closer_at.is_some();
+        if let Some(command) = g.into_public() {
+            let before = ends_at_closer
+                .then(|| before_closer(&command.program))
+                .flatten()
+                .map(str::to_owned);
+            names.push(command.program);
+            names.extend(before);
+        }
+    }
+    names
+}
+
+/// The text before the first `)` or backtick of `name`, when it is not empty. A
+/// command without arguments can touch the closer, as in `(reboot)`.
+fn before_closer(name: &str) -> Option<&str> {
+    let end = name.find([')', '`'])?;
+    (end > 0).then(|| &name[..end])
+}
+
+/// Set [`Word::closer_at`]. `words` must include the redirect targets, because
+/// they can have an opener, as in `$(f x)`. One pass, so the work is linear.
+fn mark_names_that_end_at_a_closer(words: &mut [Word]) {
+    let mut depth = 0usize;
+    let mut in_ticks = false;
+    for word in words {
+        let closer = word.text.find([')', '`']);
+        let is_open = depth > 0 || in_ticks;
+        word.closer_at = closer
+            .filter(|_| !is_open)
+            .and_then(|c| word.marks.iter().position(|&m| m == c))
+            .map(|k| word.mark_offsets[k]);
+        for &mark in &word.marks {
+            match word.text.as_bytes()[mark] {
+                b'(' => depth += 1,
+                b')' => depth = depth.saturating_sub(1),
+                _ => in_ticks = !in_ticks,
+            }
+        }
+    }
+}
+
+/// The names of [`command_names`] without the texts before a closer. The allow
+/// check uses these, because more names there would refuse more lines.
+fn parsed_names(command: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for mut g in resolve_texts(command, Texts::Segments) {
         names.append(&mut g.wrappers);
         names.extend(g.into_public().map(|c| c.program));
     }
@@ -1042,8 +1121,28 @@ impl GuardCommand {
 
 /// Like [`resolve_all`]. Also gives the argument candidates for each command.
 pub(crate) fn resolve_all_for_guard(command: &str) -> Vec<GuardCommand> {
+    resolve_texts(command, Texts::Commands)
+}
+
+/// The texts of a line that are read as commands.
+#[derive(Clone, Copy, PartialEq)]
+enum Texts {
+    /// Each segment, for the allow check.
+    Segments,
+    /// Each segment, and the commands after a keyword, an opener, a `case`
+    /// pattern or a function head in it, for all other readers.
+    Commands,
+}
+
+fn resolve_texts(command: &str, texts: Texts) -> Vec<GuardCommand> {
+    #[cfg(test)]
+    let texts = if command_position::is_off() {
+        Texts::Segments
+    } else {
+        texts
+    };
     let mut out = Vec::new();
-    resolve_into(command, 0, &mut out);
+    resolve_into(command, 0, texts, &mut out);
     out
 }
 
@@ -1259,29 +1358,66 @@ fn before_program<'t>(text: &'t str, read: &SegmentParts) -> (Vec<&'t str>, usiz
     (words.map(|w| &text[w.start..w.end]).collect(), program_end)
 }
 
-fn resolve_into(command: &str, depth: usize, out: &mut Vec<GuardCommand>) {
+fn resolve_into(command: &str, depth: usize, texts: Texts, out: &mut Vec<GuardCommand>) {
     // The `bash -c` texts that this call followed. Many readings and many
     // segments can give the same text.
     let mut followed = HashSet::new();
     for text in readings(command) {
-        resolve_joined(&text, depth, &mut followed, out);
+        resolve_joined(&text, depth, texts, &mut followed, out);
     }
 }
 
 fn resolve_joined(
     command: &str,
     depth: usize,
+    texts: Texts,
     followed: &mut HashSet<String>,
     out: &mut Vec<GuardCommand>,
 ) {
+    let mut cases = OpenCases::default();
+    let mut open = OpenItems::default();
     for seg in split_operators(command) {
-        for cmd in resolve_segment(seg) {
-            push_command(cmd, depth, followed, out);
+        if texts == Texts::Segments {
+            resolve_text(seg, seg, &[], depth, texts, followed, out);
+            continue;
         }
-        if seg.contains("&>") {
-            resolve_dash_parts(seg, depth, followed, out);
+        // The entries of the segment itself always stay. Then come the commands
+        // after a keyword, an opener, a `case` pattern or a function head.
+        let commands = cases.commands(seg);
+        let closers = open.follow(&cases.advance(seg));
+        for text in std::iter::once(seg).chain(commands) {
+            resolve_text(seg, text, &closers, depth, texts, followed, out);
         }
     }
+}
+
+/// Add the commands of `text`, which is `segment` or the part of it after such
+/// words. `closers` are the places in `segment` that close an opener.
+fn resolve_text(
+    segment: &str,
+    text: &str,
+    closers: &[usize],
+    depth: usize,
+    texts: Texts,
+    followed: &mut HashSet<String>,
+    out: &mut Vec<GuardCommand>,
+) {
+    for mut cmd in resolve_segment(text) {
+        keep_closer_of_the_line(&mut cmd, segment, text, closers);
+        push_command(cmd, depth, texts, followed, out);
+    }
+    if text.contains("&>") {
+        resolve_dash_parts(segment, text, closers, depth, texts, followed, out);
+    }
+}
+
+/// Keep [`GuardCommand::program_closer_at`] only when it is one of `closers`.
+/// `cmd` is a command of `text`, which is a part of `segment`.
+fn keep_closer_of_the_line(cmd: &mut GuardCommand, segment: &str, text: &str, closers: &[usize]) {
+    let start = text.as_ptr() as usize - segment.as_ptr() as usize;
+    cmd.program_closer_at = cmd
+        .program_closer_at
+        .filter(|&at| closers.binary_search(&(start + at)).is_ok());
 }
 
 /// Add `cmd`, and then the commands of its command texts: first the `bash -c`
@@ -1290,10 +1426,11 @@ fn resolve_joined(
 fn push_command(
     mut cmd: GuardCommand,
     depth: usize,
+    texts: Texts,
     followed: &mut HashSet<String>,
     out: &mut Vec<GuardCommand>,
 ) {
-    let texts = std::mem::take(&mut cmd.shell_texts);
+    let shell_texts = std::mem::take(&mut cmd.shell_texts);
     if depth == MAX_REENTRY_DEPTH {
         out.push(cmd);
         return;
@@ -1302,34 +1439,39 @@ fn push_command(
         .filter(|p| !followed.contains(*p))
         .map(str::to_owned);
     out.push(cmd);
-    for text in payload.into_iter().chain(texts) {
+    for text in payload.into_iter().chain(shell_texts) {
         if !followed.contains(&text) {
-            resolve_into(&text, depth + 1, out);
+            resolve_into(&text, depth + 1, texts, out);
             followed.insert(text);
         }
     }
 }
 
-/// Add the commands that only dash runs in `segment`: the ones after each `&>`,
+/// Add the commands that only dash runs in `dashed`, which is `segment` or a
+/// part of it, as for [`resolve_text`]: the ones after each `&>`,
 /// and the part before the first `&>` when it has only a wrapper. For
 /// `sudo -u root &>f echo x`, the bash reading gives only `echo`. In all other
 /// cases the bash reading has the first part. It always has the redirects. For
 /// the first part, each entry with a wrapper as the program is added.
 fn resolve_dash_parts(
     segment: &str,
+    dashed: &str,
+    closers: &[usize],
     depth: usize,
+    texts: Texts,
     followed: &mut HashSet<String>,
     out: &mut Vec<GuardCommand>,
 ) {
-    for (is_first, text) in dash_texts(segment) {
-        for cmd in resolve_segment(text) {
+    for (is_first, text) in dash_texts(dashed) {
+        for mut cmd in resolve_segment(text) {
+            keep_closer_of_the_line(&mut cmd, segment, text, closers);
             let is_new = if is_first {
                 is_wrapper(&cmd.command.program)
             } else {
                 cmd.has_program()
             };
             if is_new {
-                push_command(cmd, depth, followed, out);
+                push_command(cmd, depth, texts, followed, out);
             }
         }
     }
@@ -1491,6 +1633,7 @@ struct SegmentParts {
 /// Read one segment. `names` tells which words are a wrapper or a shell.
 fn read_segment(segment: &str, names: Names) -> SegmentParts {
     let (mut words, redirects) = tokenize(segment);
+    mark_names_that_end_at_a_closer(&mut words);
     let enclosed_arg = text_before_enclosing_closer(&words);
     let is_markup = looks_like_markup(segment, &words);
     // The walk uses the empty words as option values. An empty word is never
@@ -1520,6 +1663,7 @@ fn read_segment(segment: &str, names: Names) -> SegmentParts {
             arg_candidates: Vec::new(),
             enclosed_arg: None,
             wrappers: Vec::new(),
+            program_closer_at: None,
             extra_candidates: Vec::new(),
             shell_texts: Vec::new(),
             word: None,
@@ -1551,6 +1695,7 @@ fn read_segment(segment: &str, names: Names) -> SegmentParts {
                 .collect(),
             enclosed_arg,
             wrappers: Vec::new(),
+            program_closer_at: words[first].closer_at,
             extra_candidates: Vec::new(),
             shell_texts,
             word: Some(first),
@@ -1760,6 +1905,7 @@ fn wrapper_entries(
         let (args, arg_candidates) = args.into_iter().unzip();
         // A program that is a part of a word is not equal to the word.
         let is_word = texts[r.at] == r.program;
+        let program_closer_at = words[r.at].closer_at.filter(|_| is_word);
         out.push(GuardCommand {
             command: ResolvedCommand {
                 program: r.program,
@@ -1777,6 +1923,7 @@ fn wrapper_entries(
                 None
             },
             wrappers,
+            program_closer_at,
             extra_candidates,
             shell_texts: r.shell_texts,
             word: is_word.then_some(r.at),
@@ -1929,6 +2076,11 @@ struct Word {
     end: usize,
     mark_offsets: Vec<usize>,
     is_redirect_target: bool,
+    /// The place in the segment of the first `)` or backtick of `text`, when it
+    /// has no quotes and no opener in an earlier word of the segment is open.
+    /// Then it can be joined to a command name. See
+    /// [`mark_names_that_end_at_a_closer`].
+    closer_at: Option<usize>,
 }
 
 impl Word {
@@ -1944,6 +2096,7 @@ impl Word {
             start: self.start,
             end: self.end,
             is_redirect_target: self.is_redirect_target,
+            closer_at: self.closer_at.filter(|_| is_same),
         }
     }
 }
@@ -2200,6 +2353,7 @@ fn read_word_marked(s: &str, start: usize) -> Word {
         end: i,
         mark_offsets,
         is_redirect_target: false,
+        closer_at: None,
     }
 }
 
@@ -2215,6 +2369,29 @@ mod resolve_tests {
 
     fn prog(seg: &str) -> String {
         resolve_command(seg).unwrap().program
+    }
+
+    /// The allow check reads the segments only. So a word that only looks like
+    /// a keyword after a closer changes nothing.
+    #[test]
+    fn the_allow_check_does_not_read_a_command_after_a_keyword() {
+        for (line, program) in [
+            ("echo } do for x", "echo"),
+            ("echo ]] do read x", "echo"),
+            ("echo ok } else eval x", "echo"),
+            ("echo } then rm x", "echo"),
+            ("rg ]] then src", "rg"),
+            ("grep -n } do x.sh", "grep"),
+            ("x) do for for2>&1", "x)"),
+        ] {
+            let got = sh_allow(line).unwrap_or_else(|| panic!("refused: {line:?}"));
+            let programs: Vec<&str> = got.iter().map(|c| c.program.as_str()).collect();
+            assert_eq!(programs, [program], "command: {line:?}");
+            let nested = sh_allow(&format!("bash -c '{line}'")).unwrap();
+            let programs: Vec<&str> = nested.iter().map(|c| c.program.as_str()).collect();
+            assert_eq!(programs, ["bash", program], "command: {line:?}");
+        }
+        assert!(sh_allow("if true; then rm x; fi").is_none());
     }
 
     #[test]
@@ -3106,7 +3283,7 @@ mod resolve_tests {
             .map(|c| c.program)
             .collect();
         // The last two are of the rewritten text.
-        assert_eq!(programs, vec!["$(ls", "rm", "_", "rm"]);
+        assert_eq!(programs, vec!["$(ls", "ls", "rm", "_", "rm"]);
     }
 
     #[test]
@@ -3993,6 +4170,51 @@ mod resolve_all_tests {
     fn recurses_into_shell_c() {
         assert!(programs("bash -c 'rm -rf /'").contains(&"rm".to_string()));
         assert!(programs("sh -c \"echo hi && rm x\"").contains(&"rm".to_string()));
+    }
+
+    /// Only the deny checks read the text before a closer of a name.
+    #[test]
+    fn a_closer_in_a_name_changes_only_the_deny_names() {
+        let names = command_names("(reboot)");
+        assert_eq!(names, ["(reboot)", "(reboot", "reboot)", "reboot"]);
+        assert!(resolve_for_allow("(reboot)").is_none());
+        assert_eq!(resolve_all("tee a)")[0].args, ["a)"]);
+        // The allow check reads the names without the new ones.
+        // On Windows, the check refuses each line with a `"`.
+        assert!(resolve_for_allow_on("\"exec)\" x", Platform::Other).is_some());
+        // A quoted `)` is a part of the name.
+        assert_eq!(command_names("'docker)' x"), ["docker)"]);
+    }
+
+    #[test]
+    fn command_names_stay_linear_with_many_closers() {
+        super::linear_time::assert_linear(
+            16_000,
+            |n| vec![format!("a{}", ")".repeat(n)), "a) x;".repeat(n / 4)],
+            command_names,
+        );
+        // Each item of the stack of openers and cases.
+        let repeated = [
+            "(",
+            "`",
+            "case x in ",
+            "(case x in ",
+            "esac ",
+            "x(",
+            "[[ ",
+            "[[ x(",
+            "[[ $(",
+            "]] ",
+        ];
+        super::linear_time::assert_linear(
+            16_000,
+            |n| {
+                let line = |text: &str| format!("{} a)", text.repeat(n / text.len()));
+                let lines = |text: &str| [line(text), line(&format!("{text};"))];
+                repeated.iter().flat_map(|text| lines(text)).collect()
+            },
+            command_names,
+        );
     }
 
     #[test]

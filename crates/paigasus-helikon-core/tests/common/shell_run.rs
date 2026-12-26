@@ -72,6 +72,24 @@ pub fn shells(names: &[&'static str]) -> Vec<Shell> {
     found
 }
 
+/// Whether the first `bash` on the `PATH` has at least version `major.minor`.
+pub fn bash_at_least(tested: &[Shell], major: u32, minor: u32) -> bool {
+    let test = format!(
+        "(( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= {} ))",
+        major * 100 + minor
+    );
+    tested
+        .iter()
+        .find(|s| s.name == "bash")
+        .is_some_and(|bash| {
+            Command::new(&bash.argv[0])
+                .args(["-c", &test])
+                .stdin(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        })
+}
+
 /// The `PATH` for each run: the directories of the shells that the host has,
 /// without duplicates, and then `/usr/bin:/bin`. A seeded line such as
 /// `zsh -c '...'` must find the nested shell.
