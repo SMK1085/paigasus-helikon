@@ -187,8 +187,9 @@ of the closer is not in an earlier word of the same text. In `X=$(which docker)`
 `which`, so a deny rule for `docker` must not newly match. Also, an opener must be open before the name in the full
 text. In `case $1 in start) a;; docker) b;; esac` and in a here-document line `rm) removes files`, the `)` closes
 nothing, so there is no additional name. `resolve_joined` counts the open openers over the segments. In an open `case`,
-a `)` without an opener in its segment does not lower the count, because it can end a pattern. So the count can only be
-too high. The allow check also reads the names of the parser, for its
+a `)` without an opener after the word `case` does not lower the count, because it can end a pattern. The word `esac` ends
+this state. A `)` in a comment or a here-document line can make the count too low. Then the additional name is missing, as
+today. The allow check also reads the names of the parser, for its
 own lists. It uses a private function without these additional names, so its results do not change. `resolve_all`
 does not change. The privilege guard already reads such a name.
 
