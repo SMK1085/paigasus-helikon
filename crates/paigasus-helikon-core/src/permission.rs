@@ -116,9 +116,12 @@ impl DenyRule {
     /// command, because dash runs it. So a rule for `rm` matches `which &>file rm`.
     /// After a wrapper, a word can be an option value or the program. Then the
     /// rule matches if one possible program matches, so a rule for `rm` matches
-    /// `sudo -h host rm x`. The rule does not see a program in a command
-    /// substitution, such as `echo $(env)`. It does not read the syntax of
-    /// `cmd.exe`, so a rule for `del` does not match `echo ' & del x & '`. It
+    /// `sudo -h host rm x`. The rule also reads the command after a shell keyword,
+    /// `!`, `{`, `(`, `$(`, a backtick, a `case` pattern and a function head, so a
+    /// rule for `rm` matches `if rm x; then :; fi`, `(rm x)` and `f() { rm x; }`.
+    /// A rule for `env` matches `$(env)`. The rule does not see the first program
+    /// of a substitution that is not at the start of a command, as in `echo $(env)`
+    /// or `X=$(env)`. It does not read the syntax of `cmd.exe`, so a rule for `del` does not match `echo ' & del x & '`. It
     /// compares the exact name, so a rule for `rm` does not match `/bin/rm`. It
     /// also misses a command in some shell forms, such as `$(echo) rm x`,
     /// `$SUDO rm x` with an empty variable, `a[1 & 1]=x rm x` and
@@ -126,7 +129,9 @@ impl DenyRule {
     /// book has more of them. The rule can match without need: a rule for `rm`
     /// matches `env $(which docker) rm x` and `env $VARS rm x`, because the
     /// substitution or the variable can give an assignment. It also matches
-    /// `<&1 >&-echo rm x`, for which bash runs only `echo`. Only matches the
+    /// `<&1 >&-echo rm x`, for which bash runs only `echo`. It also matches the
+    /// body of a function that nobody calls, `((rm))`, `echo } then rm x` and a
+    /// here-document line that starts with one of these forms. Only matches the
     /// `Bash` tool.
     pub fn bash_command(program: impl Into<String>) -> Self {
         Self {
@@ -437,6 +442,10 @@ impl GuardRule {
 
     /// The always-on destructive guard set: `rm -rf /`, `rm -rf ~`, and
     /// protected-path writes. All default to [`GuardAction::Ask`].
+    ///
+    /// The guards read the command after the same words as
+    /// [`DenyRule::bash_command`], so they also match `if true; then rm -rf /; fi`
+    /// and `$(rm -rf /)`.
     pub fn destructive_defaults() -> Vec<GuardRule> {
         vec![
             GuardRule {
@@ -468,21 +477,24 @@ impl GuardRule {
     /// program file, so it matches `sudo.exe id`, `bash.exe -c 'sudo id'` and
     /// `C:\Windows\System32\sudo.exe id`. It reads the command after a
     /// wrapper (`timeout 5 sudo id`), in a shell command text (`bash -lc 'sudo
-    /// id'`), after the descriptor of a `<&` (`<&0 sudo id`), and after `(`, `{`,
-    /// `!`, `time`, `if`, `then`, `elif`, `else`, `while`, `until`, `do` and
-    /// `exec`. It does not match `command -v sudo`, which only looks for the
-    /// program.
+    /// id'`), after the descriptor of a `<&` (`<&0 sudo id`), and after `(`, `$(`,
+    /// a backtick, `{`, `!`, `if`, `then`, `elif`, `else`, `while`, `until`, `do`,
+    /// `exec`, `time` (also with `-p` and `--`), `coproc`, a `case` pattern and a
+    /// function head. So it matches `$(sudo id)`, `case x in x) sudo id;; esac`
+    /// and `f() { sudo id; }`. It does not match `command -v sudo`, which only
+    /// looks for the program.
     ///
     /// The guard is not a sandbox. It does not read these forms:
     ///
-    /// - a command substitution (`$(sudo id)`), a `case` branch or a function body;
+    /// - the first command of a substitution that is not at the start of a command,
+    ///   or that is in double quotes (`echo $(sudo id)`, `X=$(sudo id)`, `"$(sudo id)"`);
     /// - `exec` with an option (`exec -a x sudo id`, `exec -c sudo id`);
     /// - `exec` or `time` after an assignment, a redirect or a wrapper
     ///   (`FOO=1 exec sudo id`, `>f exec sudo id`);
-    /// - `time` with an option or as a path (`time -p sudo id`,
-    ///   `time -- sudo id`, `/usr/bin/time sudo id`);
-    /// - a command after `coproc`, `eval`, `builtin`, `xargs` or `find -exec`
+    /// - `time` as a path (`/usr/bin/time sudo id`);
+    /// - a command after `eval`, `builtin`, `xargs` or `find -exec`
     ///   (`builtin command sudo id`);
+    /// - a command after a word of zsh only (`noglob sudo id`);
     /// - a command after a substitution or a variable that gives nothing or that
     ///   gives options (`$(echo) sudo id`, `$X sudo id`, `nice $(echo -5) sudo id`).
     ///   After `env` (`env $(cat .env) sudo id`, `env $VARS sudo id`), and in the
@@ -491,9 +503,8 @@ impl GuardRule {
     ///   command when the substitution gives an option that takes the next word as
     ///   its value (`env $(echo -u) FOO sudo id`), or when other text is joined to
     ///   the substitution or the variable after `env` (`env $(echo A=)b sudo id`);
-    /// - a command after a substitution that has a here-document, a `case` pattern
-    ///   without its `(`, or a shift in `((…))`
-    ///   (`<$(case a in a) echo f;; esac) sudo id`);
+    /// - a command after a substitution that has a here-document or a shift in
+    ///   `((…))` (`X=$( ((y = 1 << 2)); echo b) sudo id`);
     /// - a command after a subscript with an operator (`a[1 & 1]=x sudo id`), or
     ///   after a `\'` in a `$'…'` string (`echo $'a\'b'; sudo id`);
     /// - on Windows, a command after quotes that `cmd.exe` reads in another way
@@ -502,8 +513,9 @@ impl GuardRule {
     /// - a program with another name, such as `sudoedit`.
     ///
     /// It can ask without need, for example for `echo <&0 sudo`, for
-    /// `env $(which docker) sudo id` or for a here-document line that starts with
-    /// `sudo`. On Windows, it also asks for `bash.exe -c 'C:\sudo.exe id'`.
+    /// `env $(which docker) sudo id`, for `case $x in sudo|su) echo a;; esac` or
+    /// for a here-document line that starts with `sudo`. On Windows, it also asks for
+    /// `bash.exe -c 'C:\sudo.exe id'`.
     ///
     /// [`RunContext`] runs this guard after the destructive guards. Without an
     /// [`ApprovalHandler`], the call is denied, also in

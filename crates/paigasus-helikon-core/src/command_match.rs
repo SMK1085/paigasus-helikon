@@ -389,6 +389,12 @@ fn c_payload(args: &[String]) -> Option<&str> {
 /// can be a program, as for `$(echo) x`, and most lines with a substitution give
 /// their commands twice.
 ///
+/// A segment can start with a shell keyword such as `if`, with `!`, `{`, `(`,
+/// `$(` or a backtick, with a `case` pattern or with a function head. Then it
+/// also gives the entries of the command after these words. So `if rm x` gives
+/// `if` and `rm`, `(rm x)` gives `(rm` and `rm`, and `f() { rm x; }` gives `f()`,
+/// `rm` and `}`. The function can thus read a segment more than once.
+///
 /// After a wrapper, a word can be an option value or the program. Then the
 /// segment gives one entry for each possible program, in source order. So
 /// `sudo -h host rm x` gives `sudo`, `host` and `rm`.
@@ -418,6 +424,8 @@ fn c_payload(args: &[String]) -> Option<&str> {
 /// group and the last entry of the other two groups have them too. Each other
 /// shell entry has, at most, its first `-c` word and the value of it. All other
 /// entries have no arguments and no redirects, also when the command has them.
+/// When a segment is read more than once, this applies to each reading
+/// separately.
 pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
     resolve_all_for_guard(command)
         .into_iter()
@@ -1026,6 +1034,15 @@ struct SegmentReading<'t> {
 /// removed wrapper comes before the first program after it. A removed wrapper
 /// with no program after it comes only as a program. Use it for deny checks
 /// only. For an allow check, use [`resolve_all`].
+///
+/// The list also has the programs after a keyword, an opener, a `case` pattern
+/// or a function head, as [`resolve_all`] describes. It can also have names that
+/// [`resolve_all`] does not have. A command without arguments can touch the
+/// closer, as in `(reboot)`, `$(env)` and `(cd x; reboot)`. Then the list also
+/// has the name without the closer, here `reboot` or `env`. In
+/// `X=$(which docker)`, `docker)` is an argument of `which`, so the list does not
+/// have `docker`. It also does not have `docker` for the `case` pattern
+/// `docker)`.
 pub fn command_names(command: &str) -> Vec<String> {
     let mut names = Vec::new();
     for mut g in resolve_all_for_guard(command) {
