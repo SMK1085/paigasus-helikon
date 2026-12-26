@@ -339,6 +339,14 @@ fn the_dash_word_text_only_adds() {
 
 #[test]
 fn the_command_position_only_adds() {
+    // The switch must turn off the new step for the privilege guard and for the
+    // names. Otherwise the comparison below compares the new state with itself.
+    let escalates = || runs_privilege_escalation("case x in x) sudo id;; esac");
+    assert!(escalates());
+    assert!(!without_command_position(escalates));
+    let has_rm = || command_names("if true; then rm x; fi").contains(&"rm".to_owned());
+    assert!(has_rm());
+    assert!(!without_command_position(has_rm));
     let counts = compare(&COMMAND_POSITION, |line, results| {
         // The allow check does not read the new texts. Compare the full entries.
         let allow = || resolve_for_allow_on(line, Platform::Other);
@@ -346,6 +354,8 @@ fn the_command_position_only_adds() {
         Old {
             results: without_command_position(results),
             without_change: None,
+            // The allow check reads the old texts in both states today, so this
+            // guards against a later change.
             fault: (!same).then_some("the result of the allow check changed"),
         }
     });

@@ -285,6 +285,15 @@ async fn bash_deny_matches_compound_subcommand() {
         .await
         .unwrap_err();
     assert!(matches!(err, ToolError::Denied { .. }));
+    // after a keyword: the shell runs `rm` (SMA-1034).
+    let err = tool
+        .invoke(
+            &tool_ctx(),
+            serde_json::json!({ "command": "if true; then rm -rf .; fi" }),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ToolError::Denied { .. }));
     // benign compound is allowed and runs.
     let ok = tool
         .invoke(
