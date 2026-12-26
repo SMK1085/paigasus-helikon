@@ -171,7 +171,8 @@ as today. Then it adds the entries of each text of `commands` in the same way, w
 `resolve_dash_parts`. The entries of the segment itself always stay.
 
 The allow check does not read the texts of `commands`. It reads the entries as before, through a private option of the
-same functions. So its result is the same as today for each line by construction. The review of the implementation
+same functions. So its result is the same as today for each line by construction. The allow list of `BashTool` compares
+the programs of `resolve_for_allow`, and not those of `resolve_all`, so it does not change either. The review of the implementation
 showed why this is necessary: bash runs `echo } do for x` as a plain `echo`, and with the new entries the check refused
 that line.
 
@@ -185,16 +186,34 @@ So `if true; then rm -rf /; fi` gives `if`, `true`, `then`, `rm`, `fi`. The clos
 the text before the first `)` or backtick of such a name, directly after the name. It does this only when the opener
 of the closer is not in an earlier word of the same text. In `X=$(which docker)`, the `docker)` is an argument of
 `which`, so a deny rule for `docker` must not newly match. Also, the closer must close
-an opener in the full text. `resolve_joined` keeps a stack over the segments. An unquoted `(` or an opening backtick
-goes on it, and so does the word `case` where a command can start. A `)` takes a `(` away only when the `(` is on the top.
+an opener in the full text that can open a subshell or a substitution. `resolve_joined` keeps a stack over the
+segments. An unquoted `(` or an opening backtick goes on it, and so does the word `case` where a command can start.
+A `)` takes a `(` away only when the `(` is on the top.
 When a `case` is on the top, the `)` ends a pattern and changes nothing. An `esac` takes away its `case` and all above it.
-A name gets the additional name only when its closer takes an opener away. So `docker)` gives no `docker` in
+A name gets the additional name only when its closer takes such an opener away. So `docker)` gives no `docker` in
 `case $1 in start) (a; b);; docker) c;; esac`, and in a here-document line `docker) removes files`. After a wrong `case` or
 `esac` in a comment or a here-document, the additional name can be missing, as today. The same occurs when an
 `esac` is not at the start of a segment (`(case x in x) (:) esac; reboot)`), and for an argument `case` after a word such as
 `do` (`(echo do case; reboot)`). The allow check also reads the names of the parser, for its
 own lists. It uses a private function without these additional names, so its results do not change. `resolve_all`
 does not change. The privilege guard already reads such a name.
+
+**Only some `(` can open a subshell.** These can:
+
+- a `(` at the start of a word, as in `(reboot)`, `( (reboot) )` and `case x in x)(reboot);; esac`;
+- a `(` directly after `$`, `<` or `>`;
+- a `(` directly after a keyword or `!` that is itself a word at command position, as in `if(reboot)` and `!(reboot)`.
+  The `!(` in the argument of `cp !(git|docker) x`, and in the plain `(` of `@(a|!(b|docker))`, is not one;
+- a `(` after a function head, as in `f()(reboot)`.
+
+Each other `(` is a plain item on the stack, as in `@(git|docker)`, `x=(a b)`, `foo(a)` and `${y#(}`. Its `)` takes it
+away and gives no name. A `(` directly after the `)` of a plain item is plain too, as in `@(a)(b|docker)`. Without this
+rule, a deny rule for `docker` matches usual lines such as `[[ $x =~ ^(git|docker)$ ]]`, and no shell runs `docker` there.
+
+A `[[` at command position also goes on the stack, up to the word `]]`, which takes it away with all above it. In it, each
+`(` is plain, except directly after `$`, `<` or `>`. In the substitution that such a `(` opens, the first rules apply again.
+The words `case` and `esac` change nothing in a test, because `[[ $x =~ (a|esac) ]]` has them as text. After a `[[`
+without its `]]`, as in a here-document line, the additional name can be missing, as today.
 
 ### The privilege guard (`privilege.rs`)
 
@@ -209,7 +228,9 @@ is not sensible that a deny rule finds the command of a `case` branch and the pr
   each of them, before and after.
 - Without need, a rule can match: the text after an argument `}` or `]]` and a keyword (`echo } then rm x`), a `case`
   pattern with its `(` (`case x in (a) b;; (rm) c;; esac`), because a branch can also have a subshell `(rm)`, the body of a function that nobody calls, `((rm))`, the text after a `)` in
-  an open `case`, and a line of a here-document that starts with one of these forms. Examples are
+  an open `case`, a `case` pattern after an unbalanced `(` in a comment or a here-document line of an earlier branch,
+  a pattern `!(a|rm))` of a later branch, a wrapped here-document line such as `(via git;` newline `docker)`, and a line of
+  a here-document that starts with one of these forms. Examples are
   `` `rm -rf /` is dangerous `` and the Python line `if env == "prod":` with a deny rule for `env`. The first word
   of such a line already counts as a command today, as in `env = 1`.
 
@@ -225,16 +246,18 @@ The book and the rustdoc name them.
   (`FOO=1 exec rm x`).
 - The forms of zsh only: `repeat 1 rm x`, `noglob rm x`, `nocorrect rm x`, `- rm x`,
   `for i (1) rm x`, `{ … } always { rm x }`.
-- `eval`, `builtin`, `xargs` and `find -exec`, as today.
+- `eval`, `trap 'rm x' EXIT`, `builtin`, `xargs` and `find -exec`, as today.
 - A deny rule for a skipped word itself, when it is not the first word: `! time ls` and a rule for `time`.
 - A `case` in a substitution in the word of an outer `case`.
 - A branch after a here-document line `esac`, or after a pattern with the word `esac` behind a `|`, in the same
   `case`: `case x in y|esac) :;; x) rm x;; esac`.
-- A pattern with a group and text after it in zsh: `(a|b)*) rm x`.
+- A pattern with a group and text after it: `(a|b)*) rm x` in zsh, and `@(a|b)*) rm x` in bash with `extglob`.
+- A `{` directly after `))`: `for ((i=0;i<3;i++)) { rm x; }`. Bash and zsh run the command. We do not read it, because a `{`
+  after `))` is common in the C code of a here-document.
 - A command after a wrapper with a substitution, all in a substitution: `$(timeout $(echo 5) rm x)`.
 - A command after a substitution that has a `case` pattern without its `(`, in most layouts:
   `X=$(case a in a) echo f;; esac; echo g) rm x`. The layout `… esac) rm x` is now read.
-- `coproc N while …`, `timeout 5 time rm x` and `/usr/bin/time rm x`.
+- `coproc N` before `if`, `while`, `until` or `case`, `timeout 5 time rm x` and `/usr/bin/time rm x`.
 
 ## Safety arguments
 
@@ -282,7 +305,7 @@ The book and the rustdoc name them.
 - A new `tests/command_position_differential.rs`, with the helpers of `common/shell_run.rs`: when a shell makes
   the file `c`, `command_names` must have `touch`. Each line has a need, as in
   `redirect_form_differential.rs`, so a line that no shell runs makes the test fail.
-- `tools/tests/bash.rs`: one line for the `BashTool` deny list.
+- `tools/tests/bash.rs`: one line for the `BashTool` deny list, and the allow list with `echo } then mv x`.
 
 ## Documentation
 

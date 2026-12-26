@@ -1123,6 +1123,84 @@ mod guard_tests {
         }
     }
 
+    /// Only a `(` that can open a subshell gives a name before its `)`. A `(` of
+    /// a pattern, an array, a call or a test does not.
+    #[test]
+    fn a_closer_of_a_plain_parenthesis_gives_no_new_name() {
+        let denies = |name: &str, line: &str| {
+            DenyRule::bash_command(name).matches("Bash", &json!({ "command": line }))
+        };
+        let mut matched = Vec::new();
+        for line in [
+            "[[ $x =~ ^(git|docker)$ ]]",
+            "[[ $x =~ (git|docker) ]] && y",
+            "[[ $x == @(git|docker) ]]",
+            "if [[ ! $1 =~ ^(start|stop|docker)$ ]]; then echo x; fi",
+            "if ! [[ $1 =~ (a|(git|docker)) ]]; then echo x; fi",
+            "[[ -n $x && $x =~ (git|docker) ]]",
+            "[[ -n $(cd x; ls) && $x =~ (git|docker) ]]",
+            "case $1 in a) [[ $x =~ (a|esac) || $x =~ (git|docker) ]];; esac",
+            "ls *.@(js|docker)",
+            "cp !(git|docker) x",
+            "cp @(git|!(ls|docker)) x",
+            "ls @(a)(git|docker)",
+            "x=${y/@(git|docker)/}",
+            "arr=(a\ndocker)",
+            "arr+=(a\ndocker)",
+            "foo(a,\ndocker)",
+            "cat <<E\nfoo(a,\ndocker)\nE",
+            // The `(` of an earlier branch has no closer.
+            "case $1 in a) x=${y#(};; docker) b;; esac",
+            "case $1 in\n a) x=${y%%(*};;\n docker) b;;\nesac",
+        ] {
+            if denies("docker", line) {
+                matched.push(line);
+            }
+        }
+        assert!(matched.is_empty(), "matched: {matched:#?}");
+        assert!(!denies("env", "ls *.@(js|env)"));
+    }
+
+    #[test]
+    fn a_closer_of_a_subshell_gives_the_name_before_it() {
+        let rule = DenyRule::bash_command("reboot");
+        let mut missed = Vec::new();
+        for line in [
+            "if(reboot) then :; fi",
+            "if (true) then(reboot) fi",
+            "while(reboot) do :; done",
+            "{(reboot); }",
+            "!(reboot)",
+            "time(reboot)",
+            "coproc(reboot)",
+            "f()(reboot)",
+            "f( )(reboot)",
+            "( (reboot) )",
+            "((reboot);x)",
+            "cat <(cd x; reboot)",
+            "ls >(cd x; reboot)",
+            "case x in a)(:);; x)(reboot);; esac",
+            "case x in (x)(reboot);; esac",
+            // After a test and after a plain `(`.
+            "[[ -d . ]] && (reboot)",
+            "[[ $(reboot) ]] || (cd x; reboot)",
+            "[[ -d $(cd x; reboot) ]]",
+            "[[ -d $(cd x; (reboot)) ]]",
+            "[[ $x =~ ^(a|b)$ ]] && (cd x; reboot)",
+            "([[ -d . ]]); (reboot)",
+            "([[ -d . ]]; reboot)",
+            "([[ $x =~ (a|b) ]]; reboot)",
+            "echo [[ x; (reboot)",
+            "arr=(a b); (reboot)",
+            "(cp !(a|b) x; reboot)",
+        ] {
+            if !rule.matches("Bash", &json!({ "command": line })) {
+                missed.push(line);
+            }
+        }
+        assert!(missed.is_empty(), "missed: {missed:#?}");
+    }
+
     /// The `)` of a `case` pattern closes nothing, so the word before it stays
     /// as it is.
     #[test]

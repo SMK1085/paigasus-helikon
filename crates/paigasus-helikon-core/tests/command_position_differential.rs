@@ -111,6 +111,13 @@ const CALLS: &[(&str, Needs)] = &[
     ("(cd .; mk)", Any),
     ("case x in x) (mk);; esac", Any),
     ("if (mk) then :; fi", Any),
+    ("if(mk) then :; fi", BashOrDash),
+    ("!(mk)", BashOrDash),
+    ("f()(mk); f", Any),
+    ("case x in a)(:);; x)(mk);; esac", Any),
+    ("((mk);:)", Any),
+    ("[[ x =~ ^(a|b)$ ]] || (mk)", BashOrZsh),
+    ("[[ -n $(cd .; mk) ]]", BashOrZsh),
 ];
 
 /// Run each line in bash, dash and zsh. When a run makes the file `c`,

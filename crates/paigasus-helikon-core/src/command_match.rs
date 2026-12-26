@@ -1033,7 +1033,7 @@ struct SegmentReading<'t> {
 /// program of [`resolve_all`], and it can contain a name more than once. Each
 /// removed wrapper comes before the first program after it. A removed wrapper
 /// with no program after it comes only as a program. Use it for deny checks
-/// only. For an allow check, use [`resolve_all`].
+/// only. For an allow check, use [`resolve_for_allow`].
 ///
 /// The list also has the programs after a keyword, an opener, a `case` pattern
 /// or a function head, as [`resolve_all`] describes. It can also have names that
@@ -1042,7 +1042,8 @@ struct SegmentReading<'t> {
 /// has the name without the closer, here `reboot` or `env`. In
 /// `X=$(which docker)`, `docker)` is an argument of `which`, so the list does not
 /// have `docker`. It also does not have `docker` for the `case` pattern
-/// `docker)`.
+/// `docker)`, or when the closer does not end a subshell or a substitution, as
+/// in `[[ $x =~ ^(git|docker)$ ]]` and `cp !(git|docker) x`.
 pub fn command_names(command: &str) -> Vec<String> {
     let mut names = Vec::new();
     for mut g in resolve_all_for_guard(command) {
@@ -4179,7 +4180,8 @@ mod resolve_all_tests {
         assert!(resolve_for_allow("(reboot)").is_none());
         assert_eq!(resolve_all("tee a)")[0].args, ["a)"]);
         // The allow check reads the names without the new ones.
-        assert!(resolve_for_allow("\"exec)\" x").is_some());
+        // On Windows, the check refuses each line with a `"`.
+        assert!(resolve_for_allow_on("\"exec)\" x", Platform::Other).is_some());
         // A quoted `)` is a part of the name.
         assert_eq!(command_names("'docker)' x"), ["docker)"]);
     }
@@ -4192,7 +4194,18 @@ mod resolve_all_tests {
             command_names,
         );
         // Each item of the stack of openers and cases.
-        let repeated = ["(", "`", "case x in ", "(case x in ", "esac "];
+        let repeated = [
+            "(",
+            "`",
+            "case x in ",
+            "(case x in ",
+            "esac ",
+            "x(",
+            "[[ ",
+            "[[ x(",
+            "[[ $(",
+            "]] ",
+        ];
         super::linear_time::assert_linear(
             16_000,
             |n| {

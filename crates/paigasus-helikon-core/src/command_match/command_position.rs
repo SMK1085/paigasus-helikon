@@ -5,6 +5,14 @@
 //! module, so they know the same words. The allow check does not use it. It
 //! refuses each of these forms. This is not a full shell parser: a reading can be
 //! one that no shell has, and the readings are only added.
+//!
+//! The module also finds each `)` and backtick that ends a subshell or a
+//! substitution, for the name before it, as in `(reboot)`. Only a `(` that can open
+//! one counts: at the start of a word, directly after `$`, `<` or `>`, directly
+//! after a keyword or `!` at the start of a command, or after a function head. Each
+//! other `(` is plain, as in `@(a|b)`, `x=(a b)` and `f(a)`. In a `[[ … ]]`, a `(`
+//! is plain too, except directly after `$`, `<` or `>`. The `)` of a plain `(` ends
+//! nothing.
 
 use super::{is_env_assignment, read_word_marked, tokenize};
 
@@ -147,18 +155,35 @@ impl OpenCases {
         let mut after_paren = false;
         // True when the next word is the name of a function.
         let mut names_function = false;
+        // True directly after the `)` of a function head.
+        let mut after_head = false;
+        // The character before `i`. For a string or a hidden character, it is the
+        // quote or the `\`.
+        let mut before = b' ';
+        // The end of the last keyword where a command can start.
+        let mut keyword_end = None;
         let mut i = 0;
         while i < bytes.len() {
             let c = bytes[i];
             if matches!(c, b' ' | b'\t') {
                 at_word = true;
+                before = c;
                 i += 1;
                 continue;
             }
             let mut next = after_character(bytes, i);
             // A quoted character does not come here as `c`.
             match c {
-                b'(' => marks.push((i, Mark::Open)),
+                b'(' => {
+                    let paren = match before {
+                        b'$' | b'<' | b'>' => Paren::Substitution,
+                        b')' if !after_head => Paren::AfterCloser,
+                        _ if at_word => Paren::Word,
+                        _ if keyword_end == Some(i) => Paren::Keyword,
+                        _ => Paren::Plain,
+                    };
+                    marks.push((i, Mark::Open(paren)));
+                }
                 b')' => marks.push((i, Mark::Close)),
                 b'`' => marks.push((i, Mark::Backtick)),
                 _ => {}
@@ -171,12 +196,21 @@ impl OpenCases {
                     let text = &segment[i..];
                     let after_function = std::mem::take(&mut names_function);
                     let is_word = |word: &str| starts_with_word(text, word);
+                    if ends_a_test(text) {
+                        marks.push((i, Mark::TestEnd));
+                    }
                     if after_closer && AFTER_CLOSER.iter().any(|word| is_word(word)) {
                         starts.push(i);
                         at_command = true;
-                    } else if let Some(word) = KEYWORDS.iter().find(|word| is_word(word)) {
+                    }
+                    let mut keywords = KEYWORDS.iter().chain(&["coproc"]);
+                    if let Some(word) = keywords.find(|word| is_word(word)) {
                         // These two also come after a name, as in `for i do`.
                         at_command |= matches!(*word, "do" | "{");
+                        keyword_end = at_command.then_some(i + word.len());
+                    } else if at_command && starts_with_blank_word(text, "[[") {
+                        marks.push((i, Mark::Test));
+                        at_command = false;
                     } else if at_command && is_case(text) {
                         cases += 1;
                         marks.push((i, Mark::Case));
@@ -185,7 +219,7 @@ impl OpenCases {
                         names_function = is_word("function");
                         at_command &= after_function
                             || names_function
-                            || ["coproc", "-p", "--"].into_iter().any(is_word);
+                            || ["-p", "--"].into_iter().any(is_word);
                     }
                 }
                 // The rest of a word does not change the state of the word.
@@ -199,7 +233,9 @@ impl OpenCases {
                 next = i + word.len();
             }
             after_closer = c == b')' || closing_word.is_some();
+            after_head = c == b')' && after_paren;
             after_paren = c == b'(';
+            before = c;
             at_word = matches!(c, b'(' | b')' | b'`');
             i = next;
         }
@@ -216,13 +252,33 @@ impl OpenCases {
 /// A part of a segment that changes [`OpenItems`].
 #[derive(Clone, Copy)]
 pub(super) enum Mark {
-    Open,
+    Open(Paren),
     Close,
     Backtick,
     /// The word `case` where a command can start.
     Case,
     /// The word `esac` that ends a `case`.
     Esac,
+    /// The word `[[` where a command can start.
+    Test,
+    /// The word `]]`.
+    TestEnd,
+}
+
+/// The place of a `(`, which tells if it can open a subshell or a substitution.
+#[derive(Clone, Copy)]
+pub(super) enum Paren {
+    /// Directly after `$`, `<` or `>`.
+    Substitution,
+    /// At the start of a word, or after a function head.
+    Word,
+    /// Directly after a keyword or `!` where a command can start.
+    Keyword,
+    /// Directly after a `)`. It is as the `(` of that `)`: `@(a)(b)` has two
+    /// groups, and `x)(b)` has a pattern and a subshell.
+    AfterCloser,
+    /// In or after other text, as in `@(a)`, `x=(a)` and `f(a)`.
+    Plain,
 }
 
 /// What is open in one text, as a stack over its segments. Each item is pushed
@@ -230,17 +286,27 @@ pub(super) enum Mark {
 #[derive(Default)]
 pub(super) struct OpenItems {
     stack: Vec<Item>,
+    /// True when the last `)` was the closer of a [`Item::Plain`].
+    closed_plain: bool,
     /// The place in `stack` of the backtick. There is one at most.
     backtick: Option<usize>,
     /// The places in `stack` of the `case` words.
     cases: Vec<usize>,
+    /// The places in `stack` of the `[[` words.
+    tests: Vec<usize>,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Item {
+    /// A `(` that can open a subshell or a substitution.
     Paren,
+    /// Each other `(`. In a test, no text between the `[[` and it can run.
+    Plain {
+        in_test: bool,
+    },
     Backtick,
     Case,
+    Test,
 }
 
 impl OpenItems {
@@ -248,17 +314,25 @@ impl OpenItems {
     /// backticks in it that close an opener, in order.
     ///
     /// A `)` closes a `(` only when the `(` is on the top. With a `case` on the
-    /// top, it ends a pattern. A comment or a here-document line can have a
-    /// `case` or `esac` that no shell reads, and then a closer can be missing.
+    /// top, it ends a pattern. The `)` of a plain `(` takes it away, but it is not
+    /// in the result. A comment or a here-document line can have a `case`, `esac`,
+    /// `[[` or `(` that no shell reads, and then a closer can be missing.
     pub(super) fn follow(&mut self, marks: &[(usize, Mark)]) -> Vec<usize> {
         let mut closers = Vec::new();
         for &(at, mark) in marks {
             match mark {
-                Mark::Open => self.stack.push(Item::Paren),
+                Mark::Open(paren) => {
+                    let item = self.item_of(paren);
+                    self.stack.push(item);
+                }
                 Mark::Close => {
-                    if self.stack.last() == Some(&Item::Paren) {
-                        self.stack.pop();
+                    let top = self.stack.last().copied();
+                    self.closed_plain = matches!(top, Some(Item::Plain { .. }));
+                    if top == Some(Item::Paren) {
                         closers.push(at);
+                    }
+                    if top == Some(Item::Paren) || self.closed_plain {
+                        self.stack.pop();
                     }
                 }
                 Mark::Backtick => match self.backtick {
@@ -271,6 +345,8 @@ impl OpenItems {
                         self.stack.push(Item::Backtick);
                     }
                 },
+                // These words are text in a test, as in `[[ x =~ (a|esac) ]]`.
+                Mark::Case | Mark::Esac | Mark::Test if self.in_test() => {}
                 Mark::Case => {
                     self.cases.push(self.stack.len());
                     self.stack.push(Item::Case);
@@ -280,9 +356,45 @@ impl OpenItems {
                         self.take_from(place);
                     }
                 }
+                Mark::Test => {
+                    self.tests.push(self.stack.len());
+                    self.stack.push(Item::Test);
+                }
+                Mark::TestEnd => {
+                    if let Some(&place) = self.tests.last().filter(|_| self.in_test()) {
+                        self.take_from(place);
+                    }
+                }
             }
         }
         closers
+    }
+
+    /// True when the text here is a part of a `[[ … ]]`, and not of a
+    /// substitution in it.
+    fn in_test(&self) -> bool {
+        matches!(
+            self.stack.last(),
+            Some(Item::Test | Item::Plain { in_test: true })
+        )
+    }
+
+    /// The item for a `(` at this place.
+    fn item_of(&self, paren: Paren) -> Item {
+        let in_test = self.in_test();
+        let is_plain = match paren {
+            Paren::Substitution => false,
+            Paren::Word => in_test,
+            // No command starts in a plain `(`, as for `@(a|!(b))`.
+            Paren::Keyword => in_test || matches!(self.stack.last(), Some(Item::Plain { .. })),
+            Paren::AfterCloser => in_test || self.closed_plain,
+            Paren::Plain => true,
+        };
+        if is_plain {
+            Item::Plain { in_test }
+        } else {
+            Item::Paren
+        }
     }
 
     /// Take away the item at `place` and all above it.
@@ -291,6 +403,9 @@ impl OpenItems {
         self.backtick = self.backtick.filter(|&b| b < place);
         while self.cases.last().is_some_and(|&c| c >= place) {
             self.cases.pop();
+        }
+        while self.tests.last().is_some_and(|&t| t >= place) {
+            self.tests.pop();
         }
     }
 }
@@ -304,7 +419,8 @@ struct Scan<'a> {
     /// The number of `case` words that can start a command, also in a
     /// substitution. It can be too high.
     cases: usize,
-    /// Each `(`, `)` and backtick without quotes, and each `case` of `cases`.
+    /// Each `(`, `)` and backtick without quotes, each `case` of `cases`, and the
+    /// words `[[` and `]]`.
     marks: Vec<(usize, Mark)>,
 }
 
@@ -386,8 +502,20 @@ fn starts_with_word(text: &str, word: &str) -> bool {
 
 /// True when `text` starts with the word `case`, which only a blank can end.
 fn is_case(text: &str) -> bool {
-    text.strip_prefix("case")
+    starts_with_blank_word(text, "case")
+}
+
+/// True when `text` starts with `word`, which only a blank can end.
+fn starts_with_blank_word(text: &str, word: &str) -> bool {
+    text.strip_prefix(word)
         .is_some_and(|after| after.is_empty() || after.starts_with(BLANKS))
+}
+
+/// True when `text` starts with the word `]]`. A closer can end it too, as in
+/// `([[ -d . ]])`.
+fn ends_a_test(text: &str) -> bool {
+    text.strip_prefix("]]")
+        .is_some_and(|after| after.is_empty() || after.starts_with([' ', '\t', ')', '`', '<', '>']))
 }
 
 /// `text` without the word `option` at its start.
@@ -751,6 +879,9 @@ mod tests {
             "for i do ",
             "time -p ",
             "a' '",
+            "[[ (",
+            "x(",
+            "!(a) ",
         ];
         let lines = |n: usize| forms.iter().map(|f| f.repeat(n) + "rm x").collect();
         assert_linear(10_000, lines, |line| commands(line).len());
