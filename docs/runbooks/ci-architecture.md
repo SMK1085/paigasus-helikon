@@ -552,6 +552,10 @@ new `deny` entry (0.13 GiB), which the same release run had saved. This is the
 first accepted limit above. With `deny`, the total is 7.14 GiB. The prune then
 deleted the three old entries that remained.
 
+The ticket asks for a total below 10 GiB directly after a release. On 2026-12-26,
+Sven decided that this measurement applies after `cache-prune.yml` completes. A
+higher total during the release run is accepted.
+
 | Acceptance criterion | State |
 | --- | --- |
 | 1. After a full `main` run, these entries are present and the total is below 8.5 GiB: `metadata`, `stable-test` (Linux, macOS, Windows), `1.95-test` (Windows), `build-no-default-features`, `doc-coverage`, `sessions-it`, `verify`, `audit`, `deny`, `temporal-it` and npm. | Proven by the run of PR #535: 7.14 GiB |
