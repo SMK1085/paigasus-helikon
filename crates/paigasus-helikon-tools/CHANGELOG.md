@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The `BashTool` deny list and allow list now also read the zsh meaning of `>&-word`, a write to the file `-word`, when another form that hides a command is on the line. So a deny list of `rm` blocks `<&1 >&-ls rm x`, and a list of `ls` no longer permits `>! ls >&-ls touch c`. An allow list needs `1`, `ls` and `touch` for `<&1 >&-ls touch c`. A deny list of `rm` blocks `<&1 >&-echo rm x`, although bash runs only `echo`.
+
 ## [0.6.6](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-tools-v0.6.5...paigasus-helikon-tools-v0.6.6) - 2026-12-25
 
 ### Fixed
@@ -15,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A `BashTool` allow list now refuses a line that hides another command behind a redirect. Before, each allow list permitted `>&-reboot`, a list of `git` permitted `git status; >&-bash<f`, and a list of `ls` permitted `>! ls bash x` (not on Windows).
+- A `BashTool` allow list now refuses some lines that hide another command behind a redirect. Before, each allow list permitted `>&-reboot`, a list of `git` permitted `git status; >&-bash<f`, and a list of `ls` permitted `>! ls bash x` (not on Windows).
 - The `BashTool` deny list now reads the command after a redirect, an assignment or a substitution that hid it. So a deny list of `rm` blocks `<&1 rm x`, `>&-rm x`, `{fd}<f rm x`, `X=$(date +%s) rm x`, `env $(cat .env) rm x`, `env $VARS rm x` and `>! f rm x`.
 
 ### Upgrade notes

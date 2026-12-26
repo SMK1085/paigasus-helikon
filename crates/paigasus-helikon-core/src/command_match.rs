@@ -26,7 +26,7 @@ pub(crate) use cmd_exe::Platform;
 pub(crate) use privilege::runs_privilege_escalation;
 #[cfg(test)]
 pub(crate) use redirect_rewrite::HIDING;
-use redirect_rewrite::{rewrite, Bang};
+use redirect_rewrite::{rewrite, Meaning};
 use shell_options::{ShellTexts, TextPlace};
 use wrapper_walk::{Names, Split, SplitValues, Walk};
 
@@ -381,9 +381,11 @@ fn c_payload(args: &[String]) -> Option<&str> {
 /// Some redirects, assignments and substitutions hide the command after them. For
 /// a line with such a form, the function also reads a text with the form written
 /// in a simple way, and it adds the entries of that text. So `<&0 ls` gives `0`
-/// and `ls`, and `X=$(echo a b) ls` gives `a` and `ls`. In the added text, `_` is
-/// in the place of a substitution. So `_` can be a program, as for `$(echo) x`,
-/// and most lines with a substitution give their commands twice.
+/// and `ls`, and `X=$(echo a b) ls` gives `a` and `ls`. A line can have more
+/// than one such text, because bash and zsh read `>! f x` and `>&-f x`
+/// differently. In an added text, `_` is in the place of a substitution. So `_`
+/// can be a program, as for `$(echo) x`, and most lines with a substitution give
+/// their commands twice.
 ///
 /// After a wrapper, a word can be an option value or the program. Then the
 /// segment gives one entry for each possible program, in source order. So
@@ -556,8 +558,9 @@ pub fn resolve_all(command: &str) -> Vec<ResolvedCommand> {
 ///   clean environment with its host backend.
 /// - `sudo <&0 rm x` gives `None` without need.
 /// - `<&0 x` gives the programs `0` and `x`, and the shell runs only `x`. `>! f x`
-///   gives `f` and `x`, because zsh runs `x` and bash runs `f`. A caller must
-///   permit both names.
+///   gives `f` and `x`, because zsh runs `x` and bash runs `f`. `<&1 >&-f x`
+///   gives `1`, `f` and `x`, because bash runs `f` and zsh runs `x`. A caller
+///   must permit each name.
 /// - `sudoedit` and `SUDO` are other names, so only a rule with that exact name
 ///   matches them.
 /// - On Windows, `cmd.exe` looks for a program in the current directory first.
@@ -1056,26 +1059,44 @@ pub(crate) fn resolve_all_for_guard(command: &str) -> Vec<GuardCommand> {
 /// [`redirect_rewrite::rewrite`]. They are only added, so no reading of the source
 /// line is lost.
 ///
-/// In zsh, the `!` of `>! f` is a part of the operator, and in bash it is the file.
-/// The rewrite removes it. When it removes a `!`, the texts of the rewritten line
-/// with each `!` in its place come last. One shell runs the line, so one choice for
-/// the full line is sufficient. The list has at most nine texts.
+/// The shells read two forms differently. In zsh, the `!` of `>! f` is a part of
+/// the operator, and in bash it is the file. In zsh, the `-ls` of `>&-ls` is the
+/// file, and in bash the `-` ends the redirect.
+///
+/// The first rewritten texts remove the `!` and end the redirect at the `-`. When
+/// they remove a `!`, the texts with each `!` in its place come after them. When
+/// they put a space after a `-`, the texts with each such word whole come last.
+/// One shell runs the line, so one choice for the full line is sufficient. The
+/// list has at most twelve texts.
 fn readings(command: &str) -> Vec<Cow<'_, str>> {
     let mut texts = Vec::new();
     add_texts(&mut texts, |comments| Some(join_lines(command, comments)));
     #[cfg(test)]
-    if NO_REWRITE.get() {
+    if REWRITTEN.get() == RewrittenTexts::None {
         return texts;
     }
     let mut removed_bang = false;
+    let mut split_dash_word = false;
     add_texts(&mut texts, |comments| {
-        let (text, removed) = rewrite(command, comments, Bang::Operator);
-        removed_bang |= removed;
-        join_rewritten(text, comments)
+        let rewritten = rewrite(command, comments, Meaning::BangOperatorDashCloses);
+        removed_bang |= rewritten.removed_bang;
+        split_dash_word |= rewritten.split_dash_word;
+        join_rewritten(rewritten.text, comments)
     });
     if removed_bang {
         add_texts(&mut texts, |comments| {
-            join_rewritten(rewrite(command, comments, Bang::File).0, comments)
+            let rewritten = rewrite(command, comments, Meaning::BangIsFile);
+            join_rewritten(rewritten.text, comments)
+        });
+    }
+    #[cfg(test)]
+    if REWRITTEN.get() == RewrittenTexts::NoDashWord {
+        return texts;
+    }
+    if split_dash_word {
+        add_texts(&mut texts, |comments| {
+            let rewritten = rewrite(command, comments, Meaning::DashWordIsFile);
+            join_rewritten(rewritten.text, comments)
         });
     }
     texts
@@ -1112,24 +1133,46 @@ fn join_rewritten(text: Cow<'_, str>, comments: Comments) -> Option<(Cow<'static
     Some((Cow::Owned(joined.unwrap_or(rewritten)), removed_quote))
 }
 
+/// The rewritten texts that [`readings`] gives in a test.
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq)]
+enum RewrittenTexts {
+    All,
+    /// No text of [`Meaning::DashWordIsFile`].
+    NoDashWord,
+    None,
+}
+
 #[cfg(test)]
 thread_local! {
-    /// True while [`without_rewrite`] runs on this thread.
-    static NO_REWRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static REWRITTEN: std::cell::Cell<RewrittenTexts> =
+        const { std::cell::Cell::new(RewrittenTexts::All) };
 }
 
 /// The result of `run`. In `run`, on this thread, [`readings`] gives no rewritten
 /// text.
 #[cfg(test)]
 pub(crate) fn without_rewrite<T>(run: impl FnOnce() -> T) -> T {
+    with_rewritten(RewrittenTexts::None, run)
+}
+
+/// The result of `run`. In `run`, on this thread, [`readings`] gives the texts of
+/// the baseline, which has no text of [`Meaning::DashWordIsFile`].
+#[cfg(test)]
+pub(crate) fn without_dash_word<T>(run: impl FnOnce() -> T) -> T {
+    with_rewritten(RewrittenTexts::NoDashWord, run)
+}
+
+#[cfg(test)]
+fn with_rewritten<T>(texts: RewrittenTexts, run: impl FnOnce() -> T) -> T {
     /// Puts the old value back, also after a panic.
-    struct Restore(bool);
+    struct Restore(RewrittenTexts);
     impl Drop for Restore {
         fn drop(&mut self) {
-            NO_REWRITE.set(self.0);
+            REWRITTEN.set(self.0);
         }
     }
-    let _restore = Restore(NO_REWRITE.replace(true));
+    let _restore = Restore(REWRITTEN.replace(texts));
     run()
 }
 
@@ -2421,6 +2464,58 @@ mod resolve_tests {
         for program in ["0", "touch", "ls"] {
             assert!(programs.iter().any(|p| p == program), "{programs:?}");
         }
+    }
+
+    /// The `-ls` of `>&-ls` is the file in zsh. In bash, the `-` closes the
+    /// descriptor and `ls` is the program.
+    #[test]
+    fn both_meanings_of_a_dash_word_are_read() {
+        assert_eq!(
+            readings("<&1 >&-ls x"),
+            ["<&1 >&-ls x", "< 1 >&- ls x", "< 1 >&-ls x"]
+        );
+        // The source line has the zsh meaning, so it is there once.
+        assert_eq!(readings(">&-ls x"), [">&-ls x", ">&- ls x"]);
+        // One text for each shell, and the text that mixes the two.
+        assert_eq!(
+            readings("<&1 >! f >&-ls x"),
+            [
+                "<&1 >! f >&-ls x",
+                "< 1 > f >&- ls x",
+                "< 1 >! f >&- ls x",
+                "< 1 > f >&-ls x",
+            ]
+        );
+        // All shells close the descriptor here, so there is no additional text.
+        for line in ["x 2>&-", "x >&- 2>&-", "x >&-;y"] {
+            assert_eq!(readings(line), [line]);
+        }
+        // The largest list: three comment modes with four texts each.
+        assert_eq!(readings("<&0 >! a >&-b # it's \\\n<&0 >! c >&-d").len(), 12);
+        // The `>&-b` in the comment has a meaning only in some of the modes.
+        assert_eq!(
+            readings("<&0 a # >&-b\n<&0 c"),
+            [
+                "<&0 a # >&-b\n<&0 c",
+                "< 0 a # >&-b\n< 0 c",
+                "< 0 a # >&- b\n< 0 c",
+            ]
+        );
+
+        for line in [
+            "<&1 >&-ls touch c",
+            "X=$(echo a b) >&-ls touch c",
+            ">! ls >&-ls touch c",
+        ] {
+            let has_touch = || command_names(line).iter().any(|name| name == "touch");
+            assert!(has_touch(), "{line:?}");
+            assert!(!without_dash_word(has_touch), "{line:?}");
+        }
+        assert_eq!(
+            command_names("<&1 >&-ls"),
+            without_dash_word(|| command_names("<&1 >&-ls"))
+        );
+        assert!(sh_allow("X=$(echo a b) >&-ls touch c").is_none());
     }
 
     #[test]
