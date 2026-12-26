@@ -184,12 +184,13 @@ So `if true; then rm -rf /; fi` gives `if`, `true`, `then`, `rm`, `fi`. The clos
 `(cd x; reboot)`. Its program is then `reboot)`, and a deny rule for `reboot` misses it. So `command_names` also gives
 the text before the first `)` or backtick of such a name, directly after the name. It does this only when the opener
 of the closer is not in an earlier word of the same text. In `X=$(which docker)`, the `docker)` is an argument of
-`which`, so a deny rule for `docker` must not newly match. Also, an opener must be open before the name in the full
-text. In `case $1 in start) a;; docker) b;; esac` and in a here-document line `rm) removes files`, the `)` closes
-nothing, so there is no additional name. `resolve_joined` counts the open openers over the segments. In an open `case`,
-a `)` without an opener after the word `case` does not lower the count, because it can end a pattern. The word `esac` ends
-this state. A `)` in a comment or a here-document line can make the count too low. Then the additional name is missing, as
-today. The allow check also reads the names of the parser, for its
+`which`, so a deny rule for `docker` must not newly match. Also, the closer must close
+an opener in the full text. `resolve_joined` keeps a stack over the segments. An unquoted `(` or an opening backtick
+goes on it, and so does the word `case` where a command can start. A `)` takes a `(` away only when the `(` is on the top.
+When a `case` is on the top, the `)` ends a pattern and changes nothing. An `esac` takes away its `case` and all above it.
+A name gets the additional name only when its closer takes an opener away. So `docker)` gives no `docker` in
+`case $1 in start) (a; b);; docker) c;; esac`, and in a here-document line `docker) removes files`. After a wrong `case` or
+`esac` in a comment or a here-document, the additional name can be missing, as today. The allow check also reads the names of the parser, for its
 own lists. It uses a private function without these additional names, so its results do not change. `resolve_all`
 does not change. The privilege guard already reads such a name.
 
@@ -205,7 +206,7 @@ is not sensible that a deny rule finds the command of a `case` branch and the pr
 - `resolve_all` and `command_names` give more entries for these lines. `resolve_for_allow` gives `None` for
   each of them, before and after.
 - Without need, a rule can match: the text after an argument `}` or `]]` and a keyword (`echo } then rm x`), a `case`
-  pattern in an open `(` or `$(` (`(case x in a) b;; rm) c;; esac)`), the body of a function that nobody calls, `((rm))`, the text after a `)` in
+  pattern with its `(` (`case x in (a) b;; (rm) c;; esac`), because a branch can also have a subshell `(rm)`, the body of a function that nobody calls, `((rm))`, the text after a `)` in
   an open `case`, and a line of a here-document that starts with one of these forms. Examples are
   `` `rm -rf /` is dangerous `` and the Python line `if env == "prod":` with a deny rule for `env`. The first word
   of such a line already counts as a command today, as in `env = 1`.
