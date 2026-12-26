@@ -1614,6 +1614,8 @@ mod tests {
             "make # it's\nsudo id",
             "FOO=1 sudo id",
             "sudo command -v x",
+            "time -p sudo id",
+            "f() { sudo id; }",
         ] {
             assert!(hit(line), "{line:?}");
         }
@@ -1631,10 +1633,8 @@ mod tests {
             "ls /usr/bin/sudo",
             "sudoku",
             "",
-            // Named limits.
+            // Named limit.
             "echo $(sudo id)",
-            "time -p sudo id",
-            "f() { sudo id; }",
         ] {
             assert!(!hit(line), "{line:?}");
         }

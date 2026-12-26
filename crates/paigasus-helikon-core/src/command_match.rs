@@ -8,6 +8,7 @@ use std::collections::HashSet;
 
 mod allow_rules;
 mod cmd_exe;
+mod command_position;
 mod exact_value;
 #[cfg(test)]
 mod linear_time;
