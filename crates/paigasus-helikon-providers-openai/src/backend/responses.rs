@@ -439,7 +439,8 @@ fn translate_tool_choice(tc: &ToolChoice) -> ToolChoiceParam {
 ///     did not end normally, so the arm fails closed and never reports
 ///     `ToolCalls`, `Stop` or `Other`. See `incomplete_finish`.
 /// - `response.failed` → `Err(ModelError)` on the outer stream
-/// - `error` → `Err(ModelError)` on the outer stream
+/// - `error` → `Err(ModelError)` on the outer stream. This event does not go
+///   through `consume`: see [`Self::on_error_event`]
 ///
 /// All other events are dropped with a `tracing::debug!` log.
 ///
@@ -578,7 +579,11 @@ const MAX_DROPPED_NAMES: usize = 8;
 /// before the `match`, and `decide` treats a parse failure of such a type as
 /// droppable. An arm in `consume_inner` with no entry here is dead code.
 /// Change the list and the arms together.
-const USED_TYPES: [&str; 11] = [
+///
+/// `error` is not in the list. `invoke` maps that event from the raw JSON with
+/// `on_error_event` and does not parse it, so it has no arm and no parse
+/// failure.
+const USED_TYPES: [&str; 10] = [
     "response.output_text.delta",
     "response.refusal.delta",
     "response.reasoning_summary_text.delta",
@@ -589,7 +594,6 @@ const USED_TYPES: [&str; 11] = [
     "response.completed",
     "response.incomplete",
     "response.failed",
-    "error",
 ];
 
 /// The output item types that the translator reads. The pre-pass removes
@@ -915,7 +919,7 @@ impl ResponsesTranslator {
     }
 
     /// Consume one upstream SSE event and produce zero or more [`ModelEvent`]s,
-    /// or an error if the server emits a `response.failed` / `error` event.
+    /// or an error if the server emits a `response.failed` event.
     ///
     /// Event ordering: `Usage` and `Finish` are built together from a single
     /// terminal event's own data (see [`terminal_events`]), so they cannot be
@@ -1347,26 +1351,6 @@ impl ResponsesTranslator {
                         ModelError::Other(anyhow::anyhow!("response.failed with no error details"))
                     }
                 };
-                tracing::warn!(
-                    target: "paigasus::openai::responses",
-                    kind = "api_error",
-                    variant = model_error_kind(&err),
-                    "Responses API error event"
-                );
-                Err(err)
-            }
-
-            // Error event from the server. `invoke` does not send one here: it
-            // maps the raw JSON with `on_error_event`.
-            ResponseStreamEvent::ResponseError(e) => {
-                let code = e.code.as_deref();
-                let err = classify_api_error(
-                    ErrorOrigin::Stream(inband_status(code, None)),
-                    code,
-                    None,
-                    &e.message,
-                    None,
-                );
                 tracing::warn!(
                     target: "paigasus::openai::responses",
                     kind = "api_error",
@@ -3177,10 +3161,15 @@ mod tests {
         )
     }
 
-    fn error_event() -> ResponseStreamEvent {
-        event_from_json(
-            r#"{"type":"error","sequence_number":3,"code":"server_error","message":"late error","param":null}"#,
-        )
+    /// A raw `error` event. `invoke` gives it to `on_error_event`.
+    fn error_event() -> Value {
+        serde_json::json!({
+            "type": "error",
+            "sequence_number": 3,
+            "code": "server_error",
+            "message": "late error",
+            "param": null,
+        })
     }
 
     /// Like `incomplete_event`, with a chosen `status` and raw JSON for
@@ -3229,7 +3218,6 @@ mod tests {
             completed_event("[]"),
             incomplete_event(),
             failed_event(),
-            error_event(),
         ];
         assert_eq!(events.len(), USED_TYPES.len());
         let mut seen = HashSet::new();
@@ -3237,7 +3225,7 @@ mod tests {
             assert!(USED_TYPES.contains(&ev.event_type()), "{}", ev.event_type());
             seen.insert(ev.event_type());
         }
-        assert_eq!(seen.len(), 11);
+        assert_eq!(seen.len(), 10);
     }
 
     /// SMA-896: a known but unused type is dropped by the list gate.
@@ -3523,7 +3511,7 @@ mod tests {
         assert!(matches!(first.last(), Some(ModelEvent::Finish { .. })));
         assert!(t.consume(text_delta_event()).unwrap().is_empty());
         assert!(t.consume(failed_event()).unwrap().is_empty());
-        assert!(t.consume(error_event()).unwrap().is_empty());
+        assert!(t.on_error_event(&error_event()).is_none());
         assert!(t.consume(completed_event("[]")).unwrap().is_empty());
     }
 
@@ -3548,7 +3536,7 @@ mod tests {
     #[test]
     fn consume_after_error_event_drops_events() {
         let mut t = ResponsesTranslator::new();
-        assert!(t.consume(error_event()).is_err());
+        assert!(t.on_error_event(&error_event()).is_some());
         assert!(t.consume(text_delta_event()).unwrap().is_empty());
     }
 
@@ -3570,7 +3558,7 @@ mod tests {
                 reason: FinishReason::ToolCalls
             })
         ));
-        assert!(t.consume(error_event()).unwrap().is_empty());
+        assert!(t.on_error_event(&error_event()).is_none());
     }
 
     /// The SMA-892 fixtures parse to the intended event variants.
@@ -3601,7 +3589,16 @@ mod tests {
             let types: Vec<String> = fixture
                 .lines()
                 .filter_map(|l| l.strip_prefix("data: "))
-                .map(|l| event_from_json(l).event_type().to_owned())
+                .map(|l| {
+                    // `invoke` reads an `error` event from the raw JSON and
+                    // does not parse it.
+                    let raw: Value = serde_json::from_str(l).expect("line must be JSON");
+                    if raw["type"] == "error" {
+                        "error".to_owned()
+                    } else {
+                        event_from_json(l).event_type().to_owned()
+                    }
+                })
                 .collect();
             assert_eq!(types, expected);
         }
@@ -3651,7 +3648,7 @@ mod tests {
     #[test]
     fn gate_after_error_event_gives_none() {
         let mut t = ResponsesTranslator::new();
-        assert!(t.consume(error_event()).is_err());
+        assert!(t.on_error_event(&error_event()).is_some());
         let e = ModelError::Transport("x".into());
         assert!(t.gate_stream_error(e, "reqwest").is_none());
     }
@@ -4095,6 +4092,40 @@ mod tests {
             matches!(items.last(), Some(Err(ModelError::Unavailable))),
             "{items:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn an_error_key_that_is_not_an_object_reads_the_event() {
+        let body = "data: {\"type\":\"error\",\"code\":503,\"error\":null}\n\n";
+        let items = run_responses(body).await;
+        assert!(
+            matches!(items.last(), Some(Err(ModelError::Unavailable))),
+            "{items:?}"
+        );
+    }
+
+    /// An `error` event with every field of the typed event keeps the variant
+    /// that the typed parse gave before SMA-983.
+    #[tokio::test]
+    async fn a_full_error_event_keeps_its_variant() {
+        type Check = fn(&ModelError) -> bool;
+        let table: [(&str, Check); 3] = [
+            ("context_length_exceeded", |e| {
+                matches!(e, ModelError::ContextLengthExceeded)
+            }),
+            (
+                "insufficient_quota",
+                |e| matches!(e, ModelError::QuotaExceeded { message } if message == "m"),
+            ),
+            ("server_error", |e| matches!(e, ModelError::Unavailable)),
+        ];
+        for (code, check) in table {
+            let items = run_responses(&sse_error(&format!("\"{code}\""), "m")).await;
+            assert!(
+                matches!(items.as_slice(), [Err(e)] if check(e)),
+                "{code}: {items:?}"
+            );
+        }
     }
 
     #[tokio::test]
