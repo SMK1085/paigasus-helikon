@@ -27,10 +27,35 @@ Use `OpenAiModel::responses(id)` for the Responses API. Use `OpenAiModel::chat(i
 
 - With this adapter, GPT-6 models need the Responses API for tool calls.
 - Use `chat(id)` with `base_url` for an OpenAI-compatible server. Such a server often serves only Chat Completions.
-- `provider()` returns `"openai"`, and traces record it as `gen_ai.provider.name`. For another server, set `.provider_name("openai_compatible")` on the builder. The option changes no request.
-- The Responses API stores responses by default (`store: true`). The adapter does not change this.
+- `provider()` returns `"openai"`, and traces record it as `gen_ai.provider.name`. For another server, set `.provider_name("openai_compatible")` on the builder. The name is a part of the origin of stored reasoning and `phase`: it decides if they go back to the model. Keep it the same for a stored history.
+- The Responses API stores responses by default. To turn this off, call `store(false)` on the builder. See [Stored responses and reasoning](#stored-responses-and-reasoning).
 
 On Chat Completions, the adapter sends `ModelSettings.max_output_tokens` as `max_tokens`. OpenAI reasoning models refuse `max_tokens` on Chat Completions. For such a model, set `.output_limit_field(OutputLimitField::MaxCompletionTokens)` on the builder. The adapter then sends `max_completion_tokens`. The Responses API ignores this option and always uses `max_output_tokens`.
+
+## Stored responses and reasoning
+
+The Responses API stores each response by default. The adapter sends no `store` field if you do not set one. `store(false)` on the builder sends `store: false`. On the Responses backend, it also asks for the encrypted reasoning (`include: ["reasoning.encrypted_content"]`). `store(true)` sends `store: true` and no `include`. On Chat Completions, the value goes into the `store` field of that API.
+
+`ModelSettings.previous_response_id` needs a stored response. Do not use it with a response from a model that has `store(false)`. For a request with `previous_response_id`, the adapter does not use the `ProviderData` parts, because OpenAI has the items.
+
+The Responses backend sends the reasoning of earlier turns back to the model. It does this also if you do not set `store`. A response with reasoning items, or with a message `phase`, gives one `ContentPart::ProviderData` part with the key `PROVIDER_DATA_KEY` (`"openai_responses"`). The part holds the reasoning items, the order of the output items, the `phase` of each message and the exact `arguments` string of each call. The next request uses that order. It sends the `phase` of a message only if the model has the same provider name as the model that made the response. The model name does not matter for `phase`. It sends a reasoning item only if all of these are true:
+
+- The model has the same provider name and the same model name as the model that made the response.
+- With `store(false)`, the item has `encrypted_content`.
+- The output item that followed the reasoning item is also in the request. A malformed item, and a function call that did not complete, keep their position and are not sent. So the reasoning before them also stays out.
+
+A host must keep the `ProviderData` parts in the stored history, and must not change them. It must also keep the order of the items, because the tool calls of a response must directly follow their assistant message. The shape of the `data` is private.
+
+The histories of OpenAI Responses models now hold `provider_data` parts. A reader with a core version that does not know this part fails. See [the rollback note](https://smk1085.github.io/paigasus-helikon/concepts/core-primitives.html#concrete-carrier-and-implementation-types).
+
+The adapter sends one request a second time, with no reasoning items, in two cases:
+
+- The answer is HTTP 400 with the code `invalid_encrypted_content`, and the request had a reasoning item.
+- The answer is HTTP 400, 404 or 422 with any code, and the request had a reasoning item without `encrypted_content`. A server that is not OpenAI can return such an item and then refuse it. A 404 is also the expected answer if OpenAI deleted the stored response. An answer with these statuses for a different reason also gives a second request.
+
+The adapter writes one WARN line with no vendor text. If the second request also fails, you get its error. There is no third request. The refused item stays in your history, so each later request of that history with the same model and settings is also sent two times, and the model does not get the earlier reasoning. To stop this, remove every part with `provider == PROVIDER_DATA_KEY` from the stored history.
+
+OpenAI can also remove reasoning items from a request and give no error. From GPT-6.2 on, this can occur if the history before a reasoning item changed. The model loses that reasoning. When OpenAI reports removed input items, the adapter writes one INFO line with `removed_items` and the model name.
 
 ## Streaming tool calls
 
@@ -43,7 +68,7 @@ carries arguments has its name emitted at end-of-stream, before `Finish`.
 
 ## Errors, retries and logging
 
-The crate sends each request once. It does not retry. To retry transient errors, wrap the model in `RetryingModel` from `paigasus-helikon-runtime-tokio` (ADR-10).
+The crate sends each request once and does not retry. The one exception is a refused reasoning item on the Responses API (see [Stored responses and reasoning](#stored-responses-and-reasoning)). To retry transient errors, wrap the model in `RetryingModel` from `paigasus-helikon-runtime-tokio` (ADR-10).
 
 | Answer | `ModelError` |
 | --- | --- |
@@ -70,7 +95,7 @@ The error text and the DEBUG log line of a parse failure can hold two short item
 
 For each stream, one WARN line lists the removed item types that async-openai does not know. It keeps at most eight distinct names. The DEBUG line of a removed item can hold the item `type`, with the same pattern and the same `invalid` rule as the event type.
 
-A Chat stream chunk can carry an in-band `{"error": {...}}` object. A Responses stream can carry an `error` event or a `response.failed` event. Each of these gives the same `ModelError` variant as an HTTP error with the same code, with two exceptions, for a `Rejected` status and for the type `api_error`. Where an HTTP 400, 401, 403, 404 or 413 gives `Rejected`, an in-band error gives the variant that this paragraph names. The Chat stream and the HTTP path read the error object in a tolerant way. They read an integer `code` and a missing `message`. The Responses events are typed events. An `error` event needs a string `message`, and its `code` is a string or null. A `response.failed` error object needs a string `code` and a string `message`. An event that does not fit gives `Other` from the parse failure, with no code mapping. A 5xx code gives `Unavailable`. An account-limit code (`insufficient_quota`, `billing_not_active` or `billing_hard_limit_reached`, in `code` or `type`) gives `QuotaExceeded`. A 429 code gives `RateLimited` with no `retry_after_ms`. The type `api_error` gives `Unavailable` in a stream only. An HTTP answer with that type maps by its status. Any other 401 or 403 code gives `Refused`, with or without a type. The code `context_length_exceeded` gives `ContextLengthExceeded`, and the type `content_filter` gives `Refused`. A 3-digit code from 400 to 599 is the status. These known codes give the variant of their status: `rate_limit_exceeded`, `invalid_api_key` and `server_error`. These known types do the same: `throttling_error`, `authentication_error`, `server_error` and `internal_server_error`. Anything else gives `Other`.
+A Chat stream chunk can carry an in-band `{"error": {...}}` object. A Responses stream can carry an `error` event or a `response.failed` event. Each of these gives the same `ModelError` variant as an HTTP error with the same code, with two exceptions, for a `Rejected` status and for the type `api_error`. Where an HTTP 400, 401, 403, 404 or 413 gives `Rejected`, an in-band error gives the variant that this paragraph names. The Chat stream, the Responses `error` event and the HTTP path read the error object in a tolerant way. They read an integer `code` and a missing `message`. A Responses `error` event can have the fields in the event itself or in an `error` object, and it needs no `sequence_number`. The `response.failed` event is a typed event. Its error object needs a string `code` and a string `message`. An event that does not fit gives `Other` from the parse failure, with no code mapping. A 5xx code gives `Unavailable`. An account-limit code (`insufficient_quota`, `billing_not_active` or `billing_hard_limit_reached`, in `code` or `type`) gives `QuotaExceeded`. A 429 code gives `RateLimited` with no `retry_after_ms`. The type `api_error` gives `Unavailable` in a stream only. An HTTP answer with that type maps by its status. Any other 401 or 403 code gives `Refused`, with or without a type. The code `context_length_exceeded` gives `ContextLengthExceeded`, and the type `content_filter` gives `Refused`. A 3-digit code from 400 to 599 is the status. These known codes give the variant of their status: `rate_limit_exceeded`, `invalid_api_key`, `server_error` and `upstream-error` (the Paigasus gateway sends it when its upstream stream fails). These known types do the same: `throttling_error`, `authentication_error`, `server_error` and `internal_server_error`. Anything else gives `Other`.
 
 The `Other` text of these errors starts with `openai stream error`. The exception is a `response.failed` event with no error object. Its text is `response.failed with no error details`. It holds the server message, as the HTTP `Other` text does. It never holds the type or the code string. An `"error"` key on a Chat chunk that is not a JSON object, for example `null` or a string, does not fail the turn.
 

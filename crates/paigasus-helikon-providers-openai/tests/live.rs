@@ -6,7 +6,8 @@
 //!
 //! Cost: a few cents per `cargo test --ignored` run, because the models use reasoning tokens.
 
-use std::sync::Arc;
+use std::cell::RefCell;
+use std::sync::{Arc, Once};
 
 use futures_util::StreamExt;
 use paigasus_helikon_core::{
@@ -16,6 +17,7 @@ use paigasus_helikon_core::{
 };
 use paigasus_helikon_providers_openai::{OpenAiModel, OpenAiModelBuilder};
 use paigasus_helikon_runtime_tokio::TokioRunner;
+use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
 /// Starts a model builder for a model id.
 type ModelMaker = fn(&str) -> OpenAiModelBuilder;
@@ -459,4 +461,229 @@ async fn responses_replays_text_with_tool_call() {
         matches!(events.last(), Some(ModelEvent::Finish { .. })),
         "openai-responses: last event is not Finish: {events:#?}"
     );
+}
+
+thread_local! {
+    /// The log lines of this thread, as `name=value;` fields.
+    static LINES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Records each event into [`LINES`] of the thread that emits it.
+struct LineCapture;
+
+struct FieldSink(String);
+
+impl tracing::field::Visit for FieldSink {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, "{}={:?};", field.name(), value);
+    }
+}
+
+impl<S: tracing::Subscriber> Layer<S> for LineCapture {
+    fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+        let mut sink = FieldSink(String::new());
+        event.record(&mut sink);
+        let _ = LINES.try_with(|lines| lines.borrow_mut().push(sink.0));
+    }
+}
+
+/// Start the capture of the log lines of this thread. The default
+/// current-thread runtime runs the whole test on one thread.
+fn capture_lines() {
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        tracing::subscriber::set_global_default(tracing_subscriber::registry().with(LineCapture))
+            .expect("no other test of this binary sets a subscriber");
+    });
+    tracing::callsite::rebuild_interest_cache();
+    LINES.with(|lines| lines.borrow_mut().clear());
+}
+
+/// A tool whose second call needs the result of the first call.
+struct ChainTool {
+    schema: serde_json::Value,
+}
+
+#[async_trait::async_trait]
+impl Tool<()> for ChainTool {
+    fn name(&self) -> &str {
+        "lookup"
+    }
+    fn description(&self) -> &str {
+        "Look up the value of one key"
+    }
+    fn schema(&self) -> &serde_json::Value {
+        &self.schema
+    }
+    async fn invoke(
+        &self,
+        _ctx: &ToolContext<()>,
+        args: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        let value = match args["key"].as_str() {
+            // Each sum, because a model can add wrongly.
+            Some(key) if key.starts_with("k-") => "The number is under the key `vault-7`.",
+            Some("vault-7") => "The number is 48213.",
+            _ => "No value for this key.",
+        };
+        Ok(ToolOutput::new(serde_json::json!(value)))
+    }
+}
+
+/// One tool loop with `store(false)`. It asserts the result of the loop and
+/// the log lines. It gives `true` if a turn with a tool call also had a
+/// reasoning item, because only then a later request sends the item back.
+async fn replay_attempt(model: OpenAiModel, label: &str) -> bool {
+    capture_lines();
+    // The checks of the log lines mean nothing without a capture.
+    tracing::info!("live replay canary");
+    let agent = LlmAgent::builder::<()>()
+        .name("lookup")
+        .model(model)
+        .instructions("You find values with the lookup tool.")
+        .tool(ChainTool {
+            schema: serde_json::json!({
+                "type": "object",
+                "properties": {"key": {"type": "string"}},
+            }),
+        })
+        .build();
+    let events: Vec<AgentEvent> = agent
+        .run(
+            RunContext::ephemeral(()),
+            AgentInput::from_user_text(
+                "Take the sum of all prime numbers below 60 that do not contain the \
+                 digit 3. Look up the key `k-N`, where N is that sum, and follow what \
+                 it says. Do not guess.",
+            ),
+        )
+        .await
+        .expect("run starts")
+        .collect()
+        .await;
+
+    let mut tool_turns = 0;
+    let mut turn_has_tool = false;
+    let mut turn_has_reasoning = false;
+    let mut proof = false;
+    let mut reasoning_items = 0;
+    let mut last = String::new();
+    for ev in &events {
+        match ev {
+            AgentEvent::RunFailed { error } => panic!("{label}: run failed: {error}"),
+            AgentEvent::TurnStarted { .. } => {
+                turn_has_tool = false;
+                turn_has_reasoning = false;
+            }
+            AgentEvent::ToolOutputItem { .. } => {
+                tool_turns += usize::from(!turn_has_tool);
+                turn_has_tool = true;
+                proof |= turn_has_reasoning;
+            }
+            AgentEvent::MessageOutput {
+                item: Item::AssistantMessage { content, .. },
+            } => {
+                last = content
+                    .iter()
+                    .filter_map(|p| match p {
+                        ContentPart::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                for part in content {
+                    if let ContentPart::ProviderData { data, .. } = part {
+                        let items = data["items"].as_array().map_or(&[][..], Vec::as_slice);
+                        reasoning_items += items.iter().filter(|i| is_reasoning(i)).count();
+                        turn_has_reasoning |= replays_reasoning(items);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    println!(
+        "[live] SMA-980 {label}: tool_turns={tool_turns} \
+         reasoning_items={reasoning_items} proof={proof} text={last:?}"
+    );
+    assert!(!last.trim().is_empty(), "{label}: no final text");
+    assert!(tool_turns >= 2, "{label}: tool_turns={tool_turns}");
+    LINES.with(|lines| {
+        let lines = lines.borrow();
+        assert!(
+            lines.iter().any(|l| l.contains("live replay canary")),
+            "{label}: the capture sees no line"
+        );
+        assert!(
+            !lines.iter().any(|l| l.contains("removed_items")),
+            "{label}: the API removed input items"
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.contains("possibly refused reasoning item")),
+            "{label}: the API possibly refused a reasoning item"
+        );
+    });
+    proof
+}
+
+fn is_reasoning(entry: &serde_json::Value) -> bool {
+    entry["type"] == "reasoning"
+}
+
+/// `true` if the replay sends a reasoning entry of this layout. The rule is the
+/// one of pass 2 in `replay_group` (`src/translate/request.rs`): a reasoning
+/// item goes out only if the next entry that is not reasoning gives an item.
+/// Such an entry is a call, or a message with `chars` greater than 0. A turn
+/// with captured reasoning that the replay leaves out does not test the replay.
+fn replays_reasoning(entries: &[serde_json::Value]) -> bool {
+    entries.iter().enumerate().any(|(at, entry)| {
+        is_reasoning(entry)
+            && entries[at + 1..]
+                .iter()
+                .find(|next| !is_reasoning(next))
+                .is_some_and(|next| {
+                    next["type"] == "call"
+                        || (next["type"] == "message"
+                            && next["chars"].as_u64().is_some_and(|chars| chars > 0))
+                })
+    })
+}
+
+/// The attempts for each model to get a turn with reasoning and a tool call.
+const REPLAY_ATTEMPTS: usize = 6;
+
+/// SMA-980: a tool loop with `store(false)` sends the reasoning items back.
+/// The API must accept them and must not remove one.
+#[tokio::test]
+#[ignore]
+async fn responses_tool_loop_without_store() {
+    if !key_set() {
+        return;
+    }
+    let mut models = vec!["gpt-6-luna".to_owned()];
+    if let Ok(model) = std::env::var("OPENAI_LIVE_REPLAY_MODEL") {
+        if !model.trim().is_empty() {
+            models.push(model.trim().to_owned());
+        }
+    }
+    for model_id in models {
+        let mut proof = false;
+        for attempt in 1..=REPLAY_ATTEMPTS {
+            let model = OpenAiModel::responses(model_id.as_str())
+                .store(false)
+                .build()
+                .unwrap();
+            proof = replay_attempt(model, &format!("{model_id} attempt {attempt}")).await;
+            if proof {
+                break;
+            }
+        }
+        assert!(
+            proof,
+            "{model_id}: the model did not reason in a turn with a tool call, \
+             in {REPLAY_ATTEMPTS} attempts. The run did not test the replay."
+        );
+    }
 }

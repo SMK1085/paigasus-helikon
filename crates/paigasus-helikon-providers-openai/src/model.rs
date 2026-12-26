@@ -25,6 +25,7 @@ pub struct OpenAiModel {
     pub(crate) capabilities: ModelCapabilities,
     pub(crate) output_limit_field: OutputLimitField,
     provider_name: String,
+    pub(crate) store: Option<bool>,
 }
 
 /// Never writes the userinfo of the base URL. `OpenAIConfig` hides the key,
@@ -40,11 +41,26 @@ impl fmt::Debug for OpenAiModel {
             .field("config", &self.config.clone().with_api_base(base))
             .field("capabilities", &self.capabilities)
             .field("output_limit_field", &self.output_limit_field)
+            .field("store", &self.store)
             .finish()
     }
 }
 
 impl OpenAiModel {
+    /// A copy for a stream that builds a request after `invoke` returns.
+    pub(crate) fn copy_for_stream(&self) -> Self {
+        Self::new(
+            self.model_id.clone(),
+            self.backend,
+            self.http.clone(),
+            self.config.clone(),
+            self.capabilities,
+            self.output_limit_field,
+            self.provider_name.clone(),
+            self.store,
+        )
+    }
+
     /// Construct a Chat Completions model builder.
     pub fn chat(model_id: impl Into<String>) -> OpenAiModelBuilder {
         OpenAiModelBuilder::new(model_id, Backend::Chat)
@@ -55,6 +71,8 @@ impl OpenAiModel {
         OpenAiModelBuilder::new(model_id, Backend::Responses)
     }
 
+    // Each argument is one field, and the builder is the only caller.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         model_id: String,
         backend: Backend,
@@ -63,6 +81,7 @@ impl OpenAiModel {
         capabilities: ModelCapabilities,
         output_limit_field: OutputLimitField,
         provider_name: String,
+        store: Option<bool>,
     ) -> Self {
         Self {
             model_id,
@@ -72,6 +91,7 @@ impl OpenAiModel {
             capabilities,
             output_limit_field,
             provider_name,
+            store,
         }
     }
 }

@@ -168,8 +168,8 @@ pub(crate) fn classify_api_error(
 ///    `billing_not_active`, or `ty` is `throttling_error` → 429.
 ///    `code` is `billing_hard_limit_reached` → 400.
 /// 3. `code` is `invalid_api_key`, or `ty` is `authentication_error` → 401.
-/// 4. `code` or `ty` is `server_error`, or `ty` is `internal_server_error`
-///    → 500.
+/// 4. `code` or `ty` is `server_error`, or `ty` is `internal_server_error`,
+///    or `code` is `upstream-error` (the Paigasus gateway, SMA-983) → 500.
 /// 5. Else `None`.
 pub(crate) fn inband_status(code: Option<&str>, ty: Option<&str>) -> Option<StatusCode> {
     if let Some(c) = code {
@@ -194,7 +194,7 @@ pub(crate) fn inband_status(code: Option<&str>, ty: Option<&str>) -> Option<Stat
     if code == Some("invalid_api_key") || ty == Some("authentication_error") {
         return Some(StatusCode::UNAUTHORIZED);
     }
-    if code == Some("server_error")
+    if matches!(code, Some("server_error" | "upstream-error"))
         || ty == Some("server_error")
         || ty == Some("internal_server_error")
     {
@@ -328,6 +328,25 @@ mod tests {
             None,
         );
         assert!(matches!(e, ModelError::Unavailable), "{e:?}");
+    }
+
+    #[test]
+    fn upstream_error_is_a_500() {
+        assert_eq!(
+            inband_status(Some("upstream-error"), None),
+            Some(StatusCode::INTERNAL_SERVER_ERROR)
+        );
+        let e = classify_api_error(
+            ErrorOrigin::Http(StatusCode::BAD_REQUEST),
+            Some("upstream-error"),
+            None,
+            "m",
+            None,
+        );
+        assert!(
+            matches!(e, ModelError::Rejected { status: 400, .. }),
+            "{e:?}"
+        );
     }
 
     #[test]

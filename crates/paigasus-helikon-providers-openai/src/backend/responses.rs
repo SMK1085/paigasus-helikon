@@ -10,23 +10,29 @@ use std::collections::{HashMap, HashSet};
 
 use async_openai::traits::EventType as _;
 use async_openai::types::responses::{
-    CreateResponse, FunctionTool, InputItem, InputParam, OutputItem, OutputStatus,
-    ResponseFormatJsonSchema, ResponseStreamEvent, ResponseTextParam, ResponseUsage, Status,
-    TextResponseFormatConfiguration, Tool, ToolChoiceOptions, ToolChoiceParam,
+    CreateResponse, FunctionTool, IncludeEnum, InputItem, InputParam, Item as VendorItem,
+    OutputItem, OutputStatus, ResponseFormatJsonSchema, ResponseStreamEvent, ResponseTextParam,
+    ResponseUsage, Status, TextResponseFormatConfiguration, Tool, ToolChoiceOptions,
+    ToolChoiceParam,
 };
 use async_stream::stream;
 use futures_core::stream::BoxStream;
 use futures_util::StreamExt;
 use paigasus_helikon_core::{
-    CancellationToken, FinishReason, ModelError, ModelEvent, ModelRequest, ResponseFormat,
-    ToolChoice,
+    CancellationToken, FinishReason, Model as _, ModelError, ModelEvent, ModelRequest,
+    ResponseFormat, ToolChoice,
 };
 
 use crate::backend::event::{parse_json, parse_value, ParseFailure, SafeType};
-use crate::backend::transport::post_sse;
+use crate::backend::inband::map_inband_error;
+use crate::backend::transport::{post_sse, PostError};
 use crate::error::{classify_api_error, inband_status, model_error_kind, ErrorOrigin};
 use crate::model::OpenAiModel;
-use crate::translate::{request::to_responses_input, tools::to_strict_schema};
+use crate::translate::{
+    layout::{Capture, Origin},
+    request::{to_input_items, Replay},
+    tools::to_strict_schema,
+};
 use serde_json::Value;
 
 /// Entry point for the Responses API backend. Always streams.
@@ -37,10 +43,21 @@ use serde_json::Value;
 /// then removes the output items and fields that the translator does not read
 /// (SMA-901), and `parse_value` builds the typed event. Neither step puts
 /// payload text in an error or a log line. [`ResponsesTranslator`] then turns the events into a
-/// `BoxStream<Result<ModelEvent, ModelError>>`.
+/// `BoxStream<Result<ModelEvent, ModelError>>`. Before the pre-pass, the translator reads the raw
+/// JSON for the layout of the response ([`ResponsesTranslator::observe`]) and for the removed
+/// input items ([`ResponsesTranslator::note_removed_input`]).
 ///
-/// Cancellation via [`CancellationToken`] is honoured at both the initial
-/// request future and each poll of the upstream SSE stream (`tokio::select!`
+/// An `error` event does not go to the typed parse. The loop maps it from the raw JSON
+/// ([`ResponsesTranslator::on_error_event`]), because a gateway can send it with no
+/// `sequence_number` (SMA-983).
+///
+/// If the vendor refuses a stored reasoning item (`refused_reasoning`), the
+/// loop sends the request one more time with no reasoning items, and logs one
+/// WARN line. The error of the second request then counts. There is no third
+/// request (SMA-980).
+///
+/// Cancellation via [`CancellationToken`] is honoured at both request futures
+/// and each poll of the upstream SSE stream (`tokio::select!`
 /// biased toward the cancel arm). The loop also checks the token before each
 /// `Ok` item of a batch, so no item follows a cancel, also inside the items of
 /// one SSE event (`response.completed` gives `Usage` and then `Finish`; SMA-894).
@@ -63,28 +80,58 @@ pub(crate) async fn invoke(
     request: ModelRequest,
     cancel: CancellationToken,
 ) -> Result<BoxStream<'static, Result<ModelEvent, ModelError>>, ModelError> {
-    let body = build_request(model, &request)?;
-    let http = model.http.clone();
-    let config = model.config.clone();
+    let body = build_request(model, &request, true)?;
+    // The stream builds the second body from these, only if it needs one.
+    let model = model.copy_for_stream();
 
     let s = stream! {
-        let post_fut = post_sse(http, config, "/responses", &body);
+        let post_fut = post_sse(model.http.clone(), model.config.clone(), "/responses", &body);
 
-        let response = tokio::select! {
+        let mut response = tokio::select! {
             biased;
             _ = cancel.cancelled() => return,
             r = post_fut => r,
         };
 
+        // Not a loop: one `invoke` sends two requests at most.
+        if let Err(e) = &response {
+            if refused_reasoning(e, &body) {
+                tracing::warn!(
+                    target: "paigasus::openai::responses",
+                    model = %model.model_id,
+                    status = e.status.map_or(0, |s| s.as_u16()),
+                    "possibly refused reasoning item, sending the request again without reasoning"
+                );
+                let second = match build_request(&model, &request, false) {
+                    Ok(second) => second,
+                    Err(e) => {
+                        yield Err(e);
+                        return;
+                    }
+                };
+                let post_fut =
+                    post_sse(model.http.clone(), model.config.clone(), "/responses", &second);
+                response = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return,
+                    r = post_fut => r,
+                };
+            }
+        }
+        // The stream can be long. It does not need the history.
+        drop((request, body));
+
         let mut upstream = match response {
             Ok(s) => s,
             Err(e) => {
-                yield Err(e);
+                yield Err(e.error);
                 return;
             }
         };
+        let origin = origin_of(&model);
+        let model_id = model.model_id;
 
-        let mut translator = ResponsesTranslator::new();
+        let mut translator = ResponsesTranslator::with_origin(origin);
         loop {
             let next = tokio::select! {
                 biased;
@@ -125,6 +172,20 @@ pub(crate) async fn invoke(
                         .get("type")
                         .and_then(Value::as_str)
                         .map_or_else(|| "none".to_owned(), |t| SafeType::new(t).as_str().to_owned());
+                    // Before the typed parse, which needs a `sequence_number`.
+                    if value.get("type").and_then(Value::as_str) == Some("error") {
+                        match translator.on_error_event(&value) {
+                            Some(e) => {
+                                yield Err(e);
+                                return;
+                            }
+                            None => continue,
+                        }
+                    }
+                    // Before the pre-pass, which removes the reasoning items,
+                    // the messages and `input_transformations`.
+                    translator.observe(&value);
+                    translator.note_removed_input(&value, &model_id);
                     match prune_unread(&mut value) {
                         Prune::SkipEvent { item_type } => {
                             translator.note_removed_items(std::slice::from_ref(&item_type));
@@ -182,14 +243,69 @@ pub(crate) async fn invoke(
     Ok(Box::pin(s))
 }
 
+/// `true` if the answer to `body` can mean that the vendor refused one of its
+/// reasoning items:
+///
+/// - status 400 with the code `invalid_encrypted_content`, and `body` has a
+///   reasoning item, or
+/// - status 400, 404 or 422 with any code, and `body` has a reasoning item with
+///   no `encrypted_content`. A server that is not OpenAI can return such an
+///   item and then refuse it, and a caller cannot remove it inside a tool loop.
+///   A 404 is also the expected answer after OpenAI deletes a stored response.
+///   A deletion was not tested. An answer for another reason also counts.
+fn refused_reasoning(error: &PostError, body: &CreateResponse) -> bool {
+    let InputParam::Items(items) = &body.input else {
+        return false;
+    };
+    let reasoning: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            InputItem::Item(VendorItem::Reasoning(reasoning)) => Some(reasoning),
+            _ => None,
+        })
+        .collect();
+    let Some(status) = error.status.map(|status| status.as_u16()) else {
+        return false;
+    };
+    let refused_code = status == 400
+        && error.code.as_deref() == Some("invalid_encrypted_content")
+        && !reasoning.is_empty();
+    let refused_bare = matches!(status, 400 | 404 | 422)
+        && reasoning
+            .iter()
+            .any(|item| item.encrypted_content.is_none());
+    refused_code || refused_bare
+}
+
+/// The provider and model names that a layout records.
+fn origin_of(model: &OpenAiModel) -> Origin {
+    Origin {
+        provider: model.provider().to_owned(),
+        model: model.model_id.clone(),
+    }
+}
+
 /// Build the typed request for the Responses API.
+///
+/// `reasoning: false` leaves all stored reasoning items out of the `input`.
 fn build_request(
     model: &OpenAiModel,
     request: &ModelRequest,
+    reasoning: bool,
 ) -> Result<CreateResponse, ModelError> {
-    // Translate Item messages → Responses API InputParam via JSON round-trip.
-    let input_value = to_responses_input(&request.messages);
-    let input_items: Vec<InputItem> = serde_json::from_value(input_value)
+    // With `previous_response_id` the vendor has the items of the history, so
+    // the request does not replay them.
+    let origin = origin_of(model);
+    let replay = request
+        .model_settings
+        .previous_response_id
+        .is_none()
+        .then(|| Replay {
+            origin: &origin,
+            need_encrypted: model.store == Some(false),
+            reasoning,
+        });
+    let input_items = to_input_items(&request.messages, replay.as_ref())
         .map_err(|e: serde_json::Error| ModelError::Other(anyhow::anyhow!(e)))?;
 
     let mut body = CreateResponse {
@@ -197,8 +313,17 @@ fn build_request(
         input: InputParam::Items(input_items),
         // The own SSE transport does not set the flag.
         stream: Some(true),
+        store: model.store,
         ..Default::default()
     };
+
+    // Without a stored response, the next request can send the reasoning back
+    // only as encrypted content.
+    if model.store == Some(false) {
+        body.include
+            .get_or_insert_default()
+            .push(IncludeEnum::ReasoningEncryptedContent);
+    }
 
     // Tools.
     if !request.tools.is_empty() {
@@ -370,6 +495,10 @@ fn translate_tool_choice(tc: &ToolChoice) -> ToolChoiceParam {
 ///   and `in_progress` give `Finish { Length }`, so the loop refuses the
 ///   turn's tool calls. Each logs one WARN with the status. See
 ///   `completed_finish`.
+///
+///   Before `Usage`, `response.completed` and `response.incomplete` give one
+///   `ProviderData` with the layout of the response, when the response has a
+///   reasoning item or a `phase` (SMA-980, see `translate::layout`).
 /// - `response.incomplete` → `Usage` + `Finish` per `incomplete_details.reason`
 ///   - `"content_filter"` → `Finish { ContentFilter }`
 ///   - every other reason (`"max_output_tokens"`, `"max_messages"`,
@@ -378,7 +507,8 @@ fn translate_tool_choice(tc: &ToolChoice) -> ToolChoiceParam {
 ///     did not end normally, so the arm fails closed and never reports
 ///     `ToolCalls`, `Stop` or `Other`. See `incomplete_finish`.
 /// - `response.failed` → `Err(ModelError)` on the outer stream
-/// - `error` → `Err(ModelError)` on the outer stream
+/// - `error` → `Err(ModelError)` on the outer stream. This event does not go
+///   through `consume`: see [`Self::on_error_event`]
 ///
 /// All other events are dropped with a `tracing::debug!` log.
 ///
@@ -482,6 +612,8 @@ pub(crate) struct ResponsesTranslator {
     unknown_items: Vec<String>,
     /// `true` once the "removed output items" WARN line was written.
     items_warned: bool,
+    /// The layout of the response. `None` gives no `ProviderData` event.
+    capture: Option<Capture>,
 }
 
 impl Drop for ResponsesTranslator {
@@ -515,7 +647,11 @@ const MAX_DROPPED_NAMES: usize = 8;
 /// before the `match`, and `decide` treats a parse failure of such a type as
 /// droppable. An arm in `consume_inner` with no entry here is dead code.
 /// Change the list and the arms together.
-const USED_TYPES: [&str; 11] = [
+///
+/// `error` is not in the list. `invoke` maps that event from the raw JSON with
+/// `on_error_event` and does not parse it, so it has no arm and no parse
+/// failure.
+const USED_TYPES: [&str; 10] = [
     "response.output_text.delta",
     "response.refusal.delta",
     "response.reasoning_summary_text.delta",
@@ -526,7 +662,6 @@ const USED_TYPES: [&str; 11] = [
     "response.completed",
     "response.incomplete",
     "response.failed",
-    "error",
 ];
 
 /// The output item types that the translator reads. The pre-pass removes
@@ -651,7 +786,77 @@ impl ResponsesTranslator {
             seen_items: HashSet::new(),
             unknown_items: Vec::new(),
             items_warned: false,
+            capture: None,
         }
+    }
+
+    /// Create a translator that also captures the layout of the response of
+    /// `origin` (SMA-980).
+    pub(crate) fn with_origin(origin: Origin) -> Self {
+        let mut translator = Self::new();
+        translator.capture = Some(Capture::new(origin));
+        translator
+    }
+
+    /// Read one raw event for the layout. See [`Capture::observe`].
+    pub(crate) fn observe(&mut self, event: &Value) {
+        if let Some(capture) = &mut self.capture {
+            capture.observe(event);
+        }
+    }
+
+    /// Log how many input items the provider removed (SMA-983).
+    ///
+    /// A `response.completed` or `response.incomplete` event can have an
+    /// `input_transformations` list. A list with entries gives one INFO line
+    /// with the number of entries and `model`, the configured model name. The
+    /// line holds no entry. It writes nothing after the terminal event.
+    pub(crate) fn note_removed_input(&self, event: &Value, model: &str) {
+        let terminal = matches!(
+            event.get("type").and_then(Value::as_str),
+            Some("response.completed" | "response.incomplete")
+        );
+        if self.terminal_emitted || !terminal {
+            return;
+        }
+        let removed = event
+            .get("response")
+            .and_then(|r| r.get("input_transformations"))
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        if removed > 0 {
+            tracing::info!(
+                target: "paigasus::openai::responses",
+                removed_items = removed,
+                model,
+                "the provider removed input items"
+            );
+        }
+    }
+
+    /// Map a raw `error` event, then apply [`Self::gate_stream_error`] (SMA-983).
+    ///
+    /// The fields are in the event itself, or in its `error` object when it
+    /// has one. In the first case the `type` value is the event type `error`,
+    /// which no classification rule matches. The WARN line holds no message.
+    pub(crate) fn on_error_event(&mut self, event: &Value) -> Option<ModelError> {
+        let error = event
+            .get("error")
+            .and_then(Value::as_object)
+            .or_else(|| event.as_object())?;
+        let err = self.gate_stream_error(map_inband_error(error), "error_event")?;
+        tracing::warn!(
+            target: "paigasus::openai::responses",
+            kind = "api_error",
+            variant = model_error_kind(&err),
+            "Responses API error event"
+        );
+        Some(err)
+    }
+
+    /// The `ProviderData` event of the response, if it has one.
+    fn layout_event(&mut self) -> Option<ModelEvent> {
+        self.capture.as_mut().and_then(Capture::finish)
     }
 
     /// Decide the `name` field of an item's first `ToolCallDelta`.
@@ -782,7 +987,7 @@ impl ResponsesTranslator {
     }
 
     /// Consume one upstream SSE event and produce zero or more [`ModelEvent`]s,
-    /// or an error if the server emits a `response.failed` / `error` event.
+    /// or an error if the server emits a `response.failed` event.
     ///
     /// Event ordering: `Usage` and `Finish` are built together from a single
     /// terminal event's own data (see [`terminal_events`]), so they cannot be
@@ -1176,6 +1381,7 @@ impl ResponsesTranslator {
                     .map(|d| d.reason.as_str());
                 let finish =
                     completed_finish(&e.response.status, reason, !self.emitted_items.is_empty());
+                out.extend(self.layout_event());
                 out.extend(terminal_events(e.response.usage, finish));
                 Ok(out)
             }
@@ -1189,7 +1395,9 @@ impl ResponsesTranslator {
                     .map(|d| d.reason.as_str());
                 let resolved = incomplete_finish(reason, &e.response.status);
                 self.warn_unresolved_pending();
-                Ok(terminal_events(e.response.usage, resolved))
+                let mut out: Vec<ModelEvent> = self.layout_event().into_iter().collect();
+                out.extend(terminal_events(e.response.usage, resolved));
+                Ok(out)
             }
 
             // Terminal: response failed — emit error on the outer stream.
@@ -1211,25 +1419,6 @@ impl ResponsesTranslator {
                         ModelError::Other(anyhow::anyhow!("response.failed with no error details"))
                     }
                 };
-                tracing::warn!(
-                    target: "paigasus::openai::responses",
-                    kind = "api_error",
-                    variant = model_error_kind(&err),
-                    "Responses API error event"
-                );
-                Err(err)
-            }
-
-            // Error event from the server.
-            ResponseStreamEvent::ResponseError(e) => {
-                let code = e.code.as_deref();
-                let err = classify_api_error(
-                    ErrorOrigin::Stream(inband_status(code, None)),
-                    code,
-                    None,
-                    &e.message,
-                    None,
-                );
                 tracing::warn!(
                     target: "paigasus::openai::responses",
                     kind = "api_error",
@@ -3019,7 +3208,7 @@ mod tests {
         let body = |def: ToolDef| {
             let mut req = ModelRequest::new();
             req.tools = vec![def];
-            serde_json::to_value(build_request(&model, &req).unwrap()).unwrap()
+            serde_json::to_value(build_request(&model, &req, true).unwrap()).unwrap()
         };
         assert_eq!(body(typed), body(plain));
     }
@@ -3040,10 +3229,15 @@ mod tests {
         )
     }
 
-    fn error_event() -> ResponseStreamEvent {
-        event_from_json(
-            r#"{"type":"error","sequence_number":3,"code":"server_error","message":"late error","param":null}"#,
-        )
+    /// A raw `error` event. `invoke` gives it to `on_error_event`.
+    fn error_event() -> Value {
+        serde_json::json!({
+            "type": "error",
+            "sequence_number": 3,
+            "code": "server_error",
+            "message": "late error",
+            "param": null,
+        })
     }
 
     /// Like `incomplete_event`, with a chosen `status` and raw JSON for
@@ -3092,7 +3286,6 @@ mod tests {
             completed_event("[]"),
             incomplete_event(),
             failed_event(),
-            error_event(),
         ];
         assert_eq!(events.len(), USED_TYPES.len());
         let mut seen = HashSet::new();
@@ -3100,7 +3293,7 @@ mod tests {
             assert!(USED_TYPES.contains(&ev.event_type()), "{}", ev.event_type());
             seen.insert(ev.event_type());
         }
-        assert_eq!(seen.len(), 11);
+        assert_eq!(seen.len(), 10);
     }
 
     /// SMA-896: a known but unused type is dropped by the list gate.
@@ -3386,7 +3579,7 @@ mod tests {
         assert!(matches!(first.last(), Some(ModelEvent::Finish { .. })));
         assert!(t.consume(text_delta_event()).unwrap().is_empty());
         assert!(t.consume(failed_event()).unwrap().is_empty());
-        assert!(t.consume(error_event()).unwrap().is_empty());
+        assert!(t.on_error_event(&error_event()).is_none());
         assert!(t.consume(completed_event("[]")).unwrap().is_empty());
     }
 
@@ -3411,7 +3604,7 @@ mod tests {
     #[test]
     fn consume_after_error_event_drops_events() {
         let mut t = ResponsesTranslator::new();
-        assert!(t.consume(error_event()).is_err());
+        assert!(t.on_error_event(&error_event()).is_some());
         assert!(t.consume(text_delta_event()).unwrap().is_empty());
     }
 
@@ -3433,7 +3626,7 @@ mod tests {
                 reason: FinishReason::ToolCalls
             })
         ));
-        assert!(t.consume(error_event()).unwrap().is_empty());
+        assert!(t.on_error_event(&error_event()).is_none());
     }
 
     /// The SMA-892 fixtures parse to the intended event variants.
@@ -3464,7 +3657,16 @@ mod tests {
             let types: Vec<String> = fixture
                 .lines()
                 .filter_map(|l| l.strip_prefix("data: "))
-                .map(|l| event_from_json(l).event_type().to_owned())
+                .map(|l| {
+                    // `invoke` reads an `error` event from the raw JSON and
+                    // does not parse it.
+                    let raw: Value = serde_json::from_str(l).expect("line must be JSON");
+                    if raw["type"] == "error" {
+                        "error".to_owned()
+                    } else {
+                        event_from_json(l).event_type().to_owned()
+                    }
+                })
                 .collect();
             assert_eq!(types, expected);
         }
@@ -3514,7 +3716,7 @@ mod tests {
     #[test]
     fn gate_after_error_event_gives_none() {
         let mut t = ResponsesTranslator::new();
-        assert!(t.consume(error_event()).is_err());
+        assert!(t.on_error_event(&error_event()).is_some());
         let e = ModelError::Transport("x".into());
         assert!(t.gate_stream_error(e, "reqwest").is_none());
     }
@@ -3930,6 +4132,141 @@ mod tests {
         );
     }
 
+    /// The bytes of `RESPONSES_TERMINAL_SSE_ERROR` of the Paigasus gateway.
+    /// The frame has no `sequence_number` (SMA-983).
+    const GATEWAY_ERROR_FRAME: &str = "\n\nevent: error\ndata: {\"type\":\"error\",\"code\":\"upstream-error\",\"message\":\"upstream stream error\",\"param\":null}\n\n";
+
+    #[tokio::test]
+    async fn the_gateway_error_frame_is_unavailable() {
+        test_tracing::start();
+        let body = format!("{GOOD_DELTA}{GATEWAY_ERROR_FRAME}");
+        let items = run_responses(&body).await;
+        assert!(
+            matches!(items.last(), Some(Err(ModelError::Unavailable))),
+            "{items:?}"
+        );
+        assert_eq!(items.len(), 2, "{items:?}");
+        let warns = test_tracing::captured();
+        assert_eq!(warns.len(), 1, "{warns:?}");
+        assert!(warns[0].1.contains("api_error"), "{warns:?}");
+        assert!(warns[0].1.contains("unavailable"), "{warns:?}");
+        crate::backend::test_support::assert_no_sentinel_in_logs("upstream stream error");
+    }
+
+    #[tokio::test]
+    async fn an_error_event_reads_an_integer_code() {
+        let items = run_responses("data: {\"type\":\"error\",\"code\":503}\n\n").await;
+        assert!(
+            matches!(items.last(), Some(Err(ModelError::Unavailable))),
+            "{items:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_error_key_that_is_not_an_object_reads_the_event() {
+        let body = "data: {\"type\":\"error\",\"code\":503,\"error\":null}\n\n";
+        let items = run_responses(body).await;
+        assert!(
+            matches!(items.last(), Some(Err(ModelError::Unavailable))),
+            "{items:?}"
+        );
+    }
+
+    /// An `error` event with every field of the typed event keeps the variant
+    /// that the typed parse gave before SMA-983.
+    #[tokio::test]
+    async fn a_full_error_event_keeps_its_variant() {
+        type Check = fn(&ModelError) -> bool;
+        let table: [(&str, Check); 3] = [
+            ("context_length_exceeded", |e| {
+                matches!(e, ModelError::ContextLengthExceeded)
+            }),
+            (
+                "insufficient_quota",
+                |e| matches!(e, ModelError::QuotaExceeded { message } if message == "m"),
+            ),
+            ("server_error", |e| matches!(e, ModelError::Unavailable)),
+        ];
+        for (code, check) in table {
+            let items = run_responses(&sse_error(&format!("\"{code}\""), "m")).await;
+            assert!(
+                matches!(items.as_slice(), [Err(e)] if check(e)),
+                "{code}: {items:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_error_event_reads_a_nested_error_object() {
+        let body = "data: {\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"message\":\"m\"}}\n\n";
+        let items = run_responses(body).await;
+        assert!(
+            matches!(items.last(), Some(Err(ModelError::Unavailable))),
+            "{items:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_error_event_after_the_terminal_event_is_dropped() {
+        let body = format!("{GOOD_DELTA}{COMPLETED}{GATEWAY_ERROR_FRAME}");
+        let items = run_responses(&body).await;
+        assert_dropped_after_terminal(&items);
+    }
+
+    /// A terminal event of type `response.{status}`. `extra` is more keys of
+    /// its `response` object. The response model is not the configured model.
+    fn terminal_with(status: &str, extra: &str) -> String {
+        format!(
+            "data: {{\"type\":\"response.{status}\",\"sequence_number\":2,\"response\":{{\"id\":\"resp_07\",\"object\":\"response\",\"created_at\":1,\"model\":\"vendor-model\",\"output\":[],\"status\":\"{status}\"{extra}}}}}\n\n"
+        )
+    }
+
+    fn removed_input_lines() -> Vec<(String, String)> {
+        test_tracing::captured_with_debug()
+            .into_iter()
+            .filter(|(_, f)| f.contains("removed_items="))
+            .collect()
+    }
+
+    const TWO_REMOVED: &str = r#","input_transformations":[{"type":"x","reason":"SENTINEL"},{}]"#;
+
+    #[tokio::test]
+    async fn removed_input_items_are_logged_once() {
+        for status in ["completed", "incomplete"] {
+            test_tracing::start();
+            // The second terminal event comes after the end. It logs nothing.
+            let event = terminal_with(status, TWO_REMOVED);
+            let items = run_responses(&format!("{event}{event}")).await;
+            assert!(items.iter().all(|i| i.is_ok()), "{items:?}");
+            let lines = removed_input_lines();
+            assert_eq!(lines.len(), 1, "{status}: {lines:?}");
+            assert_eq!(test_tracing::captured_info(), lines, "{status}");
+            let (target, fields) = &lines[0];
+            assert_eq!(target, "paigasus::openai::responses");
+            assert!(fields.contains("removed_items=2;"), "{fields}");
+            assert!(fields.contains("model=\"gpt-5\";"), "{fields}");
+            assert_no_sentinel(&items, "SENTINEL");
+        }
+    }
+
+    #[tokio::test]
+    async fn no_removed_input_items_give_no_log_line() {
+        let bodies = [
+            terminal_with("completed", ""),
+            terminal_with("completed", r#","input_transformations":[]"#),
+            terminal_with("completed", r#","input_transformations":null"#),
+            terminal_with("completed", r#","input_transformations":{"a":1}"#),
+            terminal_with("failed", TWO_REMOVED),
+        ];
+        for body in bodies {
+            test_tracing::start();
+            let items = run_responses(&body).await;
+            assert!(!items.is_empty(), "{body}");
+            let lines = removed_input_lines();
+            assert!(lines.is_empty(), "{body}: {lines:?}");
+        }
+    }
+
     #[tokio::test]
     async fn error_event_message_and_code_not_logged() {
         test_tracing::start();
@@ -3960,13 +4297,228 @@ mod tests {
         );
     }
 
+    /// SMA-980: the retry after a refused reasoning item logs one WARN line.
+    /// The vendor text of the first answer is in no log line and no error.
+    #[tokio::test]
+    async fn a_refused_reasoning_item_does_not_leak() {
+        test_tracing::start();
+        assert_canary().await;
+        let server = MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(wiremock::ResponseTemplate::new(400).set_body_raw(
+                br#"{"error":{"message":"SMA980_SENTINEL","type":"invalid_request_error","code":"invalid_encrypted_content"}}"#
+                    .to_vec(),
+                "application/json",
+            ))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(wiremock::ResponseTemplate::new(503))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let model = OpenAiModel::responses("gpt-5")
+            .api_key("sk-test")
+            .base_url(server.uri())
+            .build()
+            .unwrap();
+        // The canary lines are not part of the count.
+        test_tracing::start();
+        let items: Vec<_> = model
+            .invoke(replay_request(replay_data(true)), CancellationToken::new())
+            .await
+            .unwrap()
+            .collect()
+            .await;
+
+        assert!(
+            matches!(items.as_slice(), [Err(ModelError::Unavailable)]),
+            "{items:?}"
+        );
+        assert_no_sentinel(&items, "SMA980_SENTINEL");
+        crate::backend::test_support::assert_not_in_paigasus_logs("invalid_encrypted_content");
+        let warns = test_tracing::captured();
+        assert_eq!(warns.len(), 1, "{warns:?}");
+        let (target, fields) = &warns[0];
+        assert_eq!(target, "paigasus::openai::responses");
+        assert!(fields.contains("model=gpt-5;"), "{fields}");
+        assert!(fields.contains("status=400;"), "{fields}");
+    }
+
+    /// A tool that accepts all arguments.
+    struct NoopTool {
+        schema: Value,
+    }
+
+    #[async_trait::async_trait]
+    impl paigasus_helikon_core::Tool<()> for NoopTool {
+        fn name(&self) -> &str {
+            "noop"
+        }
+        fn description(&self) -> &str {
+            "Do nothing"
+        }
+        fn schema(&self) -> &Value {
+            &self.schema
+        }
+        async fn invoke(
+            &self,
+            _ctx: &paigasus_helikon_core::ToolContext<()>,
+            _args: Value,
+        ) -> Result<paigasus_helikon_core::ToolOutput, paigasus_helikon_core::ToolError> {
+            Ok(paigasus_helikon_core::ToolOutput::new(serde_json::json!(
+                "done"
+            )))
+        }
+    }
+
+    /// A stream of one reasoning item with `encrypted_content` and one call.
+    fn reasoning_call_sse(call_id: &str, encrypted: &str) -> String {
+        let items = [
+            serde_json::json!({"type":"reasoning","id":format!("rs_{call_id}"),"summary":[],
+                "encrypted_content":encrypted}),
+            serde_json::json!({"type":"function_call","id":format!("fc_{call_id}"),"call_id":call_id,
+                "name":"noop","arguments":"{}","status":"completed"}),
+        ];
+        let mut body: String = items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let event = serde_json::json!({"type":"response.output_item.done",
+                    "sequence_number":index,"output_index":index,"item":item});
+                format!("data: {event}\n\n")
+            })
+            .collect();
+        body.push_str(COMPLETED);
+        body
+    }
+
+    /// SMA-980: a full tool loop sends the encrypted content back, and no log
+    /// line holds it.
+    #[tokio::test]
+    async fn the_encrypted_content_is_in_no_log_line() {
+        use paigasus_helikon_core::Runner as _;
+        const MARKER: &str = "SMA980_ENCRYPTED_MARKER";
+
+        test_tracing::start();
+        assert_canary().await;
+        let server = MockServer::start().await;
+        for body in [
+            reasoning_call_sse("c1", MARKER),
+            reasoning_call_sse("c2", MARKER),
+            format!("{GOOD_DELTA}{COMPLETED}"),
+        ] {
+            wiremock::Mock::given(wiremock::matchers::method("POST"))
+                .respond_with(
+                    wiremock::ResponseTemplate::new(200)
+                        .set_body_raw(body.into_bytes(), "text/event-stream"),
+                )
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let model = OpenAiModel::responses("gpt-5")
+            .api_key("sk-test")
+            .base_url(server.uri())
+            .store(false)
+            .build()
+            .unwrap();
+        let agent = paigasus_helikon_core::LlmAgent::builder::<()>()
+            .name("noop")
+            .model(model)
+            .instructions("Use the tool.")
+            .tool(NoopTool {
+                schema: serde_json::json!({"type":"object","properties":{}}),
+            })
+            .build();
+
+        let result = paigasus_helikon_runtime_tokio::TokioRunner
+            .run(
+                &agent,
+                paigasus_helikon_core::RunContext::ephemeral(()),
+                paigasus_helikon_core::AgentInput::from_user_text("hi"),
+                paigasus_helikon_core::RunConfig::default(),
+            )
+            .await
+            .expect("the run ends");
+        assert_eq!(result.final_output, "Hello");
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 3);
+        let second: Value = requests[1].body_json().unwrap();
+        assert!(second.to_string().contains(MARKER), "{second:#}");
+        crate::backend::test_support::assert_no_sentinel_in_logs(MARKER);
+    }
+
+    #[test]
+    fn refused_reasoning_needs_the_status_and_a_reasoning_item() {
+        let model = OpenAiModel::responses("gpt-5")
+            .api_key("sk-test")
+            .build()
+            .unwrap();
+        let body = |request: &ModelRequest| build_request(&model, request, true).unwrap();
+        let encrypted = body(&replay_request(replay_data(true)));
+        let bare = body(&replay_request(replay_data(false)));
+        // The encrypted item first, the bare item second.
+        let mut data = replay_data(true);
+        data["items"].as_array_mut().unwrap().insert(
+            1,
+            serde_json::json!({"type":"reasoning","item":{"id":"rs_2","summary":[]}}),
+        );
+        let mixed = body(&replay_request(data));
+        assert_eq!(
+            input_types(&mixed)[..2],
+            ["reasoning", "reasoning"],
+            "control: the mixed body has both items"
+        );
+        let none = body(&ModelRequest::new());
+        let code = Some("invalid_encrypted_content");
+        let other = Some("invalid_prompt");
+        let table = [
+            (Some(400), code, &encrypted, true),
+            (Some(400), code, &bare, true),
+            (Some(400), code, &none, false),
+            (Some(400), other, &encrypted, false),
+            (Some(400), None, &encrypted, false),
+            (Some(400), other, &bare, true),
+            (Some(400), None, &bare, true),
+            (Some(400), other, &mixed, true),
+            (Some(400), other, &none, false),
+            (Some(404), None, &bare, true),
+            (Some(404), other, &bare, true),
+            (Some(404), None, &mixed, true),
+            (Some(404), None, &encrypted, false),
+            (Some(404), None, &none, false),
+            (Some(422), None, &bare, true),
+            (Some(422), code, &bare, true),
+            (Some(422), None, &mixed, true),
+            (Some(422), code, &encrypted, false),
+            (Some(422), None, &none, false),
+            (Some(401), code, &bare, false),
+            (Some(429), code, &bare, false),
+            (Some(503), code, &bare, false),
+            (None, code, &bare, false),
+        ];
+        for (row, (status, code, body, expected)) in table.into_iter().enumerate() {
+            let error = PostError {
+                error: ModelError::Unavailable,
+                status: status.map(|s| reqwest::StatusCode::from_u16(s).unwrap()),
+                code: code.map(str::to_owned),
+            };
+            assert_eq!(refused_reasoning(&error, body), expected, "row {row}");
+        }
+    }
+
     #[test]
     fn build_request_sets_stream_true() {
         let model = OpenAiModel::responses("gpt-5")
             .api_key("sk-test")
             .build()
             .unwrap();
-        let body = build_request(&model, &ModelRequest::new()).unwrap();
+        let body = build_request(&model, &ModelRequest::new(), true).unwrap();
         assert_eq!(body.stream, Some(true));
     }
 
@@ -3978,7 +4530,7 @@ mod tests {
             .unwrap();
         let mut req = ModelRequest::new();
         req.messages = messages;
-        let body = build_request(&model, &req).unwrap();
+        let body = build_request(&model, &req, true).unwrap();
         serde_json::to_value(body).unwrap()["input"].clone()
     }
 
@@ -4127,6 +4679,324 @@ mod tests {
                 {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Hello."}]},
                 {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Are you there?"}]},
             ])
+        );
+    }
+
+    // ---- SMA-980: replay ------------------------------------------------
+
+    /// One assistant turn with a layout of `entries`, and the call `c1`.
+    fn replay_request(data: serde_json::Value) -> ModelRequest {
+        let mut req = ModelRequest::new();
+        req.messages = vec![
+            paigasus_helikon_core::Item::AssistantMessage {
+                content: vec![
+                    msg_text("I check the balance."),
+                    paigasus_helikon_core::ContentPart::ProviderData {
+                        provider: crate::translate::layout::PROVIDER_DATA_KEY.to_owned(),
+                        call_id: None,
+                        data,
+                    },
+                ],
+                agent: None,
+            },
+            paigasus_helikon_core::Item::ToolCall {
+                call_id: "c1".to_owned(),
+                name: "get_balance".to_owned(),
+                args: serde_json::json!({}),
+            },
+            balance_result(),
+        ];
+        req
+    }
+
+    fn replay_data(encrypted: bool) -> serde_json::Value {
+        let mut data = serde_json::json!({
+            "v": 1,
+            "origin": {"provider": "openai", "model": "gpt-5"},
+            "items": [
+                {"type":"reasoning","item":{"id":"rs_1","summary":[],"encrypted_content":"enc"}},
+                {"type":"message","id":"msg_1","phase":"commentary","chars":20},
+                {"type":"call","id":"fc_1","call_id":"c1","arguments":"{ }"}
+            ]
+        });
+        if !encrypted {
+            data["items"][0]["item"]
+                .as_object_mut()
+                .unwrap()
+                .remove("encrypted_content");
+        }
+        data
+    }
+
+    /// The `type` of each item of the `input` array.
+    fn input_types(body: &CreateResponse) -> Vec<String> {
+        serde_json::to_value(body).unwrap()["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["type"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn replay_types(
+        builder: crate::OpenAiModelBuilder,
+        req: &ModelRequest,
+        reasoning: bool,
+    ) -> Vec<String> {
+        let model = builder.api_key("sk-test").build().unwrap();
+        input_types(&build_request(&model, req, reasoning).unwrap())
+    }
+
+    /// `build_request` gives the model name, the provider name, `store`, the
+    /// `reasoning` flag and `previous_response_id` to the replay.
+    #[test]
+    fn build_request_replays_the_reasoning() {
+        const WITH: [&str; 4] = [
+            "reasoning",
+            "message",
+            "function_call",
+            "function_call_output",
+        ];
+        const WITHOUT: [&str; 3] = ["message", "function_call", "function_call_output"];
+        let gpt_5 = || OpenAiModel::responses("gpt-5");
+        let req = replay_request(replay_data(true));
+        let bare = replay_request(replay_data(false));
+
+        assert_eq!(replay_types(gpt_5(), &req, true), WITH);
+        assert_eq!(replay_types(gpt_5().store(false), &req, true), WITH);
+        assert_eq!(replay_types(gpt_5(), &req, false), WITHOUT);
+        assert_eq!(
+            replay_types(OpenAiModel::responses("gpt-6"), &req, true),
+            WITHOUT
+        );
+        assert_eq!(
+            replay_types(gpt_5().provider_name("openai_compatible"), &req, true),
+            WITHOUT
+        );
+        assert_eq!(replay_types(gpt_5(), &bare, true), WITH);
+        assert_eq!(replay_types(gpt_5().store(true), &bare, true), WITH);
+        assert_eq!(replay_types(gpt_5().store(false), &bare, true), WITHOUT);
+
+        // The vendor has the items. The request has the form of today.
+        let mut req = req;
+        req.model_settings.previous_response_id = Some("resp_1".to_owned());
+        let model = gpt_5().api_key("sk-test").build().unwrap();
+        let body = build_request(&model, &req, true).unwrap();
+        assert_eq!(input_types(&body), WITHOUT);
+        let input = serde_json::to_value(&body).unwrap()["input"].clone();
+        assert_eq!(input[0].get("phase"), None, "{input}");
+        assert_eq!(input[1]["arguments"], "{}");
+    }
+
+    #[test]
+    fn an_unusable_layout_never_fails_the_request() {
+        use serde_json::json;
+
+        let model = OpenAiModel::responses("gpt-5")
+            .api_key("sk-test")
+            .store(false)
+            .build()
+            .unwrap();
+        let check = |data: serde_json::Value| {
+            let got = build_request(&model, &replay_request(data.clone()), true);
+            assert!(got.is_ok(), "{data}: {:?}", got.err());
+            let input = serde_json::to_value(got.unwrap()).unwrap()["input"].clone();
+            let items = input.as_array().unwrap();
+            let text: String = items
+                .iter()
+                .filter(|item| item["role"] == "assistant")
+                .map(|item| item["content"].as_str().unwrap())
+                .collect();
+            assert_eq!(text, "I check the balance.", "{data}: {input}");
+            for kind in ["function_call", "function_call_output"] {
+                let ids: Vec<&Value> = items
+                    .iter()
+                    .filter(|item| item["type"] == kind)
+                    .map(|item| &item["call_id"])
+                    .collect();
+                assert_eq!(ids, ["c1"], "{kind} {data}: {input}");
+            }
+        };
+        let values = [
+            json!(null),
+            json!(true),
+            json!(7),
+            json!(-1),
+            json!(1.5),
+            json!(u64::MAX),
+            json!("x"),
+            json!([]),
+            json!([7]),
+            json!({}),
+            json!({"type": "x"}),
+        ];
+        let fields = [
+            "/v",
+            "/origin",
+            "/origin/provider",
+            "/origin/model",
+            "/items",
+            "/items/0",
+            "/items/0/type",
+            "/items/0/item",
+            "/items/0/item/id",
+            "/items/0/item/summary",
+            "/items/0/item/encrypted_content",
+            "/items/1/id",
+            "/items/1/phase",
+            "/items/1/chars",
+            "/items/2/id",
+            "/items/2/call_id",
+            "/items/2/arguments",
+        ];
+        for value in values {
+            check(value.clone());
+            for field in fields {
+                let mut data = replay_data(true);
+                *data.pointer_mut(field).expect("a field of the layout") = value.clone();
+                check(data);
+            }
+        }
+        // Two lengths whose sum does not fit in `usize`.
+        let mut data = replay_data(true);
+        data["items"][0] = json!({"type":"message","chars":u64::MAX});
+        data["items"][1]["chars"] = json!(u64::MAX);
+        check(data);
+    }
+
+    // ---- SMA-983: the store option --------------------------------------
+
+    fn store_body(builder: crate::OpenAiModelBuilder) -> serde_json::Value {
+        let model = builder.api_key("sk-test").build().unwrap();
+        serde_json::to_value(build_request(&model, &ModelRequest::new(), true).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn store_reaches_the_responses_body() {
+        let body = store_body(OpenAiModel::responses("gpt-5"));
+        assert!(body.get("store").is_none(), "{body}");
+        assert!(body.get("include").is_none(), "{body}");
+
+        let body = store_body(OpenAiModel::responses("gpt-5").store(false));
+        assert_eq!(body["store"], false);
+        assert_eq!(
+            body["include"],
+            serde_json::json!(["reasoning.encrypted_content"])
+        );
+
+        let body = store_body(OpenAiModel::responses("gpt-5").store(true));
+        assert_eq!(body["store"], true);
+        assert!(body.get("include").is_none(), "{body}");
+    }
+
+    // ---- SMA-980: the layout of a response ------------------------------
+
+    /// One SSE `data:` line.
+    fn sse(event: serde_json::Value) -> String {
+        format!("data: {event}\n\n")
+    }
+
+    /// A `done` event of a reasoning item, then a terminal event of `kind`.
+    fn reasoning_then_terminal(kind: &str, status: &str) -> String {
+        let done = serde_json::json!({
+            "type":"response.output_item.done","sequence_number":1,"output_index":0,
+            "item":{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"enc"}
+        });
+        let terminal = serde_json::json!({
+            "type":kind,"sequence_number":2,
+            "response":{
+                "id":"resp_01","object":"response","created_at":1,"model":"gpt-5",
+                "output":[],"status":status,
+                "usage":{
+                    "input_tokens":10,"output_tokens":50,
+                    "input_tokens_details":{"cached_tokens":0},
+                    "output_tokens_details":{"reasoning_tokens":0},
+                    "total_tokens":60
+                }
+            }
+        });
+        format!("{}{}", sse(done), sse(terminal))
+    }
+
+    #[tokio::test]
+    async fn provider_data_comes_before_usage_and_finish() {
+        for (kind, status) in [
+            ("response.completed", "completed"),
+            ("response.incomplete", "incomplete"),
+        ] {
+            let items = run_responses(&reasoning_then_terminal(kind, status)).await;
+            let [Ok(ModelEvent::ProviderData {
+                provider,
+                call_id,
+                data,
+            }), Ok(ModelEvent::Usage { .. }), Ok(ModelEvent::Finish { .. })] = items.as_slice()
+            else {
+                panic!("{kind}: {items:?}");
+            };
+            assert_eq!(provider, "openai_responses", "{kind}");
+            assert_eq!(*call_id, None, "{kind}");
+            assert_eq!(
+                *data,
+                serde_json::json!({
+                    "v":1,
+                    "origin":{"provider":"openai","model":"gpt-5"},
+                    "items":[{
+                        "type":"reasoning",
+                        "item":{"id":"rs_1","summary":[],"encrypted_content":"enc"}
+                    }]
+                }),
+                "{kind}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_response_gives_no_provider_data() {
+        let body = reasoning_then_terminal("response.failed", "failed");
+        let items = run_responses(&body).await;
+        assert!(matches!(items.as_slice(), [Err(_)]), "{items:?}");
+    }
+
+    #[tokio::test]
+    async fn the_recorded_stream_gives_a_layout() {
+        const RECORDED: &str =
+            include_str!("../../tests/fixtures/responses_reasoning_then_call_recorded.txt");
+        // The expected reasoning item is the one of the `done` event. The
+        // terminal event has another `encrypted_content`.
+        let mut reasoning = RECORDED
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|data| serde_json::from_str::<Value>(data).unwrap())
+            .find(|event| {
+                event["type"] == "response.output_item.done" && event["item"]["type"] == "reasoning"
+            })
+            .expect("a reasoning item")["item"]
+            .clone();
+        reasoning.as_object_mut().unwrap().remove("type");
+
+        let items = run_responses(RECORDED).await;
+        let layouts: Vec<&Value> = items
+            .iter()
+            .filter_map(|item| match item {
+                Ok(ModelEvent::ProviderData { data, .. }) => Some(data),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            layouts,
+            [&serde_json::json!({
+                "v":1,
+                "origin":{"provider":"openai","model":"gpt-5"},
+                "items":[
+                    {"type":"reasoning","item":reasoning},
+                    {
+                        "type":"call",
+                        "id":"fc_0224549faa6981de006af880e75b6c87d2b70d638d726edce1",
+                        "call_id":"call_pWcQsnwOb3ELYRerIHi8UbHO",
+                        "arguments":"{\"city\":\"Lima\",\"unit\":\"c\"}"
+                    }
+                ]
+            })]
         );
     }
 }

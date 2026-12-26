@@ -2,7 +2,8 @@
 //!
 //! Sends one POST, maps a non-2xx status to a [`ModelError`], and turns a 2xx
 //! body into a stream of raw `data:` strings. It does no retry and it logs no
-//! response body.
+//! response body. A failed POST also gives the status and the `code` of the
+//! error object, so that the Responses backend can decide on a second request.
 
 use std::time::Duration;
 
@@ -18,6 +19,19 @@ use crate::error::{classify_api_error, read_error_fields, ErrorOrigin};
 /// A stream of raw SSE `data:` strings.
 pub(crate) type SseStream = BoxStream<'static, Result<String, ModelError>>;
 
+/// A failed POST.
+///
+/// It has no `Debug` form, so that no line can write `code` or the message of
+/// `error` by accident.
+pub(crate) struct PostError {
+    /// The mapped error.
+    pub error: ModelError,
+    /// The HTTP status of the answer. `None` if there was no answer.
+    pub status: Option<reqwest::StatusCode>,
+    /// The `error.code` of the body, for a decision only: never log it.
+    pub code: Option<String>,
+}
+
 /// POST `body` as JSON to `config.url(path)` and return the SSE `data:` strings.
 ///
 /// The request matches async-openai: same URL, query, headers and JSON body.
@@ -29,7 +43,7 @@ pub(crate) async fn post_sse<B: serde::Serialize>(
     config: OpenAIConfig,
     path: &'static str,
     body: &B,
-) -> Result<SseStream, ModelError> {
+) -> Result<SseStream, PostError> {
     let url = config.url(path);
     let response = http
         .post(&url)
@@ -38,7 +52,11 @@ pub(crate) async fn post_sse<B: serde::Serialize>(
         .json(body)
         .send()
         .await
-        .map_err(|e| transport_error(e, &url))?;
+        .map_err(|e| PostError {
+            error: transport_error(e, &url),
+            status: None,
+            code: None,
+        })?;
 
     let status = response.status();
     if !status.is_success() {
@@ -46,18 +64,23 @@ pub(crate) async fn post_sse<B: serde::Serialize>(
         // A 5xx maps from the status alone. Do not wait for a body that a
         // stalled server may never finish.
         if status.is_server_error() {
-            return Err(map_error_status(status, &headers, Ok(&[])));
+            return Err(PostError {
+                error: map_error_status(status, &headers, Ok(&[])),
+                status: Some(status),
+                code: None,
+            });
         }
         // Every other status reads its body with a time limit and a size
         // limit, so that a stalled or large body cannot hold the call. If
         // the read stops, `map_error_status` maps from the status and the
         // reason.
         let body = read_limited_body(response).await;
-        return Err(map_error_status(
-            status,
-            &headers,
-            body.as_deref().map_err(|r| *r),
-        ));
+        let body = body.as_deref().map_err(|r| *r);
+        return Err(PostError {
+            error: map_error_status(status, &headers, body),
+            status: Some(status),
+            code: body.ok().and_then(error_code),
+        });
     }
 
     let mut events = response.bytes_stream().eventsource();
@@ -84,6 +107,12 @@ pub(crate) async fn post_sse<B: serde::Serialize>(
         }
     };
     Ok(stream.boxed())
+}
+
+/// The `error.code` of an error body, read as `read_error_fields` reads it.
+fn error_code(body: &[u8]) -> Option<String> {
+    let value = serde_json::from_slice::<serde_json::Value>(body).ok()?;
+    read_error_fields(value.get("error")?.as_object()?).code
 }
 
 /// Make a `Transport` error that names the URL without its userinfo.
@@ -305,6 +334,7 @@ mod tests {
             &json!({"a":1}),
         )
         .await
+        .map_err(|e| e.error)
         .expect("2xx gives a stream");
         stream.collect().await
     }
@@ -494,7 +524,8 @@ mod tests {
             "/chat/completions",
             &json!({"a":1}),
         )
-        .await;
+        .await
+        .map_err(|e| e.error);
         match r {
             Err(ModelError::Other(e)) => {
                 assert!(e.to_string().contains("422"), "{e}")
@@ -596,7 +627,8 @@ mod tests {
             "/chat/completions",
             &json!({"a":1}),
         )
-        .await;
+        .await
+        .map_err(|e| e.error);
         assert!(matches!(r, Err(ModelError::RateLimited { .. })));
     }
 
@@ -772,7 +804,8 @@ mod tests {
             "/chat/completions",
             &json!({"a":1}),
         )
-        .await;
+        .await
+        .map_err(|e| e.error);
         assert!(matches!(r, Err(ModelError::Rejected { status: 400, .. })));
         let lines: Vec<_> = crate::test_tracing::captured_with_debug()
             .into_iter()
