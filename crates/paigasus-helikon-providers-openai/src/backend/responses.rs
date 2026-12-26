@@ -100,7 +100,7 @@ pub(crate) async fn invoke(
                     target: "paigasus::openai::responses",
                     model = %model.model_id,
                     status = e.status.map_or(0, |s| s.as_u16()),
-                    "refused reasoning item, sending the request again without reasoning"
+                    "possibly refused reasoning item, sending the request again without reasoning"
                 );
                 let second = match build_request(&model, &request, false) {
                     Ok(second) => second,

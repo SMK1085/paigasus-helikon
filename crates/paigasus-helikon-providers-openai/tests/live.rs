@@ -619,8 +619,10 @@ async fn replay_attempt(model: OpenAiModel, label: &str) -> bool {
             "{label}: the API removed input items"
         );
         assert!(
-            !lines.iter().any(|l| l.contains("refused reasoning item")),
-            "{label}: the API refused a reasoning item"
+            !lines
+                .iter()
+                .any(|l| l.contains("possibly refused reasoning item")),
+            "{label}: the API possibly refused a reasoning item"
         );
     });
     proof
