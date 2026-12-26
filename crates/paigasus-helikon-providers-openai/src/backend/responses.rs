@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use async_openai::traits::EventType as _;
 use async_openai::types::responses::{
-    CreateResponse, FunctionTool, InputItem, InputParam, OutputItem, OutputStatus,
+    CreateResponse, FunctionTool, IncludeEnum, InputItem, InputParam, OutputItem, OutputStatus,
     ResponseFormatJsonSchema, ResponseStreamEvent, ResponseTextParam, ResponseUsage, Status,
     TextResponseFormatConfiguration, Tool, ToolChoiceOptions, ToolChoiceParam,
 };
@@ -197,8 +197,17 @@ fn build_request(
         input: InputParam::Items(input_items),
         // The own SSE transport does not set the flag.
         stream: Some(true),
+        store: model.store,
         ..Default::default()
     };
+
+    // Without a stored response, the next request can send the reasoning back
+    // only as encrypted content.
+    if model.store == Some(false) {
+        body.include
+            .get_or_insert_default()
+            .push(IncludeEnum::ReasoningEncryptedContent);
+    }
 
     // Tools.
     if !request.tools.is_empty() {
@@ -4128,5 +4137,30 @@ mod tests {
                 {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Are you there?"}]},
             ])
         );
+    }
+
+    // ---- SMA-983: the store option --------------------------------------
+
+    fn store_body(builder: crate::OpenAiModelBuilder) -> serde_json::Value {
+        let model = builder.api_key("sk-test").build().unwrap();
+        serde_json::to_value(build_request(&model, &ModelRequest::new()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn store_reaches_the_responses_body() {
+        let body = store_body(OpenAiModel::responses("gpt-5"));
+        assert!(body.get("store").is_none(), "{body}");
+        assert!(body.get("include").is_none(), "{body}");
+
+        let body = store_body(OpenAiModel::responses("gpt-5").store(false));
+        assert_eq!(body["store"], false);
+        assert_eq!(
+            body["include"],
+            serde_json::json!(["reasoning.encrypted_content"])
+        );
+
+        let body = store_body(OpenAiModel::responses("gpt-5").store(true));
+        assert_eq!(body["store"], true);
+        assert!(body.get("include").is_none(), "{body}");
     }
 }

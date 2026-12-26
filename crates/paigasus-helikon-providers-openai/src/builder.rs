@@ -89,6 +89,7 @@ pub struct OpenAiModelBuilder {
     capabilities_override: Option<ModelCapabilities>,
     output_limit_field: OutputLimitField,
     provider_name: String,
+    store: Option<bool>,
 }
 
 /// Construction-time errors. Runtime errors flow through
@@ -118,6 +119,7 @@ impl OpenAiModelBuilder {
             capabilities_override: None,
             output_limit_field: OutputLimitField::default(),
             provider_name: "openai".to_owned(),
+            store: None,
         }
     }
 
@@ -182,6 +184,21 @@ impl OpenAiModelBuilder {
         self
     }
 
+    /// Set if OpenAI stores the response. Both backends send the value. The
+    /// default sends no `store` field, so OpenAI applies the default of the
+    /// API. The Responses API then stores the response.
+    ///
+    /// [`paigasus_helikon_core::ModelSettings::previous_response_id`] needs a
+    /// stored response. Thus, do not use it with responses from a model that
+    /// has `false` here.
+    ///
+    /// With `false` on the Responses backend, the provider also asks for the
+    /// encrypted reasoning (`include: ["reasoning.encrypted_content"]`).
+    pub fn store(mut self, store: bool) -> Self {
+        self.store = Some(store);
+        self
+    }
+
     /// Resolve auth, validate base URL, look up capabilities, produce [`OpenAiModel`].
     pub fn build(self) -> Result<OpenAiModel, BuildError> {
         let api_key = match &self.auth {
@@ -224,6 +241,7 @@ impl OpenAiModelBuilder {
             caps,
             self.output_limit_field,
             self.provider_name,
+            self.store,
         ))
     }
 }
@@ -448,6 +466,17 @@ mod tests {
         let out = format!("{err} {err:?}");
         assert!(!out.contains("SECRET"), "{out}");
         assert!(out.contains("<redacted>@host:4000/v1"), "{out}");
+    }
+
+    #[test]
+    fn model_debug_has_the_store_value() {
+        let model = OpenAiModel::responses("m")
+            .api_key("sk-test")
+            .store(false)
+            .build()
+            .unwrap();
+        let out = format!("{model:?}");
+        assert!(out.contains("store: Some(false)"), "{out}");
     }
 
     #[test]

@@ -173,6 +173,10 @@ fn build_request(
         });
     }
 
+    if let Some(store) = model.store {
+        builder.store(store);
+    }
+
     // Tools: async-openai 0.41 uses `ChatCompletionTools::Function(ChatCompletionTool)`
     // as the wrapper enum; `ChatCompletionTool` holds just `function: FunctionObject`.
     if !request.tools.is_empty() {
@@ -2280,5 +2284,19 @@ mod tests {
         assert_no_sentinel(&items, "SMA893_SENTINEL_c5");
         let text = last_err_text(&items);
         assert!(text.contains("not JSON"), "{text}");
+    }
+
+    // ---- SMA-983: the store option --------------------------------------
+
+    #[test]
+    fn store_reaches_the_chat_body() {
+        let body = limit_body(OpenAiModel::chat("gpt-4o"));
+        assert!(body.get("store").is_none(), "{body}");
+
+        for store in [false, true] {
+            let body = limit_body(OpenAiModel::chat("gpt-4o").store(store));
+            assert_eq!(body["store"], store);
+            assert!(body.get("include").is_none(), "{body}");
+        }
     }
 }
