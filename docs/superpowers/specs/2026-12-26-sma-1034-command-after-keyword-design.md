@@ -145,7 +145,7 @@ row that applies:
    pattern or an ordinary command. `(sudo id)` and `make install)` in a branch look like a pattern. So the matcher
    reads both. A later pattern of the same segment belongs to a nested `case`.
 3. The text after a closer and a keyword: `then`, `do`, `else` or `elif` without quotes, directly after an
-   unquoted `)` or a word `}`, as in `if (true) then rm x`. Each such text ends at the next one, so the texts do
+   unquoted `)` or a word `}` or `]]`, as in `if (true) then rm x` and `if [[ -d . ]] then rm x`. Each such text ends at the next one, so the texts do
    not overlap. Then the skip loop.
 4. The text at the first function head, `$(`, backtick or `coproc(` that the skip loop passed. The old function
    stopped there, so the privilege guard finds a program in this text today, as in `($(a=b)/sudo id`. A comparison
@@ -158,7 +158,9 @@ module too.
 **`advance`** adds one for each `case` that the skip loop finds in the readings 1 to 3, also without an `in`, because the `in` can be on
 the next line. It takes one away for an `esac` at the start of a segment, in reading 1 or 2. An `esac` also ends at
 a `)` or a backtick, as in `$(case … esac)`. The count can be wrong, as after the here-document line
-`case law in 2020`. Then the matcher only reads more texts, and it loses none.
+`case law in 2020`. Then the matcher only reads more texts, and it loses none. A count that is too low can hide a later
+branch, so `advance` also counts a `case` directly after an opener in the middle of a segment, as in
+`y=$(case a in a) :;; esac)`, and it does not count the pattern `(esac)` as an end.
 
 Without an open `case`, a `)` has no meaning. So the here-document line `1) rm the old file` gives no `rm`.
 
@@ -205,6 +207,7 @@ The book and the rustdoc name them.
 - `eval`, `builtin`, `xargs` and `find -exec`, as today.
 - A deny rule for a skipped word itself, when it is not the first word: `! time ls` and a rule for `time`.
 - A `case` in a substitution in the word of an outer `case`.
+- A branch after a here-document line `esac` in the same `case`.
 - A pattern with a group and text after it in zsh: `(a|b)*) rm x`.
 - `coproc N while …`, `timeout 5 time rm x` and `/usr/bin/time rm x`.
 
