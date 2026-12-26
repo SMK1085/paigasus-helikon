@@ -137,7 +137,7 @@ row that applies:
 - The word of `case` can have an operator in a substitution: `case $(a; b) in x) …`. The rewritten text of
   SMA-1022 has `case _ in x)`, so that text gives the command.
 
-**The readings of a segment.** `commands` gives up to three kinds of text:
+**The readings of a segment.** `commands` gives up to four kinds of text:
 
 1. The result of the skip loop. It never reads a pattern without its `case`. So it skips at least what
    `without_leading_words` skips today.
@@ -147,12 +147,15 @@ row that applies:
 3. The text after a closer and a keyword: `then`, `do`, `else` or `elif` without quotes, directly after an
    unquoted `)` or a word `}`, as in `if (true) then rm x`. Each such text ends at the next one, so the texts do
    not overlap. Then the skip loop.
+4. The text at the first function head, `$(`, backtick or `coproc(` that the skip loop passed. The old function
+   stopped there, so the privilege guard finds a program in this text today, as in `($(a=b)/sudo id`. A comparison
+   of random lines found this during the implementation. So `if $(rm x)` gives `rm x)` and `$(rm x)`.
 
 A text for which `only_finds_a_program` is true is not in the list. So `if command -v docker` does not newly
 match a rule for `docker`. This is a usual test in scripts, and it runs nothing. The function moves to the new
 module too.
 
-**`advance`** adds one for each `case` that the skip loop finds, also without an `in`, because the `in` can be on
+**`advance`** adds one for each `case` that the skip loop finds in the readings 1 to 3, also without an `in`, because the `in` can be on
 the next line. It takes one away for an `esac` at the start of a segment, in reading 1 or 2. An `esac` also ends at
 a `)` or a backtick, as in `$(case … esac)`. The count can be wrong, as after the here-document line
 `case law in 2020`. Then the matcher only reads more texts, and it loses none.
@@ -208,7 +211,7 @@ The book and the rustdoc name them.
 ## Safety arguments
 
 - **No lost match:** `resolve_joined` keeps all entries and only adds some. For the privilege guard, reading 1
-  skips at least what the old function skips. A word that it skips in addition was the program before, and
+  skips at least what the old function skips, and reading 4 keeps the text where the old function stopped. A word that it skips in addition was the program before, and
   none of these words is one of `PROGRAMS`. A function head such as `sudo()` has the program `sudo()`, which the
   guard does not match today. The pattern step cannot remove a match, because it is a separate reading. The guard
   already ignores a text for which `only_finds_a_program` is true.
@@ -218,7 +221,7 @@ The book and the rustdoc name them.
   that needs one of them before it. The one exception is a lone `} then x`, which is a syntax error. The
   allow check already refuses `(`, and the comparison test covers `}`.
 - **Linear:** each loop only moves forward, and a pattern without a `)` ends it. The texts of reading 3 do not
-  overlap. So the parser resolves at most four times the length of a segment.
+  overlap. So the parser resolves at most five times the length of a segment.
 
 ## Tests
 
