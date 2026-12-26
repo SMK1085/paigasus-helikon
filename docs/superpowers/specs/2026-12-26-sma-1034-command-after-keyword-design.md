@@ -229,10 +229,12 @@ is not sensible that a deny rule finds the command of a `case` branch and the pr
 - Without need, a rule can match: the text after an argument `}` or `]]` and a keyword (`echo } then rm x`), a `case`
   pattern with its `(` (`case x in (a) b;; (rm) c;; esac`), because a branch can also have a subshell `(rm)`, the body of a function that nobody calls, `((rm))`, the text after a `)` in
   an open `case`, a `case` pattern after an unbalanced `(` in a comment or a here-document line of an earlier branch,
-  a pattern `!(a|rm))` of a later branch, a wrapped here-document line such as `(via git;` newline `docker)`, and a line of
+  a pattern `!(a|rm))` of a later branch, a wrapped here-document line such as `(via git;` newline `docker)`, the line `usage: x (add|rm)`, and a line of
   a here-document that starts with one of these forms. Examples are
   `` `rm -rf /` is dangerous `` and the Python line `if env == "prod":` with a deny rule for `env`. The first word
   of such a line already counts as a command today, as in `env = 1`.
+- The guard asks without need for `if (rm -rf build) then echo /; fi`, because the reading of `rm` goes on after the
+  `)`. It does not stop at the first `)`. That could hide an argument, as in `(rm -rf ${x%)} /)`.
 
 ### Limits that stay
 

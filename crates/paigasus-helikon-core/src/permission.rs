@@ -1066,12 +1066,17 @@ mod guard_tests {
             "case x in a) b;; # (see below\n rm) c;; esac",
             "case x in a) cat <<E\n(see below\nE\n;; rm) c;; esac",
             "cat <<E\n(via git;\nrm)\nE",
+            "cat <<E\nusage: x (add|rm)\nE",
         ] {
             assert!(denies_rm(line), "command: {line:?}");
         }
         // The `}` is an argument, but a command after a closer is read there.
         assert!(denies_rm("echo } then rm -rf /"));
         assert!(matched("echo } then rm -rf /"));
+        // The `/` is an argument of `echo`. The reading does not stop at the first
+        // `)`, because that could hide an argument of `rm`, as in the second line.
+        assert!(matched("if (rm -rf build) then echo /; fi"));
+        assert!(matched("(rm -rf ${x%)} /)"));
         let env = DenyRule::bash_command("env");
         let line = "cat <<E\nif env == \"prod\":\nE";
         assert!(env.matches("Bash", &json!({ "command": line })));

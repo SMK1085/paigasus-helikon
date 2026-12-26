@@ -436,9 +436,10 @@ The v1 Bash guard and deny-matching are pragmatic, not based on a full POSIX she
   - The body of a function that nobody calls: `f() { rm x; }`.
   - `((rm))`. bash and zsh read arithmetic there, and dash runs `rm`.
   - `echo } then rm -rf /`, where the `}` is an argument.
-  - A `case` pattern that has its own `(`: `case x in (a) b;; (rm) c;; esac`.
+  - `if (rm -rf build) then echo /; fi`. When a keyword comes directly after the `)`, the guard also reads the words after it as arguments of `rm`. With a `;` before `then`, it does not.
+  - A `case` pattern that has its own `(`, or a later one that starts with `!(`: `case x in (a) b;; (rm) c;; esac`.
   - A `case` pattern after a `(` without its `)` in a comment or a here-document line of an earlier branch, as the pattern `rm)` after the comment `# (see below`.
-  - A here-document line that ends a `(` of an earlier line, as the line `rm)` after the line `(via git;`.
+  - A here-document line that ends a `(` of an earlier line or of the same line, as the line `rm)` after the line `(via git;`, or the line `usage: x (add|rm)`.
   - A line of a here-document that starts with one of the forms in [Operator-aware deny matching](#operator-aware-deny-matching), as `` `rm -rf /` is dangerous ``. A deny rule for `env` matches the Python line `if env == "prod":`.
   - After a line that starts with the word `case`, as `case law in 2020`, a here-document line such as `1) rm the old file`.
 - **A descriptor or a file name can count as a program.** `<&0 ls` has the programs `0` and `ls`, `cat <&0` has `cat` and `0`, and `>! f ls` has `f` and `ls`, because zsh runs `ls` and bash runs `f`. `<&1 >&-f x` has `1`, `f` and `x`, because bash runs `f` and zsh runs `x`. So an allow rule for `ls` or `cat` does not match these lines, and a `BashTool` allow list needs each name of a line.
