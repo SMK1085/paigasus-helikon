@@ -207,7 +207,8 @@ The book and the rustdoc name them.
 - `eval`, `builtin`, `xargs` and `find -exec`, as today.
 - A deny rule for a skipped word itself, when it is not the first word: `! time ls` and a rule for `time`.
 - A `case` in a substitution in the word of an outer `case`.
-- A branch after a here-document line `esac` in the same `case`.
+- A branch after a here-document line `esac`, or after a pattern with the word `esac` behind a `|`, in the same
+  `case`: `case x in y|esac) :;; x) rm x;; esac`.
 - A pattern with a group and text after it in zsh: `(a|b)*) rm x`.
 - `coproc N while …`, `timeout 5 time rm x` and `/usr/bin/time rm x`.
 
