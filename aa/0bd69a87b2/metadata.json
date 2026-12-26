@@ -1,0 +1,16 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "aa0bd69a87b2",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1034-the-deny-rules-and-the-destructive-guard",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-26-sma-1034-command-after-keyword-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/aa/0bd69a87b2/0/metadata.json",
+      "prompt": "/aa/0bd69a87b2/0/prompt.txt"
+    }
+  ]
+}
