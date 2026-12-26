@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.7](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-tools-v0.6.6...paigasus-helikon-tools-v0.6.7) - 2026-12-26
+
+### Fixed
+
+- *(core)* SMA-1031 read a word after an output copy also as the file, as zsh does ([#536](https://github.com/SMK1085/paigasus-helikon/pull/536))
+
 ### Fixed
 
 - The `BashTool` deny list and allow list now also read the zsh meaning of `>&-word`, a write to the file `-word`, when another form that hides a command is on the line. So a deny list of `rm` blocks `<&1 >&-ls rm x`, and a list of `ls` no longer permits `>! ls >&-ls touch c`. An allow list needs `1`, `ls` and `touch` for `<&1 >&-ls touch c`. A deny list of `rm` blocks `<&1 >&-echo rm x`, although bash runs only `echo`.
