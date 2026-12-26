@@ -868,6 +868,175 @@ mod guard_tests {
         DenyRule::bash_command("rm").matches("Bash", &json!({ "command": cmd }))
     }
 
+    /// The lines of SMA-1034: a shell runs the command in each of them.
+    const AFTER_A_WORD: &[&str] = &[
+        // The table of the issue.
+        "! rm -rf /",
+        "{ rm -rf /; }",
+        "(rm -rf /)",
+        "if true; then rm -rf /; fi",
+        "if rm -rf /; then :; fi",
+        "if false; then :; else rm -rf /; fi",
+        "for i in 1; do rm -rf /; done",
+        "while true; do rm -rf /; done",
+        "until rm -rf /; do :; done",
+        "case x in x) rm -rf /;; esac",
+        "f() { rm -rf /; }; f",
+        "time rm -rf /",
+        "$(rm -rf /)",
+        // More forms that at least one shell runs.
+        "if false; then :; elif rm -rf /; then :; fi",
+        "set a; for i do rm -rf /; done",
+        "case x in (x) rm -rf /;; esac",
+        "case x in y) :;; a|x) rm -rf /;; esac",
+        "f () { rm -rf /; }; f",
+        "f() (rm -rf /); f",
+        "function f { rm -rf /; }; f",
+        "exec rm -rf /",
+        "time -p rm -rf /",
+        "time -- rm -rf /",
+        "coproc rm -rf /",
+        "coproc N { rm -rf /; }",
+        "!(rm -rf /)",
+        "if(true) then rm -rf /; fi",
+        "if (true) then rm -rf /; fi",
+        "while (true) do rm -rf /; break; done",
+        "if { true; } then rm -rf /; fi",
+        "if (false) then :; else rm -rf /; fi",
+        "for ((;;)) do rm -rf /; break; done",
+        "case \"x\" in \"x\") rm -rf /;; esac",
+        "case \")\" in \")\") rm -rf /;; esac",
+        "case x in x) (cd .; rm -rf /);; esac",
+        "case x\nin x) rm -rf /;; esac",
+        "f ( ) { rm -rf /; }; f",
+        "git-x() { rm -rf /; }; git-x",
+        "a::b() { rm -rf /; }; a::b",
+        "set a; select i do rm -rf /; break; done <<< 1",
+        "! <&1 rm -rf /",
+        // Nested forms, a `case` in a `bash -c` text, names that are not ASCII and
+        // a `)` in a comment.
+        "if ! { (timeout 5 rm -rf /); }; then :; fi",
+        "case x in x) bash -c 'if true; then rm -rf /; fi';; esac",
+        "case é in é) rm -rf /;; esac",
+        "é() { rm -rf /; }",
+        "if true # it is)\nthen\n\trm -rf /\nfi",
+        // A closer `]]`, and a `case` in a substitution in a branch.
+        "if [[ -d . ]] then rm -rf /; fi",
+        "case z in x) y=$(case a in a) echo 1;; esac);; z) rm -rf /;; esac",
+    ];
+
+    #[test]
+    fn a_command_after_a_keyword_or_an_opener_matches() {
+        let mut missed = Vec::new();
+        for line in AFTER_A_WORD {
+            let mut lines = vec![(*line).to_owned()];
+            if !line.contains('\'') {
+                lines.push(format!("bash -c '{line}'"));
+            }
+            for line in lines {
+                if !denies_rm(&line) {
+                    missed.push(("deny rule", line.clone()));
+                }
+                if !matched(&line) {
+                    missed.push(("destructive guard", line));
+                }
+            }
+        }
+        assert!(missed.is_empty(), "missed: {missed:#?}");
+    }
+
+    #[test]
+    fn a_keyword_and_a_misread_form_do_not_hide_the_command() {
+        let mut missed = Vec::new();
+        for h in HIDING {
+            for line in [
+                format!("! {h}rm -rf /"),
+                format!("if {h}rm -rf /; then :; fi"),
+                format!("case x in x) {h}rm -rf /;; esac"),
+            ] {
+                if !denies_rm(&line) {
+                    missed.push(("deny rule", line.clone()));
+                }
+                if !matched(&line) {
+                    missed.push(("destructive guard", line));
+                }
+            }
+        }
+        assert!(missed.is_empty(), "missed: {missed:#?}");
+    }
+
+    #[test]
+    fn a_write_after_a_keyword_matches() {
+        for line in [
+            "if true; then tee /etc/passwd; fi",
+            "(tee /etc/passwd)",
+            "case x in x) tee /etc/passwd;; esac",
+        ] {
+            assert!(matched(line), "command: {line:?}");
+        }
+    }
+
+    #[test]
+    fn text_that_only_looks_like_a_keyword_does_not_match() {
+        for line in [
+            "echo if rm -rf /",
+            "\"if\" rm -rf /",
+            "\\! rm -rf /",
+            "echo \"(rm -rf /)\"",
+            "cat <<E\n1) rm -rf / is wrong\nE",
+            "cat <<E\nDo not run `rm -rf /`\nE",
+            "case \"$x\" in rm|mv) echo x;; esac",
+            "if command -v rm; then :; fi",
+            "case x in x) :;; esac\n1) rm -rf / is wrong",
+        ] {
+            assert!(!denies_rm(line), "command: {line:?}");
+            assert!(!matched(line), "command: {line:?}");
+        }
+    }
+
+    /// Known limits. Change them only on purpose.
+    #[test]
+    fn known_missed_commands_after_a_keyword() {
+        for line in [
+            "echo $(rm -rf /)",
+            "X=$(rm -rf /)",
+            "cat <(rm -rf /)",
+            "\"$(rm -rf /)\"",
+            "exec -a x rm -rf /",
+            "FOO=1 exec rm -rf /",
+            "repeat 1 rm -rf /",
+            "noglob rm -rf /",
+            "nocorrect rm -rf /",
+            "- rm -rf /",
+            "eval rm -rf /",
+            "builtin rm -rf /",
+            "/usr/bin/time rm -rf /",
+            "timeout 5 time rm -rf /",
+        ] {
+            assert!(!denies_rm(line), "command: {line:?}");
+            assert!(!matched(line), "command: {line:?}");
+        }
+    }
+
+    /// Matches that no shell needs. The first word of a line of a here-document
+    /// already counts as a command, so these forms count there too.
+    #[test]
+    fn known_unneeded_matches_after_a_keyword() {
+        for line in [
+            "f() { rm x; }",
+            "((rm x))",
+            "cat <<E\n`rm x` is dangerous\nE",
+        ] {
+            assert!(denies_rm(line), "command: {line:?}");
+        }
+        // A program directly before a `)` keeps the `)` in its name, as in
+        // `(cd x; rm)`. So this form does not match.
+        assert!(!denies_rm("((rm))"));
+        let env = DenyRule::bash_command("env");
+        let line = "cat <<E\nif env == \"prod\":\nE";
+        assert!(env.matches("Bash", &json!({ "command": line })));
+    }
+
     #[test]
     fn a_command_behind_a_misread_form_matches() {
         let lines = |h: &str, c: &str| {
@@ -1278,9 +1447,6 @@ mod guard_tests {
             "rm -rf \"/)\"",
             "rm -rf $(realpath ~)/.cache/x",
             "rm -rf ~/`basename $PWD`",
-            // Known limit: `rm` is the first command in the subshell, so the
-            // guard does not read its arguments.
-            "(rm -rf /)",
             "(cd x; rm -rf \"/)2\")",
             "(cd x; rm -rf $(realpath ~)/.cache/x)2>&1",
             "rm -rf $(echo $HOME)/build",

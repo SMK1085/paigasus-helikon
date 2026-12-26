@@ -24,6 +24,7 @@ mod wrapper_options;
 mod wrapper_walk;
 
 pub(crate) use cmd_exe::Platform;
+use command_position::OpenCases;
 pub(crate) use privilege::runs_privilege_escalation;
 #[cfg(test)]
 pub(crate) use redirect_rewrite::HIDING;
@@ -621,9 +622,10 @@ const NAME_READERS: &[&str] = &[
     "zregexparse",
 ];
 
-/// Programs and keywords that run or hide another command. The parser does not
-/// read the command after them. Each line with one of them is a hit. The list
-/// is checked against the wrappers too, because `command` is a wrapper.
+/// Programs and keywords that run or hide another command. For the allow check,
+/// each line with one of them is a hit. The list is checked against the wrappers
+/// too, because `command` is a wrapper. The deny rules read the command after
+/// the shell keywords, but not after the others, such as `eval`.
 ///
 /// `alias` and `hash` change the command that a later name runs. The zsh
 /// words `repeat`, `emulate`, `noglob`, `nocorrect` and `-` run the command
@@ -1275,13 +1277,32 @@ fn resolve_joined(
     followed: &mut HashSet<String>,
     out: &mut Vec<GuardCommand>,
 ) {
+    let mut cases = OpenCases::default();
     for seg in split_operators(command) {
-        for cmd in resolve_segment(seg) {
-            push_command(cmd, depth, followed, out);
+        // The entries of the segment itself always stay. The allow check refuses
+        // a line by its keyword, and only these entries have the keyword.
+        resolve_text(seg, depth, followed, out);
+        // Then the commands after a keyword, an opener, a `case` pattern or a
+        // function head.
+        for text in cases.commands(seg) {
+            resolve_text(text, depth, followed, out);
         }
-        if seg.contains("&>") {
-            resolve_dash_parts(seg, depth, followed, out);
-        }
+        cases.advance(seg);
+    }
+}
+
+/// Add the commands of `text`, a segment or the part of it after such words.
+fn resolve_text(
+    text: &str,
+    depth: usize,
+    followed: &mut HashSet<String>,
+    out: &mut Vec<GuardCommand>,
+) {
+    for cmd in resolve_segment(text) {
+        push_command(cmd, depth, followed, out);
+    }
+    if text.contains("&>") {
+        resolve_dash_parts(text, depth, followed, out);
     }
 }
 
@@ -3107,7 +3128,7 @@ mod resolve_tests {
             .map(|c| c.program)
             .collect();
         // The last two are of the rewritten text.
-        assert_eq!(programs, vec!["$(ls", "rm", "_", "rm"]);
+        assert_eq!(programs, vec!["$(ls", "ls", "rm", "_", "rm"]);
     }
 
     #[test]
