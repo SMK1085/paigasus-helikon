@@ -10,9 +10,10 @@ use std::collections::{HashMap, HashSet};
 
 use async_openai::traits::EventType as _;
 use async_openai::types::responses::{
-    CreateResponse, FunctionTool, IncludeEnum, InputParam, OutputItem, OutputStatus,
-    ResponseFormatJsonSchema, ResponseStreamEvent, ResponseTextParam, ResponseUsage, Status,
-    TextResponseFormatConfiguration, Tool, ToolChoiceOptions, ToolChoiceParam,
+    CreateResponse, FunctionTool, IncludeEnum, InputItem, InputParam, Item as VendorItem,
+    OutputItem, OutputStatus, ResponseFormatJsonSchema, ResponseStreamEvent, ResponseTextParam,
+    ResponseUsage, Status, TextResponseFormatConfiguration, Tool, ToolChoiceOptions,
+    ToolChoiceParam,
 };
 use async_stream::stream;
 use futures_core::stream::BoxStream;
@@ -24,7 +25,7 @@ use paigasus_helikon_core::{
 
 use crate::backend::event::{parse_json, parse_value, ParseFailure, SafeType};
 use crate::backend::inband::map_inband_error;
-use crate::backend::transport::post_sse;
+use crate::backend::transport::{post_sse, PostError};
 use crate::error::{classify_api_error, inband_status, model_error_kind, ErrorOrigin};
 use crate::model::OpenAiModel;
 use crate::translate::{
@@ -50,8 +51,13 @@ use serde_json::Value;
 /// ([`ResponsesTranslator::on_error_event`]), because a gateway can send it with no
 /// `sequence_number` (SMA-983).
 ///
-/// Cancellation via [`CancellationToken`] is honoured at both the initial
-/// request future and each poll of the upstream SSE stream (`tokio::select!`
+/// If the vendor refuses a stored reasoning item (`refused_reasoning`), the
+/// loop sends the request one more time with no reasoning items, and logs one
+/// WARN line. The error of the second request then counts. There is no third
+/// request (SMA-980).
+///
+/// Cancellation via [`CancellationToken`] is honoured at both request futures
+/// and each poll of the upstream SSE stream (`tokio::select!`
 /// biased toward the cancel arm). The loop also checks the token before each
 /// `Ok` item of a batch, so no item follows a cancel, also inside the items of
 /// one SSE event (`response.completed` gives `Usage` and then `Finish`; SMA-894).
@@ -75,27 +81,55 @@ pub(crate) async fn invoke(
     cancel: CancellationToken,
 ) -> Result<BoxStream<'static, Result<ModelEvent, ModelError>>, ModelError> {
     let body = build_request(model, &request, true)?;
-    let http = model.http.clone();
-    let config = model.config.clone();
-    let origin = origin_of(model);
-    let model_id = model.model_id.clone();
+    // The stream builds the second body from these, only if it needs one.
+    let model = model.copy_for_stream();
 
     let s = stream! {
-        let post_fut = post_sse(http, config, "/responses", &body);
+        let post_fut = post_sse(model.http.clone(), model.config.clone(), "/responses", &body);
 
-        let response = tokio::select! {
+        let mut response = tokio::select! {
             biased;
             _ = cancel.cancelled() => return,
             r = post_fut => r,
         };
 
+        // Not a loop: one `invoke` sends two requests at most.
+        if let Err(e) = &response {
+            if refused_reasoning(e, &body) {
+                tracing::warn!(
+                    target: "paigasus::openai::responses",
+                    model = %model.model_id,
+                    status = e.status.map_or(0, |s| s.as_u16()),
+                    "refused reasoning item, sending the request again without reasoning"
+                );
+                let second = match build_request(&model, &request, false) {
+                    Ok(second) => second,
+                    Err(e) => {
+                        yield Err(e);
+                        return;
+                    }
+                };
+                let post_fut =
+                    post_sse(model.http.clone(), model.config.clone(), "/responses", &second);
+                response = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return,
+                    r = post_fut => r,
+                };
+            }
+        }
+        // The stream can be long. It does not need the history.
+        drop((request, body));
+
         let mut upstream = match response {
             Ok(s) => s,
             Err(e) => {
-                yield Err(e);
+                yield Err(e.error);
                 return;
             }
         };
+        let origin = origin_of(&model);
+        let model_id = model.model_id;
 
         let mut translator = ResponsesTranslator::with_origin(origin);
         loop {
@@ -207,6 +241,31 @@ pub(crate) async fn invoke(
     };
 
     Ok(Box::pin(s))
+}
+
+/// `true` if the answer to `body` can mean that the vendor refused one of its
+/// reasoning items:
+///
+/// - status 400 with the code `invalid_encrypted_content`, and `body` has a
+///   reasoning item, or
+/// - status 404, and `body` has a reasoning item with no `encrypted_content`.
+///   The vendor gives this answer after it deletes a stored response. The
+///   answer has no code, so a 404 for another reason also counts.
+fn refused_reasoning(error: &PostError, body: &CreateResponse) -> bool {
+    let InputParam::Items(items) = &body.input else {
+        return false;
+    };
+    let mut reasoning = items.iter().filter_map(|item| match item {
+        InputItem::Item(VendorItem::Reasoning(reasoning)) => Some(reasoning),
+        _ => None,
+    });
+    match error.status.map(|status| status.as_u16()) {
+        Some(400) => {
+            error.code.as_deref() == Some("invalid_encrypted_content") && reasoning.next().is_some()
+        }
+        Some(404) => reasoning.any(|item| item.encrypted_content.is_none()),
+        _ => false,
+    }
 }
 
 /// The provider and model names that a layout records.
@@ -4227,6 +4286,91 @@ mod tests {
             "no api_error log line: {:?}",
             test_tracing::captured_with_debug()
         );
+    }
+
+    /// SMA-980: the retry after a refused reasoning item logs one WARN line.
+    /// The vendor text of the first answer is in no log line and no error.
+    #[tokio::test]
+    async fn a_refused_reasoning_item_does_not_leak() {
+        test_tracing::start();
+        assert_canary().await;
+        let server = MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(wiremock::ResponseTemplate::new(400).set_body_raw(
+                br#"{"error":{"message":"SMA980_SENTINEL","type":"invalid_request_error","code":"invalid_encrypted_content"}}"#
+                    .to_vec(),
+                "application/json",
+            ))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(wiremock::ResponseTemplate::new(503))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let model = OpenAiModel::responses("gpt-5")
+            .api_key("sk-test")
+            .base_url(server.uri())
+            .build()
+            .unwrap();
+        // The canary lines are not part of the count.
+        test_tracing::start();
+        let items: Vec<_> = model
+            .invoke(replay_request(replay_data(true)), CancellationToken::new())
+            .await
+            .unwrap()
+            .collect()
+            .await;
+
+        assert!(
+            matches!(items.as_slice(), [Err(ModelError::Unavailable)]),
+            "{items:?}"
+        );
+        assert_no_sentinel(&items, "SMA980_SENTINEL");
+        crate::backend::test_support::assert_not_in_paigasus_logs("invalid_encrypted_content");
+        let warns = test_tracing::captured();
+        assert_eq!(warns.len(), 1, "{warns:?}");
+        let (target, fields) = &warns[0];
+        assert_eq!(target, "paigasus::openai::responses");
+        assert!(fields.contains("model=gpt-5;"), "{fields}");
+        assert!(fields.contains("status=400;"), "{fields}");
+    }
+
+    #[test]
+    fn refused_reasoning_needs_the_status_and_a_reasoning_item() {
+        let model = OpenAiModel::responses("gpt-5")
+            .api_key("sk-test")
+            .build()
+            .unwrap();
+        let body = |request: &ModelRequest| build_request(&model, request, true).unwrap();
+        let encrypted = body(&replay_request(replay_data(true)));
+        let bare = body(&replay_request(replay_data(false)));
+        let none = body(&ModelRequest::new());
+        let code = Some("invalid_encrypted_content");
+        let table = [
+            (Some(400), code, &encrypted, true),
+            (Some(400), code, &bare, true),
+            (Some(400), code, &none, false),
+            (Some(400), Some("invalid_prompt"), &encrypted, false),
+            (Some(400), None, &encrypted, false),
+            (Some(404), None, &bare, true),
+            (Some(404), None, &encrypted, false),
+            (Some(404), None, &none, false),
+            (Some(422), code, &bare, false),
+            (Some(429), code, &bare, false),
+            (Some(503), code, &bare, false),
+            (None, code, &bare, false),
+        ];
+        for (row, (status, code, body, expected)) in table.into_iter().enumerate() {
+            let error = PostError {
+                error: ModelError::Unavailable,
+                status: status.map(|s| reqwest::StatusCode::from_u16(s).unwrap()),
+                code: code.map(str::to_owned),
+            };
+            assert_eq!(refused_reasoning(&error, body), expected, "row {row}");
+        }
     }
 
     #[test]

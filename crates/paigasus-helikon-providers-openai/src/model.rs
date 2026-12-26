@@ -47,6 +47,20 @@ impl fmt::Debug for OpenAiModel {
 }
 
 impl OpenAiModel {
+    /// A copy for a stream that builds a request after `invoke` returns.
+    pub(crate) fn copy_for_stream(&self) -> Self {
+        Self::new(
+            self.model_id.clone(),
+            self.backend,
+            self.http.clone(),
+            self.config.clone(),
+            self.capabilities,
+            self.output_limit_field,
+            self.provider_name.clone(),
+            self.store,
+        )
+    }
+
     /// Construct a Chat Completions model builder.
     pub fn chat(model_id: impl Into<String>) -> OpenAiModelBuilder {
         OpenAiModelBuilder::new(model_id, Backend::Chat)

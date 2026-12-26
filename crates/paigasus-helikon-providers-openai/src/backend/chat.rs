@@ -74,7 +74,7 @@ pub(crate) async fn invoke(
         let mut upstream = match response {
             Ok(s) => s,
             Err(e) => {
-                yield Err(e);
+                yield Err(e.error);
                 return;
             }
         };
