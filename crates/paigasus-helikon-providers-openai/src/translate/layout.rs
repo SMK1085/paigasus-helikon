@@ -70,7 +70,9 @@ pub(crate) enum Entry {
         /// The exact `arguments` string of the vendor.
         arguments: String,
     },
-    /// An item of any other type. It keeps the position.
+    /// An item of any other type, a malformed item, or a function call that
+    /// did not complete. The replay sends nothing for it. It keeps the
+    /// position, so that the reasoning before it does not go to the next item.
     Other,
 }
 
@@ -137,12 +139,12 @@ struct RawCall {
 
 /// Collects the layout of one response from the raw stream events.
 ///
-/// It never fails. An item that it cannot read is left out.
+/// It never fails. An item that it cannot read becomes [`Entry::Other`].
 pub(crate) struct Capture {
     origin: Origin,
-    /// The items by `output_index`. `None` marks an item that is left out, so
-    /// the terminal event does not add it again.
-    items: BTreeMap<u64, Option<Entry>>,
+    /// The items by `output_index`. The terminal event does not replace an
+    /// entry.
+    items: BTreeMap<u64, Entry>,
 }
 
 impl Capture {
@@ -186,10 +188,7 @@ impl Capture {
     ///
     /// It takes the items, so call it one time.
     pub(crate) fn finish(&mut self) -> Option<ModelEvent> {
-        let items: Vec<Entry> = std::mem::take(&mut self.items)
-            .into_values()
-            .flatten()
-            .collect();
+        let items: Vec<Entry> = std::mem::take(&mut self.items).into_values().collect();
         let needed = items.iter().any(|entry| {
             matches!(
                 entry,
@@ -212,8 +211,9 @@ impl Capture {
     }
 }
 
-/// The entry of one raw output item, or `None` to leave the item out.
-fn entry_of(item: &Value) -> Option<Entry> {
+/// The entry of one raw output item. A malformed item and a call that did not
+/// complete give [`Entry::Other`].
+fn entry_of(item: &Value) -> Entry {
     let item_type = item.get("type").and_then(Value::as_str);
     let entry = match item_type {
         Some("reasoning") => reasoning_entry(item),
@@ -222,7 +222,7 @@ fn entry_of(item: &Value) -> Option<Entry> {
             // The arguments of such a call can be cut off, and core does not
             // get the call.
             Ok(call) if !matches!(call.status.as_deref(), None | Some("completed")) => {
-                return None;
+                Some(Entry::Other)
             }
             Ok(call) => Some(Entry::Call {
                 id: call.id,
@@ -234,15 +234,15 @@ fn entry_of(item: &Value) -> Option<Entry> {
         Some(_) => Some(Entry::Other),
         None => None,
     };
-    if entry.is_none() {
+    entry.unwrap_or_else(|| {
         // The type only. The item can hold reasoning or tool arguments.
         tracing::debug!(
             target: "paigasus::openai::responses",
             item_type = SafeType::new(item_type.unwrap_or("none")).as_str(),
-            "left an item of a wrong shape out of the layout"
+            "an item of a wrong shape keeps only its position in the layout"
         );
-    }
-    entry
+        Entry::Other
+    })
 }
 
 /// A reasoning item, if it has the shape of a reasoning input item.
@@ -280,11 +280,13 @@ fn message_entry(item: &Value) -> Option<Entry> {
 
 #[cfg(test)]
 mod tests {
+    use paigasus_helikon_core::{ContentPart, Item};
     use serde_json::json;
 
     use super::*;
     use crate::backend::test_support::assert_no_sentinel_in_logs;
     use crate::test_tracing;
+    use crate::translate::request::{to_input_items, Replay};
 
     fn done(output_index: u64, item: Value) -> Value {
         json!({"type":"response.output_item.done","output_index":output_index,"item":item})
@@ -436,13 +438,16 @@ mod tests {
     }
 
     #[test]
-    fn an_incomplete_call_is_left_out() {
+    fn an_incomplete_call_is_other() {
         let got = capture(&[
             done(0, reasoning("rs_1")),
             done(1, call("{\"a\":", "incomplete")),
             completed(json!([reasoning("rs_1"), call("{}", "completed")])),
         ]);
-        assert_eq!(got, layout(json!([reasoning_entry("rs_1")])));
+        assert_eq!(
+            got,
+            layout(json!([reasoning_entry("rs_1"), {"type":"other"}]))
+        );
     }
 
     #[test]
@@ -463,7 +468,7 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_item_is_left_out() {
+    fn a_malformed_item_is_other() {
         let bad = [
             (
                 "reasoning with `summary: 7`",
@@ -488,7 +493,11 @@ mod tests {
         for (name, item) in bad {
             test_tracing::start();
             let got = capture(&[done(0, item), done(1, reasoning("rs_2"))]);
-            assert_eq!(got, layout(json!([reasoning_entry("rs_2")])), "{name}");
+            assert_eq!(
+                got,
+                layout(json!([{"type":"other"}, reasoning_entry("rs_2")])),
+                "{name}"
+            );
             assert!(
                 test_tracing::captured_with_debug()
                     .iter()
@@ -498,6 +507,47 @@ mod tests {
             );
             assert_no_sentinel_in_logs("SMA980_SENTINEL");
         }
+    }
+
+    /// Design 5.2: a left-out entry keeps its position, so the reasoning
+    /// before it does not go to the next item.
+    #[test]
+    fn reasoning_before_a_malformed_item_is_not_replayed() {
+        let data = capture(&[
+            done(0, reasoning("rs_1")),
+            done(1, json!({"type":"message","id":"msg_1","content":7})),
+            done(2, call("{}", "completed")),
+        ])
+        .expect("a layout");
+        let items = [
+            Item::AssistantMessage {
+                content: vec![ContentPart::ProviderData {
+                    provider: PROVIDER_DATA_KEY.to_owned(),
+                    call_id: None,
+                    data,
+                }],
+                agent: None,
+            },
+            Item::ToolCall {
+                call_id: "call_9".to_owned(),
+                name: "n".to_owned(),
+                args: json!({}),
+            },
+        ];
+        let origin = Origin {
+            provider: "openai".to_owned(),
+            model: "gpt-6-luna".to_owned(),
+        };
+        let replay = Replay {
+            origin: &origin,
+            need_encrypted: true,
+            reasoning: true,
+        };
+        let input = to_input_items(&items, Some(&replay)).unwrap();
+        assert_eq!(
+            serde_json::to_value(input).unwrap(),
+            json!([{"type":"function_call","call_id":"call_9","name":"n","arguments":"{}"}])
+        );
     }
 
     #[test]

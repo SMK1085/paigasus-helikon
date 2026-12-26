@@ -430,7 +430,8 @@ impl GroupCall<'_> {
 }
 
 /// The items of one group in layout order. `None` if the message has no usable
-/// layout, or if the items cannot be converted.
+/// layout, or if the items cannot be converted. A layout with our key that
+/// cannot be used gives one DEBUG line.
 fn replay_group(
     content: &[ContentPart],
     following: &[Item],
@@ -443,7 +444,13 @@ fn replay_group(
         }
         _ => None,
     })?;
-    let layout = Layout::parse(data)?;
+    let Some(layout) = Layout::parse(data) else {
+        log_unusable_layout();
+        return None;
+    };
+    // The vendor owns the reasoning of one model. Each tested model accepts the
+    // `phase` of another model, so only the provider name counts for `phase`.
+    let same_provider = layout.origin.provider == replay.origin.provider;
 
     let nested = content.iter().filter_map(|part| match part {
         ContentPart::ToolUse {
@@ -499,7 +506,8 @@ fn replay_group(
                 } else {
                     String::new()
                 };
-                (!slice.is_empty()).then(|| message_item(slice, phase.as_deref()))
+                let phase = phase.as_deref().filter(|_| same_provider);
+                (!slice.is_empty()).then(|| message_item(slice, phase))
             }
             Entry::Call {
                 call_id, arguments, ..
@@ -533,7 +541,19 @@ fn replay_group(
     }
     out.extend(items.into_iter().flatten());
     out.extend(calls.iter().flatten().map(|call| call.item(None)));
-    serde_json::from_value(Value::Array(out)).ok()
+    // The error is not logged, because it can quote the content.
+    serde_json::from_value(Value::Array(out))
+        .map_err(|_| log_unusable_layout())
+        .ok()
+}
+
+/// One DEBUG line for a group that goes out without replay. The text is fixed,
+/// so that no content of the history is in the log.
+fn log_unusable_layout() {
+    tracing::debug!(
+        target: "paigasus::openai::responses",
+        "a stored layout cannot be used, so its group goes out without replay"
+    );
 }
 
 /// An assistant message with string content. It has no `id`: the vendor refuses
@@ -546,8 +566,12 @@ fn message_item(text: String, phase: Option<&str>) -> Value {
     item
 }
 
-/// The stored reasoning item, unchanged. `None` if it does not have the shape
-/// of a reasoning input item, or if it lacks a needed `encrypted_content`.
+/// The stored reasoning item with its `type`. `None` if it does not have the
+/// shape of a reasoning input item, or if it lacks a needed
+/// `encrypted_content`.
+///
+/// The typed input item that [`replay_group`] builds from it drops unknown
+/// fields. An item with no `id` goes out with `id: null`, which OpenAI accepts.
 fn reasoning_item(stored: &Map<String, Value>, need_encrypted: bool) -> Option<Value> {
     let parsed = ReasoningItem::deserialize(Value::Object(stored.clone())).ok()?;
     if need_encrypted && parsed.encrypted_content.is_none() {
@@ -1111,6 +1135,8 @@ mod replay_tests {
 
     use super::responses_tests::responses_input;
     use super::*;
+    use crate::backend::test_support::assert_no_sentinel_in_logs;
+    use crate::test_tracing;
     use crate::translate::layout::PROVIDER_DATA_KEY;
 
     fn text(t: &str) -> ContentPart {
@@ -1368,6 +1394,165 @@ mod replay_tests {
             reasoning: true,
         };
         assert_eq!(output(&items, Some(&replay)), json!([call("a")]));
+    }
+
+    /// Every tested model accepts the `phase` of another model, so only the
+    /// provider name counts.
+    #[test]
+    fn another_model_of_the_same_provider_keeps_phase() {
+        let items = group(
+            "text",
+            &["a"],
+            json!([m(4, Some("commentary")), r("rs_1"), c("a")]),
+        );
+        let origin = origin("openai", "n");
+        let replay = Replay {
+            origin: &origin,
+            need_encrypted: true,
+            reasoning: true,
+        };
+        assert_eq!(
+            output(&items, Some(&replay)),
+            json!([message("text", Some("commentary")), call("a")])
+        );
+    }
+
+    #[test]
+    fn another_provider_name_gives_no_phase() {
+        let items = group(
+            "text",
+            &["a"],
+            json!([m(4, Some("commentary")), r("rs_1"), c("a")]),
+        );
+        let origin = origin("openai_compatible", "m");
+        let replay = Replay {
+            origin: &origin,
+            need_encrypted: true,
+            reasoning: true,
+        };
+        let got = output(&items, Some(&replay));
+        assert_eq!(got, json!([message("text", None), call("a")]));
+        assert!(got[0].get("phase").is_none(), "{got}");
+    }
+
+    fn result(call_id: &str) -> Item {
+        Item::ToolResult {
+            call_id: call_id.to_owned(),
+            content: vec![text("ok")],
+        }
+    }
+
+    fn call_output(call_id: &str) -> Value {
+        json!({"type":"function_call_output","call_id":call_id,"output":"ok"})
+    }
+
+    #[test]
+    fn a_tool_result_ends_the_group() {
+        let items = vec![
+            assistant(vec![layout(json!([r("rs_1"), c("a"), r("rs_2"), c("b")]))]),
+            tool_call("a", json!({})),
+            result("a"),
+            tool_call("b", json!({})),
+            result("b"),
+        ];
+        assert_eq!(
+            replayed(&items),
+            json!([
+                reasoning("rs_1"),
+                call("a"),
+                call_output("a"),
+                call("b"),
+                call_output("b"),
+            ])
+        );
+    }
+
+    #[test]
+    fn each_assistant_message_has_its_own_layout() {
+        let items = vec![
+            assistant(vec![
+                text("one"),
+                layout(json!([r("rs_1"), m(3, Some("commentary"))])),
+            ]),
+            assistant(vec![
+                text("three"),
+                layout(json!([
+                    r("rs_2"),
+                    m(5, Some("final_answer")),
+                    r("rs_3"),
+                    c("a")
+                ])),
+            ]),
+            tool_call("a", json!({})),
+        ];
+        assert_eq!(
+            replayed(&items),
+            json!([
+                reasoning("rs_1"),
+                message("one", Some("commentary")),
+                reasoning("rs_2"),
+                message("three", Some("final_answer")),
+                reasoning("rs_3"),
+                call("a"),
+            ])
+        );
+    }
+
+    #[test]
+    fn one_call_id_in_two_turns_stays_in_its_turn() {
+        let turn = |id: &str, arguments: &str, args: Value| {
+            vec![
+                assistant(vec![layout(json!([r(id), c_args("a", arguments)]))]),
+                tool_call("a", args),
+                result("a"),
+            ]
+        };
+        let mut items = turn("rs_1", "{ }", json!({}));
+        items.extend(turn("rs_2", r#"{ "n": 2 }"#, json!({"n":2})));
+        assert_eq!(
+            replayed(&items),
+            json!([
+                reasoning("rs_1"),
+                call_args("a", "{ }"),
+                call_output("a"),
+                reasoning("rs_2"),
+                call_args("a", r#"{ "n": 2 }"#),
+                call_output("a"),
+            ])
+        );
+    }
+
+    /// A layout that the replay cannot use gives one DEBUG line with no content.
+    #[test]
+    fn a_fallback_gives_one_debug_line_with_no_content() {
+        const SENTINEL: &str = "SMA980_SENTINEL";
+        let mut v2 = data(json!([r(SENTINEL)]));
+        v2["v"] = json!(2);
+        // The typed input item refuses this `phase`, and its error quotes it.
+        let bad_phase = data(json!([r(SENTINEL), m(4, Some(SENTINEL))]));
+        for bad in [v2, bad_phase] {
+            test_tracing::start();
+            replayed(&[assistant(vec![
+                text("text"),
+                part(PROVIDER_DATA_KEY, bad.clone()),
+            ])]);
+            let lines = test_tracing::captured_with_debug();
+            assert_eq!(lines.len(), 1, "{bad}: {lines:?}");
+            let (target, fields) = &lines[0];
+            assert_eq!(target, "paigasus::openai::responses");
+            assert!(fields.contains("layout cannot be used"), "{fields}");
+            assert_no_sentinel_in_logs(SENTINEL);
+        }
+
+        // A usable layout, a foreign part and no replay give no line.
+        test_tracing::start();
+        replayed(&group("text", &[], json!([m(4, None)])));
+        replayed(&[assistant(vec![text("text"), part("gemini", Value::Null)])]);
+        output(
+            &[assistant(vec![part(PROVIDER_DATA_KEY, Value::Null)])],
+            None,
+        );
+        assert!(test_tracing::captured_with_debug().is_empty());
     }
 
     #[test]

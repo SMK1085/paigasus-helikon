@@ -248,25 +248,33 @@ pub(crate) async fn invoke(
 ///
 /// - status 400 with the code `invalid_encrypted_content`, and `body` has a
 ///   reasoning item, or
-/// - status 404, and `body` has a reasoning item with no `encrypted_content`.
-///   This is the expected answer after the vendor deletes a stored response. A
-///   deletion was not tested. The answer has no code, so a 404 for another
-///   reason also counts.
+/// - status 400, 404 or 422 with any code, and `body` has a reasoning item with
+///   no `encrypted_content`. A server that is not OpenAI can return such an
+///   item and then refuse it, and a caller cannot remove it inside a tool loop.
+///   A 404 is also the expected answer after OpenAI deletes a stored response.
+///   A deletion was not tested. An answer for another reason also counts.
 fn refused_reasoning(error: &PostError, body: &CreateResponse) -> bool {
     let InputParam::Items(items) = &body.input else {
         return false;
     };
-    let mut reasoning = items.iter().filter_map(|item| match item {
-        InputItem::Item(VendorItem::Reasoning(reasoning)) => Some(reasoning),
-        _ => None,
-    });
-    match error.status.map(|status| status.as_u16()) {
-        Some(400) => {
-            error.code.as_deref() == Some("invalid_encrypted_content") && reasoning.next().is_some()
-        }
-        Some(404) => reasoning.any(|item| item.encrypted_content.is_none()),
-        _ => false,
-    }
+    let reasoning: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            InputItem::Item(VendorItem::Reasoning(reasoning)) => Some(reasoning),
+            _ => None,
+        })
+        .collect();
+    let Some(status) = error.status.map(|status| status.as_u16()) else {
+        return false;
+    };
+    let refused_code = status == 400
+        && error.code.as_deref() == Some("invalid_encrypted_content")
+        && !reasoning.is_empty();
+    let refused_bare = matches!(status, 400 | 404 | 422)
+        && reasoning
+            .iter()
+            .any(|item| item.encrypted_content.is_none());
+    refused_code || refused_bare
 }
 
 /// The provider and model names that a layout records.
@@ -4454,18 +4462,42 @@ mod tests {
         let body = |request: &ModelRequest| build_request(&model, request, true).unwrap();
         let encrypted = body(&replay_request(replay_data(true)));
         let bare = body(&replay_request(replay_data(false)));
+        // The encrypted item first, the bare item second.
+        let mut data = replay_data(true);
+        data["items"].as_array_mut().unwrap().insert(
+            1,
+            serde_json::json!({"type":"reasoning","item":{"id":"rs_2","summary":[]}}),
+        );
+        let mixed = body(&replay_request(data));
+        assert_eq!(
+            input_types(&mixed)[..2],
+            ["reasoning", "reasoning"],
+            "control: the mixed body has both items"
+        );
         let none = body(&ModelRequest::new());
         let code = Some("invalid_encrypted_content");
+        let other = Some("invalid_prompt");
         let table = [
             (Some(400), code, &encrypted, true),
             (Some(400), code, &bare, true),
             (Some(400), code, &none, false),
-            (Some(400), Some("invalid_prompt"), &encrypted, false),
+            (Some(400), other, &encrypted, false),
             (Some(400), None, &encrypted, false),
+            (Some(400), other, &bare, true),
+            (Some(400), None, &bare, true),
+            (Some(400), other, &mixed, true),
+            (Some(400), other, &none, false),
             (Some(404), None, &bare, true),
+            (Some(404), other, &bare, true),
+            (Some(404), None, &mixed, true),
             (Some(404), None, &encrypted, false),
             (Some(404), None, &none, false),
-            (Some(422), code, &bare, false),
+            (Some(422), None, &bare, true),
+            (Some(422), code, &bare, true),
+            (Some(422), None, &mixed, true),
+            (Some(422), code, &encrypted, false),
+            (Some(422), None, &none, false),
+            (Some(401), code, &bare, false),
             (Some(429), code, &bare, false),
             (Some(503), code, &bare, false),
             (None, code, &bare, false),
@@ -4768,6 +4800,22 @@ mod tests {
         let check = |data: serde_json::Value| {
             let got = build_request(&model, &replay_request(data.clone()), true);
             assert!(got.is_ok(), "{data}: {:?}", got.err());
+            let input = serde_json::to_value(got.unwrap()).unwrap()["input"].clone();
+            let items = input.as_array().unwrap();
+            let text: String = items
+                .iter()
+                .filter(|item| item["role"] == "assistant")
+                .map(|item| item["content"].as_str().unwrap())
+                .collect();
+            assert_eq!(text, "I check the balance.", "{data}: {input}");
+            for kind in ["function_call", "function_call_output"] {
+                let ids: Vec<&Value> = items
+                    .iter()
+                    .filter(|item| item["type"] == kind)
+                    .map(|item| &item["call_id"])
+                    .collect();
+                assert_eq!(ids, ["c1"], "{kind} {data}: {input}");
+            }
         };
         let values = [
             json!(null),

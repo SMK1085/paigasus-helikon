@@ -436,6 +436,20 @@ async fn another_400_gives_no_second_request() {
     assert_eq!(bodies(&server).await.len(), 1);
 }
 
+/// A server that is not OpenAI can return reasoning with no encrypted content
+/// and refuse it in the next request.
+#[tokio::test]
+async fn a_422_with_bare_reasoning_gives_one_more_request() {
+    let server = serve(vec![error(
+        422,
+        r#"{"error":{"message":"m","type":"invalid_request_error"}}"#,
+    )])
+    .await;
+    let items = run(&server, history(false), CancellationToken::new()).await;
+    assert!(completed(&items), "{items:?}");
+    assert_second_lacks_reasoning(&bodies(&server).await);
+}
+
 #[tokio::test]
 async fn a_429_or_a_503_gives_no_second_request() {
     for status in [429, 503] {
