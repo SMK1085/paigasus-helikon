@@ -201,7 +201,7 @@ pub(crate) fn to_input_items(items: &[Item], replay: Option<&Replay<'_>>) -> Res
 fn build_request(model: &OpenAiModel, request: &ModelRequest, reasoning: bool) -> Result<CreateResponse, ModelError>;
 ```
 
-A group is an assistant message with a part of our key, plus the `Item::ToolCall`s directly after it. Calls nested as `ContentPart::ToolUse` come before them. The rules are in spec 5.2 "Replay". Two forms of a message entry: with a stored id, the `OutputMessage` form (`status: "completed"`, `annotations: []`); without one, or if the spike says no ids, the `EasyInputMessage` form with `phase`.
+A group is an assistant message with a part of our key, plus the `Item::ToolCall`s directly after it. Calls nested as `ContentPart::ToolUse` come before them. The rules are in spec 5.2 "Replay". The replay sends no `id` on a message or a call: OpenAI refuses such an id if its reasoning item is not in the request (design 5.0). A message entry is an `EasyInputMessage` with string content and `phase`. A reasoning item goes out unchanged, with its `id`.
 
 Algorithm for one group (the order of the two passes matters):
 
@@ -215,7 +215,7 @@ Algorithm for one group (the order of the two passes matters):
 | Test | Group and layout | Output items |
 |---|---|---|
 | `calls_go_back_in_layout_order` | calls a, b; `R1 C(b) R2 C(a)` | R1, b, R2, a |
-| `two_messages_get_their_text_and_phase` | text `Grüße 👋done`; `M(7, commentary) M(4, final_answer)` | two messages, `Grüße 👋` and `done`, with their phases and ids |
+| `two_messages_get_their_text_and_phase` | text `Grüße 👋done`; `M(7, commentary) M(4, final_answer)` | two messages, `Grüße 👋` and `done`, with their phases |
 | `another_text_length_gives_one_message` | text `changed`; `M(3) M(9)` | one message, `changed`, with the phase of the first |
 | `text_without_a_message_entry_goes_first` | text and call a; `R1 C(a)` | message, R1, a |
 | `an_empty_message_entry_is_left_out` | no text, call a; `M(0) R1 C(a)` | R1, a |
@@ -226,7 +226,8 @@ Algorithm for one group (the order of the two passes matters):
 | `trailing_reasoning_is_left_out` | text; `M R1` | message |
 | `reasoning_before_other_is_left_out` | call a; `R1 other C(a)` | a |
 | `two_reasoning_items_before_one_call_stay` | call a; `R1 R2 C(a)` | R1, R2, a |
-| `another_origin_drops_only_the_reasoning` | origin model `n`; `R1 C(a)` | a, with the stored arguments and id |
+| `another_origin_drops_only_the_reasoning` | origin model `n`; `R1 C(a)` | a, with the stored arguments |
+| `no_message_or_call_has_an_id` | text and call a, all entries with ids; `M R1 C(a)` | no `id` key on the message and the call; R1 keeps its `id` |
 | `another_provider_name_drops_the_reasoning` | origin provider `openai_compatible` | a |
 | `no_encrypted_content_with_store_false` | reasoning without content | a. With `need_encrypted: false`: R1, a |
 | `reasoning_off_drops_all_reasoning` | `reasoning: false`; `R1 C(a)` | a |
@@ -279,7 +280,7 @@ Algorithm for one group (the order of the two passes matters):
 pub(crate) struct PostError { pub error: ModelError, pub code: Option<String> }
 ```
 
-- [ ] **Step 1: Write the failing wire tests.** The history has one layout group with a reasoning item. The 400 body is `{"error":{"message":"SENTINEL","type":"invalid_request_error","code":"invalid_encrypted_content"}}` (or the code from the spike):
+- [ ] **Step 1: Write the failing wire tests.** The history has one layout group with a reasoning item. The 400 body is `{"error":{"message":"SENTINEL","type":"invalid_request_error","code":"invalid_encrypted_content"}}` (the code from the spike). The 404 body is `{"error":{"message":"Item with id 'SENTINEL' not found.","type":"invalid_request_error","code":null}}`:
 
 | Test | Server answers | Expected |
 |---|---|---|
@@ -287,12 +288,14 @@ pub(crate) struct PostError { pub error: ModelError, pub code: Option<String> }
 | `the_second_error_counts` | 400, then 503 | `Unavailable`; 2 requests |
 | `a_second_refusal_ends_it` | 400, 400 | `Rejected`; 2 requests, not more |
 | `no_reasoning_no_second_request` | 400, with a history with no reasoning | `Rejected`; 1 request |
+| `a_deleted_stored_item_gives_one_more_request` | 404, then a text stream; no `store`, reasoning without `encrypted_content` | the run completes; 2 requests; no `reasoning` item in the second |
+| `a_404_with_encrypted_reasoning_gives_no_second_request` | 404; all reasoning items have `encrypted_content` | the error of today for 404; 1 request |
 | `another_400_gives_no_second_request` | 400 with code `invalid_prompt` | `Rejected`; 1 request |
 | `a_cancel_stops_the_second_request` | 400 after 200 ms; the token is cancelled at 50 ms | no item; 1 request |
 
   In the unit tests of `responses.rs`, `a_refused_reasoning_item_does_not_leak`: `SENTINEL` is in no log line (`assert_no_sentinel_in_logs`), and in no error text for the row `the_second_error_counts`. There is exactly one WARN line.
 - [ ] **Step 2: Run them.** Expected: FAIL (1 request).
-- [ ] **Step 3: Implement.** The condition is: status 400 (`Rejected { status: 400, .. }`), the code, and an `InputItem::Item(Item::Reasoning(_))` in the first body. Build the second body only then. Both POSTs run in the `select!` with `cancel`. The Chat backend uses `.error` only.
+- [ ] **Step 3: Implement.** The condition is design 5.4: HTTP 400 with the code and an `InputItem::Item(Item::Reasoning(_))` in the first body, or HTTP 404 and such an item without `encrypted_content`. If the `ModelError` does not hold the status, `PostError` gets a `status: Option<u16>` field. Build the second body only then. Both POSTs run in the `select!` with `cancel`. The Chat backend uses `.error` only.
 - [ ] **Step 4: Run** the crate tests. Expected: PASS. **Commit** `feat(providers-openai): SMA-980 retry once without a refused reasoning item`.
 
 ---

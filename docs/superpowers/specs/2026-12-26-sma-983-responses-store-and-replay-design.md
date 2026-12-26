@@ -33,7 +33,7 @@ Limits:
 | D6 | With `store(false)`, Helikon also sends `include: ["reasoning.encrypted_content"]`. OpenAI now returns the content by default and calls the value legacy, but still accepts it. Other vendors can need it. OpenAI accepted it for `gpt-4.1`, which has no reasoning (a recorded live request). | author |
 | D7 | Helikon reads an in-band Responses `error` event from the raw JSON and maps the code `upstream-error` to `Unavailable` (section 5.3). | author |
 | D9 | A live spike against OpenAI comes before the implementation (section 5.0). A caller can store the layout for a long time, so its format must be correct in the first release. | author |
-| D10 | If the vendor answers `invalid_encrypted_content`, Helikon sends the request one more time with no reasoning items (section 5.4). Without this, a caller that keeps the history fails on each later request. | author |
+| D10 | If the vendor refuses a reasoning item (400 `invalid_encrypted_content`, or 404 for a stored item), Helikon sends the request one more time with no reasoning items (section 5.4). Without this, a caller that keeps the history fails on each later request. | author |
 
 The response layout (section 5.2) is one `ProviderData` part for each response. Rejected: one part
 for each reasoning item (parallel calls can go back in another order, and `phase` is lost).
@@ -98,7 +98,22 @@ commentary message, a reasoning item and a call. `gpt-6-luna` ran with the defau
 | One more text part before the prompt | 200, nothing removed | 200, 1 reasoning item removed, `prefix_mismatch` |
 | No reasoning item | 200, nothing removed | 200, nothing removed |
 
-So the replay sends the ids, and section 5.4 uses the code `invalid_encrypted_content`. The case with
+The replay sends no `id` on messages and calls. This changes the first rule above. A second set of
+live requests on the same day, two for each case, gave the reason:
+
+| Replay | No `store` in the request | `store: false` |
+|---|---|---|
+| Ids on messages and calls, reasoning left out | **400**: the item "was provided without its required 'reasoning' item" | 200 |
+| No ids on messages and calls, reasoning left out | 200 | 200 |
+| No ids on messages and calls, with reasoning | 200, nothing removed | 200, nothing removed |
+| Reasoning with an unknown `id` and no `encrypted_content` | **404**: the item is "not found" | not tested |
+
+The 400 has no code. The replay leaves reasoning out after a change of the model and in the second
+request of section 5.4, so ids can make a request fail. The form without ids works in each case. The
+404 is the answer after OpenAI deletes a stored response, so section 5.4 handles it too. The
+`include` value of D6 gives 200 on `gpt-4o`, `gpt-4o-mini`, `gpt-4.1` and `gpt-4.1-mini`.
+
+Section 5.4 uses the code `invalid_encrypted_content`. The case with
 one more text part shows that `input_transformations` reports a removal. F5: the tested models accept another key
 order and missing ids. The stored `arguments` string stays in the layout, because OpenAI does not
 document this.
@@ -136,7 +151,7 @@ at most one part, with `call_id: None` and this `data`:
 - `chars` is the number of Unicode scalar values in the output text and refusal text of the done
   item. The deltas are not counted.
 - `other` marks an item of a type that Helikon does not know. It keeps the position only.
-- The `id` values are always stored, also if the replay does not send them.
+- The `id` values are always stored. The replay does not send the `id` of a message or a call.
 - `arguments` is the exact string of the vendor (F5, F7).
 
 **Capture.**
@@ -197,8 +212,15 @@ does. It then maps the in-band code `upstream-error` to `Unavailable`. HTTP answ
 
 ### 5.4 A refused reasoning item
 
-If the HTTP answer is 400 with the code `invalid_encrypted_content` and the request had reasoning
-items, the Responses backend sends the request one more time with no reasoning items. It logs one
+The Responses backend sends the request one more time with no reasoning items in these two cases:
+
+- The HTTP answer is 400 with the code `invalid_encrypted_content`, and the request had reasoning
+  items.
+- The HTTP answer is 404, and the request had a reasoning item without `encrypted_content`. OpenAI
+  gives this answer after it deletes the stored response. The answer has no code, so a 404 for
+  another reason also gives one more request.
+
+It logs one
 WARN line with no vendor text. If the second request also fails, that error counts. The vendor text
 of the first answer is in no error, because it can quote the encrypted content.
 
