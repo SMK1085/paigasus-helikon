@@ -29,6 +29,17 @@ four shells.** More forms that we measured:
 | `coproc touch c` | runs | no | runs | no |
 | `coproc N { touch c; }` | runs | no | no | no |
 | `!(touch c)`, `if(true) then touch c; fi` | runs | runs | no | runs |
+| `if (true) then touch c; fi`, `while (true) do touch c; break; done` | runs | runs | runs | runs |
+| `if { true; } then touch c; fi`, `if (false) then :; else touch c; fi` | runs | runs | runs | runs |
+| `for ((;;)) do touch c; break; done` | runs | runs | runs | no |
+| `case "x" in "x") touch c;; esac`, `case ")" in ")") touch c;; esac` | runs | runs | runs | runs |
+| `case x in x) (cd .; touch c);; esac` | runs | runs | runs | runs |
+| `case x` newline `in x) touch c;; esac` | runs | runs | runs | runs |
+| `f ( ) { touch c; }; f` | runs | runs | no | runs |
+| `git-x() { touch c; }; git-x`, `a::b() { touch c; }; a::b` | runs | runs | runs | no |
+| `set a; select i do touch c; break; done <<< 1` | runs | runs | runs | no |
+| `! <&1 touch c` | runs | runs | runs | runs |
+| `<&1 ! touch c` | no | no | no | no |
 | `"if" touch c`, `\! touch c` | no | no | no | no |
 
 The privilege guard already skips `(` and the words of `LEADING_WORDS`. It misses `case` branches,
@@ -62,7 +73,13 @@ without quotes, and each keyword here is in `COMMAND_HIDERS`.
    with `` Do not run `rm -rf /` ``, or Python code with `f(env)` and a deny rule for `env`. Without an
    approval handler, the guard then denies the write of such a file. In double quotes the problem is
    larger, because `git commit -m "$(cat <<'EOF' … )"` is a usual form. To prevent this, the matcher must
-   first know here-documents. That is a different task.
+   first know here-documents. That is a different task. Approach 1 has a small part of the same cost, but
+   only for the first words of a line, which already count as a command today.
+
+   For an unquoted `$(` or `<(` alone, this reason is weaker, because they are rare in prose. The reason
+   there is the size of the change: the arguments of the inner and of the outer command must be separated
+   at each level, and the book documents today that a rule does not read `echo $(env)`. A follow-up
+   issue can do that.
 3. **Put the keywords into `WRAPPERS`.** Small, but a wrapper is also valid with quotes and after an
    assignment, and a keyword is not. It does not help for `(`, `case` and function heads, and it changes
    the entries that the allow check reads.
@@ -74,49 +91,80 @@ without quotes, and each keyword here is in `COMMAND_HIDERS`.
 It takes `LEADING_WORDS` and `without_leading_words` from `privilege.rs`.
 
 ```rust
-/// Finds the command of each segment of one text. It keeps the number of open
-/// `case` commands, because a pattern such as `x)` has a meaning only there.
-#[derive(Default)]
-pub(super) struct CommandPosition { open_cases: usize }
+/// The number of open `case` commands of one text. A pattern such as `x)` has a
+/// meaning only in a `case`.
+#[derive(Clone, Copy, Default)]
+pub(super) struct OpenCases(usize);
 
-impl CommandPosition {
-    /// `segment` without the words that can come before its command. It borrows
-    /// from `segment`, and it is `segment` itself when there is no such word.
-    /// Call it for each segment of a text, in source order.
-    pub(super) fn command_of<'a>(&mut self, segment: &'a str) -> &'a str;
+impl OpenCases {
+    /// The commands that `segment` can have after the words before them. They
+    /// borrow from `segment`. The list does not have `segment` itself, an empty
+    /// text or the same text two times.
+    pub(super) fn commands<'a>(self, segment: &'a str) -> Vec<&'a str>;
+
+    /// Go on to the next segment. Call it one time for each source segment, in
+    /// source order.
+    pub(super) fn advance(&mut self, segment: &str);
 }
 ```
 
-`command_of` is a loop that only moves the start of the text forward. In each step it skips blanks and
-then one of these, only when it has no quotes and no `\`:
+The state and the reading are separate, because the privilege guard reads up to three variants of a
+segment, and its dash parts. All of them use the state before the segment.
+
+**The skip loop** only moves the start of the text forward. In each step it skips blanks and then the first
+row that applies:
 
 | At the start | Skip |
 | -- | -- |
+| `name()`, `name ()`, `name ( )`, `()` | the function head. `name` is a run of characters without a blank, a quote, `\`, `$`, a backtick, `(`, `)`, `<`, `>` or `=` |
 | `(`, `$(`, `` ` `` | the opener |
-| `{`, `!`, `if`, `then`, `elif`, `else`, `while`, `until`, `do` | the word |
-| `exec` | the word |
+| `{`, `!`, `if`, `then`, `elif`, `else`, `while`, `until`, `do`, `exec` | the word |
 | `time` | the word, and then a `-p` and a `--` |
 | `coproc` | the word. Also the next word, when a `{` or a `(` comes after that word |
-| `name()`, `name ()`, `()` | the function head |
+| `for name do`, `select name do` | the three words |
 | `function name`, `function name()` | the function head |
-| `case word in` | these words, and then a pattern. `open_cases` goes up |
-| a pattern, when `open_cases > 0` | the text up to and with the first `)` that closes nothing |
-| `esac` | nothing. `open_cases` goes down, and the loop ends |
+| `case word in` | these words, and then a pattern |
 
-- A keyword ends at a blank, `(`, `<`, `>` or the end, as today. So `if(true)` and `!(x)` work.
-- A pattern can start with a `(`. That `(` does not count as an opener for the `)`.
+- A keyword or an opener counts only without quotes and `\`. It ends at a blank, `(`, `<`, `>` or the end, as
+  today. So `if(true)` and `!(x)` work.
+- The word of `case` is one shell word, with or without quotes, as in `case "$1" in`.
+- **The pattern** is the text up to the first `)` that is not in quotes, not after a `\`, and has no opener in
+  the pattern. A `(` at the start of the pattern is not an opener here. More `)` directly after it are also
+  skipped, for `@(a|b)) x`. When there is no such `)`, there is no command, and the loop ends. So
+  `case $x in rm|mv) …` does not give `rm`. This also keeps the work linear for `case x in case x in …`.
 - The operator split already cuts `a|x)` at the `|`, and `;;` and `;&` before the next pattern. So each
-  pattern is at the start of a segment. A pattern after a newline is there too.
+  pattern is at the start of a segment, also after a newline.
 - The word of `case` can have an operator in a substitution: `case $(a; b) in x) …`. The rewritten text of
   SMA-1022 has `case _ in x)`, so that text gives the command.
-- A pattern is read only once for each segment and each `case`, so that the scan for the `)` is linear.
-- Without an open `case`, a `)` has no meaning. So the here-document line `1) rm the old file` gives no `rm`.
+
+**The readings of a segment.** `commands` gives up to three kinds of text:
+
+1. The result of the skip loop. It never reads a pattern without its `case`. So it skips at least what
+   `without_leading_words` skips today.
+2. Only in an open `case`: the text after a pattern, and then the skip loop. A segment there can be a
+   pattern or an ordinary command. `(sudo id)` and `make install)` in a branch look like a pattern. So the matcher
+   reads both. A later pattern of the same segment belongs to a nested `case`.
+3. The text after a closer and a keyword: `then`, `do`, `else` or `elif` without quotes, directly after an
+   unquoted `)` or a word `}`, as in `if (true) then rm x`. Each such text ends at the next one, so the texts do
+   not overlap. Then the skip loop.
+
+A text for which `only_finds_a_program` is true is not in the list. So `if command -v docker` does not newly
+match a rule for `docker`. This is a usual test in scripts, and it runs nothing. The function moves to the new
+module too.
+
+**`advance`** adds one for each `case` that the skip loop finds, also without an `in`, because the `in` can be on
+the next line. It takes one away for an `esac` at the start of a segment, in reading 1 or 2. An `esac` also ends at
+a `)` or a backtick, as in `$(case … esac)`. The count can be wrong, as after the here-document line
+`case law in 2020`. Then the matcher only reads more texts, and it loses none.
+
+Without an open `case`, a `)` has no meaning. So the here-document line `1) rm the old file` gives no `rm`.
 
 ### The deny rules and the destructive guards (`command_match.rs`)
 
-`resolve_joined` makes one `CommandPosition` for each text. For each segment, it adds the entries of the
-segment as today. When `command_of` gives another text that is not empty, it then adds the entries of that
-text in the same way, with `push_command` and `resolve_dash_parts`.
+`resolve_joined` keeps one `OpenCases` for each text. For each segment, it adds the entries of the segment
+as today. Then it adds the entries of each text of `commands` in the same way, with `push_command` and
+`resolve_dash_parts`. The entries of the segment itself always stay. The safety of the allow check depends on
+that, so a comment says it.
 
 So `if true; then rm -rf /; fi` gives `if`, `true`, `then`, `rm`, `fi`. The closers at the end, as in
 `rm -rf /)`, are already read correctly for `(cd x; rm -rf /)`.
@@ -125,18 +173,19 @@ So `if true; then rm -rf /; fi` gives `if`, `true`, `then`, `rm`, `fi`. The clos
 
 ### The privilege guard (`privilege.rs`)
 
-`text_runs` uses `CommandPosition` in the place of `without_leading_words`. So the guard also asks for
-`case x in x) sudo id;; esac`, `f() { sudo id; }`, `$(sudo id)` and `time -p sudo id`. The issue does not
-ask for this. But two lists of the same words can become different, and it is not sensible that a deny rule
-finds the command of a `case` branch and the privilege guard does not.
+`text_runs` reads each variant and each dash part of a segment, and also each text that `commands` gives for
+it. So the guard also asks for `case x in x) sudo id;; esac`, `f() { sudo id; }`, `$(sudo id)` and
+`time -p sudo id`. The issue does not ask for this. But two lists of the same words can become different, and it
+is not sensible that a deny rule finds the command of a `case` branch and the privilege guard does not.
 
 ### Changed results
 
 - `resolve_all` and `command_names` give more entries for these lines. `resolve_for_allow` gives `None` for
   each of them, before and after.
-- Without need, a rule can match: the body of a function that nobody calls, `((rm))`, and a line of
-  a here-document that starts with one of these forms, such as `` `rm -rf /` is dangerous ``. The first word of
-  such a line already counts as a command today.
+- Without need, a rule can match: the body of a function that nobody calls, `((rm))`, the text after a `)` in
+  an open `case`, and a line of a here-document that starts with one of these forms. Examples are
+  `` `rm -rf /` is dangerous `` and the Python line `if env == "prod":` with a deny rule for `env`. The first word
+  of such a line already counts as a command today, as in `env = 1`.
 
 ### Limits that stay
 
@@ -153,34 +202,54 @@ The book and the rustdoc name them.
 - `eval`, `builtin`, `xargs` and `find -exec`, as today.
 - A deny rule for a skipped word itself, when it is not the first word: `! time ls` and a rule for `time`.
 - A `case` in a substitution in the word of an outer `case`.
+- A pattern with a group and text after it in zsh: `(a|b)*) rm x`.
+- `coproc N while …`, `timeout 5 time rm x` and `/usr/bin/time rm x`.
 
 ## Safety arguments
 
-- **No lost match:** `resolve_joined` keeps all entries and only adds some. For the privilege guard, the new
-  function skips more than the old one. A skipped word was the program before, and none of these words
-  is one of `PROGRAMS`. The one exception is a function with the name of a program: `sudo() { …`. There
-  the program is `sudo()`, which the guard does not match today.
+- **No lost match:** `resolve_joined` keeps all entries and only adds some. For the privilege guard, reading 1
+  skips at least what the old function skips. A word that it skips in addition was the program before, and
+  none of these words is one of `PROGRAMS`. A function head such as `sudo()` has the program `sudo()`, which the
+  guard does not match today. The pattern step cannot remove a match, because it is a separate reading. The guard
+  already ignores a text for which `only_finds_a_program` is true.
 - **No `None` becomes `Some`:** more entries can only refuse more.
 - **Each `Some` stays the same:** `command_of` gives another text only after an opener without quotes or
-  after a word in `COMMAND_HIDERS`. The allow check refuses both.
-- **Linear:** the start only moves forward. The added text is at most as long as the segment, so each segment
-  is resolved at most two times.
+  after a word in `COMMAND_HIDERS` or `NAME_READERS` (`for`, `select`), or after an unquoted `)` or a `}`
+  that needs one of them before it. The one exception is a lone `} then x`, which is a syntax error. The
+  allow check already refuses `(`, and the comparison test covers `}`.
+- **Linear:** each loop only moves forward, and a pattern without a `)` ends it. The texts of reading 3 do not
+  overlap. So the parser resolves at most four times the length of a segment.
 
 ## Tests
 
-- `command_position.rs`: a table of segments and results; quoted and escaped words; `case` patterns with and
-  without `(`, with a substitution, nested, and after `esac`; a `)` without a `case`; a linear-time test with
-  many `(`, `! `, `$(`, `case x in x) ` and `f() `.
-- `permission.rs`: each line of the issue table, and each form above, for a deny rule for `rm` and for the
-  destructive guard. Also in `bash -c '…'`, with `tee /etc/passwd`, and after a form of `HIDING`. The row
-  `(rm -rf /)` moves from the not-matched list of `rm_guard_does_not_read_text_before_an_inner_closer` to
-  the matched lines. The other rows stay. The limits above get a test that pins them.
+- `command_position.rs`: a table of segments and results, for each row of the skip table and each of the three
+  readings; quoted and escaped keywords; patterns with quotes, with `\)`, with and without `(`, with a
+  substitution, with a group, without a `)`, nested, and after `esac`; `esac)`; a `)` without a `case`. A
+  linear-time test repeats `(`, `! `, `$(`, `f() `, `case x in x) `, `case x in `, `case x in (` and
+  `(a) then `.
+- `permission.rs`: each line of the issue table, and each form above that a shell runs, for a deny rule for `rm`
+  and for the destructive guard. Also in `bash -c '…'`, with `tee /etc/passwd`, and with each form of `HIDING`
+  between the keyword and the command, as in `! <&1 rm -rf /`. The limits above get a test that pins them.
 - `permission.rs`: lines that must not match: `echo if rm -rf /`, `"if" rm -rf /`, `\! rm -rf /`,
-  `echo "(rm -rf /)"`, and a here-document with `1) rm -rf / is wrong` or with `` Do not run `rm -rf /` ``.
-- `privilege.rs`: the new forms. Rows of `forms_that_the_guard_does_not_read` that now match move.
-- `rewrite_compare.rs`: a comparison with the baseline, with a test switch that turns off the new step, as for
-  SMA-1031. The generated lines get the new forms. No name and no guard match is lost, `None` stays `None`, and
-  each `Some` is equal. At least 100 lines get a new name, so the check fails when the step does nothing.
+  `echo "(rm -rf /)"`, a here-document with `1) rm -rf / is wrong` or with `` Do not run `rm -rf /` ``, and for a deny
+  rule: `case "$x" in rm|mv) echo x;; esac` and `if command -v rm; then :; fi`.
+- `privilege.rs`: the new forms, and as regression cases the lines that match today:
+  `case x in x) (cd /srv; sudo make install);; esac`, a `case` branch with `(sudo id)` on its own line, and
+  `<&0 if sudo id`.
+- Pinned rows that change:
+  - `rm_guard_does_not_read_text_before_an_inner_closer` in `permission.rs`: `(rm -rf /)` now matches;
+  - `the_privilege_guard_reads_each_form` in `permission.rs`: `time -p sudo id` and `f() { sudo id; }` now match.
+    `echo $(sudo id)` and `if command -v sudo; …` stay not matched;
+  - `forms_that_the_guard_does_not_read` in `privilege.rs`: the same forms;
+  - `redirect_closer_does_not_change_words_or_fd_dup` in `command_match.rs`: `$(ls 2>/dev/null);rm x` gets one more
+    entry, `ls`.
+- `rewrite_compare.rs`: a comparison with the baseline, as for SMA-1031. A test switch turns off the new step for the
+  deny rules, and for the privilege guard it uses the old `without_leading_words`, which stays under
+  `#[cfg(test)]`. Without the old function, the check would compare with a weaker state than `main` and hide a
+  loss. `command_match_baseline.rs` cannot find such a loss, because its fixture has no privilege guard. The
+  generated lines get the new forms, `(cd x; sudo id)`, `(sudo id)`, and the prefixes `case x in x) ` and
+  `case x in` newline `x)` newline. No name and no guard match is lost, `None` stays `None`, and each `Some` is equal. At least 100
+  lines get a new name, so the check fails when the step does nothing.
 - `command_match_baseline.rs` must pass with no change to its fixture.
 - A new `tests/command_position_differential.rs`, with the helpers of `common/shell_run.rs`: when a shell makes
   the file `c`, `command_names` must have `touch`. Each line has a need, as in
@@ -192,8 +261,10 @@ The book and the rustdoc name them.
 - `permissions-guardrails-hooks.md`: the bullets "Command substitution is not parsed" and "A deny rule does not
   read a program in a substitution", the privilege guard section, the list of forms that a rule misses, and the
   matches without need.
-- Rustdoc of `resolve_all`, `command_names`, `DenyRule::bash_command` and
-  `GuardRule::privilege_escalation_defaults`.
+- Rustdoc of `resolve_all` (also the text about which entries have arguments, because a segment can now be read
+  more than once), `command_names`, `DenyRule::bash_command` and `GuardRule::privilege_escalation_defaults`.
+- The module text of `privilege.rs` and the comment of `COMMAND_HIDERS`, which say that the deny rules do not read
+  the command after these words.
 - The Unreleased sections of `core/CHANGELOG.md` and `tools/CHANGELOG.md`, with an upgrade note: an agent without
   an approval handler is now denied for these lines, also in `Bypass` mode.
 - No README names these forms. release-plz makes the version bumps.
