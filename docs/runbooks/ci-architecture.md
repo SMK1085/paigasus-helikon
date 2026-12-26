@@ -434,10 +434,8 @@ time.
 | B. No cache for Linux 1.95 and Windows 1.95 | about 7.05 GiB | Windows 1.95 takes about 10 minutes longer |
 | C. No cache for `doc-coverage` | about 7.9 GiB | A required check takes 4 to 6 minutes longer |
 
-The 7.2 GiB is a projection, not a measurement. It contains an estimate of about
-0.7 GiB for the macOS saving. The estimate is the difference between the cold
-Linux stable entry, which has the `trybuild` graph, and the cold Linux 1.95 entry,
-which does not. The measured numbers follow after the merge.
+The 7.2 GiB was the projection before the merge. The measured full set is
+7.14 GiB. See "Measured after the merge" below.
 
 **The clean-build step.** Each job that saves `target` has `id: rust-cache` on its
 cache step, and this step directly after it: `clippy`, `test`,
@@ -496,11 +494,11 @@ because those keys have no toolchain part. The rule then shows the older
 of these entries as a deletion. This is expected, because no `v2` job reads a
 `v1-` entry.
 
-**The `workflow_run` trigger is not tested before the merge.** If the workflow
-does not start after a `ci` run on `main`, use a last job in `ci.yml` instead.
-That job needs `needs:` on the jobs that save a cache, a condition with
-`!cancelled()` for a `push` on `main`, and `actions: write` on the job only.
-Without `!cancelled()`, one failed job stops the prune.
+**If the workflow does not start after a `ci` run on `main`,** use a last job in
+`ci.yml` instead. That job needs `needs:` on the jobs that save a cache, a
+condition with `!cancelled()` for a `push` on `main`, and `actions: write` on the
+job only. Without `!cancelled()`, one failed job stops the prune. The
+`workflow_run` trigger worked in each of the first three runs.
 
 **Accepted limits.**
 
@@ -529,37 +527,39 @@ each `rust-cache` site:
 **If the full set is not below 8.5 GiB,** the next step is to stop the cache for
 Windows 1.95 (about 0.88 GiB). After that, Sven decides about `doc-coverage`.
 
-#### Verification after the merge
+#### Measured after the merge
 
-Only `main` saves entries, so some criteria can only be proven after the merge.
-Linear closes SMA-1027 at the merge. Open the issue again until the criteria are
-proven.
+Both measurements are from 2026-12-26. The first is the `main` run of PR #535,
+which started with no `v2-` entry. The second is the `main` run of PR #537, a
+release that changed `Cargo.lock`. The sizes are in GiB.
 
-1. Delete the `v1-` entries directly after the merge, before the first `v2-`
-   saves. No `v2` job can read them, and they can push new entries out. This
-   deletion needs Sven's approval. Get it before the merge.
+| Entry | First size | After the release | Change |
+| --- | --- | --- | --- |
+| `test` Linux, stable | 1.619 | 1.617 | -0.2% |
+| `doc-coverage` | 0.952 | 0.953 | +0.1% |
+| `test` Windows, 1.95 | 0.877 | 0.879 | +0.2% |
+| `test` macOS, stable | 0.859 | 0.862 | +0.4% |
+| `test` Windows, stable | 0.859 | 0.859 | 0.0% |
+| `metadata` | 0.573 | 0.574 | +0.1% |
+| `build-no-default-features` | 0.523 | 0.522 | -0.3% |
+| `sessions-it` | 0.300 | 0.299 | 0.0% |
+| **Total, with the small entries** | **7.14** (13 entries) | **7.01** (12 entries, no `deny`) | |
 
-   ```bash
-   gh api --paginate repos/SMK1085/paigasus-helikon/actions/caches \
-     --jq '.actions_caches[] | select(.key | startswith("v1-")) | .id' \
-   | xargs -I{} gh api --method DELETE \
-       repos/SMK1085/paigasus-helikon/actions/caches/{}
-   ```
-
-2. Measure after the first `main` run, with the measurement procedure above.
-   `sessions-it` and `temporal-it` both run, because their path filters include
-   the changed workflow files.
-3. Measure again after the next `main` run with a changed `Cargo.lock`.
-4. Write the final numbers into this section in a follow-up change.
+**The total was above 10 GiB during the release run.** The highest sampled total
+was 10.93 GiB. The first sample above 10 GiB was about 10 minutes before
+`cache-prune.yml` completed. GitHub removed most of the old entries, and also the
+new `deny` entry (0.13 GiB), which the same release run had saved. This is the
+first accepted limit above. With `deny`, the total is 7.14 GiB. The prune then
+deleted the three old entries that remained.
 
 | Acceptance criterion | State |
 | --- | --- |
-| 1. After a full `main` run, these entries are present and the total is below 8.5 GiB: `metadata`, `stable-test` (Linux, macOS, Windows), `1.95-test` (Windows), `build-no-default-features`, `doc-coverage`, `sessions-it`, `verify`, `audit`, `deny`, `temporal-it` and npm. | Open |
-| 2. After the next `main` run with a changed `Cargo.lock`, when `cache-prune.yml` is complete, the total is below 8.5 GiB. | Open |
-| 3. After that run, each entry that contains `target` is within 5% of its first `v2` size. | Open |
-| 4. One `cache-prune.yml` run that `workflow_run` started deleted at least one replaced entry. | Open |
-| 5. This section has the measured numbers and the decision. | Open: the decision is here, the measured numbers are not |
-| 6. `scripts/check-cargo-profile-env-sync.sh` passes. | Checked before the merge; the `fmt` job runs it |
+| 1. After a full `main` run, these entries are present and the total is below 8.5 GiB: `metadata`, `stable-test` (Linux, macOS, Windows), `1.95-test` (Windows), `build-no-default-features`, `doc-coverage`, `sessions-it`, `verify`, `audit`, `deny`, `temporal-it` and npm. | Proven by the run of PR #535: 7.14 GiB |
+| 2. After the next `main` run with a changed `Cargo.lock`, when `cache-prune.yml` is complete, the total is below 8.5 GiB. | Proven by the run of PR #537: 7.01 GiB |
+| 3. After that run, each entry that contains `target` is within 5% of its first `v2` size. | Proven: the largest change is 0.4% |
+| 4. One `cache-prune.yml` run that `workflow_run` started deleted at least one replaced entry. | Proven by run 51943496583: 3 deletions |
+| 5. This section has the measured numbers and the decision. | Done |
+| 6. `scripts/check-cargo-profile-env-sync.sh` passes. | The `fmt` job runs it |
 
 A low total alone is not proof, because removed entries also make it low. Thus
 criterion 1 also lists the entries.
