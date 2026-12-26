@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "5232c31b717f",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1034-the-deny-rules-and-the-destructive-guard",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-core/src/command_match.rs",
+    "crates/paigasus-helikon-core/src/permission.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/52/32c31b717f/0/metadata.json",
+      "transcript": "/52/32c31b717f/0/full.jsonl",
+      "compact_transcript": "/52/32c31b717f/0/transcript.jsonl",
+      "content_hash": "/52/32c31b717f/0/content_hash.txt",
+      "prompt": "/52/32c31b717f/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 12753,
+    "cache_read_tokens": 908794,
+    "output_tokens": 4726,
+    "api_call_count": 4,
+    "subagent_tokens": {
+      "input_tokens": 46,
+      "cache_creation_tokens": 189021,
+      "cache_read_tokens": 1749739,
+      "output_tokens": 25869,
+      "api_call_count": 22
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 20,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 20,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
