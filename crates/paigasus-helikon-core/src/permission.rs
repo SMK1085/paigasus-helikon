@@ -121,7 +121,9 @@ impl DenyRule {
     /// rule for `rm` matches `if rm x; then :; fi`, `(rm x)` and `f() { rm x; }`.
     /// A rule for `env` matches `$(env)`. The rule does not see the first program
     /// of a substitution that is not at the start of a command, as in `echo $(env)`
-    /// or `X=$(env)`. It does not read the syntax of `cmd.exe`, so a rule for `del` does not match `echo ' & del x & '`. It
+    /// or `X=$(env)`, or after a redirect or a wrapper, as in `>f $(env)`. It does
+    /// not read the syntax of `cmd.exe`, so a rule for `del` does not match
+    /// `echo ' & del x & '`. It
     /// compares the exact name, so a rule for `rm` does not match `/bin/rm`. It
     /// also misses a command in some shell forms, such as `$(echo) rm x`,
     /// `$SUDO rm x` with an empty variable, `a[1 & 1]=x rm x` and
@@ -487,14 +489,19 @@ impl GuardRule {
     /// The guard is not a sandbox. It does not read these forms:
     ///
     /// - the first command of a substitution that is not at the start of a command,
-    ///   or that is in double quotes (`echo $(sudo id)`, `X=$(sudo id)`, `"$(sudo id)"`);
+    ///   or that is in double quotes. A redirect, an assignment or a wrapper before
+    ///   the opener also stops the reading (`echo $(sudo id)`, `X=$(sudo id)`,
+    ///   `"$(sudo id)"`, `>f $(sudo id)`, `nohup $(sudo id)`);
     /// - `exec` with an option (`exec -a x sudo id`, `exec -c sudo id`);
     /// - `exec` or `time` after an assignment, a redirect or a wrapper
     ///   (`FOO=1 exec sudo id`, `>f exec sudo id`);
     /// - `time` as a path (`/usr/bin/time sudo id`);
     /// - a command after `eval`, `builtin`, `xargs` or `find -exec`
     ///   (`builtin command sudo id`);
-    /// - a command after a word of zsh only (`noglob sudo id`);
+    /// - a command after `coproc N` when `if`, `while` or `case` follows
+    ///   (`coproc N while sudo id; do :; done`);
+    /// - a command after a word or a form of zsh only (`noglob sudo id`,
+    ///   `>f case x in x) sudo id;; esac`, `f g() { sudo id; }`);
     /// - a command after a substitution or a variable that gives nothing or that
     ///   gives options (`$(echo) sudo id`, `$X sudo id`, `nice $(echo -5) sudo id`).
     ///   After `env` (`env $(cat .env) sudo id`, `env $VARS sudo id`), and in the
@@ -505,6 +512,9 @@ impl GuardRule {
     ///   the substitution or the variable after `env` (`env $(echo A=)b sudo id`);
     /// - a command after a substitution that has a here-document or a shift in
     ///   `((…))` (`X=$( ((y = 1 << 2)); echo b) sudo id`);
+    /// - a command after a substitution that has a `case` pattern without its `(`,
+    ///   when more text or a newline comes between `esac` and the `)`, or a word is
+    ///   joined to the `)` (`X=$(case a in a) echo f;; esac; echo g) sudo id`);
     /// - a command after a subscript with an operator (`a[1 & 1]=x sudo id`), or
     ///   after a `\'` in a `$'…'` string (`echo $'a\'b'; sudo id`);
     /// - on Windows, a command after quotes that `cmd.exe` reads in another way
