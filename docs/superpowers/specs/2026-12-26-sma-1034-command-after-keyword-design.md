@@ -232,6 +232,8 @@ The book and the rustdoc name them.
   `case`: `case x in y|esac) :;; x) rm x;; esac`.
 - A pattern with a group and text after it in zsh: `(a|b)*) rm x`.
 - A command after a wrapper with a substitution, all in a substitution: `$(timeout $(echo 5) rm x)`.
+- A command after a substitution that has a `case` pattern without its `(`, in most layouts:
+  `X=$(case a in a) echo f;; esac; echo g) rm x`. The layout `… esac) rm x` is now read.
 - `coproc N while …`, `timeout 5 time rm x` and `/usr/bin/time rm x`.
 
 ## Safety arguments
