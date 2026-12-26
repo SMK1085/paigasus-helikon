@@ -967,6 +967,11 @@ pub(crate) struct GuardCommand {
     pub(crate) enclosed_arg: Option<String>,
     /// The wrappers that the parser removed before the program, in source order.
     pub(crate) wrappers: Vec<String>,
+    /// For [`command_names`] only: one item for each of `wrappers`, the
+    /// [`Word::ends_at_closer`] of its word.
+    wrappers_end_at_closer: Vec<bool>,
+    /// The same for the program. False when the program is a part of a word.
+    program_ends_at_closer: bool,
     /// More argument candidates for the guards only, in the form of
     /// `arg_candidates`. They are not in `command.args`. The first `rm`, `tee`
     /// or `dd` reading of a segment gets the parts of each later split value
@@ -1018,24 +1023,51 @@ struct SegmentReading<'t> {
 /// only. For an allow check, use [`resolve_all`].
 pub fn command_names(command: &str) -> Vec<String> {
     let mut names = Vec::new();
-    for name in parsed_names(command) {
-        let before = before_closer(&name).map(str::to_owned);
-        names.push(name);
-        names.extend(before);
+    for g in resolve_all_for_guard(command) {
+        let program = g.has_program().then_some(g.command.program);
+        let wrappers = g.wrappers.into_iter().zip(g.wrappers_end_at_closer);
+        let program = program.map(|p| (p, g.program_ends_at_closer));
+        for (name, ends_at_closer) in wrappers.chain(program) {
+            let before = ends_at_closer
+                .then(|| before_closer(&name))
+                .flatten()
+                .map(str::to_owned);
+            names.push(name);
+            names.extend(before);
+        }
     }
     names
 }
 
-/// The text before the first `)` or backtick of `name`, when it is not empty and
-/// not `name`. A command without arguments can touch the closer, as in
-/// `(reboot)`.
+/// The text before the first `)` or backtick of `name`, when it is not empty. A
+/// command without arguments can touch the closer, as in `(reboot)`.
 fn before_closer(name: &str) -> Option<&str> {
     let end = name.find([')', '`'])?;
     (end > 0).then(|| &name[..end])
 }
 
-/// The names of [`command_names`] as the parser reads them. The allow check uses
-/// these, because more names there would refuse more lines.
+/// Set [`Word::ends_at_closer`]. `words` must include the redirect targets,
+/// because they can have an opener, as in `$(f x)`. One pass, so the work is
+/// linear.
+fn mark_names_that_end_at_a_closer(words: &mut [Word]) {
+    let mut depth = 0usize;
+    let mut in_ticks = false;
+    for word in words {
+        let closer = word.text.find([')', '`']);
+        let is_open = depth > 0 || in_ticks;
+        word.ends_at_closer = !is_open && closer.is_some_and(|c| word.marks.contains(&c));
+        for &mark in &word.marks {
+            match word.text.as_bytes()[mark] {
+                b'(' => depth += 1,
+                b')' => depth = depth.saturating_sub(1),
+                _ => in_ticks = !in_ticks,
+            }
+        }
+    }
+}
+
+/// The names of [`command_names`] without the texts before a closer. The allow
+/// check uses these, because more names there would refuse more lines.
 fn parsed_names(command: &str) -> Vec<String> {
     let mut names = Vec::new();
     for mut g in resolve_all_for_guard(command) {
@@ -1533,6 +1565,7 @@ struct SegmentParts {
 /// Read one segment. `names` tells which words are a wrapper or a shell.
 fn read_segment(segment: &str, names: Names) -> SegmentParts {
     let (mut words, redirects) = tokenize(segment);
+    mark_names_that_end_at_a_closer(&mut words);
     let enclosed_arg = text_before_enclosing_closer(&words);
     let is_markup = looks_like_markup(segment, &words);
     // The walk uses the empty words as option values. An empty word is never
@@ -1562,6 +1595,8 @@ fn read_segment(segment: &str, names: Names) -> SegmentParts {
             arg_candidates: Vec::new(),
             enclosed_arg: None,
             wrappers: Vec::new(),
+            wrappers_end_at_closer: Vec::new(),
+            program_ends_at_closer: false,
             extra_candidates: Vec::new(),
             shell_texts: Vec::new(),
             word: None,
@@ -1593,6 +1628,8 @@ fn read_segment(segment: &str, names: Names) -> SegmentParts {
                 .collect(),
             enclosed_arg,
             wrappers: Vec::new(),
+            wrappers_end_at_closer: Vec::new(),
+            program_ends_at_closer: words[first].ends_at_closer,
             extra_candidates: Vec::new(),
             shell_texts,
             word: Some(first),
@@ -1735,6 +1772,7 @@ fn wrapper_entries(
     let word_at = |i: Option<usize>| i.map(|i| (texts[i].to_string(), &words[i]));
     // The removed wrappers go to the first reading after them.
     let mut wrappers_of: Vec<Vec<String>> = vec![Vec::new(); n];
+    let mut ends_of: Vec<Vec<bool>> = vec![Vec::new(); n];
     let mut k = 0;
     for &r in &walk.removed {
         while k < n && readings[k].at <= r {
@@ -1744,6 +1782,7 @@ fn wrapper_entries(
             break;
         }
         wrappers_of[k].push(texts[r].to_string());
+        ends_of[k].push(words[r].ends_at_closer);
     }
     let mut out = Vec::with_capacity(n);
     // The last `-c` word that a shell reading took from the words. The
@@ -1752,8 +1791,9 @@ fn wrapper_entries(
     // so a long value is copied and followed once. The readings of the exact
     // split have their own index, so they take nothing from the others.
     let mut last_c: [Option<usize>; 2] = [None; 2];
-    for (((k, r), wrappers), extra_candidates) in
-        readings.into_iter().enumerate().zip(wrappers_of).zip(extra)
+    let removed = wrappers_of.into_iter().zip(ends_of);
+    for (((k, r), (wrappers, wrappers_end_at_closer)), extra_candidates) in
+        readings.into_iter().enumerate().zip(removed).zip(extra)
     {
         // Each argument with its candidates. A part of a split value has no
         // marks.
@@ -1802,6 +1842,7 @@ fn wrapper_entries(
         let (args, arg_candidates) = args.into_iter().unzip();
         // A program that is a part of a word is not equal to the word.
         let is_word = texts[r.at] == r.program;
+        let program_ends_at_closer = is_word && words[r.at].ends_at_closer;
         out.push(GuardCommand {
             command: ResolvedCommand {
                 program: r.program,
@@ -1819,6 +1860,8 @@ fn wrapper_entries(
                 None
             },
             wrappers,
+            wrappers_end_at_closer,
+            program_ends_at_closer,
             extra_candidates,
             shell_texts: r.shell_texts,
             word: is_word.then_some(r.at),
@@ -1971,6 +2014,10 @@ struct Word {
     end: usize,
     mark_offsets: Vec<usize>,
     is_redirect_target: bool,
+    /// True when the first `)` or backtick of `text` has no quotes, and no
+    /// opener in an earlier word of the segment is open. Then it can be joined
+    /// to a command name. See [`mark_names_that_end_at_a_closer`].
+    ends_at_closer: bool,
 }
 
 impl Word {
@@ -1986,6 +2033,7 @@ impl Word {
             start: self.start,
             end: self.end,
             is_redirect_target: self.is_redirect_target,
+            ends_at_closer: is_same && self.ends_at_closer,
         }
     }
 }
@@ -2242,6 +2290,7 @@ fn read_word_marked(s: &str, start: usize) -> Word {
         end: i,
         mark_offsets,
         is_redirect_target: false,
+        ends_at_closer: false,
     }
 }
 
@@ -4046,6 +4095,8 @@ mod resolve_all_tests {
         assert_eq!(resolve_all("tee a)")[0].args, ["a)"]);
         // The allow check reads the names without the new ones.
         assert!(resolve_for_allow("\"exec)\" x").is_some());
+        // A quoted `)` is a part of the name.
+        assert_eq!(command_names("'docker)' x"), ["docker)"]);
     }
 
     #[test]

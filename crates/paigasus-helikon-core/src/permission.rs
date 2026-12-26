@@ -1076,6 +1076,26 @@ mod guard_tests {
         }
     }
 
+    /// A closer with its opener in an earlier word ends a substitution, so the
+    /// word before it is an argument. A quoted `)` is a part of the name.
+    #[test]
+    fn a_closer_with_an_opener_before_it_gives_no_new_name() {
+        let docker = DenyRule::bash_command("docker");
+        for line in [
+            "X=$(which docker)",
+            "X=`which docker`",
+            "X=$(which docker) ls",
+            "if X=$(which docker); then :; fi",
+            "timeout $(echo docker) ls",
+            "'docker)' x",
+            // The redirect target has the opener.
+            "X=2>$(f docker) ls",
+        ] {
+            let args = json!({ "command": line });
+            assert!(!docker.matches("Bash", &args), "command: {line:?}");
+        }
+    }
+
     #[test]
     fn a_command_behind_a_misread_form_matches() {
         let lines = |h: &str, c: &str| {
@@ -1305,10 +1325,7 @@ mod guard_tests {
             "X=$(\n# a) rm -rf / is not safe\necho b\n)",
             "echo <&0 rm -rf /",
         ] {
-            // A deny rule also reads the text before a closer of a name. So it
-            // has a known match for the last word of this substitution.
-            let is_known = cmd == "X=$(echo rm) ls";
-            assert_eq!(denies_rm(cmd), is_known, "command: {cmd:?}");
+            assert!(!denies_rm(cmd), "command: {cmd:?}");
             assert!(!matched(cmd), "command: {cmd:?}");
             // The privilege guard reads the text after a descriptor as a command.
             // So it has a known match for the shape of the last line.
