@@ -137,7 +137,15 @@ fn segment_runs(
     platform: Platform,
     followed: &mut HashSet<String>,
 ) -> bool {
-    let mut texts = std::iter::once(segment).chain(cases.commands(segment));
+    let commands = cases.commands(segment);
+    // The state before SMA-1034, for the comparison test.
+    #[cfg(test)]
+    let (segment, commands) = if super::command_position::is_off() {
+        (without_leading_words(segment), Vec::new())
+    } else {
+        (segment, commands)
+    };
+    let mut texts = std::iter::once(segment).chain(commands);
     texts.any(|text| {
         if only_finds_a_program(text) {
             return false;

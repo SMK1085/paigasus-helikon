@@ -18,6 +18,32 @@ const KEYWORDS: &[&str] = &[
 /// The keywords that can come directly after a closer.
 const AFTER_CLOSER: &[&str] = &["then", "do", "else", "elif"];
 
+#[cfg(test)]
+thread_local! {
+    static OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// True in [`without_command_position`].
+#[cfg(test)]
+pub(super) fn is_off() -> bool {
+    OFF.get()
+}
+
+/// The result of `run`. In `run`, on this thread, the deny rules, the guards and
+/// the privilege guard read a line as before SMA-1034, without this module.
+#[cfg(test)]
+pub(crate) fn without_command_position<T>(run: impl FnOnce() -> T) -> T {
+    /// Puts the old value back, also after a panic.
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            OFF.set(self.0);
+        }
+    }
+    let _restore = Restore(OFF.replace(true));
+    run()
+}
+
 /// The number of open `case` commands of one text. A pattern such as `x)` has a
 /// meaning only in a `case`.
 #[derive(Clone, Copy, Default)]

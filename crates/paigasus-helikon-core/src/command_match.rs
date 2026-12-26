@@ -1117,6 +1117,12 @@ enum Texts {
 }
 
 fn resolve_texts(command: &str, texts: Texts) -> Vec<GuardCommand> {
+    #[cfg(test)]
+    let texts = if command_position::is_off() {
+        Texts::Segments
+    } else {
+        texts
+    };
     let mut out = Vec::new();
     resolve_into(command, 0, texts, &mut out);
     out
