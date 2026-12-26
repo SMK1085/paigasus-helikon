@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use async_openai::traits::EventType as _;
 use async_openai::types::responses::{
-    CreateResponse, FunctionTool, IncludeEnum, InputItem, InputParam, OutputItem, OutputStatus,
+    CreateResponse, FunctionTool, IncludeEnum, InputParam, OutputItem, OutputStatus,
     ResponseFormatJsonSchema, ResponseStreamEvent, ResponseTextParam, ResponseUsage, Status,
     TextResponseFormatConfiguration, Tool, ToolChoiceOptions, ToolChoiceParam,
 };
@@ -28,7 +28,7 @@ use crate::error::{classify_api_error, inband_status, model_error_kind, ErrorOri
 use crate::model::OpenAiModel;
 use crate::translate::{
     layout::{Capture, Origin},
-    request::to_responses_input,
+    request::{to_input_items, Replay},
     tools::to_strict_schema,
 };
 use serde_json::Value;
@@ -68,13 +68,10 @@ pub(crate) async fn invoke(
     request: ModelRequest,
     cancel: CancellationToken,
 ) -> Result<BoxStream<'static, Result<ModelEvent, ModelError>>, ModelError> {
-    let body = build_request(model, &request)?;
+    let body = build_request(model, &request, true)?;
     let http = model.http.clone();
     let config = model.config.clone();
-    let origin = Origin {
-        provider: model.provider().to_owned(),
-        model: model.model_id.clone(),
-    };
+    let origin = origin_of(model);
 
     let s = stream! {
         let post_fut = post_sse(http, config, "/responses", &body);
@@ -194,14 +191,35 @@ pub(crate) async fn invoke(
     Ok(Box::pin(s))
 }
 
+/// The provider and model names that a layout records.
+fn origin_of(model: &OpenAiModel) -> Origin {
+    Origin {
+        provider: model.provider().to_owned(),
+        model: model.model_id.clone(),
+    }
+}
+
 /// Build the typed request for the Responses API.
+///
+/// `reasoning: false` leaves all stored reasoning items out of the `input`.
 fn build_request(
     model: &OpenAiModel,
     request: &ModelRequest,
+    reasoning: bool,
 ) -> Result<CreateResponse, ModelError> {
-    // Translate Item messages → Responses API InputParam via JSON round-trip.
-    let input_value = to_responses_input(&request.messages);
-    let input_items: Vec<InputItem> = serde_json::from_value(input_value)
+    // With `previous_response_id` the vendor has the items of the history, so
+    // the request does not replay them.
+    let origin = origin_of(model);
+    let replay = request
+        .model_settings
+        .previous_response_id
+        .is_none()
+        .then(|| Replay {
+            origin: &origin,
+            need_encrypted: model.store == Some(false),
+            reasoning,
+        });
+    let input_items = to_input_items(&request.messages, replay.as_ref())
         .map_err(|e: serde_json::Error| ModelError::Other(anyhow::anyhow!(e)))?;
 
     let mut body = CreateResponse {
@@ -3070,7 +3088,7 @@ mod tests {
         let body = |def: ToolDef| {
             let mut req = ModelRequest::new();
             req.tools = vec![def];
-            serde_json::to_value(build_request(&model, &req).unwrap()).unwrap()
+            serde_json::to_value(build_request(&model, &req, true).unwrap()).unwrap()
         };
         assert_eq!(body(typed), body(plain));
     }
@@ -4017,7 +4035,7 @@ mod tests {
             .api_key("sk-test")
             .build()
             .unwrap();
-        let body = build_request(&model, &ModelRequest::new()).unwrap();
+        let body = build_request(&model, &ModelRequest::new(), true).unwrap();
         assert_eq!(body.stream, Some(true));
     }
 
@@ -4029,7 +4047,7 @@ mod tests {
             .unwrap();
         let mut req = ModelRequest::new();
         req.messages = messages;
-        let body = build_request(&model, &req).unwrap();
+        let body = build_request(&model, &req, true).unwrap();
         serde_json::to_value(body).unwrap()["input"].clone()
     }
 
@@ -4181,11 +4199,177 @@ mod tests {
         );
     }
 
+    // ---- SMA-980: replay ------------------------------------------------
+
+    /// One assistant turn with a layout of `entries`, and the call `c1`.
+    fn replay_request(data: serde_json::Value) -> ModelRequest {
+        let mut req = ModelRequest::new();
+        req.messages = vec![
+            paigasus_helikon_core::Item::AssistantMessage {
+                content: vec![
+                    msg_text("I check the balance."),
+                    paigasus_helikon_core::ContentPart::ProviderData {
+                        provider: crate::translate::layout::PROVIDER_DATA_KEY.to_owned(),
+                        call_id: None,
+                        data,
+                    },
+                ],
+                agent: None,
+            },
+            paigasus_helikon_core::Item::ToolCall {
+                call_id: "c1".to_owned(),
+                name: "get_balance".to_owned(),
+                args: serde_json::json!({}),
+            },
+            balance_result(),
+        ];
+        req
+    }
+
+    fn replay_data(encrypted: bool) -> serde_json::Value {
+        let mut data = serde_json::json!({
+            "v": 1,
+            "origin": {"provider": "openai", "model": "gpt-5"},
+            "items": [
+                {"type":"reasoning","item":{"id":"rs_1","summary":[],"encrypted_content":"enc"}},
+                {"type":"message","id":"msg_1","phase":"commentary","chars":20},
+                {"type":"call","id":"fc_1","call_id":"c1","arguments":"{ }"}
+            ]
+        });
+        if !encrypted {
+            data["items"][0]["item"]
+                .as_object_mut()
+                .unwrap()
+                .remove("encrypted_content");
+        }
+        data
+    }
+
+    /// The `type` of each item of the `input` array.
+    fn input_types(body: &CreateResponse) -> Vec<String> {
+        serde_json::to_value(body).unwrap()["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["type"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn replay_types(
+        builder: crate::OpenAiModelBuilder,
+        req: &ModelRequest,
+        reasoning: bool,
+    ) -> Vec<String> {
+        let model = builder.api_key("sk-test").build().unwrap();
+        input_types(&build_request(&model, req, reasoning).unwrap())
+    }
+
+    /// `build_request` gives the model name, the provider name, `store`, the
+    /// `reasoning` flag and `previous_response_id` to the replay.
+    #[test]
+    fn build_request_replays_the_reasoning() {
+        const WITH: [&str; 4] = [
+            "reasoning",
+            "message",
+            "function_call",
+            "function_call_output",
+        ];
+        const WITHOUT: [&str; 3] = ["message", "function_call", "function_call_output"];
+        let gpt_5 = || OpenAiModel::responses("gpt-5");
+        let req = replay_request(replay_data(true));
+        let bare = replay_request(replay_data(false));
+
+        assert_eq!(replay_types(gpt_5(), &req, true), WITH);
+        assert_eq!(replay_types(gpt_5().store(false), &req, true), WITH);
+        assert_eq!(replay_types(gpt_5(), &req, false), WITHOUT);
+        assert_eq!(
+            replay_types(OpenAiModel::responses("gpt-6"), &req, true),
+            WITHOUT
+        );
+        assert_eq!(
+            replay_types(gpt_5().provider_name("openai_compatible"), &req, true),
+            WITHOUT
+        );
+        assert_eq!(replay_types(gpt_5(), &bare, true), WITH);
+        assert_eq!(replay_types(gpt_5().store(true), &bare, true), WITH);
+        assert_eq!(replay_types(gpt_5().store(false), &bare, true), WITHOUT);
+
+        // The vendor has the items. The request has the form of today.
+        let mut req = req;
+        req.model_settings.previous_response_id = Some("resp_1".to_owned());
+        let model = gpt_5().api_key("sk-test").build().unwrap();
+        let body = build_request(&model, &req, true).unwrap();
+        assert_eq!(input_types(&body), WITHOUT);
+        let input = serde_json::to_value(&body).unwrap()["input"].clone();
+        assert_eq!(input[0].get("phase"), None, "{input}");
+        assert_eq!(input[1]["arguments"], "{}");
+    }
+
+    #[test]
+    fn an_unusable_layout_never_fails_the_request() {
+        use serde_json::json;
+
+        let model = OpenAiModel::responses("gpt-5")
+            .api_key("sk-test")
+            .store(false)
+            .build()
+            .unwrap();
+        let check = |data: serde_json::Value| {
+            let got = build_request(&model, &replay_request(data.clone()), true);
+            assert!(got.is_ok(), "{data}: {:?}", got.err());
+        };
+        let values = [
+            json!(null),
+            json!(true),
+            json!(7),
+            json!(-1),
+            json!(1.5),
+            json!(u64::MAX),
+            json!("x"),
+            json!([]),
+            json!([7]),
+            json!({}),
+            json!({"type": "x"}),
+        ];
+        let fields = [
+            "/v",
+            "/origin",
+            "/origin/provider",
+            "/origin/model",
+            "/items",
+            "/items/0",
+            "/items/0/type",
+            "/items/0/item",
+            "/items/0/item/id",
+            "/items/0/item/summary",
+            "/items/0/item/encrypted_content",
+            "/items/1/id",
+            "/items/1/phase",
+            "/items/1/chars",
+            "/items/2/id",
+            "/items/2/call_id",
+            "/items/2/arguments",
+        ];
+        for value in values {
+            check(value.clone());
+            for field in fields {
+                let mut data = replay_data(true);
+                *data.pointer_mut(field).expect("a field of the layout") = value.clone();
+                check(data);
+            }
+        }
+        // Two lengths whose sum does not fit in `usize`.
+        let mut data = replay_data(true);
+        data["items"][0] = json!({"type":"message","chars":u64::MAX});
+        data["items"][1]["chars"] = json!(u64::MAX);
+        check(data);
+    }
+
     // ---- SMA-983: the store option --------------------------------------
 
     fn store_body(builder: crate::OpenAiModelBuilder) -> serde_json::Value {
         let model = builder.api_key("sk-test").build().unwrap();
-        serde_json::to_value(build_request(&model, &ModelRequest::new()).unwrap()).unwrap()
+        serde_json::to_value(build_request(&model, &ModelRequest::new(), true).unwrap()).unwrap()
     }
 
     #[test]

@@ -5,8 +5,12 @@
 //! build serde_json `Value`s directly rather than typed structs to keep
 //! the test-fixture surface readable.
 
+use async_openai::types::responses::{InputItem, ReasoningItem};
 use paigasus_helikon_core::{ContentPart, Item, MediaSource};
-use serde_json::{json, Value};
+use serde::Deserialize as _;
+use serde_json::{json, Map, Value};
+
+use crate::translate::layout::{Entry, Layout, Origin, PROVIDER_DATA_KEY};
 
 /// Translate a conversation `Vec<Item>` into OpenAI Chat Completions
 /// `messages: [...]` form.
@@ -354,6 +358,204 @@ pub(crate) fn to_responses_input(items: &[Item]) -> Value {
         }
     }
     Value::Array(out)
+}
+
+/// How the Responses backend sends stored layouts back.
+pub(crate) struct Replay<'a> {
+    /// The model of this request.
+    pub origin: &'a Origin,
+    /// `true` with `store(false)`: a reasoning item without
+    /// `encrypted_content` stays out.
+    pub need_encrypted: bool,
+    /// `false` leaves out all reasoning items.
+    pub reasoning: bool,
+}
+
+/// The typed `input` items of a Responses request.
+///
+/// With `replay`, an assistant message with a layout part and the
+/// [`Item::ToolCall`]s directly after it are one group. The group goes out in
+/// the order of the layout. All other items, and a group that cannot be
+/// converted, have the form of [`to_responses_input`].
+///
+/// `None` ignores all layouts.
+pub(crate) fn to_input_items(
+    items: &[Item],
+    replay: Option<&Replay<'_>>,
+) -> Result<Vec<InputItem>, serde_json::Error> {
+    let mut out: Vec<InputItem> = Vec::new();
+    let mut rest = items;
+    while let Some((item, tail)) = rest.split_first() {
+        if let (Some(replay), Item::AssistantMessage { content, .. }) = (replay, item) {
+            let calls = tail
+                .iter()
+                .take_while(|item| matches!(item, Item::ToolCall { .. }))
+                .count();
+            let (calls, after) = tail.split_at(calls);
+            if let Some(group) = replay_group(content, calls, replay) {
+                out.extend(group);
+                rest = after;
+                continue;
+            }
+        }
+        out.extend(serde_json::from_value::<Vec<InputItem>>(
+            to_responses_input(std::slice::from_ref(item)),
+        )?);
+        rest = tail;
+    }
+    Ok(out)
+}
+
+/// A tool call of a group.
+struct GroupCall<'a> {
+    call_id: &'a str,
+    name: &'a str,
+    args: &'a Value,
+}
+
+impl GroupCall<'_> {
+    /// The `function_call` item. It has the `stored` string if that string
+    /// gives the same JSON value as the arguments of the call.
+    fn item(&self, stored: Option<&str>) -> Value {
+        let arguments = stored
+            .filter(|s| serde_json::from_str::<Value>(s).is_ok_and(|v| v == *self.args))
+            .map_or_else(|| self.args.to_string(), str::to_owned);
+        json!({
+            "type": "function_call",
+            "call_id": self.call_id,
+            "name": self.name,
+            "arguments": arguments,
+        })
+    }
+}
+
+/// The items of one group in layout order. `None` if the message has no usable
+/// layout, or if the items cannot be converted.
+fn replay_group(
+    content: &[ContentPart],
+    following: &[Item],
+    replay: &Replay<'_>,
+) -> Option<Vec<InputItem>> {
+    // Only the first part with our key counts.
+    let data = content.iter().find_map(|part| match part {
+        ContentPart::ProviderData { provider, data, .. } if provider == PROVIDER_DATA_KEY => {
+            Some(data)
+        }
+        _ => None,
+    })?;
+    let layout = Layout::parse(data)?;
+
+    let nested = content.iter().filter_map(|part| match part {
+        ContentPart::ToolUse {
+            call_id,
+            name,
+            args,
+        } => Some(GroupCall {
+            call_id,
+            name,
+            args,
+        }),
+        _ => None,
+    });
+    let following = following.iter().filter_map(|item| match item {
+        Item::ToolCall {
+            call_id,
+            name,
+            args,
+        } => Some(GroupCall {
+            call_id,
+            name,
+            args,
+        }),
+        _ => None,
+    });
+    // A used call becomes `None`.
+    let mut calls: Vec<Option<GroupCall<'_>>> = nested.chain(following).map(Some).collect();
+
+    let text = text_of(content);
+    let lengths = layout
+        .items
+        .iter()
+        .try_fold(0_usize, |sum, entry| match entry {
+            Entry::Message { chars, .. } => sum.checked_add(*chars),
+            _ => Some(sum),
+        });
+    // If the lengths do not agree with the text, one message gets all of it.
+    let split = lengths == Some(text.chars().count());
+    let mut unread = text.chars();
+    let mut has_message = false;
+
+    // Pass 1: the item of each entry that is not reasoning.
+    let mut items: Vec<Option<Value>> = layout
+        .items
+        .iter()
+        .map(|entry| match entry {
+            Entry::Message { phase, chars, .. } => {
+                let first = !std::mem::replace(&mut has_message, true);
+                let slice: String = if split {
+                    unread.by_ref().take(*chars).collect()
+                } else if first {
+                    text.clone()
+                } else {
+                    String::new()
+                };
+                (!slice.is_empty()).then(|| message_item(slice, phase.as_deref()))
+            }
+            Entry::Call {
+                call_id, arguments, ..
+            } => calls
+                .iter_mut()
+                .find(|call| call.as_ref().is_some_and(|c| c.call_id == call_id))
+                .and_then(Option::take)
+                .map(|call| call.item(Some(arguments))),
+            Entry::Reasoning { .. } | Entry::Other => None,
+        })
+        .collect();
+
+    // Pass 2: the vendor refuses a reasoning item without the item that
+    // followed it.
+    let send_reasoning = replay.reasoning && layout.origin == *replay.origin;
+    let mut next_present = false;
+    for (entry, slot) in layout.items.iter().zip(&mut items).rev() {
+        match entry {
+            Entry::Reasoning { item } => {
+                if send_reasoning && next_present {
+                    *slot = reasoning_item(item, replay.need_encrypted);
+                }
+            }
+            _ => next_present = slot.is_some(),
+        }
+    }
+
+    let mut out: Vec<Value> = Vec::new();
+    if !has_message && !text.is_empty() {
+        out.push(message_item(text.clone(), None));
+    }
+    out.extend(items.into_iter().flatten());
+    out.extend(calls.iter().flatten().map(|call| call.item(None)));
+    serde_json::from_value(Value::Array(out)).ok()
+}
+
+/// An assistant message with string content. It has no `id`: the vendor refuses
+/// such an id if its reasoning item is not in the request.
+fn message_item(text: String, phase: Option<&str>) -> Value {
+    let mut item = json!({"type": "message", "role": "assistant", "content": text});
+    if let Some(phase) = phase {
+        item["phase"] = Value::from(phase);
+    }
+    item
+}
+
+/// The stored reasoning item, unchanged. `None` if it does not have the shape
+/// of a reasoning input item, or if it lacks a needed `encrypted_content`.
+fn reasoning_item(stored: &Map<String, Value>, need_encrypted: bool) -> Option<Value> {
+    let parsed = ReasoningItem::deserialize(Value::Object(stored.clone())).ok()?;
+    if need_encrypted && parsed.encrypted_content.is_none() {
+        return None;
+    }
+    let mut item = stored.clone();
+    item.insert("type".to_owned(), Value::from("reasoning"));
+    Some(Value::Object(item))
 }
 
 #[cfg(test)]
@@ -900,5 +1102,469 @@ mod provider_data_tests {
         assert!(!s.contains("SIG_A") && !s.contains("gemini"));
         assert_eq!(out.as_array().unwrap().len(), 2);
         assert!(test_tracing::captured().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod replay_tests {
+    use serde_json::Map;
+
+    use super::responses_tests::responses_input;
+    use super::*;
+    use crate::translate::layout::PROVIDER_DATA_KEY;
+
+    fn text(t: &str) -> ContentPart {
+        ContentPart::Text { text: t.to_owned() }
+    }
+
+    fn part(key: &str, data: Value) -> ContentPart {
+        ContentPart::ProviderData {
+            provider: key.to_owned(),
+            call_id: None,
+            data,
+        }
+    }
+
+    fn data(entries: Value) -> Value {
+        json!({"v": 1, "origin": {"provider": "openai", "model": "m"}, "items": entries})
+    }
+
+    fn layout(entries: Value) -> ContentPart {
+        part(PROVIDER_DATA_KEY, data(entries))
+    }
+
+    fn assistant(content: Vec<ContentPart>) -> Item {
+        Item::AssistantMessage {
+            content,
+            agent: None,
+        }
+    }
+
+    fn tool_call(call_id: &str, args: Value) -> Item {
+        Item::ToolCall {
+            call_id: call_id.to_owned(),
+            name: "n".to_owned(),
+            args,
+        }
+    }
+
+    /// An assistant message with `body` and a layout of `entries`, then one
+    /// call with empty arguments for each of `calls`.
+    fn group(body: &str, calls: &[&str], entries: Value) -> Vec<Item> {
+        let mut content = Vec::new();
+        if !body.is_empty() {
+            content.push(text(body));
+        }
+        content.push(layout(entries));
+        let mut items = vec![assistant(content)];
+        items.extend(calls.iter().map(|id| tool_call(id, json!({}))));
+        items
+    }
+
+    // Stored entries.
+
+    /// A reasoning entry with encrypted content.
+    fn r(id: &str) -> Value {
+        json!({"type":"reasoning","item":{"id":id,"summary":[],"encrypted_content":"enc"}})
+    }
+
+    fn c_args(call_id: &str, arguments: &str) -> Value {
+        json!({"type":"call","id":format!("fc_{call_id}"),"call_id":call_id,"arguments":arguments})
+    }
+
+    fn c(call_id: &str) -> Value {
+        c_args(call_id, "{}")
+    }
+
+    fn m(chars: usize, phase: Option<&str>) -> Value {
+        json!({"type":"message","id":"msg_1","phase":phase,"chars":chars})
+    }
+
+    // Output items.
+
+    fn reasoning(id: &str) -> Value {
+        json!({"type":"reasoning","id":id,"summary":[],"encrypted_content":"enc"})
+    }
+
+    fn call_args(call_id: &str, arguments: &str) -> Value {
+        json!({"type":"function_call","call_id":call_id,"name":"n","arguments":arguments})
+    }
+
+    fn call(call_id: &str) -> Value {
+        call_args(call_id, "{}")
+    }
+
+    fn message(content: &str, phase: Option<&str>) -> Value {
+        let mut item = json!({"type":"message","role":"assistant","content":content});
+        if let Some(phase) = phase {
+            item["phase"] = json!(phase);
+        }
+        item
+    }
+
+    fn origin(provider: &str, model: &str) -> Origin {
+        Origin {
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+        }
+    }
+
+    fn output(items: &[Item], replay: Option<&Replay<'_>>) -> Value {
+        serde_json::to_value(to_input_items(items, replay).unwrap()).unwrap()
+    }
+
+    /// The output for the model `openai`/`m` with `store(false)`.
+    fn replayed(items: &[Item]) -> Value {
+        let origin = origin("openai", "m");
+        output(
+            items,
+            Some(&Replay {
+                origin: &origin,
+                need_encrypted: true,
+                reasoning: true,
+            }),
+        )
+    }
+
+    /// The typed form of what `to_responses_input` gives.
+    fn today(items: &[Item]) -> Value {
+        let typed: Vec<InputItem> = serde_json::from_value(responses_input(items)).unwrap();
+        serde_json::to_value(typed).unwrap()
+    }
+
+    #[test]
+    fn calls_go_back_in_layout_order() {
+        let items = group(
+            "",
+            &["a", "b"],
+            json!([r("rs_1"), c("b"), r("rs_2"), c("a")]),
+        );
+        assert_eq!(
+            replayed(&items),
+            json!([reasoning("rs_1"), call("b"), reasoning("rs_2"), call("a")])
+        );
+    }
+
+    #[test]
+    fn two_messages_get_their_text_and_phase() {
+        let items = group(
+            "Grüße 👋done",
+            &[],
+            json!([m(7, Some("commentary")), m(4, Some("final_answer"))]),
+        );
+        assert_eq!(
+            replayed(&items),
+            json!([
+                message("Grüße 👋", Some("commentary")),
+                message("done", Some("final_answer")),
+            ])
+        );
+    }
+
+    #[test]
+    fn another_text_length_gives_one_message() {
+        for (first, second) in [(3, 9), (0, 9), (3, usize::MAX)] {
+            let items = group(
+                "changed",
+                &[],
+                json!([
+                    m(first, Some("commentary")),
+                    m(second, Some("final_answer"))
+                ]),
+            );
+            assert_eq!(
+                replayed(&items),
+                json!([message("changed", Some("commentary"))]),
+                "{first} {second}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_without_a_message_entry_goes_first() {
+        let items = group("text", &["a"], json!([r("rs_1"), c("a")]));
+        assert_eq!(
+            replayed(&items),
+            json!([message("text", None), reasoning("rs_1"), call("a")])
+        );
+    }
+
+    #[test]
+    fn an_empty_message_entry_is_left_out() {
+        let items = group("", &["a"], json!([m(0, None), r("rs_1"), c("a")]));
+        assert_eq!(replayed(&items), json!([reasoning("rs_1"), call("a")]));
+    }
+
+    #[test]
+    fn reasoning_before_an_empty_message_is_left_out() {
+        let items = group("", &[], json!([r("rs_1"), m(0, None)]));
+        assert_eq!(replayed(&items), json!([]));
+    }
+
+    #[test]
+    fn a_missing_call_drops_its_reasoning() {
+        let items = group("", &["a"], json!([r("rs_1"), c("gone"), r("rs_2"), c("a")]));
+        assert_eq!(replayed(&items), json!([reasoning("rs_2"), call("a")]));
+    }
+
+    #[test]
+    fn an_unlisted_call_goes_last() {
+        let items = group("", &["a", "x", "y"], json!([r("rs_1"), c("a")]));
+        assert_eq!(
+            replayed(&items),
+            json!([reasoning("rs_1"), call("a"), call("x"), call("y")])
+        );
+    }
+
+    #[test]
+    fn one_call_id_twice_uses_the_call_once() {
+        let items = group("", &["a"], json!([c("a"), r("rs_1"), c("a")]));
+        assert_eq!(replayed(&items), json!([call("a")]));
+    }
+
+    #[test]
+    fn trailing_reasoning_is_left_out() {
+        let items = group("text", &[], json!([m(4, None), r("rs_1")]));
+        assert_eq!(replayed(&items), json!([message("text", None)]));
+    }
+
+    #[test]
+    fn reasoning_before_other_is_left_out() {
+        let items = group("", &["a"], json!([r("rs_1"), {"type":"other"}, c("a")]));
+        assert_eq!(replayed(&items), json!([call("a")]));
+    }
+
+    #[test]
+    fn two_reasoning_items_before_one_call_stay() {
+        let items = group("", &["a"], json!([r("rs_1"), r("rs_2"), c("a")]));
+        assert_eq!(
+            replayed(&items),
+            json!([reasoning("rs_1"), reasoning("rs_2"), call("a")])
+        );
+    }
+
+    #[test]
+    fn another_origin_drops_only_the_reasoning() {
+        let items = group("", &["a"], json!([r("rs_1"), c_args("a", "{ }")]));
+        let origin = origin("openai", "n");
+        let replay = Replay {
+            origin: &origin,
+            need_encrypted: true,
+            reasoning: true,
+        };
+        assert_eq!(
+            output(&items, Some(&replay)),
+            json!([call_args("a", "{ }")])
+        );
+    }
+
+    #[test]
+    fn another_provider_name_drops_the_reasoning() {
+        let items = group("", &["a"], json!([r("rs_1"), c("a")]));
+        let origin = origin("openai_compatible", "m");
+        let replay = Replay {
+            origin: &origin,
+            need_encrypted: true,
+            reasoning: true,
+        };
+        assert_eq!(output(&items, Some(&replay)), json!([call("a")]));
+    }
+
+    #[test]
+    fn no_message_or_call_has_an_id() {
+        let items = group("text", &["a"], json!([m(4, None), r("rs_1"), c("a")]));
+        let got = replayed(&items);
+        assert_eq!(
+            got,
+            json!([message("text", None), reasoning("rs_1"), call("a")])
+        );
+        assert!(got[0].get("id").is_none(), "{got}");
+        assert!(got[2].get("id").is_none(), "{got}");
+        assert_eq!(got[1]["id"], "rs_1");
+    }
+
+    #[test]
+    fn no_encrypted_content_with_store_false() {
+        let bare = json!({"type":"reasoning","item":{"id":"rs_1","summary":[]}});
+        let items = group("", &["a"], json!([bare, c("a")]));
+        assert_eq!(replayed(&items), json!([call("a")]));
+
+        let origin = origin("openai", "m");
+        let replay = Replay {
+            origin: &origin,
+            need_encrypted: false,
+            reasoning: true,
+        };
+        assert_eq!(
+            output(&items, Some(&replay)),
+            json!([{"type":"reasoning","id":"rs_1","summary":[]}, call("a")])
+        );
+    }
+
+    #[test]
+    fn reasoning_off_drops_all_reasoning() {
+        let items = group("", &["a"], json!([r("rs_1"), c("a")]));
+        let origin = origin("openai", "m");
+        let replay = Replay {
+            origin: &origin,
+            need_encrypted: true,
+            reasoning: false,
+        };
+        assert_eq!(output(&items, Some(&replay)), json!([call("a")]));
+    }
+
+    #[test]
+    fn a_reasoning_item_of_a_wrong_shape_is_left_out() {
+        let bad =
+            json!({"type":"reasoning","item":{"id":"rs_0","summary":7,"encrypted_content":"e"}});
+        let items = group("", &["a"], json!([bad, r("rs_1"), c("a")]));
+        assert_eq!(replayed(&items), json!([reasoning("rs_1"), call("a")]));
+    }
+
+    fn call_with_stored(args: Value, stored: &str) -> Value {
+        replayed(&[
+            assistant(vec![layout(json!([r("rs_1"), c_args("a", stored)]))]),
+            tool_call("a", args),
+        ])
+    }
+
+    #[test]
+    fn equal_arguments_use_the_stored_string() {
+        let stored = r#"{"b": 1, "a": 2}"#;
+        assert_eq!(
+            call_with_stored(json!({"a":2,"b":1}), stored),
+            json!([reasoning("rs_1"), call_args("a", stored)])
+        );
+    }
+
+    #[test]
+    fn changed_arguments_use_the_call() {
+        for stored in [r#"{"a": 2}"#, "not json"] {
+            assert_eq!(
+                call_with_stored(json!({"a":3}), stored),
+                json!([reasoning("rs_1"), call_args("a", r#"{"a":3}"#)]),
+                "{stored}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_tool_use_is_in_the_group() {
+        let items = vec![
+            assistant(vec![
+                ContentPart::ToolUse {
+                    call_id: "a".to_owned(),
+                    name: "n".to_owned(),
+                    args: json!({}),
+                },
+                layout(json!([r("rs_1"), c("b"), r("rs_2"), c("a")])),
+            ]),
+            tool_call("b", json!({})),
+            Item::ToolResult {
+                call_id: "a".to_owned(),
+                content: vec![text("ok")],
+            },
+        ];
+        assert_eq!(
+            replayed(&items),
+            json!([
+                reasoning("rs_1"),
+                call("b"),
+                reasoning("rs_2"),
+                call("a"),
+                {"type":"function_call_output","call_id":"a","output":"ok"},
+            ])
+        );
+    }
+
+    #[test]
+    fn a_bad_layout_gives_the_form_of_today() {
+        let entries = json!([r("rs_1"), c("b"), c("a")]);
+        let mut v2 = data(entries.clone());
+        v2["v"] = json!(2);
+        let mut items_7 = data(entries.clone());
+        items_7["items"] = json!(7);
+        // The typed input item refuses this `phase`, so the group as a whole
+        // goes out as today.
+        let unknown_phase = data(json!([r("rs_1"), c("b"), c("a"), m(4, Some("draft"))]));
+        for bad in [v2, items_7, Value::Null, unknown_phase] {
+            let items = vec![
+                assistant(vec![text("text"), part(PROVIDER_DATA_KEY, bad.clone())]),
+                tool_call("a", json!({})),
+                tool_call("b", json!({})),
+            ];
+            assert_eq!(replayed(&items), today(&items), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_first_layout_part_counts() {
+        let first = layout(json!([r("rs_1"), c("a")]));
+        let second = layout(json!([r("rs_2"), c("a")]));
+        let items = vec![
+            assistant(vec![first, second.clone()]),
+            tool_call("a", json!({})),
+        ];
+        assert_eq!(replayed(&items), json!([reasoning("rs_1"), call("a")]));
+
+        // A bad first part does not make the second one count.
+        let items = vec![
+            assistant(vec![part(PROVIDER_DATA_KEY, Value::Null), second]),
+            tool_call("a", json!({})),
+        ];
+        assert_eq!(replayed(&items), json!([call("a")]));
+    }
+
+    #[test]
+    fn no_replay_ignores_every_layout() {
+        let items = group("text", &["a", "b"], json!([r("rs_1"), c("b"), c("a")]));
+        assert_eq!(output(&items, None), today(&items));
+    }
+
+    #[test]
+    fn a_foreign_part_changes_nothing() {
+        let items = vec![
+            assistant(vec![
+                text("text"),
+                part("gemini", data(json!([r("rs_1"), c("b"), c("a")]))),
+            ]),
+            tool_call("a", json!({})),
+            tool_call("b", json!({})),
+        ];
+        assert_eq!(replayed(&items), today(&items));
+    }
+
+    /// `value` with the keys of every object in sorted order.
+    fn sorted(value: &Value) -> Value {
+        match value {
+            Value::Object(object) => {
+                let mut keys: Vec<&String> = object.keys().collect();
+                keys.sort();
+                let mut out = Map::new();
+                for key in keys {
+                    out.insert(key.clone(), sorted(&object[key.as_str()]));
+                }
+                Value::Object(out)
+            }
+            Value::Array(array) => Value::Array(array.iter().map(sorted).collect()),
+            other => other.clone(),
+        }
+    }
+
+    #[test]
+    fn sorted_keys_keep_the_arguments() {
+        let arguments = r#"{"b": 1,  "a": 2}"#;
+        let original = data(json!([r("rs_1"), c_args("a", arguments)]));
+        let stored: Value =
+            serde_json::from_str(&serde_json::to_string(&sorted(&original)).unwrap()).unwrap();
+        let items = |data: Value| {
+            vec![
+                assistant(vec![part(PROVIDER_DATA_KEY, data)]),
+                tool_call("a", json!({"a":2,"b":1})),
+            ]
+        };
+        let got = replayed(&items(stored));
+        assert_eq!(got, replayed(&items(original)));
+        assert_eq!(got[1]["arguments"], arguments);
     }
 }

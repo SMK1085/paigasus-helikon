@@ -40,7 +40,10 @@ pub(crate) struct Origin {
 }
 
 /// One output item of a response.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// Its `Debug` form shows the kind of the entry only, because an entry can hold
+/// encrypted reasoning or tool arguments.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum Entry {
     /// A reasoning item.
@@ -67,8 +70,19 @@ pub(crate) enum Entry {
         /// The exact `arguments` string of the vendor.
         arguments: String,
     },
-    /// An item of a type that this crate does not know. It keeps the position.
+    /// An item of any other type. It keeps the position.
     Other,
+}
+
+impl std::fmt::Debug for Entry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Reasoning { .. } => "Reasoning",
+            Self::Message { .. } => "Message",
+            Self::Call { .. } => "Call",
+            Self::Other => "Other",
+        })
+    }
 }
 
 /// The `data` of the [`ModelEvent::ProviderData`] event of one response.
@@ -80,6 +94,17 @@ pub(crate) struct Layout {
     pub origin: Origin,
     /// The output items in `output_index` order.
     pub items: Vec<Entry>,
+}
+
+impl Layout {
+    /// Read the `data` of a stored event.
+    ///
+    /// `None` for a version that is not [`VERSION`] or for a wrong shape.
+    pub(crate) fn parse(data: &Value) -> Option<Layout> {
+        Layout::deserialize(data)
+            .ok()
+            .filter(|layout| layout.v == VERSION)
+    }
 }
 
 #[derive(Deserialize)]
@@ -439,21 +464,77 @@ mod tests {
 
     #[test]
     fn a_malformed_item_is_left_out() {
-        test_tracing::start();
-        let got = capture(&[
-            done(
-                0,
+        let bad = [
+            (
+                "reasoning with `summary: 7`",
                 json!({"type":"reasoning","id":"SMA980_SENTINEL","summary":7,
                        "encrypted_content":"SMA980_SENTINEL"}),
             ),
-            done(1, reasoning("rs_2")),
-        ]);
-        assert_eq!(got, layout(json!([reasoning_entry("rs_2")])));
-        assert!(test_tracing::captured_with_debug()
-            .iter()
-            .any(|(target, fields)| target == "paigasus::openai::responses"
-                && fields.contains("item of a wrong shape")));
-        assert_no_sentinel_in_logs("SMA980_SENTINEL");
+            (
+                "message with `content: 7`",
+                json!({"type":"message","id":"SMA980_SENTINEL","content":7,
+                       "phase":"SMA980_SENTINEL"}),
+            ),
+            (
+                "call with no `call_id`",
+                json!({"type":"function_call","id":"SMA980_SENTINEL",
+                       "arguments":"SMA980_SENTINEL","status":"completed"}),
+            ),
+            (
+                "item with no `type`",
+                json!({"id":"SMA980_SENTINEL","encrypted_content":"SMA980_SENTINEL"}),
+            ),
+        ];
+        for (name, item) in bad {
+            test_tracing::start();
+            let got = capture(&[done(0, item), done(1, reasoning("rs_2"))]);
+            assert_eq!(got, layout(json!([reasoning_entry("rs_2")])), "{name}");
+            assert!(
+                test_tracing::captured_with_debug()
+                    .iter()
+                    .any(|(target, fields)| target == "paigasus::openai::responses"
+                        && fields.contains("item of a wrong shape")),
+                "{name}"
+            );
+            assert_no_sentinel_in_logs("SMA980_SENTINEL");
+        }
+    }
+
+    #[test]
+    fn parse_reads_only_version_1_and_the_right_shape() {
+        let stored = layout(json!([reasoning_entry("rs_1"), {"type":"other"}])).unwrap();
+        let parsed = Layout::parse(&stored).expect("a layout of version 1");
+        assert_eq!(serde_json::to_value(parsed).unwrap(), stored);
+
+        let mut v2 = stored.clone();
+        v2["v"] = json!(2);
+        let mut items_7 = stored.clone();
+        items_7["items"] = json!(7);
+        for bad in [v2, items_7, Value::Null] {
+            assert_eq!(Layout::parse(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn debug_shows_the_kinds_of_the_entries_only() {
+        let secret = "SMA980_SENTINEL";
+        let stored = json!({
+            "v": 1,
+            "origin": {"provider": "openai", "model": "gpt-6-luna"},
+            "items": [
+                {"type":"reasoning","item":{"id":secret,"summary":[],"encrypted_content":secret}},
+                {"type":"message","id":secret,"phase":secret,"chars":1},
+                {"type":"call","id":secret,"call_id":secret,"arguments":secret},
+                {"type":"other"},
+            ]
+        });
+        let parsed: Layout = serde_json::from_value(stored).unwrap();
+        let debug = format!("{parsed:?}");
+        assert!(!debug.contains(secret), "{debug}");
+        assert!(
+            debug.contains("items: [Reasoning, Message, Call, Other]"),
+            "{debug}"
+        );
     }
 
     #[test]
