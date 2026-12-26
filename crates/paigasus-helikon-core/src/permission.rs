@@ -1028,9 +1028,14 @@ mod guard_tests {
             // bash and zsh read arithmetic here, and dash runs the command.
             "((rm))",
             "cat <<E\n`rm x` is dangerous\nE",
+            // A `case` pattern in an open `(`.
+            "(case x in a) b;; rm) c;; esac)",
         ] {
             assert!(denies_rm(line), "command: {line:?}");
         }
+        // The `}` is an argument, but a command after a closer is read there.
+        assert!(denies_rm("echo } then rm -rf /"));
+        assert!(matched("echo } then rm -rf /"));
         let env = DenyRule::bash_command("env");
         let line = "cat <<E\nif env == \"prod\":\nE";
         assert!(env.matches("Bash", &json!({ "command": line })));
@@ -1093,6 +1098,53 @@ mod guard_tests {
         ] {
             let args = json!({ "command": line });
             assert!(!docker.matches("Bash", &args), "command: {line:?}");
+        }
+    }
+
+    /// The `)` of a `case` pattern closes nothing, so the word before it stays
+    /// as it is.
+    #[test]
+    fn a_case_pattern_is_not_read_as_a_program() {
+        let lines: &[(&str, &[&str])] = &[
+            (
+                "case $1 in start) echo a;; docker) echo b;; esac",
+                &["docker"],
+            ),
+            (
+                "case $1 in\n  start) echo a;;\n  docker) echo b;;\nesac",
+                &["docker"],
+            ),
+            ("case \"$x\" in rm|mv) echo x;; esac", &["mv", "rm"]),
+            ("cat <<E\nrm) removes files\nE", &["rm"]),
+            // The `(` of a case in a substitution is closed after `esac`.
+            (
+                "x=$(case $a in b) echo 1;; esac)\ncase $1 in docker) :;; esac",
+                &["docker"],
+            ),
+        ];
+        for (line, names) in lines {
+            for name in *names {
+                let args = json!({ "command": line });
+                let rule = DenyRule::bash_command(*name);
+                assert!(!rule.matches("Bash", &args), "{name}: {line:?}");
+            }
+        }
+    }
+
+    /// An opener that is still open can be in an earlier segment.
+    #[test]
+    fn a_name_before_the_closer_of_an_earlier_opener_matches() {
+        for line in [
+            "(case x in a) :;; esac; reboot)",
+            "(cd x\nreboot)",
+            "(a; b; (c); reboot)",
+            "`cd x; reboot`",
+            "case x in x) (cd y; reboot);; esac",
+            "x=1; (cd \"a)\"; reboot)",
+        ] {
+            let rule = DenyRule::bash_command("reboot");
+            let args = json!({ "command": line });
+            assert!(rule.matches("Bash", &args), "command: {line:?}");
         }
     }
 

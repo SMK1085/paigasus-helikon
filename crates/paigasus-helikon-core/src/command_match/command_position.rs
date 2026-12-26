@@ -24,6 +24,11 @@ const AFTER_CLOSER: &[&str] = &["then", "do", "else", "elif"];
 pub(super) struct OpenCases(usize);
 
 impl OpenCases {
+    /// True when a `case` is open.
+    fn any(self) -> bool {
+        self.0 > 0
+    }
+
     /// The commands that `segment` can have after the words before them. They
     /// borrow from `segment`. The list does not have `segment` itself, an empty
     /// text or the same text two times. It also does not have a text that only
@@ -165,6 +170,79 @@ impl OpenCases {
             after_closers: texts.map(|(&start, end)| &segment[start..end]).collect(),
             cases,
         }
+    }
+}
+
+/// The openers of one text that are still open: each `(` without quotes, and an
+/// odd backtick. The number can be too high, but it is not too low, except
+/// after a here-document line or a comment that has a `)`.
+#[derive(Default)]
+pub(super) struct OpenOpeners {
+    parens: usize,
+    in_backticks: bool,
+}
+
+impl OpenOpeners {
+    /// Go over `segment`. Call it one time for each source segment, in source
+    /// order, with the `case` state before the segment.
+    ///
+    /// In a `case`, a `)` can end a pattern. So it lowers the number only when
+    /// its `(` is in the segment, after the word `case`.
+    pub(super) fn advance(&mut self, segment: &str, cases: OpenCases) -> OpenAt {
+        let mut changes = vec![(0, self.any())];
+        let mut in_case = cases.any();
+        // The `(` of this segment that a `)` can close.
+        let mut own = 0usize;
+        for word in tokenize(segment).0 {
+            // The `)` of `esac)` comes after the `case`.
+            if ends_with_word(&word.text, "esac") {
+                in_case = false;
+            }
+            for (&mark, &offset) in word.marks.iter().zip(&word.mark_offsets) {
+                match word.text.as_bytes()[mark] {
+                    b'(' => {
+                        self.parens += 1;
+                        own += 1;
+                    }
+                    b')' if own > 0 || !in_case => {
+                        own = own.saturating_sub(1);
+                        self.parens = self.parens.saturating_sub(1);
+                    }
+                    b')' => {}
+                    _ => self.in_backticks = !self.in_backticks,
+                }
+                changes.push((offset + 1, self.any()));
+            }
+            // The `(` of `(case` comes before the `case`.
+            if ends_with_word(&word.text, "case") {
+                (in_case, own) = (true, 0);
+            }
+        }
+        OpenAt(changes)
+    }
+
+    fn any(&self) -> bool {
+        self.parens > 0 || self.in_backticks
+    }
+}
+
+/// True when the word `text`, without closers at its end, ends with `name` and
+/// no letter or digit comes before it, as in `(case` and `esac)`.
+fn ends_with_word(text: &str, name: &str) -> bool {
+    text.trim_end_matches([')', '`'])
+        .strip_suffix(name)
+        .is_some_and(|before| !before.ends_with(char::is_alphanumeric))
+}
+
+/// For each place of a segment, whether an opener is open before it: the offsets
+/// where this can change, in order.
+pub(super) struct OpenAt(Vec<(usize, bool)>);
+
+impl OpenAt {
+    /// The state before `text`, which is a part of `segment`.
+    pub(super) fn before(&self, segment: &str, text: &str) -> bool {
+        let at = text.as_ptr() as usize - segment.as_ptr() as usize;
+        self.0[self.0.partition_point(|&(offset, _)| offset <= at) - 1].1
     }
 }
 
