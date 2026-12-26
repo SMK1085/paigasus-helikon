@@ -1,18 +1,20 @@
-//! A refused reasoning item gives one more request with no reasoning items
-//! (SMA-980).
+//! The replay of reasoning items over HTTP (SMA-980): a full tool loop with
+//! `store(false)`, and the one more request after a refused reasoning item.
 //!
 //! All bodies are HAND-AUTHORED, not captured. The 400 body has the code that
 //! the live spike of the design saw. The 404 body has the shape of the answer
-//! for a deleted stored item.
+//! for a stored item that the vendor does not know.
 
 use std::cell::RefCell;
 use std::time::Duration;
 
 use futures_util::StreamExt;
 use paigasus_helikon_core::{
-    CancellationToken, ContentPart, Item, Model, ModelError, ModelEvent, ModelRequest,
+    AgentInput, CancellationToken, ContentPart, Item, LlmAgent, Model, ModelError, ModelEvent,
+    ModelRequest, RunConfig, RunContext, Runner, Tool, ToolContext, ToolError, ToolOutput,
 };
 use paigasus_helikon_providers_openai::{OpenAiModel, PROVIDER_DATA_KEY};
+use paigasus_helikon_runtime_tokio::TokioRunner;
 use serde_json::{json, Value};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 use wiremock::matchers::{method, path};
@@ -146,6 +148,185 @@ async fn bodies(server: &MockServer) -> Vec<Value> {
         .iter()
         .map(|r| r.body_json().unwrap())
         .collect()
+}
+
+/// The reasoning item `id` as the vendor gives it with `store: false`.
+fn reasoning_item(id: &str) -> Value {
+    json!({"type":"reasoning","id":id,"summary":[],"encrypted_content":format!("enc_{id}")})
+}
+
+fn call_item(id: &str, call_id: &str, arguments: &str) -> Value {
+    json!({
+        "type": "function_call",
+        "id": id,
+        "call_id": call_id,
+        "name": "lookup",
+        "arguments": arguments,
+        "status": "completed",
+    })
+}
+
+/// A stream with one `response.output_item.done` event for each item.
+fn items_stream(items: &[Value]) -> ResponseTemplate {
+    let mut events: Vec<Value> = items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            json!({
+                "type": "response.output_item.done",
+                "sequence_number": index,
+                "output_index": index,
+                "item": item,
+            })
+        })
+        .collect();
+    events.push(json!({
+        "type": "response.completed",
+        "sequence_number": items.len(),
+        "response": {
+            "id": "resp_01",
+            "object": "response",
+            "created_at": 1,
+            "model": "gpt-5",
+            "output": items,
+            "status": "completed",
+        },
+    }));
+    let body: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
+    ResponseTemplate::new(200).set_body_raw(body.into_bytes(), "text/event-stream")
+}
+
+/// A tool that accepts all arguments.
+struct LookupTool {
+    schema: Value,
+}
+
+#[async_trait::async_trait]
+impl Tool<()> for LookupTool {
+    fn name(&self) -> &str {
+        "lookup"
+    }
+    fn description(&self) -> &str {
+        "Look up a value"
+    }
+    fn schema(&self) -> &Value {
+        &self.schema
+    }
+    async fn invoke(&self, _ctx: &ToolContext<()>, _args: Value) -> Result<ToolOutput, ToolError> {
+        Ok(ToolOutput::new(json!("found")))
+    }
+}
+
+/// The type of each `input` item, and the id that identifies it.
+fn outline(body: &Value) -> Vec<(String, String)> {
+    body["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            let kind = item["type"].as_str().unwrap().to_owned();
+            let id = match kind.as_str() {
+                "reasoning" => &item["id"],
+                "message" => &item["role"],
+                _ => &item["call_id"],
+            };
+            (kind, id.as_str().unwrap().to_owned())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_tool_loop_sends_the_reasoning_back() {
+    // Another key order and other spaces than a serialization gives.
+    const ARGS_B: &str = r#"{"z": 1, "a": "b"}"#;
+    const ARGS_A: &str = r#"{"z": 2, "a": "a"}"#;
+    const ARGS_C: &str = r#"{ "a":"c" }"#;
+    let server = serve(vec![
+        items_stream(&[
+            reasoning_item("rs_1"),
+            call_item("fc_1", "call_b", ARGS_B),
+            reasoning_item("rs_2"),
+            call_item("fc_2", "call_a", ARGS_A),
+        ]),
+        items_stream(&[reasoning_item("rs_3"), call_item("fc_3", "call_c", ARGS_C)]),
+    ])
+    .await;
+    let agent = LlmAgent::builder::<()>()
+        .name("looker")
+        .model(
+            OpenAiModel::responses("gpt-5")
+                .api_key("sk-test")
+                .base_url(server.uri())
+                .store(false)
+                .build()
+                .unwrap(),
+        )
+        .instructions("You look up values.")
+        .tool(LookupTool {
+            schema: json!({"type": "object", "properties": {}}),
+        })
+        .build();
+
+    let result = TokioRunner
+        .run(
+            &agent,
+            RunContext::ephemeral(()),
+            AgentInput::from_user_text("hi"),
+            RunConfig::default(),
+        )
+        .await
+        .expect("the run ends");
+    assert_eq!(result.final_output, "ok");
+
+    let bodies = bodies(&server).await;
+    assert_eq!(bodies.len(), 3, "{bodies:#?}");
+    for body in &bodies {
+        assert_eq!(body["store"], json!(false), "{body:#}");
+        assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
+    }
+
+    let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+        list.iter()
+            .map(|(kind, id)| ((*kind).to_owned(), (*id).to_owned()))
+            .collect()
+    };
+    // The runner decides the order of the two results, so sort them.
+    let mut second_outline = outline(&bodies[1]);
+    second_outline[6..].sort();
+    assert_eq!(
+        second_outline,
+        pairs(&[
+            ("message", "system"),
+            ("message", "user"),
+            ("reasoning", "rs_1"),
+            ("function_call", "call_b"),
+            ("reasoning", "rs_2"),
+            ("function_call", "call_a"),
+            ("function_call_output", "call_a"),
+            ("function_call_output", "call_b"),
+        ]),
+        "{:#}",
+        bodies[1]
+    );
+    let second = bodies[1]["input"].as_array().unwrap();
+    assert_eq!(second[2], reasoning_item("rs_1"));
+    assert_eq!(second[3]["arguments"], ARGS_B);
+    assert_eq!(second[4], reasoning_item("rs_2"));
+    assert_eq!(second[5]["arguments"], ARGS_A);
+
+    let third = bodies[2]["input"].as_array().unwrap();
+    assert_eq!(third[..second.len()], second[..], "{:#}", bodies[2]);
+    assert_eq!(
+        outline(&bodies[2])[second.len()..],
+        pairs(&[
+            ("reasoning", "rs_3"),
+            ("function_call", "call_c"),
+            ("function_call_output", "call_c"),
+        ]),
+        "{:#}",
+        bodies[2]
+    );
+    assert_eq!(third[second.len() + 1]["arguments"], ARGS_C);
 }
 
 fn completed(items: &[Result<ModelEvent, ModelError>]) -> bool {

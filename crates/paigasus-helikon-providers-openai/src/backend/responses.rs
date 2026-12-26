@@ -4338,6 +4338,112 @@ mod tests {
         assert!(fields.contains("status=400;"), "{fields}");
     }
 
+    /// A tool that accepts all arguments.
+    struct NoopTool {
+        schema: Value,
+    }
+
+    #[async_trait::async_trait]
+    impl paigasus_helikon_core::Tool<()> for NoopTool {
+        fn name(&self) -> &str {
+            "noop"
+        }
+        fn description(&self) -> &str {
+            "Do nothing"
+        }
+        fn schema(&self) -> &Value {
+            &self.schema
+        }
+        async fn invoke(
+            &self,
+            _ctx: &paigasus_helikon_core::ToolContext<()>,
+            _args: Value,
+        ) -> Result<paigasus_helikon_core::ToolOutput, paigasus_helikon_core::ToolError> {
+            Ok(paigasus_helikon_core::ToolOutput::new(serde_json::json!(
+                "done"
+            )))
+        }
+    }
+
+    /// A stream of one reasoning item with `encrypted_content` and one call.
+    fn reasoning_call_sse(call_id: &str, encrypted: &str) -> String {
+        let items = [
+            serde_json::json!({"type":"reasoning","id":format!("rs_{call_id}"),"summary":[],
+                "encrypted_content":encrypted}),
+            serde_json::json!({"type":"function_call","id":format!("fc_{call_id}"),"call_id":call_id,
+                "name":"noop","arguments":"{}","status":"completed"}),
+        ];
+        let mut body: String = items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let event = serde_json::json!({"type":"response.output_item.done",
+                    "sequence_number":index,"output_index":index,"item":item});
+                format!("data: {event}\n\n")
+            })
+            .collect();
+        body.push_str(COMPLETED);
+        body
+    }
+
+    /// SMA-980: a full tool loop sends the encrypted content back, and no log
+    /// line holds it.
+    #[tokio::test]
+    async fn the_encrypted_content_is_in_no_log_line() {
+        use paigasus_helikon_core::Runner as _;
+        const MARKER: &str = "SMA980_ENCRYPTED_MARKER";
+
+        test_tracing::start();
+        assert_canary().await;
+        let server = MockServer::start().await;
+        for body in [
+            reasoning_call_sse("c1", MARKER),
+            reasoning_call_sse("c2", MARKER),
+            format!("{GOOD_DELTA}{COMPLETED}"),
+        ] {
+            wiremock::Mock::given(wiremock::matchers::method("POST"))
+                .respond_with(
+                    wiremock::ResponseTemplate::new(200)
+                        .set_body_raw(body.into_bytes(), "text/event-stream"),
+                )
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let model = OpenAiModel::responses("gpt-5")
+            .api_key("sk-test")
+            .base_url(server.uri())
+            .store(false)
+            .build()
+            .unwrap();
+        let agent = paigasus_helikon_core::LlmAgent::builder::<()>()
+            .name("noop")
+            .model(model)
+            .instructions("Use the tool.")
+            .tool(NoopTool {
+                schema: serde_json::json!({"type":"object","properties":{}}),
+            })
+            .build();
+
+        let result = paigasus_helikon_runtime_tokio::TokioRunner
+            .run(
+                &agent,
+                paigasus_helikon_core::RunContext::ephemeral(()),
+                paigasus_helikon_core::AgentInput::from_user_text("hi"),
+                paigasus_helikon_core::RunConfig::default(),
+            )
+            .await
+            .expect("the run ends");
+        assert_eq!(result.final_output, "Hello");
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 3);
+        let second: Value = requests[1].body_json().unwrap();
+        assert!(second.to_string().contains(MARKER), "{second:#}");
+        crate::backend::test_support::assert_no_sentinel_in_logs(MARKER);
+    }
+
     #[test]
     fn refused_reasoning_needs_the_status_and_a_reasoning_item() {
         let model = OpenAiModel::responses("gpt-5")

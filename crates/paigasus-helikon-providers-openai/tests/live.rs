@@ -6,7 +6,8 @@
 //!
 //! Cost: a few cents per `cargo test --ignored` run, because the models use reasoning tokens.
 
-use std::sync::Arc;
+use std::cell::RefCell;
+use std::sync::{Arc, Once};
 
 use futures_util::StreamExt;
 use paigasus_helikon_core::{
@@ -16,6 +17,7 @@ use paigasus_helikon_core::{
 };
 use paigasus_helikon_providers_openai::{OpenAiModel, OpenAiModelBuilder};
 use paigasus_helikon_runtime_tokio::TokioRunner;
+use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
 /// Starts a model builder for a model id.
 type ModelMaker = fn(&str) -> OpenAiModelBuilder;
@@ -459,4 +461,172 @@ async fn responses_replays_text_with_tool_call() {
         matches!(events.last(), Some(ModelEvent::Finish { .. })),
         "openai-responses: last event is not Finish: {events:#?}"
     );
+}
+
+thread_local! {
+    /// The log lines of this thread, as `name=value;` fields.
+    static LINES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Records each event into [`LINES`] of the thread that emits it.
+struct LineCapture;
+
+struct FieldSink(String);
+
+impl tracing::field::Visit for FieldSink {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, "{}={:?};", field.name(), value);
+    }
+}
+
+impl<S: tracing::Subscriber> Layer<S> for LineCapture {
+    fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+        let mut sink = FieldSink(String::new());
+        event.record(&mut sink);
+        let _ = LINES.try_with(|lines| lines.borrow_mut().push(sink.0));
+    }
+}
+
+/// Start the capture of the log lines of this thread. The default
+/// current-thread runtime runs the whole test on one thread.
+fn capture_lines() {
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        tracing::subscriber::set_global_default(tracing_subscriber::registry().with(LineCapture))
+            .expect("no other test of this binary sets a subscriber");
+    });
+    tracing::callsite::rebuild_interest_cache();
+    LINES.with(|lines| lines.borrow_mut().clear());
+}
+
+/// A tool whose second call needs the result of the first call.
+struct ChainTool {
+    schema: serde_json::Value,
+}
+
+#[async_trait::async_trait]
+impl Tool<()> for ChainTool {
+    fn name(&self) -> &str {
+        "lookup"
+    }
+    fn description(&self) -> &str {
+        "Look up the value of one key"
+    }
+    fn schema(&self) -> &serde_json::Value {
+        &self.schema
+    }
+    async fn invoke(
+        &self,
+        _ctx: &ToolContext<()>,
+        args: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        let value = match args["key"].as_str() {
+            Some("start") => "The number is under the key `vault-7`.",
+            Some("vault-7") => "The number is 48213.",
+            _ => "No value for this key.",
+        };
+        Ok(ToolOutput::new(serde_json::json!(value)))
+    }
+}
+
+/// SMA-980: a tool loop with `store(false)` sends the reasoning items back.
+/// The API must accept them and must not remove one.
+#[tokio::test]
+#[ignore]
+async fn responses_tool_loop_without_store() {
+    if !key_set() {
+        return;
+    }
+    let mut models = vec!["gpt-6-luna".to_owned()];
+    if let Ok(model) = std::env::var("OPENAI_LIVE_REPLAY_MODEL") {
+        if !model.trim().is_empty() {
+            models.push(model.trim().to_owned());
+        }
+    }
+    for model_id in models {
+        capture_lines();
+        // The check for `removed_items` means nothing without a capture.
+        tracing::info!("live replay canary");
+        let agent = LlmAgent::builder::<()>()
+            .name("lookup")
+            .model(
+                OpenAiModel::responses(model_id.as_str())
+                    .store(false)
+                    .build()
+                    .unwrap(),
+            )
+            .instructions("You find values with the lookup tool.")
+            .tool(ChainTool {
+                schema: serde_json::json!({
+                    "type": "object",
+                    "properties": {"key": {"type": "string"}},
+                }),
+            })
+            .build();
+        let events: Vec<AgentEvent> = agent
+            .run(
+                RunContext::ephemeral(()),
+                AgentInput::from_user_text(
+                    "Look up the key `start` and follow what it says. \
+                     Then tell me the number.",
+                ),
+            )
+            .await
+            .expect("run starts")
+            .collect()
+            .await;
+
+        let mut tool_turns = 0;
+        let mut turn_has_tool = false;
+        let mut reasoning_items = 0;
+        let mut last = String::new();
+        for ev in &events {
+            match ev {
+                AgentEvent::RunFailed { error } => panic!("{model_id}: run failed: {error}"),
+                AgentEvent::TurnStarted { .. } => turn_has_tool = false,
+                AgentEvent::ToolOutputItem { .. } => {
+                    tool_turns += usize::from(!turn_has_tool);
+                    turn_has_tool = true;
+                }
+                AgentEvent::MessageOutput {
+                    item: Item::AssistantMessage { content, .. },
+                } => {
+                    last = content
+                        .iter()
+                        .filter_map(|p| match p {
+                            ContentPart::Text { text } => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .collect();
+                    for part in content {
+                        if let ContentPart::ProviderData { data, .. } = part {
+                            reasoning_items += data["items"].as_array().map_or(0, |items| {
+                                items.iter().filter(|i| i["type"] == "reasoning").count()
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Zero reasoning items means that this run did not test the replay.
+        println!(
+            "[live] SMA-980 {model_id}: tool_turns={tool_turns} \
+             reasoning_items={reasoning_items} text={last:?}"
+        );
+        assert!(!last.trim().is_empty(), "{model_id}: no final text");
+        assert!(tool_turns >= 2, "{model_id}: tool_turns={tool_turns}");
+        LINES.with(|lines| {
+            let lines = lines.borrow();
+            assert!(
+                lines.iter().any(|l| l.contains("live replay canary")),
+                "{model_id}: the capture sees no line"
+            );
+            assert!(
+                !lines.iter().any(|l| l.contains("removed_items")),
+                "{model_id}: the API removed input items"
+            );
+        });
+    }
 }
