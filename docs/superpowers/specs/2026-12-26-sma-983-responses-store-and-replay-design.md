@@ -29,11 +29,11 @@ Limits:
 | Id | Decision | By |
 |---|---|---|
 | D4 | A caller sends back all reasoning items of the stored history, not only those of the current run. OpenAI says to replay all items, and it leaves out the ones that it does not use. On GPT-6.2 and later, OpenAI removes the items that follow a changed history (F3). So a caller that changes its history between runs keeps this reasoning only inside one run. Rejected: only the reasoning of the current run (smaller requests, but it loses the reasoning of earlier runs where it still works). | author |
-| D5 | The reasoning items go back only to the model that made them: the same provider name and the same model name. All other parts of the layout still apply. | author |
+| D5 | The reasoning items go back only to the model that made them: the same provider name and the same model name. `phase` goes back only with the same provider name. All other parts of the layout still apply. | author |
 | D6 | With `store(false)`, Helikon also sends `include: ["reasoning.encrypted_content"]`. OpenAI now returns the content by default and calls the value legacy, but still accepts it. Other vendors can need it. OpenAI accepted it for `gpt-4.1`, which has no reasoning (a recorded live request). | author |
 | D7 | Helikon reads an in-band Responses `error` event from the raw JSON and maps the code `upstream-error` to `Unavailable` (section 5.3). | author |
 | D9 | A live spike against OpenAI comes before the implementation (section 5.0). A caller can store the layout for a long time, so its format must be correct in the first release. | author |
-| D10 | If the vendor refuses a reasoning item (400 `invalid_encrypted_content`, or 404 for a stored item), Helikon sends the request one more time with no reasoning items (section 5.4). Without this, a caller that keeps the history fails on each later request. | author |
+| D10 | If the vendor refuses a reasoning item (400 `invalid_encrypted_content`, or 400, 404 or 422 with a reasoning item without `encrypted_content`), Helikon sends the request one more time with no reasoning items (section 5.4). Without this, a caller that keeps the history fails on each later request. | author |
 
 The response layout (section 5.2) is one `ProviderData` part for each response. Rejected: one part
 for each reasoning item (parallel calls can go back in another order, and `phase` is lost).
@@ -114,6 +114,14 @@ request of section 5.4, so ids can make a request fail. The form without ids wor
 expected answer after OpenAI deletes a stored response, so section 5.4 handles it too. The
 `include` value of D6 gives 200 on `gpt-4o`, `gpt-4o-mini`, `gpt-4.1` and `gpt-4.1-mini`.
 
+Two more live results of 2026-12-26:
+
+- `gpt-4o`, `gpt-4o-mini`, `gpt-4.1`, `gpt-4.1-mini`, `gpt-6-astra`, `gpt-6.1-sol` and
+  `gpt-6.3-astra` accept the `phase` of a `gpt-6-luna` message. So `phase` does not depend on the
+  model name. Other servers are not tested.
+- OpenAI accepts a reasoning item with `id: null`. The typed input item writes this for a stored
+  item with no `id`.
+
 Section 5.4 uses the code `invalid_encrypted_content`. The case with
 one more text part shows that `input_transformations` reports a removal. F5: the tested models accept another key
 order and missing ids. The stored `arguments` string stays in the layout, because OpenAI does not
@@ -151,7 +159,8 @@ at most one part, with `call_id: None` and this `data`:
 - `origin` is the provider name and the model name of the builder.
 - `chars` is the number of Unicode scalar values in the output text and refusal text of the done
   item. The deltas are not counted.
-- `other` marks an item of a type that Helikon does not know. It keeps the position only.
+- `other` marks an item of a type that Helikon does not know, a malformed item, or a function call
+  that did not complete. It keeps the position only.
 - The `id` values are always stored. The replay does not send the `id` of a message or a call.
 - `arguments` is the exact string of the vendor (F5, F7).
 
@@ -165,10 +174,12 @@ at most one part, with `call_id: None` and this `data`:
    and `response.incomplete`.
 4. It emits nothing if the response has no reasoning item and no `phase`. So the history of a model
    without reasoning does not change.
-5. It leaves out a function call whose `status` is not absent or `completed`, as the call emission
-   does today.
-6. Capture never ends the stream with an error. An item with a wrong shape is left out, with a
+5. It does not store a function call whose `status` is not absent or `completed`, as the call
+   emission does today.
+6. Capture never ends the stream with an error. An item with a wrong shape is not stored, with a
    debug line that holds the item type only. An unknown `phase` value is stored as no `phase`.
+7. A malformed item, an item with no string `type`, and a function call that did not complete
+   become `other`. So they keep their position, and the terminal event does not replace them.
 
 **Replay.** `to_responses_input` treats an assistant message with a layout part, and the tool calls
 that directly follow it, as one group. Tool calls nested in the message (`ToolUse`) are calls of the
@@ -177,7 +188,9 @@ group too. It emits the items in layout order:
 - **Message.** If the sum of all `chars` is equal to the length of the text of the group, each entry
   gets its slice of the text and its `phase`. If not, the first message entry gets the full text and
   its `phase`, and the other message entries are left out. If the group has text and the layout has
-  no message entry, the text goes first. An entry with `chars: 0` is left out.
+  no message entry, the text goes first. An entry with `chars: 0` is left out. A message has its
+  `phase` only if the provider name of `origin` is equal to the provider name of this model. The
+  model name does not matter for `phase` (section 5.0).
 - **Call.** The entry gives the tool call of the group with that `call_id`. If the stored
   `arguments` string parses to the same JSON value as the arguments of the call, the request has the
   stored string. If not, it has the serialized arguments, as today. An entry with no call in the
@@ -191,7 +204,8 @@ group too. It emits the items in layout order:
     left out if nothing follows it, or if an `other` entry or a left-out entry follows it.
 
 The translator converts each group to the typed input items before it uses it. If this fails, or if
-`data` has an unknown `v` or a wrong shape, that group goes out as today. A layout never makes a
+`data` has an unknown `v` or a wrong shape, that group goes out as today, and the translator writes
+one DEBUG line with a fixed text. A layout never makes a
 request fail (F11). If a request
 has `previous_response_id`, the translator ignores all layouts, because the vendor has the items.
 With more than one layout part in a message, the first one counts.
@@ -217,10 +231,11 @@ The Responses backend sends the request one more time with no reasoning items in
 
 - The HTTP answer is 400 with the code `invalid_encrypted_content`, and the request had reasoning
   items.
-- The HTTP answer is 404, and the request had a reasoning item without `encrypted_content`. This is
-  the expected answer after OpenAI deletes the stored response. A deletion was not tested. The
-  answer has no code, so a 404 for
-  another reason also gives one more request.
+- The HTTP answer is 400, 404 or 422 with any code, and the request had a reasoning item without
+  `encrypted_content`. A server that is not OpenAI can return reasoning without encrypted content
+  and refuse it in the next request. Inside a tool loop, the user cannot remove the item. A 404 is
+  also the expected answer after OpenAI deletes the stored response. A deletion was not tested. An
+  answer with these statuses for another reason also gives one more request.
 
 It logs one
 WARN line with no vendor text. If the second request also fails, that error counts. The vendor text

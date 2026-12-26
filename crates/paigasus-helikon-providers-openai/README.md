@@ -27,7 +27,7 @@ Use `OpenAiModel::responses(id)` for the Responses API. Use `OpenAiModel::chat(i
 
 - With this adapter, GPT-6 models need the Responses API for tool calls.
 - Use `chat(id)` with `base_url` for an OpenAI-compatible server. Such a server often serves only Chat Completions.
-- `provider()` returns `"openai"`, and traces record it as `gen_ai.provider.name`. For another server, set `.provider_name("openai_compatible")` on the builder. The option changes no request.
+- `provider()` returns `"openai"`, and traces record it as `gen_ai.provider.name`. For another server, set `.provider_name("openai_compatible")` on the builder. The name is a part of the origin of stored reasoning and `phase`: it decides if they go back to the model. Keep it the same for a stored history.
 - The Responses API stores responses by default. To turn this off, call `store(false)` on the builder. See [Stored responses and reasoning](#stored-responses-and-reasoning).
 
 On Chat Completions, the adapter sends `ModelSettings.max_output_tokens` as `max_tokens`. OpenAI reasoning models refuse `max_tokens` on Chat Completions. For such a model, set `.output_limit_field(OutputLimitField::MaxCompletionTokens)` on the builder. The adapter then sends `max_completion_tokens`. The Responses API ignores this option and always uses `max_output_tokens`.
@@ -38,18 +38,20 @@ The Responses API stores each response by default. The adapter sends no `store` 
 
 `ModelSettings.previous_response_id` needs a stored response. Do not use it with a response from a model that has `store(false)`. For a request with `previous_response_id`, the adapter does not use the `ProviderData` parts, because OpenAI has the items.
 
-The Responses backend sends the reasoning of earlier turns back to the model. It does this also if you do not set `store`. A response with reasoning items, or with a message `phase`, gives one `ContentPart::ProviderData` part with the key `PROVIDER_DATA_KEY` (`"openai_responses"`). The part holds the reasoning items, the order of the output items, the `phase` of each message and the exact `arguments` string of each call. The next request uses that order. It sends a reasoning item only if all of these are true:
+The Responses backend sends the reasoning of earlier turns back to the model. It does this also if you do not set `store`. A response with reasoning items, or with a message `phase`, gives one `ContentPart::ProviderData` part with the key `PROVIDER_DATA_KEY` (`"openai_responses"`). The part holds the reasoning items, the order of the output items, the `phase` of each message and the exact `arguments` string of each call. The next request uses that order. It sends the `phase` of a message only if the model has the same provider name as the model that made the response. The model name does not matter for `phase`. It sends a reasoning item only if all of these are true:
 
 - The model has the same provider name and the same model name as the model that made the response.
 - With `store(false)`, the item has `encrypted_content`.
-- The output item that followed the reasoning item is also in the request.
+- The output item that followed the reasoning item is also in the request. A malformed item, and a function call that did not complete, keep their position and are not sent. So the reasoning before them also stays out.
 
 A host must keep the `ProviderData` parts in the stored history, and must not change them. It must also keep the order of the items, because the tool calls of a response must directly follow their assistant message. The shape of the `data` is private.
+
+The histories of OpenAI Responses models now hold `provider_data` parts. A reader with a core version that does not know this part fails. See [the rollback note](https://smk1085.github.io/paigasus-helikon/concepts/core-primitives.html#concrete-carrier-and-implementation-types).
 
 The adapter sends one request a second time, with no reasoning items, in two cases:
 
 - The answer is HTTP 400 with the code `invalid_encrypted_content`, and the request had a reasoning item.
-- The answer is HTTP 404, and the request had a reasoning item without `encrypted_content`. This is the expected answer if OpenAI deleted the stored response. The answer has no code, so a 404 for a different reason also gives a second request.
+- The answer is HTTP 400, 404 or 422 with any code, and the request had a reasoning item without `encrypted_content`. A server that is not OpenAI can return such an item and then refuse it. A 404 is also the expected answer if OpenAI deleted the stored response. An answer with these statuses for a different reason also gives a second request.
 
 The adapter writes one WARN line with no vendor text. If the second request also fails, you get its error. There is no third request. The refused item stays in your history, so each later request of that history with the same model and settings is also sent two times, and the model does not get the earlier reasoning. To stop this, remove every part with `provider == PROVIDER_DATA_KEY` from the stored history.
 

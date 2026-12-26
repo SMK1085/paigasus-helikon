@@ -143,7 +143,11 @@ impl OpenAiModelBuilder {
 
     /// Set the name that [`Model::provider`] returns. The default is
     /// `"openai"`. Set it for an OpenAI-compatible server, so that traces do
-    /// not name OpenAI in `gen_ai.provider.name`. It changes no request.
+    /// not name OpenAI in `gen_ai.provider.name`.
+    ///
+    /// The name is also a part of the origin of stored reasoning and `phase`
+    /// (Responses API). It decides if they go back to the model. Keep it the
+    /// same for a stored history.
     ///
     /// [`Model::provider`]: paigasus_helikon_core::Model::provider
     pub fn provider_name(mut self, name: impl Into<String>) -> Self {
