@@ -417,6 +417,17 @@ mod tests {
             completed(json!([])),
         ]);
         assert_eq!(got, None);
+
+        for (name, item) in [
+            ("only an incomplete call", call("{\"a\":", "incomplete")),
+            (
+                "only a malformed item",
+                json!({"type":"message","id":"msg_1","content":7}),
+            ),
+        ] {
+            let got = capture(&[done(0, item), completed(json!([]))]);
+            assert_eq!(got, None, "{name}");
+        }
     }
 
     #[test]

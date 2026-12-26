@@ -6,7 +6,7 @@
 //! for a stored item that the vendor does not know.
 
 use std::cell::RefCell;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use paigasus_helikon_core::{
@@ -467,17 +467,30 @@ async fn a_429_or_a_503_gives_no_second_request() {
 
 #[tokio::test]
 async fn a_cancel_stops_the_second_request() {
-    let server = serve(vec![refused().set_delay(Duration::from_millis(200))]).await;
+    const ANSWER_DELAY: Duration = Duration::from_secs(2);
+    let server = serve(vec![refused().set_delay(ANSWER_DELAY)]).await;
     let cancel = CancellationToken::new();
-    let canceller = cancel.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        canceller.cancel();
-    });
-    let items = run(&server, history(true), cancel).await;
+    let started = Instant::now();
+    // Cancels when the server has the first request. Its answer is pending.
+    let canceller = async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while bodies(&server).await.is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the server gets the first request");
+        cancel.cancel();
+    };
+    let (items, ()) = tokio::join!(run(&server, history(true), cancel.clone()), canceller);
     assert!(items.is_empty(), "{items:?}");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < ANSWER_DELAY,
+        "the stream waited for the answer: {elapsed:?}"
+    );
     // Longer than the delay of the answer.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::sleep(ANSWER_DELAY + Duration::from_millis(100)).await;
     assert_eq!(bodies(&server).await.len(), 1);
 }
 

@@ -593,11 +593,9 @@ async fn replay_attempt(model: OpenAiModel, label: &str) -> bool {
                     .collect();
                 for part in content {
                     if let ContentPart::ProviderData { data, .. } = part {
-                        let count = data["items"].as_array().map_or(0, |items| {
-                            items.iter().filter(|i| i["type"] == "reasoning").count()
-                        });
-                        reasoning_items += count;
-                        turn_has_reasoning |= count > 0;
+                        let items = data["items"].as_array().map_or(&[][..], Vec::as_slice);
+                        reasoning_items += items.iter().filter(|i| is_reasoning(i)).count();
+                        turn_has_reasoning |= replays_reasoning(items);
                     }
                 }
             }
@@ -626,6 +624,29 @@ async fn replay_attempt(model: OpenAiModel, label: &str) -> bool {
         );
     });
     proof
+}
+
+fn is_reasoning(entry: &serde_json::Value) -> bool {
+    entry["type"] == "reasoning"
+}
+
+/// `true` if the replay sends a reasoning entry of this layout. The rule is the
+/// one of pass 2 in `replay_group` (`src/translate/request.rs`): a reasoning
+/// item goes out only if the next entry that is not reasoning gives an item.
+/// Such an entry is a call, or a message with `chars` greater than 0. A turn
+/// with captured reasoning that the replay leaves out does not test the replay.
+fn replays_reasoning(entries: &[serde_json::Value]) -> bool {
+    entries.iter().enumerate().any(|(at, entry)| {
+        is_reasoning(entry)
+            && entries[at + 1..]
+                .iter()
+                .find(|next| !is_reasoning(next))
+                .is_some_and(|next| {
+                    next["type"] == "call"
+                        || (next["type"] == "message"
+                            && next["chars"].as_u64().is_some_and(|chars| chars > 0))
+                })
+    })
 }
 
 /// The attempts for each model to get a turn with reasoning and a tool call.
