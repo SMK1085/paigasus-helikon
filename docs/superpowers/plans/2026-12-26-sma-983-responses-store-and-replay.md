@@ -67,7 +67,7 @@ Needs an OpenAI key from Sven, as the path of a key file outside the repositorie
 | B | As A, but no `id` on messages and calls. Messages as `{"type":"message","role":"assistant","content":"<text>","phase"}` |
 | C | As A, but `arguments` with the other key order |
 | D | As A, but 8 characters in the middle of `encrypted_content` are changed |
-| E | As A, but the user message has one more text part before the prompt (the memory case, F10) |
+| E | As A, but the user message has one more text part before the prompt (a changed history) |
 | F | As A, but no reasoning item |
 
   For each request it prints the HTTP status, the error `code` and `type`, the length of `input_transformations`, and the `type` and reason field of each entry. It prints no key, no `encrypted_content` and no full message.

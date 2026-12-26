@@ -138,11 +138,11 @@ let model = OpenAiModel::responses("gpt-6-luna").build()?;
 - With this adapter, GPT-6 models need the Responses API for tool calls.
 - Use `chat(id)` with `base_url` for an OpenAI-compatible server. Such a server often serves only Chat Completions.
 - `provider()` returns `"openai"`, and traces record it as `gen_ai.provider.name`. For another server, set `.provider_name("openai_compatible")` on the builder. The option changes no request.
-- The Responses API stores responses by default (`store: true`). The adapter does not change this.
+- The Responses API stores responses by default. To turn this off, call `store(false)` on the builder. See [Stored responses and reasoning](#stored-responses-and-reasoning).
 
 On Chat Completions, the adapter sends `ModelSettings.max_output_tokens` as `max_tokens`. OpenAI reasoning models refuse `max_tokens` on Chat Completions. For such a model, set `.output_limit_field(OutputLimitField::MaxCompletionTokens)` on the builder. The adapter then sends `max_completion_tokens`. The Responses API ignores this option and always uses `max_output_tokens`.
 
-The adapter sends each request once and does not retry. HTTP 429 gives `RateLimited`, with the `Retry-After` value when the server sends whole seconds. The codes `insufficient_quota`, `billing_not_active` and `billing_hard_limit_reached` (in `code` or in `type`) and HTTP 402 give `QuotaExceeded`. This applies on the HTTP path and on both streams.
+The adapter sends each request once and does not retry. The one exception is a refused reasoning item on the Responses API (see [Stored responses and reasoning](#stored-responses-and-reasoning)). HTTP 429 gives `RateLimited`, with the `Retry-After` value when the server sends whole seconds. The codes `insufficient_quota`, `billing_not_active` and `billing_hard_limit_reached` (in `code` or in `type`) and HTTP 402 give `QuotaExceeded`. This applies on the HTTP path and on both streams.
 
 | Answer | `ModelError` |
 | --- | --- |
@@ -157,11 +157,34 @@ For every error status except 5xx, the adapter reads up to 16 KiB of the body fo
 
 Every HTTP 5xx status gives `Unavailable`. To retry these errors, wrap the model in `RetryingModel`. See [Retrying transient errors](#retrying-transient-errors).
 
-An error object inside a Chat stream, a Responses `error` event and a Responses `response.failed` event give the same `ModelError` variant as an HTTP error with the same code, with two differences. Where an HTTP 400, 401, 403, 404 or 413 gives `Rejected`, an in-band 401 or 403 code gives `Refused` and an in-band 400, 404 or 413 code gives `Other`. An in-band error with the type `api_error` gives `Unavailable`, also with a 400, 401, 403, 404 or 413 code. An HTTP answer with that type maps by its status. The Chat stream and the HTTP path read the error object in a tolerant way. They read an integer `code` and a missing `message`. The Responses events are typed events. An `error` event needs a string `message`, and its `code` is a string or null. A `response.failed` error object needs a string `code` and a string `message`. An event that does not fit gives `Other` from the parse failure, with no code mapping.
+An error object inside a Chat stream, a Responses `error` event and a Responses `response.failed` event give the same `ModelError` variant as an HTTP error with the same code, with two differences. Where an HTTP 400, 401, 403, 404 or 413 gives `Rejected`, an in-band 401 or 403 code gives `Refused` and an in-band 400, 404 or 413 code gives `Other`. An in-band error with the type `api_error` gives `Unavailable`, also with a 400, 401, 403, 404 or 413 code. An HTTP answer with that type maps by its status. The Chat stream, the Responses `error` event and the HTTP path read the error object in a tolerant way. They read an integer `code` and a missing `message`. A Responses `error` event can have the fields in the event itself or in an `error` object, and it needs no `sequence_number`. The code `upstream-error` gives `Unavailable` (the Paigasus gateway sends it when its upstream stream fails). The `response.failed` event is a typed event. Its error object needs a string `code` and a string `message`. An event that does not fit gives `Other` from the parse failure, with no code mapping.
 
 Their `Other` text starts with `openai stream error`. The exception is a `response.failed` event with no error object. Its text is `response.failed with no error details`. `RetryingModel` retries such an error only when it is the first item of the stream. It does not retry one that comes after content. See [Retrying transient errors](#retrying-transient-errors).
 
 OpenAI does not use provider tool types. It sends the generic schema for every tool. See [Provider tool types](./tools.md#provider-tool-types).
+
+#### Stored responses and reasoning
+
+The Responses API stores each response by default. The adapter sends no `store` field if you do not set one. `store(false)` on the builder sends `store: false`. On the Responses backend, it also asks for the encrypted reasoning (`include: ["reasoning.encrypted_content"]`). `store(true)` sends `store: true` and no `include`. On Chat Completions, the value goes into the `store` field of that API.
+
+`ModelSettings.previous_response_id` needs a stored response. Do not use it with a response from a model that has `store(false)`. For a request with `previous_response_id`, the adapter does not use the `ProviderData` parts, because OpenAI has the items.
+
+The Responses backend sends the reasoning of earlier turns back to the model. It does this also if you do not set `store`. A response with reasoning items, or with a message `phase`, gives one `ContentPart::ProviderData` part with the key `PROVIDER_DATA_KEY` (`"openai_responses"`). The part holds the reasoning items, the order of the output items, the `phase` of each message and the exact `arguments` string of each call. The next request uses that order. It sends a reasoning item only if all of these are true:
+
+- The model has the same provider name and the same model name as the model that made the response.
+- With `store(false)`, the item has `encrypted_content`.
+- The output item that followed the reasoning item is also in the request.
+
+A host has one task: keep the `ProviderData` parts in the stored history, and do not change them. The shape of the `data` is private.
+
+The adapter sends one request a second time, with no reasoning items, in two cases:
+
+- The answer is HTTP 400 with the code `invalid_encrypted_content`, and the request had a reasoning item.
+- The answer is HTTP 404, and the request had a reasoning item without `encrypted_content`. This is the expected answer if OpenAI deleted the stored response. The answer has no code, so a 404 for a different reason also gives a second request.
+
+The adapter writes one WARN line with no vendor text. If the second request also fails, you get its error. There is no third request. The refused item stays in your history, so each later request of that history is also sent two times, and the model does not get the earlier reasoning. To stop this, remove every part with `provider == PROVIDER_DATA_KEY` from the stored history.
+
+OpenAI can also remove reasoning items from a request and give no error. From GPT-6.2 on, this can occur if the history before a reasoning item changed. The model loses that reasoning. When OpenAI reports removed input items, the adapter writes one INFO line with `removed_items` and the model name.
 
 ### Anthropic — `paigasus-helikon-providers-anthropic`
 

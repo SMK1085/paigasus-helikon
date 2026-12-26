@@ -249,8 +249,9 @@ pub(crate) async fn invoke(
 /// - status 400 with the code `invalid_encrypted_content`, and `body` has a
 ///   reasoning item, or
 /// - status 404, and `body` has a reasoning item with no `encrypted_content`.
-///   The vendor gives this answer after it deletes a stored response. The
-///   answer has no code, so a 404 for another reason also counts.
+///   This is the expected answer after the vendor deletes a stored response. A
+///   deletion was not tested. The answer has no code, so a 404 for another
+///   reason also counts.
 fn refused_reasoning(error: &PostError, body: &CreateResponse) -> bool {
     let InputParam::Items(items) = &body.input else {
         return false;

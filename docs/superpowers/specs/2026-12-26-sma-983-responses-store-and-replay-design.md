@@ -110,7 +110,8 @@ live requests on the same day, two for each case, gave the reason:
 
 The 400 has no code. The replay leaves reasoning out after a change of the model and in the second
 request of section 5.4, so ids can make a request fail. The form without ids works in each case. The
-404 is the answer after OpenAI deletes a stored response, so section 5.4 handles it too. The
+404 case used an `id` that OpenAI does not know. A deletion was not tested. This 404 is the
+expected answer after OpenAI deletes a stored response, so section 5.4 handles it too. The
 `include` value of D6 gives 200 on `gpt-4o`, `gpt-4o-mini`, `gpt-4.1` and `gpt-4.1-mini`.
 
 Section 5.4 uses the code `invalid_encrypted_content`. The case with
@@ -216,8 +217,9 @@ The Responses backend sends the request one more time with no reasoning items in
 
 - The HTTP answer is 400 with the code `invalid_encrypted_content`, and the request had reasoning
   items.
-- The HTTP answer is 404, and the request had a reasoning item without `encrypted_content`. OpenAI
-  gives this answer after it deletes the stored response. The answer has no code, so a 404 for
+- The HTTP answer is 404, and the request had a reasoning item without `encrypted_content`. This is
+  the expected answer after OpenAI deletes the stored response. A deletion was not tested. The
+  answer has no code, so a 404 for
   another reason also gives one more request.
 
 It logs one

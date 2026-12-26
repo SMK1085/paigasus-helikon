@@ -28,9 +28,32 @@ Use `OpenAiModel::responses(id)` for the Responses API. Use `OpenAiModel::chat(i
 - With this adapter, GPT-6 models need the Responses API for tool calls.
 - Use `chat(id)` with `base_url` for an OpenAI-compatible server. Such a server often serves only Chat Completions.
 - `provider()` returns `"openai"`, and traces record it as `gen_ai.provider.name`. For another server, set `.provider_name("openai_compatible")` on the builder. The option changes no request.
-- The Responses API stores responses by default (`store: true`). The adapter does not change this.
+- The Responses API stores responses by default. To turn this off, call `store(false)` on the builder. See [Stored responses and reasoning](#stored-responses-and-reasoning).
 
 On Chat Completions, the adapter sends `ModelSettings.max_output_tokens` as `max_tokens`. OpenAI reasoning models refuse `max_tokens` on Chat Completions. For such a model, set `.output_limit_field(OutputLimitField::MaxCompletionTokens)` on the builder. The adapter then sends `max_completion_tokens`. The Responses API ignores this option and always uses `max_output_tokens`.
+
+## Stored responses and reasoning
+
+The Responses API stores each response by default. The adapter sends no `store` field if you do not set one. `store(false)` on the builder sends `store: false`. On the Responses backend, it also asks for the encrypted reasoning (`include: ["reasoning.encrypted_content"]`). `store(true)` sends `store: true` and no `include`. On Chat Completions, the value goes into the `store` field of that API.
+
+`ModelSettings.previous_response_id` needs a stored response. Do not use it with a response from a model that has `store(false)`. For a request with `previous_response_id`, the adapter does not use the `ProviderData` parts, because OpenAI has the items.
+
+The Responses backend sends the reasoning of earlier turns back to the model. It does this also if you do not set `store`. A response with reasoning items, or with a message `phase`, gives one `ContentPart::ProviderData` part with the key `PROVIDER_DATA_KEY` (`"openai_responses"`). The part holds the reasoning items, the order of the output items, the `phase` of each message and the exact `arguments` string of each call. The next request uses that order. It sends a reasoning item only if all of these are true:
+
+- The model has the same provider name and the same model name as the model that made the response.
+- With `store(false)`, the item has `encrypted_content`.
+- The output item that followed the reasoning item is also in the request.
+
+A host has one task: keep the `ProviderData` parts in the stored history, and do not change them. The shape of the `data` is private.
+
+The adapter sends one request a second time, with no reasoning items, in two cases:
+
+- The answer is HTTP 400 with the code `invalid_encrypted_content`, and the request had a reasoning item.
+- The answer is HTTP 404, and the request had a reasoning item without `encrypted_content`. This is the expected answer if OpenAI deleted the stored response. The answer has no code, so a 404 for a different reason also gives a second request.
+
+The adapter writes one WARN line with no vendor text. If the second request also fails, you get its error. There is no third request. The refused item stays in your history, so each later request of that history is also sent two times, and the model does not get the earlier reasoning. To stop this, remove every part with `provider == PROVIDER_DATA_KEY` from the stored history.
+
+OpenAI can also remove reasoning items from a request and give no error. From GPT-6.2 on, this can occur if the history before a reasoning item changed. The model loses that reasoning. When OpenAI reports removed input items, the adapter writes one INFO line with `removed_items` and the model name.
 
 ## Streaming tool calls
 
@@ -43,7 +66,7 @@ carries arguments has its name emitted at end-of-stream, before `Finish`.
 
 ## Errors, retries and logging
 
-The crate sends each request once. It does not retry. To retry transient errors, wrap the model in `RetryingModel` from `paigasus-helikon-runtime-tokio` (ADR-10).
+The crate sends each request once and does not retry. The one exception is a refused reasoning item on the Responses API (see [Stored responses and reasoning](#stored-responses-and-reasoning)). To retry transient errors, wrap the model in `RetryingModel` from `paigasus-helikon-runtime-tokio` (ADR-10).
 
 | Answer | `ModelError` |
 | --- | --- |
