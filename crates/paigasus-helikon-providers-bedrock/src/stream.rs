@@ -145,6 +145,22 @@ pub(crate) struct TranslatorRules {
 /// Reasoning deltas after the call still go out, because they are
 /// display-only.
 ///
+/// ## Placeholder call
+///
+/// A request with tool blocks in the history and only typed tools gets a
+/// placeholder tool with the name `paigasus_structured_output`. The model must
+/// not call it (SMA-960). A tool call is a placeholder call when its name,
+/// after the name restore, is that name. The anchor rule, the synthesizing
+/// mode and the `forbid_tool_calls` rule come before this rule. A call to the
+/// name is a placeholder call also when the request sent no placeholder.
+///
+/// The translator emits no `ToolCallDelta` for a placeholder call. It drops
+/// text and tool calls that start after it. Output that went out before it
+/// stays out, and an earlier tool block keeps its later deltas. Reasoning
+/// deltas and reasoning records still go out. The turn ends with
+/// `Finish(MalformedOutput("tool_use of the placeholder
+/// 'paigasus_structured_output'"))` after `Usage`, for every stop reason.
+///
 /// ## After the terminal event
 ///
 /// This translator follows the core `Model::invoke` contract: nothing follows
@@ -169,12 +185,12 @@ pub struct StreamTranslator {
     /// Whether the request was the native `JsonSchema` anchor request with
     /// `tool_choice: none`. A tool call then ends the turn as `MalformedOutput`.
     anchor_tool_choice_none: bool,
-    /// The name of the first tool that the model called under the
-    /// `anchor_tool_choice_none` rule.
-    anchor_violation: Option<String>,
+    /// The full raw reason of `MalformedOutput`. The anchor rule or the
+    /// placeholder rule sets it at the first tool call that breaks the rule.
+    violation: Option<String>,
     /// Whether the translator logged the first text delta that it dropped
-    /// after an anchor violation.
-    anchor_text_drop_logged: bool,
+    /// after a violation.
+    violation_text_drop_logged: bool,
     /// Maps a returned tool name back to the declared name.
     tool_names: NameRestore,
     /// `true` once a refused tool call produced its error.
@@ -368,17 +384,25 @@ impl StreamTranslator {
                         let call_id = tu.tool_use_id().to_owned();
                         let mut name = tu.name().to_owned();
 
+                        if self.violation.is_some() {
+                            // Drop the call. Remove the old entry of a reused
+                            // index, so its input does not go out under the
+                            // call ID of an earlier block.
+                            self.blocks.remove(&idx);
+                            return out;
+                        }
+
                         if self.anchor_tool_choice_none {
                             // Record no block: its deltas and its block stop
                             // then emit nothing. `finish_events` ends the turn.
-                            if self.anchor_violation.is_none() {
-                                tracing::debug!(
-                                    target: "paigasus::bedrock::stream",
-                                    tool = %name,
-                                    "tool call under tool_choice none on the native anchor request; the turn ends as MalformedOutput",
-                                );
-                                self.anchor_violation = Some(name);
-                            }
+                            tracing::debug!(
+                                target: "paigasus::bedrock::stream",
+                                tool = %name,
+                                "tool call under tool_choice none on the native anchor request; the turn ends as MalformedOutput",
+                            );
+                            self.blocks.remove(&idx);
+                            self.violation =
+                                Some(format!("tool_use of '{name}' under tool_choice none"));
                             return out;
                         }
 
@@ -410,6 +434,18 @@ impl StreamTranslator {
                                     "the model called a tool, but tool_choice is None"
                                 ))));
                             }
+                            return out;
+                        } else if name == SYNTHESIZED_TOOL_NAME {
+                            // The call to the placeholder never reaches the
+                            // core (SMA-960).
+                            tracing::debug!(
+                                target: "paigasus::bedrock::stream",
+                                "call to the placeholder tool; the turn ends as MalformedOutput",
+                            );
+                            self.blocks.remove(&idx);
+                            self.violation = Some(format!(
+                                "tool_use of the placeholder '{SYNTHESIZED_TOOL_NAME}'"
+                            ));
                             return out;
                         } else {
                             self.real_tool_fired = true;
@@ -456,13 +492,13 @@ impl StreamTranslator {
                 let idx = e.content_block_index();
                 match e.delta() {
                     Some(ContentBlockDelta::Text(text)) => {
-                        if self.anchor_violation.is_some() {
-                            if !self.anchor_text_drop_logged {
-                                self.anchor_text_drop_logged = true;
+                        if self.violation.is_some() {
+                            if !self.violation_text_drop_logged {
+                                self.violation_text_drop_logged = true;
                                 tracing::debug!(
                                     target: "paigasus::bedrock::stream",
                                     index = idx,
-                                    "text after a tool call under tool_choice none; dropped",
+                                    "text after a tool call that ends the turn as MalformedOutput; dropped",
                                 );
                             }
                             return out;
@@ -895,8 +931,9 @@ impl StreamTranslator {
     /// input, in a turn with no other text and no real tool call, and a
     /// `Finish(Stop)` from
     /// `tool_use` or `end_turn`, gives `TokenDelta("{}")` directly before
-    /// `Finish` (SMA-865). A tool call under the anchor rule gives only
-    /// `Finish(MalformedOutput)`, for every stop reason (SMA-847).
+    /// `Finish` (SMA-865). A tool call under the anchor rule (SMA-847) or a
+    /// call to the placeholder (SMA-960) gives only `Finish(MalformedOutput)`,
+    /// for every stop reason.
     fn finish_events(&mut self, reason: StopReason) -> Vec<Result<ModelEvent, ModelError>> {
         // A refused tool call already ended the stream with an error. As on the
         // both-tools-fired path, the error replaces the terminal `Finish`.
@@ -905,13 +942,11 @@ impl StreamTranslator {
         if self.refused_tool_call {
             return Vec::new();
         }
-        // A tool call under the anchor rule ends the turn as `MalformedOutput`
-        // for every stop reason. No safety net and no `{}` (SMA-847).
-        if let Some(name) = &self.anchor_violation {
+        // A violation ends the turn as `MalformedOutput` for every stop
+        // reason. No safety net, no held input and no `{}` (SMA-847, SMA-960).
+        if let Some(raw) = &self.violation {
             let finish = ModelEvent::Finish {
-                reason: FinishReason::MalformedOutput(format!(
-                    "tool_use of '{name}' under tool_choice none"
-                )),
+                reason: FinishReason::MalformedOutput(raw.clone()),
             };
             self.mark_terminal(true);
             return vec![Ok(finish)];
@@ -2872,29 +2907,230 @@ mod tests {
         ));
     }
 
-    /// With `synthesizing = false`, a call to the placeholder name is a
-    /// normal tool call. Only `synthesizing = true` remaps it.
+    // ── SMA-960: a call to the placeholder tool ──────────────────────────────
+
+    /// The finish reason of a placeholder call.
+    fn placeholder_malformed() -> FinishReason {
+        FinishReason::MalformedOutput(
+            "tool_use of the placeholder 'paigasus_structured_output'".to_owned(),
+        )
+    }
+
+    /// A complete call to the placeholder tool at `idx`.
+    fn placeholder_block(idx: i32) -> Vec<ConverseStreamOutput> {
+        vec![
+            tool_use_start(idx, "tu_p", SYNTHESIZED_TOOL_NAME),
+            tool_delta(idx, "{}"),
+            content_block_stop(idx),
+        ]
+    }
+
+    /// A complete `memory` call at `idx`.
+    fn memory_block(idx: i32) -> Vec<ConverseStreamOutput> {
+        vec![
+            tool_use_start(idx, "tu_1", "memory"),
+            tool_delta(idx, "{\"command\":\"view\"}"),
+            content_block_stop(idx),
+        ]
+    }
+
+    /// The normal end of a turn with a tool call.
+    fn tool_use_end() -> Vec<ConverseStreamOutput> {
+        vec![message_stop(StopReason::ToolUse), metadata(10, 5, None)]
+    }
+
+    /// Drive the blocks and then the normal end. No item may be an error.
+    fn run_placeholder(
+        blocks: Vec<Vec<ConverseStreamOutput>>,
+    ) -> Vec<Result<ModelEvent, ModelError>> {
+        let mut events = blocks.concat();
+        events.extend(tool_use_end());
+        let out = run(false, events);
+        assert!(out.iter().all(Result::is_ok), "{out:?}");
+        out
+    }
+
+    /// Assert that the run is exactly `Usage`, then the placeholder `Finish`.
+    fn assert_usage_then_placeholder_finish(out: &[Result<ModelEvent, ModelError>]) {
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(matches!(out[0], Ok(ModelEvent::Usage { .. })), "{out:?}");
+        assert_last_finish(out, placeholder_malformed());
+    }
+
     #[test]
-    fn placeholder_call_without_synthesis_is_a_normal_tool_call() {
-        let out = run(
-            false,
+    fn placeholder_call_is_malformed_output() {
+        let out = run_placeholder(vec![placeholder_block(0)]);
+        assert_usage_then_placeholder_finish(&out);
+    }
+
+    #[test]
+    fn placeholder_after_memory_keeps_the_memory_deltas() {
+        let out = run_placeholder(vec![memory_block(0), placeholder_block(1)]);
+        assert_eq!(tool_call_names(&out), vec!["memory".to_owned()]);
+        assert_last_finish(&out, placeholder_malformed());
+    }
+
+    #[test]
+    fn placeholder_with_an_open_named_memory_block() {
+        let out = run_placeholder(vec![
             vec![
-                tool_use_start(0, "tu_p", SYNTHESIZED_TOOL_NAME),
-                tool_delta(0, "{}"),
-                content_block_stop(0),
-                message_stop(StopReason::ToolUse),
-                metadata(10, 5, None),
+                tool_use_start(0, "tu_1", "memory"),
+                tool_delta(0, "{\"command\":"),
             ],
+            placeholder_block(1),
+            vec![tool_delta(0, "\"view\"}"), content_block_stop(0)],
+        ]);
+        let deltas = tool_deltas_by_call(&out);
+        assert!(deltas.iter().all(|(id, ..)| id != "tu_p"), "{out:?}");
+        let args: String = deltas
+            .iter()
+            .filter(|(id, ..)| id == "tu_1")
+            .map(|(.., args)| args.as_str())
+            .collect();
+        assert_eq!(args, "{\"command\":\"view\"}");
+        assert_last_finish(&out, placeholder_malformed());
+    }
+
+    #[test]
+    fn placeholder_with_an_open_unnamed_memory_block() {
+        let out = run_placeholder(vec![
+            vec![tool_use_start(0, "tu_1", "memory")],
+            placeholder_block(1),
+        ]);
+        assert!(!has_tool_call_delta(&out), "{out:?}");
+        assert_last_finish(&out, placeholder_malformed());
+    }
+
+    #[test]
+    fn placeholder_that_reuses_a_memory_index() {
+        let out = run_placeholder(vec![memory_block(0), placeholder_block(0)]);
+        assert_eq!(
+            tool_deltas_by_call(&out),
+            vec![(
+                "tu_1".to_owned(),
+                Some("memory".to_owned()),
+                "{\"command\":\"view\"}".to_owned()
+            )]
+        );
+        assert_last_finish(&out, placeholder_malformed());
+    }
+
+    #[test]
+    fn placeholder_drops_later_text_and_calls() {
+        let out = run_placeholder(vec![
+            placeholder_block(0),
+            vec![text_delta(1, "late"), content_block_stop(1)],
+            memory_block(2),
+        ]);
+        assert!(token_texts(&out).is_empty(), "{out:?}");
+        assert!(!has_tool_call_delta(&out), "{out:?}");
+        assert_last_finish(&out, placeholder_malformed());
+    }
+
+    #[test]
+    fn placeholder_after_text_is_malformed_output() {
+        let out = run_placeholder(vec![
+            vec![text_delta(0, "{\"a\":1}"), content_block_stop(0)],
+            placeholder_block(1),
+        ]);
+        assert_eq!(token_texts(&out).concat(), "{\"a\":1}");
+        assert_last_finish(&out, placeholder_malformed());
+    }
+
+    #[test]
+    fn placeholder_wins_over_each_stop_reason() {
+        for reason in [
+            StopReason::ToolUse,
+            StopReason::EndTurn,
+            StopReason::MaxTokens,
+            StopReason::StopSequence,
+        ] {
+            let mut events = placeholder_block(0);
+            events.extend([message_stop(reason), metadata(10, 5, None)]);
+            let out = run(false, events);
+            assert!(out.iter().all(Result::is_ok), "{out:?}");
+            assert_last_finish(&out, placeholder_malformed());
+        }
+    }
+
+    #[test]
+    fn placeholder_metadata_first_keeps_usage_before_finish() {
+        let mut events = placeholder_block(0);
+        events.extend([metadata(10, 5, None), message_stop(StopReason::ToolUse)]);
+        let out = run(false, events);
+        assert!(out.iter().all(Result::is_ok), "{out:?}");
+        assert_usage_then_placeholder_finish(&out);
+    }
+
+    #[test]
+    fn placeholder_eof_without_message_stop_gives_no_finish() {
+        let mut t = StreamTranslator::new(false);
+        let mut out = feed(&mut t, placeholder_block(0));
+        out.extend(t.finish());
+        assert!(out.is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn placeholder_keeps_reasoning_and_adds_no_position_record() {
+        let mut events = vec![
+            reasoning_delta(0, "r"),
+            reasoning_signature(0, "SIG_FAKE_1"),
+            content_block_stop(0),
+        ];
+        events.extend(placeholder_block(1));
+        events.extend(tool_use_end());
+        let out = run_claude(events);
+        assert!(out.iter().all(Result::is_ok), "{out:?}");
+        assert!(
+            out.iter()
+                .any(|r| matches!(r, Ok(ModelEvent::ReasoningDelta { .. }))),
+            "{out:?}"
+        );
+        assert!(
+            data_of(&out)
+                .iter()
+                .all(|(_, call_id)| call_id.as_deref() != Some("tu_p")),
+            "{out:?}"
+        );
+        assert_last_finish(&out, placeholder_malformed());
+    }
+
+    /// Regression pin: the `forbid_tool_calls` rule comes first.
+    #[test]
+    fn forbid_tool_calls_wins_over_the_placeholder_rule() {
+        let mut t = StreamTranslator::new(false).forbid_tool_calls(true);
+        let mut events = placeholder_block(0);
+        events.extend(tool_use_end());
+        let out = feed(&mut t, events);
+        let errors: Vec<String> = out
+            .iter()
+            .filter_map(|r| r.as_ref().err().map(ToString::to_string))
+            .collect();
+        assert_eq!(errors.len(), 1, "{out:?}");
+        assert!(
+            errors[0].contains("the model called a tool, but tool_choice is None"),
+            "{errors:?}"
+        );
+        assert_eq!(finish_reason(&out), None, "{out:?}");
+    }
+
+    /// Regression pin: the rule reads the restored name, so a user tool that
+    /// Nova 1 returns as the placeholder name stays a normal tool call.
+    #[test]
+    fn mapped_user_tool_with_the_restored_name_is_a_normal_call() {
+        let mut events = placeholder_block(0);
+        events.extend(tool_use_end());
+        let out = run_mapped(
+            false,
+            &[(SYNTHESIZED_TOOL_NAME, "_paigasus_structured_output")],
+            events,
         );
         assert!(out.iter().all(Result::is_ok), "{out:?}");
         assert_eq!(
-            tool_call_names(&out),
-            vec![SYNTHESIZED_TOOL_NAME.to_owned()]
+            call_names(&out),
+            vec!["_paigasus_structured_output".to_owned()]
         );
-        assert!(matches!(
-            out.last().unwrap().as_ref().unwrap(),
-            ModelEvent::Finish { reason } if *reason == FinishReason::ToolCalls
-        ));
+        assert_eq!(finish_reason(&out), Some(FinishReason::ToolCalls));
     }
 
     /// Assert that `ev` is a named, zero-argument `ToolCallDelta`.
@@ -3618,6 +3854,15 @@ mod tests {
                             result.is_ok(),
                             "contract broken in mode {mode} (gated {gated}) for sequence {idx:?}: {out:?}"
                         );
+                        if mode == 0 {
+                            assert!(
+                                !out.iter().any(|r| matches!(
+                                    r,
+                                    Ok(ModelEvent::ToolCallDelta { call_id, .. }) if call_id == "tu_s"
+                                )),
+                                "tool call delta for the placeholder for sequence {idx:?}: {out:?}"
+                            );
+                        }
                         if mode == 3 {
                             assert!(
                                 !out.iter()
