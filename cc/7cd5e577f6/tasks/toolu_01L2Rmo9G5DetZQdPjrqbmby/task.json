@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01L2Rmo9G5DetZQdPjrqbmby",
+  "agent_id": "a466ecd0669b109d3",
+  "subagent_type": "general-purpose",
+  "task_description": "Whole-branch review of SMA-960",
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 170538,
+    "cache_read_tokens": 634950,
+    "output_tokens": 10728,
+    "api_call_count": 6
+  },
+  "started_at": "2026-12-27T10:05:47.050953+01:00",
+  "completed_at": "2026-12-27T10:07:27.224869+01:00"
+}
