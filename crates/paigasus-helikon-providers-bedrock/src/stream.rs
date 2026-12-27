@@ -160,6 +160,8 @@ pub(crate) struct TranslatorRules {
 /// deltas and reasoning records still go out. The turn ends with
 /// `Finish(MalformedOutput("tool_use of the placeholder
 /// 'paigasus_structured_output'"))` after `Usage`, for every stop reason.
+/// At that `Finish`, the translator drops a tool block that sent no name yet,
+/// and it drops held Nova input.
 ///
 /// ## After the terminal event
 ///
@@ -3028,6 +3030,32 @@ mod tests {
     }
 
     #[test]
+    fn call_after_the_placeholder_that_reuses_an_open_index_sends_no_input() {
+        let out = run_placeholder(vec![
+            vec![
+                tool_use_start(0, "tu_1", "memory"),
+                tool_delta(0, "{\"command\":"),
+            ],
+            placeholder_block(1),
+            vec![
+                tool_use_start(0, "tu_2", "memory"),
+                tool_delta(0, "{\"command\":\"delete\"}"),
+                content_block_stop(0),
+            ],
+        ]);
+        // Only the delta of the first call, from before the placeholder.
+        assert_eq!(
+            tool_deltas_by_call(&out),
+            vec![(
+                "tu_1".to_owned(),
+                Some("memory".to_owned()),
+                "{\"command\":".to_owned()
+            )]
+        );
+        assert_last_finish(&out, placeholder_malformed());
+    }
+
+    #[test]
     fn placeholder_after_text_is_malformed_output() {
         let out = run_placeholder(vec![
             vec![text_delta(0, "{\"a\":1}"), content_block_stop(0)],
@@ -3078,16 +3106,31 @@ mod tests {
             content_block_stop(0),
         ];
         events.extend(placeholder_block(1));
+        events.extend([
+            reasoning_delta(2, "s"),
+            reasoning_signature(2, "SIG_FAKE_2"),
+            content_block_stop(2),
+        ]);
         events.extend(tool_use_end());
         let out = run_claude(events);
         assert!(out.iter().all(Result::is_ok), "{out:?}");
+        let reasoning: Vec<&str> = out
+            .iter()
+            .filter_map(|r| match r {
+                Ok(ModelEvent::ReasoningDelta { text }) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reasoning, ["r", "s"], "{out:?}");
+        let records = data_of(&out);
+        for block in [
+            block_text(0, "r", "SIG_FAKE_1"),
+            block_text(2, "s", "SIG_FAKE_2"),
+        ] {
+            assert!(records.contains(&(block, None)), "{out:?}");
+        }
         assert!(
-            out.iter()
-                .any(|r| matches!(r, Ok(ModelEvent::ReasoningDelta { .. }))),
-            "{out:?}"
-        );
-        assert!(
-            data_of(&out)
+            records
                 .iter()
                 .all(|(_, call_id)| call_id.as_deref() != Some("tu_p")),
             "{out:?}"
