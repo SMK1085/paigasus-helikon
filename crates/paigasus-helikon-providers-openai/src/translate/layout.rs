@@ -219,8 +219,8 @@ fn entry_of(item: &Value) -> Entry {
         Some("reasoning") => reasoning_entry(item),
         Some("message") => message_entry(item),
         Some("function_call") => match RawCall::deserialize(item) {
-            // The arguments of such a call can be cut off, and core does not
-            // get the call.
+            // The arguments of such a call can be cut off. Such a call does
+            // not run.
             Ok(call) if !matches!(call.status.as_deref(), None | Some("completed")) => {
                 Some(Entry::Other)
             }
