@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "7a26255ccf30",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-957-openai-responses-reports-toolcalls-for-a",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-27-sma-957-responses-cut-item-refuses-tool-calls-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/7a/26255ccf30/0/metadata.json",
+      "transcript": "/7a/26255ccf30/0/full.jsonl",
+      "compact_transcript": "/7a/26255ccf30/0/transcript.jsonl",
+      "content_hash": "/7a/26255ccf30/0/content_hash.txt",
+      "prompt": "/7a/26255ccf30/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 16865,
+    "cache_read_tokens": 733328,
+    "output_tokens": 5741,
+    "api_call_count": 4,
+    "subagent_tokens": {
+      "input_tokens": 20,
+      "cache_creation_tokens": 201330,
+      "cache_read_tokens": 1055284,
+      "output_tokens": 27678,
+      "api_call_count": 10
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 4,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 4,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
