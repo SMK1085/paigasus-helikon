@@ -4917,6 +4917,27 @@ mod tests {
         assert!(token_texts(&out).is_empty(), "{out:?}");
     }
 
+    /// HAND-AUTHORED: the placeholder rule drops the held input (SMA-960).
+    /// The held block gets no block stop.
+    #[test]
+    fn held_input_is_dropped_on_a_placeholder_call() {
+        let out = run_held(
+            false,
+            vec![
+                message_start(),
+                tool_use_start(0, "tu_1", "x_tool"),
+                tool_delta(0, r#"{"id":"a"}"#),
+                tool_use_start(1, "tu_p", SYNTHESIZED_TOOL_NAME),
+                tool_delta(1, "{}"),
+                content_block_stop(1),
+                message_stop(StopReason::ToolUse),
+                metadata(10, 5, None),
+            ],
+        );
+        assert!(!has_tool_call_delta(&out), "{out:?}");
+        assert_last_finish(&out, placeholder_malformed());
+    }
+
     /// HAND-AUTHORED: a synthesized block with a top-level `_id`, split over
     /// two deltas.
     #[test]

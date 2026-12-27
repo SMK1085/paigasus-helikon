@@ -1603,8 +1603,9 @@ fn classify_turn(
         // These names come from `src/translate/tools.rs` in this crate
         // (`SYNTHESIZED_TOOL_NAME`, `LEGACY_SYNTHESIZED_TOOL_NAME`). That
         // module is not public, so the test repeats the literals.
-        // Since SMA-960 the provider ends such a turn as `MalformedOutput`.
-        // This check is thus a regression guard.
+        // Since SMA-960 the provider ends a call to the first name as
+        // `MalformedOutput`. The check of that name is thus a regression
+        // guard. A call to the legacy name still arrives as a normal tool call.
         assert!(
             name != "paigasus_structured_output" && name != "__paigasus_structured_output__",
             "{label} round {round}: the model calls the structured-output placeholder `{name}`; \

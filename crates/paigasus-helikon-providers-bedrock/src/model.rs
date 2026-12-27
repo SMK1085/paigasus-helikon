@@ -835,6 +835,13 @@ mod tests {
         let t = typed_round_translator("us.anthropic.claude-sonnet-5-5", set_json_schema);
         let out = run_one_call(t, "memory");
         assert!(
+            out.iter().any(|event| matches!(
+                event,
+                ModelEvent::ToolCallDelta { name: Some(name), .. } if name == "memory"
+            )),
+            "{out:?}"
+        );
+        assert!(
             matches!(
                 out.last(),
                 Some(ModelEvent::Finish {
