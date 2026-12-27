@@ -19,7 +19,7 @@
 - Rule order at a `toolUse` start: violation already set, anchor rule, synthesized block, `forbid_tool_calls`, placeholder rule, real tool.
 - Each tracing macro has `target: "paigasus::bedrock::stream"`.
 - All comments and documents use short, active Simplified Technical English sentences.
-- Commit type `fix(providers-bedrock)`, `test(providers-bedrock)` or `docs(providers-bedrock)`, then `SMA-960 <lowercase verb>`. End each message with `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`. Use explicit paths with `git add`.
+- Commit type `fix(providers)`, `test(providers)` or `docs(providers)`, then `SMA-960 <lowercase verb>`. End each message with `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`. Use explicit paths with `git add`.
 - Do not move HEAD, switch branches, stash or push. If a commit fails on the 1Password signature, stop and report it.
 - Run each command in the foreground until it ends.
 
@@ -104,7 +104,7 @@ Expected: no warning.
 
 ```bash
 git add crates/paigasus-helikon-providers-bedrock/src/stream.rs
-git commit   # fix(providers-bedrock): SMA-960 end a placeholder tool call as malformed output
+git commit   # fix(providers): SMA-960 end a bedrock placeholder tool call as malformed output
 ```
 
 The commit body states the behavior change: a run that recovered through `unknown tool` now fails, and `native_tool_types(false)` or one generic tool prevents the placeholder.
@@ -148,7 +148,7 @@ Expected: PASS and no warning.
 
 ```bash
 git add crates/paigasus-helikon-providers-bedrock/src/model.rs crates/paigasus-helikon-providers-bedrock/tests/live.rs
-git commit   # test(providers-bedrock): SMA-960 pin the placeholder rule on real requests
+git commit   # test(providers): SMA-960 pin the bedrock placeholder rule on real requests
 ```
 
 ---
@@ -183,7 +183,7 @@ Expected: no error. The lint output shows `Linting: N files` with N above 0. `gr
 
 ```bash
 git add crates/paigasus-helikon-providers-bedrock/README.md docs/book/src/concepts/model-providers.md
-git commit   # docs(providers-bedrock): SMA-960 describe a placeholder call as malformed output
+git commit   # docs(providers): SMA-960 describe a bedrock placeholder call as malformed output
 ```
 
 ---
