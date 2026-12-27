@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "c1cafff30e60",
+  "strategy": "manual-commit",
+  "branch": "main",
+  "checkpoints_count": 24,
+  "files_touched": [
+    "scripts/check-msrv-sync-selftest.sh",
+    "scripts/check-msrv-sync.sh"
+  ],
+  "sessions": [
+    {
+      "metadata": "/c1/cafff30e60/0/metadata.json",
+      "transcript": "/c1/cafff30e60/0/full.jsonl",
+      "compact_transcript": "/c1/cafff30e60/0/transcript.jsonl",
+      "content_hash": "/c1/cafff30e60/0/content_hash.txt",
+      "prompt": "/c1/cafff30e60/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 174,
+    "cache_creation_tokens": 1098883,
+    "cache_read_tokens": 14357069,
+    "output_tokens": 44762,
+    "api_call_count": 81,
+    "subagent_tokens": {
+      "input_tokens": 30,
+      "cache_creation_tokens": 207911,
+      "cache_read_tokens": 2252053,
+      "output_tokens": 23124,
+      "api_call_count": 15
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 91,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 91,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01NEpv54db2Lub2eJre11sUW",
+  "agent_id": "a7bd6b557b09f629f",
+  "subagent_type": "general-purpose",
+  "task_description": "Adversarial review of PR 532",
+  "token_usage": {
+    "input_tokens": 30,
+    "cache_creation_tokens": 207911,
+    "cache_read_tokens": 2252053,
+    "output_tokens": 23124,
+    "api_call_count": 15
+  },
+  "started_at": "2026-12-25T15:00:48.706026+01:00",
+  "completed_at": "2026-12-25T15:12:26.769351+01:00"
+}
