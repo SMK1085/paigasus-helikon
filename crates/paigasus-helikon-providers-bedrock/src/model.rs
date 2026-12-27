@@ -55,8 +55,9 @@ fn additional_fields(p: &PreparedConverse) -> Option<Document> {
 /// The error keeps the flag that tells the fallback whether the service
 /// rejected a forced tool choice. Each call has its own probe, so the
 /// fallback send does not share the stale identity flag of the first send.
-/// The flag is for each send and describes the last identity of that send. The record of the rejected credential
-/// (`rejected`) is for the model handle, so all its sends share it.
+/// The flag is for each send and describes the last identity of that send.
+/// The record of the rejected credential (`rejected`) is for the model handle,
+/// so all its sends share it.
 fn send_converse_stream(
     client: &Client,
     rejected: &Arc<RejectedCredentials>,

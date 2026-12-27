@@ -851,3 +851,24 @@ async fn an_expired_static_key_after_a_stale_key_stays_other() {
 
     assert_static_key_is_other(&events, &http);
 }
+
+#[tokio::test]
+async fn a_new_valid_key_after_a_stale_key_stays_other() {
+    // The third attempt asks the source again. The cache does not take the
+    // rejected key a second time, so it gives the same valid identity.
+    let creds = Scripted::new(vec![
+        Some(marked("AKIDSTALE", Some(at(1)))),
+        Some(marked("AKIDNEW", Some(at(FAR_FUTURE_SECS)))),
+    ]);
+    let http = Switchable::new(expired_token);
+    let sdk = sdk_loader(creds, &http).load().await;
+    let model = model_from(&sdk).await;
+
+    let events = invoke_once(&model, hi()).await;
+
+    assert!(
+        matches!(events.as_slice(), [Err(ModelError::Other(e))] if e.to_string().contains("ExpiredTokenException")),
+        "{events:?}"
+    );
+    assert_eq!(sent_keys(&http), ["AKIDSTALE", "AKIDNEW", "AKIDNEW"]);
+}
