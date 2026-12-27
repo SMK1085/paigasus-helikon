@@ -181,7 +181,7 @@ A tool can declare a provider tool type for the `anthropic` provider. For Claude
 
 Only `memory_*` types use the typed entry. The provider sends `{"type": "memory_20250818", "name": "<tool name>"}`, with the extra fields from `with_params`. It removes `cache_control`. Only the first `anthropic` declaration of a tool counts. If it is not a `memory_*` type, the tool gets the generic schema. Other families also get the generic schema.
 
-With the typed memory tool and a `JsonSchema` response format, a Claude model on the native output path (for example Claude Sonnet 5.5) can write a note to its memory directory before it answers. The turn then ends with `FinishReason::ToolCalls` and has no JSON answer. This is model behavior. An agent loop runs the call and sends the next turn. The model can call a tool again before it answers. If you call `Model::invoke` directly, run each tool call and send the next turn until a turn has no tool call.
+With the typed memory tool and a `JsonSchema` response format, a Claude model on the native output path (for example Claude Sonnet 5.5) can write a note to its memory directory before it answers. The turn then ends with `FinishReason::ToolCalls` and has no JSON answer. This is model behavior. An agent loop runs the call and sends the next turn. The model can call a tool again before it answers. If you call `Model::invoke` directly, check the finish reason of each turn. On `FinishReason::Length`, `FinishReason::ContentFilter` or `FinishReason::MalformedOutput`, or if the stream has no `Finish` event, run no tool call and do not use the text as the answer. For the other finish reasons, if the turn has a tool call, run each tool call and send the next turn. If a turn with `FinishReason::Stop` has no tool call, the text is the answer. Treat any other turn with no tool call as an error.
 
 Set `native_tool_types(false)` to send the generic schema for every tool:
 
@@ -197,7 +197,7 @@ Without a tool round in the history, the provider sends the typed entries in `ad
 
 Bedrock needs a `toolConfig` with at least one tool when the history holds a tool call or a tool result. If the request then has only typed tools, the provider adds a placeholder tool to `toolConfig.tools`. The placeholder has the reserved name `paigasus_structured_output`. Its description tells the model to never call it.
 
-`ToolChoice::Required` after a tool round, with only typed tools, also allows a call to the placeholder. The agent answers such a call as an unknown tool.
+The model can call the placeholder in spite of its description, most likely with `ToolChoice::Required`. The turn then ends with `FinishReason::MalformedOutput`, and the stream gives no tool call for the placeholder. An agent run fails, and it does not run the other tool calls of that turn. To prevent the placeholder, set `native_tool_types(false)` or add at least one tool without a typed entry.
 
 With typed tools, a forced structured-output request does not allow parallel tool calls in that turn. The provider sends `disable_parallel_tool_use: true` for that request.
 

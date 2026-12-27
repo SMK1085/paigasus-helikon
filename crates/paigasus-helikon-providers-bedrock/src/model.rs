@@ -667,6 +667,200 @@ mod tests {
         eprintln!("[live] final output path: {:?}", model.policy.path());
     }
 
+    // ── SMA-960: the placeholder rule on real requests ────────────────────────
+
+    use aws_sdk_bedrockruntime::types as bedrock;
+    use paigasus_helikon_core::{ContentPart, FinishReason, Item, ResponseFormat};
+
+    /// Build the typed tool-result round of `model_id`, send it with a fake
+    /// send, and return the translator of the sent request.
+    ///
+    /// The request has the typed `memory` tool and a history with one `memory`
+    /// call. `set` changes the request before the build.
+    fn typed_round_translator(
+        model_id: &str,
+        set: impl FnOnce(&mut ModelRequest),
+    ) -> StreamTranslator {
+        use crate::translate::tools::SYNTHESIZED_TOOL_NAME;
+        use paigasus_helikon_core::{ProviderToolType, ToolDef};
+
+        let m = offline_model(model_id);
+        let mut req = ModelRequest::new();
+        req.tools = vec![
+            ToolDef::new("memory", "Memory", serde_json::json!({"type": "object"}))
+                .with_provider_types(vec![ProviderToolType::new("anthropic", "memory_20250818")]),
+        ];
+        req.messages = vec![
+            Item::UserMessage {
+                content: vec![ContentPart::Text {
+                    text: "Remember this.".to_owned(),
+                }],
+            },
+            Item::AssistantMessage {
+                content: vec![ContentPart::ToolUse {
+                    call_id: "tu_0".to_owned(),
+                    name: "memory".to_owned(),
+                    args: serde_json::json!({"command": "view", "path": "/memories"}),
+                }],
+                agent: None,
+            },
+            Item::ToolResult {
+                call_id: "tu_0".to_owned(),
+                content: vec![ContentPart::Text {
+                    text: "empty".to_owned(),
+                }],
+            },
+        ];
+        set(&mut req);
+
+        let first = build_request(&m.config, &req, m.policy.path()).expect("build request");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let sent = rt
+            .block_on(send_with_fallback(
+                &m.policy,
+                &m.config.model_id,
+                first,
+                |path| build_request(&m.config, &req, path),
+                |p| {
+                    let wire = crate::translate::to_wire_json(&p);
+                    let tools = wire["toolConfig"]["tools"].as_array().expect("tools");
+                    assert_eq!(tools.len(), 1, "{wire}");
+                    assert_eq!(tools[0]["toolSpec"]["name"], SYNTHESIZED_TOOL_NAME);
+                    async { Ok::<(), SendFailure>(()) }
+                },
+            ))
+            .expect("fake send");
+        let ((), translator) = translator_for(
+            sent,
+            req.model_settings.tool_choice.as_ref(),
+            m.config.family,
+        );
+        translator
+    }
+
+    /// Ask for structured output with a JSON schema.
+    fn set_json_schema(req: &mut ModelRequest) {
+        req.model_settings.response_format = Some(ResponseFormat::JsonSchema {
+            name: "Transaction".to_owned(),
+            schema: serde_json::json!({
+                "type": "object",
+                "properties": { "amount": { "type": "number" } },
+                "required": ["amount"]
+            }),
+            strict: false,
+        });
+    }
+
+    /// Drive `translator` through one complete call to `name` and the normal
+    /// end of a tool turn. No item may be an error.
+    fn run_one_call(mut translator: StreamTranslator, name: &str) -> Vec<ModelEvent> {
+        let start = bedrock::ToolUseBlockStart::builder()
+            .tool_use_id("tu_1")
+            .name(name)
+            .build()
+            .unwrap();
+        let events = [
+            bedrock::ConverseStreamOutput::ContentBlockStart(
+                bedrock::ContentBlockStartEvent::builder()
+                    .start(bedrock::ContentBlockStart::ToolUse(start))
+                    .content_block_index(0)
+                    .build()
+                    .unwrap(),
+            ),
+            bedrock::ConverseStreamOutput::ContentBlockDelta(
+                bedrock::ContentBlockDeltaEvent::builder()
+                    .delta(bedrock::ContentBlockDelta::ToolUse(
+                        bedrock::ToolUseBlockDelta::builder()
+                            .input("{}")
+                            .build()
+                            .unwrap(),
+                    ))
+                    .content_block_index(0)
+                    .build()
+                    .unwrap(),
+            ),
+            bedrock::ConverseStreamOutput::ContentBlockStop(
+                bedrock::ContentBlockStopEvent::builder()
+                    .content_block_index(0)
+                    .build()
+                    .unwrap(),
+            ),
+            bedrock::ConverseStreamOutput::MessageStop(
+                bedrock::MessageStopEvent::builder()
+                    .stop_reason(bedrock::StopReason::ToolUse)
+                    .build()
+                    .unwrap(),
+            ),
+        ];
+        let mut out = Vec::new();
+        for event in events {
+            out.extend(translator.consume(event));
+        }
+        out.extend(translator.finish());
+        out.into_iter()
+            .map(|r| r.expect("no stream error"))
+            .collect()
+    }
+
+    /// Assert that the run ends as a placeholder call and gives no tool call.
+    fn assert_placeholder_malformed(out: &[ModelEvent]) {
+        assert!(
+            !out.iter()
+                .any(|e| matches!(e, ModelEvent::ToolCallDelta { .. })),
+            "{out:?}"
+        );
+        assert!(
+            matches!(
+                out.last(),
+                Some(ModelEvent::Finish {
+                    reason: FinishReason::MalformedOutput(raw)
+                }) if raw == "tool_use of the placeholder 'paigasus_structured_output'"
+            ),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn placeholder_call_on_the_native_typed_request_is_malformed() {
+        let t = typed_round_translator("us.anthropic.claude-sonnet-5-5", set_json_schema);
+        let out = run_one_call(t, crate::translate::tools::SYNTHESIZED_TOOL_NAME);
+        assert_placeholder_malformed(&out);
+    }
+
+    #[test]
+    fn memory_call_on_the_native_typed_request_is_a_tool_call() {
+        let t = typed_round_translator("us.anthropic.claude-sonnet-5-5", set_json_schema);
+        let out = run_one_call(t, "memory");
+        assert!(
+            out.iter().any(|event| matches!(
+                event,
+                ModelEvent::ToolCallDelta { name: Some(name), .. } if name == "memory"
+            )),
+            "{out:?}"
+        );
+        assert!(
+            matches!(
+                out.last(),
+                Some(ModelEvent::Finish {
+                    reason: FinishReason::ToolCalls
+                })
+            ),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn placeholder_call_on_the_forced_typed_request_is_malformed() {
+        let t = typed_round_translator("us.anthropic.claude-sonnet-4-6", |req| {
+            req.model_settings.tool_choice = Some(ToolChoice::Required);
+        });
+        let out = run_one_call(t, crate::translate::tools::SYNTHESIZED_TOOL_NAME);
+        assert_placeholder_malformed(&out);
+    }
+
     // ── additional_fields ─────────────────────────────────────────────────────
 
     fn plain_prepared() -> crate::translate::PreparedConverse {
