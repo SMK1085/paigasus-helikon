@@ -21,7 +21,7 @@
 //! of the Anthropic provider's `map_error_type`. `map_sdk_http_error` and
 //! `map_stream_error` wrap it. They extract the code and status from the real
 //! [`SdkError`] variants. The `served_expired` input of `classify` tells it that
-//! the SDK sent refreshable cached credentials that were already expired. It
+//! the last request had refreshable cached credentials that were already expired. It
 //! changes only the two expired-token codes. `map_stream_error` also reads the
 //! `:exception-type` header of a stream exception frame when the payload has no
 //! code.

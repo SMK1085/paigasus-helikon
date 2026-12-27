@@ -798,3 +798,56 @@ async fn without_sdk_retries_the_second_call_is_refused() {
 
     assert_eq!(sent_keys(&http), ["AKIDSTALE"]);
 }
+
+// ── The last identity decides the result (SMA-955) ──────────────────────────
+
+/// A chain that gives an expired marked key first and a static key after it.
+fn stale_then_static(expiry: Option<SystemTime>) -> Scripted {
+    Scripted::new(vec![
+        Some(marked("AKIDSTALE", Some(at(1)))),
+        Some(Credentials::new(
+            "AKIDSTATIC",
+            "secret",
+            None,
+            expiry,
+            "static",
+        )),
+    ])
+}
+
+fn assert_static_key_is_other(events: &[Result<ModelEvent, ModelError>], http: &Switchable) {
+    assert!(
+        matches!(events, [Err(ModelError::Other(e))] if e.to_string().contains("ExpiredTokenException")),
+        "{events:?}"
+    );
+    assert_eq!(sent_keys(http), ["AKIDSTALE", "AKIDSTATIC", "AKIDSTATIC"]);
+}
+
+#[tokio::test]
+async fn a_static_key_after_a_stale_key_stays_other() {
+    // Static session keys usually have no expiry, so the default cache accepts
+    // them.
+    let http = Switchable::new(expired_token);
+    let sdk = sdk_loader(stale_then_static(None), &http).load().await;
+    let model = model_from(&sdk).await;
+
+    let events = invoke_once(&model, hi()).await;
+
+    assert_static_key_is_other(&events, &http);
+}
+
+#[tokio::test]
+async fn an_expired_static_key_after_a_stale_key_stays_other() {
+    // The default cache refuses an unmarked key with a past expiry. The lazy
+    // cache accepts it.
+    let http = Switchable::new(expired_token);
+    let sdk = sdk_loader(stale_then_static(Some(at(1))), &http)
+        .identity_cache(IdentityCache::lazy().build())
+        .load()
+        .await;
+    let model = model_from(&sdk).await;
+
+    let events = invoke_once(&model, hi()).await;
+
+    assert_static_key_is_other(&events, &http);
+}

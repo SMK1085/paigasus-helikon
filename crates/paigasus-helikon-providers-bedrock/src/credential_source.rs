@@ -4,9 +4,11 @@
 //! the credential source fails (static stability). Such an identity carries
 //! the `StaticStabilityEligible` marker. The signed request then fails with
 //! an expired-token error that looks like a rejected credential. The probe
-//! wraps the identity cache and sets a flag when it hands out an expired,
-//! marked identity. The caller reads the flag to tell a credential source
-//! outage from a real rejection.
+//! wraps the identity cache and keeps a flag. The flag tells whether the last
+//! identity that the probe handed out was expired and marked. The SDK resolves
+//! one identity for each attempt, so this is the identity of the last request.
+//! The caller reads the flag to tell a credential source outage from a real
+//! rejection.
 //!
 //! When the service rejects such an identity, the SDK calls `invalidate`. The
 //! probe then records the identity in [`RejectedCredentials`], which one model
@@ -112,8 +114,9 @@ impl StaleIdentityProbe {
         }
     }
 
-    /// Returns a handle to the flag. It is `true` after the cache served an
-    /// expired identity with the `StaticStabilityEligible` marker.
+    /// Returns a handle to the flag. It is `true` when the last identity that
+    /// the probe gave to the SDK was expired and had the
+    /// `StaticStabilityEligible` marker. An error does not change it.
     pub(crate) fn served_expired(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.served_expired)
     }
@@ -139,12 +142,14 @@ impl ResolveCachedIdentity for StaleIdentityProbe {
                 .resolve_cached_identity(resolver, runtime_components, config_bag)
                 .await;
             if let Ok(identity) = &result {
-                if let Some(expiry) = marked_expiry_in_the_past(identity, runtime_components) {
-                    if self.rejected.matches(identity, expiry) {
-                        return Err(RejectedCredentialsError.into());
-                    }
-                    self.served_expired.store(true, Ordering::SeqCst);
+                let stale_expiry = marked_expiry_in_the_past(identity, runtime_components);
+                if stale_expiry.is_some_and(|expiry| self.rejected.matches(identity, expiry)) {
+                    return Err(RejectedCredentialsError.into());
                 }
+                // A later attempt can get a different identity, so each one
+                // writes the flag.
+                self.served_expired
+                    .store(stale_expiry.is_some(), Ordering::SeqCst);
             }
             result
         })
@@ -373,16 +378,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_flag_stays_set() {
+    async fn a_later_identity_clears_the_flag() {
+        let later = [
+            ("unmarked and expired", identity(Some(secs(-1)), false)),
+            ("unmarked without an expiry", identity(None, false)),
+            ("marked and valid", identity(Some(secs(1)), true)),
+        ];
+        let rc = components(true);
+        for (case, second) in later {
+            // A new probe for each case, so that each one starts with a set flag.
+            let (cache, _) =
+                StubCache::shared(vec![Ok(identity(Some(secs(-1)), true)), Ok(second)]);
+            let probe = StaleIdentityProbe::new(cache, Arc::default());
+            let flag = probe.served_expired();
+            resolve(&probe, &rc).await.expect("first");
+            assert!(flag.load(Ordering::SeqCst), "{case}: after the first");
+            resolve(&probe, &rc).await.expect("second");
+            assert!(!flag.load(Ordering::SeqCst), "{case}: after the second");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_later_stale_identity_sets_the_flag() {
         let (cache, _) = StubCache::shared(vec![
+            Ok(identity(None, false)),
             Ok(identity(Some(secs(-1)), true)),
-            Ok(identity(Some(secs(1)), true)),
         ]);
         let probe = StaleIdentityProbe::new(cache, Arc::default());
+        let flag = probe.served_expired();
         let rc = components(true);
         resolve(&probe, &rc).await.expect("first");
+        assert!(!flag.load(Ordering::SeqCst));
         resolve(&probe, &rc).await.expect("second");
-        assert!(probe.served_expired().load(Ordering::SeqCst));
+        assert!(flag.load(Ordering::SeqCst));
     }
 
     // ── the record of a rejected credential (SMA-948) ────────────────────────
