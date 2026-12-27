@@ -25,11 +25,12 @@ The versions are those in `Cargo.lock`: `aws-runtime` 1.12.0,
    identity of the last request.
 2. The error of a send is the error of its last attempt.
 3. After `ExpiredToken*`, the SDK calls `invalidate`, and the next attempt asks
-   the credential source again. A custom provider can change its source here.
-4. The default `StaticStabilityCache` refuses a new identity whose expiry is in
-   the past. It accepts an unmarked identity without an expiry. Static session
-   keys usually have no expiry field. Thus the fault can occur with the default
-   cache.
+   the credential source again, unless a refresh backoff is active. A custom
+   provider can change its source here.
+4. The default `StaticStabilityCache` refuses an unmarked identity whose expiry
+   is in the past. It accepts a marked expired identity only on the initial
+   fetch. It accepts an unmarked identity without an expiry. Static session keys
+   usually have no expiry field. Thus the fault can occur with the default cache.
 5. `LazyCache` also accepts an unmarked identity whose expiry is in the past.
 6. When the probe or the inner cache returns an error, the SDK sends no request.
    The result is a `DispatchFailure`, and its mapping does not read the flag.
@@ -62,9 +63,9 @@ and the same source". The source can change, so that reason is not correct.
   `Other` when a send starts with it. The result would depend on an earlier
   attempt.
 - **C. Set the flag in `invalidate`.** The SDK gives `invalidate` the exact
-  rejected identity. But only newer behavior versions register the interceptor
-  that causes this call. A caller can supply an older client, which then loses
-  the SMA-947 detection.
+  rejected identity. If `invalidate` only sets the flag, the fault stays: the
+  stale key sets it, and nothing clears it for the static key. Thus C also needs
+  a store of `true` or `false`, and it has no advantage over A.
 
 ## Design
 
@@ -77,8 +78,8 @@ In `credential_source.rs`, `resolve_cached_identity` does this for `Ok(identity)
 
 An error from the inner cache does not change the flag (fact 6).
 
-Update the module doc, the doc of `served_expired()`, and the doc comment of
-`send_converse_stream` if its text becomes incorrect.
+Update the module docs of `credential_source.rs` and `error.rs`, the doc of
+`served_expired()`, and the doc comment of `send_converse_stream`.
 
 ### Behavior change outside the issue
 
@@ -93,15 +94,19 @@ Unit tests in `credential_source.rs`:
 
 - Replace `the_flag_stays_set`. After a marked expired identity, each of these
   clears the flag: unmarked and expired, unmarked without an expiry, marked and
-  valid.
-- An unmarked identity and then a marked expired identity sets the flag.
-- An inner error after a marked expired identity does not change the flag.
+  valid. Each case uses a new probe. It asserts `true` after the first identity
+  and `false` after the second. The case "marked and valid" also separates A
+  from B.
+- An unmarked identity and then a marked expired identity sets the flag. This is a
+  guard. It passes before the fix.
 
 Offline tests in `credential_refresh.rs`. In each, Bedrock rejects all requests:
 
 - Default cache: a marked expired key, then an unmarked key without an expiry.
-  The result is `Other` with `ExpiredTokenException`. The first request has the
-  marked key, and all later requests have the unmarked key.
+  The result is `Other` with `ExpiredTokenException`. `sent_keys` is exactly
+  the marked key one time, then the unmarked key two times. The marked key must
+  be expired on the initial fetch. A script with a valid key and an outage starts
+  the backoff, and the probe then refuses the second attempt.
 - Lazy cache: a marked expired key, then an unmarked expired key. The result is
   the same. This is the acceptance criterion of the issue.
 
@@ -110,6 +115,11 @@ Both offline tests must fail before the fix. All present tests other than
 
 ## Documentation
 
-The README and the mdBook say that static keys give `Other`. The fix makes this
-true for this case too, so they need no change. The crate gets a patch release
-from the `fix` commit.
+The README (`Expired token`), the mdBook (`model-providers.md`) and the
+`from_env` rustdoc say that expired refreshable credentials give `Transport`.
+Each gets one sentence: "The credentials of the last request of the SDK decide
+the result." The sentences about static keys are already correct.
+
+The crate `CHANGELOG.md` gets a manual entry under `[Unreleased]`, as for SMA-947
+and SMA-948. It has a "Fixed" text and an upgrade note for the two sequences that
+change from `Transport` to `Other`. The `fix` commit gives a patch release.
