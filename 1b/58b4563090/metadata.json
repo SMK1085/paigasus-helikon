@@ -1,0 +1,43 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "1b58b4563090",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-955-bedrock-a-custom-credential-chain-can-make",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-bedrock/src/credential_refresh.rs",
+    "crates/paigasus-helikon-providers-bedrock/src/credential_source.rs",
+    "crates/paigasus-helikon-providers-bedrock/src/error.rs",
+    "crates/paigasus-helikon-providers-bedrock/src/model.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/1b/58b4563090/0/metadata.json",
+      "transcript": "/1b/58b4563090/0/full.jsonl",
+      "compact_transcript": "/1b/58b4563090/0/transcript.jsonl",
+      "content_hash": "/1b/58b4563090/0/content_hash.txt",
+      "prompt": "/1b/58b4563090/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 4,
+    "cache_creation_tokens": 15664,
+    "cache_read_tokens": 447159,
+    "output_tokens": 3551,
+    "api_call_count": 2
+  },
+  "redaction": {
+    "replacements": 10,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 10,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
