@@ -480,7 +480,8 @@ fn translate_tool_choice(tc: &ToolChoice) -> ToolChoiceParam {
 ///   calls (SMA-562).
 ///   Its `ToolCallDelta` carries `name: None` when another item already named the same
 ///   non-blank `call_id` (SMA-617).
-///   The translator records the status of the item (SMA-957).
+///   The translator records the status of the item. It emits nothing here for
+///   a cut item. `response.completed` emits it and gives `Length` (SMA-957).
 /// - `response.completed` → any function call in `response.output` that has not
 ///   yet been emitted, then `Usage` + `Finish { Stop }`, or `Finish { ToolCalls }`
 ///   when `emitted_items` is non-empty (evaluated *after* that reconciliation
@@ -497,11 +498,12 @@ fn translate_tool_choice(tc: &ToolChoice) -> ToolChoiceParam {
 ///   turn's tool calls. Each logs one WARN with the status. See
 ///   `completed_finish`.
 ///
-///   With status `completed`, an emitted call whose item is `incomplete` or
+///   With status `completed`, a call whose item is `incomplete` or
 ///   `in_progress` also gives `Finish { Length }` and one WARN (SMA-957). The
 ///   status of an item comes from `output_item.done` and from
 ///   `response.output`. A later `completed` status can clear it. See
-///   `cut_emitted`.
+///   `cut_emitted`. A cut call that was never emitted gets its `ToolCallDelta`
+///   here. See `emit_dropped_cuts`.
 ///
 ///   Before `Usage`, `response.completed` and `response.incomplete` give one
 ///   `ProviderData` with the layout of the response, when the response has a
@@ -550,9 +552,11 @@ pub(crate) struct ResponsesTranslator {
     /// item's arguments already reach the consumer?" is a per-item question.
     /// It is also what `response.completed`'s `has_tool_calls` reads. Every
     /// insertion is paired, in the same branch, with the `ToolCallDelta` for
-    /// that item, and every emitted `ToolCallDelta` inserts its item, so
-    /// `!emitted_items.is_empty()` is exactly "a `ToolCallDelta` was
-    /// emitted".
+    /// that item, and every emitted `ToolCallDelta` inserts its item. One
+    /// delta is an exception: the delta of a dropped cut call with no `id`
+    /// has no entry here (SMA-957). Such a turn gives `Length` when the status
+    /// is `completed`, and no other status reads this set. So
+    /// `!emitted_items.is_empty()` is a correct `has_tool_calls`.
     ///
     /// Every emission site checks this set before it asks
     /// [`Self::claim_name`] for a name — the `output_item.added` flush by
@@ -580,8 +584,10 @@ pub(crate) struct ResponsesTranslator {
     /// and the `response.completed` sweep) also registers into this map — except
     /// when the item's `status` is anything other than absent or `Completed`
     /// (i.e. `InProgress` or `Incomplete`), which the helper checks and
-    /// returns `None` for *before* registering. So this map is not guaranteed to
-    /// hold every function call in `response.output`, and `response.completed`'s
+    /// returns `None` for *before* registering. `emit_dropped_cuts` registers
+    /// such an item later, at `response.completed`, when it emits its delta. So
+    /// this map is not guaranteed to hold every function call in
+    /// `response.output`, and `response.completed`'s
     /// `has_tool_calls` reads `emitted_items` instead, evaluated after that sweep;
     /// the `response.incomplete` arm does not read this map: since SMA-880 it
     /// resolves its finish reason from `incomplete_details.reason` alone.
@@ -595,6 +601,7 @@ pub(crate) struct ResponsesTranslator {
     /// Since SMA-562 a buffer may instead be *discarded* by
     /// `emit_call_if_unseen`, which prefers the complete `arguments` string the
     /// terminal item carries; the buffer wins only when that string is empty.
+    /// `emit_dropped_cuts` applies the same rule to a cut item.
     /// Buffers still unresolved at a terminal event or at the end of the stream
     /// are logged once by `warn_unresolved_pending` and dropped.
     pending_args: HashMap<String, String>,
@@ -622,7 +629,8 @@ pub(crate) struct ResponsesTranslator {
     /// The layout of the response. `None` gives no `ProviderData` event.
     capture: Option<Capture>,
     /// The end status of each `function_call` item that had a status, in
-    /// arrival order (SMA-957). `cut_emitted` reads it at the terminal event.
+    /// arrival order (SMA-957). `cut_emitted` and then `emit_dropped_cuts`
+    /// read it at `response.completed`.
     call_ends: Vec<CallEnd>,
 }
 
@@ -631,7 +639,16 @@ pub(crate) struct ResponsesTranslator {
 struct CallEnd {
     id: Option<String>,
     call_id: String,
+    name: String,
+    arguments: String,
     status: OutputStatus,
+}
+
+/// The identity that groups the records of one dropped cut call.
+#[derive(PartialEq)]
+enum DroppedKey<'a> {
+    CallId(&'a str),
+    ItemId(&'a str),
 }
 
 /// The wire name of a status that says the item is cut. `None` for `Completed`.
@@ -814,9 +831,8 @@ impl ResponsesTranslator {
 
     /// The wire name of the status of each emitted item that is cut (SMA-957).
     ///
-    /// A record matches an item by its `id`. A record with no `id`, or with an
-    /// `id` that was never registered, matches by `call_id`. The last record
-    /// with an effect counts. A `Completed` record that matches by `call_id`
+    /// `match_call_end` gives the match rule. The last record with an effect
+    /// counts. A `Completed` record that matches by `call_id`
     /// clears a cut only if one emitted item has that non-blank `call_id`.
     fn cut_emitted(&self) -> Vec<&'static str> {
         self.emitted_items
@@ -837,12 +853,7 @@ impl ResponsesTranslator {
                 == 1;
         let mut cut = None;
         for end in &self.call_ends {
-            let exact = end.id.as_deref() == Some(item_id);
-            let by_call = end.call_id == *call_id
-                && end
-                    .id
-                    .as_ref()
-                    .is_none_or(|id| !self.item_to_call.contains_key(id));
+            let (exact, by_call) = self.match_call_end(end, item_id, call_id);
             match cut_status_name(end.status) {
                 Some(name) if exact || by_call => cut = Some(name),
                 None if exact || (by_call && call_id_is_unique) => cut = None,
@@ -850,6 +861,107 @@ impl ResponsesTranslator {
             }
         }
         cut
+    }
+
+    /// How `end` matches the item `item_id` with `call_id`: `(exact,
+    /// by_call)`.
+    ///
+    /// A record matches an item by its `id`. A record with no `id`, or with an
+    /// `id` that was never registered, matches by `call_id`.
+    fn match_call_end(&self, end: &CallEnd, item_id: &str, call_id: &str) -> (bool, bool) {
+        let exact = end.id.as_deref() == Some(item_id);
+        let by_call = end.call_id == call_id
+            && end
+                .id
+                .as_ref()
+                .is_none_or(|id| !self.item_to_call.contains_key(id));
+        (exact, by_call)
+    }
+
+    /// Emit each cut call that was never emitted (SMA-957). Returns the
+    /// deltas, and one wire name for each dropped cut call.
+    ///
+    /// A record is dropped when it has a cut status and matches no emitted
+    /// item. The records of one non-blank `call_id` are one call. The records
+    /// with a blank `call_id` are one call for each `id`. The last record of a
+    /// call gives the status, name and arguments. A call whose `call_id` an
+    /// emitted item has gets no delta, but it still counts.
+    ///
+    /// This takes `call_ends` and changes `emitted_items`. Call `cut_emitted`
+    /// first.
+    fn emit_dropped_cuts(&mut self) -> (Vec<ModelEvent>, Vec<&'static str>) {
+        let ends = std::mem::take(&mut self.call_ends);
+        // Find all the calls before the first emission changes `emitted_items`.
+        let mut calls: Vec<(Option<DroppedKey<'_>>, &CallEnd, &'static str)> = Vec::new();
+        for end in &ends {
+            let Some(status) = cut_status_name(end.status) else {
+                continue;
+            };
+            let emitted = self.emitted_items.iter().any(|item_id| {
+                self.item_to_call.get(item_id).is_some_and(|(call_id, _)| {
+                    let (exact, by_call) = self.match_call_end(end, item_id, call_id);
+                    exact || by_call
+                })
+            });
+            if emitted {
+                continue;
+            }
+            let key = if end.call_id.is_empty() {
+                end.id.as_deref().map(DroppedKey::ItemId)
+            } else {
+                Some(DroppedKey::CallId(&end.call_id))
+            };
+            match calls
+                .iter_mut()
+                .find(|(other, ..)| key.is_some() && *other == key)
+            {
+                Some(call) => *call = (key, end, status),
+                None => calls.push((key, end, status)),
+            }
+        }
+
+        let emitted_call_ids: HashSet<String> = self
+            .emitted_items
+            .iter()
+            .filter_map(|id| self.item_to_call.get(id))
+            .map(|(call_id, _)| call_id.clone())
+            .filter(|call_id| !call_id.is_empty())
+            .collect();
+
+        let mut deltas = Vec::new();
+        let mut cuts = Vec::new();
+        for (_, end, status) in calls {
+            cuts.push(status);
+            if emitted_call_ids.contains(&end.call_id) {
+                continue;
+            }
+            let buffered = end
+                .id
+                .as_ref()
+                .and_then(|id| self.pending_args.remove(id))
+                .unwrap_or_default();
+            let args_delta = if end.arguments.is_empty() {
+                buffered
+            } else {
+                end.arguments.clone()
+            };
+            // The item id is for the alias WARN only. That WARN cannot occur
+            // here, because no emitted item has this `call_id`.
+            let item_id = end.id.as_deref().unwrap_or_default();
+            let name = self.claim_name(item_id, &end.call_id, &end.name);
+            if let Some(id) = &end.id {
+                self.item_to_call
+                    .entry(id.clone())
+                    .or_insert_with(|| (end.call_id.clone(), end.name.clone()));
+                self.emitted_items.insert(id.clone());
+            }
+            deltas.push(ModelEvent::ToolCallDelta {
+                call_id: end.call_id.clone(),
+                name,
+                args_delta,
+            });
+        }
+        (deltas, cuts)
     }
 
     /// Create a fresh translator for a new streaming response.
@@ -1001,9 +1113,9 @@ impl ResponsesTranslator {
     ///   not `#[non_exhaustive]`, so `InProgress` is a real, reachable
     ///   variant: a `response.completed` sweep item can carry
     ///   `"status":"in_progress"` with truncated `arguments`, and emitting
-    ///   that would fail the whole turn in `ModelTurnAccumulator::finish`
-    ///   exactly like an `Incomplete` item would, rather than dropping one
-    ///   call. Checked before *this method* registers into `item_to_call`,
+    ///   that here would fail the whole turn in `ModelTurnAccumulator::finish`,
+    ///   exactly like an `Incomplete` item would, before a later `completed`
+    ///   entry can replace the arguments. Checked before *this method* registers into `item_to_call`,
     ///   so this method itself never causes a non-complete item to make
     ///   `has_tool_calls` true while emitting nothing. It does not follow
     ///   that such an item can never reach that state overall: `item_to_call`
@@ -1016,7 +1128,9 @@ impl ResponsesTranslator {
     /// - a call already emitted, per `emitted_items`.
     ///
     /// It also records the explicit status of each `function_call` item in
-    /// `call_ends`, also for an item that it does not emit (SMA-957).
+    /// `call_ends`, also for an item that it does not emit (SMA-957). For a
+    /// cut item, `output_item.done` emits nothing here. `response.completed`
+    /// emits it through `emit_dropped_cuts` and gives `Length`.
     ///
     /// Emits no `Usage`, so SMA-522's ordering invariant is untouched.
     fn emit_call_if_unseen(&mut self, item: &OutputItem) -> Option<ModelEvent> {
@@ -1029,6 +1143,8 @@ impl ResponsesTranslator {
             self.call_ends.push(CallEnd {
                 id: fc.id.clone(),
                 call_id: fc.call_id.clone(),
+                name: fc.name.clone(),
+                arguments: fc.arguments.clone(),
                 status,
             });
         }
@@ -1450,10 +1566,11 @@ impl ResponsesTranslator {
             // (`ResponseOutputItemAdded`, which must register every item with
             // an `id` so the delta path has a correlator to look up), so it
             // can be non-empty for an item that was never, and will never be,
-            // emitted (skipped as `Incomplete`, or simply absent from
-            // `response.output`). `emitted_items` has no such writer: every
+            // emitted (for example it is absent from `response.output`). `emitted_items` has no such writer: every
             // insertion into it is paired, in the same branch, with a
-            // `ToolCallDelta` for that item. Reading it after the sweep
+            // `ToolCallDelta` for that item. The delta of a dropped cut call
+            // with no `id` has no entry, and the cut then sets the reason
+            // (see the `emitted_items` doc). Reading it after the sweep
             // is not the alternative spec §4.5 rejects (gating on
             // `emitted_items` INSTEAD OF reconciling, which would silently
             // drop a call the API described) — by this point reconciliation
@@ -1466,6 +1583,13 @@ impl ResponsesTranslator {
                     .iter()
                     .filter_map(|item| self.emit_call_if_unseen(item))
                     .collect();
+                // The order is fixed. `emit_dropped_cuts` changes
+                // `emitted_items`, and a `completed` record with no `id` could
+                // then clear a cut. So `cut_emitted` comes first.
+                let mut cuts = self.cut_emitted();
+                let (dropped, dropped_cuts) = self.emit_dropped_cuts();
+                out.extend(dropped);
+                cuts.extend(dropped_cuts);
                 self.warn_unresolved_pending();
                 // Resolve AFTER the sweep: a call that only the sweep emits
                 // must count towards `has_tool_calls` (SMA-562).
@@ -1476,12 +1600,9 @@ impl ResponsesTranslator {
                     .map(|d| d.reason.as_str());
                 let mut finish =
                     completed_finish(&e.response.status, reason, !self.emitted_items.is_empty());
-                if matches!(e.response.status, Status::Completed) {
-                    let cuts = self.cut_emitted();
-                    if !cuts.is_empty() {
-                        warn_cut_calls(&cuts);
-                        finish = FinishReason::Length;
-                    }
+                if matches!(e.response.status, Status::Completed) && !cuts.is_empty() {
+                    warn_cut_calls(&cuts);
+                    finish = FinishReason::Length;
                 }
                 out.extend(self.layout_event());
                 out.extend(terminal_events(e.response.usage, finish));
@@ -1582,7 +1703,7 @@ fn incomplete_finish(reason: Option<&str>, status: &Status) -> FinishReason {
 /// caller passes `!emitted_items.is_empty()`, evaluated after the
 /// `response.output` sweep. It does not read `item_to_call`: that map can
 /// hold a call that `output_item.added` registered but that was never
-/// emitted (for example an item later found to be `Incomplete`), so only
+/// emitted (for example a call that `response.output` omits), so
 /// `emitted_items` tracks what was emitted (SMA-562).
 ///
 /// Every other status says the response did not end normally, so the
@@ -1592,8 +1713,9 @@ fn incomplete_finish(reason: Option<&str>, status: &Status) -> FinishReason {
 /// `in_progress` give `Length`. Core refuses tool calls under both, and the
 /// result never depends on `has_tool_calls`.
 ///
-/// This function sees the response status only. The caller replaces
-/// `ToolCalls` with `Length` when a tool call item is cut (SMA-957).
+/// This function sees the response status only. When the status is
+/// `completed` and a tool call item is cut, the caller replaces the reason
+/// with `Length` (SMA-957).
 fn completed_finish(status: &Status, reason: Option<&str>, has_tool_calls: bool) -> FinishReason {
     let wire = match status {
         Status::Completed if has_tool_calls => return FinishReason::ToolCalls,
@@ -1671,30 +1793,13 @@ mod tests {
         ResponseStreamEvent::ResponseOutputItemAdded(ResponseOutputItemAddedEvent {
             sequence_number: 1,
             output_index: 0,
-            item: OutputItem::FunctionCall(FunctionToolCall {
-                arguments: String::new(),
-                call_id: call_id.to_owned(),
-                namespace: None,
-                name: name.to_owned(),
-                id: Some(item_id.to_owned()),
-                status: None,
-                caller: None,
-                r#async: None,
-            }),
+            item: named_item(name, Some(item_id), call_id, None, ""),
         })
     }
 
     fn function_item(item_id: &str, call_id: &str, name: &str, arguments: &str) -> OutputItem {
-        OutputItem::FunctionCall(FunctionToolCall {
-            arguments: arguments.to_owned(),
-            call_id: call_id.to_owned(),
-            namespace: None,
-            name: name.to_owned(),
-            id: Some(item_id.to_owned()),
-            status: Some(OutputStatus::Completed),
-            caller: None,
-            r#async: None,
-        })
+        let status = Some(OutputStatus::Completed);
+        named_item(name, Some(item_id), call_id, status, arguments)
     }
 
     fn done_event(
@@ -2029,8 +2134,8 @@ mod tests {
     /// SMA-945: a call that only `response.output` holds is still emitted
     /// by the sweep (SMA-562), and the odd status then gives `Length`. The
     /// item has `"status":"completed"` whatever the response status:
-    /// `emit_call_if_unseen` skips an item with any other status, and the
-    /// row would then test nothing.
+    /// `emit_call_if_unseen` does not emit an item with any other status, and
+    /// the row would then not test the sweep.
     #[test]
     fn completed_with_odd_status_sweeps_the_call_and_gives_length() {
         let output = r#"[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"get_weather","arguments":"{\"city\":\"Berlin\"}","status":"completed"}]"#;
@@ -2322,9 +2427,10 @@ mod tests {
     }
 
     /// A truncated turn can carry `status: "incomplete"` with partial,
-    /// unparseable `arguments`. Emitting it would make
-    /// `ModelTurnAccumulator::finish` fail the ENTIRE turn on a serde_json
-    /// error, which is strictly worse than today's silent drop. See spec §4.3.
+    /// unparseable `arguments`. `output_item.done` emits nothing for it,
+    /// because a later `completed` entry can replace the arguments. If no
+    /// entry does, `response.completed` emits the call and gives `Length`
+    /// (SMA-957).
     #[test]
     fn incomplete_status_item_is_not_emitted() {
         let mut t = ResponsesTranslator::new();
@@ -2354,9 +2460,8 @@ mod tests {
         );
         assert!(
             t.item_to_call.is_empty(),
-            "an Incomplete item is never registered into item_to_call, so \
-             later deltas for it cannot be emitted; emitted_items, not \
-             item_to_call, tracks what was emitted"
+            "`output_item.done` must not register an Incomplete item into \
+             item_to_call"
         );
     }
 
@@ -2591,23 +2696,11 @@ mod tests {
         assert_eq!(a_args, "{\"city\":\"Rome\"}");
     }
 
-    /// §4.3 on the terminal path: an incomplete item in `response.output` must
-    /// not be emitted, because its `arguments` may be truncated JSON.
-    ///
-    /// Drives `output_item.added` for the same item id before the incomplete
-    /// `completed` — the realistic stream shape (an item is always added
-    /// before it terminates), and the shape the Task 2 review used to break
-    /// the pre-fix code: `added` registers `fc_1` into `item_to_call`
-    /// unconditionally (it must, so the delta path has a correlator), so a
-    /// `has_tool_calls` check reading `item_to_call` would see a non-empty
-    /// map and wrongly report `ToolCalls` even though nothing was ever
-    /// emitted. Asserting only "no delta" would pass even under that defect
-    /// — the same mutation-blind gap Task 1's review caught. `emitted_items`,
-    /// not `item_to_call`, is what must stay empty: it is only ever
-    /// populated in the same step as the `ToolCallDelta` that delivers a
-    /// call's arguments, so it correctly reflects that nothing was emitted.
+    /// SMA-957: an `incomplete` entry of `response.output` gives its
+    /// `ToolCallDelta` and `Length`, so the loop refuses the call. This
+    /// replaces SMA-562 spec §4.3 for the terminal event.
     #[test]
-    fn completed_skips_incomplete_output_item() {
+    fn completed_emits_and_refuses_incomplete_output_item() {
         let mut t = ResponsesTranslator::new();
 
         assert!(t
@@ -2623,38 +2716,24 @@ mod tests {
             .unwrap();
 
         assert!(
-            !evs.iter()
-                .any(|e| matches!(e, ModelEvent::ToolCallDelta { .. })),
-            "an incomplete item must not be emitted; got {evs:?}"
-        );
-        assert!(
             matches!(
-                evs.last(),
-                Some(ModelEvent::Finish {
-                    reason: FinishReason::Stop
-                })
+                evs.as_slice(),
+                [
+                    ModelEvent::ToolCallDelta { call_id, .. },
+                    ModelEvent::Usage { .. },
+                    ModelEvent::Finish {
+                        reason: FinishReason::Length
+                    }
+                ] if call_id == "call_1"
             ),
-            "an incomplete-only turn must report Stop, not ToolCalls, even though a prior \
-             `added` event already registered the item into item_to_call; got {evs:?}"
-        );
-        assert!(
-            t.emitted_items.is_empty() && t.named_calls.is_empty(),
-            "an incomplete item must never be marked as emitted"
+            "got {evs:?}"
         );
     }
 
-    /// Final-review fix: `OutputStatus` is NOT `#[non_exhaustive]`, and the
-    /// guard in `emit_call_if_unseen` used to be a blacklist
-    /// (`matches!(fc.status, Some(OutputStatus::Incomplete))`), which left
-    /// `InProgress` unguarded. A `response.completed` sweep item can carry
-    /// `"status":"in_progress"` with truncated `arguments` (e.g. an item
-    /// still streaming when the server decided the turn was done); emitting
-    /// that would produce unparseable JSON and fail `build_items` for the
-    /// WHOLE turn — exactly the failure mode the guard exists to prevent.
-    /// The guard is now a whitelist (`None | Some(Completed)`), so this must
-    /// be skipped exactly like an `Incomplete` item is.
+    /// SMA-957: `OutputStatus` has a second cut value. An `in_progress` entry
+    /// of `response.output` gives its `ToolCallDelta` and `Length`.
     #[test]
-    fn completed_skips_in_progress_output_item() {
+    fn completed_emits_and_refuses_in_progress_output_item() {
         let mut t = ResponsesTranslator::new();
 
         assert!(t
@@ -2670,22 +2749,17 @@ mod tests {
             .unwrap();
 
         assert!(
-            !evs.iter()
-                .any(|e| matches!(e, ModelEvent::ToolCallDelta { .. })),
-            "an in-progress item must not be emitted; got {evs:?}"
-        );
-        assert!(
             matches!(
-                evs.last(),
-                Some(ModelEvent::Finish {
-                    reason: FinishReason::Stop
-                })
+                evs.as_slice(),
+                [
+                    ModelEvent::ToolCallDelta { call_id, .. },
+                    ModelEvent::Usage { .. },
+                    ModelEvent::Finish {
+                        reason: FinishReason::Length
+                    }
+                ] if call_id == "call_1"
             ),
-            "an in-progress-only turn must report Stop, not ToolCalls; got {evs:?}"
-        );
-        assert!(
-            t.emitted_items.is_empty() && t.named_calls.is_empty(),
-            "an in-progress item must never be marked as emitted"
+            "got {evs:?}"
         );
     }
 
@@ -5115,8 +5189,9 @@ mod tests {
         ]
     }
 
-    /// A `get_weather` function call item.
-    fn item_with(
+    /// A function call item.
+    fn named_item(
+        name: &str,
         id: Option<&str>,
         call_id: &str,
         status: Option<OutputStatus>,
@@ -5126,12 +5201,22 @@ mod tests {
             arguments: arguments.to_owned(),
             call_id: call_id.to_owned(),
             namespace: None,
-            name: "get_weather".to_owned(),
+            name: name.to_owned(),
             id: id.map(str::to_owned),
             status,
             caller: None,
             r#async: None,
         })
+    }
+
+    /// A `get_weather` function call item.
+    fn item_with(
+        id: Option<&str>,
+        call_id: &str,
+        status: Option<OutputStatus>,
+        arguments: &str,
+    ) -> OutputItem {
+        named_item("get_weather", id, call_id, status, arguments)
     }
 
     fn done_with(item: OutputItem) -> ResponseStreamEvent {
@@ -5471,5 +5556,246 @@ mod tests {
             .unwrap();
         t.consume(completed_event("[]")).unwrap();
         assert!(cut_call_warns().is_empty(), "got {:?}", cut_call_warns());
+    }
+
+    const CUT_ARGS: &str = r#"{"cit"#;
+
+    fn is_cut_delta(event: &ModelEvent) -> bool {
+        matches!(
+            event,
+            ModelEvent::ToolCallDelta { call_id, name, args_delta }
+                if call_id == "call_1"
+                    && name.as_deref() == Some("get_weather")
+                    && args_delta == CUT_ARGS
+        )
+    }
+
+    /// The `call_id` and the name of each `ToolCallDelta`.
+    fn tool_deltas(evs: &[ModelEvent]) -> Vec<(&str, Option<&str>)> {
+        evs.iter()
+            .filter_map(|e| match e {
+                ModelEvent::ToolCallDelta { call_id, name, .. } => {
+                    Some((call_id.as_str(), name.as_deref()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// SMA-957: a cut call that streamed nothing is emitted once, and the turn
+    /// gives `Length`.
+    #[test]
+    fn dropped_cut_call_is_emitted_and_refused() {
+        let mut bad: Vec<String> = Vec::new();
+        for (cut, wire) in cut_statuses() {
+            let entry = |id| item_with(id, "call_1", Some(cut), CUT_ARGS);
+            // (row, has a cut `done`, `response.output`)
+            let rows = [
+                ("done cut, output []", true, vec![]),
+                ("output only", false, vec![entry(Some("fc_1"))]),
+                ("done and output", true, vec![entry(Some("fc_1"))]),
+                ("output with no id", false, vec![entry(None)]),
+            ];
+            for (row, has_done, output) in rows {
+                let mut t = ResponsesTranslator::new();
+                if has_done {
+                    let done = t.consume(done_with(entry(Some("fc_1")))).unwrap();
+                    assert!(done.is_empty(), "{wire}, {row}: got {done:?}");
+                }
+                let evs = t.consume(completed_event(&output_json(&output))).unwrap();
+                if !matches!(
+                    evs.as_slice(),
+                    [
+                        delta,
+                        ModelEvent::Usage { .. },
+                        ModelEvent::Finish {
+                            reason: FinishReason::Length
+                        }
+                    ] if is_cut_delta(delta)
+                ) {
+                    bad.push(format!("{wire}, {row}: got {evs:?}"));
+                }
+            }
+        }
+        assert_rows(&bad);
+    }
+
+    #[test]
+    fn dropped_cut_call_refuses_a_complete_parallel_call() {
+        let mut t = ResponsesTranslator::new();
+        let mut evs = t
+            .consume(done_with(item_with(
+                Some("fc_2"),
+                "call_2",
+                Some(OutputStatus::Completed),
+                ARGS,
+            )))
+            .unwrap();
+        t.consume(done_with(item_with(
+            Some("fc_1"),
+            "call_1",
+            Some(OutputStatus::Incomplete),
+            CUT_ARGS,
+        )))
+        .unwrap();
+        evs.extend(t.consume(completed_event("[]")).unwrap());
+        assert_eq!(
+            tool_deltas(&evs),
+            [
+                ("call_2", Some("get_weather")),
+                ("call_1", Some("get_weather"))
+            ],
+            "got {evs:?}"
+        );
+        assert!(finish_is(&evs, FinishReason::Length), "got {evs:?}");
+    }
+
+    /// A `completed` entry with no `id` does not emit the call.
+    #[test]
+    fn completed_entry_without_id_does_not_clear_a_dropped_cut() {
+        let mut t = ResponsesTranslator::new();
+        t.consume(done_with(item_with(
+            Some("fc_1"),
+            "call_1",
+            Some(OutputStatus::Incomplete),
+            CUT_ARGS,
+        )))
+        .unwrap();
+        let output = output_json(&[item_with(
+            None,
+            "call_1",
+            Some(OutputStatus::Completed),
+            ARGS,
+        )]);
+        let evs = t.consume(completed_event(&output)).unwrap();
+        assert_eq!(
+            tool_deltas(&evs),
+            [("call_1", Some("get_weather"))],
+            "got {evs:?}"
+        );
+        assert!(finish_is(&evs, FinishReason::Length), "got {evs:?}");
+    }
+
+    /// A blank `call_id` is not an identity.
+    #[test]
+    fn blank_call_ids_of_dropped_cuts_are_not_merged() {
+        let mut t = ResponsesTranslator::new();
+        for id in ["fc_1", "fc_2"] {
+            t.consume(done_with(item_with(
+                Some(id),
+                "",
+                Some(OutputStatus::Incomplete),
+                CUT_ARGS,
+            )))
+            .unwrap();
+        }
+        let evs = t.consume(completed_event("[]")).unwrap();
+        assert_eq!(
+            tool_deltas(&evs),
+            [("", Some("get_weather")), ("", Some("get_weather"))],
+            "got {evs:?}"
+        );
+        assert!(finish_is(&evs, FinishReason::Length), "got {evs:?}");
+    }
+
+    #[test]
+    fn dropped_cut_call_uses_the_buffered_deltas() {
+        crate::test_tracing::start();
+        let mut t = ResponsesTranslator::new();
+        t.consume(delta_event("fc_1", CUT_ARGS)).unwrap();
+        t.consume(done_with(item_with(
+            Some("fc_1"),
+            "call_1",
+            Some(OutputStatus::Incomplete),
+            "",
+        )))
+        .unwrap();
+        let evs = t.consume(completed_event("[]")).unwrap();
+        assert!(evs.first().is_some_and(is_cut_delta), "got {evs:?}");
+        assert!(finish_is(&evs, FinishReason::Length), "got {evs:?}");
+        let warns = orphan_warns();
+        assert_eq!(warns.len(), 1, "got {warns:?}");
+        assert!(warns[0].1.contains("did not complete"), "got {warns:?}");
+    }
+
+    /// An emitted item already has the `call_id`, so the alias adds no delta.
+    #[test]
+    fn cut_registered_alias_of_an_emitted_call_adds_no_delta() {
+        let mut t = ResponsesTranslator::new();
+        stream_call(&mut t, "fc_1", "call_1");
+        t.consume(added_event("fc_2", "call_1", "get_weather"))
+            .unwrap();
+        t.consume(done_with(item_with(
+            Some("fc_2"),
+            "call_1",
+            Some(OutputStatus::Incomplete),
+            CUT_ARGS,
+        )))
+        .unwrap();
+        let evs = t.consume(completed_event("[]")).unwrap();
+        assert!(!has_tool_delta(&evs), "got {evs:?}");
+        assert!(finish_is(&evs, FinishReason::Length), "got {evs:?}");
+    }
+
+    /// A response status other than `completed` keeps its own reason.
+    #[test]
+    fn dropped_cut_call_keeps_the_reason_of_an_odd_status() {
+        crate::test_tracing::start();
+        let mut t = ResponsesTranslator::new();
+        t.consume(done_with(item_with(
+            Some("fc_1"),
+            "call_1",
+            Some(OutputStatus::Incomplete),
+            CUT_ARGS,
+        )))
+        .unwrap();
+        let raw = r#"{"type":"response.completed","sequence_number":9,"response":{"id":"resp_test","object":"response","created_at":1787416935,"model":"gpt-4o-mini","status":"incomplete","incomplete_details":{"reason":"content_filter"},"output":[],"usage":{"input_tokens":57,"input_tokens_details":{"cached_tokens":0},"output_tokens":2,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":59}}}"#;
+        let evs = t.consume(event_from_json(raw)).unwrap();
+        assert_eq!(
+            tool_deltas(&evs),
+            [("call_1", Some("get_weather"))],
+            "got {evs:?}"
+        );
+        assert!(finish_is(&evs, FinishReason::ContentFilter), "got {evs:?}");
+        assert!(cut_call_warns().is_empty(), "got {:?}", cut_call_warns());
+    }
+
+    /// Two blank `call_id`s are not one call, so an entry with no `id` clears
+    /// no cut.
+    #[test]
+    fn blank_call_id_is_not_cleared_without_an_id() {
+        let mut t = ResponsesTranslator::new();
+        stream_call(&mut t, "fc_1", "");
+        t.consume(done_with(item_with(
+            Some("fc_1"),
+            "",
+            Some(OutputStatus::Incomplete),
+            ARGS,
+        )))
+        .unwrap();
+        let output = output_json(&[item_with(None, "", Some(OutputStatus::Completed), ARGS)]);
+        let evs = t.consume(completed_event(&output)).unwrap();
+        assert!(finish_is(&evs, FinishReason::Length), "got {evs:?}");
+    }
+
+    #[test]
+    fn cut_calls_warn_lists_count_and_distinct_statuses() {
+        crate::test_tracing::start();
+        let mut t = ResponsesTranslator::new();
+        stream_call(&mut t, "fc_1", "call_1");
+        stream_call(&mut t, "fc_2", "call_2");
+        for (id, call_id, status) in [
+            ("fc_1", "call_1", OutputStatus::Incomplete),
+            ("fc_2", "call_2", OutputStatus::InProgress),
+        ] {
+            t.consume(done_with(item_with(Some(id), call_id, Some(status), ARGS)))
+                .unwrap();
+        }
+        t.consume(completed_event("[]")).unwrap();
+
+        let w = cut_call_warns();
+        assert_eq!(w.len(), 1, "got {w:?}");
+        assert!(w[0].contains("cut_calls=2"), "got {w:?}");
+        assert!(w[0].contains("in_progress,incomplete"), "got {w:?}");
     }
 }
