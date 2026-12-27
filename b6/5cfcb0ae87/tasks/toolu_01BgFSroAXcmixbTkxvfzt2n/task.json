@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01BgFSroAXcmixbTkxvfzt2n",
+  "agent_id": "a9a9e329c7fa67941",
+  "subagent_type": "general-purpose",
+  "task_description": "Final review of SMA-955 branch",
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 186310,
+    "cache_read_tokens": 772830,
+    "output_tokens": 13165,
+    "api_call_count": 7
+  },
+  "started_at": "2026-12-27T23:02:02.778521+01:00",
+  "completed_at": "2026-12-27T23:04:01.79218+01:00"
+}
