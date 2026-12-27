@@ -44,4 +44,4 @@
 
 - Stale key, then refusal by the probe: stays `Transport`. Present SMA-948 tests cover it.
 - Stale key with SDK retries off: stays `Transport`. `without_sdk_retries_the_second_call_is_refused` covers it.
-- The fallback send: keeps its own flag. `the_fallback_send_has_its_own_flag` covers it.
+- The fallback send: has its own probe (`send_converse_stream` makes one for each call). After this change, `the_fallback_send_has_its_own_flag` also passes with a shared flag, so it is not proof.

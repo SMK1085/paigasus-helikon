@@ -117,8 +117,8 @@ Both offline tests must fail before the fix. All present tests other than
 
 The README (`Expired token`), the mdBook (`model-providers.md`) and the
 `from_env` rustdoc say that expired refreshable credentials give `Transport`.
-Each gets one sentence: "The credentials of the last request of the SDK decide
-the result." The sentences about static keys are already correct.
+Each gets a sentence: if the last request of a send ends with this rejection,
+the credential of that request decides the result. The sentences about static keys are already correct.
 
 The crate `CHANGELOG.md` gets a manual entry under `[Unreleased]`, as for SMA-947
 and SMA-948. It has a "Fixed" text and an upgrade note for the two sequences that

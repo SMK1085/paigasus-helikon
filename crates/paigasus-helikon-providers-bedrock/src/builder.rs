@@ -542,10 +542,11 @@ impl crate::BedrockModel {
     /// only if the source gives them.
     /// If the SDK sends refreshable credentials that are already expired,
     /// `ExpiredToken` gives `ModelError::Transport`, and `RetryingModel`
-    /// retries it. The credentials of the last request of the SDK decide the
-    /// result. After Bedrock rejects such credentials, the handle and its
+    /// retries it. After Bedrock rejects such credentials, the handle and its
     /// clones do not send them again. Static keys, environment variables and
-    /// `credential_process` still give `ModelError::Other`. The default
+    /// `credential_process` still give `ModelError::Other`. If the last
+    /// request of a send ends with this rejection, the credential of that
+    /// request decides the result. The default
     /// `RetryPolicy` is too short for a long outage of the source. See the
     /// crate README for a longer policy.
     ///
