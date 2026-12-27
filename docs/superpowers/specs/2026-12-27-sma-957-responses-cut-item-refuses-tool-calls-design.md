@@ -150,11 +150,13 @@ Results of these rules:
 The `ResponseCompleted` arm does these steps in this order:
 
 1. The `response.output` sweep, as today.
-2. For each dropped cut call, emit one `ToolCallDelta` with its name and with the
-   arguments of its last record. If these are empty, use the buffered deltas of
-   its `id`, as `emit_call_if_unseen` does. Emit one delta for each non-blank
-   `call_id`, and for a blank `call_id` one for each `id`. Emit none if an emitted item already has this non-blank `call_id`.
-   The name goes through `claim_name`. The call still counts as cut.
+2. For each dropped cut call, emit one `ToolCallDelta`. The name and the status
+   come from its last record. The arguments are the last non-empty arguments of
+   its records. The `id` is the last present `id` of its records. If no record
+   has arguments, use the buffered deltas of that `id`. Emit one delta for each
+   non-blank `call_id`, and for a blank `call_id` one for each `id`. Emit none
+   if an emitted item already has this non-blank `call_id`. The name goes
+   through `claim_name`. The call still counts as cut.
 3. `warn_unresolved_pending()`, then `completed_finish`, as today.
 4. If the response status is `completed` and there is a cut emitted item or a
    dropped cut call, the reason becomes `Length`. The reason for any other
