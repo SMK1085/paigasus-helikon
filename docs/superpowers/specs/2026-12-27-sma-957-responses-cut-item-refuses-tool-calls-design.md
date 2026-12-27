@@ -1,7 +1,8 @@
-# SMA-957: a streamed Responses tool call whose item does not complete never runs
+# SMA-957: a Responses tool call whose item does not complete fails the turn
 
 Status: design (short form). Approach and design approved 2026-12-27;
-revised after the spec challenge on 2026-12-27.
+revised after the spec challenge on 2026-12-27. Scope extended by Sven on
+2026-12-27: a cut call that was never emitted is included (§2.2).
 Linear: SMA-957. Follow-up of SMA-945 (spec
 `2026-12-17-sma-945-responses-completed-odd-status-refuses-tool-calls-design.md`,
 §4). Related: SMA-562, SMA-617, SMA-864, SMA-880.
@@ -26,8 +27,8 @@ File: `crates/paigasus-helikon-providers-openai/src/backend/responses.rs`.
 Cut arguments usually fail the JSON parse, and the turn then fails. Two cuts
 still run: one that ends on a valid JSON value, and one with only empty deltas.
 An empty delta for a registered item is emitted, and core reads blank arguments
-as `{}` (`crates/paigasus-helikon-core/src/model.rs`). So the
-tool runs with no arguments.
+as `{}` (`crates/paigasus-helikon-core/src/model.rs`). So the tool runs with no
+arguments.
 
 ### 2.1 Does OpenAI send these statuses?
 
@@ -40,10 +41,26 @@ read only as a summary. No recorded fixture in this crate shows such an item in
 `output_item.done` or in `response.completed`. So this fix is a safety measure.
 No failure was observed.
 
+### 2.2 A cut call that was never emitted
+
+If no delta of a cut item was emitted, the translator drops the call with a debug
+log:
+
+- With no other call, the reason is `Stop`. The run ends as a success, possibly
+  with no text.
+- With a complete parallel call, the reason is `ToolCalls`. That call runs, and
+  the cut call is lost.
+
+`Length` alone does not correct the first case. The loop refuses a `Length` turn
+only when the turn holds a tool call. A `Length` turn with no tool call ends as a
+success (`crates/paigasus-helikon-core/src/loop_state.rs`). So the translator
+must also emit the call.
+
 ## 3. Goals
 
-- G1. When a tool call was emitted and its item did not complete, the turn's
-  `Finish` reason is one under which the loop refuses tool calls.
+- G1. When a `response.completed` turn holds a tool call whose item did not
+  complete, the loop runs no tool call of that turn, and the run fails. This
+  holds for a call that was emitted and for a call that was not.
 - G2. Tests pin `incomplete` and `in_progress`, each on `output_item.done` and
   on a `response.output` entry, after streamed argument deltas.
 - G3. An operator can see the cause in one WARN line.
@@ -51,12 +68,6 @@ No failure was observed.
 ## 4. Non-goals
 
 - No new `FinishReason` variant, and no change to core or to the loop rule.
-- No change to a call with a non-`completed` item status that was never
-  emitted. It is dropped as today. A turn with only such a call gives `Stop`,
-  and complete parallel calls still run. The dropped call does not run, so the
-  acceptance criterion holds.
-  This also means that such a turn ends as a success with no text. That is the
-  behaviour on `main`.
 - A call with streamed deltas, no `output_item.done` and no entry in
   `response.output` still gives `ToolCalls`. It has no end status.
 - An unknown item status, for example `"failed"`, stays a parse failure of a
@@ -64,7 +75,13 @@ No failure was observed.
 - No change to the persisted layout (SMA-980). `Capture` keeps the
   `output_item.done` entry. If that entry has a wrong `in_progress` and the call
   runs, the layout holds `Other` for the call, as on `main`.
-- No change to the `response.incomplete`, `response.failed` or `error` arms.
+- No change to the `response.incomplete`, `response.failed` or `error` arms. A
+  cut call that was never emitted stays dropped on `response.incomplete`. That
+  event already gives `Length` or `ContentFilter`, so the consumer can see the
+  cut. `incomplete_with_unknown_reason_after_added_only_gives_length_and_no_delta`
+  pins it.
+- A **complete** call whose entry has no `id` and that streamed no delta stays
+  dropped (SMA-562 §4.2).
 - No change to other backends or providers.
 
 ## 5. Approaches
@@ -84,8 +101,8 @@ No failure was observed.
 
 `emit_call_if_unseen` reads each `output_item.done` and each `response.output`
 entry. For each `function_call` item with an explicit status, it records
-`(id, call_id, status)` in arrival order, before each early return that follows
-the item-type check. It resolves nothing at that time, because
+`(id, call_id, name, arguments, status)` in arrival order, before each early
+return that follows the item-type check. It resolves nothing at that time, because
 `output_item.added` can arrive later.
 
 An absent status is not recorded. `response.output_item.added` records nothing,
@@ -108,7 +125,14 @@ two ways:
 | `completed` | by `call_id`, one emitted item has this non-blank `call_id` | not cut |
 | `completed` | by `call_id`, any other case | no change |
 
-The last effect counts. Results of this rule:
+The last effect counts.
+
+A cut record that matches no emitted item is a **dropped cut call**. A later
+`completed` record with the same `id` always emits the item, so that call is no
+longer dropped. A `completed` record with no `id` does not emit the item, so the
+call stays a dropped cut call, and the turn fails.
+
+Results of these rules:
 
 - If `output_item.done` says `in_progress` and the later `response.output` entry
   says `completed`, the call runs, with or without an `id` on the entry. This
@@ -121,18 +145,38 @@ The last effect counts. Results of this rule:
   `output_item.done` that only the sweep emits, from an entry with no status,
   gives `Length`. On `main` it gives `ToolCalls`. This fails closed on purpose.
 
-### 6.3 Finish rule
+### 6.3 Terminal rule
 
-In the `ResponseCompleted` arm, after the `response.output` sweep and after
-`completed_finish`: if the reason is `ToolCalls` and at least one emitted item is
-cut, the reason becomes `Length`. All other reasons stay. The behaviour of
-`completed_finish` does not change.
+The `ResponseCompleted` arm does these steps in this order:
+
+1. The `response.output` sweep, as today.
+2. For each dropped cut call, emit one `ToolCallDelta` with its name and with the
+   arguments of its last record. If these are empty, use the buffered deltas of
+   its `id`, as `emit_call_if_unseen` does. Emit one delta for each non-blank
+   `call_id`, and for a blank `call_id` one for each `id`. Emit none if an emitted item already has this non-blank `call_id`.
+   The name goes through `claim_name`. The call still counts as cut.
+3. `warn_unresolved_pending()`, then `completed_finish`, as today.
+4. If the response status is `completed` and there is a cut emitted item or a
+   dropped cut call, the reason becomes `Length`. The reason for any other
+   response status stays.
+5. The layout event, `Usage` and `Finish`, as today.
+
+The delta is emitted only at the end. If `output_item.done` emitted it, a later
+`completed` entry could not replace the cut arguments.
+
+SMA-562 §4.3 did not emit such a call, because cut arguments made the full turn
+fail with a parse error. That failure is now the goal. Under `Length` the local
+runner gives `AgentError::ToolCallsNotRun`, also when the arguments do not parse
+(SMA-864). **This spec replaces SMA-562 §4.3 for the terminal event.** An
+`output_item.done` with a cut status still emits nothing.
+
+The behaviour of `completed_finish` does not change.
 
 ### 6.4 Log
 
 The change to `Length` writes one WARN on the target
-`paigasus::openai::responses`. It holds the number of cut calls that were
-emitted, and their distinct statuses in a fixed order. The statuses come from a
+`paigasus::openai::responses`. It holds the number of cut calls, emitted or
+dropped, and their distinct statuses in a fixed order. The statuses come from a
 closed set. The line holds no `item_id`, `call_id`, tool name or argument text.
 
 ### 6.5 Docs in the code
@@ -142,7 +186,7 @@ the docs of `emit_call_if_unseen` and `completed_finish`, and the comment in the
 `ResponseCompleted` arm that says "`Finish { ToolCalls }` iff the status is
 `completed` and at least one `ToolCallDelta` was emitted". Also correct the
 comment in `entry_of` (`src/translate/layout.rs`) that says "core does not get
-the call". That is false for a streamed call.
+the call". That is false for a streamed call, and now also for a dropped cut call.
 
 ## 7. Tests
 
@@ -171,8 +215,14 @@ alone cannot stop the call.
 4. Two emitted items share one `call_id`, one is cut, and a `completed` entry
    with no `id` follows: `Length`.
 5. Two parallel streamed calls, one cut: `Length`.
-6. A cut item that was never emitted, plus a complete call: `ToolCalls`, and
-   only the complete call has a `ToolCallDelta`. This pins the non-goal in §4.
+6. Dropped cut calls. Each gives a `ToolCallDelta` for the cut call, then
+   `Length`. Rows, for both statuses:
+   - only the cut call, on `output_item.done` with `[]`;
+   - only the cut call, on `response.output`;
+   - the same call on both: exactly one `ToolCallDelta`;
+   - an entry with no `id`;
+   - a complete parallel call: both calls have a `ToolCallDelta`;
+   - cut arguments that are not valid JSON are emitted with no change.
 7. `output_item.added`, a cut `output_item.done`, then the delta, then `[]`:
    `Length`.
 8. `output_item.added`, one empty delta, a cut `output_item.done`, then `[]`:
@@ -183,10 +233,13 @@ alone cannot stop the call.
 10. Logs: a cut turn writes one WARN with the status, and without the
     arguments. A normal tool-call turn writes none.
 
-The tests `completed_skips_incomplete_output_item`,
-`completed_skips_in_progress_output_item` and all stream fixtures stay green
-with no change. No new stream fixture: no capture of this shape exists. No new
-core test: core already pins that `Length` refuses tool calls.
+The tests `completed_skips_incomplete_output_item` and
+`completed_skips_in_progress_output_item` pin the old rule: no delta, and `Stop`.
+They change to the new rule. `incomplete_status_item_is_not_emitted` stays: it
+reads only the `output_item.done` event. All stream fixtures stay green with no
+change. No new stream fixture: no capture of this shape exists. No new core test:
+`crates/paigasus-helikon-core/tests/tool_calls_not_run.rs` already pins that
+`Length` refuses complete and cut tool calls.
 
 ## 8. Release
 
@@ -194,9 +247,12 @@ core test: core already pins that `Length` refuses tool calls.
   bump and the facade cascade. No hand bump, no breaking change.
 - CHANGELOG, `## [Unreleased]`: a `### Fixed` line and an `### Upgrade notes`
   entry in the form of the SMA-945 notes. The notes say:
-  - A `completed` response with an emitted tool call whose item ends
-    `incomplete` or `in_progress` now gives `Finish(Length)`. Before, it gave
-    `ToolCalls`.
+  - A `completed` response with a tool call whose item ends `incomplete` or
+    `in_progress` now gives `Finish(Length)`. Before, it gave `ToolCalls` or
+    `Stop`.
+  - Such a call now always gives a `ToolCallDelta`. Before, a call that streamed
+    no arguments was dropped, and the run could end as a success. Its arguments
+    can be cut JSON.
   - The turn fails with `AgentError::ToolCallsNotRun`, also when other calls of
     the turn are complete, and also when the arguments do not parse (before:
     `AgentError::Other`). On the Temporal runtime it fails with
@@ -205,11 +261,11 @@ core test: core already pins that `Length` refuses tool calls.
     `ToolCallsNotRun` for such a turn, not `ToolCallsForbidden` or
     `ToolCallsWithoutTools`.
   - An OpenAI-compatible server (`base_url`) that sends only a status other than
-    `completed` when an item ends now fails each turn with a streamed tool call.
+    `completed` when an item ends now fails each turn with a tool call.
   - The status is on the WARN target `paigasus::openai::responses`.
 - Book and README: no edit. They do not describe this mapping.
-- PR title: `fix(providers-openai): SMA-957 refuse a streamed tool call whose
-  item did not complete`.
+- PR title: `fix(providers-openai): SMA-957 refuse a tool call whose item did
+  not complete`.
 
 ## 9. Left to the builder
 
