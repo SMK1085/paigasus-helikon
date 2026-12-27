@@ -1603,10 +1603,12 @@ fn classify_turn(
         // These names come from `src/translate/tools.rs` in this crate
         // (`SYNTHESIZED_TOOL_NAME`, `LEGACY_SYNTHESIZED_TOOL_NAME`). That
         // module is not public, so the test repeats the literals.
+        // Since SMA-960 the provider ends such a turn as `MalformedOutput`.
+        // This check is thus a regression guard.
         assert!(
             name != "paigasus_structured_output" && name != "__paigasus_structured_output__",
             "{label} round {round}: the model calls the structured-output placeholder `{name}`; \
-             see SMA-844 section 5.7"
+             see SMA-960"
         );
         assert!(
             allowed.contains(&name.as_str()),
@@ -2067,7 +2069,7 @@ fn classify_text_stop_is_done() {
 }
 
 #[test]
-#[should_panic(expected = "SMA-844 section 5.7")]
+#[should_panic(expected = "SMA-960")]
 fn classify_placeholder_call_panics() {
     let turn = turn_of(
         vec![call_item(
@@ -2081,7 +2083,7 @@ fn classify_placeholder_call_panics() {
 }
 
 #[test]
-#[should_panic(expected = "SMA-844 section 5.7")]
+#[should_panic(expected = "SMA-960")]
 fn classify_legacy_placeholder_call_panics() {
     let turn = turn_of(
         vec![call_item(
@@ -2090,6 +2092,30 @@ fn classify_legacy_placeholder_call_panics() {
             serde_json::json!({}),
         )],
         FinishReason::ToolCalls,
+    );
+    classify_turn("t", 1, 3, &["memory"], &turn);
+}
+
+/// The finish reason that the provider gives for a placeholder call.
+fn placeholder_malformed() -> FinishReason {
+    FinishReason::MalformedOutput(
+        "tool_use of the placeholder 'paigasus_structured_output'".to_owned(),
+    )
+}
+
+#[test]
+#[should_panic(expected = "must end with Stop")]
+fn classify_malformed_turn_without_a_call_panics() {
+    let turn = turn_of(vec![], placeholder_malformed());
+    classify_turn("t", 1, 3, &["memory"], &turn);
+}
+
+#[test]
+#[should_panic(expected = "must end with ToolCalls")]
+fn classify_malformed_turn_with_a_memory_call_panics() {
+    let turn = turn_of(
+        vec![call_item("c1", "memory", memory_create_args())],
+        placeholder_malformed(),
     );
     classify_turn("t", 1, 3, &["memory"], &turn);
 }
