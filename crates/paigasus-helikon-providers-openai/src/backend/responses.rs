@@ -844,8 +844,8 @@ impl ResponsesTranslator {
     /// The wire name of the status of each emitted item that is cut (SMA-957).
     ///
     /// `match_call_end` gives the match rule. The last record with an effect
-    /// counts. A `Completed` record that matches by `call_id`
-    /// clears a cut only if one emitted item has that non-blank `call_id`.
+    /// counts. A `Completed` record that matches by `call_id` clears a cut only
+    /// if one emitted item has that `call_id`.
     fn cut_emitted(&self) -> Vec<&'static str> {
         // With no cut record, no item can be cut.
         if !self
@@ -863,14 +863,13 @@ impl ResponsesTranslator {
 
     fn cut_status_of(&self, item_id: &str) -> Option<&'static str> {
         let (call_id, _) = self.item_to_call.get(item_id)?;
-        let call_id_is_unique = !call_id.is_empty()
-            && self
-                .emitted_items
-                .iter()
-                .filter_map(|id| self.item_to_call.get(id))
-                .filter(|(other, _)| other == call_id)
-                .count()
-                == 1;
+        let call_id_is_unique = self
+            .emitted_items
+            .iter()
+            .filter_map(|id| self.item_to_call.get(id))
+            .filter(|(other, _)| other == call_id)
+            .count()
+            == 1;
         let mut cut = None;
         for end in &self.call_ends {
             let (exact, by_call) = self.match_call_end(end, item_id, call_id);
@@ -887,10 +886,12 @@ impl ResponsesTranslator {
     /// by_call)`.
     ///
     /// A record matches an item by its `id`. A record with no `id`, or with an
-    /// `id` that was never registered, matches by `call_id`.
+    /// `id` that was never registered, matches by `call_id`. A blank `call_id`
+    /// is not an identity, so it never matches.
     fn match_call_end(&self, end: &CallEnd, item_id: &str, call_id: &str) -> (bool, bool) {
         let exact = end.id.as_deref() == Some(item_id);
-        let by_call = end.call_id == call_id
+        let by_call = !call_id.is_empty()
+            && end.call_id == call_id
             && end
                 .id
                 .as_ref()
@@ -5863,6 +5864,31 @@ mod tests {
         .unwrap();
         let output = output_json(&[item_with(None, "", Some(OutputStatus::Completed), ARGS)]);
         let evs = t.consume(completed_event(&output)).unwrap();
+        assert!(finish_is(&evs, FinishReason::Length), "got {evs:?}");
+    }
+
+    /// A cut call with a blank `call_id` and no `id` is not the emitted call
+    /// that also has a blank `call_id`. A later `completed` entry of the
+    /// emitted call must not hide it.
+    #[test]
+    fn blank_call_id_without_an_id_is_its_own_cut_call() {
+        let mut t = ResponsesTranslator::new();
+        stream_call(&mut t, "fc_1", "");
+        t.consume(done_with(item_with(
+            None,
+            "",
+            Some(OutputStatus::Incomplete),
+            "{\"cit",
+        )))
+        .unwrap();
+        let output = output_json(&[item_with(
+            Some("fc_1"),
+            "",
+            Some(OutputStatus::Completed),
+            ARGS,
+        )]);
+        let evs = t.consume(completed_event(&output)).unwrap();
+        assert_eq!(args_for(&evs, ""), "{\"cit", "got {evs:?}");
         assert!(finish_is(&evs, FinishReason::Length), "got {evs:?}");
     }
 

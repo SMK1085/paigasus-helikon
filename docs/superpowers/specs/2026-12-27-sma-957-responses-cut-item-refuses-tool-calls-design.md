@@ -116,13 +116,14 @@ two ways:
 
 - **Exact:** the record's `id` is the `item.id`.
 - **By `call_id`:** the record has no `id`, or its `id` is not in
-  `item_to_call`, and the `call_id` is equal.
+  `item_to_call`, and the `call_id` is equal and not blank. A blank `call_id` is
+  not an identity, so such a record is its own call.
 
 | Record | Match | Effect on the emitted item |
 |---|---|---|
 | `incomplete`, `in_progress` | exact or by `call_id` | cut |
 | `completed` | exact | not cut |
-| `completed` | by `call_id`, one emitted item has this non-blank `call_id` | not cut |
+| `completed` | by `call_id`, one emitted item has this `call_id` | not cut |
 | `completed` | by `call_id`, any other case | no change |
 
 The last effect counts.
