@@ -1,0 +1,51 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "f99cd0d65dbd",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-957-openai-responses-reports-toolcalls-for-a",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-openai/CHANGELOG.md",
+    "crates/paigasus-helikon-providers-openai/src/backend/responses.rs",
+    "crates/paigasus-helikon-providers-openai/src/translate/layout.rs",
+    "docs/superpowers/specs/2026-12-27-sma-957-responses-cut-item-refuses-tool-calls-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/f9/9cd0d65dbd/0/metadata.json",
+      "transcript": "/f9/9cd0d65dbd/0/full.jsonl",
+      "compact_transcript": "/f9/9cd0d65dbd/0/transcript.jsonl",
+      "content_hash": "/f9/9cd0d65dbd/0/content_hash.txt",
+      "prompt": "/f9/9cd0d65dbd/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 22235,
+    "cache_read_tokens": 1917242,
+    "output_tokens": 7262,
+    "api_call_count": 7,
+    "subagent_tokens": {
+      "input_tokens": 52,
+      "cache_creation_tokens": 354987,
+      "cache_read_tokens": 2268731,
+      "output_tokens": 33166,
+      "api_call_count": 26
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 17,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 17,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
