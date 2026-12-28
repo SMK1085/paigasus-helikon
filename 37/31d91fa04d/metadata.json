@@ -1,0 +1,50 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "3731d91fa04d",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1035-the-deny-rules-and-the-guards-miss-the",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "crates/paigasus-helikon-core/src/command_match.rs",
+    "crates/paigasus-helikon-core/src/command_match/command_position.rs",
+    "crates/paigasus-helikon-core/src/command_match/substitutions.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/37/31d91fa04d/0/metadata.json",
+      "transcript": "/37/31d91fa04d/0/full.jsonl",
+      "compact_transcript": "/37/31d91fa04d/0/transcript.jsonl",
+      "content_hash": "/37/31d91fa04d/0/content_hash.txt",
+      "prompt": "/37/31d91fa04d/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 6,
+    "cache_creation_tokens": 31925,
+    "cache_read_tokens": 601785,
+    "output_tokens": 4484,
+    "api_call_count": 3,
+    "subagent_tokens": {
+      "input_tokens": 22,
+      "cache_creation_tokens": 148503,
+      "cache_read_tokens": 1187445,
+      "output_tokens": 46373,
+      "api_call_count": 11
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 14,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 14,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
