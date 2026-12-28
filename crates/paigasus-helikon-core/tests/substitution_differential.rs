@@ -108,6 +108,7 @@ const LINES: &[(&str, Needs)] = &[
     ("X=$(case ac in (a|b)c) :;; esac; touch c)", Zsh),
     ("[[ x =~ x||#it's\n x ]]; echo $(touch c)", Zsh),
     ("[[ x -eq (#1) ]]; echo $(touch c)", Zsh),
+    ("X=$(cat <<$'\\xc3'\né# $(touch c))", Bash(5, 3)),
     // The other forms of the goals.
     // Not with `cat`: on Linux it opens its own pipe for reading and waits.
     ("echo >(touch c)", BashOrZsh),

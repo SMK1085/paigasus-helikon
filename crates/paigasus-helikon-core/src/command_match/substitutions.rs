@@ -349,6 +349,8 @@ impl<'a> Scanner<'a> {
             } else {
                 self.find_end(&document)
             };
+            // The line is UTF-8, so a part of it that is not UTF-8 ends in a character.
+            let ends_in_character = std::str::from_utf8(&document.delimiter).is_err();
             if !document.is_quoted {
                 let open = OpenDocument {
                     document,
@@ -361,6 +363,13 @@ impl<'a> Scanner<'a> {
             }
             self.i = after;
             if !self.is_at_line_start() {
+                if ends_in_character {
+                    // The rest of the character is the start of a word.
+                    self.push("_");
+                    if let Some(commands) = self.commands() {
+                        commands.read_word("_", false);
+                    }
+                }
                 // The other texts start at the next line.
                 self.waiting = documents;
                 return;
@@ -1453,6 +1462,9 @@ mod tests {
             "cat <<-'\tE'\nit's\nE\necho $(a)",
             "cat <<E # \\\nE\necho $(a)",
             "X=$(cat <<E #\\\nE $(a)\n)",
+            // bash goes on in the `é`. The rest of it starts a word, so the `#` is no comment.
+            "X=$(cat <<$'\\xc3'\né# $(a))",
+            "X=$(cat <<$'\\xc3'\né#$(a))",
         ] {
             let found = bodies(line);
             assert!(found.iter().any(|b| b == "a"), "{line:?}: {found:?}");
