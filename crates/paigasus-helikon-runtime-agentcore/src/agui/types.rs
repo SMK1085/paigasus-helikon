@@ -220,7 +220,7 @@ impl RunAgentInput {
                 tracing::warn!(
                     target: "paigasus::runtime_agentcore::agui",
                     field,
-                    names = ?names_in(&value),
+                    names = ?names_in(field, &value),
                     "the agent does not read this request field; its value is ignored"
                 );
             }
@@ -293,12 +293,14 @@ fn is_empty(value: &Value) -> bool {
     }
 }
 
-/// The keys of an object, or the `name` of each tool in a list. For the log, which must
+/// The keys of an object, or the `name` of each entry of `tools`. For the log, which must
 /// not get a value of the client.
-fn names_in(value: &Value) -> Vec<&str> {
+fn names_in<'a>(field: &str, value: &'a Value) -> Vec<&'a str> {
     match value {
         Value::Object(map) => map.keys().map(String::as_str).collect(),
-        Value::Array(list) => list.iter().filter_map(|v| v["name"].as_str()).collect(),
+        Value::Array(list) if field == "tools" => {
+            list.iter().filter_map(|v| v["name"].as_str()).collect()
+        }
         _ => Vec::new(),
     }
 }
@@ -886,12 +888,22 @@ mod tests {
     /// The log gets names only: a value can be personal data.
     #[test]
     fn the_log_text_of_an_ignored_value_has_names_only() {
-        assert_eq!(names_in(&json!({"b": "secret", "a": 1})), ["a", "b"]);
         assert_eq!(
-            names_in(&json!([{"name": "confirm", "description": "secret"}, {"x": 1}])),
+            names_in("state", &json!({"b": "secret", "a": 1})),
+            ["a", "b"]
+        );
+        assert_eq!(
+            names_in(
+                "tools",
+                &json!([{"name": "confirm", "description": "secret"}, {"x": 1}])
+            ),
             ["confirm"]
         );
-        assert!(names_in(&json!("secret")).is_empty());
+        // In a list that is not `tools`, `name` is a value of the client.
+        for field in ["state", "forwardedProps"] {
+            assert!(names_in(field, &json!([{"name": "Alice"}])).is_empty());
+            assert!(names_in(field, &json!("secret")).is_empty());
+        }
     }
 
     /// An answer to an interrupt changes what the run must do, so the server refuses it.
