@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "40369235a439",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-859-capture-a-parallel-tool-call-stream-for-five",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "tests/provider-stream-conformance/src/eventstream.rs",
+    "tests/provider-stream-conformance/tests/conformance.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/40/369235a439/0/metadata.json",
+      "transcript": "/40/369235a439/0/full.jsonl",
+      "compact_transcript": "/40/369235a439/0/transcript.jsonl",
+      "content_hash": "/40/369235a439/0/content_hash.txt",
+      "prompt": "/40/369235a439/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 0,
+    "api_call_count": 0,
+    "subagent_tokens": {
+      "input_tokens": 4,
+      "cache_creation_tokens": 5319,
+      "cache_read_tokens": 364910,
+      "output_tokens": 1924,
+      "api_call_count": 2
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 106,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 106,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
