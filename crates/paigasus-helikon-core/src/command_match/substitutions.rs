@@ -29,7 +29,7 @@ pub(super) fn bodies(command: &str) -> Vec<String> {
         return Vec::new();
     }
     let mut seen = HashSet::new();
-    let texts = scan(command).into_iter().skip(1);
+    let texts = scan(command, Kind::line()).into_iter().skip(1);
     texts
         .filter(|text| !text.trim().is_empty() && seen.insert(text.clone()))
         .collect()
@@ -54,14 +54,15 @@ fn peek(bytes: &[u8], mut from: usize) -> (usize, Option<u8>) {
 }
 
 /// `text` with each substitution as `_`, and then the text of each substitution in
-/// it, in the order of the openers. A text can be empty.
-fn scan(text: &str) -> Vec<String> {
+/// it, in the order of the openers. A text can be empty. `kind` tells how to read
+/// `text`.
+fn scan(text: &str, kind: Kind) -> Vec<String> {
     let mut scanner = Scanner {
         text,
         bytes: text.as_bytes(),
         i: 0,
         levels: Vec::new(),
-        top: Level::new(Kind::Command(Commands::new(Group::Line)), 0, 0),
+        top: Level::new(kind, 0, 0),
         texts: vec![String::new()],
     };
     scanner.run();
@@ -78,9 +79,16 @@ enum Kind {
     Parameter(Part),
     /// `"…"`.
     String,
-    /// `'…'` in a `"${x:-…}"` or in a subscript. bash pairs the quotes, but still
-    /// runs the substitutions between them.
+    /// `'…'` in a `"${x:-…}"`, or the text between the quotes in a subscript. bash
+    /// pairs the quotes, but still runs the substitutions between them.
     PairedQuotes,
+}
+
+impl Kind {
+    /// The kind of a full command line.
+    fn line() -> Self {
+        Self::Command(Commands::new(Group::Line))
+    }
 }
 
 /// What opened a level of the kind [`Kind::Command`].
@@ -676,9 +684,12 @@ impl Scanner<'_> {
         // The `2` of `2>f` is a part of the redirect.
         let is_descriptor =
             matches!(self.bytes.get(end), Some(b'<' | b'>')) && is_descriptor(&word);
+        let is_before_paren = self.bytes.get(end) == Some(&b'(');
         let Some(commands) = self.commands() else {
             return;
         };
+        // In a regex, a `(` is a part of the word, as in `[[ x =~ ]](a) ]]`.
+        let is_full_word = is_full_word && !(is_before_paren && commands.next == Next::TestRegex);
         let is_start = !commands.in_word && !is_descriptor;
         if is_start {
             commands.read_word(&word, is_full_word);
@@ -713,30 +724,42 @@ impl Scanner<'_> {
     /// Read a `'` that goes with the next one.
     fn read_quote(&mut self) {
         if self.has_single_quotes() {
-            self.read_single_quotes(1, false);
+            self.read_single_quotes(false);
         } else {
             self.push("'");
             self.open(Kind::PairedQuotes, self.i + 1);
         }
     }
 
-    /// Read a text in single quotes, of which the opener has `length` bytes. With
-    /// `has_escapes`, it is a `$'…'`, and a `\` hides the next character.
-    fn read_single_quotes(&mut self, length: usize, has_escapes: bool) {
-        let mut end = self.i + length;
-        loop {
-            match self.bytes.get(end) {
-                None => break,
-                Some(b'\'') => {
-                    end += 1;
-                    break;
-                }
-                Some(b'\\') if has_escapes => end += 2,
-                Some(_) => end += 1,
+    /// Read a text in single quotes. With `has_escapes`, it is a `$'…'`, and a `\`
+    /// hides the next character.
+    ///
+    /// A subscript can be a number, and then the shells expand the text in its quotes.
+    /// They find the end of the quotes first, so the text is scanned on its own. An
+    /// opener without its end has no effect after the quotes.
+    fn read_single_quotes(&mut self, has_escapes: bool) {
+        let start = self.i + 1;
+        let mut end = start;
+        while let Some(&c) = self.bytes.get(end) {
+            match c {
+                b'\'' => break,
+                b'\\' if has_escapes => end += 2,
+                _ => end += 1,
             }
         }
-        // The loop stops only after a `'` or at the end, so `end` is not in a character.
-        self.copy_to(end.min(self.bytes.len()));
+        // The loop stops only at a `'` or at the end, so `end` is not in a character.
+        end = end.min(self.bytes.len());
+        let after = self.bytes.len().min(end + 1);
+        if !self.is_in_subscript() {
+            return self.copy_to(after);
+        }
+        let mut texts = scan(&self.text[start..end], Kind::PairedQuotes);
+        let inner = std::mem::take(&mut texts[0]);
+        self.push("'");
+        self.push(&inner);
+        self.push(&self.text[end..after]);
+        self.texts.extend(texts.into_iter().skip(1));
+        self.i = after;
     }
 
     /// Read a character that has the same meaning in each level.
@@ -789,20 +812,26 @@ impl Scanner<'_> {
             Some(b'\'') if self.has_single_quotes() => {
                 self.copy(1);
                 self.i = at;
-                self.read_single_quotes(1, true);
+                self.read_single_quotes(true);
             }
             _ => self.copy(1),
         }
     }
 
-    /// Whether a `'` in the top level hides the text up to the next one.
+    /// Whether the end of a `'` in the top level is the next one, also in a `$(`.
     fn has_single_quotes(&self) -> bool {
+        !self.top.as_in_string
+            || matches!(
+                self.top.kind,
+                Kind::Parameter(Part::Subscript(_) | Part::Pattern | Part::Replaced)
+            )
+    }
+
+    fn is_in_subscript(&self) -> bool {
         match &self.top.kind {
-            // A subscript can be a number, and the shells expand the text in its quotes.
-            Kind::Command(commands) => commands.brackets == 0 && !commands.in_subscript,
-            Kind::Parameter(Part::Subscript(_)) => false,
-            Kind::Parameter(Part::Pattern | Part::Replaced) => true,
-            _ => !self.top.as_in_string,
+            Kind::Command(commands) => commands.brackets > 0 || commands.in_subscript,
+            Kind::Parameter(part) => matches!(part, Part::Subscript(_)),
+            _ => false,
         }
     }
 
@@ -830,7 +859,7 @@ impl Scanner<'_> {
         // The loop stops only at a backtick or at the end, so `end` is not in a character.
         end = end.min(self.bytes.len());
         body.push_str(&self.text[copied..end]);
-        self.texts.extend(scan(&body));
+        self.texts.extend(scan(&body, Kind::line()));
         self.push("_");
         self.i = self.bytes.len().min(end + 1);
     }
@@ -1084,6 +1113,7 @@ mod tests {
             ("[[ x =~ ^(a|b)|#b ]] ; echo $(a)", &["a"]),
             ("[[ x =~ a=(#|b) ]]; echo $(a)", &["a"]),
             ("[[ x =~ ()#$(a) ]]", &["a"]),
+            ("[[ x =~ ]](#|b) ]]; echo $(a)", &["a"]),
             ("[[ x =~ |#b ]]; echo $(a)", &["a"]),
             ("[[ x == ( #|x) ]]; echo $(a)", &["a"]),
             ("[[(x) ]]; echo $(a)", &["a"]),
@@ -1159,6 +1189,19 @@ mod tests {
             ("a=([('$(a)')]=x)", &["a"]),
             ("a[((1)+'$(a)')]=x", &["a"]),
             ("a[(1)]=('$(b)')", &[]),
+            // An opener in the quotes has no effect after them.
+            ("a['$(#']=$(a)", &["a"]),
+            ("a['`']=$(a)", &["a"]),
+            ("a=(['$(#']=$(a))", &["a"]),
+            ("a=(['`']=$(a))", &["a"]),
+            ("a[('$(#')]=$(a)", &["a"]),
+            ("a[('`')]=$(a)", &["a"]),
+            ("a=([('$(#')]=$(a))", &["a"]),
+            ("a['${']=$(a)", &["a"]),
+            ("a['$((']=$(a)", &["(", "a"]),
+            (r"a[$'\'$(#']=$(a)", &["a"]),
+            ("a['\"$(a)\"']='$(b)'", &["a"]),
+            ("a['<(b)']=x", &[]),
             ("echo ${a['$(a)']}", &["a"]),
             ("a[x #' b]$(a) && $']=", &["a"]),
             ("a['x']='$(b)'", &[]),
@@ -1254,6 +1297,7 @@ mod tests {
                 "# $(\n",
                 "[[ x =~ (a|",
                 "a[x ",
+                "a['$(#']=x ",
                 "a=([x ",
                 "$$",
             ]
