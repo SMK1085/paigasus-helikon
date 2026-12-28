@@ -356,6 +356,9 @@ mod tests {
         assert!(runs_privilege_escalation(
             "case $x in sudo|su) echo a;; esac"
         ));
+        assert!(runs_privilege_escalation(
+            r#"X="$(case "$1" in su|sudo) echo a;; esac)""#
+        ));
     }
 
     /// Another line of this type. The `$(which` is a part of the assignment, so the
@@ -642,6 +645,17 @@ mod tests {
                 ("X=\"$(".repeat(n) + "x", false),
                 ("a[1]=x ".repeat(n) + "sudo id", true),
                 ("$(a b) ".repeat(n), false),
+                // Equal texts are read once, so these have a new text each time.
+                (
+                    (0..n).map(|i| format!("echo \"$(a{i})\" ")).collect(),
+                    false,
+                ),
+                (
+                    (0..n)
+                        .map(|i| format!("echo \"$(bash -c 'b{i}')\" "))
+                        .collect(),
+                    false,
+                ),
                 ("env _ ".repeat(n) + "sudo id", true),
                 ("case x in x) ".repeat(n) + "sudo id", true),
                 ("(a) then ".repeat(n) + "x", false),

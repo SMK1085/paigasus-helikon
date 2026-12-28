@@ -124,7 +124,10 @@ impl DenyRule {
     /// `echo "$(env)"` and `X=$(env)`, and a rule for `git` matches
     /// `X=$(git rev-parse HEAD)`. A substitution in single quotes, in a comment or in
     /// a here-document with a quoted delimiter is only text, so the rule does not read
-    /// it. `X=$(command -v docker)` does not match a rule for `docker`. The rule does
+    /// it. `X=$(command -v docker)` does not match a rule for `docker`, but
+    /// `X="$(timeout 5 command -v docker)"` matches it without need, as the same text
+    /// does outside a substitution. A redirect of a segment with only `command -v` is
+    /// not read in `X="$(command -v docker > /etc/passwd)"`. The rule does
     /// not read `${ rm x; }` of bash 5.3, `=(rm x)` of zsh, or the lines of a
     /// here-document for a shell in a substitution in double quotes, as in
     /// `"$(bash <<E … E)"`. It does not read the syntax of `cmd.exe`, so a rule for
@@ -456,7 +459,8 @@ impl GuardRule {
     ///
     /// The guards read the command after the same words as
     /// [`DenyRule::bash_command`], so they also match `if true; then rm -rf /; fi`
-    /// and `$(rm -rf /)`.
+    /// and `$(rm -rf /)`. They read a substitution at each position, so they also
+    /// match `echo "$(rm -rf /)"`.
     pub fn destructive_defaults() -> Vec<GuardRule> {
         vec![
             GuardRule {
@@ -1628,6 +1632,30 @@ mod guard_tests {
             "echo x=(#$(rm -rf /))",
         ] {
             assert!(!denies_rm(line), "command: {line:?}");
+        }
+    }
+
+    /// Named limits. A segment with only `command -v` gives no entry in a
+    /// substitution, so its redirect is not read.
+    #[test]
+    fn a_redirect_of_a_program_lookup_in_a_substitution_is_missed() {
+        assert!(!matched("X=\"$(command -v docker > /etc/passwd)\""));
+        assert!(!denies_rm("X=\"$(command -v a &>f rm x)\""));
+    }
+
+    /// Lines for which a rule for `docker` matches without need. The same text
+    /// outside a substitution matches too.
+    #[test]
+    fn a_program_lookup_behind_a_wrapper_is_an_unneeded_match() {
+        let docker = DenyRule::bash_command("docker");
+        for text in [
+            "bash -lc 'command -v docker'",
+            "timeout 5 command -v docker",
+        ] {
+            for line in [format!("X=\"$({text})\""), text.to_owned()] {
+                let args = json!({ "command": line });
+                assert!(docker.matches("Bash", &args), "command: {line:?}");
+            }
         }
     }
 

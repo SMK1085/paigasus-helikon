@@ -3050,6 +3050,11 @@ mod resolve_tests {
                 format!("sudo {}a b -lc 'rm {}'", "--x zsh -oo ".repeat(n), long),
                 format!("env -S '{}a b -lc rm'", "--x zsh -oo ".repeat(n)),
                 "echo \"$(a)\" ".repeat(n),
+                // Equal texts are read once, so these have a new text each time.
+                (0..n).map(|i| format!("echo \"$(a{i})\" ")).collect(),
+                (0..n)
+                    .map(|i| format!("echo \"$(bash -c 'b{i}')\" "))
+                    .collect(),
             ]
         };
         let n = 5_000;
