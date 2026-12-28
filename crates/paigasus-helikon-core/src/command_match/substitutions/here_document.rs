@@ -8,8 +8,9 @@ use super::peek;
 
 /// A here-document, as in `<<E` or `<<-'E'`.
 pub(super) struct Document {
-    /// The delimiter without its quotes.
-    pub(super) delimiter: String,
+    /// The delimiter without its quotes. These are bytes, because a `$'…'` can have a
+    /// part of a character.
+    pub(super) delimiter: Vec<u8>,
     /// The delimiter has a quote or a `\`, so no substitution runs in the text.
     pub(super) is_quoted: bool,
     /// It is `<<-`. The tabs at the start of a line do not count.
@@ -21,13 +22,14 @@ pub(super) struct Document {
 impl Document {
     /// Apply the rule of `family` for a `<<-` with a delimiter that starts with a tab.
     pub(super) fn read_tabs(&mut self, family: Family) {
-        if !self.strips_tabs || !self.delimiter.starts_with('\t') {
+        if !self.strips_tabs || !self.delimiter.starts_with(b"\t") {
             return;
         }
         if family.compares_tabs_first() {
             self.strips_tabs = false;
         } else if family.strips_tabs_of_delimiter() {
-            self.delimiter = self.delimiter.trim_start_matches('\t').to_owned();
+            let tabs = self.delimiter.iter().take_while(|&&c| c == b'\t').count();
+            self.delimiter.drain(..tabs);
         }
     }
 
@@ -37,7 +39,7 @@ impl Document {
         while self.strips_tabs && line.get(from) == Some(&b'\t') {
             from += 1;
         }
-        for c in self.delimiter.bytes() {
+        for &c in &self.delimiter {
             let (at, found) = match self.is_quoted {
                 true => (from, line.get(from).copied()),
                 false => peek(line, from),
@@ -52,9 +54,9 @@ impl Document {
 }
 
 /// The word of `text` from `from` without its quotes, whether it has a quote, and its end.
-pub(super) fn delimiter(text: &str, from: usize, family: Family) -> Option<(String, bool, usize)> {
+pub(super) fn delimiter(text: &str, from: usize, family: Family) -> Option<(Vec<u8>, bool, usize)> {
     let bytes = text.as_bytes();
-    let mut word = String::new();
+    let mut word = Vec::new();
     let mut is_quoted = false;
     let mut quote = None;
     let mut i = from;
@@ -78,7 +80,7 @@ pub(super) fn delimiter(text: &str, from: usize, family: Family) -> Option<(Stri
             (None, '$', Some(b'\'')) if family.has_dollar_quotes() => {
                 is_quoted = true;
                 let (decoded, end) = dollar_quoted(text, i + 2, family);
-                word.push_str(&decoded);
+                word.extend(decoded);
                 i = end;
                 continue;
             }
@@ -87,12 +89,12 @@ pub(super) fn delimiter(text: &str, from: usize, family: Family) -> Option<(Stri
             (None, '\\', Some(_)) | (Some(b'"'), '\\', Some(b'"' | b'\\' | b'$' | b'`')) => {
                 is_quoted = true;
                 i += 1;
-                let hidden = text[i..].chars().next()?;
-                word.push(hidden);
-                i += hidden.len_utf8();
+                let hidden = text[i..].chars().next()?.len_utf8();
+                word.extend_from_slice(&bytes[i..i + hidden]);
+                i += hidden;
                 continue;
             }
-            _ => word.push(c),
+            _ => word.extend_from_slice(&bytes[i..i + c.len_utf8()]),
         }
         i += c.len_utf8();
     }
@@ -101,7 +103,7 @@ pub(super) fn delimiter(text: &str, from: usize, family: Family) -> Option<(Stri
 
 /// The text of a `$'…'` without its escapes, and the place after its last `'`. `from` is
 /// the first byte in the quotes.
-fn dollar_quoted(text: &str, from: usize, family: Family) -> (String, usize) {
+fn dollar_quoted(text: &str, from: usize, family: Family) -> (Vec<u8>, usize) {
     let bytes = text.as_bytes();
     let mut decoded = Vec::new();
     let mut i = from;
@@ -160,8 +162,7 @@ fn dollar_quoted(text: &str, from: usize, family: Family) -> (String, usize) {
         };
         decoded.push(c);
     }
-    // A delimiter that is not UTF-8 is in no line.
-    (String::from_utf8_lossy(&decoded).into_owned(), i)
+    (decoded, i)
 }
 
 /// The lines of a text, to find the end of a here-document.
@@ -177,7 +178,7 @@ pub(super) struct Lines<'a> {
     ///
     /// A line has few distinct delimiters at its start. So the work for all delimiters
     /// stays linear, but a search from each here-document would not.
-    ends: HashMap<(String, bool), Vec<LineEnd>>,
+    ends: HashMap<(Vec<u8>, bool), Vec<LineEnd>>,
 }
 
 struct Line {
@@ -244,12 +245,12 @@ impl<'a> Lines<'a> {
             return Some(end);
         }
         let (lines, sorted) = (&self.lines, &self.sorted);
-        let delimiter = document.delimiter.as_str();
+        let delimiter = document.delimiter.as_slice();
         let key = (delimiter.to_owned(), document.ends_before_paren);
         let ends = self.ends.entry(key).or_insert_with(|| {
-            let first = sorted.partition_point(|(text, _)| **text < *delimiter);
+            let first = sorted.partition_point(|(text, _)| text.as_bytes() < delimiter);
             let sorted = &sorted[first..];
-            let count = sorted.partition_point(|(text, _)| text.starts_with(delimiter));
+            let count = sorted.partition_point(|(text, _)| text.as_bytes().starts_with(delimiter));
             let mut ends: Vec<LineEnd> = sorted[..count]
                 .iter()
                 .filter_map(|(text, index)| {
@@ -312,7 +313,7 @@ mod tests {
         ] {
             for family in [Family::Bash, Family::Zsh, Family::Dash] {
                 let found = delimiter(text, 0, family).map(|(w, q, end)| (w, q, &text[end..]));
-                assert_eq!(found, Some((word.to_owned(), is_quoted, rest)), "{text:?}");
+                assert_eq!(found, Some((word.into(), is_quoted, rest)), "{text:?}");
             }
         }
         for text in ["", " ", "\n", " ;", "(a)"] {
@@ -347,7 +348,7 @@ mod tests {
                 (Family::Dash, dash),
             ] {
                 let found = delimiter(text, 0, family).map(|(word, ..)| word);
-                assert_eq!(found.as_deref(), Some(word), "{text:?}");
+                assert_eq!(found.as_deref(), Some(word.as_bytes()), "{text:?}");
             }
         }
     }

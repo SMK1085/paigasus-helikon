@@ -407,7 +407,9 @@ impl<'a> Scanner<'a> {
                     let rest = &self.bytes[line.start..];
                     line.start + document.end_of_delimiter(rest).unwrap_or(0)
                 });
-                (line.start, after.min(end))
+                // The delimiter can end in a character. The text must not.
+                let after = (after..end).find(|&at| self.text.is_char_boundary(at));
+                (line.start, after.unwrap_or(end))
             }
             _ => (end, end),
         }
@@ -1325,6 +1327,8 @@ mod tests {
             ("cat <<\"E F\"\n$(a)\nE F", &[]),
             ("cat <<E''\n$(a)\nE", &[]),
             ("cat <<$'E'\n$(a)\nE", &[]),
+            // The delimiter is one byte that is not UTF-8. No line has it.
+            ("cat <<$'\\xff'\n\u{fffd}\nb $(c)", &[]),
             ("cat <<-'E'\n\t$(a)\n\tE\nb $(c)", &["c"]),
             ("cat <<'A' <<B\n$(a)\nA\n$(b)\nB", &["b"]),
             ("cat <<'E' $(a)\n$(b)\nE", &["a"]),
@@ -1442,6 +1446,7 @@ mod tests {
             "cat <<$'\\U00000045'\nit's\nE\necho $(a)",
             "cat <<$'\\x450'\nit's\nE0\necho $(a)",
             "cat <<$'\\xc3\\xa9'\nit's\né\necho $(a)",
+            "cat <<$'\\xc3'$'\\xa9'\nit's\né\necho $(a)",
             "cat <<$'\\q'\nit's\n\\q\necho $(a)",
             "cat <<$'\\q'\nit's\nq\necho $(a)",
             "cat <<-'\tE'\nit's\n\tE\necho $(a)",
@@ -1454,6 +1459,23 @@ mod tests {
         }
         // The `\` at the end of a comment does not hide the newline.
         assert_eq!(bodies("cat <<E # \\\nE\necho '$(a)'"), [""; 0]);
+    }
+
+    /// The delimiter is the first byte of the `é`, so its end is in a character.
+    #[test]
+    fn a_delimiter_with_a_part_of_a_character_does_not_panic() {
+        for word in ["$'\\xc3'", "-$'\\xc3'", "$'E\\xc3'"] {
+            for text in ["é)", "é $(a) )", "\té)", "Eé) $(a)", "é", "Eé"] {
+                for line in [
+                    format!("X=$(cat <<{word}\n{text}\n); $(b)"),
+                    format!("X=\"$(cat <<{word}\n{text}"),
+                    format!("X=`cat <<{word}\n{text}\n`"),
+                    format!("$(cat <<{word} # \\\n{text}\n) $(b)"),
+                ] {
+                    bodies(&line);
+                }
+            }
+        }
     }
 
     /// Rules of one family, each one seen in the real shell.
