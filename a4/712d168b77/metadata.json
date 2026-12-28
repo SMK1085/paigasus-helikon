@@ -1,0 +1,36 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "a4712d168b77",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1035-the-deny-rules-and-the-guards-miss-the",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-core/CHANGELOG.md",
+    "crates/paigasus-helikon-core/src/command_match.rs",
+    "crates/paigasus-helikon-tools/CHANGELOG.md",
+    "docs/book/src/concepts/permissions-guardrails-hooks.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/a4/712d168b77/0/metadata.json",
+      "transcript": "/a4/712d168b77/0/full.jsonl",
+      "compact_transcript": "/a4/712d168b77/0/transcript.jsonl",
+      "content_hash": "/a4/712d168b77/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "redaction": {
+    "replacements": 66,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 66,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
