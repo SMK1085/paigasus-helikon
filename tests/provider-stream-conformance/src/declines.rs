@@ -143,12 +143,6 @@ pub const UNCAPTURED: &[(&str, Scenario, &str, &str)] = &[
         "SMA-859",
     ),
     (
-        "bedrock",
-        Scenario::ParallelToolCallCleanStop,
-        "no captured parallel tool-call stream",
-        "SMA-859",
-    ),
-    (
         "openai/chat",
         Scenario::ParallelToolCallCleanStop,
         "no captured parallel tool-call stream",

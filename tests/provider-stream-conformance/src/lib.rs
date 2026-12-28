@@ -2048,8 +2048,8 @@ mod tests {
         "the Chat Completions wire carries no reasoning text",
     );
 
-    /// The pinned uncaptured pair every subject but `gemini` and `litellm` has
-    /// for the parallel scenario.
+    /// The pinned uncaptured pair every subject but `bedrock`, `gemini` and
+    /// `litellm` has for the parallel scenario.
     const PARALLEL_UNCAPTURED: (Scenario, &str) = (
         Scenario::ParallelToolCallCleanStop,
         "no captured parallel tool-call stream",
@@ -2069,10 +2069,8 @@ mod tests {
     ];
 
     /// The uncaptured pairs `bedrock` has in the pinned table.
-    const BEDROCK_UNCAPTURED: &[(Scenario, &str)] = &[
-        (Scenario::ReasoningCleanStop, "no captured reasoning stream"),
-        PARALLEL_UNCAPTURED,
-    ];
+    const BEDROCK_UNCAPTURED: &[(Scenario, &str)] =
+        &[(Scenario::ReasoningCleanStop, "no captured reasoning stream")];
 
     /// The pinned decline `openai/chat` has for `CancelOnItem`.
     const ON_ITEM_CHAT_DECLINE: (Scenario, &str) = (
@@ -3381,7 +3379,7 @@ mod tests {
                 THINKING_DECLINE,
                 (Scenario::ReasoningCleanStop, "no captured reasoning stream"),
             ],
-            uncaptured: &[PARALLEL_UNCAPTURED],
+            uncaptured: &[],
             ..Subject::conforming("bedrock")
         };
         let joined = tokio::spawn(async move { assert_conforms(&subject).await }).await;

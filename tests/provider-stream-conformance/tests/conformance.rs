@@ -54,22 +54,48 @@ use paigasus_helikon_core::{
 };
 use paigasus_helikon_provider_stream_conformance::{
     assert_conforms,
-    eventstream::{decode_frames, frame, frame_raw},
+    eventstream::{decode_frames, frame, frame_raw, split_frames},
     CancelTrigger, Channel, Ending, ExpectedCall, Outcome, PacedServer, Scenario, Script,
     StreamUnderTest,
 };
 use serde_json::json;
+
+/// The frames of a captured body. Each frame ends after its `\n\n`, and
+/// keeps the delimiter, so the frames join back to the same bytes.
+fn captured_frames(raw: &[u8]) -> Vec<Vec<u8>> {
+    let mut frames = Vec::new();
+    let mut start = 0;
+    for end in 2..=raw.len() {
+        if &raw[end - 2..end] == b"\n\n" {
+            frames.push(raw[start..end].to_vec());
+            start = end;
+        }
+    }
+    assert_eq!(start, raw.len(), "the capture ends with a blank line");
+    frames
+}
+
+/// Panic unless the frames of call 0 all come before the frames of call 1.
+///
+/// This records that the capture has no interleaved arguments.
+fn assert_calls_in_sequence(indexes: &[u64]) {
+    let mut runs = indexes.to_vec();
+    runs.dedup();
+    assert_eq!(runs, [0, 1], "call index of each frame: {indexes:?}");
+}
 
 /// The `Model::invoke` stream contract, checked against the Bedrock
 /// `ConverseStream` provider.
 ///
 /// # Fixture provenance
 ///
-/// Label: the `ZeroArgToolCallCleanStop` scenario is CAPTURED. Every other
-/// scenario is still HAND-AUTHORED, from the vendored `aws-sdk-bedrockruntime`
-/// types and the translator's match arms. One captured stream now exists, for
-/// the zero-argument scenario only. It is
-/// `fixtures/bedrock/zero_arg_tool_call.raw` (see [`ZERO_ARG_EVENTS`]). No
+/// Label: the `ZeroArgToolCallCleanStop` and `ParallelToolCallCleanStop`
+/// scenarios are CAPTURED. `CancelOnItem` sends the zero-argument capture with
+/// a gate. Every other served scenario is still HAND-AUTHORED, from the
+/// vendored `aws-sdk-bedrockruntime` types and the translator's match arms.
+/// Two captured streams serve scenarios:
+/// `fixtures/bedrock/zero_arg_tool_call.raw` (see [`ZERO_ARG_EVENTS`]) and
+/// `fixtures/bedrock/parallel_tool_calls.raw` (see [`PARALLEL_RAW`]). No
 /// helper function below is a capture. The method for a live Bedrock capture
 /// is in `docs/runbooks/bedrock-live-capture.md`.
 ///
@@ -93,7 +119,7 @@ use serde_json::json;
 ///
 /// Nothing here is transcribed from vendor documentation. Each shape of the
 /// hand-authored scenarios comes from those two sources. The shapes of the
-/// captured scenario come from the wire. They have keys that no hand-authored
+/// captured scenarios come from the wire. They have keys that no hand-authored
 /// helper uses: `p`, `toolUse.type` and `usage.serverToolUsage`. For the
 /// hand-authored scenarios: a frame the SDK's decoder does not recognise is
 /// dropped silently by the translator's forward-compat catch-all rather than
@@ -101,10 +127,11 @@ use serde_json::json;
 /// and not as a bad fixture.
 ///
 /// The two sources give the keys and the event names. They do not give the
-/// event order or the values. The one capture records the order of the events
-/// for a zero-argument tool call: `metadata` comes after `messageStop`. No
-/// capture records the order for the other scenarios. The numeric values in
-/// `metadata()` are arbitrary.
+/// event order or the values. The two scenario captures record the order of the
+/// events for a zero-argument tool call and for two tool calls: in both,
+/// `metadata` comes after `messageStop`. The parallel capture also records that
+/// the first tool block stops before the second one starts. The numeric values
+/// in `metadata()` are arbitrary.
 ///
 /// # Why the hand-authored scripts have no `.bin` fixture files
 ///
@@ -114,18 +141,21 @@ use serde_json::json;
 /// anything. `eventstream::frame` exists precisely to avoid that: it encodes
 /// each fixture with the same encoder the SDK itself uses, so the frame bytes
 /// come from the SDK's own encoder while the fixture stays readable as JSON.
-/// The captured stream is the one exception. Its `.raw` file holds the wire
-/// bytes. The script encodes [`ZERO_ARG_EVENTS`] with
-/// `eventstream::frame_raw`. The guard test
+/// The captured streams are the exceptions. Each `.raw` file holds the wire
+/// bytes. For the zero-argument capture, the script encodes
+/// [`ZERO_ARG_EVENTS`] with `eventstream::frame_raw`, and the guard test
 /// `zero_arg_events_are_the_capture_frames` decodes the file and compares the
-/// payload bytes.
+/// payload bytes. For the parallel capture, the script sends the frames of the
+/// file, cut with `eventstream::split_frames`. Its guard test is
+/// `parallel_script_is_the_capture`.
 mod bedrock {
     use super::*;
 
-    /// The tool name every Bedrock tool fixture declares.
+    /// The tool name of the hand-built tool fixtures and of the parallel
+    /// capture.
     const TOOL_NAME: &str = "get_weather";
 
-    /// `toolUseId` for the single tool call in the tool fixtures.
+    /// `toolUseId` for the single tool call in the hand-built tool fixtures.
     ///
     /// Deliberately *not* claimed to match any real Bedrock id format: the SDK
     /// types this field as a plain `String` with no format constraint
@@ -144,8 +174,8 @@ mod bedrock {
     ///
     /// The translator ignores it (`ConverseStreamOutput::MessageStart(_) => {}`);
     /// it is here because the script models a Converse stream that opens with
-    /// `messageStart`. The zero-argument capture confirms that a real stream
-    /// sends it first.
+    /// `messageStart`. The zero-argument and parallel captures confirm that a
+    /// real stream sends it first.
     /// Key: `role` (`shape_message_start_event.rs`), value from
     /// `ConversationRole` (`_conversation_role.rs`: `"assistant"`).
     fn message_start() -> Vec<u8> {
@@ -200,9 +230,9 @@ mod bedrock {
 
     /// `contentBlockStop`, which closes a content block. Ignored by the
     /// translator (`ConverseStreamOutput::ContentBlockStop(_) => {}`), included
-    /// so that the script closes each block it opens. The zero-argument
-    /// capture confirms that a real stream closes its block. Key: `contentBlockIndex`
-    /// (`shape_content_block_stop_event.rs`).
+    /// so that the script closes each block it opens. The zero-argument and
+    /// parallel captures confirm that a real stream closes its block. Key:
+    /// `contentBlockIndex` (`shape_content_block_stop_event.rs`).
     fn content_block_stop() -> Vec<u8> {
         frame("contentBlockStop", &json!({ "contentBlockIndex": 0 }))
     }
@@ -220,8 +250,8 @@ mod bedrock {
     /// `metadata`, the only event carrying usage. The scripts send it **after**
     /// `messageStop`. The translator buffers the stop reason instead of
     /// emitting `Finish` on the spot so that it can handle this order. The
-    /// zero-argument capture records that a real Bedrock stream sends
-    /// `metadata` after `messageStop`.
+    /// zero-argument and parallel captures record that a real Bedrock stream
+    /// sends `metadata` after `messageStop`.
     ///
     /// **This ordering is not self-enforced by the translator.**
     /// `assert_message_stop_before_metadata` enforces it for every script.
@@ -319,6 +349,23 @@ mod bedrock {
         ),
     ];
 
+    /// The two calls of [`PARALLEL_RAW`], in wire order. The model writes the
+    /// arguments with a space after the colon.
+    const PARALLEL_CALLS: &[ExpectedCall] = &[
+        ExpectedCall {
+            name: TOOL_NAME,
+            args: r#"{"city": "Berlin"}"#,
+        },
+        ExpectedCall {
+            name: TOOL_NAME,
+            args: r#"{"city": "Paris"}"#,
+        },
+    ];
+
+    /// The whole parallel tool-call capture, to serve and to check the script
+    /// against. See `parallel_script_is_the_capture` for the provenance.
+    const PARALLEL_RAW: &[u8] = include_bytes!("../fixtures/bedrock/parallel_tool_calls.raw");
+
     /// The whole Nova Pro capture file, to check the table against.
     const NOVA_PRO_SO_RAW: &[u8] =
         include_bytes!("../fixtures/bedrock/nova_pro_structured_output.raw");
@@ -406,8 +453,9 @@ mod bedrock {
     /// Each hand-authored script is the same Converse stream cut at a
     /// different point, so those scenarios differ only in what the client gets
     /// to observe — which is exactly the distinction the suite is checking.
-    /// `ZeroArgToolCallCleanStop` is the exception. It is a different,
-    /// captured stream.
+    /// `ZeroArgToolCallCleanStop` and `ParallelToolCallCleanStop` are the
+    /// exceptions. Each is a different, captured stream. `CancelOnItem` sends
+    /// the zero-argument capture too.
     ///
     /// Returning an `Option` rather than panicking on the declined or uncaptured
     /// scenarios is what lets [`Bedrock::encodes_stop_reason`] call this for *every*
@@ -504,8 +552,12 @@ mod bedrock {
             Scenario::ThinkingToolCallCleanStop => return None,
             // Not served — see the reason in `stream`.
             Scenario::ReasoningCleanStop => return None,
-            // Not served — see the reason in `stream`.
-            Scenario::ParallelToolCallCleanStop => return None,
+            // `fixtures/bedrock/parallel_tool_calls.raw`, CAPTURED, with the
+            // original headers and CRCs. See
+            // `parallel_script_is_the_capture` for the provenance.
+            Scenario::ParallelToolCallCleanStop => {
+                (split_frames(PARALLEL_RAW), None, Ending::Clean)
+            }
             // `fixtures/bedrock/zero_arg_tool_call.raw`, CAPTURED from the
             // Bedrock Runtime `converse-stream` endpoint (inference profile
             // `eu.anthropic.claude-haiku-5-5`, `eu-central-1`) on 2026-11-24
@@ -543,7 +595,7 @@ mod bedrock {
     ///
     /// The scripted response is fixed, so the request only has to be one the
     /// provider will translate and send. It carries a tool definition for the
-    /// tool scenario so the exchange is coherent — a Converse stream returning
+    /// tool scenarios so the exchange is coherent — a Converse stream returning
     /// a `toolUse` block for a request that offered no tools would not be a
     /// coherent exchange.
     fn request(scenario: Scenario) -> ModelRequest {
@@ -567,12 +619,32 @@ mod bedrock {
                 name: "get_current_time".into(),
             });
         }
-        // `ToolCallCleanStop` only: `FragmentedToolName` is the subject's other
-        // tool scenario, but it is declined and so never reaches this function.
+        // The hand-built tool call. `FragmentedToolName` is also a tool
+        // scenario, but it is declined and so never reaches this function.
         if matches!(scenario, Scenario::ToolCallCleanStop) {
             req.tools = vec![ToolDef::new(
                 TOOL_NAME,
                 "Look up the current weather for a city.",
+                json!({
+                    "type": "object",
+                    "properties": { "city": { "type": "string" } },
+                    "required": ["city"]
+                }),
+            )];
+        }
+        if scenario == Scenario::ParallelToolCallCleanStop {
+            // The message and the tool of the parallel capture. It sets no
+            // tool choice.
+            req.messages = vec![Item::UserMessage {
+                content: vec![ContentPart::Text {
+                    text: "Get the weather in Berlin and the weather in Paris. \
+                           Call the tool for both cities in one turn."
+                        .into(),
+                }],
+            }];
+            req.tools = vec![ToolDef::new(
+                TOOL_NAME,
+                "Get the current weather for a city.",
                 json!({
                     "type": "object",
                     "properties": { "city": { "type": "string" } },
@@ -665,7 +737,9 @@ mod bedrock {
             // name this subject emits contains it (`messageStart` and
             // `contentBlockStop` are the near misses, and neither does), and no
             // payload above contains the text. `scan_finds_only_the_stop_event`
-            // is the test that keeps that true.
+            // is the test that keeps that true. For the parallel capture,
+            // `parallel_script_is_the_capture` checks that exactly one frame
+            // has the marker.
             script(scenario)
                 .map(|script| {
                     script
@@ -701,10 +775,11 @@ mod bedrock {
                 // `"tool_use"` maps to `StopReason::ToolUse` and then to
                 // `FinishReason::ToolCalls`, since this request is not a
                 // structured-output synthesis.
-                // The zero-argument capture's `messageStop` carries `"tool_use"`.
-                Scenario::ToolCallCleanStop | Scenario::ZeroArgToolCallCleanStop => {
-                    Some(FinishReason::ToolCalls)
-                }
+                // The `messageStop` of the zero-argument capture and of the
+                // parallel capture carries `"tool_use"`.
+                Scenario::ToolCallCleanStop
+                | Scenario::ZeroArgToolCallCleanStop
+                | Scenario::ParallelToolCallCleanStop => Some(FinishReason::ToolCalls),
                 // Truncated, errored and cancelled streams must withhold
                 // `Finish` entirely.
                 Scenario::TruncatedMidGeneration
@@ -715,8 +790,7 @@ mod bedrock {
                 Scenario::CancelAfterStopReason
                 | Scenario::FragmentedToolName
                 | Scenario::ThinkingToolCallCleanStop
-                | Scenario::ReasoningCleanStop
-                | Scenario::ParallelToolCallCleanStop => None,
+                | Scenario::ReasoningCleanStop => None,
             }
         }
 
@@ -730,6 +804,8 @@ mod bedrock {
             match scenario {
                 // The one call of the zero-argument capture.
                 Scenario::ZeroArgToolCallCleanStop => ZERO_ARG_CALLS,
+                // The two calls of the parallel capture.
+                Scenario::ParallelToolCallCleanStop => PARALLEL_CALLS,
                 // No other scenario this subject serves declares calls.
                 _ => &[],
             }
@@ -765,11 +841,6 @@ mod bedrock {
                 Scenario::ReasoningCleanStop => {
                     return Outcome::Uncaptured("no captured reasoning stream")
                 }
-                // Parallel tool calls can occur on this wire, but no capture
-                // of them exists (SMA-859).
-                Scenario::ParallelToolCallCleanStop => {
-                    return Outcome::Uncaptured("no captured parallel tool-call stream")
-                }
                 _ => {}
             }
 
@@ -802,7 +873,7 @@ mod bedrock {
                 let mut decoder = MessageFrameDecoder::new();
                 let message = match decoder
                     .decode_frame(chunk.as_slice())
-                    .expect("a frame this module wrote must decode")
+                    .expect("a script chunk must decode")
                 {
                     DecodedFrame::Complete(message) => message,
                     DecodedFrame::Incomplete => panic!("each chunk must be one complete frame"),
@@ -858,7 +929,7 @@ mod bedrock {
     /// Whether `haystack` contains `needle` as a contiguous byte run.
     ///
     /// `[u8]` has no `contains(&[u8])`, and pulling in a dependency for one
-    /// window scan over a fixture measured in hundreds of bytes is not worth it.
+    /// window scan over a fixture of a few kilobytes is not worth it.
     fn contains(haystack: &[u8], needle: &[u8]) -> bool {
         haystack.windows(needle.len()).any(|w| w == needle)
     }
@@ -983,6 +1054,72 @@ mod bedrock {
 
         let script = script(Scenario::ZeroArgToolCallCleanStop).expect("served");
         assert_eq!(decode_frames(&script.chunks.concat()), captured);
+    }
+
+    /// The script is the capture: the same frames, with the original headers
+    /// and CRCs.
+    ///
+    /// Provenance: CAPTURED from the Bedrock Runtime endpoint
+    /// `https://bedrock-runtime.eu-central-1.amazonaws.com/model/eu.anthropic.claude-haiku-5-5/converse-stream`
+    /// with `curl --aws-sigv4`. The model is the inference profile
+    /// `eu.anthropic.claude-haiku-5-5` (in the URL). The capture ran on
+    /// 2026-12-28 at 19:55:16 UTC. The request is
+    /// `tests/provider-stream-conformance/fixtures/bedrock/parallel_tool_calls.request.json`.
+    /// The file is `fixtures/bedrock/parallel_tool_calls.raw`. It is 3082
+    /// bytes. Its SHA-256 is
+    /// `c1f7c74bd01db0b9ba57c74de46f5d310c37b49250ff15f20619a2ac32723074`.
+    /// No test checks the SHA-256. The file has no header, as in the SMA-860
+    /// `.raw` convention (see `.gitattributes`).
+    ///
+    /// Finding: the stream has two `get_weather` calls, at block index 0 and 1.
+    /// Each call is a block start, one empty `toolUse.input` delta, three
+    /// fragments and a block stop. The first call is complete before the second
+    /// call starts.
+    ///
+    /// The script reads the file, so the comparison of the joined chunks with
+    /// the file cannot fail today. It protects against a later change of the
+    /// script source.
+    ///
+    /// Removed: nothing. Added: nothing. Changed: nothing.
+    #[test]
+    fn parallel_script_is_the_capture() {
+        assert_eq!(PARALLEL_RAW.len(), 3082);
+        let script = script(Scenario::ParallelToolCallCleanStop).expect("served");
+        assert_eq!(script.ending, Ending::Clean);
+        assert_eq!(script.gate_after, None);
+        assert_eq!(script.chunks.len(), 15);
+        assert_eq!(script.chunks.concat(), PARALLEL_RAW);
+
+        let call = [
+            "contentBlockStart",
+            "contentBlockDelta",
+            "contentBlockDelta",
+            "contentBlockDelta",
+            "contentBlockDelta",
+            "contentBlockStop",
+        ];
+        let mut expected = vec!["messageStart"];
+        expected.extend(call);
+        expected.extend(call);
+        expected.extend(["messageStop", "metadata"]);
+        assert_eq!(event_types(&script.chunks), expected);
+
+        let stops = script
+            .chunks
+            .iter()
+            .filter(|c| contains(c, MESSAGE_STOP_EVENT_TYPE.as_bytes()))
+            .count();
+        assert_eq!(stops, 1);
+
+        let indexes: Vec<u64> = decode_frames(PARALLEL_RAW)
+            .iter()
+            .filter_map(|(_, payload)| {
+                let value: serde_json::Value =
+                    serde_json::from_slice(payload).expect("each payload is JSON");
+                value["contentBlockIndex"].as_u64()
+            })
+            .collect();
+        assert_calls_in_sequence(&indexes);
     }
 
     /// The table is the capture: the same events, with the same payload bytes.
@@ -2747,21 +2884,6 @@ mod litellm {
             args: r#"{"city": "Paris"}"#,
         },
     ];
-
-    /// The frames of a captured body. Each frame ends after its `\n\n`, and
-    /// keeps the delimiter, so the frames join back to the same bytes.
-    fn captured_frames(raw: &[u8]) -> Vec<Vec<u8>> {
-        let mut frames = Vec::new();
-        let mut start = 0;
-        for end in 2..=raw.len() {
-            if &raw[end - 2..end] == b"\n\n" {
-                frames.push(raw[start..end].to_vec());
-                start = end;
-            }
-        }
-        assert_eq!(start, raw.len(), "the capture ends with a blank line");
-        frames
-    }
 
     /// The scripted response for one scenario.
     ///
