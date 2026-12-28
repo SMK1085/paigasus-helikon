@@ -59,7 +59,7 @@ For each data chunk, the first row that matches applies:
 
 | # | Data chunk | New state |
 | --- | --- | --- |
-| 1 | Skipped because it cannot be parsed, or has a stop reason that is not usable (LiteLLM, Gemini), in state `StopSeen` or `Complete` | `Spoiled` |
+| 1 | Skipped because it cannot be parsed (LiteLLM, Gemini), in every state; or has a stop reason that is not usable (LiteLLM, Gemini), in state `StopSeen` or `Complete` | `Spoiled` |
 | 2 | Has a non-null `error` value that the driver ignores (Chat: a value that is not an object) | `Spoiled` |
 | 3 | Has the Gemini stop reason `CONTINUATION` | `Spoiled` |
 | 4 | Has content, in state `StopSeen` or `Complete` (also if the chunk repeats a stop reason) | `Spoiled` |
@@ -75,6 +75,9 @@ For each data chunk, the first row that matches applies:
 - **A usable stop reason** is not blank and not `FINISH_REASON_UNSPECIFIED`.
   A later reason that is not usable replaces the buffered one, so a cut after it
   stays an error. (Added after Gate 1, from the local review.)
+- **A skipped chunk** can hold content that the turn lost. Thus a cut stays an
+  error, also if the skip came before the stop reason. A clean end does not
+  change. (Extended to state `Open` after Gate 1, from the local review.)
 - **Usable usage** has at least one token count that is not zero.
 - Usage before the stop reason does not count.
 - The state changes only the result of a cut. The buffered stop reason and the

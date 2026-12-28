@@ -253,6 +253,14 @@ async fn skipped_chunk_then_cut_is_an_error() {
 }
 
 #[tokio::test]
+async fn skipped_chunk_before_the_stop_then_cut_is_an_error() {
+    // HAND-AUTHORED, not captured (SMA-898). The skipped chunk can hold content
+    // that the turn lost.
+    let events = run(&[TEXT, "data: {not json\n\n", STOP], End::Cut).await;
+    assert_cut_error(&events);
+}
+
+#[tokio::test]
 async fn error_object_after_a_complete_turn_is_an_error() {
     // HAND-AUTHORED, not captured (SMA-898). The 503 event of
     // `gemini_streaming.rs`.

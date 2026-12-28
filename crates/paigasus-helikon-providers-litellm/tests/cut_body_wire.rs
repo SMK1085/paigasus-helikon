@@ -288,6 +288,14 @@ async fn skipped_chunk_then_cut_is_an_error() {
 }
 
 #[tokio::test]
+async fn skipped_chunk_before_the_stop_then_cut_is_an_error() {
+    // HAND-AUTHORED, not captured (SMA-898). The skipped chunk can hold content
+    // that the turn lost.
+    let events = run(&[TEXT, "data: {not json\n\n", STOP, USAGE], End::Cut).await;
+    assert_cut_error(&events);
+}
+
+#[tokio::test]
 async fn error_object_after_a_complete_turn_is_an_error() {
     // HAND-AUTHORED, not captured (SMA-898).
     let error = "data: {\"error\":{\"message\":\"m\",\"type\":\"server_error\"}}\n\n";

@@ -45,8 +45,7 @@ impl CutState {
         }
     }
 
-    /// The state after a data chunk that the driver skipped, or that has a stop
-    /// reason that is not usable.
+    /// The state after a data chunk that has a stop reason that is not usable.
     pub(crate) fn after_unusable(self) -> Self {
         match self {
             Self::Open => Self::Open,
@@ -140,7 +139,7 @@ mod tests {
     }
 
     #[test]
-    fn skipped_chunk_spoils_after_a_stop() {
+    fn unusable_stop_spoils_after_a_stop() {
         assert_eq!(CutState::Open.after_unusable(), CutState::Open);
         for from in [CutState::StopSeen, CutState::Complete, CutState::Spoiled] {
             assert_eq!(from.after_unusable(), CutState::Spoiled, "from {from:?}");

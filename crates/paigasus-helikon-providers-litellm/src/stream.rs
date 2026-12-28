@@ -748,7 +748,8 @@ impl ChatTranslator {
 
     /// Record a data chunk that the driver could not parse and skipped.
     pub(crate) fn note_skipped_chunk(&mut self) {
-        self.cut_state = self.cut_state.after_unusable();
+        // The chunk can hold content, so the turn is not known to be whole.
+        self.cut_state = CutState::Spoiled;
     }
 
     /// Whether the turn is complete if the body is cut now (SMA-898).
@@ -2819,6 +2820,16 @@ mod tests {
             let t = after(&[stop(reason), usage_only()]);
             assert!(!t.complete_if_cut(), "{reason:?}");
         }
+    }
+
+    #[test]
+    fn skipped_chunk_before_stop_spoils() {
+        let mut t = after(&[]);
+        t.note_skipped_chunk();
+        for c in [stop("stop"), usage_only()] {
+            t.consume(chunk(c));
+        }
+        assert!(!t.complete_if_cut());
     }
 
     #[test]
