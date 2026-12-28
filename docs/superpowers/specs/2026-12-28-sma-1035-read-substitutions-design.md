@@ -98,6 +98,10 @@ three. Most lines give the same bodies three times, and equal bodies count once.
 | In a substitution, a here-document line that starts with the delimiter and has a `)` | ends the here-document. The scan goes on after the delimiter | is text | is text |
 | A `'` in `"${x:-…}"` | goes with the next `'`. A `}` and a `"` between them are ordinary | is ordinary | is ordinary |
 | A here-document that waits for its text when its `$(` ends, as in `$(cat <<'E')` | goes to the level around it | has no text | has no text |
+| `[[ … ]]` and a subscript `name[…]` | are special | are special | are ordinary words |
+| A `case` pattern that goes on after its group, as in `(a\|b)c)` | ends at the first `)` after the group's own `)` | is one pattern | as bash |
+| `\|\|` directly after a regex, as in `[[ x =~ x\|\|#c ]]` | is a part of the regex | ends the regex | is an operator |
+| A `#` directly after a `(` that is an operand, as in `[[ x -eq (#1) ]]` | starts a comment | is text | does not occur |
 
 | Level | Opens at | Closes at | Reads in it |
 | -- | -- | -- | -- |
@@ -113,12 +117,20 @@ three. Most lines give the same bodies three times, and equal bodies count once.
 - **Single quotes, `\` and comments** hide a substitution. A `\` with a newline is removed, but not in single
   quotes, in a comment or in a here-document with a quoted delimiter.
 - **As in double quotes.** A String, an Arithmetic and a here-document text have this state, and a `${` in them takes it
-  over. A single quote is not a quote there. The one exception is a `${` after the operators `#`, `##`, `%` and `%%`, and the pattern
+  over. A single quote is not a quote there. The one exception is a `${` after the operators `#`, `##`, `%`, `%%`, `^`, `^^`, `,` and `,,`, and the pattern
   after `/` and `//`: there it is a quote. The text after the second `/` has the usual rule again. A substitution, a
   `<(` or a `>(` starts new, without this state.
 - **Comments:** a `#` starts a comment only at the start of a word of a Command or a Paren. A word starts after a blank,
   a newline, an operator, or the `)` of a Paren, and not after the `)` of a substitution. The text of a comment is not in a
   body, but its newline is. So `"$(` newline `# first; rm the old tag` newline `cat f)"` gives no `rm`.
+- **`$$`** is one parameter. The second `$` opens nothing, so `"$$(a)"` has no substitution, and `$$$(a)` has one.
+- **`[[ … ]]`** goes from a `[[` at the start of a command to a full word `]]`. In it, a `|` or a `(` in a word starts no
+  command, no array and no comment. A comment starts only after a blank, a newline, `&&`, `||` or the `)` of a condition.
+  A `(` in a word or after an argument is a pattern in the same way, also outside `[[ … ]]`.
+- **A subscript** is the text from `name[` at the start of a command, or from `[` at the start of an array element, to its
+  `]`. No comment starts in it. Single quotes in it do not hide a substitution, because bash 5.3 and zsh run the command
+  of such a subscript. The scanner finds the closing quote first, and reads only the text between the quotes. An open `[`
+  ends at the newline, so a `[` in ordinary text has no effect on the next line.
 - **`((` and `$((`** can also be a subshell. When one does not end in `))`, the scan runs one more time, and reads
   each of these openers, by its position, as `(` + `(` or `$(` + `(`. The bodies of both scans count. In the first scan, the
   text of such a `$((` is a body too, as for one without an end. In the second scan, a `$((` of this kind that is found only then is
@@ -175,7 +187,8 @@ It uses `Texts::Segments`, so it never reads a body. `unread_scan` does not chan
 - Some limits of today go away: `$(timeout $(echo 5) rm x)`, `X=$(true; <&0 rm x)` and `echo x >|>( tee /etc/passwd)`.
 - Matches without need: a branch that does not run (`${x:-$(rm y)}` when `x` has a value), and the difference between
   the families, when the text does not run in the shell of the host. An example is `echo "${x:-it's}" '$(rm x)'`, which
-  bash does not accept.
+  bash does not accept. Others are a substitution in quotes after a `[` without its `]`, and one in a `${…}` in a pattern
+  in double quotes.
 
 ### Limits that stay
 
@@ -188,6 +201,10 @@ The book and the rustdoc name them.
 - `((x=1<<2))`, `$[1<<2]` and `a[1<<2]=x` in dash, which reads a here-document there. In bash, the shift in
   `a[1<<2]=x` is read as a here-document, so in double quotes the lines after it can be missed.
 - A `))` in quotes in a `$((` that is a subshell: `echo $((echo 'a))' ); rm x)`.
+- A comment sign after a newline in a subscript, and a `)` in a subscript in a substitution.
+- A `#` in a regex that starts with `]]|`, because the `]]` can also be the end of the test.
+- An argument that looks like an array and starts with `#`, in zsh only: `echo x=(#$(rm y))`.
+- A subscript in `((…))` in dash, which reads no arithmetic there.
 - A redirect of a segment with only `command -v`, in a substitution in double quotes.
 - A command after a substitution that has a `case` pattern without its `(`:
   `X=$(case a in a) echo f;; esac; echo g) rm x`.
@@ -251,3 +268,5 @@ A reviewer attacked the first version on 2026-12-28. We ran its shell claims in 
   body; `>(` in `${…}`; the order of the entries; four more pinned tests; the three classes of the differential test; the
   test switches; the reason of the allow list; the claim about linear work.
 - **Not changed:** a shift in a subscript and a quoted `))` are named limits. They are rare, and each needs one more level or scan.
+- **During the implementation:** `$$`, `[[ … ]]` and subscripts were not in the design. A review in real shells showed that each of
+  them could hide a substitution, so they have a rule now.
