@@ -67,6 +67,9 @@ These live in `paigasus_helikon::core` (re-exported from
   end-of-stream when a stop reason was observed, and MUST NOT emit it on
   truncation with no stop reason observed, on cancellation, or after a
   mid-stream error.
+  A provider can treat a transport error after a complete turn as the end of the
+  stream. The stream then gives `Finish` and no `Err`. Gemini, OpenAI Chat and
+  LiteLLM do this when a stop reason and usage arrived and no content followed.
   An `Err` item is also terminal: after an `Err`, implementations MUST NOT
   yield any item other than `Usage` snapshots for the same response.
   After the `CancellationToken` fires, the stream MUST NOT yield any item: no
