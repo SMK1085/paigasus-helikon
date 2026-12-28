@@ -330,6 +330,8 @@ impl PendingToolCall {
 
 /// What `chunk` says about the end of the turn, over all of its choices.
 fn chunk_facts(chunk: &CreateChatCompletionStreamResponse) -> ChunkFacts {
+    // The deprecated `function_call` and the `audio` delta do not count, because
+    // this driver drops them on every path.
     let content = chunk.choices.iter().any(|c| {
         let delta = &c.delta;
         delta.content.as_deref().is_some_and(|t| !t.is_empty())

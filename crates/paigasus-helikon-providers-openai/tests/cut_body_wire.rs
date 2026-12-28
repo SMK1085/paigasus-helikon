@@ -220,6 +220,15 @@ fn assert_cut_warn(kind: &str) {
     }
 }
 
+/// No log line says that the turn was complete.
+fn assert_no_complete_turn_warn() {
+    let lines = LINES.with(|lines| lines.borrow().clone());
+    assert!(
+        !lines.iter().any(|l| l.contains("complete turn")),
+        "got {lines:#?}"
+    );
+}
+
 /// Control case. It shows that the server makes a transport error.
 #[tokio::test]
 async fn content_then_cut_is_an_error() {
@@ -266,7 +275,9 @@ async fn name_only_tool_call_then_cut_finishes() {
 
 #[tokio::test]
 async fn stop_without_usage_then_cut_is_an_error() {
+    capture_lines();
     assert_cut_error(&run(&[TEXT, STOP], End::Cut).await);
+    assert_no_complete_turn_warn();
 }
 
 #[tokio::test]
@@ -326,7 +337,7 @@ async fn read_timeout_after_a_complete_turn_finishes() {
     capture_lines();
     let url = serve([TEXT, STOP, USAGE].concat().into_bytes(), End::Stall).await;
     let client = reqwest::Client::builder()
-        .read_timeout(Duration::from_millis(300))
+        .read_timeout(Duration::from_secs(2))
         .build()
         .unwrap();
     let events = collect_from(model(url, client)).await;

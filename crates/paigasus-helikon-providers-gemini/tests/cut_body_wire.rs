@@ -153,6 +153,15 @@ fn assert_cut_error(events: &[Result<ModelEvent, ModelError>]) {
     );
 }
 
+/// No log line says that the turn was complete.
+fn assert_no_complete_turn_warn() {
+    let lines = LINES.with(|lines| lines.borrow().clone());
+    assert!(
+        !lines.iter().any(|l| l.contains("complete turn")),
+        "got {lines:#?}"
+    );
+}
+
 /// Control case. It shows that the server makes a transport error.
 #[tokio::test]
 async fn content_then_cut_is_an_error() {
@@ -226,7 +235,9 @@ async fn safety_stop_then_cut_finishes() {
 async fn stop_without_usage_then_cut_is_an_error() {
     // HAND-AUTHORED, not captured (SMA-898).
     let stop = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"b\"}]},\"finishReason\":\"STOP\"}]}\n\n";
+    capture_lines();
     assert_cut_error(&run(&[TEXT, stop], End::Cut).await);
+    assert_no_complete_turn_warn();
 }
 
 #[tokio::test]
