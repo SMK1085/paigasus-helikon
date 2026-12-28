@@ -75,8 +75,26 @@ See the [`curl_server`](https://github.com/SMK1085/paigasus-helikon/blob/main/cr
 | `GET` | `/agents/{name}/runs/{id}/events` | Subscribe to a run's events over **WebSocket** — replays from the start, then live-tails until terminal |
 | `GET` | `/agents` | List all mounted agents |
 | `GET` | `/openapi.json` | OpenAPI 3.1 JSON spec (requires `openapi` feature, enabled by default) |
+| `GET` | `/healthz` | Health check — `200` with `{"status":"ok"}`, outside the authentication |
 
 On a start error — or any run that ends without a terminal event — the streaming transports (SSE and WebSocket) emit a final synthetic `run_failed` event before closing, so a streaming client always sees a terminal frame. One-shot runs instead return `500` on a start error, or `200` with a partial result when a started run ends without a terminal event.
+
+## Bearer authentication and health
+
+`BearerAuth` is a ready `AuthLayer` that accepts one bearer value from a file or from an environment variable:
+
+```ignore
+let auth = BearerAuth::from_file("/run/secrets/agent-bearer")?; // or from_env("AGENT_BEARER")?
+let server = AgentServer::<()>::builder()
+    .with_default_context()
+    .auth(Arc::new(auth))
+    .agent(Arc::new(my_agent))
+    .build()?;
+```
+
+A missing or empty value is an error, not an open server. A request with no value or with a wrong value gets `401`. The layer inserts no `Principal`, so `X-Session-Id` also needs `.allow_unbound_sessions()`.
+
+`GET /healthz` needs no credential. If the host app has its own `/healthz`, call `.health_route(false)`. For another axum app, `with_health_route(router)` adds the same route. See the [`bearer_server`](https://github.com/SMK1085/paigasus-helikon/blob/main/crates/paigasus-helikon-runtime-axum/examples/bearer_server.rs) example.
 
 ## Security: sessions are scoped to the authenticated principal
 

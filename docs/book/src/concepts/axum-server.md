@@ -36,7 +36,7 @@ async fn main() -> anyhow::Result<()> {
 
 ## HTTP endpoints
 
-The server exposes four routes (six endpoint modes) under a flat prefix (no configurable base path):
+The server exposes these routes under a flat prefix (no configurable base path):
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -44,6 +44,7 @@ The server exposes four routes (six endpoint modes) under a flat prefix (no conf
 | `GET` | `/agents/{name}/runs/{id}/events` | Replay a run's event log over WebSocket |
 | `GET` | `/agents` | List all registered agents and their descriptions |
 | `GET` | `/openapi.json` | OpenAPI 3.1 schema (requires the `openapi` feature, enabled by default) |
+| `GET` | `/healthz` | Health check — `200` with `{"status":"ok"}`, outside the authentication (`.health_route(false)` removes it) |
 
 ### Response shapes for `POST /agents/{name}/runs`
 
@@ -149,6 +150,28 @@ Called before every request. Return `Ok(())` to allow; return `Err(AuthRejection
 
 One extension type is not opaque to the server: insert `Principal(user_id)` to name the authenticated caller, and the server scopes every session that caller reaches to that name (see [Session affinity](#session-affinity) above). Implementing `AuthLayer` names `axum::http::request::Parts`, but this crate does not re-export `axum` — add it as a direct dependency and keep its minor version aligned with this crate's.
 
+#### The ready bearer layer
+
+`BearerAuth` is an `AuthLayer` that accepts one bearer value. Both runtimes have it, with the same names:
+
+```ignore
+let auth = BearerAuth::from_file("/run/secrets/agent-bearer")?; // or BearerAuth::from_env("AGENT_BEARER")?
+
+let server = AgentServer::<()>::builder()
+    .with_default_context()
+    .auth(Arc::new(auth))
+    .agent(Arc::new(my_agent))
+    .build()?;
+```
+
+- A missing file, an unset variable and an empty value are errors. They never give an open server.
+- A request with no value or with a wrong value gets `401` on each route except `GET /healthz`.
+- The layer compares SHA-256 digests in constant time. The value is in no log line, no error and no `Debug` output.
+- The layer reads the value one time. Restart the server after a change.
+- All callers share the value, so the layer inserts no `Principal`. A request with `X-Session-Id` gets `403`, unless you call `.allow_unbound_sessions()`.
+
+For a complete server, see [Behind the Paigasus gateway](./behind-paigasus-gateway.md).
+
 ### Security note
 
 The `DefaultContextProvider` leaves all `RunContext` settings at their core defaults. For production deployments:
@@ -172,10 +195,12 @@ cargo add paigasus-helikon-runtime-axum --no-default-features
 ```ignore
 let app = axum::Router::new()
     .nest("/api/v1", server.router())
-    .route("/healthz", axum::routing::get(|| async { "ok" }));
+    .route("/version", axum::routing::get(|| async { "1" }));
 
 axum::serve(listener, app).await?;
 ```
+
+The health route moves with the prefix: here it is `/api/v1/healthz`. If you `merge` the router into an app that has its own `/healthz`, call `.health_route(false)` on the builder. Without that call, axum panics on the two equal routes. For an axum app that is not an `AgentServer`, `with_health_route(router)` adds the same route (`configure_health` in actix-web).
 
 ## actix-web variant
 

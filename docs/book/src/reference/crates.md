@@ -30,7 +30,7 @@ This table deliberately carries no version numbers. Each published crate's name 
 | [`paigasus-helikon-sessions-postgres`](https://docs.rs/paigasus-helikon-sessions-postgres) | PostgreSQL-backed `Session` backend (`PostgresSession`) | published |
 | [`paigasus-helikon-sessions-redis`](https://docs.rs/paigasus-helikon-sessions-redis) | Redis Streams-backed `Session` backend (`RedisSession`) | published |
 | [`paigasus-helikon-runtime-tokio`](https://docs.rs/paigasus-helikon-runtime-tokio) | Default ephemeral Tokio runner | published |
-| [`paigasus-helikon-runtime-axum`](https://docs.rs/paigasus-helikon-runtime-axum) | Self-hosted Axum HTTP/SSE/WebSocket agent server (`AgentServer` builder, 6 endpoints, replayable runs) | published |
+| [`paigasus-helikon-runtime-axum`](https://docs.rs/paigasus-helikon-runtime-axum) | Self-hosted Axum HTTP/SSE/WebSocket agent server (`AgentServer` builder, bearer `AuthLayer`, health route, replayable runs) | published |
 | [`paigasus-helikon-runtime-actix`](https://docs.rs/paigasus-helikon-runtime-actix) | Self-hosted actix-web HTTP/SSE/WebSocket agent server (same public surface as `runtime-axum`; embed into an existing actix-web app) | published |
 | [`paigasus-helikon-runtime-temporal`](https://docs.rs/paigasus-helikon-runtime-temporal) | Durable Temporal-backed runner (`TemporalRunner`; crash-resume via Temporal history replay) | published |
 | [`paigasus-helikon-runtime-agentcore`](https://docs.rs/paigasus-helikon-runtime-agentcore) | AWS Bedrock AgentCore container shim (`AgentCoreServer`; HTTP + MCP protocol contract) | published |

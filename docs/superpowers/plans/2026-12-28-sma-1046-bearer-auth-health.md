@@ -19,5 +19,5 @@
 - [x] `bearer.rs` with unit tests in both crates; `impl AuthLayer for BearerAuth` in `auth.rs`.
 - [x] `handlers/health.rs`; the builder method `health_route(bool)`; `with_health_route` (axum) and `configure_health` (actix) for other apps; the OpenAPI entry.
 - [x] `tests/runtime-http-conformance/tests/bearer_and_health.rs`: 401 on each route, no principal, health with and without the layer, log capture at level TRACE, equal copies of `bearer.rs`.
-- [ ] Example, READMEs, the server page and the new book page "Run a Helikon agent behind the Paigasus gateway".
+- [x] Example, READMEs, the server page and the new book page "Run a Helikon agent behind the Paigasus gateway".
 - [ ] After SMA-1066: the book page serves AG-UI.
