@@ -335,7 +335,12 @@ impl ChatTranslator {
     pub(crate) fn consume(&mut self, chunk: StreamChunk) -> Vec<ModelEvent> {
         let mut out = Vec::new();
 
-        self.cut_state = self.cut_state.after(chunk_facts(&chunk));
+        self.cut_state = if has_unusable_stop(&chunk) {
+            // The reason replaces the buffered one, so a cut must stay an error.
+            self.cut_state.after_unusable()
+        } else {
+            self.cut_state.after(chunk_facts(&chunk))
+        };
 
         if chunk.choices.len() > 1 && !self.warned_multi_choice {
             self.warned_multi_choice = true;
@@ -743,7 +748,7 @@ impl ChatTranslator {
 
     /// Record a data chunk that the driver could not parse and skipped.
     pub(crate) fn note_skipped_chunk(&mut self) {
-        self.cut_state = self.cut_state.after_skipped();
+        self.cut_state = self.cut_state.after_unusable();
     }
 
     /// Whether the turn is complete if the body is cut now (SMA-898).
@@ -821,6 +826,15 @@ impl ChatTranslator {
             "stream ended with buffered tool-call fragments whose id was never resolved; dropping them"
         );
     }
+}
+
+/// `true` if `chunk` has a blank stop reason.
+fn has_unusable_stop(chunk: &StreamChunk) -> bool {
+    chunk
+        .choices
+        .first()
+        .and_then(|c| c.finish_reason.as_deref())
+        .is_some_and(|r| r.trim().is_empty())
 }
 
 /// What `chunk` says about the end of the turn.
@@ -2781,6 +2795,22 @@ mod tests {
         let mut empty = usage_only();
         empty["usage"] = serde_json::json!({});
         assert!(!after(&[stop("stop"), empty]).complete_if_cut());
+    }
+
+    #[test]
+    fn blank_stop_after_a_stop_spoils() {
+        for reason in ["", " "] {
+            let t = after(&[stop("stop"), usage_only(), stop(reason)]);
+            assert!(!t.complete_if_cut(), "after usage: {reason:?}");
+            let t = after(&[stop("stop"), stop(reason), usage_only()]);
+            assert!(!t.complete_if_cut(), "before usage: {reason:?}");
+        }
+    }
+
+    #[test]
+    fn blank_stop_before_the_stop_changes_nothing() {
+        let t = after(&[stop(""), stop("stop"), usage_only()]);
+        assert!(t.complete_if_cut());
     }
 
     #[test]

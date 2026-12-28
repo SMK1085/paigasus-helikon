@@ -50,7 +50,12 @@ impl StreamTranslator {
         }
 
         // Read the facts before the code below moves the fields.
-        self.cut_state = self.cut_state.after(chunk_facts(&chunk));
+        self.cut_state = if has_unusable_stop(&chunk) {
+            // The reason replaces the buffered one, so a cut must stay an error.
+            self.cut_state.after_unusable()
+        } else {
+            self.cut_state.after(chunk_facts(&chunk))
+        };
 
         if let Some(cand) = chunk.candidates.into_iter().next() {
             if let Some(content) = cand.content {
@@ -109,7 +114,7 @@ impl StreamTranslator {
 
     /// Record a data chunk that the driver could not parse and skipped.
     pub(crate) fn note_skipped_chunk(&mut self) {
-        self.cut_state = self.cut_state.after_skipped();
+        self.cut_state = self.cut_state.after_unusable();
     }
 
     /// Whether the turn is complete if the body is cut now (SMA-898).
@@ -155,6 +160,20 @@ impl StreamTranslator {
     }
 }
 
+/// `true` if `reason` is not blank and not `FINISH_REASON_UNSPECIFIED`.
+fn is_usable_stop(reason: &str) -> bool {
+    !reason.trim().is_empty() && reason != "FINISH_REASON_UNSPECIFIED"
+}
+
+/// `true` if `chunk` has a stop reason that is not usable.
+fn has_unusable_stop(chunk: &GeminiChunk) -> bool {
+    chunk
+        .candidates
+        .first()
+        .and_then(|c| c.finish_reason.as_deref())
+        .is_some_and(|r| !is_usable_stop(r))
+}
+
 /// What `chunk` says about the end of the turn.
 ///
 /// Content is non-empty text, a `functionCall`, or a part with neither `text`
@@ -169,7 +188,7 @@ fn chunk_facts(chunk: &GeminiChunk) -> ChunkFacts {
                 p.function_call.is_some() || p.text.as_deref().is_none_or(|t| !t.is_empty())
             })
         }),
-        stop: reason.is_some_and(|r| !r.trim().is_empty() && r != "FINISH_REASON_UNSPECIFIED"),
+        stop: reason.is_some_and(is_usable_stop),
         usage: chunk
             .usage_metadata
             .as_ref()
@@ -592,6 +611,23 @@ mod tests {
         for reason in ["", "FINISH_REASON_UNSPECIFIED"] {
             assert!(!after(&[stop(reason)]).complete_if_cut(), "{reason:?}");
         }
+    }
+
+    #[test]
+    fn unusable_stop_after_a_complete_turn_spoils() {
+        for reason in ["", "FINISH_REASON_UNSPECIFIED"] {
+            let late = serde_json::json!({ "candidates": [ { "finishReason": reason } ] });
+            assert!(
+                !after(&[stop("STOP"), late]).complete_if_cut(),
+                "{reason:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unusable_stop_before_the_stop_changes_nothing() {
+        let early = serde_json::json!({ "candidates": [ { "finishReason": "" } ] });
+        assert!(after(&[early, stop("STOP")]).complete_if_cut());
     }
 
     #[test]
