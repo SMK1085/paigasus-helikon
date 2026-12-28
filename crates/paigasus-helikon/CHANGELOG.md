@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Breaking** (`runtime-agentcore` with A2A): each SSE frame of `message/stream` and `tasks/resubscribe` is now a JSON-RPC 2.0 response. A client that reads the bare event must read the `result` member of each frame.
+
 ## [0.14.11](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-v0.14.10...paigasus-helikon-v0.14.11) - 2026-12-28
 
 ### Other
