@@ -5,7 +5,7 @@
 //! error. wiremock cannot do this.
 //!
 //! Each wire body in this file is HAND-AUTHORED, not captured (SMA-898), except
-//! `zero_arg_tool_call.raw` of the conformance suite.
+//! `fixtures/zero_arg_tool_call.raw`.
 
 use std::cell::RefCell;
 use std::sync::Once;
@@ -186,12 +186,8 @@ async fn complete_turn_then_cut_finishes() {
         warns[0].contains("message=response body cut after a complete turn;"),
         "got {lines:#?}"
     );
-    assert!(
-        ["timeout", "decode", "body", "other"]
-            .iter()
-            .any(|k| warns[0].contains(&format!("kind=\"{k}\";"))),
-        "got {lines:#?}"
-    );
+    // reqwest reports a cut chunked body as a decode error.
+    assert!(warns[0].contains("kind=\"decode\";"), "got {lines:#?}");
     for line in &lines {
         assert!(!line.contains("127.0.0.1"), "got {line}");
         assert!(!line.contains("error decoding"), "got {line}");
@@ -200,11 +196,13 @@ async fn complete_turn_then_cut_finishes() {
 
 #[tokio::test]
 async fn crlf_framed_turn_then_cut_finishes() {
-    // CAPTURED. See `zero_arg_script_is_the_capture_byte_for_byte` in the
-    // conformance suite for the provenance.
-    let payload = include_bytes!(
-        "../../../tests/provider-stream-conformance/fixtures/gemini/zero_arg_tool_call.raw"
-    );
+    // CAPTURED from the Gemini Developer API (`gemini-3.8-flash`) on
+    // 2026-11-24. The file is a byte-for-byte copy of
+    // `tests/provider-stream-conformance/fixtures/gemini/zero_arg_tool_call.raw`,
+    // so that no test of this crate reads a file outside the crate. It has
+    // CRLF line endings. See `zero_arg_script_is_the_capture_byte_for_byte` in
+    // the conformance suite for the full provenance.
+    let payload = include_bytes!("fixtures/zero_arg_tool_call.raw");
     let events = collect(serve(payload.to_vec(), End::Cut).await).await;
     assert_finish(&events, FinishReason::ToolCalls);
     let names: Vec<&str> = events
