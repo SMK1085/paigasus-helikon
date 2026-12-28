@@ -78,8 +78,8 @@ enum Kind {
     Parameter(Part),
     /// `"…"`.
     String,
-    /// `'…'` in a `"${x:-…}"`. bash pairs the quotes, but still runs the
-    /// substitutions between them.
+    /// `'…'` in a `"${x:-…}"` or in a subscript. bash pairs the quotes, but still
+    /// runs the substitutions between them.
     PairedQuotes,
 }
 
@@ -94,6 +94,8 @@ enum Group {
     Subshell,
     /// The `(` of `x=(…)`. No command starts in it.
     Array,
+    /// A `(` around a part of the condition of a `[[ … ]]`.
+    Condition,
     /// Each other `(`, as in `@(a|b)` and `[[ $x =~ (#|a) ]]`. No command and no
     /// comment starts in it.
     Pattern,
@@ -108,6 +110,9 @@ struct Commands {
     next: Next,
     /// The number of open `case` commands.
     cases: usize,
+    /// The number of open `[` in the subscript of an assignment, as in `a[x #y]=1`.
+    /// No comment starts in it. A `[` without its `]` has no effect after the line.
+    brackets: usize,
 }
 
 /// What the next word can be.
@@ -123,8 +128,19 @@ enum Next {
     LoopName,
     /// The name after `function`.
     FunctionName,
-    /// A `do`, `{`, `case` or `(` after a name, or another word.
+    /// A keyword or a `(` after a name, or another word.
     AfterName,
+    /// The target of a redirect before the command.
+    Target,
+    /// A command or an assignment after an assignment or a redirect. It is not a
+    /// keyword.
+    AfterAssignment,
+    /// In a `[[ … ]]`.
+    Test,
+    /// In a `[[ … ]]`, the word after `==`, `!=` or `=`. A `(` is a part of it.
+    TestPattern,
+    /// In a `[[ … ]]`, the word after `=~`. A `(` and a `|` are parts of it.
+    TestRegex,
     /// The word between `case` and `in`.
     CaseSubject,
     /// The `in` of a `case`.
@@ -159,7 +175,7 @@ enum Part {
     Name,
     /// In the `[…]` after the name, with the number of open `[`.
     Subscript(usize),
-    /// The pattern after `#` or `%`.
+    /// The pattern after `#`, `%`, `^` or `,`.
     Pattern,
     /// The pattern after `/`. The next `/` ends it.
     Replaced,
@@ -197,6 +213,7 @@ impl Commands {
             in_word: false,
             next: Next::Argument,
             cases: 0,
+            brackets: 0,
         };
         commands.start_command();
         commands
@@ -207,12 +224,34 @@ impl Commands {
         self.in_word = false;
         self.next = match self.group {
             Group::Array | Group::Pattern => Next::Argument,
+            Group::Condition => Next::Test,
             Group::Line | Group::Substitution | Group::Subshell => Next::Command,
         };
     }
 
     fn is_in_pattern(&self) -> bool {
         matches!(self.next, Next::Pattern | Next::PatternRest)
+    }
+
+    fn is_in_test(&self) -> bool {
+        matches!(self.next, Next::Test | Next::TestPattern | Next::TestRegex)
+    }
+
+    /// Whether a `(` after a `=` opens an array.
+    fn can_open_array(&self) -> bool {
+        self.in_word && self.brackets == 0 && !self.is_in_test()
+    }
+
+    fn can_start_comment(&self) -> bool {
+        !self.in_word && self.brackets == 0 && self.group != Group::Pattern
+    }
+
+    /// End the word before a blank.
+    fn end_word(&mut self) {
+        if self.in_word && self.is_in_test() {
+            self.next = Next::Test;
+        }
+        self.in_word = false;
     }
 
     /// Whether a `(` here opens a subshell, and not a part of a word.
@@ -224,31 +263,45 @@ impl Commands {
             )
     }
 
-    /// Read the word that starts here. `word` is `None` when the word has a quote or
-    /// an expansion, so it is not a keyword.
-    fn read_word(&mut self, word: Option<&str>) {
-        let is_full_word = word.is_some();
-        let word = word.unwrap_or_default();
+    /// What can come after the keyword `word`. `None` when it is not a keyword.
+    fn after_keyword(word: &str) -> Option<Next> {
+        match word {
+            "time" => Some(Next::AfterTime),
+            "coproc" => Some(Next::AfterCoproc),
+            "for" | "select" => Some(Next::LoopName),
+            "function" => Some(Next::FunctionName),
+            "case" => Some(Next::CaseSubject),
+            "[[" => Some(Next::Test),
+            _ => KEYWORDS.contains(&word).then_some(Next::Command),
+        }
+    }
+
+    /// Read the word that starts here, of which the first ordinary characters are
+    /// `run`. With `is_full`, they are the full word. Without it, the word goes on with
+    /// a quote or an expansion, so it is not a keyword.
+    fn read_word(&mut self, run: &str, is_full: bool) {
+        self.in_word = true;
+        if self.brackets > 0 && self.next == Next::AfterAssignment {
+            return; // It is still the word with the subscript.
+        }
+        let word = if is_full { run } else { "" };
+        let before = self.next;
         self.next = match self.next {
             Next::AfterTime if matches!(word, "-p" | "--") => Next::AfterTime,
-            Next::Command | Next::AfterTime | Next::AfterCoproc => match word {
-                "time" => Next::AfterTime,
-                "coproc" => Next::AfterCoproc,
-                "for" | "select" => Next::LoopName,
-                "function" => Next::FunctionName,
-                "case" => Next::CaseSubject,
-                "esac" => self.end_case(),
-                _ if KEYWORDS.contains(&word) || CLOSING_WORDS.contains(&word) => Next::Command,
-                _ if self.next == Next::AfterCoproc => Next::AfterName,
-                _ => Next::Argument,
-            },
+            Next::Command | Next::AfterTime | Next::AfterCoproc => {
+                match Self::after_keyword(word) {
+                    Some(next) => next,
+                    None if word == "esac" => self.end_case(),
+                    None if CLOSING_WORDS.contains(&word) => Next::Command,
+                    None if self.next == Next::AfterCoproc => Next::AfterName,
+                    None => after_assignment(run),
+                }
+            }
             Next::LoopName => Next::AfterName,
             Next::FunctionName => Next::Command,
-            Next::AfterName => match word {
-                "do" | "{" => Next::Command,
-                "case" => Next::CaseSubject,
-                _ => Next::Argument,
-            },
+            Next::AfterName => Self::after_keyword(word).unwrap_or(Next::Argument),
+            Next::Target => Next::AfterAssignment,
+            Next::AfterAssignment => after_assignment(run),
             Next::CaseSubject => Next::CaseIn,
             Next::CaseIn if word == "in" => {
                 self.cases += 1;
@@ -257,16 +310,46 @@ impl Commands {
             Next::CaseIn => Next::Argument,
             Next::Pattern if word == "esac" => self.end_case(),
             Next::Pattern | Next::PatternRest => Next::PatternRest,
-            // `[[ … ]] then` needs no `;`.
-            Next::Argument if word == "]]" => Next::Command,
-            Next::Argument => Next::Argument,
+            Next::Test => match word {
+                "=~" => Next::TestRegex,
+                "==" | "!=" | "=" => Next::TestPattern,
+                // `[[ … ]] then` needs no `;`.
+                "]]" if self.group != Group::Condition => Next::Command,
+                _ => Next::Test,
+            },
+            next @ (Next::TestPattern | Next::TestRegex | Next::Argument) => next,
         };
-        // A `(` directly after a keyword is not a part of the word, as in `if(a)`.
+        // A keyword, `[[` and an operator in it end here. So a `(` directly after one is
+        // not a part of the word, as in `if(a)`.
+        let is_test_operator = self.is_in_test() && self.next != before;
         let is_before_command = matches!(
             self.next,
             Next::Command | Next::AfterTime | Next::AfterCoproc | Next::Pattern
         );
-        self.in_word = !(is_full_word && is_before_command);
+        self.in_word = !(is_full && (is_before_command || is_test_operator));
+    }
+
+    /// Count the brackets of a subscript in `run`. With `is_start`, a word starts with
+    /// `run`, and the subscript of an assignment or of an array element can start.
+    fn count_brackets(&mut self, run: &str, is_start: bool) {
+        let can_open = match self.group {
+            Group::Array => run.starts_with('['),
+            _ => self.next == Next::AfterAssignment && after_name(run).starts_with('['),
+        };
+        if self.brackets == 0 && !(is_start && can_open) {
+            return;
+        }
+        for c in run.bytes() {
+            match c {
+                b'[' => self.brackets += 1,
+                b']' if self.brackets == 1 => {
+                    self.brackets = 0;
+                    return;
+                }
+                b']' => self.brackets -= 1,
+                _ => {}
+            }
+        }
     }
 
     fn end_case(&mut self) -> Next {
@@ -279,10 +362,35 @@ impl Commands {
         self.in_word = false;
         if matches!(
             self.next,
-            Next::Command | Next::AfterTime | Next::AfterCoproc | Next::AfterName
+            Next::Command
+                | Next::AfterTime
+                | Next::AfterCoproc
+                | Next::AfterName
+                | Next::AfterAssignment
         ) {
-            self.next = Next::Argument;
+            self.next = Next::Target;
         }
+    }
+}
+
+/// `word` without the variable name at its start. It is empty when there is no name.
+fn after_name(word: &str) -> &str {
+    let after = word.trim_start_matches(|c: char| c == '_' || c.is_ascii_alphanumeric());
+    if after.len() == word.len() || word.starts_with(|c: char| c.is_ascii_digit()) {
+        return "";
+    }
+    after
+}
+
+/// What can come after the first word of a command, which starts with `run`.
+fn after_assignment(run: &str) -> Next {
+    if ["=", "+=", "["]
+        .iter()
+        .any(|part| after_name(run).starts_with(part))
+    {
+        Next::AfterAssignment
+    } else {
+        Next::Argument
     }
 }
 
@@ -394,13 +502,18 @@ impl Scanner<'_> {
         };
         match c {
             b' ' | b'\t' => {
-                commands.in_word = false;
+                commands.end_word();
                 self.copy(1);
             }
             b'\n' => {
-                commands.in_word = false;
-                // A newline can be before the `in` of a `case` and before a pattern.
-                if !commands.is_in_pattern() && commands.next != Next::CaseIn {
+                commands.end_word();
+                commands.brackets = 0;
+                // A newline can be before the `in` of a `case`, before a pattern and in
+                // a `[[ … ]]`.
+                if !commands.is_in_pattern()
+                    && !commands.is_in_test()
+                    && commands.next != Next::CaseIn
+                {
                     commands.start_command();
                 }
                 self.copy(1);
@@ -409,7 +522,7 @@ impl Scanner<'_> {
             b'<' | b'>' => self.read_angle(c),
             b'(' => self.read_paren(),
             b')' => self.read_closing_paren(),
-            b'#' if !commands.in_word && commands.group != Group::Pattern => {
+            b'#' if commands.can_start_comment() => {
                 let rest = &self.bytes[self.i..];
                 self.i += rest.iter().position(|&c| c == b'\n').unwrap_or(rest.len());
             }
@@ -428,6 +541,9 @@ impl Scanner<'_> {
             commands.in_word = false;
         } else if c == b'|' && commands.is_in_pattern() {
             commands.in_word = false;
+        } else if c != b';' && commands.is_in_test() {
+            // In a regex, a `|` is a part of the word. A `&&` or `||` ends each other word.
+            commands.in_word = commands.next == Next::TestRegex;
         } else {
             commands.start_command();
             // `;;`, `;&` and `;|` end the commands of a pattern.
@@ -455,7 +571,7 @@ impl Scanner<'_> {
         };
         if after == Some(b'(') {
             if !commands.in_word {
-                commands.read_word(None);
+                commands.read_word("", false);
             }
             let kind = Kind::Command(Commands::new(Group::Substitution));
             return self.open_substitution(kind, second + 1);
@@ -472,7 +588,7 @@ impl Scanner<'_> {
     /// Read a `(` that is not a part of `$(`, `<(` or `>(`.
     fn read_paren(&mut self) {
         let (second, after) = self.peek(1);
-        let is_array = self.text[..self.i].ends_with('=');
+        let is_after_equals = self.text[..self.i].ends_with('=');
         let Some(commands) = self.commands() else {
             return;
         };
@@ -492,7 +608,9 @@ impl Scanner<'_> {
         let group = if is_subshell {
             commands.start_command();
             Group::Subshell
-        } else if commands.in_word && is_array {
+        } else if !commands.in_word && commands.next == Next::Test {
+            Group::Condition
+        } else if is_after_equals && commands.can_open_array() {
             Group::Array
         } else {
             commands.in_word = true;
@@ -518,7 +636,7 @@ impl Scanner<'_> {
         // The `()` of a function head.
         if is_empty && group != Group::Substitution {
             if let Some(commands) = self.commands() {
-                if !commands.is_in_pattern() {
+                if !commands.is_in_pattern() && !commands.is_in_test() {
                     commands.start_command();
                 }
             }
@@ -536,14 +654,16 @@ impl Scanner<'_> {
         let Some(commands) = self.commands() else {
             return;
         };
-        if !commands.in_word {
-            commands.read_word(is_full_word.then_some(word.as_str()));
+        let is_start = !commands.in_word;
+        if is_start {
+            commands.read_word(&word, is_full_word);
         }
+        commands.count_brackets(&word, is_start);
         if !word.is_empty() {
             self.push(&word);
             self.i = end;
         } else if c == b'\'' {
-            self.read_single_quotes(1, false);
+            self.read_quote();
         } else {
             self.read_common(c);
         }
@@ -562,6 +682,16 @@ impl Scanner<'_> {
             if from == end {
                 return (end, word);
             }
+        }
+    }
+
+    /// Read a `'` that goes with the next one.
+    fn read_quote(&mut self) {
+        if self.has_single_quotes() {
+            self.read_single_quotes(1, false);
+        } else {
+            self.push("'");
+            self.open(Kind::PairedQuotes, self.i + 1);
         }
     }
 
@@ -625,6 +755,12 @@ impl Scanner<'_> {
                 self.push("${");
                 self.open(Kind::Parameter(Part::Start), after);
             }
+            Some(b'$') => {
+                // `$$` is the process ID.
+                self.copy(1);
+                self.i = at;
+                self.copy(1);
+            }
             Some(b'\'') if self.has_single_quotes() => {
                 self.copy(1);
                 self.i = at;
@@ -636,11 +772,13 @@ impl Scanner<'_> {
 
     /// Whether a `'` in the top level hides the text up to the next one.
     fn has_single_quotes(&self) -> bool {
-        !self.top.as_in_string
-            || matches!(
-                self.top.kind,
-                Kind::Parameter(Part::Pattern | Part::Replaced)
-            )
+        match &self.top.kind {
+            // A subscript can be a number, and the shells expand the text in its quotes.
+            Kind::Command(commands) => commands.brackets == 0,
+            Kind::Parameter(Part::Subscript(_)) => false,
+            Kind::Parameter(Part::Pattern | Part::Replaced) => true,
+            _ => !self.top.as_in_string,
+        }
     }
 
     /// Read a text in backticks. The shells first search for the end, also in single
@@ -725,7 +863,7 @@ impl Scanner<'_> {
             (Part::Subscript(open), b'[') => Part::Subscript(open + 1),
             (Part::Subscript(1), b']') => Part::Name,
             (Part::Subscript(open), b']') => Part::Subscript(open - 1),
-            (Part::Name, b'#' | b'%') => Part::Pattern,
+            (Part::Name, b'#' | b'%' | b'^' | b',') => Part::Pattern,
             (Part::Name, b'/') => {
                 // The second `/` of `//` is a part of the operator.
                 if let (second, Some(b'/')) = self.peek(1) {
@@ -734,17 +872,13 @@ impl Scanner<'_> {
                 }
                 Part::Replaced
             }
-            (Part::Name, b':' | b'-' | b'=' | b'+' | b'?' | b'^' | b',' | b'@') => Part::Word,
+            (Part::Name, b':' | b'-' | b'=' | b'+' | b'?' | b'@') => Part::Word,
             (Part::Replaced, b'/') => Part::Word,
             _ => part,
         };
         self.top.kind = Kind::Parameter(next);
         match c {
-            b'\'' if self.has_single_quotes() => self.read_single_quotes(1, false),
-            b'\'' => {
-                self.push("'");
-                self.open(Kind::PairedQuotes, self.i + 1);
-            }
+            b'\'' => self.read_quote(),
             b'<' | b'>' if !self.top.as_in_string => match self.peek(1) {
                 (paren, Some(b'(')) => {
                     let kind = Kind::Command(Commands::new(Group::Substitution));
@@ -828,6 +962,8 @@ mod tests {
             "echo ${x:-'$(a)'}",
             "echo \"${x#'$(a)'}\"",
             "echo \"${x/'$(a)'/b}\"",
+            "echo \"${x^'$(a)'}\" \"${x^^'$(a)'}\"",
+            "echo \"${x,'$(a)'}\" \"${x,,'$(a)'}\"",
             "(:) #$(a)",
             "((a<(b)))",
             "echo $(",
@@ -867,6 +1003,14 @@ mod tests {
                 &["coproc N case b in b) :;; esac; a"],
             ),
             (
+                "X=$(coproc N while case a in a) false;; esac; do :; done; touch c)",
+                &["coproc N while case a in a) false;; esac; do :; done; touch c"],
+            ),
+            (
+                "$(coproc N for b in c; do case b in b) :;; esac; done; a)",
+                &["coproc N for b in c; do case b in b) :;; esac; done; a"],
+            ),
+            (
                 "$(f() case b in b) :;; esac; a)",
                 &["f() case b in b) :;; esac; a"],
             ),
@@ -886,6 +1030,94 @@ mod tests {
                 "$(for ((i=0;i<2;i++)) do a; done)",
                 &["for ((i=0;i<2;i++)) do a; done"],
             ),
+        ];
+        for (line, want) in cases {
+            assert_eq!(bodies(line), *want, "line: {line:?}");
+        }
+    }
+
+    /// The first `$` of `$$` takes the second one, so `$$'` opens no `$'`.
+    #[test]
+    fn a_process_id_is_one_parameter() {
+        let cases: &[(&str, &[&str])] = &[
+            (r"echo $$'\' $(a)", &["a"]),
+            ("echo \"$$(a)\"", &[]),
+            ("echo $$(a)", &[]),
+            ("echo $$$(a)", &["a"]),
+            ("echo \"$$'$(a)'\"", &["a"]),
+        ];
+        for (line, want) in cases {
+            assert_eq!(bodies(line), *want, "line: {line:?}");
+        }
+    }
+
+    /// In a `[[ … ]]`, a `|` and a `(` can be a part of a regex or of a condition.
+    #[test]
+    fn a_test_starts_no_command_and_few_comments() {
+        let cases: &[(&str, &[&str])] = &[
+            ("[[ x =~ x|#b ]] && echo $(a)", &["a"]),
+            ("[[ x =~ ^(a|b)|#b ]] ; echo $(a)", &["a"]),
+            ("[[ x =~ a=(#|b) ]]; echo $(a)", &["a"]),
+            ("[[ x =~ ()#$(a) ]]", &["a"]),
+            ("[[ x =~ |#b ]]; echo $(a)", &["a"]),
+            ("[[ x == ( #|x) ]]; echo $(a)", &["a"]),
+            ("[[(x) ]]; echo $(a)", &["a"]),
+            ("[[ x && # it's $(b)\n x ]]; echo $(a)", &["a"]),
+            ("[[ x ||# it's $(b)\n x ]]; echo $(a)", &["a"]),
+            ("[[ ( x && # it's $(b)\n x ) ]]; echo $(a)", &["a"]),
+            ("[[ (x)# it's $(b)\n ]]; echo $(a)", &["a"]),
+            ("[[ x\n# it's $(b)\n]]; echo $(a)", &["a"]),
+            ("[[ x ]] # $(b)", &[]),
+            ("[[ x == = ]] # $(b)", &[]),
+            (
+                "X=$(echo ]] case x in y) ; touch c",
+                &["echo ]] case x in y"],
+            ),
+        ];
+        for (line, want) in cases {
+            assert_eq!(bodies(line), *want, "line: {line:?}");
+        }
+    }
+
+    /// No comment starts in the `[…]` of an assignment.
+    #[test]
+    fn a_subscript_starts_no_comment() {
+        let cases: &[(&str, &[&str])] = &[
+            ("declare -A a; a[x #y]=$(a)", &["a"]),
+            ("a[1 # $(a)]=x", &["a"]),
+            ("a=([x #y]=$(a))", &["a"]),
+            ("b=1 a[1 # $(a)]=x", &["a"]),
+            (">f a[1 # $(a)]=x", &["a"]),
+            ("a[1;# $(a)]=x", &["a"]),
+            ("a[1|# $(a)]=x", &["a"]),
+            ("a[x=(1 # 2)$(a)]=x", &["a"]),
+            ("a[$x[1] #y]=1 b[z #w]=$(a)", &["a"]),
+            ("a[x]=1 # $(b)", &[]),
+            ("a[x #y]=1 # $(b)", &[]),
+            ("echo a[1 # $(b)]=x", &[]),
+            // A `[` without its `]` has an effect only up to the end of the line.
+            ("a[ x\n# it's $(b)\necho $(a)", &["a"]),
+            ("echo $(a[ x) $(b)", &["a[ x", "b"]),
+            ("[ x # it's $(b)\n ]; echo $(a)", &["a"]),
+        ];
+        for (line, want) in cases {
+            assert_eq!(bodies(line), *want, "line: {line:?}");
+        }
+    }
+
+    /// A subscript is a number, so a shell expands the text in its single quotes.
+    #[test]
+    fn a_quoted_subscript_is_read() {
+        let cases: &[(&str, &[&str])] = &[
+            ("a['$(a)']=x", &["a"]),
+            ("a=(['$(a)']=x)", &["a"]),
+            ("a[1+$'$(a)']=x", &["a"]),
+            ("echo ${a['$(a)']}", &["a"]),
+            ("a[x #' b]$(a) && $']=", &["a"]),
+            ("a['x']='$(b)'", &[]),
+            ("echo ${a['x']:-'$(b)'}", &[]),
+            ("echo a['$(b)']=x", &[]),
+            (r"a[\$(b)]=x", &[]),
         ];
         for (line, want) in cases {
             assert_eq!(bodies(line), *want, "line: {line:?}");
@@ -973,6 +1205,10 @@ mod tests {
                 "((",
                 "$'\\'",
                 "# $(\n",
+                "[[ x =~ (a|",
+                "a[x ",
+                "a=([x ",
+                "$$",
             ]
             .iter()
             .map(|part| part.repeat(n))
