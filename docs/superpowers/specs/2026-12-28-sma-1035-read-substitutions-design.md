@@ -210,7 +210,8 @@ The book and the rustdoc name them.
 - A `#` in a regex that starts with `]]|`, because the `]]` can also be the end of the test.
 - An argument that looks like an array and starts with `#`, in zsh only: `echo x=(#$(rm y))`.
 - A subscript in `((…))` in dash, which reads no arithmetic there.
-- A redirect of a segment with only `command -v`, in a substitution in double quotes.
+- A redirect of a segment with only `command -v`, in a substitution in double quotes. In dash, also the command after an
+  `&>` in such a segment: `X=$(command -v a &>f rm x)`.
 - A command after a substitution that has a `case` pattern without its `(`:
   `X=$(case a in a) echo f;; esac; echo g) rm x`.
 
@@ -244,9 +245,8 @@ The book and the rustdoc name them.
   - `argument_candidates_end_at_an_unpaired_closer`: for `tee $(mktemp)`, the last entry is now `mktemp`, so the test
     looks for the entry of `tee`.
 - `rewrite_compare.rs`: a comparison with the state before SMA-1035, through a new test switch. No name and no guard
-  match is lost, `resolve_for_allow` is equal, and at least 100 lines get a new name. Because
-  `without_command_position` also turns off the bodies of the deny rules, the comparison of SMA-1034 sets
-  `without_change`, so that it counts only its own names.
+  match is lost, `resolve_for_allow` is equal, and at least 100 lines get a new name. The three
+  older comparisons run without the bodies in both states, so that each counts only its own names.
 - `command_match_baseline.rs` passes with no change to its fixture. If a row changes, the plan stops and we look at it.
 - A new `tests/substitution_differential.rs` with the helpers of `common/shell_run.rs`. It has three
   classes of lines. (1) A shell makes the file `c`, and `command_names` must have `touch`. (2) No shell makes it, and
