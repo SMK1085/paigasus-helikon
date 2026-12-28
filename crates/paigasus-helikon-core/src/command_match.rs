@@ -18,6 +18,7 @@ mod redirect_rewrite;
 mod rewrite_compare;
 mod shell_options;
 mod split_value;
+mod substitutions;
 mod unread_scan;
 mod uutils_env;
 mod wrapper_options;
