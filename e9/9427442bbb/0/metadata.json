@@ -1,0 +1,40 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "e99427442bbb",
+  "session_id": "ecd560b2-6e88-4edb-9136-a1dd8f0befc6",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-28T19:37:16.599399Z",
+  "branch": "feature/sma-1000-add-a-ci-check-that-keeps-the-two-private",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-28-sma-1000-ready-now-sync-check-design.md"
+  ],
+  "agent": "Claude Code",
+  "model": "",
+  "turn_id": "9cdc0de6d8eb",
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "prompt-skill-claude-code-feature-pipeline-2026-12-28T19:36:11.514631Z",
+      "event_type": "prompt_invocation",
+      "skill": {
+        "name": "feature-pipeline"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "prompt_slash_command",
+        "confidence": "explicit"
+      },
+      "turn_id": "9cdc0de6d8eb",
+      "timestamp": "2026-12-28T19:36:11.514631Z",
+      "native": {
+        "command": "/feature-pipeline"
+      },
+      "collapse": {
+        "target": "user_message",
+        "label": "/feature-pipeline",
+        "default_collapsed": true
+      }
+    }
+  ]
+}
