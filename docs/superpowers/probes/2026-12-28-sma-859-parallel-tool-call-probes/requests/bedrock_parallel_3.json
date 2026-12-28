@@ -1,0 +1,38 @@
+{
+ "messages": [
+  {
+   "role": "user",
+   "content": [
+    {
+     "text": "Get the weather in Berlin and the weather in Paris. Call the tool for both cities in one turn."
+    }
+   ]
+  }
+ ],
+ "toolConfig": {
+  "tools": [
+   {
+    "toolSpec": {
+     "name": "get_weather",
+     "description": "Get the current weather for a city.",
+     "inputSchema": {
+      "json": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    }
+   }
+  ]
+ },
+ "inferenceConfig": {
+  "maxTokens": 512
+ }
+}

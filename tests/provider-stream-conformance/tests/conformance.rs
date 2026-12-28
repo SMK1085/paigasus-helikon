@@ -54,22 +54,66 @@ use paigasus_helikon_core::{
 };
 use paigasus_helikon_provider_stream_conformance::{
     assert_conforms,
-    eventstream::{decode_frames, frame, frame_raw},
+    eventstream::{decode_frames, frame, frame_raw, split_frames},
     CancelTrigger, Channel, Ending, ExpectedCall, Outcome, PacedServer, Scenario, Script,
     StreamUnderTest,
 };
 use serde_json::json;
+
+/// The frames of a captured body. Each frame ends after its `\n\n`, and
+/// keeps the delimiter, so the frames join back to the same bytes.
+///
+/// This is for SSE bodies. `eventstream::split_frames` is the Bedrock
+/// equivalent.
+fn captured_frames(raw: &[u8]) -> Vec<Vec<u8>> {
+    let mut frames = Vec::new();
+    let mut start = 0;
+    for end in 2..=raw.len() {
+        if &raw[end - 2..end] == b"\n\n" {
+            frames.push(raw[start..end].to_vec());
+            start = end;
+        }
+    }
+    assert_eq!(start, raw.len(), "the capture ends with a blank line");
+    frames
+}
+
+/// Panic unless the frames of call 0 all come before the frames of call 1.
+///
+/// This records that the capture has no interleaved arguments.
+fn assert_calls_in_sequence(indexes: &[u64]) {
+    let mut runs = indexes.to_vec();
+    runs.dedup();
+    assert_eq!(runs, [0, 1], "call index of each frame: {indexes:?}");
+}
+
+/// The JSON of the `data:` line of a captured SSE frame, or `None` for
+/// `[DONE]`. Panics if the frame has no `data:` line, or if the line holds
+/// other text that is not JSON.
+fn captured_json(frame: &[u8]) -> Option<serde_json::Value> {
+    let text = std::str::from_utf8(frame).expect("a captured frame is UTF-8");
+    let data = text
+        .lines()
+        .find_map(|line| line.strip_prefix("data: "))
+        .expect("a captured frame has a data line");
+    if data == "[DONE]" {
+        return None;
+    }
+    Some(serde_json::from_str(data).expect("the data line is JSON"))
+}
 
 /// The `Model::invoke` stream contract, checked against the Bedrock
 /// `ConverseStream` provider.
 ///
 /// # Fixture provenance
 ///
-/// Label: the `ZeroArgToolCallCleanStop` scenario is CAPTURED. Every other
-/// scenario is still HAND-AUTHORED, from the vendored `aws-sdk-bedrockruntime`
-/// types and the translator's match arms. One captured stream now exists, for
-/// the zero-argument scenario only. It is
-/// `fixtures/bedrock/zero_arg_tool_call.raw` (see [`ZERO_ARG_EVENTS`]). No
+/// Label: the `ZeroArgToolCallCleanStop` and `ParallelToolCallCleanStop`
+/// scenarios are CAPTURED. `CancelOnItem` sends the zero-argument capture with
+/// a gate. Every other served scenario is still HAND-AUTHORED, from the
+/// vendored `aws-sdk-bedrockruntime` types and the translator's match arms.
+/// Two captured streams serve scenarios:
+/// `fixtures/bedrock/zero_arg_tool_call.raw` (see [`ZERO_ARG_EVENTS`]) and
+/// `fixtures/bedrock/parallel_tool_calls.raw` (see [`PARALLEL_RAW`]). No
 /// helper function below is a capture. The method for a live Bedrock capture
 /// is in `docs/runbooks/bedrock-live-capture.md`.
 ///
@@ -93,7 +137,7 @@ use serde_json::json;
 ///
 /// Nothing here is transcribed from vendor documentation. Each shape of the
 /// hand-authored scenarios comes from those two sources. The shapes of the
-/// captured scenario come from the wire. They have keys that no hand-authored
+/// captured scenarios come from the wire. They have keys that no hand-authored
 /// helper uses: `p`, `toolUse.type` and `usage.serverToolUsage`. For the
 /// hand-authored scenarios: a frame the SDK's decoder does not recognise is
 /// dropped silently by the translator's forward-compat catch-all rather than
@@ -101,10 +145,11 @@ use serde_json::json;
 /// and not as a bad fixture.
 ///
 /// The two sources give the keys and the event names. They do not give the
-/// event order or the values. The one capture records the order of the events
-/// for a zero-argument tool call: `metadata` comes after `messageStop`. No
-/// capture records the order for the other scenarios. The numeric values in
-/// `metadata()` are arbitrary.
+/// event order or the values. The two scenario captures record the order of the
+/// events for a zero-argument tool call and for two tool calls: in both,
+/// `metadata` comes after `messageStop`. The parallel capture also records that
+/// the first tool block stops before the second one starts. The numeric values
+/// in `metadata()` are arbitrary.
 ///
 /// # Why the hand-authored scripts have no `.bin` fixture files
 ///
@@ -114,18 +159,21 @@ use serde_json::json;
 /// anything. `eventstream::frame` exists precisely to avoid that: it encodes
 /// each fixture with the same encoder the SDK itself uses, so the frame bytes
 /// come from the SDK's own encoder while the fixture stays readable as JSON.
-/// The captured stream is the one exception. Its `.raw` file holds the wire
-/// bytes. The script encodes [`ZERO_ARG_EVENTS`] with
-/// `eventstream::frame_raw`. The guard test
+/// The captured streams are the exceptions. Each `.raw` file holds the wire
+/// bytes. For the zero-argument capture, the script encodes
+/// [`ZERO_ARG_EVENTS`] with `eventstream::frame_raw`, and the guard test
 /// `zero_arg_events_are_the_capture_frames` decodes the file and compares the
-/// payload bytes.
+/// payload bytes. For the parallel capture, the script sends the frames of the
+/// file, cut with `eventstream::split_frames`. Its guard test is
+/// `parallel_script_is_the_capture`.
 mod bedrock {
     use super::*;
 
-    /// The tool name every Bedrock tool fixture declares.
+    /// The tool name of the hand-built tool fixtures and of the parallel
+    /// capture.
     const TOOL_NAME: &str = "get_weather";
 
-    /// `toolUseId` for the single tool call in the tool fixtures.
+    /// `toolUseId` for the single tool call in the hand-built tool fixtures.
     ///
     /// Deliberately *not* claimed to match any real Bedrock id format: the SDK
     /// types this field as a plain `String` with no format constraint
@@ -144,8 +192,8 @@ mod bedrock {
     ///
     /// The translator ignores it (`ConverseStreamOutput::MessageStart(_) => {}`);
     /// it is here because the script models a Converse stream that opens with
-    /// `messageStart`. The zero-argument capture confirms that a real stream
-    /// sends it first.
+    /// `messageStart`. The zero-argument and parallel captures confirm that a
+    /// real stream sends it first.
     /// Key: `role` (`shape_message_start_event.rs`), value from
     /// `ConversationRole` (`_conversation_role.rs`: `"assistant"`).
     fn message_start() -> Vec<u8> {
@@ -200,9 +248,9 @@ mod bedrock {
 
     /// `contentBlockStop`, which closes a content block. Ignored by the
     /// translator (`ConverseStreamOutput::ContentBlockStop(_) => {}`), included
-    /// so that the script closes each block it opens. The zero-argument
-    /// capture confirms that a real stream closes its block. Key: `contentBlockIndex`
-    /// (`shape_content_block_stop_event.rs`).
+    /// so that the script closes each block it opens. The zero-argument and
+    /// parallel captures confirm that a real stream closes its block. Key:
+    /// `contentBlockIndex` (`shape_content_block_stop_event.rs`).
     fn content_block_stop() -> Vec<u8> {
         frame("contentBlockStop", &json!({ "contentBlockIndex": 0 }))
     }
@@ -220,8 +268,8 @@ mod bedrock {
     /// `metadata`, the only event carrying usage. The scripts send it **after**
     /// `messageStop`. The translator buffers the stop reason instead of
     /// emitting `Finish` on the spot so that it can handle this order. The
-    /// zero-argument capture records that a real Bedrock stream sends
-    /// `metadata` after `messageStop`.
+    /// zero-argument and parallel captures record that a real Bedrock stream
+    /// sends `metadata` after `messageStop`.
     ///
     /// **This ordering is not self-enforced by the translator.**
     /// `assert_message_stop_before_metadata` enforces it for every script.
@@ -319,6 +367,23 @@ mod bedrock {
         ),
     ];
 
+    /// The two calls of [`PARALLEL_RAW`], in wire order. The model writes the
+    /// arguments with a space after the colon.
+    const PARALLEL_CALLS: &[ExpectedCall] = &[
+        ExpectedCall {
+            name: TOOL_NAME,
+            args: r#"{"city": "Berlin"}"#,
+        },
+        ExpectedCall {
+            name: TOOL_NAME,
+            args: r#"{"city": "Paris"}"#,
+        },
+    ];
+
+    /// The whole parallel tool-call capture, to serve and to check the script
+    /// against. See `parallel_script_is_the_capture` for the provenance.
+    const PARALLEL_RAW: &[u8] = include_bytes!("../fixtures/bedrock/parallel_tool_calls.raw");
+
     /// The whole Nova Pro capture file, to check the table against.
     const NOVA_PRO_SO_RAW: &[u8] =
         include_bytes!("../fixtures/bedrock/nova_pro_structured_output.raw");
@@ -406,8 +471,9 @@ mod bedrock {
     /// Each hand-authored script is the same Converse stream cut at a
     /// different point, so those scenarios differ only in what the client gets
     /// to observe — which is exactly the distinction the suite is checking.
-    /// `ZeroArgToolCallCleanStop` is the exception. It is a different,
-    /// captured stream.
+    /// `ZeroArgToolCallCleanStop` and `ParallelToolCallCleanStop` are the
+    /// exceptions. Each is a different, captured stream. `CancelOnItem` sends
+    /// the zero-argument capture too.
     ///
     /// Returning an `Option` rather than panicking on the declined or uncaptured
     /// scenarios is what lets [`Bedrock::encodes_stop_reason`] call this for *every*
@@ -504,8 +570,12 @@ mod bedrock {
             Scenario::ThinkingToolCallCleanStop => return None,
             // Not served — see the reason in `stream`.
             Scenario::ReasoningCleanStop => return None,
-            // Not served — see the reason in `stream`.
-            Scenario::ParallelToolCallCleanStop => return None,
+            // `fixtures/bedrock/parallel_tool_calls.raw`, CAPTURED, with the
+            // original headers and CRCs. See
+            // `parallel_script_is_the_capture` for the provenance.
+            Scenario::ParallelToolCallCleanStop => {
+                (split_frames(PARALLEL_RAW), None, Ending::Clean)
+            }
             // `fixtures/bedrock/zero_arg_tool_call.raw`, CAPTURED from the
             // Bedrock Runtime `converse-stream` endpoint (inference profile
             // `eu.anthropic.claude-haiku-5-5`, `eu-central-1`) on 2026-11-24
@@ -543,7 +613,7 @@ mod bedrock {
     ///
     /// The scripted response is fixed, so the request only has to be one the
     /// provider will translate and send. It carries a tool definition for the
-    /// tool scenario so the exchange is coherent — a Converse stream returning
+    /// tool scenarios so the exchange is coherent — a Converse stream returning
     /// a `toolUse` block for a request that offered no tools would not be a
     /// coherent exchange.
     fn request(scenario: Scenario) -> ModelRequest {
@@ -567,12 +637,32 @@ mod bedrock {
                 name: "get_current_time".into(),
             });
         }
-        // `ToolCallCleanStop` only: `FragmentedToolName` is the subject's other
-        // tool scenario, but it is declined and so never reaches this function.
+        // The hand-built tool call. `FragmentedToolName` is also a tool
+        // scenario, but it is declined and so never reaches this function.
         if matches!(scenario, Scenario::ToolCallCleanStop) {
             req.tools = vec![ToolDef::new(
                 TOOL_NAME,
                 "Look up the current weather for a city.",
+                json!({
+                    "type": "object",
+                    "properties": { "city": { "type": "string" } },
+                    "required": ["city"]
+                }),
+            )];
+        }
+        if scenario == Scenario::ParallelToolCallCleanStop {
+            // The message and the tool of the parallel capture. It sets no
+            // tool choice.
+            req.messages = vec![Item::UserMessage {
+                content: vec![ContentPart::Text {
+                    text: "Get the weather in Berlin and the weather in Paris. \
+                           Call the tool for both cities in one turn."
+                        .into(),
+                }],
+            }];
+            req.tools = vec![ToolDef::new(
+                TOOL_NAME,
+                "Get the current weather for a city.",
                 json!({
                     "type": "object",
                     "properties": { "city": { "type": "string" } },
@@ -665,7 +755,9 @@ mod bedrock {
             // name this subject emits contains it (`messageStart` and
             // `contentBlockStop` are the near misses, and neither does), and no
             // payload above contains the text. `scan_finds_only_the_stop_event`
-            // is the test that keeps that true.
+            // is the test that keeps that true. For the parallel capture,
+            // `parallel_script_is_the_capture` checks that exactly one frame
+            // has the marker.
             script(scenario)
                 .map(|script| {
                     script
@@ -701,10 +793,11 @@ mod bedrock {
                 // `"tool_use"` maps to `StopReason::ToolUse` and then to
                 // `FinishReason::ToolCalls`, since this request is not a
                 // structured-output synthesis.
-                // The zero-argument capture's `messageStop` carries `"tool_use"`.
-                Scenario::ToolCallCleanStop | Scenario::ZeroArgToolCallCleanStop => {
-                    Some(FinishReason::ToolCalls)
-                }
+                // The `messageStop` of the zero-argument capture and of the
+                // parallel capture carries `"tool_use"`.
+                Scenario::ToolCallCleanStop
+                | Scenario::ZeroArgToolCallCleanStop
+                | Scenario::ParallelToolCallCleanStop => Some(FinishReason::ToolCalls),
                 // Truncated, errored and cancelled streams must withhold
                 // `Finish` entirely.
                 Scenario::TruncatedMidGeneration
@@ -715,8 +808,7 @@ mod bedrock {
                 Scenario::CancelAfterStopReason
                 | Scenario::FragmentedToolName
                 | Scenario::ThinkingToolCallCleanStop
-                | Scenario::ReasoningCleanStop
-                | Scenario::ParallelToolCallCleanStop => None,
+                | Scenario::ReasoningCleanStop => None,
             }
         }
 
@@ -730,6 +822,8 @@ mod bedrock {
             match scenario {
                 // The one call of the zero-argument capture.
                 Scenario::ZeroArgToolCallCleanStop => ZERO_ARG_CALLS,
+                // The two calls of the parallel capture.
+                Scenario::ParallelToolCallCleanStop => PARALLEL_CALLS,
                 // No other scenario this subject serves declares calls.
                 _ => &[],
             }
@@ -765,11 +859,6 @@ mod bedrock {
                 Scenario::ReasoningCleanStop => {
                     return Outcome::Uncaptured("no captured reasoning stream")
                 }
-                // Parallel tool calls can occur on this wire, but no capture
-                // of them exists (SMA-859).
-                Scenario::ParallelToolCallCleanStop => {
-                    return Outcome::Uncaptured("no captured parallel tool-call stream")
-                }
                 _ => {}
             }
 
@@ -802,7 +891,7 @@ mod bedrock {
                 let mut decoder = MessageFrameDecoder::new();
                 let message = match decoder
                     .decode_frame(chunk.as_slice())
-                    .expect("a frame this module wrote must decode")
+                    .expect("a script chunk must decode")
                 {
                     DecodedFrame::Complete(message) => message,
                     DecodedFrame::Incomplete => panic!("each chunk must be one complete frame"),
@@ -858,14 +947,16 @@ mod bedrock {
     /// Whether `haystack` contains `needle` as a contiguous byte run.
     ///
     /// `[u8]` has no `contains(&[u8])`, and pulling in a dependency for one
-    /// window scan over a fixture measured in hundreds of bytes is not worth it.
+    /// window scan over a fixture of a few kilobytes is not worth it.
     fn contains(haystack: &[u8], needle: &[u8]) -> bool {
         haystack.windows(needle.len()).any(|w| w == needle)
     }
 
     /// The soundness claim behind [`Bedrock::encodes_stop_reason`]'s substring
-    /// scan: `messageStop` occurs in the `messageStop` frame and in no other
-    /// frame this subject builds.
+    /// scan: `messageStop` occurs in the hand-built `messageStop` frame and in
+    /// no other hand-built frame. The zero-argument frames that this test lists
+    /// do not have it. `parallel_script_is_the_capture` checks that the
+    /// captured parallel body has exactly one such frame.
     ///
     /// Without this, a future helper whose event name or payload happened to
     /// contain the marker would turn `encodes_stop_reason` into a function that
@@ -983,6 +1074,72 @@ mod bedrock {
 
         let script = script(Scenario::ZeroArgToolCallCleanStop).expect("served");
         assert_eq!(decode_frames(&script.chunks.concat()), captured);
+    }
+
+    /// The script is the capture: the same frames, with the original headers
+    /// and CRCs.
+    ///
+    /// Provenance: CAPTURED from the Bedrock Runtime endpoint
+    /// `https://bedrock-runtime.eu-central-1.amazonaws.com/model/eu.anthropic.claude-haiku-5-5/converse-stream`
+    /// with `curl --aws-sigv4`. The model is the inference profile
+    /// `eu.anthropic.claude-haiku-5-5` (in the URL). The capture ran on
+    /// 2026-12-28 at 19:55:16 UTC. The request is
+    /// `tests/provider-stream-conformance/fixtures/bedrock/parallel_tool_calls.request.json`.
+    /// The file is `fixtures/bedrock/parallel_tool_calls.raw`. It is 3082
+    /// bytes. Its SHA-256 is
+    /// `c1f7c74bd01db0b9ba57c74de46f5d310c37b49250ff15f20619a2ac32723074`.
+    /// No test checks the SHA-256. The file has no header, as in the SMA-860
+    /// `.raw` convention (see `.gitattributes`).
+    ///
+    /// Finding: the stream has two `get_weather` calls, at block index 0 and 1.
+    /// Each call is a block start, one empty `toolUse.input` delta, three
+    /// fragments and a block stop. The first call is complete before the second
+    /// call starts.
+    ///
+    /// The script reads the file, so the comparison of the joined chunks with
+    /// the file cannot fail today. It protects against a later change of the
+    /// script source.
+    ///
+    /// Removed: nothing. Added: nothing. Changed: nothing.
+    #[test]
+    fn parallel_script_is_the_capture() {
+        assert_eq!(PARALLEL_RAW.len(), 3082);
+        let script = script(Scenario::ParallelToolCallCleanStop).expect("served");
+        assert_eq!(script.ending, Ending::Clean);
+        assert_eq!(script.gate_after, None);
+        assert_eq!(script.chunks.len(), 15);
+        assert_eq!(script.chunks.concat(), PARALLEL_RAW);
+
+        let call = [
+            "contentBlockStart",
+            "contentBlockDelta",
+            "contentBlockDelta",
+            "contentBlockDelta",
+            "contentBlockDelta",
+            "contentBlockStop",
+        ];
+        let mut expected = vec!["messageStart"];
+        expected.extend(call);
+        expected.extend(call);
+        expected.extend(["messageStop", "metadata"]);
+        assert_eq!(event_types(&script.chunks), expected);
+
+        let stops = script
+            .chunks
+            .iter()
+            .filter(|c| contains(c, MESSAGE_STOP_EVENT_TYPE.as_bytes()))
+            .count();
+        assert_eq!(stops, 1);
+
+        let indexes: Vec<u64> = decode_frames(PARALLEL_RAW)
+            .iter()
+            .filter_map(|(_, payload)| {
+                let value: serde_json::Value =
+                    serde_json::from_slice(payload).expect("each payload is JSON");
+                value["contentBlockIndex"].as_u64()
+            })
+            .collect();
+        assert_calls_in_sequence(&indexes);
     }
 
     /// The table is the capture: the same events, with the same payload bytes.
@@ -1733,9 +1890,19 @@ mod bedrock {
 ///
 /// Every envelope shape below is transcribed from a committed fixture in this
 /// workspace, cited on the helper that builds it. Each source is either a
-/// capture through a LiteLLM proxy, a hand-authored file, or the recorded
-/// `api.openai.com` Chat Completions stream for the zero-argument call
-/// (SMA-860, `fixtures/openai_chat/zero_arg_tool_call.raw`).
+/// capture through a LiteLLM proxy or a hand-authored file.
+///
+/// Three scripts do not use hand-built frames. Each one sends a recorded
+/// `api.openai.com` Chat Completions stream byte for byte:
+///
+/// - `ToolCallCleanStop`: `fixtures/openai_chat/single_tool_call.raw`
+///   (SMA-859).
+/// - `ParallelToolCallCleanStop`:
+///   `fixtures/openai_chat/parallel_tool_calls.raw` (SMA-859).
+/// - `ZeroArgToolCallCleanStop`:
+///   `fixtures/openai_chat/zero_arg_tool_call.raw` (SMA-860).
+///
+/// The sources of the hand-built frames are:
 ///
 /// - `crates/paigasus-helikon-providers-openai/tests/fixtures/chat_text_usage_trailing.txt`
 ///   — CAPTURED with named reconstructed parts, through a LiteLLM proxy with
@@ -1744,14 +1911,10 @@ mod bedrock {
 /// - `crates/paigasus-helikon-providers-openai/tests/chat_wire.rs`'s
 ///   `happy_path_text_completion` fixture body — HAND-AUTHORED. It is the
 ///   source of the explicit `"finish_reason":null` that [`text_delta`] sends
-///   on each content delta. The recorded `api.openai.com` capture
-///   (SMA-860) sends that key on its tool-call chunks. It has no text
-///   content delta. The LiteLLM captures omit it. The null is exactly the shape
+///   on each content delta. The recorded `api.openai.com` captures send
+///   that key on their tool-call chunks. They have no text content delta.
+///   The LiteLLM captures omit it. The null is exactly the shape
 ///   [`OpenAiChat::encodes_stop_reason`]'s marker must not match.
-/// - `crates/paigasus-helikon-providers-openai/tests/fixtures/chat_parallel_tool_calls.txt`
-///   — HAND-AUTHORED (SMA-316, PR #30). The tool-call envelope: `id`/`name`
-///   arriving with empty `arguments`, followed by args-only continuations
-///   with no `name` key.
 /// - `crates/paigasus-helikon-providers-litellm/tests/fixtures/tool_call_stream_fragmented_name.txt`
 ///   — CAPTURED from LiteLLM 1.98.0 over a hand-written fake upstream
 ///   (SMA-547, PR #204). Only the LiteLLM serialization is captured; the ids,
@@ -1797,12 +1960,11 @@ mod bedrock {
 ///
 /// # SMA-566's alias regression coverage lives in the crate's own unit tests
 ///
-/// Every tool-call delta this module scripts carries an explicit `"index":0`,
-/// and no delta ever introduces a second `id` — the continuation frames
-/// (`tool_call_name_fragment`, `tool_call_args`) omit the key entirely. Only
-/// one index value is ever in play, so the two-index-one-id shape that
-/// `ChatTranslator::canonicalize` exists to merge never arises from these
-/// bytes, and assertion 7 passes here without exercising it. Under
+/// The hand-built tool-call frames carry `"index":0` and one `id`. The
+/// parallel capture uses index 0 and index 1, and each index has its own
+/// `id`. No script gives one `id` to two indexes, so the two-index-one-id
+/// shape that `ChatTranslator::canonicalize` exists to merge never arises
+/// from these bytes, and assertion 7 passes here without exercising it. Under
 /// this suite's fixture-provenance rule the shape has no capture anywhere in
 /// the repo and must not be invented, so it is not registered as a scenario —
 /// exactly as `litellm` records for its own `canonicalize`.
@@ -1818,20 +1980,20 @@ mod openai_chat {
     use super::*;
     use paigasus_helikon_providers_openai::OpenAiModel;
 
-    /// `id` on every scripted chunk. Not claimed to match any real OpenAI id
+    /// `id` on every hand-built chunk. Not claimed to match any real OpenAI id
     /// format — nothing under test inspects it — fixed purely so failure
     /// output is stable and greppable.
     const RESPONSE_ID: &str = "chatcmpl-conformance";
 
-    /// `model` on every scripted chunk, and the model id `build_model_against`
+    /// `model` on every hand-built chunk, and the model id `build_model_against`
     /// requests. Matches the identifier the task brief specifies.
     const MODEL_ID: &str = "gpt-4o-mini";
 
-    /// The tool name every tool-call fixture declares.
+    /// The tool name of every tool script except the zero-argument capture.
     const TOOL_NAME: &str = "get_weather";
 
-    /// `id` for the single tool call in the tool fixtures. Fixed for the same
-    /// reason as [`RESPONSE_ID`].
+    /// `id` for the tool call in the `FragmentedToolName` frames. Fixed for
+    /// the same reason as [`RESPONSE_ID`].
     const TOOL_CALL_ID: &str = "call_conformance_0";
 
     /// The substring that appears in a Chat Completions chunk if and only if
@@ -1860,10 +2022,9 @@ mod openai_chat {
     /// `choices[].delta.content`) matches the content-delta chunks in
     /// `chat_text_usage_trailing.txt`. The explicit `"finish_reason":null`
     /// comes from `tests/chat_wire.rs`'s `happy_path_text_completion` body,
-    /// which is HAND-AUTHORED. The recorded `api.openai.com` capture
-    /// (SMA-860) sends this key on its tool-call chunks. It has no text
-    /// content delta. `chat_text_usage_trailing.txt` and the LiteLLM
-    /// captures omit it.
+    /// which is HAND-AUTHORED. The recorded `api.openai.com` captures send
+    /// this key on their tool-call chunks. They have no text content delta.
+    /// `chat_text_usage_trailing.txt` and the LiteLLM captures omit it.
     /// The null stays on purpose. It is the frame
     /// `scan_finds_only_a_populated_finish_reason` uses to prove the marker
     /// does not fire on a null value.
@@ -1975,8 +2136,7 @@ mod openai_chat {
     }
 
     /// An args-only continuation: no `id`, no `name` key at all. Matches
-    /// `tool_call_stream_fragmented_name.txt`'s third tool-call line and
-    /// `chat_parallel_tool_calls.txt`'s argument-continuation lines.
+    /// `tool_call_stream_fragmented_name.txt`'s third tool-call line.
     fn tool_call_args(args_frag: &str) -> Vec<u8> {
         frame(json!({
             "id": RESPONSE_ID,
@@ -2022,11 +2182,37 @@ mod openai_chat {
         format!("data: {payload}\n\n").into_bytes()
     }
 
+    /// The capture of one tool call, which `ToolCallCleanStop` serves.
+    const SINGLE_RAW: &[u8] = include_bytes!("../fixtures/openai_chat/single_tool_call.raw");
+
+    /// The one call of [`SINGLE_RAW`]. The arguments have no space after the
+    /// colon.
+    const SINGLE_CALLS: &[ExpectedCall] = &[ExpectedCall {
+        name: TOOL_NAME,
+        args: "{\"city\":\"Berlin\"}",
+    }];
+
+    /// The capture of two tool calls, which `ParallelToolCallCleanStop`
+    /// serves.
+    const PARALLEL_RAW: &[u8] = include_bytes!("../fixtures/openai_chat/parallel_tool_calls.raw");
+
+    /// The two calls of [`PARALLEL_RAW`], in wire order.
+    const PARALLEL_CALLS: &[ExpectedCall] = &[
+        ExpectedCall {
+            name: TOOL_NAME,
+            args: "{\"city\": \"Berlin\"}",
+        },
+        ExpectedCall {
+            name: TOOL_NAME,
+            args: "{\"city\": \"Paris\"}",
+        },
+    ];
+
     /// The scripted response for one scenario.
     ///
     /// Returns `None` for `ThinkingToolCallCleanStop`, which this subject
-    /// declines, like `bedrock::script`, and for the scenarios that it has no
-    /// capture for (uncaptured).
+    /// declines, like `bedrock::script`, and for `CancelOnItem` and
+    /// `ReasoningCleanStop`, which it also declines.
     fn script(scenario: Scenario) -> Option<Script> {
         // The two-delta opening every text scenario shares. The content is
         // arbitrary (as in `bedrock::opening`); the envelope is what is
@@ -2122,26 +2308,18 @@ mod openai_chat {
                 ];
                 (chunks, None, Ending::Clean)
             }
-            // A whole tool call: the name arrives with the first delta
-            // (empty args), the arguments arrive on the next delta (so
-            // exactly one emitted `ToolCallDelta` carries the name), then a
-            // tool_calls stop reason and the usage-bearing trailing chunk.
-            Scenario::ToolCallCleanStop => {
-                let chunks = vec![
-                    tool_call_start(TOOL_CALL_ID, TOOL_NAME),
-                    tool_call_args("{\"city\":\"Berlin\"}"),
-                    finish_chunk("tool_calls"),
-                    usage_chunk(),
-                    done(),
-                ];
-                (chunks, None, Ending::Clean)
-            }
+            // `fixtures/openai_chat/single_tool_call.raw`, CAPTURED. See
+            // `single_tool_call_script_is_the_capture` for the provenance.
+            Scenario::ToolCallCleanStop => (captured_frames(SINGLE_RAW), None, Ending::Clean),
             // Declined — the scenario serves an anthropic thinking block.
             Scenario::ThinkingToolCallCleanStop => return None,
             // Not served — see the reason in `stream`.
             Scenario::ReasoningCleanStop => return None,
-            // Not served — see the reason in `stream`.
-            Scenario::ParallelToolCallCleanStop => return None,
+            // `fixtures/openai_chat/parallel_tool_calls.raw`, CAPTURED. See
+            // `parallel_script_is_the_capture` for the provenance.
+            Scenario::ParallelToolCallCleanStop => {
+                (captured_frames(PARALLEL_RAW), None, Ending::Clean)
+            }
             // `fixtures/openai_chat/zero_arg_tool_call.raw`, CAPTURED against
             // the real OpenAI Chat Completions API (`gpt-5-mini`, wire model
             // `gpt-5-mini-2025-08-07`, 2026-11-24 20:39:21 UTC) with one
@@ -2170,29 +2348,44 @@ mod openai_chat {
 
     /// The request driven through `Model::invoke`.
     ///
-    /// Carries a tool definition for both tool scenarios so the exchange is
-    /// coherent — a response returning `tool_calls` for a request that
-    /// offered no tools would not be a coherent exchange.
+    /// Each tool scenario offers its tool, so that the exchange is coherent:
+    /// a response with `tool_calls` for a request that offered no tools would
+    /// not be a coherent exchange. The two SMA-859 captures use the tool and
+    /// the user message of their own requests. `ZeroArgToolCallCleanStop`
+    /// uses the tool and the forced tool choice of its capture.
     fn request(scenario: Scenario) -> ModelRequest {
+        let message = match scenario {
+            Scenario::ParallelToolCallCleanStop => {
+                "Get the weather in Berlin and the weather in Paris. Call the tool for both \
+                 cities in one turn."
+            }
+            _ => "What is the weather in Berlin?",
+        };
         let mut req = ModelRequest::new();
         req.messages = vec![Item::UserMessage {
             content: vec![ContentPart::Text {
-                text: "What is the weather in Berlin?".into(),
+                text: message.into(),
             }],
         }];
-        if matches!(
-            scenario,
-            Scenario::ToolCallCleanStop | Scenario::FragmentedToolName
-        ) {
-            req.tools = vec![ToolDef::new(
+        let weather_tool = |description: &str| {
+            ToolDef::new(
                 TOOL_NAME,
-                "Look up the current weather for a city.",
+                description,
                 json!({
                     "type": "object",
                     "properties": { "city": { "type": "string" } },
                     "required": ["city"]
                 }),
-            )];
+            )
+        };
+        if matches!(
+            scenario,
+            Scenario::ToolCallCleanStop | Scenario::ParallelToolCallCleanStop
+        ) {
+            req.tools = vec![weather_tool("Get the current weather for a city.")];
+        }
+        if scenario == Scenario::FragmentedToolName {
+            req.tools = vec![weather_tool("Look up the current weather for a city.")];
         }
         if scenario == Scenario::ZeroArgToolCallCleanStop {
             // The tool and the forced choice of the capture.
@@ -2256,9 +2449,9 @@ mod openai_chat {
                 Scenario::CleanStop
                 | Scenario::TruncatedAfterStopReason
                 | Scenario::ErrorAfterTerminalEvent => Some(FinishReason::Stop),
-                Scenario::ToolCallCleanStop | Scenario::ZeroArgToolCallCleanStop => {
-                    Some(FinishReason::ToolCalls)
-                }
+                Scenario::ToolCallCleanStop
+                | Scenario::ParallelToolCallCleanStop
+                | Scenario::ZeroArgToolCallCleanStop => Some(FinishReason::ToolCalls),
                 // Truncated, errored and cancelled streams must withhold
                 // `Finish` entirely, and so — per the module doc's
                 // "FragmentedToolName deliberately never completes" section —
@@ -2271,8 +2464,7 @@ mod openai_chat {
                 | Scenario::CancelAfterStopReason
                 | Scenario::FragmentedToolName
                 | Scenario::ThinkingToolCallCleanStop
-                | Scenario::ReasoningCleanStop
-                | Scenario::ParallelToolCallCleanStop => None,
+                | Scenario::ReasoningCleanStop => None,
             }
         }
 
@@ -2284,7 +2476,9 @@ mod openai_chat {
 
         fn fixture_calls(&self, scenario: Scenario) -> &'static [ExpectedCall] {
             match scenario {
-                // The one call of the zero-argument capture.
+                // The calls of the captures.
+                Scenario::ToolCallCleanStop => SINGLE_CALLS,
+                Scenario::ParallelToolCallCleanStop => PARALLEL_CALLS,
                 Scenario::ZeroArgToolCallCleanStop => ZERO_ARG_CALLS,
                 _ => &[],
             }
@@ -2310,11 +2504,6 @@ mod openai_chat {
             if scenario == Scenario::ReasoningCleanStop {
                 return Outcome::Declined("the Chat Completions wire carries no reasoning text");
             }
-            // Parallel tool calls can occur on this wire, but the repo
-            // fixture of them is hand-authored, not captured (SMA-859).
-            if scenario == Scenario::ParallelToolCallCleanStop {
-                return Outcome::Uncaptured("no captured parallel tool-call stream");
-            }
 
             let script =
                 script(scenario).expect("a scenario this subject serves must have a script");
@@ -2339,10 +2528,12 @@ mod openai_chat {
 
     /// The soundness claim behind [`OpenAiChat::encodes_stop_reason`]'s
     /// substring scan: [`FINISH_REASON_MARKER`] occurs in the finish_reason
-    /// chunk and in no other frame this subject builds — in particular, not
-    /// in an ordinary content delta, which is the explicit-null pitfall the
-    /// task brief calls out (`"finish_reason":null` contains `finish_reason`
-    /// but not the marker).
+    /// chunk and in no other hand-built frame — in particular, not in an
+    /// ordinary content delta, which is the explicit-null pitfall the task
+    /// brief calls out (`"finish_reason":null` contains `finish_reason` but not
+    /// the marker). `single_tool_call_script_is_the_capture` and
+    /// `parallel_script_is_the_capture` check that their captured bodies have
+    /// exactly one such frame each.
     #[test]
     fn scan_finds_only_a_populated_finish_reason() {
         assert!(
@@ -2389,6 +2580,95 @@ mod openai_chat {
         let script = script(Scenario::ZeroArgToolCallCleanStop).expect("served");
         assert_eq!(script.chunks.len(), 5);
         assert_eq!(script.chunks.concat(), ZERO_ARG_RAW);
+    }
+
+    /// The script is the capture: the frames of the file.
+    ///
+    /// Provenance: CAPTURED from the OpenAI Chat Completions API at
+    /// `https://api.openai.com/v1/chat/completions`. The wire model is
+    /// `gpt-5.4-mini-2026-03-17`. The capture ran on 2026-12-28 at 19:55:07
+    /// UTC. The request is
+    /// `tests/provider-stream-conformance/fixtures/openai_chat/single_tool_call.request.json`.
+    /// The file is `fixtures/openai_chat/single_tool_call.raw`. It is 2998
+    /// bytes. Its SHA-256 is
+    /// `31c44c322db37344c92b82508f59df535cd873b6a20681393cd064efd5e98283`.
+    /// No test checks the SHA-256. The file has no header, as in the SMA-860
+    /// `.raw` convention (see `.gitattributes`).
+    ///
+    /// Finding: the stream has one `get_weather` call, at tool-call index 0.
+    /// The role and the call start, with `arguments` `""`, share one chunk.
+    /// Five argument fragments follow. The joined arguments have no space
+    /// after the colon.
+    ///
+    /// The script reads the file, so the comparison of the joined chunks with
+    /// the file cannot fail today. It protects against a later change of the
+    /// script source.
+    ///
+    /// Removed: nothing. Added: nothing. Changed: nothing.
+    #[test]
+    fn single_tool_call_script_is_the_capture() {
+        assert_eq!(SINGLE_RAW.len(), 2998);
+        let script = script(Scenario::ToolCallCleanStop).expect("served");
+        assert_eq!(script.ending, Ending::Clean);
+        assert_eq!(script.gate_after, None);
+        assert_eq!(script.chunks.len(), 9);
+        assert_eq!(script.chunks.concat(), SINGLE_RAW);
+        assert_eq!(script.chunks.last(), Some(&done()));
+        let stops = script
+            .chunks
+            .iter()
+            .filter(|c| contains(c, FINISH_REASON_MARKER))
+            .count();
+        assert_eq!(stops, 1);
+    }
+
+    /// The script is the capture: the frames of the file.
+    ///
+    /// Provenance: CAPTURED from the OpenAI Chat Completions API at
+    /// `https://api.openai.com/v1/chat/completions`. The wire model is
+    /// `gpt-5.4-mini-2026-03-17`. The capture ran on 2026-12-28 at 19:55:08
+    /// UTC. The request is
+    /// `tests/provider-stream-conformance/fixtures/openai_chat/parallel_tool_calls.request.json`.
+    /// The file is `fixtures/openai_chat/parallel_tool_calls.raw`. It is 4723
+    /// bytes. Its SHA-256 is
+    /// `3695fb64579712be8f5c9a58d095b2fc59d80cd81b0a472ea773bebdf3fde847`.
+    /// No test checks the SHA-256. The file has no header, as in the SMA-860
+    /// `.raw` convention (see `.gitattributes`).
+    ///
+    /// Finding: the stream has two `get_weather` calls, at tool-call index 0
+    /// and 1. The role comes in its own chunk. Each call is a start with
+    /// `arguments` `""` and then four argument fragments. The first call is
+    /// complete before the second call starts.
+    ///
+    /// The script reads the file, so the comparison of the joined chunks with
+    /// the file cannot fail today. It protects against a later change of the
+    /// script source.
+    ///
+    /// Removed: nothing. Added: nothing. Changed: nothing.
+    #[test]
+    fn parallel_script_is_the_capture() {
+        assert_eq!(PARALLEL_RAW.len(), 4723);
+        let script = script(Scenario::ParallelToolCallCleanStop).expect("served");
+        assert_eq!(script.ending, Ending::Clean);
+        assert_eq!(script.gate_after, None);
+        assert_eq!(script.chunks.len(), 14);
+        assert_eq!(script.chunks.concat(), PARALLEL_RAW);
+        assert_eq!(script.chunks.last(), Some(&done()));
+        let stops = script
+            .chunks
+            .iter()
+            .filter(|c| contains(c, FINISH_REASON_MARKER))
+            .count();
+        assert_eq!(stops, 1);
+
+        // This is the index of the tool call, not `choices[0].index`.
+        let indexes: Vec<u64> = script
+            .chunks
+            .iter()
+            .filter_map(|chunk| captured_json(chunk))
+            .filter_map(|value| value["choices"][0]["delta"]["tool_calls"][0]["index"].as_u64())
+            .collect();
+        assert_calls_in_sequence(&indexes);
     }
 
     /// `ErrorAfterTerminalEvent` sends the `CleanStop` bytes and then aborts.
@@ -2748,21 +3028,6 @@ mod litellm {
         },
     ];
 
-    /// The frames of a captured body. Each frame ends after its `\n\n`, and
-    /// keeps the delimiter, so the frames join back to the same bytes.
-    fn captured_frames(raw: &[u8]) -> Vec<Vec<u8>> {
-        let mut frames = Vec::new();
-        let mut start = 0;
-        for end in 2..=raw.len() {
-            if &raw[end - 2..end] == b"\n\n" {
-                frames.push(raw[start..end].to_vec());
-                start = end;
-            }
-        }
-        assert_eq!(start, raw.len(), "the capture ends with a blank line");
-        frames
-    }
-
     /// The scripted response for one scenario.
     ///
     /// Returns `None` for `ThinkingToolCallCleanStop`, which this subject
@@ -3118,14 +3383,15 @@ mod litellm {
 
     /// The soundness claim behind [`LiteLlm::encodes_stop_reason`]'s
     /// substring scan: [`FINISH_REASON_MARKER`] occurs in the finish_reason
-    /// chunk and in no other frame this subject builds — in particular, not
+    /// chunk and in no other hand-built frame — in particular, not
     /// in an ordinary content delta, whether that delta omits the key
     /// entirely (this module's own `text_delta`) or carries it as an
     /// explicit `null` (a shape no committed litellm-crate fixture carries
     /// and no recorded capture sends — taken from
     /// `providers-openai/tests/chat_wire.rs`'s `happy_path_text_completion`
     /// body, which is HAND-AUTHORED; see `openai_chat`'s citation of the
-    /// same file).
+    /// same file). `captured_stop_reason_is_behind_the_gate` checks that the
+    /// captured reasoning body has exactly one such frame.
     #[test]
     fn scan_finds_only_a_populated_finish_reason() {
         assert!(
@@ -3310,18 +3576,17 @@ mod litellm {
 /// Every envelope shape below is transcribed from a fixture committed in
 /// `crates/paigasus-helikon-providers-anthropic/tests/fixtures/`, cited on the
 /// helper or script arm that builds it. The last bullet is the one exception.
-/// It names a capture that this test crate owns. Each fixture header states
-/// its label.
+/// It names the captures that this test crate owns. Each fixture header states
+/// its label. A `.raw` capture has no header; its guard test states its label.
 /// The CAPTURED fixtures that this module copies from are the three SMA-840
 /// captures (`thinking_text_tool_use.txt`, `empty_thinking_tool_use.txt` and
-/// `redacted_thinking_tool_use.txt`) and the SMA-860 capture
-/// `fixtures/anthropic/zero_arg_tool_call.raw` in this test crate. All the
-/// others are HAND-AUTHORED. The
-/// `input_json_delta` values ([`CAPTURED_ARGS`]) come from all three
-/// captures. The thinking helpers come from `thinking_text_tool_use.txt`. The
-/// `message_start`, `message_delta` and `tool_use_start` helpers copy
-/// HAND-AUTHORED shapes. The header of `text_only.txt` lists the keys that the
-/// SMA-840 captures carry and those shapes do not.
+/// `redacted_thinking_tool_use.txt`) and the four `.raw` captures in this test
+/// crate. All the others are HAND-AUTHORED. The
+/// `input_json_delta` values ([`CAPTURED_ARGS`]) come from all three SMA-840
+/// captures. The thinking helpers and [`tool_use_start_at`] come from
+/// `thinking_text_tool_use.txt`. The `message_start` and `message_delta`
+/// helpers copy HAND-AUTHORED shapes. The header of `text_only.txt` lists the
+/// keys that the SMA-840 captures carry and those shapes do not.
 ///
 /// - `text_only.txt` — HAND-AUTHORED (SMA-317, PR #33). The source of its
 ///   shapes is not recorded. The baseline: `message_start` (including its
@@ -3362,23 +3627,14 @@ mod litellm {
 ///   though the two fixtures are not byte-identical to each other — this one
 ///   carries a different `message_start` id and one delta where the other
 ///   has two — again *before* its own in-band `error` frame.
-/// - `parallel_tool_use.txt` and `tool_use_then_continuation.txt` — both
-///   HAND-AUTHORED (SMA-317, PR #33). The `tool_use` block start: a
-///   `content_block_start` carrying the whole `id` and `name` together.
-///   Grounds [`tool_use_start`]. These files send the whole argument JSON in
-///   one `input_json_delta`. The tool scripts do not copy that part. They
-///   send the captured split instead (see "Tool scripts send the captured
-///   split `input_json_delta`" below). The SMA-840 captures also differ in
-///   the block start (the headers of both files): their tool
-///   `content_block_start` also carries `"caller":{"type":"direct"}`.
 /// - `thinking_text_tool_use.txt` — CAPTURED (transcribed, SMA-840, PR #387):
 ///   probe run C, turn 1, `claude-sonnet-4-5`, on 2026-11-21. Its header
 ///   records one change: the real signature is replaced with `SIG_FAKE_1`. A
 ///   signed thinking block before a `tool_use` block. Grounds
 ///   [`thinking_start`] (`"thinking":"","signature":""`), [`thinking_delta`],
 ///   [`signature_delta`] (fake value `SIG_FAKE_1`), [`CAPTURED_ARGS`] (lines
-///   143-153) and `ThinkingToolCallCleanStop`'s script. The fixture holds a
-///   text block
+///   143-153), [`tool_use_start_at`] (line 141, without its `caller` key) and
+///   `ThinkingToolCallCleanStop`'s script. The fixture holds a text block
 ///   between the thinking block and the tool call. That script leaves it out,
 ///   so the tool call sits at index 1. [`tool_use_start_at`],
 ///   [`input_json_delta_at`] and [`content_block_stop_at`] carry that index.
@@ -3397,10 +3653,16 @@ mod litellm {
 ///   `redacted_thinking_tool_use.txt` lines 95-105). Grounds
 ///   [`CAPTURED_ARGS`] together with `thinking_text_tool_use.txt`. No other
 ///   shape in this module comes from these two files.
-/// - `tests/provider-stream-conformance/fixtures/anthropic/zero_arg_tool_call.raw`
-///   — CAPTURED (`claude-haiku-5-5`, 2026-11-24). `ZeroArgToolCallCleanStop`
-///   sends the whole file byte for byte ([`ZERO_ARG_EVENTS`] lists its seven
-///   events). The request sits next to it.
+/// - The `.raw` files in
+///   `tests/provider-stream-conformance/fixtures/anthropic/` — all CAPTURED
+///   (`claude-haiku-5-5`). Each request sits next to its file.
+///   `zero_arg_tool_call.raw` (2026-11-24) is the script of
+///   `ZeroArgToolCallCleanStop` ([`ZERO_ARG_EVENTS`] lists its seven events).
+///   `structured_zero_props.raw` (2026-12-17) is the script of `CancelOnItem`
+///   ([`STRUCTURED_EVENTS`]). `single_tool_call.raw` and
+///   `parallel_tool_calls.raw` (both 2026-12-28) are the scripts of
+///   `ToolCallCleanStop` and `ParallelToolCallCleanStop` ([`SINGLE_RAW`] and
+///   [`PARALLEL_RAW`]). Each script sends its file byte for byte.
 ///
 /// `body_cut_inside_message_stop.txt` (HAND-AUTHORED, SMA-531, PR #200) and
 /// `thinking_then_text.txt` (HAND-AUTHORED, SMA-317, PR #33) were read
@@ -3411,11 +3673,11 @@ mod litellm {
 /// `ThinkingToolCallCleanStop` and `ReasoningCleanStop`, use the CAPTURED
 /// `thinking_text_tool_use.txt` instead.
 ///
-/// SMA-840 (PR #387) also added two fixtures that no helper in this module
-/// copies a shape from: `interleaved_thinking.txt` and
-/// `unsigned_thinking_tool_use.txt` (both HAND-AUTHORED). They split the
-/// argument JSON differently from the captures, so they are not a source for
-/// [`CAPTURED_ARGS`].
+/// No helper in this module copies a shape from these HAND-AUTHORED fixtures:
+/// `parallel_tool_use.txt` and `tool_use_then_continuation.txt` (SMA-317,
+/// PR #33), and `interleaved_thinking.txt` and `unsigned_thinking_tool_use.txt`
+/// (SMA-840, PR #387). They split the argument JSON differently from the
+/// captures, so they are not a source for [`CAPTURED_ARGS`].
 ///
 /// # Why `Ending::Abort` and not the fixtures' own `error` event
 ///
@@ -3474,20 +3736,20 @@ mod litellm {
 ///
 /// # Tool scripts send the captured split `input_json_delta`
 ///
-/// The two HAND-AUTHORED SMA-317 tool-call fixtures (`parallel_tool_use.txt`,
-/// `tool_use_then_continuation.txt`) carry one tool call's whole argument
-/// JSON in a single `input_json_delta`. The three SMA-840 captures do not.
-/// Each sends an empty first `input_json_delta` (`"partial_json":""`), then
-/// the JSON in three fragments. See `thinking_text_tool_use.txt` lines
-/// 143-153, `empty_thinking_tool_use.txt` lines 94-104 and
-/// `redacted_thinking_tool_use.txt` lines 95-105.
+/// The three SMA-840 captures each send an empty first `input_json_delta`
+/// (`"partial_json":""`), then the JSON in three fragments. See
+/// `thinking_text_tool_use.txt` lines 143-153, `empty_thinking_tool_use.txt`
+/// lines 94-104 and `redacted_thinking_tool_use.txt` lines 95-105.
 ///
-/// The three tool scripts (`ToolCallCleanStop`, `ThinkingToolCallCleanStop`
-/// and `ReasoningCleanStop`) send the captured shape: the four
-/// [`CAPTURED_ARGS`] values, in order, one `input_json_delta` each. Like `bedrock`/`openai_chat`/`litellm`, this
-/// module therefore sends more than one argument delta for one call. The
-/// fourth tool script, `ZeroArgToolCallCleanStop`, is the exception. It sends
-/// the capture byte for byte: one `input_json_delta` with `partial_json: ""`.
+/// The two hand-built tool scripts (`ThinkingToolCallCleanStop` and
+/// `ReasoningCleanStop`) send that captured shape: the four [`CAPTURED_ARGS`]
+/// values, in order, one `input_json_delta` each. `ToolCallCleanStop` and
+/// `ParallelToolCallCleanStop` send their captures unchanged. Each call in
+/// them also has one empty delta and three fragments. So this module sends
+/// more than one argument delta for one call, like
+/// `bedrock`/`openai_chat`/`litellm`. `ZeroArgToolCallCleanStop` is the
+/// exception. It sends its capture byte for byte: one `input_json_delta` with
+/// `partial_json: ""`.
 ///
 /// The translator gives the name to the first `input_json_delta` of a call,
 /// also when its `partial_json` is empty (`stream.rs`'s `InputJsonDelta`
@@ -3510,18 +3772,16 @@ mod anthropic {
     /// points at the trigger.
     const MODEL_ID: &str = "claude-sonnet-4-6";
 
-    /// The tool name that `tool_use_then_continuation.txt` declares. The
-    /// other tool fixtures use other names: `a` and `b` in
-    /// `parallel_tool_use.txt`, and `lookup_city_code` or `weather_by_code`
-    /// in the SMA-840 fixtures.
+    /// The tool name of the weather calls: in the captures of
+    /// `ToolCallCleanStop` and `ParallelToolCallCleanStop`, and in the
+    /// `ThinkingToolCallCleanStop` script. `ReasoningCleanStop` and
+    /// `ZeroArgToolCallCleanStop` call other tools.
     const TOOL_NAME: &str = "get_weather";
 
-    /// `id` for the single tool call in the tool fixture. Not claimed to match
-    /// any real Anthropic id format (`tu_weather`/`tu_a`/`tu_b` is the shape
-    /// the HAND-AUTHORED `parallel_tool_use.txt` and
-    /// `tool_use_then_continuation.txt` use, but nothing under test inspects
-    /// it) — fixed purely so failure output is stable and greppable. The
-    /// CAPTURED `thinking_text_tool_use.txt` has an id with the prefix
+    /// `id` for the tool call of the `ThinkingToolCallCleanStop` script. Not
+    /// claimed to match any real Anthropic id format, and nothing under test
+    /// inspects it — fixed purely so failure output is stable and greppable.
+    /// The CAPTURED `thinking_text_tool_use.txt` has an id with the prefix
     /// `toolu_`.
     const TOOL_USE_ID: &str = "tu_conformance_0";
 
@@ -3734,24 +3994,18 @@ mod anthropic {
         frame("message_stop", json!({ "type": "message_stop" }))
     }
 
-    /// `content_block_start` opening a `tool_use` block. Matches
-    /// `parallel_tool_use.txt`'s and `tool_use_then_continuation.txt`'s
-    /// tool-call events (both HAND-AUTHORED). The CAPTURED
-    /// `thinking_text_tool_use.txt` (line 141) also carries
-    /// `"caller":{"type":"direct"}`; this helper does not send it. The
-    /// translator records `call_id`/`name` here but
-    /// emits nothing — the name-carrying `ToolCallDelta` comes with the first
-    /// `input_json_delta` — which is why `FragmentedToolName` is declined for
-    /// this subject: the name arrives whole, in this one event.
-    fn tool_use_start(call_id: &str, name: &str) -> Vec<u8> {
-        tool_use_start_at(0, call_id, name)
-    }
-
-    /// [`tool_use_start`] for the block at `index`. In the thinking scenario
-    /// the thinking block holds index 0, so the tool call sits at index 1.
-    /// In the capture the tool call sits at index 2, after a text block
-    /// (`thinking_text_tool_use.txt`, line 141). The keys are those of
-    /// [`tool_use_start`], so this helper also drops `caller`.
+    /// `content_block_start` opening a `tool_use` block at `index`, for
+    /// `ThinkingToolCallCleanStop`. The shape is that of
+    /// `thinking_text_tool_use.txt` line 141 (CAPTURED). That line also
+    /// carries `"caller":{"type":"direct"}`; this helper drops it. The
+    /// translator records `call_id`/`name` here but emits nothing — the
+    /// name-carrying `ToolCallDelta` comes with the first `input_json_delta` —
+    /// which is why `FragmentedToolName` is declined for this subject: the
+    /// name arrives whole, in this one event.
+    ///
+    /// In the thinking scenario the thinking block holds index 0, so the tool
+    /// call sits at index 1. In the capture the tool call sits at index 2,
+    /// after a text block.
     fn tool_use_start_at(index: u32, call_id: &str, name: &str) -> Vec<u8> {
         frame(
             "content_block_start",
@@ -3894,15 +4148,11 @@ mod anthropic {
         args: "{\"city\": \"Paris\"}",
     }];
 
-    /// One `input_json_delta`, carrying one fragment of a call's argument
-    /// JSON. The tool scripts call it once for each [`CAPTURED_ARGS`] value,
-    /// as the SMA-840 captures send them. See the module doc's "Tool scripts
-    /// send the captured split `input_json_delta`" section.
-    fn input_json_delta(partial_json: &str) -> Vec<u8> {
-        input_json_delta_at(0, partial_json)
-    }
-
-    /// [`input_json_delta`] for the block at `index`.
+    /// One `input_json_delta` for the block at `index`, carrying one fragment
+    /// of a call's argument JSON. The hand-built tool scripts call it once for
+    /// each [`CAPTURED_ARGS`] value, as the SMA-840 captures send them. See the
+    /// module doc's "Tool scripts send the captured split `input_json_delta`"
+    /// section.
     fn input_json_delta_at(index: u32, partial_json: &str) -> Vec<u8> {
         frame(
             "content_block_delta",
@@ -3986,6 +4236,31 @@ mod anthropic {
     /// The whole capture file, to check the script against.
     const STRUCTURED_RAW: &[u8] = include_bytes!("../fixtures/anthropic/structured_zero_props.raw");
 
+    /// The capture of one tool call, which `ToolCallCleanStop` serves.
+    const SINGLE_RAW: &[u8] = include_bytes!("../fixtures/anthropic/single_tool_call.raw");
+
+    /// The one call of [`SINGLE_RAW`].
+    const SINGLE_CALLS: &[ExpectedCall] = &[ExpectedCall {
+        name: TOOL_NAME,
+        args: "{\"city\": \"Berlin\"}",
+    }];
+
+    /// The capture of two tool calls, which `ParallelToolCallCleanStop`
+    /// serves.
+    const PARALLEL_RAW: &[u8] = include_bytes!("../fixtures/anthropic/parallel_tool_calls.raw");
+
+    /// The two calls of [`PARALLEL_RAW`], in wire order.
+    const PARALLEL_CALLS: &[ExpectedCall] = &[
+        ExpectedCall {
+            name: TOOL_NAME,
+            args: "{\"city\": \"Berlin\"}",
+        },
+        ExpectedCall {
+            name: TOOL_NAME,
+            args: "{\"city\": \"Paris\"}",
+        },
+    ];
+
     /// One captured SSE frame: `event: {event}\ndata: {payload}\n\n`. The
     /// `event:` line is kept, as in the file.
     fn captured_frame(event: &str, payload: &str) -> Vec<u8> {
@@ -3993,11 +4268,10 @@ mod anthropic {
     }
 
     /// The scripted response for one scenario, or `None` for
-    /// `FragmentedToolName`, which this subject declines, or for a scenario
-    /// that it has no capture for (uncaptured).
+    /// `FragmentedToolName`, which this subject declines.
     ///
-    /// Returning an `Option` rather than panicking on the declined or
-    /// uncaptured scenarios is what lets [`Anthropic::encodes_stop_reason`] call this for *every*
+    /// Returning an `Option` rather than panicking on the declined scenario is
+    /// what lets [`Anthropic::encodes_stop_reason`] call this for *every*
     /// scenario and measure the bytes — see `bedrock::script`'s doc for the
     /// same pattern.
     fn script(scenario: Scenario) -> Option<Script> {
@@ -4139,23 +4413,11 @@ mod anthropic {
             }
             // Declined — see `Anthropic::stream`.
             Scenario::FragmentedToolName => return None,
-            // A whole tool call: the name arrives with the block start
-            // (`tool_use_start`, the HAND-AUTHORED `parallel_tool_use.txt`
-            // shape). The arguments arrive as the four `CAPTURED_ARGS`
-            // values, one `input_json_delta` each, as the SMA-840 captures
-            // send them (see the module doc's "Tool scripts send the captured
-            // split `input_json_delta`" section). Then a `tool_use` stop
-            // reason and its usage, then `message_stop`.
-            Scenario::ToolCallCleanStop => {
-                let mut chunks = vec![message_start(), tool_use_start(TOOL_USE_ID, TOOL_NAME)];
-                chunks.extend(CAPTURED_ARGS.iter().map(|a| input_json_delta(a)));
-                chunks.extend([
-                    content_block_stop(),
-                    message_delta("tool_use", 18),
-                    message_stop(),
-                ]);
-                (chunks, None, Ending::Clean)
-            }
+            // `fixtures/anthropic/single_tool_call.raw`, CAPTURED (see
+            // `single_tool_call_script_is_the_capture`): one `get_weather`
+            // call, then a `tool_use` stop reason. The script sends the file
+            // unchanged, one SSE frame in each chunk.
+            Scenario::ToolCallCleanStop => (captured_frames(SINGLE_RAW), None, Ending::Clean),
             // A signed thinking block at index 0, then one tool call at
             // index 1, then a `tool_use` stop reason. Event shapes are
             // transcribed from `thinking_text_tool_use.txt`: the thinking
@@ -4164,8 +4426,8 @@ mod anthropic {
             // `SIG_FAKE_1`, and the `content_block_stop`. The fixture also
             // holds a text block between the thinking block and the tool call.
             // This script leaves that block out, so the tool call takes the
-            // next index (1). The `tool_use` events are the same as in
-            // `ToolCallCleanStop`. The script also differs from the capture
+            // next index (1). The `tool_use` block start is that of
+            // `tool_use_start_at`. The script also differs from the capture
             // in these ways: no `ping` event; one `thinking_delta`, not 15;
             // no `caller` key on the tool block. The four `input_json_delta`
             // values are the capture's own (`CAPTURED_ARGS`, lines 143-153),
@@ -4227,8 +4489,13 @@ mod anthropic {
                 chunks.push(message_stop());
                 (chunks, None, Ending::Clean)
             }
-            // Not served — see the reason in `Anthropic::stream`.
-            Scenario::ParallelToolCallCleanStop => return None,
+            // `fixtures/anthropic/parallel_tool_calls.raw`, CAPTURED (see
+            // `parallel_script_is_the_capture`): two `get_weather` calls, one
+            // after the other, then a `tool_use` stop reason. The script sends
+            // the file unchanged, one SSE frame in each chunk.
+            Scenario::ParallelToolCallCleanStop => {
+                (captured_frames(PARALLEL_RAW), None, Ending::Clean)
+            }
             // `fixtures/anthropic/zero_arg_tool_call.raw`, CAPTURED from the
             // Anthropic Messages API (`https://api.anthropic.com/v1/messages`,
             // `anthropic-version: 2023-06-01`, `claude-haiku-5-5`) on
@@ -4264,21 +4531,28 @@ mod anthropic {
 
     /// The request driven through `Model::invoke`.
     ///
-    /// Carries a tool definition for `ToolCallCleanStop`,
-    /// `ThinkingToolCallCleanStop` and `ReasoningCleanStop` so the exchange is
-    /// coherent — a response returning `tool_use` for a request that offered
-    /// no tools would not be a coherent exchange. For
-    /// `ReasoningCleanStop` the offered tool is the one that the script calls:
-    /// run C's `lookup_city_code`. The request of run C is not in the repo, so
-    /// only the tool name is taken from the capture.
-    /// `FragmentedToolName` is this subject's other tool scenario, but it is
-    /// declined and so never reaches this function.
+    /// Each tool scenario offers the tool that its response calls, so that
+    /// the exchange is coherent — a response returning `tool_use` for a
+    /// request that offered no tools would not be a coherent exchange.
+    /// `ToolCallCleanStop` and `ParallelToolCallCleanStop` send the tool and
+    /// the user message of their captures. The model id and the other settings
+    /// are this module's own. `ThinkingToolCallCleanStop` offers a weather tool
+    /// with this module's own description. For `ReasoningCleanStop` the offered
+    /// tool is run C's `lookup_city_code`. The request of run C is not in the
+    /// repo, so only the tool name is taken from the capture.
+    /// `FragmentedToolName` is declined and so never reaches this function.
     fn request(scenario: Scenario) -> ModelRequest {
+        let text = match scenario {
+            Scenario::ToolCallCleanStop => "What is the weather in Berlin?",
+            Scenario::ParallelToolCallCleanStop => {
+                "Get the weather in Berlin and the weather in Paris. Call the tool for both \
+                 cities in one turn."
+            }
+            _ => "What is the weather in Paris?",
+        };
         let mut req = ModelRequest::new();
         req.messages = vec![Item::UserMessage {
-            content: vec![ContentPart::Text {
-                text: "What is the weather in Paris?".into(),
-            }],
+            content: vec![ContentPart::Text { text: text.into() }],
         }];
         if scenario == Scenario::ReasoningCleanStop {
             req.tools = vec![ToolDef::new(
@@ -4293,8 +4567,20 @@ mod anthropic {
         }
         if matches!(
             scenario,
-            Scenario::ToolCallCleanStop | Scenario::ThinkingToolCallCleanStop
+            Scenario::ToolCallCleanStop | Scenario::ParallelToolCallCleanStop
         ) {
+            // The tool of both captures.
+            req.tools = vec![ToolDef::new(
+                TOOL_NAME,
+                "Get the current weather for a city.",
+                json!({
+                    "type": "object",
+                    "properties": { "city": { "type": "string" } },
+                    "required": ["city"]
+                }),
+            )];
+        }
+        if scenario == Scenario::ThinkingToolCallCleanStop {
             req.tools = vec![ToolDef::new(
                 TOOL_NAME,
                 "Look up the current weather for a city.",
@@ -4388,6 +4674,7 @@ mod anthropic {
                 // Run C's `message_delta` carries `"tool_use"` too.
                 Scenario::ToolCallCleanStop
                 | Scenario::ThinkingToolCallCleanStop
+                | Scenario::ParallelToolCallCleanStop
                 | Scenario::ReasoningCleanStop
                 | Scenario::ZeroArgToolCallCleanStop => Some(FinishReason::ToolCalls),
                 // Truncated, errored and cancelled streams must withhold
@@ -4397,8 +4684,8 @@ mod anthropic {
                 | Scenario::ErrorAfterStopReason
                 | Scenario::CancelMidGeneration
                 | Scenario::CancelAfterStopReason => None,
-                // Declined or uncaptured; never reached.
-                Scenario::FragmentedToolName | Scenario::ParallelToolCallCleanStop => None,
+                // Declined; never reached.
+                Scenario::FragmentedToolName => None,
             }
         }
 
@@ -4441,6 +4728,9 @@ mod anthropic {
                 Scenario::ReasoningCleanStop => RUN_C_CALLS,
                 // The one call of the zero-argument capture.
                 Scenario::ZeroArgToolCallCleanStop => ZERO_ARG_CALLS,
+                // The calls of the two tool-call captures.
+                Scenario::ToolCallCleanStop => SINGLE_CALLS,
+                Scenario::ParallelToolCallCleanStop => PARALLEL_CALLS,
                 Scenario::CleanStop
                 | Scenario::TruncatedAfterStopReason
                 | Scenario::TruncatedMidGeneration
@@ -4450,9 +4740,7 @@ mod anthropic {
                 | Scenario::CancelMidGeneration
                 | Scenario::CancelAfterStopReason
                 | Scenario::FragmentedToolName
-                | Scenario::ToolCallCleanStop
-                | Scenario::ThinkingToolCallCleanStop
-                | Scenario::ParallelToolCallCleanStop => &[],
+                | Scenario::ThinkingToolCallCleanStop => &[],
             }
         }
 
@@ -4470,12 +4758,6 @@ mod anthropic {
             if scenario == Scenario::FragmentedToolName {
                 return Outcome::Declined("name arrives whole in content_block_start");
             }
-            // Parallel tool calls can occur on this wire, but
-            // `parallel_tool_use.txt` has no capture behind it (SMA-859).
-            if scenario == Scenario::ParallelToolCallCleanStop {
-                return Outcome::Uncaptured("no captured parallel tool-call stream");
-            }
-
             let script =
                 script(scenario).expect("a scenario this subject serves must have a script");
             let mut server = PacedServer::start(script).await;
@@ -4499,10 +4781,13 @@ mod anthropic {
 
     /// The soundness claim behind [`Anthropic::encodes_stop_reason`]'s
     /// substring scan: [`STOP_REASON_MARKER`] occurs in `message_delta`'s
-    /// populated `stop_reason` and in no other frame this subject builds —
+    /// populated `stop_reason` and in no other hand-built frame —
     /// in particular, not in `message_start`, which carries a literal
     /// `"stop_reason":null` (see its doc comment), the Anthropic-specific
     /// pitfall the task brief calls out.
+    /// `single_tool_call_script_is_the_capture` and
+    /// `parallel_script_is_the_capture` check that their captured bodies have
+    /// exactly one such frame each.
     ///
     /// This is also the only detector for `ErrorAfterStopReason` degrading
     /// into `ErrorMidGeneration`. Their `ModelEvent` streams are not
@@ -4534,8 +4819,11 @@ mod anthropic {
             ("content delta", text_delta("Hel")),
             ("content_block_stop", content_block_stop()),
             ("message_stop", message_stop()),
-            ("tool_use start", tool_use_start(TOOL_USE_ID, TOOL_NAME)),
-            ("input_json_delta", input_json_delta(CAPTURED_ARGS[1])),
+            (
+                "tool_use start",
+                tool_use_start_at(0, TOOL_USE_ID, TOOL_NAME),
+            ),
+            ("input_json_delta", input_json_delta_at(0, CAPTURED_ARGS[1])),
             (
                 "zero-arg input_json_delta",
                 captured_frame(ZERO_ARG_EVENTS[3].0, ZERO_ARG_EVENTS[3].1),
@@ -4627,6 +4915,102 @@ mod anthropic {
         let script = script(Scenario::ZeroArgToolCallCleanStop).expect("served");
         assert_eq!(script.chunks.len(), 7);
         assert_eq!(script.chunks.concat(), ZERO_ARG_RAW);
+    }
+
+    /// The script is the capture: the frames of the file, with the `event:`
+    /// lines.
+    ///
+    /// Provenance: CAPTURED from the Anthropic Messages API at
+    /// `https://api.anthropic.com/v1/messages` with the header
+    /// `anthropic-version: 2023-06-01`. The model is `claude-haiku-5-5`. The
+    /// capture ran on 2026-12-28 at 19:55:03 UTC. The request is
+    /// `tests/provider-stream-conformance/fixtures/anthropic/single_tool_call.request.json`.
+    /// The file is `fixtures/anthropic/single_tool_call.raw`. It is 1794
+    /// bytes. Its SHA-256 is
+    /// `68d0a4e7f256859a670ebb4936dc1c394ab8bb2ed28c37d646337d7fa0d8dc72`.
+    /// No test checks the SHA-256. The file has no header, as in the SMA-860
+    /// `.raw` convention (see `.gitattributes`).
+    ///
+    /// Finding: the stream has one `get_weather` call, at block index 0. The
+    /// call is a block start, one empty `input_json_delta`, three fragments
+    /// and a block stop. One `ping` comes after the block start.
+    ///
+    /// The script reads the file, so the comparison of the joined chunks with
+    /// the file cannot fail today. It protects against a later change of the
+    /// script source.
+    ///
+    /// Removed: nothing. Added: nothing. Changed: nothing.
+    #[test]
+    fn single_tool_call_script_is_the_capture() {
+        assert_eq!(SINGLE_RAW.len(), 1794);
+        let script = script(Scenario::ToolCallCleanStop).expect("served");
+        assert_eq!(script.ending, Ending::Clean);
+        assert_eq!(script.gate_after, None);
+        assert_eq!(script.chunks.len(), 10);
+        assert_eq!(script.chunks.concat(), SINGLE_RAW);
+        let stops = script
+            .chunks
+            .iter()
+            .filter(|c| contains(c, STOP_REASON_MARKER))
+            .count();
+        assert_eq!(stops, 1);
+    }
+
+    /// The script is the capture: the frames of the file, with the `event:`
+    /// lines.
+    ///
+    /// Provenance: CAPTURED from the Anthropic Messages API at
+    /// `https://api.anthropic.com/v1/messages` with the header
+    /// `anthropic-version: 2023-06-01`. The model is `claude-haiku-5-5`. The
+    /// capture ran on 2026-12-28 at 19:55:04 UTC. The request is
+    /// `tests/provider-stream-conformance/fixtures/anthropic/parallel_tool_calls.request.json`.
+    /// The file is `fixtures/anthropic/parallel_tool_calls.raw`. It is 2637
+    /// bytes. Its SHA-256 is
+    /// `4734abe9376f5862b7b8d7058bd8017442eefc9d57a12b28e8151555d5745b0a`.
+    /// No test checks the SHA-256. The file has no header, as in the SMA-860
+    /// `.raw` convention (see `.gitattributes`).
+    ///
+    /// Finding: the stream has two `get_weather` calls, at block index 0 and 1.
+    /// Each call is a block start, one empty `input_json_delta`, three
+    /// fragments and a block stop. The first call is complete before the second
+    /// call starts. One `ping` comes after the first block start.
+    ///
+    /// The script reads the file, so the comparison of the joined chunks with
+    /// the file cannot fail today. It protects against a later change of the
+    /// script source.
+    ///
+    /// Removed: nothing. Added: nothing. Changed: nothing.
+    #[test]
+    fn parallel_script_is_the_capture() {
+        assert_eq!(PARALLEL_RAW.len(), 2637);
+        let script = script(Scenario::ParallelToolCallCleanStop).expect("served");
+        assert_eq!(script.ending, Ending::Clean);
+        assert_eq!(script.gate_after, None);
+        assert_eq!(script.chunks.len(), 16);
+        assert_eq!(script.chunks.concat(), PARALLEL_RAW);
+        let stops = script
+            .chunks
+            .iter()
+            .filter(|c| contains(c, STOP_REASON_MARKER))
+            .count();
+        assert_eq!(stops, 1);
+
+        let indexes: Vec<u64> = script
+            .chunks
+            .iter()
+            .filter_map(|chunk| captured_json(chunk))
+            .filter(|value| {
+                value["type"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("content_block_"))
+            })
+            .map(|value| {
+                value["index"]
+                    .as_u64()
+                    .expect("a content_block event has an index")
+            })
+            .collect();
+        assert_calls_in_sequence(&indexes);
     }
 
     /// `ErrorAfterTerminalEvent` sends the `CleanStop` bytes and then aborts.
@@ -5493,10 +5877,11 @@ mod gemini {
 
     /// The soundness claim behind [`Gemini::encodes_stop_reason`]'s substring
     /// scan: a [`FINISH_REASON_MARKERS`] form occurs in [`stop_chunk`]'s populated
-    /// `finishReason` and in no other frame this subject builds — in
+    /// `finishReason` and in no other hand-built frame — in
     /// particular, not in an ordinary content-only chunk, which has no
     /// `finishReason` key at all (see [`text_delta`]'s doc), and not in a
-    /// `functionCall`-only chunk either.
+    /// `functionCall`-only chunk either. The captured stop chunks also have a
+    /// marker form.
     #[test]
     fn scan_finds_only_a_populated_finish_reason() {
         assert!(
@@ -5596,7 +5981,7 @@ mod gemini {
 /// backend (`ResponsesTranslator`, `crates/paigasus-helikon-providers-openai/
 /// src/backend/responses.rs`). This is the last subject registered.
 ///
-/// # Why this subject declines four scenarios
+/// # Why this subject declines five scenarios
 ///
 /// `terminal_events` (`backend/responses.rs`) builds `Usage` and `Finish`
 /// together from a single upstream event — `response.completed` or
@@ -5610,6 +5995,8 @@ mod gemini {
 /// reason every other subject with a whole-name tool-call shape declines it:
 /// `response.output_item.added` carries the complete function `name` in one
 /// event, so there is no second event a name fragment could split across.
+/// `ThinkingToolCallCleanStop` is declined because the scenario serves an
+/// anthropic thinking block.
 ///
 /// `ErrorAfterTerminalEvent` is served, not declined. The terminal event
 /// `response.completed` comes before the end of the body, so an abort after it
@@ -5631,7 +6018,7 @@ mod gemini {
 /// Read this subject's `conforms` test as confirming the translator behaves
 /// correctly on the wire shapes this module scripts (see "Fixture
 /// provenance" below: the text shapes come from HAND-AUTHORED fixtures, the
-/// tool-call shape from a capture), **not** as a standing regression guard
+/// tool-call shapes from captures), **not** as a standing regression guard
 /// for the SMA-617 fix. That guard is
 /// `two_items_one_call_id_emit_one_name` and its siblings in
 /// `crates/paigasus-helikon-providers-openai/src/backend/responses.rs`.
@@ -5653,11 +6040,11 @@ mod gemini {
 /// `responses_tool_call.txt` capture instead (CAPTURED; see its own
 /// provenance header), which does send it.
 ///
-/// Every helper sets `sequence_number: 0`. Each cited fixture numbers its
-/// frames instead.
+/// Every helper that builds a payload sets `sequence_number: 0`. Each cited
+/// fixture numbers its frames instead.
 ///
-/// The tool-call shape is different: no committed fixture anywhere in the
-/// repo grounded it, so Task 12 was originally reported BLOCKED rather than
+/// The tool-call shape of `ToolCallCleanStop` is different: no committed
+/// fixture anywhere in the repo grounded it, so Task 12 was originally reported BLOCKED rather than
 /// derived from this crate's own unit tests — deriving an ungrounded shape
 /// from unit tests instead of escalating is exactly how the Gemini
 /// `functionCall` fixture went wrong under SMA-522 (see `gemini`'s module
@@ -5680,12 +6067,19 @@ mod gemini {
 /// `crates/paigasus-helikon-providers-openai/tests/responses_streaming.rs`,
 /// which runs the fixture through the real translator end to end.
 ///
+/// `ParallelToolCallCleanStop` sends a capture that this test crate owns,
+/// `fixtures/openai_responses/parallel_tool_calls.raw` (CAPTURED,
+/// `gpt-5.4-mini-2026-03-17`, 2026-12-28), byte for byte ([`PARALLEL_RAW`]).
+/// Its guard test, `parallel_script_is_the_capture`, is the provenance record.
+/// `ZeroArgToolCallCleanStop` and `CancelOnItem` send the payloads of another
+/// capture ([`ZERO_ARG_EVENTS`]).
+///
 /// # Correlation: `item.id` vs `item.call_id`
 ///
 /// `ResponsesTranslator::item_to_call` (`backend/responses.rs`) is keyed on
 /// `item.id` (the `fc_...` value), not `item.call_id` (the `call_...`
-/// value) — the capture is what confirms these are genuinely two different
-/// identifiers on the wire rather than an assumption read off the
+/// value) — the `responses_tool_call.txt` capture confirms that these are two
+/// different identifiers on the wire rather than an assumption read off the
 /// translator's own code: `response.output_item.added` carries both,
 /// separately, and `response.function_call_arguments.delta` carries only
 /// `item_id` (never `call_id`). [`output_item_added`] and
@@ -5697,11 +6091,11 @@ mod openai_responses {
     use super::*;
     use paigasus_helikon_providers_openai::OpenAiModel;
 
-    /// The model id `build_model_against` requests, and every scripted
-    /// `response.completed`'s `model` field.
+    /// The model id `build_model_against` requests, and the `model` field of
+    /// each `response.completed` that [`completed`] builds.
     const MODEL_ID: &str = "gpt-4o-mini";
 
-    /// The tool name every tool-call fixture declares.
+    /// The tool name of every tool script except the zero-argument capture.
     const TOOL_NAME: &str = "get_weather";
 
     /// The internal item id (`fc_...`) — the correlator
@@ -5728,13 +6122,12 @@ mod openai_responses {
     /// frame.
     const COMPLETED_MARKER: &[u8] = b"\"type\":\"response.completed\"";
 
-    /// One SSE frame: `data: {payload}\n\n`. Matches four of the six
-    /// `responses_*.txt` fixtures already committed under
-    /// `crates/paigasus-helikon-providers-openai/tests/fixtures/` (the four
-    /// HAND-AUTHORED ones). The other two, both CAPTURED,
-    /// `responses_tool_call.txt` and
-    /// `responses_tool_call_zero_args.txt`, keep their `event:` lines (see
-    /// their own provenance headers). async-openai's
+    /// One SSE frame: `data: {payload}\n\n`. Matches the HAND-AUTHORED
+    /// `responses_*.txt` fixtures under
+    /// `crates/paigasus-helikon-providers-openai/tests/fixtures/`. The
+    /// CAPTURED fixtures there, for example `responses_tool_call.txt`, keep
+    /// their `event:` lines (see their own provenance headers). The scripts
+    /// that send a capture unchanged do not use this helper. async-openai's
     /// `ResponseStreamEvent` is `#[serde(tag = "type")]`, so the parser
     /// dispatches off the JSON `type` key inside `data:` alone either way,
     /// which is why this helper omits the `event:` line even when building
@@ -5922,10 +6315,27 @@ mod openai_responses {
         format!("event: {event}\ndata: {payload}\n\n").into_bytes()
     }
 
-    /// The scripted response for one scenario, or `None` for the four this
+    /// The captured parallel tool-call body. See
+    /// `parallel_script_is_the_capture` for the provenance.
+    const PARALLEL_RAW: &[u8] =
+        include_bytes!("../fixtures/openai_responses/parallel_tool_calls.raw");
+
+    /// The two calls of [`PARALLEL_RAW`], in wire order.
+    const PARALLEL_CALLS: &[ExpectedCall] = &[
+        ExpectedCall {
+            name: TOOL_NAME,
+            args: "{\"city\": \"Berlin\"}",
+        },
+        ExpectedCall {
+            name: TOOL_NAME,
+            args: "{\"city\": \"Paris\"}",
+        },
+    ];
+
+    /// The scripted response for one scenario, or `None` for the five this
     /// subject declines or for a scenario that it has no capture for
     /// (uncaptured) — see the module doc's "Why this subject declines
-    /// four scenarios" section. Returning an `Option` rather than panicking
+    /// five scenarios" section. Returning an `Option` rather than panicking
     /// on a declined scenario is what lets
     /// [`OpenAiResponses::encodes_stop_reason`] call this for *every*
     /// scenario and measure the bytes — see `bedrock::script`'s doc for the
@@ -6040,8 +6450,11 @@ mod openai_responses {
             Scenario::ThinkingToolCallCleanStop => return None,
             // Not served — see the reason in `stream`.
             Scenario::ReasoningCleanStop => return None,
-            // Not served — see the reason in `stream`.
-            Scenario::ParallelToolCallCleanStop => return None,
+            // `fixtures/openai_responses/parallel_tool_calls.raw`, CAPTURED.
+            // See `parallel_script_is_the_capture` for the provenance.
+            Scenario::ParallelToolCallCleanStop => {
+                (captured_frames(PARALLEL_RAW), None, Ending::Clean)
+            }
             // `responses_tool_call_zero_args.txt`, CAPTURED against the real
             // OpenAI Responses API (`gpt-4o-mini-2024-07-18`, 2026-08-22) with
             // one zero-argument strict tool and `tool_choice: "required"`.
@@ -6078,22 +6491,41 @@ mod openai_responses {
 
     /// The request driven through `Model::invoke`.
     ///
-    /// Carries a tool definition for `ToolCallCleanStop` so the exchange is
-    /// coherent — a response returning a function call for a request that
-    /// offered no tools would not be a coherent exchange.
-    /// `FragmentedToolName` is this subject's other tool scenario,
-    /// but it is declined and so never reaches this function.
+    /// Carries a tool definition for each scenario that returns a function
+    /// call, so the exchange is coherent — a response returning a function
+    /// call for a request that offered no tools would not be a coherent
+    /// exchange. `ParallelToolCallCleanStop` uses the tool and the user
+    /// message of its capture.
     fn request(scenario: Scenario) -> ModelRequest {
+        let message = match scenario {
+            Scenario::ParallelToolCallCleanStop => {
+                "Get the weather in Berlin and the weather in Paris. Call the tool for both \
+                 cities in one turn."
+            }
+            _ => "What is the weather in Berlin?",
+        };
         let mut req = ModelRequest::new();
         req.messages = vec![Item::UserMessage {
             content: vec![ContentPart::Text {
-                text: "What is the weather in Berlin?".into(),
+                text: message.into(),
             }],
         }];
         if matches!(scenario, Scenario::ToolCallCleanStop) {
             req.tools = vec![ToolDef::new(
                 TOOL_NAME,
                 "Look up the current weather for a city.",
+                json!({
+                    "type": "object",
+                    "properties": { "city": { "type": "string" } },
+                    "required": ["city"]
+                }),
+            )];
+        }
+        if scenario == Scenario::ParallelToolCallCleanStop {
+            // The tool of the capture.
+            req.tools = vec![ToolDef::new(
+                TOOL_NAME,
+                "Get the current weather for a city.",
                 json!({
                     "type": "object",
                     "properties": { "city": { "type": "string" } },
@@ -6166,9 +6598,9 @@ mod openai_responses {
                 // The harness does not check the finish reason of a cancelled run.
                 Scenario::CancelOnItem => None,
                 Scenario::CleanStop | Scenario::ErrorAfterTerminalEvent => Some(FinishReason::Stop),
-                Scenario::ToolCallCleanStop | Scenario::ZeroArgToolCallCleanStop => {
-                    Some(FinishReason::ToolCalls)
-                }
+                Scenario::ToolCallCleanStop
+                | Scenario::ParallelToolCallCleanStop
+                | Scenario::ZeroArgToolCallCleanStop => Some(FinishReason::ToolCalls),
                 Scenario::TruncatedMidGeneration
                 | Scenario::ErrorMidGeneration
                 | Scenario::CancelMidGeneration => None,
@@ -6178,8 +6610,7 @@ mod openai_responses {
                 | Scenario::CancelAfterStopReason
                 | Scenario::FragmentedToolName
                 | Scenario::ThinkingToolCallCleanStop
-                | Scenario::ReasoningCleanStop
-                | Scenario::ParallelToolCallCleanStop => None,
+                | Scenario::ReasoningCleanStop => None,
             }
         }
 
@@ -6194,6 +6625,8 @@ mod openai_responses {
             // `bedrock::fixture_finish_reason` for why.
             match scenario {
                 Scenario::CancelOnItem => &[],
+                // The two calls of the parallel capture.
+                Scenario::ParallelToolCallCleanStop => PARALLEL_CALLS,
                 // The one call of the zero-argument capture.
                 Scenario::ZeroArgToolCallCleanStop => ZERO_ARG_CALLS,
                 Scenario::CleanStop
@@ -6207,8 +6640,7 @@ mod openai_responses {
                 | Scenario::FragmentedToolName
                 | Scenario::ToolCallCleanStop
                 | Scenario::ThinkingToolCallCleanStop
-                | Scenario::ReasoningCleanStop
-                | Scenario::ParallelToolCallCleanStop => &[],
+                | Scenario::ReasoningCleanStop => &[],
             }
         }
 
@@ -6221,7 +6653,7 @@ mod openai_responses {
                 // `Usage`/`Finish` are built from one upstream event with no
                 // earlier point at which a stop reason is buffered but
                 // unflushed, and there is no flush-on-EOF path either. See
-                // the module doc's "Why this subject declines four
+                // the module doc's "Why this subject declines five
                 // scenarios" section.
                 Scenario::TruncatedAfterStopReason
                 | Scenario::ErrorAfterStopReason
@@ -6240,11 +6672,6 @@ mod openai_responses {
                 // of one exists (SMA-858).
                 Scenario::ReasoningCleanStop => {
                     return Outcome::Uncaptured("no captured reasoning stream")
-                }
-                // Parallel tool calls can occur on this wire, but no capture
-                // of them exists (SMA-859).
-                Scenario::ParallelToolCallCleanStop => {
-                    return Outcome::Uncaptured("no captured parallel tool-call stream")
                 }
                 _ => {}
             }
@@ -6291,9 +6718,11 @@ mod openai_responses {
     /// The soundness claim behind
     /// [`OpenAiResponses::encodes_stop_reason`]'s substring scan:
     /// [`COMPLETED_MARKER`] occurs in [`completed`]'s output and in no other
-    /// frame this subject builds — in particular, not in an ordinary content
-    /// delta or any of the tool-call frames, none of which carry a `type`
+    /// hand-built frame — in particular, not in an ordinary content delta or
+    /// any of the hand-built tool-call frames, none of which carry a `type`
     /// value starting with `response.completed`.
+    /// `parallel_script_is_the_capture` checks that the captured parallel body
+    /// has exactly one such frame.
     #[test]
     fn scan_finds_only_the_terminal_event() {
         assert!(
@@ -6341,6 +6770,60 @@ mod openai_responses {
         assert_eq!(cut.ending, Ending::Abort);
         assert_eq!(cut.gate_after, None);
         assert_eq!(cut.chunks, script(Scenario::CleanStop).unwrap().chunks);
+    }
+
+    /// Label: CAPTURED, from `POST https://api.openai.com/v1/responses`, wire
+    /// model `gpt-5.4-mini-2026-03-17`. The capture ran on 2026-12-28 at
+    /// 19:55:11 UTC. The request is
+    /// `tests/provider-stream-conformance/fixtures/openai_responses/parallel_tool_calls.request.json`.
+    /// The file is `fixtures/openai_responses/parallel_tool_calls.raw`. It is
+    /// 7526 bytes. Its SHA-256 is
+    /// `49446f245aa30c836d3c998c41a9d0cabdc74470ca035bd2b9d52729473be4fc`.
+    /// No test checks the SHA-256. The file has no header, as in the SMA-860
+    /// `.raw` convention (see `.gitattributes`).
+    ///
+    /// Finding: the stream has two `get_weather` calls, at `output_index` 0
+    /// and 1. Each call is an `output_item.added`, one complete argument
+    /// delta, `function_call_arguments.done` and `output_item.done`. The
+    /// first call is complete before the second call starts. The
+    /// `response.completed` event repeats both calls in `output`.
+    ///
+    /// The script reads the file, so the comparison of the joined chunks with
+    /// the file cannot fail today. It protects against a later change of the
+    /// script source.
+    ///
+    /// Removed: nothing. Added: nothing. Changed: nothing.
+    #[test]
+    fn parallel_script_is_the_capture() {
+        assert_eq!(PARALLEL_RAW.len(), 7526);
+        let script = script(Scenario::ParallelToolCallCleanStop).expect("served");
+        assert_eq!(script.ending, Ending::Clean);
+        assert_eq!(script.gate_after, None);
+        assert_eq!(script.chunks.len(), 11);
+        assert_eq!(script.chunks.concat(), PARALLEL_RAW);
+        let stops = script
+            .chunks
+            .iter()
+            .filter(|c| contains(c, COMPLETED_MARKER))
+            .count();
+        assert_eq!(stops, 1);
+
+        // The top-level key only. `response.completed` has none.
+        let indexes: Vec<u64> = script
+            .chunks
+            .iter()
+            .filter_map(|chunk| captured_json(chunk))
+            .filter_map(|value| value["output_index"].as_u64())
+            .collect();
+        assert_calls_in_sequence(&indexes);
+
+        // The last event repeats both calls.
+        let last = script.chunks.last().expect("the script has chunks");
+        assert!(contains(last, COMPLETED_MARKER));
+        let last_json = captured_json(last).expect("the last event is JSON");
+        assert_eq!(last_json.get("output_index"), None);
+        assert!(contains(last, b"Berlin"));
+        assert!(contains(last, b"Paris"));
     }
 
     #[tokio::test]

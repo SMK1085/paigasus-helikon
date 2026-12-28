@@ -89,6 +89,7 @@ Use botocore for a model ID that holds a colon (for example
 
 This runbook does not use curl. SMA-860 (2026-11-24) captured
 `zero_arg_tool_call.raw` with `curl --aws-sigv4` for a model ID with no colon.
+SMA-859 (2026-12-28) captured `parallel_tool_calls.raw` in the same way.
 
 ## Before you commit a capture
 
@@ -176,3 +177,6 @@ of each.
   `eu.amazon.nova-pro-v1:0`) with `uv run --no-project --with botocore
   python -I`. Their scripts were in a scratchpad and are lost. This is the
   reason the script is now in the repo.
+- **SMA-859 (2026-12-28)** captured `parallel_tool_calls.raw` with
+  `curl --aws-sigv4` for a model ID with no colon. The script is
+  `docs/superpowers/probes/2026-12-28-sma-859-parallel-tool-call-probes/capture.sh`.

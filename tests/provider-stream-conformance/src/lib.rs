@@ -27,6 +27,11 @@
 //! `docs/superpowers/specs/2026-12-18-sma-961-litellm-batch-capture-design.md`,
 //! records the capture that serves `CancelOnItem`, `ReasoningCleanStop` and
 //! `ParallelToolCallCleanStop` for `litellm`.
+//! The SMA-859 design,
+//! `docs/superpowers/specs/2026-12-28-sma-859-parallel-tool-call-captures-design.md`,
+//! records the captures that serve `ParallelToolCallCleanStop` for
+//! `anthropic`, `bedrock`, `openai/chat` and `openai/responses`, and
+//! `ToolCallCleanStop` for `anthropic` and `openai/chat`.
 #![forbid(unsafe_code)]
 
 mod check;
@@ -88,7 +93,9 @@ pub enum Scenario {
     /// reasoning channel serves it.
     ReasoningCleanStop,
     /// Two or more complete tool calls, then a stop reason. The stop reason
-    /// can be a natural stop.
+    /// can be a natural stop. In each served capture the calls come one after
+    /// the other, or whole in one chunk. No served capture has interleaved
+    /// arguments. The SMA-859 design, §4, records the probes.
     ParallelToolCallCleanStop,
     /// One complete tool call with empty arguments (blank or `{}`), then a
     /// tool-use stop reason.
@@ -396,8 +403,9 @@ pub trait StreamUnderTest {
     /// wire order, read from the capture.
     ///
     /// `ReasoningCleanStop`, `ParallelToolCallCleanStop` and
-    /// `ZeroArgToolCallCleanStop` require a non-empty list. Every other
-    /// scenario returns `&[]`. For a scenario with a non-empty list, the floor reads the declared tool names from it instead
+    /// `ZeroArgToolCallCleanStop` require a non-empty list. Another scenario
+    /// can also declare its calls. For a scenario with a non-empty list, the
+    /// floor reads the declared tool names from it instead
     /// of from [`StreamUnderTest::fixture_tool_name`], and it compares the
     /// observed calls with it by name and by parsed arguments.
     fn fixture_calls(&self, scenario: Scenario) -> &'static [ExpectedCall];
@@ -2048,13 +2056,6 @@ mod tests {
         "the Chat Completions wire carries no reasoning text",
     );
 
-    /// The pinned uncaptured pair every subject but `gemini` and `litellm` has
-    /// for the parallel scenario.
-    const PARALLEL_UNCAPTURED: (Scenario, &str) = (
-        Scenario::ParallelToolCallCleanStop,
-        "no captured parallel tool-call stream",
-    );
-
     /// The declines `bedrock` has in the pinned table.
     const BEDROCK_DECLINES: &[(Scenario, &str)] = &[
         (
@@ -2069,10 +2070,8 @@ mod tests {
     ];
 
     /// The uncaptured pairs `bedrock` has in the pinned table.
-    const BEDROCK_UNCAPTURED: &[(Scenario, &str)] = &[
-        (Scenario::ReasoningCleanStop, "no captured reasoning stream"),
-        PARALLEL_UNCAPTURED,
-    ];
+    const BEDROCK_UNCAPTURED: &[(Scenario, &str)] =
+        &[(Scenario::ReasoningCleanStop, "no captured reasoning stream")];
 
     /// The pinned decline `openai/chat` has for `CancelOnItem`.
     const ON_ITEM_CHAT_DECLINE: (Scenario, &str) = (
@@ -2095,14 +2094,14 @@ mod tests {
                         CHAT_REASONING_DECLINE,
                         ON_ITEM_CHAT_DECLINE,
                     ],
-                    &[PARALLEL_UNCAPTURED],
+                    &[],
                 ),
                 "anthropic" => (
                     &[(
                         Scenario::FragmentedToolName,
                         "name arrives whole in content_block_start",
                     )],
-                    &[PARALLEL_UNCAPTURED],
+                    &[],
                 ),
                 "bedrock" => (BEDROCK_DECLINES, BEDROCK_UNCAPTURED),
                 other => panic!("the mock subject has no pinned rows for {other:?}"),
@@ -2675,7 +2674,7 @@ mod tests {
     #[should_panic(expected = "is pinned as uncaptured")]
     async fn a_pinned_uncaptured_pair_that_stopped_happening_fails() {
         let subject = Subject {
-            pinned_uncaptured: &[(Scenario::CleanStop, "no capture yet"), PARALLEL_UNCAPTURED],
+            pinned_uncaptured: &[(Scenario::CleanStop, "no capture yet")],
             ..Subject::conforming("openai/chat")
         };
         conforms_with_pinned(&subject).await;
@@ -2700,13 +2699,10 @@ mod tests {
     async fn an_uncaptured_outcome_for_a_declined_pair_fails() {
         let subject = Subject {
             declines: &[CHAT_REASONING_DECLINE, ON_ITEM_CHAT_DECLINE],
-            uncaptured: &[
-                (
-                    Scenario::ThinkingToolCallCleanStop,
-                    "the scenario serves an anthropic thinking block",
-                ),
-                PARALLEL_UNCAPTURED,
-            ],
+            uncaptured: &[(
+                Scenario::ThinkingToolCallCleanStop,
+                "the scenario serves an anthropic thinking block",
+            )],
             ..Subject::conforming("openai/chat")
         };
         assert_conforms(&subject).await;
@@ -3381,7 +3377,7 @@ mod tests {
                 THINKING_DECLINE,
                 (Scenario::ReasoningCleanStop, "no captured reasoning stream"),
             ],
-            uncaptured: &[PARALLEL_UNCAPTURED],
+            uncaptured: &[],
             ..Subject::conforming("bedrock")
         };
         let joined = tokio::spawn(async move { assert_conforms(&subject).await }).await;

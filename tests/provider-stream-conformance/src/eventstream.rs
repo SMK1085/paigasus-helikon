@@ -1,5 +1,6 @@
 //! Hand-built `application/vnd.amazon.eventstream` frames, so a Bedrock
-//! fixture can be written as JSON instead of as opaque captured bytes.
+//! fixture can be written as JSON instead of as opaque captured bytes, and
+//! `split_frames`, which serves a captured body unchanged.
 //!
 //! Bedrock is the only subject in this suite whose wire format is binary. Every
 //! other provider streams SSE, which a fixture file can hold verbatim; an
@@ -10,9 +11,10 @@
 //! production transport, the SDK's own decoder parses these frames, and the
 //! production translator sees genuine `ConverseStreamOutput` values.
 //!
-//! The module also re-frames captured payloads byte for byte (`frame_raw`) and
-//! decodes captured frames (`decode_frames`), so a real Bedrock stream can be
-//! served unchanged.
+//! The module serves a real Bedrock stream in two ways. `frame_raw` frames a
+//! captured payload again and keeps the payload bytes; `decode_frames` reads
+//! the payloads of a captured body. `split_frames` cuts a captured body into
+//! its frames, so each frame keeps its original headers and CRCs.
 //!
 //! ## The silent-drop hazard
 //!
@@ -171,32 +173,61 @@ pub fn error_frame(code: &str, message: &str) -> Vec<u8> {
 /// bytes remain after the last whole frame, or if a frame has no `:event-type`
 /// header (a frame from [`exception_frame`] has none).
 pub fn decode_frames(raw: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut frames = Vec::new();
+    for_each_frame(raw, |message, _| {
+        let event_type = message
+            .headers()
+            .iter()
+            .find(|h| h.name().as_str() == ":event-type")
+            .expect("every frame should carry an `:event-type` header")
+            .value()
+            .as_string()
+            .expect("`:event-type` should be a string header")
+            .as_str()
+            .to_owned();
+        frames.push((event_type, message.payload().to_vec()));
+    });
+    frames
+}
+
+/// Decode concatenated eventstream frames. For each frame, call `visit` with
+/// the decoded message and the bytes of the frame. The decoder checks both
+/// CRCs.
+///
+/// # Panics
+///
+/// Panics if a frame does not decode or if the input ends inside a frame.
+fn for_each_frame(raw: &[u8], mut visit: impl FnMut(Message, &[u8])) {
     use aws_smithy_eventstream::frame::{DecodedFrame, MessageFrameDecoder};
 
     let mut decoder = MessageFrameDecoder::new();
     let mut cursor = raw;
-    let mut frames = Vec::new();
     while !cursor.is_empty() {
+        let before = cursor;
         match decoder
             .decode_frame(&mut cursor)
             .expect("captured bytes should decode as eventstream frames")
         {
             DecodedFrame::Complete(message) => {
-                let event_type = message
-                    .headers()
-                    .iter()
-                    .find(|h| h.name().as_str() == ":event-type")
-                    .expect("every frame should carry an `:event-type` header")
-                    .value()
-                    .as_string()
-                    .expect("`:event-type` should be a string header")
-                    .as_str()
-                    .to_owned();
-                frames.push((event_type, message.payload().to_vec()));
+                visit(message, &before[..before.len() - cursor.len()]);
             }
             DecodedFrame::Incomplete => panic!("the input ends inside a frame"),
         }
     }
+}
+
+/// Split concatenated eventstream frames into one buffer for each frame.
+///
+/// The buffers keep the bytes of the input: the headers, the payload and both
+/// CRCs. Use this to serve a captured body unchanged. The decoder checks both
+/// CRCs and gives the length of each frame.
+///
+/// # Panics
+///
+/// Panics if a frame does not decode or if the input ends inside a frame.
+pub fn split_frames(raw: &[u8]) -> Vec<Vec<u8>> {
+    let mut frames = Vec::new();
+    for_each_frame(raw, |_, bytes| frames.push(bytes.to_vec()));
     frames
 }
 
@@ -281,6 +312,34 @@ mod tests {
                 ("messageStop".to_owned(), b"{\"x\":1}".to_vec()),
             ]
         );
+    }
+
+    /// The split keeps each frame byte for byte.
+    #[test]
+    fn split_frames_returns_the_original_bytes_of_each_frame() {
+        let (a, b) = (
+            frame_raw("messageStart", b"{}"),
+            frame_raw("messageStop", b"{\"x\":1}"),
+        );
+        assert_eq!(split_frames(&[a.clone(), b.clone()].concat()), vec![a, b]);
+    }
+
+    /// A cut frame gives no partial list.
+    #[test]
+    #[should_panic(expected = "the input ends inside a frame")]
+    fn split_frames_rejects_a_cut_frame() {
+        let bytes = frame_raw("messageStart", b"{}");
+        split_frames(&bytes[..bytes.len() - 1]);
+    }
+
+    /// A changed byte fails the CRC check.
+    #[test]
+    #[should_panic(expected = "captured bytes should decode as eventstream frames")]
+    fn split_frames_rejects_a_changed_byte() {
+        let mut bytes = frame_raw("messageStart", b"{}");
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        split_frames(&bytes);
     }
 
     /// `frame` is `frame_raw` over the serialised value.
