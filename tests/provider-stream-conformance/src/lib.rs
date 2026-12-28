@@ -70,7 +70,8 @@ pub enum Scenario {
     /// Stop reason observed, then the body is aborted.
     ErrorAfterStopReason,
     /// A complete turn through the terminal event of the wire, then the body is
-    /// aborted.
+    /// aborted. A wire with no terminal event sends the turn through the chunk
+    /// that completes it.
     ErrorAfterTerminalEvent,
     /// Cancelled mid-generation; no stop reason is ever observed.
     CancelMidGeneration,

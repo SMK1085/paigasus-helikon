@@ -17,9 +17,10 @@
 //! A new subject also adds a guard test for `ErrorAfterTerminalEvent`. The test
 //! asserts that the script ends with `Ending::Abort`, has no gate, and sends
 //! the bytes of the clean-stop script. A script with `Ending::Clean` passes
-//! without a cut. A subject whose wire has no terminal event (the end of the
-//! body is the terminator) declares `None` for the finish reason of this
-//! scenario. It needs a row in `END_OF_BODY_TERMINATION`.
+//! without a cut. A subject whose wire has no terminal event sends the bytes
+//! through the chunk that completes the turn (see `gemini`). A subject that
+//! cannot complete a turn after a cut declares `None` for the finish reason of
+//! this scenario. It needs a row in `END_OF_BODY_TERMINATION`.
 //!
 //! A subject that serves `CancelOnItem` also adds a gate guard test. The test
 //! asserts that the script sends the bytes of a captured script and that the
@@ -5042,7 +5043,8 @@ mod anthropic {
 /// no `[DONE]` anywhere in its script, and Step 4 of this subject's
 /// registration proved by mutation that disabling one arm fails exactly one of
 /// the two scenarios while leaving the other green — see the task report for
-/// the recorded result.
+/// the recorded result. Since SMA-898, the transport-error arm also flushes,
+/// after a complete turn (`ErrorAfterTerminalEvent`).
 ///
 /// # Fixture provenance
 ///
@@ -5177,13 +5179,23 @@ mod anthropic {
 /// since anthropic's unconditional `Usage` comes from one event —
 /// `message_start` — rather than every chunk).
 ///
-/// # `ErrorAfterTerminalEvent` is end-of-body termination
+/// # A cut after the last chunk completes the turn
 ///
-/// On the real wire, the end of the body is the terminator for this subject.
-/// A cut after the last chunk gives an `Err` and no `Finish`. The contract
-/// allows that. The script is byte identical to `ErrorAfterStopReason`. The
-/// row in `END_OF_BODY_TERMINATION` records the expected result for this bug
-/// class. Follow-up: SMA-898.
+/// This wire has no terminal event. The chunk with the stop reason and the
+/// usage is the last chunk. The SMA-898 probe of 2026-12-28 showed this in 81
+/// of 81 turns on three models, on the Developer API
+/// (`docs/superpowers/specs/2026-12-28-sma-898-cut-after-last-data-chunk-design.md`).
+/// So the driver reads a cut after that chunk as the end of the turn:
+/// `ErrorAfterTerminalEvent` ends with `Finish` and no `Err`.
+///
+/// The script of that scenario has the bytes of `TruncatedAfterStopReason`,
+/// and then the body is aborted.
+///
+/// # Why `ErrorAfterStopReason` is declined
+///
+/// The stop reason and the usage are on the same chunk. So no point exists
+/// where the stop reason came and the turn is not complete. The crate's
+/// `cut_body_wire.rs` tests a stop reason with no usage.
 ///
 /// # Why `FragmentedToolName` is declined
 ///
@@ -5233,11 +5245,7 @@ mod gemini {
     /// the opening quote of a *string* value, matching the task brief's
     /// instruction and the sibling subjects' convention.
     /// `scan_finds_only_a_populated_finish_reason` is the guard that keeps
-    /// this true against an ordinary content-only chunk — the only detector
-    /// for `ErrorAfterStopReason` degrading into `ErrorMidGeneration` should
-    /// `stop_chunk` ever be dropped from its script; see that scenario's own
-    /// comment in `script` for exactly how their observable events differ as
-    /// currently scripted.
+    /// this true against an ordinary content-only chunk.
     const FINISH_REASON_MARKERS: [&[u8]; 2] = [b"\"finishReason\":\"", b"\"finishReason\": \""];
 
     /// Whether `chunk` contains one of [`FINISH_REASON_MARKERS`].
@@ -5430,9 +5438,8 @@ mod gemini {
         }))
     }
 
-    /// The scripted response for one scenario, or `None` for
-    /// `FragmentedToolName`, which this subject declines, or for a scenario
-    /// that it has no capture for (uncaptured).
+    /// The scripted response for one scenario, or `None` for a scenario that
+    /// this subject declines, or that it has no capture for (uncaptured).
     ///
     /// Returning an `Option` rather than panicking on the declined or
     /// uncaptured scenarios is what lets [`Gemini::encodes_stop_reason`] call this for *every*
@@ -5499,26 +5506,14 @@ mod gemini {
             // terminating chunk, so the client observes a transport error
             // (`model.rs`'s `Some(Err(e))` arm) rather than an end-of-stream.
             Scenario::ErrorMidGeneration => (opening(), None, Ending::Abort),
-            // The stop reason and usage are buffered/observed and *then* the
-            // body is aborted, so the error path must not flush a `Finish`.
-            // If `stop_chunk` were ever dropped from this script by mistake,
-            // this scenario's observable events would collapse to exactly
-            // `ErrorMidGeneration`'s (`[TokenDelta, Usage, TokenDelta, Usage,
-            // Err]`, from `opening()`'s two `usageMetadata`-carrying deltas).
-            // As scripted, `stop_chunk("!", ...)` itself carries a non-empty
-            // text part alongside its own `usageMetadata`, so it adds one
-            // more `TokenDelta`/`Usage` pair before the `Err`, not merely a
-            // trailing `Usage`. [`Gemini::encodes_stop_reason`]'s measured
-            // scan is what keeps the two distinguishable at the fixture
-            // level regardless of which of those it is.
-            Scenario::ErrorAfterStopReason => (through_stop(), None, Ending::Abort),
-            // This subject has no terminal event. The end of the body is the
-            // terminator. A TCP reset or a proxy can cut the body after the
-            // last chunk. These bytes are the same as `ErrorAfterStopReason`.
-            // The transport error reaches the caller as an `Err` with no
-            // `Finish`, and the contract allows that. The row in
-            // `END_OF_BODY_TERMINATION` records this expected result. It
-            // depends on the one-poll abort deferral in `script_frames`.
+            // Declined — see the module doc's "why `ErrorAfterStopReason` is
+            // declined" section and `Gemini::stream`.
+            Scenario::ErrorAfterStopReason => return None,
+            // The last chunk has the stop reason and the usage, and then the
+            // body is aborted. A TCP reset or a proxy can cut the body there.
+            // The turn is complete, so the driver must give `Finish` and no
+            // `Err` (SMA-898). It depends on the one-poll abort deferral in
+            // `script_frames`.
             Scenario::ErrorAfterTerminalEvent => (through_stop(), None, Ending::Abort),
             // One content delta goes out, then the server parks holding the
             // second back (`gate_after: Some(1)` pauses *before* the chunk at
@@ -5747,10 +5742,11 @@ mod gemini {
                 // has been seen (`stream.rs`'s `finish` method). Both of these
                 // scenarios reach a `Finish`: `CleanStop` through the
                 // `[DONE]` arm, `TruncatedAfterStopReason` through the
-                // bare-EOF arm.
-                Scenario::CleanStop | Scenario::TruncatedAfterStopReason => {
-                    Some(FinishReason::Stop)
-                }
+                // bare-EOF arm, `ErrorAfterTerminalEvent` through the
+                // transport-error arm (SMA-898).
+                Scenario::CleanStop
+                | Scenario::TruncatedAfterStopReason
+                | Scenario::ErrorAfterTerminalEvent => Some(FinishReason::Stop),
                 // `"STOP"` maps to `FinishReason::ToolCalls` once
                 // `saw_function_call` is set, which `tool_call_chunk` sets.
                 // In all three recorded captures the finish chunk after a tool
@@ -5772,10 +5768,6 @@ mod gemini {
                 | Scenario::ErrorAfterStopReason
                 | Scenario::CancelMidGeneration
                 | Scenario::CancelAfterStopReason => None,
-                // End-of-body termination: this subject has no terminal event,
-                // so the abort after the last chunk gives an `Err` and no
-                // `Finish`. Pinned by `END_OF_BODY_TERMINATION`.
-                Scenario::ErrorAfterTerminalEvent => None,
                 // Declined or uncaptured; never reached.
                 Scenario::FragmentedToolName
                 | Scenario::ThinkingToolCallCleanStop
@@ -5824,6 +5816,11 @@ mod gemini {
             // split across.
             if scenario == Scenario::FragmentedToolName {
                 return Outcome::Declined("name arrives whole in functionCall");
+            }
+            if scenario == Scenario::ErrorAfterStopReason {
+                return Outcome::Declined(
+                    "stop reason and usage are on the same chunk, which completes the turn",
+                );
             }
             if scenario == Scenario::ThinkingToolCallCleanStop {
                 return Outcome::Declined("the scenario serves an anthropic thinking block");
@@ -5957,8 +5954,8 @@ mod gemini {
         assert_eq!(script.chunks.concat(), ZERO_ARG_RAW);
     }
 
-    /// `ErrorAfterTerminalEvent` sends the `ErrorAfterStopReason` bytes and
-    /// then aborts. There is no terminal event on this wire, so the script
+    /// `ErrorAfterTerminalEvent` sends the `TruncatedAfterStopReason` bytes
+    /// and then aborts. There is no terminal event on this wire, so the script
     /// cuts the body after the last chunk.
     #[test]
     fn error_after_terminal_event_script_cuts_after_the_turn() {
@@ -5967,7 +5964,7 @@ mod gemini {
         assert_eq!(cut.gate_after, None);
         assert_eq!(
             cut.chunks,
-            script(Scenario::ErrorAfterStopReason).unwrap().chunks
+            script(Scenario::TruncatedAfterStopReason).unwrap().chunks
         );
     }
 

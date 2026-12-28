@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use async_stream::stream;
 use async_trait::async_trait;
-use eventsource_stream::Eventsource;
+use eventsource_stream::{EventStreamError, Eventsource};
 use futures_core::stream::BoxStream;
 use futures_util::StreamExt;
 use paigasus_helikon_core::{
@@ -13,6 +13,7 @@ use paigasus_helikon_core::{
 
 use crate::auth::Auth;
 use crate::builder::{BuildError, Config, GeminiModelBuilder, Transport};
+use crate::cut_guard::cut_kind;
 use crate::error::{classify_http, classify_in_stream, parse_retry_after_ms};
 use crate::error_body::read_limited_body;
 use crate::sse::GeminiChunk;
@@ -155,7 +156,31 @@ impl Model for GeminiModel {
                         }
                         return;
                     }
-                    Some(Err(e)) => { yield Err(ModelError::Transport(e.to_string())); return; }
+                    Some(Err(e)) => {
+                        // A cut after a complete turn ends the turn as a clean
+                        // end does (SMA-898).
+                        match &e {
+                            EventStreamError::Transport(t) if translator.complete_if_cut() => {
+                                tracing::warn!(
+                                    target: "paigasus::gemini::sse",
+                                    kind = cut_kind(t),
+                                    "response body cut after a complete turn"
+                                );
+                            }
+                            _ => {
+                                yield Err(ModelError::Transport(e.to_string()));
+                                return;
+                            }
+                        }
+                        for ev in end_of_stream(&mut translator) {
+                            // No item after cancellation, also inside one batch (SMA-899).
+                            if cancel.is_cancelled() {
+                                return;
+                            }
+                            yield Ok(ev);
+                        }
+                        return;
+                    }
                     Some(Ok(event)) => {
                         if event.data == "[DONE]" {
                             for ev in end_of_stream(&mut translator) {
@@ -183,6 +208,7 @@ impl Model for GeminiModel {
                                     %parse_err, event_len = event.data.len(),
                                     "unparseable SSE event payload"
                                 );
+                                translator.note_skipped_chunk();
                                 continue;
                             }
                         };
@@ -213,11 +239,11 @@ impl Model for GeminiModel {
     }
 }
 
-/// Flush the translator at a normal end of the stream.
+/// Flush the translator at the end of the stream.
 ///
-/// An error never reaches this point: the loop returns at the error. If the
-/// flush gives no events, the stream had no `finishReason`. The log has no
-/// response content.
+/// A clean end, `[DONE]`, and a cut after a complete turn reach this point. The
+/// loop returns at each other error. If the flush gives no events, the stream
+/// had no `finishReason`. The log has no response content.
 fn end_of_stream(translator: &mut StreamTranslator) -> Vec<ModelEvent> {
     let events = translator.finish();
     if events.is_empty() {
