@@ -111,13 +111,21 @@ AgentCore's **A2A runtime type**: JSON-RPC 2.0 on port 9000 with agent-card disc
 | Method | Transport | Behaviour |
 | --- | --- | --- |
 | `message/send` | JSON | Runs to completion; returns the finished `Task` with its artifacts |
-| `message/stream` | SSE | Same run, streamed as `status-update` / `artifact-update` events |
+| `message/stream` | SSE | Same run, streamed as `status-update` / `artifact-update` events (see the frame shape below) |
 | `tasks/get` | JSON | Store lookup |
 | `tasks/cancel` | JSON | Cancels a live run — see the taxonomy below |
 | `tasks/resubscribe` | SSE | Replays a task's event log, then live-tails it to the terminal |
 | `tasks/pushNotificationConfig/*` | JSON error | `-32003` PushNotificationNotSupported |
 | authenticated extended card | JSON error | `-32004` UnsupportedOperation |
 | anything else | JSON error | `-32601` MethodNotFound |
+
+Each SSE `data` field of `message/stream` and `tasks/resubscribe` is a JSON-RPC 2.0 response, as A2A 0.3 requires. `id` is the id of the request that opened the stream, and `result` is the event:
+
+```json
+{"jsonrpc":"2.0","id":"req-1","result":{"kind":"status-update","taskId":"…","contextId":"…","status":{"state":"working","timestamp":"…"},"final":false}}
+```
+
+The task store keeps the bare events, so a custom `TaskStore` needs no change.
 
 **Error codes are A2A-specification codes carried on an HTTP `200`, never AWS's platform table.** AWS documents `-32051`…`-32055` for conditions its *platform* reports to a client in front of the container (throttling, runtime unavailable). Those are never emitted from inside it. What this crate emits is the specification's taxonomy — `-32001` TaskNotFound, `-32002` TaskNotCancelable, `-32005` ContentTypeNotSupported, plus the JSON-RPC core codes.
 

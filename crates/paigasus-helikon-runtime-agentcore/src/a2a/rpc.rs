@@ -279,14 +279,18 @@ async fn resubscribe<Ctx: Send + Sync + 'static>(
 }
 
 /// Stream a task's event log as SSE, or answer `-32001` when the task is unknown.
+///
+/// A2A 0.3 (section 3.3.1) requires that each SSE `data` field is a complete JSON-RPC
+/// response. The stored log holds the bare events, so each frame is wrapped here, with
+/// the id of *this* request: a resubscribe gets its own id.
 async fn sse_for_task<Ctx: Send + Sync + 'static>(
     state: &AppState<Ctx>,
     id: Value,
     task_id: &str,
 ) -> Response {
     match state.tasks.subscribe(task_id, 0).await {
-        Ok(events) => Sse::new(events.map(|ev| {
-            Ok::<Event, std::convert::Infallible>(Event::default().data(ev.payload.to_string()))
+        Ok(events) => Sse::new(events.map(move |ev| {
+            Event::default().json_data(JsonRpcResponse::result(id.clone(), ev.payload))
         }))
         .keep_alive(KeepAlive::default())
         .into_response(),
@@ -1023,6 +1027,21 @@ mod tests {
             .collect()
     }
 
+    /// Check that each frame is a JSON-RPC response with `id`, and return the events.
+    fn frame_results(body: &str, id: serde_json::Value) -> Vec<serde_json::Value> {
+        sse_frames(body)
+            .into_iter()
+            .map(|mut f| {
+                assert_eq!(f["jsonrpc"], "2.0", "frame: {f}");
+                assert_eq!(f["id"], id, "frame: {f}");
+                assert!(f.get("error").is_none(), "frame: {f}");
+                let result = f["result"].take();
+                assert!(result.is_object(), "no `result` object in the frame");
+                result
+            })
+            .collect()
+    }
+
     #[tokio::test]
     async fn message_stream_emits_status_then_artifact_then_final_status() {
         let body = post_sse(
@@ -1032,19 +1051,19 @@ mod tests {
             "messageId":"m1"}}}"#,
         )
         .await;
-        let frames = sse_frames(&body);
-        assert!(!frames.is_empty(), "body: {body}");
+        let events = frame_results(&body, serde_json::json!(1));
+        assert!(!events.is_empty(), "body: {body}");
 
-        assert_eq!(frames[0]["kind"], "status-update");
-        assert_eq!(frames[0]["status"]["state"], "working");
-        assert_eq!(frames[0]["final"], false);
+        assert_eq!(events[0]["kind"], "status-update");
+        assert_eq!(events[0]["status"]["state"], "working");
+        assert_eq!(events[0]["final"], false);
 
         assert!(
-            frames.iter().any(|f| f["kind"] == "artifact-update"),
-            "expected an artifact-update, got {frames:?}"
+            events.iter().any(|f| f["kind"] == "artifact-update"),
+            "expected an artifact-update, got {events:?}"
         );
 
-        let last = frames.last().unwrap();
+        let last = events.last().unwrap();
         assert_eq!(last["kind"], "status-update");
         assert_eq!(last["status"]["state"], "completed");
         assert_eq!(last["final"], true);
@@ -1063,11 +1082,102 @@ mod tests {
             ),
         )
         .await;
-        let frames = sse_frames(&body);
-        assert!(!frames.is_empty(), "a completed task replays its log");
-        let last = frames.last().unwrap();
+        let events = frame_results(&body, serde_json::json!(2));
+        assert!(!events.is_empty(), "a completed task replays its log");
+        let last = events.last().unwrap();
         assert_eq!(last["kind"], "status-update");
         assert_eq!(last["final"], true, "the replayed stream terminates");
+    }
+
+    /// The envelope is made when a frame is sent: each request gets its own id, and
+    /// the stored event log keeps the bare events.
+    #[tokio::test]
+    async fn each_stream_uses_the_id_of_its_own_request() {
+        let store = Arc::new(crate::InMemoryTaskStore::new(8));
+        let s = AgentCoreServer::builder()
+            .agent(Arc::new(EchoAgent))
+            .with_default_context()
+            .task_store(Arc::clone(&store) as Arc<dyn crate::TaskStore>)
+            .build()
+            .expect("server builds");
+
+        let body = post_sse(
+            &s,
+            r#"{"jsonrpc":"2.0","id":"first","method":"message/stream",
+            "params":{"message":{"role":"user","parts":[{"kind":"text","text":"hi"}],
+            "messageId":"m1"}}}"#,
+        )
+        .await;
+        let first = frame_results(&body, serde_json::json!("first"));
+        let task_id = first[0]["taskId"].as_str().expect("a task id").to_owned();
+
+        let body = post_sse(
+            &s,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":"second","method":"tasks/resubscribe","params":{{"id":"{task_id}"}}}}"#
+            ),
+        )
+        .await;
+        let second = frame_results(&body, serde_json::json!("second"));
+        assert_eq!(second, first, "the replay carries the same events");
+
+        let stored: Vec<serde_json::Value> = store
+            .subscribe(&task_id, 0)
+            .await
+            .unwrap()
+            .map(|ev| ev.payload)
+            .collect()
+            .await;
+        assert_eq!(stored, first, "the stored log holds the bare events");
+    }
+
+    /// A client of the official A2A SDK for 0.3 reads a complete stream.
+    ///
+    /// The test needs `uv` and network access to PyPI, and CI does not set it up.
+    /// Thus it runs only with `HELIKON_A2A_SDK_IT=1`.
+    #[tokio::test]
+    async fn the_official_a2a_sdk_client_reads_a_complete_stream() {
+        if std::env::var("HELIKON_A2A_SDK_IT").as_deref() != Ok("1") {
+            eprintln!("SKIP: set HELIKON_A2A_SDK_IT=1 to run the A2A SDK client test");
+            return;
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let s = AgentCoreServer::builder()
+            .agent(Arc::new(EchoAgent))
+            .with_default_context()
+            .agent_card_url(format!("{base_url}/"))
+            .build()
+            .expect("server builds");
+        let router = s.a2a_router();
+        let serving = tokio::spawn(async move { axum::serve(listener, router).await });
+
+        let script = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/a2a/testdata/sdk_client.py"
+        );
+        let output = tokio::task::spawn_blocking(move || {
+            std::process::Command::new("uv")
+                .args(["run", "--no-project", "--python", "3.13"])
+                // Pin the SDK, and stop later releases of its dependencies.
+                .args(["--exclude-newer", "2026-12-27T00:00:00Z"])
+                .args(["--with", "a2a-sdk==0.3.26", "python", "-I", script])
+                .arg(base_url)
+                .output()
+        })
+        .await
+        .unwrap()
+        .expect("`uv` runs");
+        serving.abort();
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        println!("{stdout}");
+        assert!(
+            output.status.success(),
+            "stdout: {stdout}\nstderr: {stderr}"
+        );
     }
 
     #[tokio::test]
