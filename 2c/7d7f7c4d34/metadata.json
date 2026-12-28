@@ -1,0 +1,43 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "2c7d7f7c4d34",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1000-add-a-ci-check-that-keeps-the-two-private",
+  "checkpoints_count": 1,
+  "files_touched": [
+    ".github/workflows/ci.yml",
+    "CLAUDE.md",
+    "CONTRIBUTING.md",
+    "docs/runbooks/ci-architecture.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/2c/7d7f7c4d34/0/metadata.json",
+      "transcript": "/2c/7d7f7c4d34/0/full.jsonl",
+      "compact_transcript": "/2c/7d7f7c4d34/0/transcript.jsonl",
+      "content_hash": "/2c/7d7f7c4d34/0/content_hash.txt",
+      "prompt": "/2c/7d7f7c4d34/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 2,
+    "cache_creation_tokens": 2552,
+    "cache_read_tokens": 180746,
+    "output_tokens": 1967,
+    "api_call_count": 1
+  },
+  "redaction": {
+    "replacements": 4,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 4,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
