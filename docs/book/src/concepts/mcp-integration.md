@@ -74,6 +74,75 @@ When invoked, a tool issues an MCP `tools/call` and maps the result into a `Tool
 
 `McpConnectOptions::new().lazy(true)` (via the builder's `.lazy(true)`) trades eager schemas for a smaller initial prompt. In lazy mode every adapted tool advertises a placeholder schema (`{"type": "object", "additionalProperties": true}`) and an extra `search_tools` meta-tool is appended to the returned list. `search_tools` takes `{"query": string}`, matches the query case-insensitively against the cached tool names and descriptions, and returns `{"tools": [...], "total_matches": N}` — each entry carrying the matched tool's real name, description, and full input schema. The list is capped at 20 entries; `total_matches` always reports the pre-cap count, and `"truncated": true` is added to the envelope only when more than 20 matched. The prefix applies to the meta-tool too, so a `"fs_"` prefix yields `fs_search_tools`. This keeps a server with thousands of tools from flooding the agent's tool list.
 
+### A value for each call: `_meta`
+
+The HTTP headers of a connection are fixed when you build it, and all runs share the connection. To send a value that belongs to one run, use `tools_with_meta` in place of `tools`. Its function gets the `ToolContext` of the run that makes the call, and returns the `_meta` object of that `tools/call`, or `None`.
+
+```rust,no_run
+# async fn demo() -> Result<(), Box<dyn std::error::Error>> {
+use paigasus_helikon_mcp::McpServerHandle;
+
+/// The user context of one run. It has no `Debug`, so the token cannot get
+/// into a log through it.
+struct RunData {
+    delegation: Option<String>,
+}
+
+let server = McpServerHandle::streamable_http("https://example.com/agents/mcp")
+    .connect()
+    .await?;
+
+let tools = server.tools_with_meta::<RunData, _>(|ctx| {
+    let token = ctx.user_ctx().delegation.clone()?;
+    let mut meta = serde_json::Map::new();
+    meta.insert("io.paigasus/delegation".to_owned(), token.into());
+    Some(meta)
+});
+# let _ = tools;
+# Ok(())
+# }
+```
+
+If the function returns `None`, the call is the same as a call of a tool from `tools()`. The `rmcp` library sets `_meta.progressToken` itself and replaces a value of the same name. Register these tools with `.tools(...)`: `.mcp_servers([...])` has no place for the function. The `search_tools` tool of lazy mode makes no server call, so it does not use the function.
+
+#### Copy the delegation token of a run
+
+A Paigasus agent gets the delegation token of a run in the HTTP request header `paigasus-delegation`. The agent sends it back to the agent tool server in `_meta["io.paigasus/delegation"]`. Copy the token, and do not read it: its format can change.
+
+The token goes from the request into the user context of the run, and from there into `_meta`. No module variable and no shared cell holds it, so runs that are active at the same time cannot get the token of a different run. With [`paigasus-helikon-runtime-axum`](https://docs.rs/paigasus-helikon-runtime-axum), a `ContextProvider` does the first step:
+
+```rust,ignore
+#[async_trait]
+impl ContextProvider<RunData> for DelegationContext {
+    async fn build(
+        &self,
+        parts: &axum::http::request::Parts,
+        session: Arc<dyn Session>,
+        cancel: CancellationToken,
+    ) -> Result<RunContext<RunData>, ServerError> {
+        let delegation = parts
+            .headers
+            .get("paigasus-delegation")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        Ok(RunContext::ephemeral(RunData { delegation })
+            .with_session(session)
+            .with_cancel(cancel))
+    }
+}
+```
+
+Give the agent the tools from `tools_with_meta` above, and give the server the `DelegationContext`.
+
+#### Keep the value out of logs
+
+The token is a secret of the run.
+
+- **Set the log level of `rmcp` to `debug` or higher.** At `TRACE` level, `rmcp` writes each request to the log, and `_meta` is part of it. With `tracing_subscriber::EnvFilter`, add `rmcp=debug` to a filter that enables `trace`, for example `trace,rmcp=debug`. This crate does not log the value.
+- Do not log the value or the `_meta` object in your code. Do not derive `Debug` on the type that holds it.
+- Keep it in the user context. Do not put it into the messages, the session or the `SessionState`.
+- A server that receives the value can log it. Send it only to the server that it is for. A function of `tools_with_meta` applies to the tools of one server, so give the token only to the agent tool server.
+
 ## Server: an agent over MCP
 
 `McpAgentServer<Ctx>` wraps one `Agent<Ctx>` and serves it as a single MCP tool. The tool's name is the agent's name (sanitized to `[a-zA-Z0-9_-]+`), its description is the agent's description, and its input schema is `{"input": string}`; calling it runs the agent and returns the final text output.

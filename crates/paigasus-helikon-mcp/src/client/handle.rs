@@ -2,14 +2,14 @@
 
 use std::sync::Arc;
 
-use paigasus_helikon_core::{Tool, ToolSource, ToolSourceError};
-use rmcp::model::CallToolRequestParams;
+use paigasus_helikon_core::{Tool, ToolContext, ToolSource, ToolSourceError};
+use rmcp::model::{CallToolRequestParams, JsonObject, MetaObject, RequestMetaObject};
 use rmcp::service::{RoleClient, RunningService};
 use rmcp::ServiceExt;
 use tokio_util::sync::CancellationToken;
 
 use crate::client::search::SearchTool;
-use crate::client::tool::McpTool;
+use crate::client::tool::{CallMeta, McpTool};
 use crate::error::McpError;
 
 /// Options applied at connect time.
@@ -206,12 +206,85 @@ impl McpServerHandle {
     where
         Ctx: Send + Sync + 'static,
     {
+        self.adapt_tools(None)
+    }
+
+    /// As [`McpServerHandle::tools`], but each `tools/call` also sends the
+    /// `_meta` value that `meta` returns for that call.
+    ///
+    /// The client calls `meta` one time for each tool call, with the
+    /// [`ToolContext`] of the run that makes the call. Read the value from
+    /// that context, for example from
+    /// [`ToolContext::user_ctx`]. Then runs that are active at the same time
+    /// each send their own value. Do not read a variable that runs share: a
+    /// run can then send the value of a different run.
+    ///
+    /// If `meta` returns `None`, the call is the same as a call of a tool from
+    /// [`McpServerHandle::tools`]. The `rmcp` library sets
+    /// `_meta.progressToken` itself and replaces a value of the same name.
+    ///
+    /// The `search_tools` meta-tool of lazy mode makes no server call, so it
+    /// does not use `meta`. [`ToolSource`] registration (`.mcp_servers`) has
+    /// no place for the function: pass these tools to `.tools(...)`.
+    ///
+    /// # Secrets
+    ///
+    /// The value can be a secret, such as a delegation token. Do not write it
+    /// to a log. This crate does not log it, but **`rmcp` does at `TRACE`
+    /// level**: it logs each request with its `_meta`. Keep the `rmcp` log
+    /// level at `debug` or higher, for example with the filter
+    /// `trace,rmcp=debug`. A server that receives the value can log it, so
+    /// send a secret only to a server that you trust with it.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use paigasus_helikon_mcp::McpServerHandle;
+    ///
+    /// /// The user context of one run. It has no `Debug`, so the token cannot
+    /// /// get into a log through it.
+    /// struct RunData {
+    ///     delegation: Option<String>,
+    /// }
+    ///
+    /// # async fn demo() -> Result<(), Box<dyn std::error::Error>> {
+    /// let server = McpServerHandle::streamable_http("https://example.com/agents/mcp")
+    ///     .connect()
+    ///     .await?;
+    ///
+    /// let tools = server.tools_with_meta::<RunData, _>(|ctx| {
+    ///     let token = ctx.user_ctx().delegation.clone()?;
+    ///     let mut meta = serde_json::Map::new();
+    ///     meta.insert("io.paigasus/delegation".to_owned(), token.into());
+    ///     Some(meta)
+    /// });
+    /// # let _ = tools;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn tools_with_meta<Ctx, F>(&self, meta: F) -> Vec<Arc<dyn Tool<Ctx>>>
+    where
+        Ctx: Send + Sync + 'static,
+        F: Fn(&ToolContext<Ctx>) -> Option<serde_json::Map<String, serde_json::Value>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.adapt_tools(Some(Arc::new(meta)))
+    }
+
+    fn adapt_tools<Ctx>(&self, meta: Option<Arc<dyn CallMeta<Ctx>>>) -> Vec<Arc<dyn Tool<Ctx>>>
+    where
+        Ctx: Send + Sync + 'static,
+    {
         let lazy = self.inner.options.lazy;
         let mut out: Vec<Arc<dyn Tool<Ctx>>> = self
             .inner
             .tools
             .iter()
-            .map(|t| Arc::new(McpTool::new(self.clone(), t, lazy)) as Arc<dyn Tool<Ctx>>)
+            .map(|t| {
+                Arc::new(McpTool::new(self.clone(), t, lazy, meta.clone())) as Arc<dyn Tool<Ctx>>
+            })
             .collect();
         if lazy {
             out.push(Arc::new(SearchTool::new(self.clone())) as Arc<dyn Tool<Ctx>>);
@@ -246,12 +319,14 @@ impl McpServerHandle {
     pub(crate) async fn call_tool_raw(
         &self,
         wire_name: &str,
-        arguments: Option<rmcp::model::JsonObject>,
+        arguments: Option<JsonObject>,
+        meta: Option<JsonObject>,
     ) -> Result<rmcp::model::CallToolResult, McpError> {
         let mut params = CallToolRequestParams::new(wire_name.to_owned());
         if let Some(args) = arguments {
             params = params.with_arguments(args);
         }
+        params.meta = meta.map(|m| RequestMetaObject(MetaObject(m)));
         Ok(self.inner.service.call_tool(params).await?)
     }
 }
