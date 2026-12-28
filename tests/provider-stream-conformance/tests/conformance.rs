@@ -5892,7 +5892,9 @@ mod gemini {
             if scenario == Scenario::FragmentedToolName {
                 return Outcome::Declined("name arrives whole in functionCall");
             }
-            // The wire has no `[DONE]` frame (SMA-898).
+            // The real wire sends no `[DONE]` (SMA-898). The `[DONE]` in the
+            // `CleanStop` script only exercises the driver's sentinel arm.
+            // `ErrorAfterTerminalEvent` covers the cut after the last data chunk.
             if scenario == Scenario::ErrorBeforeEndSentinel {
                 return Outcome::Declined(
                     "the wire has no end sentinel; the last data chunk is the terminal event",
@@ -6412,10 +6414,10 @@ mod openai_responses {
         },
     ];
 
-    /// The scripted response for one scenario, or `None` for the ones this
-    /// subject declines or for a scenario that it has no capture for
-    /// (uncaptured) — see the module doc's "Why this subject declines
-    /// its scenarios" section. Returning an `Option` rather than panicking
+    /// The scripted response for one scenario, or `None` for a scenario that
+    /// this subject declines, or that it has no capture for (uncaptured) —
+    /// see the module doc's "Why this subject declines its scenarios"
+    /// section. Returning an `Option` rather than panicking
     /// on a declined scenario is what lets
     /// [`OpenAiResponses::encodes_stop_reason`] call this for *every*
     /// scenario and measure the bytes — see `bedrock::script`'s doc for the
