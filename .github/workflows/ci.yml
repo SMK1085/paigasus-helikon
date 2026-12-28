@@ -88,6 +88,14 @@ jobs:
       # native schema transform. Only the `//!` lines can differ.
       - name: Check that the native schema copies are in sync
         run: bash scripts/check-native-schema-sync.sh
+      # SMA-1000: this self-test proves that the check below fails on each
+      # difference after the header and on a missing copy.
+      - name: Self-test the ready_now sync check
+        run: bash scripts/check-ready-now-sync-selftest.sh
+      # SMA-1000: the core and runtime-tokio crates each hold a private copy of
+      # `poll_ready_now`. Only the `//!` header can differ.
+      - name: Check that the ready_now copies are in sync
+        run: bash scripts/check-ready-now-sync.sh
       # SMA-545: this self-test proves that the check below fails on each form
       # of drift that it guards.
       - name: Self-test the book sync check

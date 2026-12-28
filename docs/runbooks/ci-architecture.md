@@ -197,6 +197,25 @@ To fix a finding, add or remove the item. A renamed heading is also a finding. R
 
 Some lists have no guard. The root `README.md` crate list uses bold short forms that no exact rule matches. The per-provider sections of `model-providers.md` and the runtime table in `runtimes.md` stay unguarded. A new provider or runtime needs its own section, which a reviewer sees.
 
+## ready_now sync check (SMA-1000)
+
+Two crates each hold a private copy of the helper `poll_ready_now`:
+
+- `crates/paigasus-helikon-core/src/ready_now.rs`
+- `crates/paigasus-helikon-runtime-tokio/src/ready_now.rs`
+
+A shared item would add public API to `paigasus-helikon-core`. A cross-crate `include_str!` breaks `cargo publish`. Thus the code is copied, and `scripts/check-ready-now-sync.sh` compares the copies. The `fmt` job runs it after `scripts/check-ready-now-sync-selftest.sh`.
+
+**The rule.** The header is the block of `//!` lines at the start of the file. The check ignores only the header. All other bytes must be the same. This is stricter than `scripts/check-native-schema-sync.sh`, which ignores each `//!` line.
+
+**The repair.** Each failure has its own error:
+
+- `the ready_now copies differ`: copy the change to the other crate. The line numbers in the diff count from the end of the header.
+- `cannot read <file>`: restore the file. If you moved or removed a copy, update or remove the check.
+- `no fn poll_ready_now in <file>`: restore the function. If you renamed it, update the script. This rule prevents a pass on two empty files.
+
+The check names the two files. It does not find a third copy.
+
 ## Repo config drift check (SMA-1026)
 
 `scripts/apply-repo-config.sh` sends a full `PUT` for each file in `.github/rulesets/`. A `PUT` can remove a live item that the file does not declare. On 2026-12-25, `main-protection-reviews` had two such parameters. Thus the script compares each file with the live ruleset of the same name before its first write. The comparison program is `scripts/ruleset-drift.jq`.
