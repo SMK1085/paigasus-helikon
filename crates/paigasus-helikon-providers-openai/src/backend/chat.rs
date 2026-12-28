@@ -51,8 +51,9 @@ use crate::translate::{
 /// A body that is cut after a complete turn ends the turn as a clean end does,
 /// with no `Err` and one WARN line (SMA-898). The turn is complete when a stop
 /// reason came with usage, or usage came after it, and nothing after the stop
-/// reason contradicts that. An ignored `error` value that is not `null` is such
-/// a contradiction. Each other cut gives `Err(Transport)`.
+/// reason contradicts that. An ignored `error` value that is not `null`, at any
+/// point of the stream, also prevents a complete turn. Each other cut gives
+/// `Err(Transport)`.
 ///
 /// Cancellation via [`CancellationToken`] is honoured at both the initial
 /// request future and each poll of the upstream SSE stream (`tokio::select!`

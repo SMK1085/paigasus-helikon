@@ -79,8 +79,9 @@ These live in `paigasus_helikon::core` (re-exported from
   Implementations MUST end the stream when the token fires, also when the
   provider has no cancel operation. A stream that waits for the provider MUST
   wake and end, so a token check only before each yield is not sufficient.
-  The `Finish` and cancellation rules restate `Model::invoke`'s existing public
-  contract here, where third-party implementors will look for them.
+  Except for the note on transport errors after a complete turn, the `Finish`
+  and cancellation rules restate `Model::invoke`'s existing public contract
+  here, where third-party implementors will look for them.
   When the provider reports malformed output or a bad tool call, a custom
   `Model` emits `Finish` with `FinishReason::MalformedOutput(raw)`. The `raw`
   value is the stop reason string of the provider.

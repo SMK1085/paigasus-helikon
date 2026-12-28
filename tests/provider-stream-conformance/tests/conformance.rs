@@ -5812,7 +5812,7 @@ mod gemini {
                 // The harness does not check the finish reason of a cancelled run.
                 Scenario::CancelOnItem => None,
                 // `"STOP"` maps to `FinishReason::Stop` when no `functionCall`
-                // has been seen (`stream.rs`'s `finish` method). Both of these
+                // has been seen (`stream.rs`'s `finish` method). All three
                 // scenarios reach a `Finish`: `CleanStop` through the
                 // `[DONE]` arm, `TruncatedAfterStopReason` through the
                 // bare-EOF arm, `ErrorAfterTerminalEvent` through the
