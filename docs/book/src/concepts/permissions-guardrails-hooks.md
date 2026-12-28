@@ -153,7 +153,7 @@ let ctx = RunContext::ephemeral(())
 
 The guard does not read each form. It does not find `sudo` in these lines:
 
-- Some forms in or around a substitution: `echo ${ sudo id; }` of bash 5.3, `cat =(sudo id)` of zsh, and the lines of a here-document for a shell in a substitution in double quotes (`"$(bash <<E … E)"`). The guard also misses a command after a substitution that has a `case` pattern without its `(`, in some layouts. See [Substitutions](#substitutions).
+- Some forms in or around a substitution: `echo ${ sudo id; }` of bash 5.3, `cat =(sudo id)` of zsh, and the lines of a here-document for a shell in a substitution in double quotes (`"$(bash <<E … E)"`). See [Substitutions](#substitutions).
 - `eval sudo id`, `trap 'sudo id' EXIT`, `builtin command sudo id`, `xargs sudo id` and `find . -exec sudo id ';'`.
 - `exec -a x sudo id`, `exec -c sudo id`, `FOO=1 exec sudo id` and `>f exec sudo id`.
 - `FOO=1 time sudo id`, `timeout 5 time sudo id` and `/usr/bin/time sudo id`.
@@ -217,6 +217,8 @@ A shell runs the command of `$(…)`, backticks, `<(…)` and `>(…)` wherever 
 | Inside an expansion | `echo ${x:-$(rm x)}`, `echo $((1+$(rm x)))` |
 | A `-c` text of a shell | `bash -c 'echo $(rm x)'` |
 
+The rule also matches a command after a substitution, as in `X=$(date) rm x`, also when the substitution has more than one line, a here-document or a `case` command.
+
 A here-document without a quoted delimiter is also read, because the shell runs the substitutions in it. So the rule matches a `$(rm x)` in the text of `cat <<E`.
 
 A rule for a usual program now matches it in a substitution. A rule for `git` matches `X=$(git rev-parse HEAD)`, a rule for `date` matches `echo "$(date)"`, and a rule for `env` matches `echo $(env)`. This is correct, because the shell runs the program there.
@@ -238,7 +240,6 @@ The reading of a substitution has limits. The rule does not match these lines:
 - `"$(bash <<E … E)"`, where a shell reads the lines of a here-document in a substitution in double quotes.
 - `eval 'echo $(rm x)'` and `trap 'echo $(rm x)' EXIT`. The text of `eval` and `trap` is not read.
 - `$(echo rm) x`, because the output of a substitution is the program.
-- A command after a substitution that has a `case` pattern without its `(`: `X=$(case a in a) echo f;; esac; echo g) rm x`. With `(a)`, the rule matches.
 - A command after `&>file` in a segment with only `command -v`, in a substitution in double quotes: `X="$(command -v a &>f rm x)"`. Only dash runs `rm` there.
 
 The destructive guard has one more limit. In a substitution in double quotes, it does not see a redirect of a segment with only `command -v`, as in `X="$(command -v docker > /etc/passwd)"`.
@@ -465,10 +466,8 @@ The v1 Bash guard and deny-matching are pragmatic, not based on a full POSIX she
 - **A deny rule and a guard do not read the syntax of `cmd.exe`.** They read quotes as `sh` does, also on Windows. So a rule for `del` does not match `echo ' & del x & '` or `echo it's & del x`, and the privilege guard does not match `echo "C:\dir\" & sudo id` or `echo \" & C:\x\sudo.exe id`. The guard also misses a program in a `-c` payload in double quotes with doubled backslashes, as in `bash.exe -c "C:\\x\\sudo.exe id"`.
 - **A deny rule and a guard miss a command in some shell forms.** They read the command after most redirects, assignments and substitutions, as in `<&1 rm -rf /` and `X=$(date +%s) rm -rf /`. But a deny rule for `rm` does not match these lines, and the guards have the same limits for most of them:
   - A substitution or a variable that gives nothing, or that gives options, before the command: `$(echo) rm x`, `$SUDO rm -rf /` with an empty variable, and `nice $(echo -5) rm x`. The matcher reads the substitution or the variable as the program. After `env`, as in `env $(cat .env) rm x` and `env $VARS rm x`, and in the place of the duration of `timeout`, the matcher also reads the word after it as a possible program. But it still misses the command when the substitution gives an option that takes the next word as its value, as in `env $(echo -u) FOO rm x`. It also misses the command when other text is joined to the substitution or the variable after `env`, as in `env $(echo A=)b rm x`.
-  - A command after a substitution that has a here-document: `<$(cat <<E … ) rm x`. In bash 5.3, also after a `{ …; }` in a `${ …; }`: `X=${ { echo a; }; } rm x`.
-  - A command after a substitution that has a `case` pattern without its `(`, in some layouts: `X=$(case a in a) echo f;; esac; echo g) rm x`. This also occurs with a newline between `esac` and the `)`, with the `case` in a loop, an `if`, a group or a function in the substitution, and with a word joined to the `)`. With `(a)`, the rules read these lines.
-  - A command after a quoted substitution with a here-document, as in `"$(cat <<E … )"; <&0 rm x`. This occurs only for some texts, for example a text with one `"` or one backtick.
-  - An operator in a subscript, or a shift in `((…))` in a substitution: `a[1 & 1]=x rm x` and `X=$( ((y = 1 << 2)); echo b) rm x`.
+  - In bash 5.3, a command after a `{ …; }` in a `${ …; }`: `X=${ { echo a; }; } rm x`.
+  - A command after an operator in a subscript: `a[1 & 1]=x rm x`.
   - A `\'` in a `$'…'` string: `echo $'a\'b'; rm x`. The matcher reads `$'…'` as `'…'`, so the last quote opens a new string.
 
   An allow rule and an allow list refuse each of these lines.

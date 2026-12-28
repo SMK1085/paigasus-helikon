@@ -113,6 +113,18 @@ const LINES: &[(&str, Needs)] = &[
     // Not with `cat`: on Linux it opens its own pipe for reading and waits.
     ("echo >(touch c)", BashOrZsh),
     ("echo x > >(touch c)", BashOrZsh),
+    // The command comes after a substitution that has more than one line or command.
+    ("X=`cat <<'E'\nx\nE` touch c", Any),
+    ("X=`cat <<E\nx\nE` touch c", Any),
+    ("X=`cat <<'E'\nit's\nE\n` touch c", Any),
+    ("X=$(cat <<'E'\nit's\nE\n) touch c", Any),
+    ("X=`echo a\necho b` touch c", Any),
+    ("X=`echo a; echo b` touch c", Any),
+    ("X=\"`echo a\necho b`\" touch c", Any),
+    (">f`echo a; echo b` touch c", Any),
+    ("X=`cat <<'E'\nx\nE` nohup touch c", Any),
+    ("echo $(X=`cat <<'E'\nx\nE` touch c)", Any),
+    ("X=$(case a in a) echo f;; esac; echo g) touch c", ZshOrDash),
 ];
 
 /// Lines in which `touch c` is only text. No run of them may make the file.
@@ -130,6 +142,8 @@ const CONTROL_LINES: &[&str] = &[
     "echo $((touch + c))",
     ": # $(touch c)",
     "echo \"<(touch c)\"",
+    "echo `cat <<'E'\nx\nE` touch c",
+    "echo `echo a; echo b` touch c",
 ];
 
 /// Named limits. A shell runs `touch`, and `command_names` misses it.
@@ -139,7 +153,6 @@ const LIMIT_LINES: &[(&str, Needs)] = &[
     ("echo x=(#$(touch c))", Zsh),
     ("X=\"$(bash <<E\ntouch c\nE\n)\"", Bash(3, 0)),
     ("echo \"$((echo 'a))' ); touch c)\"", BashOrZsh),
-    ("X=$(case a in a) echo f;; esac; echo g) touch c", ZshOrDash),
 ];
 
 #[test]

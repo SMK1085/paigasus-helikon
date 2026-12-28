@@ -19,7 +19,7 @@ use std::collections::HashSet;
 
 use super::cmd_exe::Platform;
 use super::command_position::{only_finds_a_program, OpenCases};
-use super::substitutions::bodies;
+use super::substitutions::{texts, Texts};
 use super::wrapper_walk::Names;
 use super::{
     after_descriptor, c_payload, dash_texts, readings, resolve_readings, split_operators,
@@ -52,8 +52,9 @@ fn runs_at(command: &str, depth: usize, platform: Platform) -> bool {
     if text_runs(command, depth, platform, &mut followed) {
         return true;
     }
-    let mut texts = bodies(command).into_iter();
-    if texts.any(|text| text_runs(&text, depth, platform, &mut followed)) {
+    let Texts { lines, bodies } = texts(command);
+    let mut found = lines.into_iter().chain(bodies);
+    if found.any(|text| text_runs(&text, depth, platform, &mut followed)) {
         return true;
     }
     // Only `cmd.exe` reads a `\` as a part of a path. A shell reads the text at

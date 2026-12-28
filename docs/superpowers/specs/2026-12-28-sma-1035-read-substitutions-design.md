@@ -79,10 +79,23 @@ shell runs it.
 ### A new module: `command_match/substitutions.rs`
 
 ```rust
-/// The text of each substitution of `command` that a shell runs, the outer one
-/// before the ones in it. Equal texts are there once.
-pub(super) fn bodies(command: &str) -> Vec<String>;
+/// The texts of a line with a substitution. In each list, equal texts are there once.
+pub(super) struct Texts {
+    /// The line with each substitution as `_`.
+    pub(super) lines: Vec<String>,
+    /// The text of each substitution that a shell runs, the outer one before the ones
+    /// in it.
+    pub(super) bodies: Vec<String>,
+}
+
+pub(super) fn texts(command: &str) -> Texts;
 ```
+
+**The line with a `_`** is an addition from after the review of the pull request. The older rewrite also puts a `_` in the
+place of a substitution, but it does not find the end of a substitution with a here-document, with a `case`
+pattern without its `(` or with a shift in `((…))`. So the rules missed the command after it, as in
+`X=$(case a in a) echo f;; esac; echo g) rm x`. The scanner knows the end, so the readers also read its line. They
+skip each text that is already one of the readings of the source line.
 
 The scanner reads the source line from left to right, with a stack of levels. A level that is a
 substitution has a buffer for its body.
@@ -163,8 +176,8 @@ three. Most lines give the same bodies three times, and equal bodies count once.
 
 ### The deny rules and the destructive guards
 
-`resolve_into` reads `readings(command)` as today. Then, only for `Texts::Commands`, it does the same with each text of
-`bodies(command)`, at the same depth and with the same `followed` set. The new entries come after all
+`resolve_into` reads `readings(command)` as today. Then, only for `Texts::Commands`, it does the same with each line and then with each body of
+`texts(command)`, at the same depth and with the same `followed` set. The new entries come after all
 entries of the readings of the same text, and the rustdoc of `resolve_all` says so. A `bash -c` text goes through `resolve_into`,
 so its substitutions are read too.
 
@@ -173,7 +186,7 @@ match a rule for `docker`. This is a usual line, and it runs nothing.
 
 ### The privilege guard
 
-`runs_at` calls `text_runs` for the command as today, and then for each body, with the same `followed` set. The text with changed `\` of Windows
+`runs_at` calls `text_runs` for the command as today, and then for each line and body of `texts(command)`, with the same `followed` set. The text with changed `\` of Windows
 gives no bodies, because `cmd.exe` has no substitution.
 
 ### The allow check
@@ -214,12 +227,10 @@ The book and the rustdoc name them.
 - A subscript in `((…))` in dash, which reads no arithmetic there.
 - A redirect of a segment with only `command -v`, in a substitution in double quotes. In dash, also the command after an
   `&>` in such a segment: `X="$(command -v a &>f rm x)"`.
-- A command after a substitution that has a `case` pattern without its `(`:
-  `X=$(case a in a) echo f;; esac; echo g) rm x`.
 
 ## Safety arguments
 
-- **No lost match:** the present texts and entries stay, and the bodies are only added.
+- **No lost match:** the present texts and entries stay, and the new texts are only added.
 - **The allow check does not change:** it does not call the new module.
 - **Linear:** there are at most five scans of a line. Each reads a character once, and its bodies together are not longer than
   the line. The one exception is a backtick body, which is scanned again. Each nested backtick needs two times the

@@ -392,7 +392,8 @@ fn c_payload(args: &[String]) -> Option<&str> {
 /// than one such text, because bash and zsh read `>! f x` and `>&-f x`
 /// differently. In an added text, `_` is in the place of a substitution. So `_`
 /// can be a program, as for `$(echo) x`, and most lines with a substitution give
-/// their commands twice.
+/// their commands twice. The function also reads such a text when the substitution
+/// has a here-document or a `case` pattern, as in `X=$(cat <<E … E) ls`.
 ///
 /// A segment can start with a shell keyword such as `if`, with `!`, `{`, `(`,
 /// `$(` or a backtick, with a `case` pattern or with a function head. Then it
@@ -1388,13 +1389,21 @@ fn resolve_into(command: &str, depth: usize, texts: Texts, out: &mut Vec<GuardCo
     // The `bash -c` texts that this call followed. Many readings and many
     // segments can give the same text.
     let mut followed = HashSet::new();
-    for text in readings(command) {
-        resolve_joined(&text, false, depth, texts, &mut followed, out);
+    let read = readings(command);
+    for text in &read {
+        resolve_joined(text, false, depth, texts, &mut followed, out);
     }
     if texts == Texts::Segments {
         return;
     }
-    for body in substitutions::bodies(command) {
+    let substitutions::Texts { lines, bodies } = substitutions::texts(command);
+    for line in lines {
+        // Most of these texts are one of the readings above.
+        for text in readings(&line).iter().filter(|text| !read.contains(text)) {
+            resolve_joined(text, false, depth, texts, &mut followed, out);
+        }
+    }
+    for body in bodies {
         for text in readings(&body) {
             resolve_joined(&text, true, depth, texts, &mut followed, out);
         }
@@ -2399,6 +2408,7 @@ fn read_word_marked(s: &str, start: usize) -> Word {
 #[cfg(test)]
 mod resolve_tests {
     use super::linear_time::assert_linear;
+    use super::substitutions::without_substitutions;
     use super::*;
 
     /// The result of the sh rules. The rules for `cmd.exe` have their own test.
@@ -2725,6 +2735,8 @@ mod resolve_tests {
         ] {
             let has_touch = || command_names(line).iter().any(|name| name == "touch");
             assert!(has_touch(), "{line:?}");
+            // The line with a `_` for each substitution has the zsh meaning too.
+            let has_touch = || without_substitutions(has_touch);
             assert!(!without_dash_word(has_touch), "{line:?}");
         }
         assert_eq!(
@@ -2826,12 +2838,15 @@ mod resolve_tests {
             ("bash -c 'echo x | tee .env)'", &[".env"]),
         ];
         for (cmd, want) in cases {
-            assert_eq!(last_candidates(cmd), *want, "command: {cmd}");
+            // A backtick without its end gives one more text of the line, with a `_`.
+            let last = without_substitutions(|| last_candidates(cmd));
+            assert_eq!(last, *want, "command: {cmd}");
         }
-        // The last entry is of the rewritten text, so the source text needs its own
+        // The last entry is of a text with a `_`, so the source text needs its own
         // check.
         let cmd = "tee $(mktemp)";
-        assert_eq!(without_rewrite(|| last_candidates(cmd)), ["$(mktemp)"]);
+        let source = || without_substitutions(|| last_candidates(cmd));
+        assert_eq!(without_rewrite(source), ["$(mktemp)"]);
         assert_eq!(last_candidates(cmd), ["_"]);
     }
 

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The deny rules, the destructive guards and the privilege guard now read the commands of `$(…)`, backticks, `<(…)` and `>(…)` at each position: in an argument, an assignment, double quotes and a here-document without a quoted delimiter. So a deny rule for `rm` matches `echo $(rm x)`, `X=$(rm x)`, `echo "$(rm x)"` and `cat <(rm x)`. Before, they read such a command only at the start of a command. A substitution in single quotes, in a comment or in the text of a quoted here-document is not read in this way. The allow check does not change.
+- The deny rules and the guards now also read the command after a substitution with a here-document, a `case` pattern without its `(` or a shift in `((…))`. So a deny rule for `rm` matches `X=$(case a in a) echo f;; esac; echo g) rm x`, and `rm x` after a backtick substitution that ends in the last line of a here-document.
 
 ### Upgrade notes
 

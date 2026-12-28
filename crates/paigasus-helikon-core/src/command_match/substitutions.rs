@@ -2,7 +2,8 @@
 //!
 //! A shell runs `$(…)`, `` `…` ``, `<(…)` and `>(…)` also in an argument, in an
 //! assignment and in double quotes. The matcher reads each text of this module as
-//! one more command.
+//! one more command. It also reads the line with a `_` for each substitution, to find
+//! the command after one.
 //!
 //! The scan reads the line once, from left to right, with a stack of open levels.
 //! A character goes only into the text of the innermost open substitution, and a
@@ -47,30 +48,47 @@ pub(crate) fn without_substitutions<T>(run: impl FnOnce() -> T) -> T {
     run()
 }
 
-/// The text of each substitution of `command` that a shell runs, the outer one
-/// before the ones in it. Equal texts are there once.
-pub(super) fn bodies(command: &str) -> Vec<String> {
+/// The texts of a line with a substitution. In each list, equal texts are there once.
+#[derive(Default)]
+pub(super) struct Texts {
+    /// The line with each substitution as `_`. The families can read it differently.
+    /// A command after a substitution is easy to read here, also when the substitution
+    /// has a here-document or a `case` pattern without its `(`.
+    pub(super) lines: Vec<String>,
+    /// The text of each substitution that a shell runs, the outer one before the ones
+    /// in it.
+    pub(super) bodies: Vec<String>,
+}
+
+/// The [`Texts`] of `command`. They are empty when it has no substitution.
+pub(super) fn texts(command: &str) -> Texts {
     #[cfg(test)]
     if OFF.get() {
-        return Vec::new();
+        return Texts::default();
     }
     if !has_opener(command) {
-        return Vec::new();
+        return Texts::default();
     }
-    let mut texts = Vec::new();
+    let mut found = Texts::default();
+    let mut add = |mut texts: Vec<String>| {
+        found.bodies.extend(texts.drain(1..));
+        found.lines.append(&mut texts);
+    };
     for family in [Family::Bash, Family::Zsh, Family::Dash] {
         let mut rules = Rules::new(family);
         let line = Kind::line(family);
-        texts.extend(scan(command, line, &mut rules).into_iter().skip(1));
+        add(scan(command, line, &mut rules));
         if family.reads_subshells_again() && !rules.found.is_empty() {
             rules.subshells = std::mem::take(&mut rules.found);
             let line = Kind::line(family);
-            texts.extend(scan(command, line, &mut rules).into_iter().skip(1));
+            add(scan(command, line, &mut rules));
         }
     }
-    let mut seen = HashSet::new();
-    texts.retain(|text| !text.trim().is_empty() && seen.insert(text.clone()));
-    texts
+    for texts in [&mut found.lines, &mut found.bodies] {
+        let mut seen = HashSet::new();
+        texts.retain(|text| !text.trim().is_empty() && seen.insert(text.clone()));
+    }
+    found
 }
 
 /// The offsets of the openers `((` and `$((` that did not end in `))`, for each scanned
@@ -1048,8 +1066,30 @@ impl<'a> Scanner<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::bodies;
+    use super::texts;
     use crate::command_match::linear_time::assert_linear;
+
+    fn bodies(command: &str) -> Vec<String> {
+        texts(command).bodies
+    }
+
+    #[test]
+    fn a_line_keeps_the_command_after_a_substitution() {
+        let cases: &[(&str, &[&str])] = &[
+            ("echo a", &[]),
+            ("X=$(a) b", &["X=_ b"]),
+            ("X=`cat <<'E'\nx\nE` b", &["X=_ b"]),
+            ("X=$(cat <<'E'\nit's\nE\n) b", &["X=_ b"]),
+            ("X=\"$(cat <<E\n\"\nE\n)\"; b", &["X=\"_\"; b"]),
+            // The `)` of the pattern does not end the substitution.
+            ("X=$(case a in a) echo f;; esac; echo g) b", &["X=_ b"]),
+            // The text of a here-document is not a command.
+            ("cat <<E\n$(a)\nE\nb", &["cat <<E\nb"]),
+        ];
+        for (line, want) in cases {
+            assert_eq!(texts(line).lines, *want, "line: {line:?}");
+        }
+    }
 
     #[test]
     fn each_substitution_gives_its_text() {

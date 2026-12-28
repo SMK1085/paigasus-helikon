@@ -535,11 +535,6 @@ impl GuardRule {
     ///   command when the substitution gives an option that takes the next word as
     ///   its value (`env $(echo -u) FOO sudo id`), or when other text is joined to
     ///   the substitution or the variable after `env` (`env $(echo A=)b sudo id`);
-    /// - a command after a substitution that has a here-document or a shift in
-    ///   `((…))` (`X=$( ((y = 1 << 2)); echo b) sudo id`);
-    /// - a command after a substitution that has a `case` pattern without its `(`,
-    ///   when more text or a newline comes between `esac` and the `)`, or a word is
-    ///   joined to the `)` (`X=$(case a in a) echo f;; esac; echo g) sudo id`);
     /// - a command after a subscript with an operator (`a[1 & 1]=x sudo id`), or
     ///   after a `\'` in a `$'…'` string (`echo $'a\'b'; sudo id`);
     /// - on Windows, a command after quotes that `cmd.exe` reads in another way
@@ -1580,6 +1575,33 @@ mod guard_tests {
         }
     }
 
+    /// The substitution has a text that hides its end from the older reading.
+    #[test]
+    fn a_command_after_a_substitution_matches() {
+        for before in [
+            "X=`cat <<'E'\nx\nE` ",
+            "X=`cat <<'E'\nit's\nE\n` ",
+            "X=$(cat <<'E'\nit's\nE\n) ",
+            ">f$(cat <<E\nx\nE\n) ",
+            "\"$(cat <<E\n\"\nE\n)\"; <&0 ",
+            "X=$(case a in a) echo f;; esac; echo g) ",
+            "X=$(case a in a) echo f;; esac\n) ",
+            "X=$( ((y = 1 << 2)); echo b) ",
+        ] {
+            let line = format!("{before}rm -rf /");
+            assert!(denies_rm(&line), "command: {line:?}");
+            assert!(matched(&line), "command: {line:?}");
+            let nested = format!("echo \"$({line})\"");
+            assert!(denies_rm(&nested), "command: {nested:?}");
+            let line = format!("{before}sudo id");
+            assert!(runs_privilege_escalation(&line), "command: {line:?}");
+            // The word is an argument here.
+            let line = format!("{before}echo rm sudo");
+            assert!(!denies_rm(&line), "command: {line:?}");
+            assert!(!runs_privilege_escalation(&line), "command: {line:?}");
+        }
+    }
+
     #[test]
     fn text_that_no_shell_runs_gives_no_new_match() {
         for line in [
@@ -1635,7 +1657,6 @@ mod guard_tests {
             "cat =(rm -rf /)",
             "X=\"$(bash <<E\nrm -rf /\nE\n)\"",
             "echo \"$((echo 'a))' ); rm -rf /)\"",
-            "X=$(case a in a) echo f;; esac; echo g) rm -rf /",
             "echo x=(#$(rm -rf /))",
         ] {
             assert!(!denies_rm(line), "command: {line:?}");
