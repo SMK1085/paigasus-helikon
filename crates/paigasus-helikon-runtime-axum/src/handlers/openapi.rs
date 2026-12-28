@@ -21,6 +21,18 @@ use crate::{
 // macro, so we use minimal non-generic stubs here solely to carry the attribute.
 // The stubs are never called at runtime.
 
+/// Documentation stub for `GET /healthz`.
+#[allow(dead_code)]
+#[utoipa::path(
+    get,
+    path = "/healthz",
+    responses(
+        (status = 200, description = "The process answers. Needs no authentication")
+    ),
+    tag = "health"
+)]
+async fn _healthz_doc() {}
+
 /// Documentation stub for `GET /agents`.
 #[allow(dead_code)]
 #[utoipa::path(
@@ -96,7 +108,7 @@ async fn _events_doc() {}
         title = "Paigasus Helikon Agent Server",
         description = "REST/SSE/WebSocket runtime for Paigasus Helikon agents."
     ),
-    paths(_list_agents_doc, _create_run_doc, _events_doc),
+    paths(_healthz_doc, _list_agents_doc, _create_run_doc, _events_doc),
     components(schemas(AgentInfo, AsyncAccepted, RunStatus))
 )]
 struct ApiDoc;
@@ -113,6 +125,9 @@ pub(crate) async fn openapi_json<Ctx: Send + Sync + 'static>(
     State(state): State<AppState<Ctx>>,
 ) -> Json<utoipa::openapi::OpenApi> {
     let mut spec = ApiDoc::openapi();
+    if !state.health_route {
+        spec.paths.paths.remove("/healthz");
+    }
 
     // Build a sorted list of mounted agent entries and append them to the
     // spec's info description so the served document reflects the live

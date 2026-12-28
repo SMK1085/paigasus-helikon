@@ -42,6 +42,8 @@ pub(crate) struct AppStateInner<Ctx> {
     /// Refuse `X-Session-Id` from callers with no established
     /// [`Principal`](crate::Principal).
     pub require_principal: bool,
+    /// Serve `GET /healthz` outside the authentication.
+    pub health_route: bool,
 }
 
 /// Cheaply-cloneable actix extraction state.
@@ -95,6 +97,7 @@ pub struct AgentServerBuilder<Ctx> {
     /// `None` until set explicitly; `build()` then defaults it to
     /// `self.auth.is_some()`.
     require_principal: Option<bool>,
+    health_route: bool,
 }
 
 impl<Ctx: Send + Sync + 'static> AgentServerBuilder<Ctx> {
@@ -114,6 +117,7 @@ impl<Ctx: Send + Sync + 'static> AgentServerBuilder<Ctx> {
             max_in_flight: 1024,
             max_run_duration: Duration::from_secs(3600),
             require_principal: None,
+            health_route: true,
         }
     }
 
@@ -164,8 +168,20 @@ impl<Ctx: Send + Sync + 'static> AgentServerBuilder<Ctx> {
     }
 
     /// Set an authentication layer.  If unset, all requests are admitted without authentication.
+    ///
+    /// [`BearerAuth`](crate::BearerAuth) is a ready layer for one bearer value.
     pub fn auth(mut self, auth: Arc<dyn AuthLayer>) -> Self {
         self.auth = Some(auth);
+        self
+    }
+
+    /// Turn the health route on or off. Default: on.
+    ///
+    /// `GET /healthz` gives `200` and `{"status":"ok"}` with no authentication,
+    /// also when an [`AuthLayer`] is configured. Turn it off when the host
+    /// app has its own `/healthz`, which would otherwise compete with this one.
+    pub fn health_route(mut self, enabled: bool) -> Self {
+        self.health_route = enabled;
         self
     }
 
@@ -336,6 +352,7 @@ impl<Ctx: Send + Sync + 'static> AgentServerBuilder<Ctx> {
                 run_config: self.run_config,
                 locks: SessionLocks::new(),
                 require_principal,
+                health_route: self.health_route,
             }),
         };
 
@@ -390,8 +407,10 @@ impl<Ctx: Send + Sync + 'static> AgentServer<Ctx> {
     /// freely, so the same closure can configure every worker's `App`.
     ///
     /// The routes mounted are `GET /agents`, `POST /agents/{name}/runs`,
-    /// `GET /agents/{name}/runs/{id}/events`, and — behind the `openapi`
-    /// feature — `GET /openapi.json`.
+    /// `GET /agents/{name}/runs/{id}/events`, `GET /healthz` (see
+    /// [`health_route`](AgentServerBuilder::health_route)), and — behind the
+    /// `openapi` feature — `GET /openapi.json`. An [`AuthLayer`] covers each of
+    /// them except `GET /healthz`.
     pub fn configure(&self) -> impl Fn(&mut ServiceConfig) + Send + Clone + 'static {
         let state = self.state.clone();
         move |cfg: &mut ServiceConfig| {
@@ -402,6 +421,11 @@ impl<Ctx: Send + Sync + 'static> AgentServer<Ctx> {
             state
                 .registry
                 .spawn_sweeper(&crate::runtime::shared_handle());
+            // Outside the authentication. It must come before the scope below,
+            // because the scope matches each path and actix takes the first match.
+            if state.health_route {
+                cfg.configure(handlers::health::configure_health);
+            }
             let scope = web::scope("")
                 .app_data(Data::new(state.clone()))
                 .route("/agents", web::get().to(handlers::agents::list::<Ctx>))
@@ -420,7 +444,7 @@ impl<Ctx: Send + Sync + 'static> AgentServer<Ctx> {
             );
             //
             // When an `AuthLayer` is configured, wrap the whole scope in the
-            // `AuthGuard` middleware so EVERY route is gated (parity with the
+            // `AuthGuard` middleware so EVERY route in it is gated (parity with the
             // axum runtime's router-level gate). `.wrap()` changes the scope's
             // type, so the `cfg.service(...)` call is branched rather than the
             // scope reassigned.

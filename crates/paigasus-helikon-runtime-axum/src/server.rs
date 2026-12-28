@@ -44,6 +44,8 @@ pub(crate) struct AppStateInner<Ctx> {
     /// Refuse `X-Session-Id` from callers with no established
     /// [`Principal`](crate::Principal).
     pub require_principal: bool,
+    /// Serve `GET /healthz` outside the authentication.
+    pub health_route: bool,
 }
 
 /// Cheaply-cloneable axum extraction state.
@@ -95,6 +97,7 @@ pub struct AgentServerBuilder<Ctx> {
     /// `None` until set explicitly; `build()` then defaults it to
     /// `self.auth.is_some()`.
     require_principal: Option<bool>,
+    health_route: bool,
 }
 
 impl<Ctx: Send + Sync + 'static> AgentServerBuilder<Ctx> {
@@ -114,6 +117,7 @@ impl<Ctx: Send + Sync + 'static> AgentServerBuilder<Ctx> {
             max_in_flight: 1024,
             max_run_duration: Duration::from_secs(3600),
             require_principal: None,
+            health_route: true,
         }
     }
 
@@ -164,8 +168,21 @@ impl<Ctx: Send + Sync + 'static> AgentServerBuilder<Ctx> {
     }
 
     /// Set an authentication layer.  If unset, all requests are admitted without authentication.
+    ///
+    /// [`BearerAuth`](crate::BearerAuth) is a ready layer for one bearer value.
     pub fn auth(mut self, auth: Arc<dyn AuthLayer>) -> Self {
         self.auth = Some(auth);
+        self
+    }
+
+    /// Turn the health route on or off. Default: on.
+    ///
+    /// `GET /healthz` gives `200` and `{"status":"ok"}` with no authentication,
+    /// also when an [`AuthLayer`] is configured. Turn it off when you merge
+    /// [`AgentServer::router`] into an app that has its own `/healthz`: axum panics
+    /// on two equal routes.
+    pub fn health_route(mut self, enabled: bool) -> Self {
+        self.health_route = enabled;
         self
     }
 
@@ -336,6 +353,7 @@ impl<Ctx: Send + Sync + 'static> AgentServerBuilder<Ctx> {
                 run_config: self.run_config,
                 locks: SessionLocks::new(),
                 require_principal,
+                health_route: self.health_route,
             }),
         };
 
@@ -409,10 +427,11 @@ impl<Ctx: Send + Sync + 'static> AgentServer<Ctx> {
     /// that one-time sweeper spawn. Suitable for embedding into a larger router
     /// or for testing with axum's `Router::oneshot`.
     ///
-    /// When an [`AuthLayer`] is configured the whole router is wrapped in a
-    /// request-level authentication middleware, so **every** route — including
-    /// `GET /agents`, `GET /openapi.json`, and the WebSocket events endpoint —
-    /// is gated, not just the run-creation handler.
+    /// When an [`AuthLayer`] is configured, a request-level authentication
+    /// middleware wraps **every** agent route — including `GET /agents`,
+    /// `GET /openapi.json`, and the WebSocket events endpoint — and not just the
+    /// run-creation handler. Only `GET /healthz` is outside it; see
+    /// [`health_route`](AgentServerBuilder::health_route).
     pub fn router(&self) -> Router {
         self.state.registry.spawn_sweeper();
         let router = Router::new()
@@ -433,11 +452,19 @@ impl<Ctx: Send + Sync + 'static> AgentServer<Ctx> {
 
         // Gate every route behind the auth layer (if configured). The middleware
         // carries its own state clone, so it is applied after `with_state`.
-        if self.state.auth.is_some() {
+        let router = if self.state.auth.is_some() {
             router.layer(axum::middleware::from_fn_with_state(
                 self.state.clone(),
                 auth_middleware::<Ctx>,
             ))
+        } else {
+            router
+        };
+
+        // `Router::layer` covers only the routes that exist when it is called. So
+        // a route that is added after it is outside the authentication.
+        if self.state.health_route {
+            handlers::health::with_health_route(router)
         } else {
             router
         }
@@ -485,7 +512,8 @@ impl<Ctx: Send + Sync + 'static> AgentServer<Ctx> {
 /// Router-level authentication gate.
 ///
 /// Installed by [`AgentServer::router`] only when an [`AuthLayer`] is configured.
-/// Runs before any route handler, so every endpoint is authenticated uniformly.
+/// Runs before any route handler, so every endpoint except `GET /healthz` is
+/// authenticated uniformly.
 /// On success the request is reassembled from its parts so that any identity the
 /// auth layer inserted into `parts.extensions` flows downstream to the
 /// [`ContextProvider`].

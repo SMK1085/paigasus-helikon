@@ -7,8 +7,15 @@
 //! downstream use.
 
 use async_trait::async_trait;
+use axum::http::{
+    header::{Entry, AUTHORIZATION},
+    StatusCode,
+};
 
-use crate::error::AuthRejection;
+use crate::{
+    bearer::{BearerAuth, REJECTION_MESSAGE},
+    error::AuthRejection,
+};
 
 /// Middleware hook called by the server on every inbound request before routing.
 ///
@@ -64,6 +71,31 @@ pub trait AuthLayer: Send + Sync {
         &self,
         parts: &mut axum::http::request::Parts,
     ) -> Result<(), AuthRejection>;
+}
+
+#[async_trait]
+impl AuthLayer for BearerAuth {
+    async fn authenticate(
+        &self,
+        parts: &mut axum::http::request::Parts,
+    ) -> Result<(), AuthRejection> {
+        // The `Debug` output of the headers must not hold the value either: the
+        // parts go to the `ContextProvider` after this layer.
+        if let Entry::Occupied(mut values) = parts.headers.entry(AUTHORIZATION) {
+            for value in values.iter_mut() {
+                value.set_sensitive(true);
+            }
+        }
+        let values = parts.headers.get_all(AUTHORIZATION);
+        if self.accepts(values.iter().map(|v| v.as_bytes())) {
+            Ok(())
+        } else {
+            Err(AuthRejection {
+                status: StatusCode::UNAUTHORIZED,
+                message: REJECTION_MESSAGE.to_owned(),
+            })
+        }
+    }
 }
 
 /// A stable identity for the authenticated caller.

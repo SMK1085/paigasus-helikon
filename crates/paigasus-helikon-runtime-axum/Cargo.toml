@@ -21,6 +21,8 @@ futures-util = { workspace = true }
 async-trait  = { workspace = true }
 serde        = { workspace = true }
 serde_json   = { workspace = true }
+sha2         = { workspace = true }
+subtle       = { workspace = true }
 thiserror    = { workspace = true }
 tracing      = { workspace = true }
 uuid         = { workspace = true }
@@ -28,6 +30,7 @@ utoipa       = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio             = { workspace = true }
+tempfile          = { workspace = true }
 reqwest           = { workspace = true, features = ["json", "rustls"] }
 tokio-tungstenite = { workspace = true }
 

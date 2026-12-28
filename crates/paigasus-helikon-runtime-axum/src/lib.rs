@@ -22,10 +22,14 @@ pub use context::{ContextProvider, DefaultContextProvider};
 mod auth;
 pub use auth::{AuthLayer, Principal};
 
+mod bearer;
+pub use bearer::{BearerAuth, BearerAuthError};
+
 mod dto;
 pub use dto::{AgentInfo, AsyncAccepted, RunRequest, RunResponse, RunStatus};
 
 mod handlers;
+pub use handlers::health::with_health_route;
 
 mod server;
 pub use server::{AgentServer, AgentServerBuilder};

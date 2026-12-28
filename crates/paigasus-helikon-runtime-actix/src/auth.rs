@@ -6,10 +6,16 @@
 //! may attach identity information to [`actix_web::HttpRequest::extensions_mut`] for
 //! downstream use.
 
-use actix_web::HttpRequest;
+use actix_web::{
+    http::{header::AUTHORIZATION, StatusCode},
+    HttpRequest,
+};
 use async_trait::async_trait;
 
-use crate::error::AuthRejection;
+use crate::{
+    bearer::{BearerAuth, REJECTION_MESSAGE},
+    error::AuthRejection,
+};
 
 /// Middleware hook called by the server on every inbound request before routing.
 ///
@@ -78,6 +84,21 @@ pub trait AuthLayer: Send + Sync {
     /// - Return `Err(`[`AuthRejection`]`)` to reject the request. The server
     ///   will respond with the status code and message from the rejection.
     async fn authenticate(&self, req: &HttpRequest) -> Result<(), AuthRejection>;
+}
+
+#[async_trait(?Send)]
+impl AuthLayer for BearerAuth {
+    async fn authenticate(&self, req: &HttpRequest) -> Result<(), AuthRejection> {
+        let values = req.headers().get_all(AUTHORIZATION);
+        if self.accepts(values.map(|v| v.as_bytes())) {
+            Ok(())
+        } else {
+            Err(AuthRejection {
+                status: StatusCode::UNAUTHORIZED,
+                message: REJECTION_MESSAGE.to_owned(),
+            })
+        }
+    }
 }
 
 /// A stable identity for the authenticated caller.
