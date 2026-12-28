@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01HuxRk25UotHJ6qpcQ9D8k9",
+  "agent_id": "a3469726bda331cd5",
+  "subagent_type": "general-purpose",
+  "task_description": "Review the delimiter-as-bytes fix",
+  "token_usage": {
+    "input_tokens": 20,
+    "cache_creation_tokens": 125890,
+    "cache_read_tokens": 921483,
+    "output_tokens": 14055,
+    "api_call_count": 10
+  },
+  "started_at": "2026-12-28T17:10:17.404896+01:00",
+  "completed_at": "2026-12-28T17:24:04.718956+01:00"
+}
