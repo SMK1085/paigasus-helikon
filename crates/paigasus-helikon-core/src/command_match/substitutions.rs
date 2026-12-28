@@ -16,7 +16,6 @@
 //!
 //! This is not a full shell parser. Where the end of a substitution is not found,
 //! its text goes to the end of the line.
-#![allow(dead_code)] // The matcher does not call `bodies` yet.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -28,9 +27,33 @@ mod commands;
 mod family;
 mod here_document;
 
+#[cfg(test)]
+thread_local! {
+    static OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The result of `run`. In `run`, on this thread, the deny rules and the guards read
+/// a line as before SMA-1035, without the texts of this module.
+#[cfg(test)]
+pub(crate) fn without_substitutions<T>(run: impl FnOnce() -> T) -> T {
+    /// Puts the old value back, also after a panic.
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            OFF.set(self.0);
+        }
+    }
+    let _restore = Restore(OFF.replace(true));
+    run()
+}
+
 /// The text of each substitution of `command` that a shell runs, the outer one
 /// before the ones in it. Equal texts are there once.
 pub(super) fn bodies(command: &str) -> Vec<String> {
+    #[cfg(test)]
+    if OFF.get() {
+        return Vec::new();
+    }
     if !has_opener(command) {
         return Vec::new();
     }
@@ -1589,7 +1612,7 @@ mod tests {
             lines.push((0..n).map(nested).chain((0..n).rev().map(ends)).collect());
             lines.push("( ".repeat(n) + "cat " + &"<<E ".repeat(n) + &")".repeat(n));
             // Each here-document starts after a `\\` and a newline that does not hide it.
-            lines.push("cat <<E #\\\nE #\\\n".repeat(n));
+            lines.push("cat <<E #\\\nE\n".repeat(n));
             // Each here-document ends in a line that goes on.
             lines.push("$(cat ".to_owned() + &"<<E ".repeat(n) + &"\nE)".repeat(n));
             // Ten levels of backticks. Each level doubles the `\` and adds one.

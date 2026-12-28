@@ -8,7 +8,9 @@
 //! path or in upper case, or on Windows with the extension of a program file
 //! ([`Names::Base`]). It reads the text after the descriptor of a `<&`. The
 //! rewritten texts of [`readings`] have such a command too, but the step stays so
-//! that no match is lost, as for `echo <&0 sudo`. On Windows, it also reads each
+//! that no match is lost, as for `echo <&0 sudo`. The guard also reads the text of
+//! each substitution, as the deny rules do ([`substitutions`](super::substitutions)).
+//! On Windows, it also reads each
 //! `\` as a part of a path ([`with_slashes`]). The deny rules and the other guards
 //! do not use these parts of the reading.
 
@@ -17,6 +19,7 @@ use std::collections::HashSet;
 
 use super::cmd_exe::Platform;
 use super::command_position::{only_finds_a_program, OpenCases};
+use super::substitutions::bodies;
 use super::wrapper_walk::Names;
 use super::{
     after_descriptor, c_payload, dash_texts, readings, resolve_readings, split_operators,
@@ -49,11 +52,16 @@ fn runs_at(command: &str, depth: usize, platform: Platform) -> bool {
     if text_runs(command, depth, platform, &mut followed) {
         return true;
     }
+    let mut texts = bodies(command).into_iter();
+    if texts.any(|text| text_runs(&text, depth, platform, &mut followed)) {
+        return true;
+    }
     // Only `cmd.exe` reads a `\` as a part of a path. A shell reads the text at
     // the next depths, and there a `\` is an escape.
     if depth > 0 || platform != Platform::Windows {
         return false;
     }
+    // `cmd.exe` has no substitution, so this text has no more texts in it.
     match with_slashes(command) {
         Cow::Owned(text) => text_runs(&text, depth, platform, &mut followed),
         Cow::Borrowed(_) => false,
@@ -233,6 +241,7 @@ fn without_leading_words(segment: &str) -> &str {
 mod tests {
     use super::*;
     use crate::command_match::linear_time::assert_linear;
+    use crate::command_match::substitutions::without_substitutions;
 
     #[test]
     fn a_path_and_upper_case_work_in_each_reading() {
@@ -317,13 +326,22 @@ mod tests {
             "case z in x) y=$(case a in a) echo 1;; esac);; z) sudo id;; esac",
             "case z in x) echo $(case a in a) echo 1;; esac);; z) sudo id;; esac",
             "case x in y) :;; (esac) :;; x) sudo id;; esac",
+            "echo $(sudo id)",
+            "X=$(sudo id)",
+            "echo \"$(sudo id)\"",
+            "echo \"`sudo id`\"",
+            "cat <(sudo id)",
+            "bash -c 'echo $(sudo id)'",
         ] {
             assert!(runs_privilege_escalation(line), "{line:?}");
         }
         for line in [
             "if command -v sudo; then :; fi",
             "case $x in sudo|x) echo a;; esac",
-            "echo $(sudo id)",
+            "echo '$(sudo id)'",
+            "X=$(command -v sudo)",
+            "X=\"$(which sudo)\"",
+            "echo $((sudo + 1))",
             "f() { command -v sudo; }",
             "case x in x) echo sudo;; esac",
         ] {
@@ -338,6 +356,17 @@ mod tests {
         assert!(runs_privilege_escalation(
             "case $x in sudo|su) echo a;; esac"
         ));
+    }
+
+    /// Another line of this type. The `$(which` is a part of the assignment, so the
+    /// word after it is read as the program. The text of the substitution does not
+    /// match.
+    #[test]
+    fn an_argument_in_an_assignment_is_an_unneeded_match() {
+        let runs = || runs_privilege_escalation("X=$(which sudo)");
+        assert!(runs());
+        assert!(without_substitutions(runs));
+        assert!(!runs_privilege_escalation("which sudo"));
     }
 
     #[test]
