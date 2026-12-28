@@ -1,0 +1,24 @@
+{
+ "model": "gpt-5.5",
+ "stream": true,
+ "store": false,
+ "tools": [
+  {
+   "type": "function",
+   "name": "get_weather",
+   "description": "Get the current weather for a city.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "city": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "city"
+    ]
+   }
+  }
+ ],
+ "input": "Get the weather in Berlin and the weather in Paris. Call the tool for both cities in one turn."
+}
