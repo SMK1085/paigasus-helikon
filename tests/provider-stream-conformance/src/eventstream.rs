@@ -173,33 +173,47 @@ pub fn error_frame(code: &str, message: &str) -> Vec<u8> {
 /// bytes remain after the last whole frame, or if a frame has no `:event-type`
 /// header (a frame from [`exception_frame`] has none).
 pub fn decode_frames(raw: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut frames = Vec::new();
+    for_each_frame(raw, |message, _| {
+        let event_type = message
+            .headers()
+            .iter()
+            .find(|h| h.name().as_str() == ":event-type")
+            .expect("every frame should carry an `:event-type` header")
+            .value()
+            .as_string()
+            .expect("`:event-type` should be a string header")
+            .as_str()
+            .to_owned();
+        frames.push((event_type, message.payload().to_vec()));
+    });
+    frames
+}
+
+/// Decode concatenated eventstream frames. For each frame, call `visit` with
+/// the decoded message and the bytes of the frame. The decoder checks both
+/// CRCs.
+///
+/// # Panics
+///
+/// Panics if a frame does not decode or if the input ends inside a frame.
+fn for_each_frame(raw: &[u8], mut visit: impl FnMut(Message, &[u8])) {
     use aws_smithy_eventstream::frame::{DecodedFrame, MessageFrameDecoder};
 
     let mut decoder = MessageFrameDecoder::new();
     let mut cursor = raw;
-    let mut frames = Vec::new();
     while !cursor.is_empty() {
+        let before = cursor;
         match decoder
             .decode_frame(&mut cursor)
             .expect("captured bytes should decode as eventstream frames")
         {
             DecodedFrame::Complete(message) => {
-                let event_type = message
-                    .headers()
-                    .iter()
-                    .find(|h| h.name().as_str() == ":event-type")
-                    .expect("every frame should carry an `:event-type` header")
-                    .value()
-                    .as_string()
-                    .expect("`:event-type` should be a string header")
-                    .as_str()
-                    .to_owned();
-                frames.push((event_type, message.payload().to_vec()));
+                visit(message, &before[..before.len() - cursor.len()]);
             }
             DecodedFrame::Incomplete => panic!("the input ends inside a frame"),
         }
     }
-    frames
 }
 
 /// Split concatenated eventstream frames into one buffer for each frame.
@@ -212,23 +226,8 @@ pub fn decode_frames(raw: &[u8]) -> Vec<(String, Vec<u8>)> {
 ///
 /// Panics if a frame does not decode or if the input ends inside a frame.
 pub fn split_frames(raw: &[u8]) -> Vec<Vec<u8>> {
-    use aws_smithy_eventstream::frame::{DecodedFrame, MessageFrameDecoder};
-
-    let mut decoder = MessageFrameDecoder::new();
-    let mut cursor = raw;
     let mut frames = Vec::new();
-    while !cursor.is_empty() {
-        let before = cursor;
-        match decoder
-            .decode_frame(&mut cursor)
-            .expect("captured bytes should decode as eventstream frames")
-        {
-            DecodedFrame::Complete(_) => {
-                frames.push(before[..before.len() - cursor.len()].to_vec());
-            }
-            DecodedFrame::Incomplete => panic!("the input ends inside a frame"),
-        }
-    }
+    for_each_frame(raw, |_, bytes| frames.push(bytes.to_vec()));
     frames
 }
 

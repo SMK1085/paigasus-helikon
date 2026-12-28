@@ -1987,7 +1987,7 @@ mod openai_chat {
     /// requests. Matches the identifier the task brief specifies.
     const MODEL_ID: &str = "gpt-4o-mini";
 
-    /// The tool name of each `get_weather` script.
+    /// The tool name of every tool script except the zero-argument capture.
     const TOOL_NAME: &str = "get_weather";
 
     /// `id` for the tool call in the `FragmentedToolName` frames. Fixed for
@@ -3631,7 +3631,7 @@ mod litellm {
 ///   143-153), [`tool_use_start_at`] (line 141, without its `caller` key) and
 ///   `ThinkingToolCallCleanStop`'s script. The fixture holds a text block
 ///   between the thinking block and the tool call. That script leaves it out,
-///   so the tool call sits at index 1. [`tool_use_start_at`],
+///   so the tool call sits at index 1. That helper,
 ///   [`input_json_delta_at`] and [`content_block_stop_at`] carry that index.
 ///   The script also leaves out other parts of the capture. See the
 ///   `ThinkingToolCallCleanStop` arm in [`script`] for the list.
