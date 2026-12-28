@@ -38,7 +38,7 @@
 //! # Session keys carry no principal in this runtime
 //!
 //! The [`SessionKey`](paigasus_helikon_runtime_axum::SessionKey) handed to the
-//! configured provider always has `principal: None`. This runtime exposes no
+//! configured provider always has `principal: None`. The AgentCore routes have no
 //! `AuthLayer` seam, and AgentCore's execution model already isolates each session in
 //! its own microVM instance, so the validated session id is the whole identity here.
 //!
@@ -49,6 +49,9 @@
 //! which reduces to a stable per-id key when the principal is absent. That is the
 //! intended behaviour here, not an oversight; the separation the axum and actix
 //! runtimes get from a `Principal` is provided by the microVM boundary instead.
+//!
+//! `AgentCoreServer::agui_route` is different: it has an `AuthLayer`, it does not use the
+//! `SessionProvider`, and it binds tool approvals to the `Principal` of the request.
 //!
 //! # MCP-protocol mode (feature `mcp`, default on)
 //!
@@ -186,7 +189,9 @@ mod agui;
 /// AG-UI interrupts for tool approvals. Implement [`InterruptStore`] over a database to
 /// let an open approval survive a restart.
 #[cfg(feature = "ag-ui")]
-pub use agui::interrupt::{AgUiInterrupts, InMemoryInterruptStore, InterruptStore, InterruptedRun};
+pub use agui::interrupt::{
+    assert_interrupt_store, AgUiInterrupts, InMemoryInterruptStore, InterruptStore, InterruptedRun,
+};
 #[cfg(feature = "ag-ui")]
 pub use agui::route::AgUiRoute;
 

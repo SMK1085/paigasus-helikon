@@ -24,7 +24,10 @@
 //! `context` is client data, so it does not become a system message. A gateway that
 //! refuses system messages of a client can thus pass `context`.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+};
 
 use axum::{
     http::StatusCode,
@@ -32,7 +35,10 @@ use axum::{
     Json,
 };
 use paigasus_helikon_core::{AgentInput, ContentPart, Item, MediaSource};
-use serde::Deserialize;
+use serde::{
+    de::{IgnoredAny, MapAccess, Visitor},
+    Deserialize, Deserializer,
+};
 use serde_json::{json, Map, Value};
 
 /// The AG-UI protocol version that this server speaks.
@@ -97,6 +103,12 @@ impl Refusal {
     }
 }
 
+impl Refusal {
+    fn no_conversation() -> Self {
+        Self::unsupported("`messages` holds no message that the agent can answer")
+    }
+}
+
 impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
         let mut body = json!({"error": self.message});
@@ -147,7 +159,63 @@ pub(crate) struct ResumeEntry {
     pub(crate) interrupt_id: String,
     pub(crate) status: ResumeStatus,
     #[serde(default)]
-    pub(crate) payload: Option<Value>,
+    pub(crate) payload: Option<Payload>,
+}
+
+/// The payload of an answer.
+///
+/// It is not a [`Value`], because a map keeps only the last of two equal keys. A proxy
+/// that reads the first one would then see a different decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Payload {
+    /// Exactly `{"approved": true}` or `{"approved": false}`.
+    Approved(bool),
+    /// All other values. They are no answer.
+    Other,
+}
+
+impl<'de> Deserialize<'de> for Payload {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        /// The entries of an object in their order, with equal keys. Not a map.
+        struct Entries(Vec<(String, Value)>);
+
+        impl<'de> Visitor<'de> for Entries {
+            type Value = Entries;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<Entries, A::Error> {
+                while let Some(entry) = map.next_entry()? {
+                    self.0.push(entry);
+                }
+                Ok(self)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Entries {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                deserializer.deserialize_map(Entries(Vec::new()))
+            }
+        }
+
+        /// `untagged` keeps the entries as they are on the wire until a variant fits.
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Wire {
+            Object(Entries),
+            Other(IgnoredAny),
+        }
+
+        Ok(match Wire::deserialize(deserializer)? {
+            Wire::Object(Entries(entries)) => match &entries[..] {
+                [(key, Value::Bool(approved))] if key == "approved" => Payload::Approved(*approved),
+                _ => Payload::Other,
+            },
+            Wire::Other(_) => Payload::Other,
+        })
+    }
 }
 
 /// Whether the person answered an interrupt or left it.
@@ -215,10 +283,54 @@ pub(crate) struct RunRequest {
     /// Each tool call id of the history. An event of the new run must not use one of
     /// them for a different call.
     pub(crate) tool_call_ids: HashSet<String>,
-    /// The conversation for the agent. Empty for a run with `resume`.
+    /// The conversation for the agent. A resumed run does not use it.
     pub(crate) input: AgentInput,
+    /// Whether `input` has something to answer. It can be `false` only with a `resume`.
+    has_conversation: bool,
     /// The answers for the open interrupts of the thread.
     pub(crate) resume: Vec<ResumeEntry>,
+    /// What the body says about the end of the conversation.
+    history: History,
+}
+
+/// The facts about `messages` that show a new user message next to a `resume`.
+#[derive(Debug, Default)]
+struct History {
+    /// The last message of the conversation is a user message.
+    ends_with_user: bool,
+    /// The tool calls with a user message after them.
+    calls_before_user: HashSet<String>,
+    /// There is a user message.
+    has_user: bool,
+    /// `context` has entries.
+    has_context: bool,
+}
+
+impl History {
+    fn of(messages: &[AgUiMessage], context: Option<&[ContextEntry]>) -> Self {
+        let mut history = Self {
+            has_context: context.is_some_and(|c| !c.is_empty()),
+            ..Self::default()
+        };
+        let mut calls = HashSet::new();
+        for message in messages {
+            match message.role.as_str() {
+                "user" => {
+                    history.has_user = true;
+                    history.ends_with_user = true;
+                    history.calls_before_user.clone_from(&calls);
+                }
+                "assistant" | "tool" => {
+                    history.ends_with_user = false;
+                    let ids = message.tool_calls.iter().flatten().map(|c| c.id.clone());
+                    calls.extend(ids);
+                }
+                // The other roles do not answer a user message.
+                _ => {}
+            }
+        }
+        history
+    }
 }
 
 impl RunRequest {
@@ -227,6 +339,47 @@ impl RunRequest {
         let input: RunAgentInput = serde_json::from_slice(body)
             .map_err(|e| Refusal::malformed(format!("invalid RunAgentInput body: {e}")))?;
         input.into_request(rules, interrupts)
+    }
+
+    /// Check a request whose `resume` answers nothing: it starts a normal run.
+    pub(crate) fn check_run(&self) -> Result<(), Refusal> {
+        if self.has_conversation {
+            Ok(())
+        } else {
+            Err(Refusal::no_conversation())
+        }
+    }
+
+    /// Check the rest of a request that continues the calls `interrupted`.
+    ///
+    /// The run uses the stored conversation. A new user message would disappear, so the
+    /// request is refused: nothing ran, and the client can send the message later.
+    pub(crate) fn check_resume<'a>(
+        &self,
+        interrupted: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), Refusal> {
+        let history = &self.history;
+        let mut known = false;
+        let mut new_message = history.ends_with_user;
+        for id in interrupted {
+            known |= self.tool_call_ids.contains(id);
+            new_message |= history.calls_before_user.contains(id);
+        }
+        if new_message {
+            return Err(Refusal::unsupported(
+                "a request with `resume` cannot have a new user message: send the message \
+                 after the resumed run",
+            ));
+        }
+        if history.has_context || (history.has_user && !known) {
+            tracing::warn!(
+                target: "paigasus::runtime_agentcore::agui",
+                has_context = history.has_context,
+                "a resumed run uses the stored conversation; `messages` and `context` of the \
+                 request are ignored"
+            );
+        }
+        Ok(())
     }
 }
 
@@ -253,17 +406,7 @@ impl RunAgentInput {
                 "`resume` is not supported: this agent has no interrupts",
             ));
         }
-        // An interrupted run ends with a tool call, so a user message at the end is new.
-        // `activity` and `reasoning` are not a part of the conversation.
-        let last = messages
-            .iter()
-            .rfind(|m| !["activity", "reasoning"].contains(&m.role.as_str()));
-        if !resume.is_empty() && last.is_some_and(|m| m.role == "user") {
-            return Err(Refusal::unsupported(
-                "a request with `resume` cannot have a new user message: send the message \
-                 after the resumed run",
-            ));
-        }
+        let history = History::of(&messages, self.context.as_deref());
         // Normal clients fill these fields, so a value must not stop the run.
         for (field, value) in [
             ("tools", self.tools.map(Value::Array)),
@@ -298,28 +441,11 @@ impl RunAgentInput {
         }
 
         let (mut items, tool_call_ids) = convert_messages(messages, rules)?;
-        if !resume.is_empty() {
-            if self.context.is_some_and(|c| !c.is_empty()) {
-                tracing::warn!(
-                    target: "paigasus::runtime_agentcore::agui",
-                    "a request with `resume` has `context`; ignored"
-                );
-            }
-            return Ok(RunRequest {
-                thread_id: self.thread_id,
-                run_id: self.run_id,
-                parent_run_id: self.parent_run_id,
-                tool_call_ids,
-                input: AgentInput::new(),
-                resume,
-            });
-        }
         // Without this check the result depends on the model: one vendor refuses a
         // request with no conversation, and a different one runs it.
-        if !items.iter().any(is_conversation) {
-            return Err(Refusal::unsupported(
-                "`messages` holds no message that the agent can answer",
-            ));
+        let has_conversation = items.iter().any(is_conversation);
+        if !has_conversation && resume.is_empty() {
+            return Err(Refusal::no_conversation());
         }
         let context: Vec<ContentPart> = self
             .context
@@ -349,7 +475,9 @@ impl RunAgentInput {
             parent_run_id: self.parent_run_id,
             tool_call_ids,
             input,
+            has_conversation,
             resume,
+            history,
         })
     }
 }
@@ -641,6 +769,7 @@ fn warn_skipped(at: &str, what: &str) {
 /// Frames are `serde_json::Value` because they flow straight into the frame budget,
 /// which works on `Value`; a typed enum would be converted right back.
 pub(crate) mod event {
+    use paigasus_helikon_core::PendingToolCall;
     use paigasus_helikon_runtime_axum::ServerError;
     use serde_json::{json, Value};
 
@@ -689,20 +818,21 @@ pub(crate) mod event {
     ///
     /// `ag-ui:tool-execution` tells the client that the server runs the tool, so the
     /// client must not make a tool result from the decision.
+    ///
+    /// `redacted` says that `call` does not show the real arguments or the real prompt.
     pub(crate) fn tool_approval(
-        id: &str,
+        call: &PendingToolCall,
         tool_call_id: &str,
-        tool: &str,
-        args: &Value,
-        prompt: &str,
+        redacted: bool,
         expires_at: &str,
     ) -> Value {
-        let message = match prompt.trim() {
+        let tool = call.tool();
+        let message = match call.prompt().trim() {
             "" => format!("Approve call to {tool}?"),
-            _ => prompt.to_owned(),
+            _ => call.prompt().to_owned(),
         };
-        json!({
-            "id": id,
+        let mut interrupt = json!({
+            "id": call.deferral_id(),
             "reason": "tool_call",
             "message": message,
             "toolCallId": tool_call_id,
@@ -714,10 +844,14 @@ pub(crate) mod event {
             "expiresAt": expires_at,
             "metadata": {
                 "tool_name": tool,
-                "tool_input": args,
+                "tool_input": call.args(),
                 "ag-ui:tool-execution": "server",
             },
-        })
+        });
+        if redacted {
+            interrupt["metadata"]["helikon:redacted"] = true.into();
+        }
+        interrupt
     }
 
     /// `RUN_ERROR`.

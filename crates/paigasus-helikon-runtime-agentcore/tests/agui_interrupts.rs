@@ -22,8 +22,8 @@ use paigasus_helikon_core::{
     ToolContext, ToolError, ToolOutput,
 };
 use paigasus_helikon_runtime_agentcore::{
-    AgUiInterrupts, AgentCoreError, AgentCoreServer, InMemoryInterruptStore, InterruptStore,
-    InterruptedRun,
+    assert_interrupt_store, AgUiInterrupts, AgentCoreError, AgentCoreServer,
+    InMemoryInterruptStore, InterruptStore, InterruptedRun,
 };
 use paigasus_helikon_runtime_axum::{
     AuthLayer, AuthRejection, ContextProvider, Principal, ServerError,
@@ -124,7 +124,9 @@ impl PermissionPolicy<()> for Ask {
     }
 }
 
-struct AskContext;
+/// The policy [`Ask`], with these texts as secrets for the redaction.
+#[derive(Default)]
+struct AskContext(Vec<String>);
 
 #[async_trait]
 impl ContextProvider<()> for AskContext {
@@ -137,7 +139,8 @@ impl ContextProvider<()> for AskContext {
         Ok(RunContext::ephemeral(())
             .with_session(session)
             .with_cancel(cancel)
-            .with_permission_policy(Arc::new(Ask)))
+            .with_permission_policy(Arc::new(Ask))
+            .with_extra_secrets(self.0.clone()))
     }
 }
 
@@ -211,23 +214,33 @@ impl Answer {
 
 impl Fixture {
     fn new(interrupts: Option<AgUiInterrupts>, answers: Vec<Vec<ModelEvent>>) -> Self {
-        let model = Arc::new(ScriptedModel {
-            answers: Mutex::new(answers.into()),
-            ..Default::default()
-        });
         let effects = Arc::new(Mutex::new(Vec::new()));
         let tool = Guarded {
             effects: Arc::clone(&effects),
             schema: json!({"type": "object"}),
         };
+        Self::with(interrupts, answers, Arc::new(tool), effects, Vec::new())
+    }
+
+    fn with(
+        interrupts: Option<AgUiInterrupts>,
+        answers: Vec<Vec<ModelEvent>>,
+        tool: Arc<dyn Tool<()>>,
+        effects: Arc<Mutex<Vec<String>>>,
+        secrets: Vec<String>,
+    ) -> Self {
+        let model = Arc::new(ScriptedModel {
+            answers: Mutex::new(answers.into()),
+            ..Default::default()
+        });
         let agent = LlmAgent::builder::<()>()
             .name("clerk")
             .shared_model(Arc::clone(&model))
-            .shared_tool(Arc::new(tool) as Arc<dyn Tool<()>>)
+            .shared_tool(tool)
             .build();
         let mut builder = AgentCoreServer::<()>::builder()
             .agent(Arc::new(agent))
-            .context_provider(Arc::new(AskContext));
+            .context_provider(Arc::new(AskContext(secrets)));
         if let Some(interrupts) = interrupts {
             builder = builder.agui_interrupts(interrupts);
         }
@@ -530,7 +543,7 @@ async fn a_second_answer_never_runs_the_tool_again() {
         for approved in [true, false] {
             f.send(resume("t1", json!([entry(id, approved)])))
                 .await
-                .assert_refused(StatusCode::CONFLICT, "UNKNOWN_INTERRUPT_ID");
+                .assert_refused(StatusCode::CONFLICT, "INTERRUPT_ALREADY_ANSWERED");
         }
         assert_eq!(f.effects().len(), effects);
     }
@@ -586,7 +599,7 @@ async fn of_resumes_at_the_same_time_only_one_runs_the_tool() {
             answer.assert_success();
             succeeded += 1;
         } else {
-            answer.assert_refused(StatusCode::CONFLICT, "UNKNOWN_INTERRUPT_ID");
+            answer.assert_refused(StatusCode::CONFLICT, "INTERRUPT_ALREADY_ANSWERED");
         }
     }
     assert_eq!(succeeded, 1);
@@ -681,7 +694,7 @@ async fn an_old_approval_does_not_answer_a_new_interrupt_with_the_same_tool_call
     );
     f.send(resume("t1", old))
         .await
-        .assert_refused(StatusCode::CONFLICT, "UNKNOWN_INTERRUPT_ID");
+        .assert_refused(StatusCode::CONFLICT, "INTERRUPT_ALREADY_ANSWERED");
     assert_eq!(f.effects(), ["first"]);
 
     let third = f
@@ -705,6 +718,10 @@ async fn a_restart_that_loses_the_interrupt_gives_an_error() {
     assert_eq!(after.model_requests(), 0);
 }
 
+fn read(text: &str) -> InterruptedRun {
+    serde_json::from_str(text).unwrap()
+}
+
 /// Keeps each run as JSON text, as a database does.
 #[derive(Default)]
 struct JsonStore(Mutex<std::collections::HashMap<String, String>>);
@@ -712,16 +729,25 @@ struct JsonStore(Mutex<std::collections::HashMap<String, String>>);
 #[async_trait]
 impl InterruptStore for JsonStore {
     async fn insert(&self, key: &str, run: InterruptedRun) -> Result<bool, AgentCoreError> {
-        let text = serde_json::to_string(&run).unwrap();
-        self.0.lock().unwrap().insert(key.to_owned(), text);
+        let mut runs = self.0.lock().unwrap();
+        let old = runs.get(key).map(|t| read(t));
+        if old.is_some_and(|old| old.is_open()) {
+            return Ok(false);
+        }
+        runs.insert(key.to_owned(), serde_json::to_string(&run).unwrap());
         Ok(true)
     }
     async fn get(&self, key: &str) -> Result<Option<InterruptedRun>, AgentCoreError> {
         let runs = self.0.lock().unwrap();
-        Ok(runs.get(key).map(|t| serde_json::from_str(t).unwrap()))
+        Ok(runs.get(key).map(|t| read(t)))
     }
-    async fn claim(&self, key: &str, _id: &str) -> Result<bool, AgentCoreError> {
-        Ok(self.0.lock().unwrap().remove(key).is_some())
+    async fn claim(&self, key: &str, id: &str) -> Result<bool, AgentCoreError> {
+        let mut runs = self.0.lock().unwrap();
+        let found = runs.get(key).is_some_and(|t| read(t).id() == id);
+        if found {
+            runs.remove(key);
+        }
+        Ok(found)
     }
 }
 
@@ -824,7 +850,7 @@ async fn on_agentcore_the_session_header_binds_the_interrupt() {
         .build();
     let app = AgentCoreServer::<()>::builder()
         .agent(Arc::new(agent))
-        .context_provider(Arc::new(AskContext))
+        .context_provider(Arc::new(AskContext::default()))
         .agui_interrupts(AgUiInterrupts::in_memory())
         .build()
         .unwrap()
@@ -960,4 +986,492 @@ async fn the_wire_form_is_the_measured_form_of_the_strands_adapter() {
         shape(second.of_type("TOOL_CALL_RESULT")[0]),
         shape(&strands["resumed_tool_call_result"])
     );
+}
+
+fn cancelled(id: &str) -> Value {
+    json!({"interruptId": id, "status": "cancelled"})
+}
+
+/// The official client refuses a new run while it knows an open interrupt. So after a
+/// lost answer, a cancellation is its only way to go on.
+#[tokio::test]
+async fn a_cancellation_of_no_open_interrupt_starts_a_normal_run() {
+    // The server lost the interrupt, or never had it.
+    let f = Fixture::in_memory(vec![]);
+    let mut body = question("t1");
+    body["resume"] = json!([cancelled("lost"), cancelled("lost-2")]);
+    f.send(body.clone()).await.assert_success();
+    assert_eq!(f.model_requests(), 1);
+    // An approval among them is not ignored.
+    body["resume"] = json!([cancelled("lost"), entry("lost-2", true)]);
+    f.send(body)
+        .await
+        .assert_refused(StatusCode::CONFLICT, "UNKNOWN_INTERRUPT_ID");
+    // Without a conversation there is nothing to run.
+    let answer = f.send(resume("t1", json!([cancelled("lost")]))).await;
+    assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(f.model_requests(), 1);
+
+    // The interrupt was answered, and the client lost the answer.
+    let f = Fixture::in_memory(vec![calls(&[("c1", "original")])]);
+    let first = f.send(question("t1")).await;
+    let id = first.interrupt_id();
+    f.send(resume("t1", json!([entry(id, true)])))
+        .await
+        .assert_success();
+    let mut body = question("t1");
+    body["resume"] = json!([cancelled(id)]);
+    f.send(body).await.assert_success();
+    assert_eq!(f.effects(), ["original"]);
+}
+
+/// The answer says that the outcome is not known. Only the caller of the interrupt that
+/// also knows its id gets it.
+#[tokio::test]
+async fn an_answered_interrupt_has_its_own_code_for_its_caller_only() {
+    let f = Fixture::in_memory(vec![calls(&[("c1", "original")])]);
+    let first = f.send_as(Some("alice"), question("t1")).await;
+    let approval = json!([entry(first.interrupt_id(), true)]);
+    f.send_as(Some("alice"), resume("t1", approval.clone()))
+        .await
+        .assert_success();
+    let again = f
+        .send_as(Some("alice"), resume("t1", approval.clone()))
+        .await;
+    again.assert_refused(StatusCode::CONFLICT, "INTERRUPT_ALREADY_ANSWERED");
+    let text = again.last()["error"].as_str().unwrap().to_owned();
+    assert!(text.contains("not known"), "{text}");
+    for (user, thread) in [(Some("bob"), "t1"), (None, "t1"), (Some("alice"), "t2")] {
+        f.send_as(user, resume(thread, approval.clone()))
+            .await
+            .assert_refused(StatusCode::CONFLICT, "UNKNOWN_INTERRUPT_ID");
+    }
+    f.send_as(Some("alice"), resume("t1", json!([entry("guess", true)])))
+        .await
+        .assert_refused(StatusCode::CONFLICT, "UNKNOWN_INTERRUPT_ID");
+    assert_eq!(f.effects(), ["original"]);
+}
+
+/// A client that lost `RUN_FINISHED` does not know the ids.
+#[tokio::test]
+async fn a_principal_gets_its_open_interrupts_again_and_no_model_runs() {
+    let f = Fixture::in_memory(vec![calls(&[("c1", "a"), ("c2", "b")])]);
+    let first = f.send_as(Some("alice"), question("t1")).await;
+    let mut body = question("t1");
+    body["runId"] = json!("run-9");
+    let again = f.send_as(Some("alice"), body).await;
+    assert_eq!(again.status, StatusCode::OK);
+    assert_eq!(again.frames.len(), 2, "{:?}", again.frames);
+    assert_eq!(again.frames[0]["type"], "RUN_STARTED");
+    assert_eq!(again.frames[0]["runId"], "run-9");
+    assert_eq!(again.last()["runId"], "run-9");
+    assert_eq!(again.interrupts(), first.interrupts());
+    assert_eq!(f.model_requests(), 1);
+
+    // A different principal has its own thread, and sees nothing.
+    f.send_as(Some("bob"), question("t1"))
+        .await
+        .assert_success();
+    let entries: Vec<Value> = again
+        .interrupts()
+        .iter()
+        .map(|i| entry(i["id"].as_str().unwrap(), true))
+        .collect();
+    f.send_as(Some("alice"), resume("t1", json!(entries)))
+        .await
+        .assert_success();
+    assert_eq!(f.effects(), ["a", "b"]);
+
+    // With no principal, the id is the only secret, so the server does not repeat it.
+    let f = Fixture::in_memory(vec![calls(&[("c1", "a")])]);
+    let first = f.send(question("t1")).await;
+    let again = f.send(question("t1")).await;
+    again.assert_refused(StatusCode::CONFLICT, "PENDING_INTERRUPTS");
+    assert!(!again.last().to_string().contains(first.interrupt_id()));
+}
+
+/// Two equal keys: a proxy that reads the first one and a server that reads the last one
+/// would see different decisions.
+#[tokio::test]
+async fn a_payload_with_two_equal_keys_is_no_answer() {
+    let f = Fixture::in_memory(vec![calls(&[("c1", "original")])]);
+    let first = f.send(question("t1")).await;
+    let id = first.interrupt_id();
+    for payload in [
+        r#"{"approved":false,"approved":true}"#,
+        r#"{"approved":true,"approved":true}"#,
+        r#"{"approved":false,"\u0061pproved":true}"#,
+    ] {
+        let body = resume("t1", json!([entry(id, true)]))
+            .to_string()
+            .replace(r#"{"approved":true}"#, payload);
+        assert!(body.contains(payload));
+        let request = Request::post("/ag-ui").body(Body::from(body)).unwrap();
+        let response = f.app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    assert!(f.effects().is_empty());
+}
+
+/// The new message must not disappear, also when other messages follow it.
+#[tokio::test]
+async fn a_new_user_message_next_to_a_resume_is_refused() {
+    let f = Fixture::in_memory(vec![calls(&[("c1", "original")])]);
+    let first = f.send(question("t1")).await;
+    let call = json!({"id": "m2", "role": "assistant", "toolCalls": [{
+        "id": "c1", "type": "function",
+        "function": {"name": "guarded", "arguments": "{}"},
+    }]});
+    let user = |id: &str| json!({"id": id, "role": "user", "content": "something new"});
+    let mut body = resume("t1", json!([entry(first.interrupt_id(), true)]));
+    for messages in [
+        json!([user("m1"), call, user("m3")]),
+        json!([user("m1"), call, user("m3"), {"id": "m4", "role": "assistant", "content": "ok"}]),
+        json!([user("m1"), call, user("m3"), {"id": "m4", "role": "system", "content": "x"}]),
+        json!([user("m1"), call, user("m3"), {"id": "m4", "role": "reasoning", "content": "x"}]),
+    ] {
+        body["messages"] = messages;
+        let answer = f.send(body.clone()).await;
+        assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    assert!(f.effects().is_empty());
+    body["messages"] = json!([user("m1"), call]);
+    f.send(body).await.assert_success();
+}
+
+/// A text column that compares with no case finds the run of a different principal.
+struct NoCase(InMemoryInterruptStore);
+
+#[async_trait]
+impl InterruptStore for NoCase {
+    async fn insert(&self, key: &str, run: InterruptedRun) -> Result<bool, AgentCoreError> {
+        self.0.insert(&key.to_lowercase(), run).await
+    }
+    async fn get(&self, key: &str) -> Result<Option<InterruptedRun>, AgentCoreError> {
+        self.0.get(&key.to_lowercase()).await
+    }
+    async fn claim(&self, key: &str, id: &str) -> Result<bool, AgentCoreError> {
+        self.0.claim(&key.to_lowercase(), id).await
+    }
+}
+
+#[tokio::test]
+async fn a_store_that_finds_the_wrong_key_does_not_let_a_different_principal_approve() {
+    let store = NoCase(InMemoryInterruptStore::new(8));
+    let f = Fixture::new(
+        Some(AgUiInterrupts::new(Arc::new(store))),
+        vec![calls(&[("c1", "original")])],
+    );
+    let first = f.send_as(Some("Alice"), question("t1")).await;
+    let approval = json!([entry(first.interrupt_id(), true)]);
+    f.send_as(Some("alice"), resume("t1", approval.clone()))
+        .await
+        .assert_refused(StatusCode::CONFLICT, "UNKNOWN_INTERRUPT_ID");
+    assert!(f.effects().is_empty());
+    f.send_as(Some("Alice"), resume("t1", approval))
+        .await
+        .assert_success();
+}
+
+/// A caller that floods the store must not remove the approvals of others.
+#[tokio::test]
+async fn a_flood_of_one_principal_does_not_remove_the_interrupts_of_another() {
+    let mut answers = vec![calls(&[("c1", "original")])];
+    answers.extend((0..40).map(|_| calls(&[("c1", "flood")])));
+    let store = InMemoryInterruptStore::new(16);
+    let f = Fixture::new(Some(AgUiInterrupts::new(Arc::new(store))), answers);
+    let first = f.send_as(Some("alice"), question("t1")).await;
+    for i in 0..20 {
+        let thread = format!("m{i}");
+        f.send_as(Some("mallory"), question(&thread)).await;
+        f.send(question(&thread)).await;
+    }
+    f.send_as(
+        Some("alice"),
+        resume("t1", json!([entry(first.interrupt_id(), true)])),
+    )
+    .await
+    .assert_success();
+    assert_eq!(f.effects(), ["original"]);
+}
+
+/// Stops in `claim` after it removed the run, until the test lets it go on.
+struct SlowClaim {
+    inner: InMemoryInterruptStore,
+    claimed: tokio::sync::Notify,
+    go_on: tokio::sync::Notify,
+}
+
+#[async_trait]
+impl InterruptStore for SlowClaim {
+    async fn insert(&self, key: &str, run: InterruptedRun) -> Result<bool, AgentCoreError> {
+        self.inner.insert(key, run).await
+    }
+    async fn get(&self, key: &str) -> Result<Option<InterruptedRun>, AgentCoreError> {
+        self.inner.get(key).await
+    }
+    async fn claim(&self, key: &str, id: &str) -> Result<bool, AgentCoreError> {
+        let claimed = self.inner.claim(key, id).await;
+        self.claimed.notify_one();
+        self.go_on.notified().await;
+        claimed
+    }
+}
+
+/// The server accepted the approval, so the call runs, also when the client is gone.
+#[tokio::test]
+async fn a_disconnect_during_the_claim_does_not_lose_the_approval() {
+    let store = Arc::new(SlowClaim {
+        inner: InMemoryInterruptStore::new(8),
+        claimed: Default::default(),
+        go_on: Default::default(),
+    });
+    let f = Arc::new(Fixture::new(
+        Some(AgUiInterrupts::new(
+            Arc::clone(&store) as Arc<dyn InterruptStore>
+        )),
+        vec![calls(&[("c1", "original")])],
+    ));
+    let first = f.send(question("t1")).await;
+    let body = resume("t1", json!([entry(first.interrupt_id(), true)]));
+    let client = {
+        let f = Arc::clone(&f);
+        tokio::spawn(async move { f.send(body).await })
+    };
+    store.claimed.notified().await;
+    client.abort();
+    assert!(client.await.is_err());
+    store.go_on.notify_one();
+    for _ in 0..200 {
+        if !f.effects().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(f.effects(), ["original"]);
+    // The run stops after the approved call: nobody reads an answer of the model.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(f.model_requests(), 1);
+}
+
+/// Waits in the middle of its work, until the test lets it go on.
+struct SlowTool {
+    log: Arc<Mutex<Vec<String>>>,
+    started: Arc<tokio::sync::Notify>,
+    go_on: Arc<tokio::sync::Notify>,
+    schema: Value,
+}
+
+#[async_trait]
+impl Tool<()> for SlowTool {
+    fn name(&self) -> &str {
+        "guarded"
+    }
+    fn description(&self) -> &str {
+        "Slow."
+    }
+    fn schema(&self) -> &Value {
+        &self.schema
+    }
+    async fn invoke(&self, _ctx: &ToolContext<()>, _args: Value) -> Result<ToolOutput, ToolError> {
+        self.log.lock().unwrap().push("start".to_owned());
+        self.started.notify_one();
+        self.go_on.notified().await;
+        self.log.lock().unwrap().push("end".to_owned());
+        Ok(ToolOutput::new(json!("slow done")))
+    }
+}
+
+/// The approval is used up, so a disconnect does not cut the tool in the middle.
+#[tokio::test]
+async fn a_disconnect_in_an_approved_tool_lets_the_tool_finish() {
+    let effects = Arc::new(Mutex::new(Vec::new()));
+    let (started, go_on) = (Arc::default(), Arc::default());
+    let tool = SlowTool {
+        log: Arc::clone(&effects),
+        started: Arc::clone(&started),
+        go_on: Arc::clone(&go_on),
+        schema: json!({"type": "object"}),
+    };
+    let f = Arc::new(Fixture::with(
+        Some(AgUiInterrupts::in_memory()),
+        vec![calls(&[("c1", "original")])],
+        Arc::new(tool),
+        effects,
+        Vec::new(),
+    ));
+    let first = f.send(question("t1")).await;
+    let body = resume("t1", json!([entry(first.interrupt_id(), true)]));
+    let client = {
+        let (f, body) = (Arc::clone(&f), body.clone());
+        tokio::spawn(async move { f.send(body).await })
+    };
+    started.notified().await;
+    client.abort();
+    assert!(client.await.is_err());
+    f.send(body)
+        .await
+        .assert_refused(StatusCode::CONFLICT, "INTERRUPT_ALREADY_ANSWERED");
+    go_on.notify_one();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(f.effects(), ["start", "end"]);
+    assert_eq!(f.model_requests(), 1);
+}
+
+/// The person must see that the shown arguments are not the real ones.
+#[tokio::test]
+async fn an_interrupt_says_that_redaction_changed_it() {
+    for (secret, redacted) in [
+        ("hunter2-secret", Value::Bool(true)),
+        ("unused-secret", Value::Null),
+    ] {
+        let effects = Arc::new(Mutex::new(Vec::new()));
+        let tool = Guarded {
+            effects: Arc::clone(&effects),
+            schema: json!({"type": "object"}),
+        };
+        let f = Fixture::with(
+            Some(AgUiInterrupts::in_memory()),
+            vec![calls(&[("c1", "pay hunter2-secret")])],
+            Arc::new(tool),
+            effects,
+            vec![secret.to_owned()],
+        );
+        let first = f.send(question("t1")).await;
+        let metadata = &first.interrupts()[0]["metadata"];
+        assert_eq!(metadata["helikon:redacted"], redacted);
+        let shown = metadata["tool_input"]["target"].as_str().unwrap();
+        assert_eq!(shown.contains("hunter2-secret"), redacted.is_null());
+        f.send(resume("t1", json!([entry(first.interrupt_id(), true)])))
+            .await
+            .assert_success();
+        assert_eq!(f.effects(), ["pay hunter2-secret"]);
+    }
+}
+
+#[tokio::test]
+async fn a_run_that_is_too_large_is_an_error_and_no_interrupt() {
+    let interrupts = AgUiInterrupts::in_memory().max_run_bytes(3000);
+    let f = Fixture::new(
+        Some(interrupts),
+        vec![calls(&[("c1", "a")]), calls(&[("c1", "b")])],
+    );
+    f.send(question("small")).await.interrupts();
+    let mut body = question("t1");
+    body["messages"][0]["content"] = json!("x".repeat(3000));
+    let answer = f.send(body).await;
+    answer.assert_one_end();
+    assert_eq!(answer.last()["type"], "RUN_ERROR");
+    assert_eq!(answer.last()["code"], "INTERRUPT_RESUME_ERROR");
+    // The thread is free.
+    f.send(question("t1")).await.assert_success();
+    assert!(f.effects().is_empty());
+}
+
+#[tokio::test]
+async fn the_json_store_keeps_the_promises() {
+    assert_interrupt_store(Arc::new(JsonStore::default())).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "keys are equal only if all bytes are equal")]
+async fn the_conformance_test_finds_a_store_that_ignores_the_case() {
+    let store = NoCase(InMemoryInterruptStore::new(64));
+    assert_interrupt_store(Arc::new(store)).await;
+}
+
+/// With this store, a slow approval runs its tool again after a new interrupt.
+struct NoId(InMemoryInterruptStore);
+
+#[async_trait]
+impl InterruptStore for NoId {
+    async fn insert(&self, key: &str, run: InterruptedRun) -> Result<bool, AgentCoreError> {
+        self.0.insert(key, run).await
+    }
+    async fn get(&self, key: &str) -> Result<Option<InterruptedRun>, AgentCoreError> {
+        self.0.get(key).await
+    }
+    async fn claim(&self, key: &str, _id: &str) -> Result<bool, AgentCoreError> {
+        match self.0.get(key).await? {
+            Some(run) => self.0.claim(key, run.id()).await,
+            None => Ok(false),
+        }
+    }
+}
+
+#[tokio::test]
+#[should_panic(expected = "`claim` compares the id")]
+async fn the_conformance_test_finds_a_store_that_ignores_the_id() {
+    assert_interrupt_store(Arc::new(NoId(InMemoryInterruptStore::new(64)))).await;
+}
+
+/// Collects the log text.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The subscriber is global: a scoped one can miss lines when other tests run at the same
+/// time. So the test finds its lines by their ids.
+#[tokio::test]
+async fn each_decision_has_one_log_line_without_arguments() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .finish();
+    tracing::subscriber::set_global_default(subscriber).unwrap();
+
+    let f = Fixture::in_memory(vec![
+        calls(&[("c1", "secret-target"), ("c2", "secret-target")]),
+        done(),
+        calls(&[("c1", "secret-target")]),
+        calls(&[("c1", "secret-target")]),
+    ]);
+    let first = f.send_as(Some("alice"), question("t1")).await;
+    let ids: Vec<&str> = first
+        .interrupts()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    f.send_as(
+        Some("alice"),
+        resume("t1", json!([entry(ids[0], true), entry(ids[1], false)])),
+    )
+    .await
+    .assert_success();
+    // Two requests with no principal give one warning.
+    f.send(question("log-1")).await;
+    f.send(question("log-2")).await;
+
+    let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let decisions: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("a tool call was decided"))
+        .filter(|l| ids.iter().any(|id| l.contains(id)))
+        .collect();
+    assert_eq!(decisions.len(), 2, "{text}");
+    for (line, id, approved) in [
+        (decisions[0], ids[0], "approved=true"),
+        (decisions[1], ids[1], "approved=false"),
+    ] {
+        assert!(line.contains("alice") && line.contains("guarded"), "{line}");
+        assert!(line.contains(id) && line.contains(approved), "{line}");
+        assert!(!line.contains("secret-target"), "{line}");
+    }
+    let warnings: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("a request has no `Principal`") && l.contains("log-"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("log-1"));
 }

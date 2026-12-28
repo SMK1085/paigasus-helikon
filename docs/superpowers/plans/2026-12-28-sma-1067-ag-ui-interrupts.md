@@ -14,6 +14,8 @@
 - The interrupt id is the random deferral id of core. It is not made from the tool call id, because models repeat those.
 - A resume uses only the stored log. The server does not read the `messages` of the client for it.
 - A refused resume is an HTTP error with a `code`, and the interrupt stays open. The codes are those of the Strands adapter.
+- After the security review: a small record stays after an answer (`INTERRUPT_ALREADY_ANSWERED`). A cancellation of no open interrupt starts a normal run. A principal gets its open interrupts again. The stored run has its key, and the server compares it. The store has limits in bytes and for each principal.
+- The claim and the run are in one detached task. A disconnect stops a resumed run only after its answered calls.
 - After the keep time, an approval is refused. A denial still works, and a run with no `resume` drops the interrupt.
 - `/ws` has no interrupts. `helikon.approval` stays, for clients that read it.
 

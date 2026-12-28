@@ -97,7 +97,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use paigasus_helikon_core::{AgentEvent, ContentPart, Item, PendingToolCall};
+use paigasus_helikon_core::{AgentEvent, ContentPart, Item};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -287,27 +287,10 @@ impl EventMapper {
         &self.used_ids
     }
 
-    /// The last frames of a run that waits for a decision about `calls`.
-    pub(crate) fn interrupted(
-        &mut self,
-        calls: &[PendingToolCall],
-        expires_at: &str,
-    ) -> Vec<Value> {
+    /// The last frames of a run that waits for a decision about `interrupts`.
+    pub(crate) fn interrupted(&mut self, interrupts: Vec<Value>) -> Vec<Value> {
         let mut out = Vec::new();
         self.close_all(&mut out);
-        let interrupts = calls
-            .iter()
-            .map(|call| {
-                event::tool_approval(
-                    call.deferral_id(),
-                    &self.agui_id_of(call.call_id()),
-                    call.tool(),
-                    call.args(),
-                    call.prompt(),
-                    expires_at,
-                )
-            })
-            .collect();
         self.ended = true;
         out.push(event::run_interrupted(
             &self.thread_id,
@@ -3167,17 +3150,16 @@ mod tests {
         frames.extend(frames_of(&[AgentEvent::RunFailed {
             error: "boom".to_owned(),
         }]));
-        frames.extend(mapper().interrupted(
-            &[PendingToolCall::new(
-                "i1",
-                "c1",
-                "pay",
-                serde_json::json!({"amount": 5}),
-                "",
-                vec!["root".to_owned()],
-            )],
-            "2026-12-28T00:00:00Z",
-        ));
+        let call = paigasus_helikon_core::PendingToolCall::new(
+            "i1",
+            "c1",
+            "pay",
+            serde_json::json!({"amount": 5}),
+            "",
+            vec!["root".to_owned()],
+        );
+        let interrupt = event::tool_approval(&call, "c1", true, "2026-12-28T00:00:00Z");
+        frames.extend(mapper().interrupted(vec![interrupt]));
         frames.push(event::run_started("t1", "r1", Some("r0")));
         for frame in &frames {
             assert!(
@@ -3280,7 +3262,7 @@ mod tests {
         }
 
         let mut m = mapper();
-        m.interrupted(&[], "2026-12-28T00:00:00Z");
+        m.interrupted(Vec::new());
         assert!(m.finish().is_empty());
     }
 
