@@ -48,8 +48,12 @@ same, so a person can correct one copy and forget the other copy.
 - Exit 0: the bodies are the same. Exit 1: the bodies differ, a file is missing
   or cannot be read, or a body has no `fn poll_ready_now`. The last rule
   prevents a pass on two empty files.
-- If a person moves or removes a copy, the check fails. The error tells the
-  person to update or remove the check.
+- Each failure has its own error:
+  - The bodies differ: copy the change to the other crate.
+  - A file is missing or cannot be read: if you moved or removed a copy, update
+    or remove this check.
+  - `fn poll_ready_now` is not found: if you renamed the function, update this
+    script.
 - `READY_NOW_SYNC_ROOT` sets a different root. The self-test uses it.
 - The script runs with bash 3.2 (macOS) and with the bash of the CI runner.
 
@@ -57,7 +61,9 @@ same, so a person can correct one copy and forget the other copy.
 
 It builds the fixture files in a temporary directory. It needs no cargo, no git
 and no network. For each failure case it also checks a part of the message, so
-that a failure for a different reason does not pass. The cases are:
+that a failure for a different reason does not pass. It uses the `expect` form
+of `scripts/check-msrv-sync-selftest.sh`, which rejects a failure case that has
+no text. The cases are:
 
 | Case | Exit |
 |---|---|
@@ -83,6 +89,8 @@ that a failure for a different reason does not pass. The cases are:
 
 - Run the self-test and the check. Both exit 0.
 - Change one line in one real copy. The check exits 1. Restore the line.
-- Run `npx markdownlint-cli2` with explicit paths, because the config excludes
-  files below `.claude/`. Run `bash scripts/check-cargo-profile-env-sync.sh`,
+- Run `npx markdownlint-cli2` with the explicit paths `CLAUDE.md`,
+  `CONTRIBUTING.md` and `docs/runbooks/ci-architecture.md`, because the config
+  excludes files below `.claude/`. The output must say that it linted 3 files.
+- Run `bash scripts/check-cargo-profile-env-sync.sh`,
   because it reads `ci.yml`.
