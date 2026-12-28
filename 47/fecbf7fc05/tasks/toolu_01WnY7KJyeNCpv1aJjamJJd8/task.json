@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01WnY7KJyeNCpv1aJjamJJd8",
+  "agent_id": "a59d5a1df06387649",
+  "subagent_type": "general-purpose",
+  "task_description": "Final whole-branch review for SMA-1035",
+  "token_usage": {
+    "input_tokens": 26,
+    "cache_creation_tokens": 192969,
+    "cache_read_tokens": 1769835,
+    "output_tokens": 24771,
+    "api_call_count": 13
+  },
+  "started_at": "2026-12-28T14:47:28.230472+01:00",
+  "completed_at": "2026-12-28T14:59:32.61116+01:00"
+}
