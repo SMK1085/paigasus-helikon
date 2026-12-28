@@ -12,6 +12,9 @@
 //!   [`paigasus_helikon_core::Agent`] and serves it as a single MCP tool
 //!   over stdio or streamable HTTP.
 //!
+//! To send a value of one run in the `_meta` of a tool call, use
+//! `McpServerHandle::tools_with_meta`.
+//!
 //! SSE transports are not supported: rmcp removed them in 0.11.0 and the
 //! 2025-03-26 MCP spec revision deprecated HTTP+SSE in favor of streamable
 //! HTTP.

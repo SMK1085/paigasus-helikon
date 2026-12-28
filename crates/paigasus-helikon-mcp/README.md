@@ -46,6 +46,21 @@ let tools = fs.tools::<()>(); // pass to LlmAgent::builder().tools(...)
 
 A duplicate tool name across registered sources fails the build with `ToolSourceError::DuplicateName`.
 
+## A value for each call
+
+All runs share one connection, and its HTTP headers are fixed. To send a value that belongs to one run (such as a delegation token) in the `_meta` of each `tools/call`, use `tools_with_meta`:
+
+```rust
+let tools = server.tools_with_meta::<RunData, _>(|ctx| {
+    let token = ctx.user_ctx().delegation.clone()?;
+    let mut meta = serde_json::Map::new();
+    meta.insert("io.paigasus/delegation".to_owned(), token.into());
+    Some(meta)
+});
+```
+
+Do not log the value. At `TRACE` level, `rmcp` writes each request (with `_meta`) to the log, so keep `rmcp` at `debug` or higher. See the [guide](https://smk1085.github.io/paigasus-helikon/concepts/mcp-integration.html).
+
 ## Links
 
 - [API reference (docs.rs)](https://docs.rs/paigasus-helikon-mcp)
