@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- SMA-957 end a `completed` response with `FinishReason::Length` when a tool call item ends with status `incomplete` or `in_progress`, so the loop runs no tool call of that turn.
+
+### Upgrade notes
+
+- SMA-957: a `response.completed` turn with status `completed` and a tool call whose item ends `incomplete` or `in_progress` now gives `Finish(Length)`. Before, it gave `ToolCalls` or `Stop`.
+- SMA-957: such a call now always gives a `ToolCallDelta`. Before, a call that streamed no arguments was dropped, and the run could end as a success. The arguments can be cut JSON. This is also true for a `response.completed` turn with any other response status. Its finish reason does not change.
+- SMA-957: such a turn now fails with `AgentError::ToolCallsNotRun`, also when the other calls of the turn are complete, and also when the arguments do not parse. On the Temporal runtime it fails with `AgentError::Other` and the same text, when the arguments parse. An agent with `ToolChoice::None` or with no tools now gets `ToolCallsNotRun` for such a turn, not `ToolCallsForbidden` or `ToolCallsWithoutTools`. A finalizing turn for an output type is different. If its tool call arguments parse, the loop can send one repair turn, and the run can complete. A tool call on the repair turn fails the run with `AgentError::InvalidStructuredOutput`, if its arguments parse. See "agent-loop" in the book.
+- SMA-957: an OpenAI-compatible server (`base_url`) that sends only a status other than `completed` when an item ends now fails each turn that has a tool call.
+- SMA-957: the status is on the WARN target `paigasus::openai::responses`.
+
 ## [0.6.17](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.16...paigasus-helikon-providers-openai-v0.6.17) - 2026-12-26
 
 ### Other

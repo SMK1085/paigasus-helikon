@@ -219,8 +219,9 @@ fn entry_of(item: &Value) -> Entry {
         Some("reasoning") => reasoning_entry(item),
         Some("message") => message_entry(item),
         Some("function_call") => match RawCall::deserialize(item) {
-            // The arguments of such a call can be cut off, and core does not
-            // get the call.
+            // The arguments of such a call can be cut off, so the entry is
+            // `Other`. A later `completed` entry can clear the cut. Then the
+            // call runs, and the layout keeps `Other`.
             Ok(call) if !matches!(call.status.as_deref(), None | Some("completed")) => {
                 Some(Entry::Other)
             }
