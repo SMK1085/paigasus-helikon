@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The `BashTool` deny list now reads the commands of `$(…)`, backticks, `<(…)` and `>(…)` at each position. So a deny entry for `rm` refuses `echo "$(rm x)"` and `X=$(rm x)`.
+
+### Upgrade notes
+
+- A deny list now refuses more lines, such as `X=$(git rev-parse HEAD)` with a deny list of `git`.
+- The allow list permits and refuses the same lines as before. The reason of a refused line can change: for `echo $(touch c)` and the list `echo`, it names `touch` now.
+
 ## [0.6.8](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-tools-v0.6.7...paigasus-helikon-tools-v0.6.8) - 2026-12-26
 
 ### Fixed

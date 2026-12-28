@@ -2,6 +2,10 @@
 //! to match Bash sub-commands. Models Claude Code's pragmatic Bash matcher —
 //! not a full POSIX shell grammar. See the crate's permissions concept page for
 //! the enumerated coverage and known bypasses.
+//!
+//! The deny rules and the guards also read the commands of each `$(…)`,
+//! backtick, `<(…)` and `>(…)` that a shell runs, at each position. The allow
+//! check does not use this reading.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
