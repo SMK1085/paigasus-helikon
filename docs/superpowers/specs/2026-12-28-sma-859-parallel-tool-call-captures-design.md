@@ -95,7 +95,7 @@ Added: nothing. Changed: nothing.
 5. The argument text has a space after the colon (`{"city": "Berlin"}`) in each
    capture except the OpenAI Chat single call.
 
-**What the captures add.** Each stream has two calls to the same tool with
+**What the captures add.** Each parallel stream has two calls to the same tool with
 different ids and arguments. So a translator that mixes the arguments, omits the
 name of a call, or emits a Responses call twice fails the suite.
 
