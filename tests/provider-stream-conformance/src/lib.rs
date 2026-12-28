@@ -2048,8 +2048,8 @@ mod tests {
         "the Chat Completions wire carries no reasoning text",
     );
 
-    /// The pinned uncaptured pair every subject but `bedrock`, `gemini` and
-    /// `litellm` has for the parallel scenario.
+    /// An uncaptured pair for the parallel scenario. A test pins it to show
+    /// that a stale row fails.
     const PARALLEL_UNCAPTURED: (Scenario, &str) = (
         Scenario::ParallelToolCallCleanStop,
         "no captured parallel tool-call stream",
@@ -2093,7 +2093,7 @@ mod tests {
                         CHAT_REASONING_DECLINE,
                         ON_ITEM_CHAT_DECLINE,
                     ],
-                    &[PARALLEL_UNCAPTURED],
+                    &[],
                 ),
                 "anthropic" => (
                     &[(
@@ -2698,13 +2698,10 @@ mod tests {
     async fn an_uncaptured_outcome_for_a_declined_pair_fails() {
         let subject = Subject {
             declines: &[CHAT_REASONING_DECLINE, ON_ITEM_CHAT_DECLINE],
-            uncaptured: &[
-                (
-                    Scenario::ThinkingToolCallCleanStop,
-                    "the scenario serves an anthropic thinking block",
-                ),
-                PARALLEL_UNCAPTURED,
-            ],
+            uncaptured: &[(
+                Scenario::ThinkingToolCallCleanStop,
+                "the scenario serves an anthropic thinking block",
+            )],
             ..Subject::conforming("openai/chat")
         };
         assert_conforms(&subject).await;

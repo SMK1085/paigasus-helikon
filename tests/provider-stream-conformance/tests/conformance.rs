@@ -1888,9 +1888,19 @@ mod bedrock {
 ///
 /// Every envelope shape below is transcribed from a committed fixture in this
 /// workspace, cited on the helper that builds it. Each source is either a
-/// capture through a LiteLLM proxy, a hand-authored file, or the recorded
-/// `api.openai.com` Chat Completions stream for the zero-argument call
-/// (SMA-860, `fixtures/openai_chat/zero_arg_tool_call.raw`).
+/// capture through a LiteLLM proxy or a hand-authored file.
+///
+/// Three scripts do not use hand-built frames. Each one sends a recorded
+/// `api.openai.com` Chat Completions stream byte for byte:
+///
+/// - `ToolCallCleanStop`: `fixtures/openai_chat/single_tool_call.raw`
+///   (SMA-859).
+/// - `ParallelToolCallCleanStop`:
+///   `fixtures/openai_chat/parallel_tool_calls.raw` (SMA-859).
+/// - `ZeroArgToolCallCleanStop`:
+///   `fixtures/openai_chat/zero_arg_tool_call.raw` (SMA-860).
+///
+/// The sources of the hand-built frames are:
 ///
 /// - `crates/paigasus-helikon-providers-openai/tests/fixtures/chat_text_usage_trailing.txt`
 ///   — CAPTURED with named reconstructed parts, through a LiteLLM proxy with
@@ -1899,14 +1909,10 @@ mod bedrock {
 /// - `crates/paigasus-helikon-providers-openai/tests/chat_wire.rs`'s
 ///   `happy_path_text_completion` fixture body — HAND-AUTHORED. It is the
 ///   source of the explicit `"finish_reason":null` that [`text_delta`] sends
-///   on each content delta. The recorded `api.openai.com` capture
-///   (SMA-860) sends that key on its tool-call chunks. It has no text
-///   content delta. The LiteLLM captures omit it. The null is exactly the shape
+///   on each content delta. The recorded `api.openai.com` captures send
+///   that key on their tool-call chunks. They have no text content delta.
+///   The LiteLLM captures omit it. The null is exactly the shape
 ///   [`OpenAiChat::encodes_stop_reason`]'s marker must not match.
-/// - `crates/paigasus-helikon-providers-openai/tests/fixtures/chat_parallel_tool_calls.txt`
-///   — HAND-AUTHORED (SMA-316, PR #30). The tool-call envelope: `id`/`name`
-///   arriving with empty `arguments`, followed by args-only continuations
-///   with no `name` key.
 /// - `crates/paigasus-helikon-providers-litellm/tests/fixtures/tool_call_stream_fragmented_name.txt`
 ///   — CAPTURED from LiteLLM 1.98.0 over a hand-written fake upstream
 ///   (SMA-547, PR #204). Only the LiteLLM serialization is captured; the ids,
@@ -1952,12 +1958,11 @@ mod bedrock {
 ///
 /// # SMA-566's alias regression coverage lives in the crate's own unit tests
 ///
-/// Every tool-call delta this module scripts carries an explicit `"index":0`,
-/// and no delta ever introduces a second `id` — the continuation frames
-/// (`tool_call_name_fragment`, `tool_call_args`) omit the key entirely. Only
-/// one index value is ever in play, so the two-index-one-id shape that
-/// `ChatTranslator::canonicalize` exists to merge never arises from these
-/// bytes, and assertion 7 passes here without exercising it. Under
+/// The hand-built tool-call frames carry `"index":0` and one `id`. The
+/// parallel capture uses index 0 and index 1, and each index has its own
+/// `id`. No script gives one `id` to two indexes, so the two-index-one-id
+/// shape that `ChatTranslator::canonicalize` exists to merge never arises
+/// from these bytes, and assertion 7 passes here without exercising it. Under
 /// this suite's fixture-provenance rule the shape has no capture anywhere in
 /// the repo and must not be invented, so it is not registered as a scenario —
 /// exactly as `litellm` records for its own `canonicalize`.
@@ -1973,20 +1978,20 @@ mod openai_chat {
     use super::*;
     use paigasus_helikon_providers_openai::OpenAiModel;
 
-    /// `id` on every scripted chunk. Not claimed to match any real OpenAI id
+    /// `id` on every hand-built chunk. Not claimed to match any real OpenAI id
     /// format — nothing under test inspects it — fixed purely so failure
     /// output is stable and greppable.
     const RESPONSE_ID: &str = "chatcmpl-conformance";
 
-    /// `model` on every scripted chunk, and the model id `build_model_against`
+    /// `model` on every hand-built chunk, and the model id `build_model_against`
     /// requests. Matches the identifier the task brief specifies.
     const MODEL_ID: &str = "gpt-4o-mini";
 
-    /// The tool name every tool-call fixture declares.
+    /// The tool name of each `get_weather` script.
     const TOOL_NAME: &str = "get_weather";
 
-    /// `id` for the single tool call in the tool fixtures. Fixed for the same
-    /// reason as [`RESPONSE_ID`].
+    /// `id` for the tool call in the `FragmentedToolName` frames. Fixed for
+    /// the same reason as [`RESPONSE_ID`].
     const TOOL_CALL_ID: &str = "call_conformance_0";
 
     /// The substring that appears in a Chat Completions chunk if and only if
@@ -2015,10 +2020,9 @@ mod openai_chat {
     /// `choices[].delta.content`) matches the content-delta chunks in
     /// `chat_text_usage_trailing.txt`. The explicit `"finish_reason":null`
     /// comes from `tests/chat_wire.rs`'s `happy_path_text_completion` body,
-    /// which is HAND-AUTHORED. The recorded `api.openai.com` capture
-    /// (SMA-860) sends this key on its tool-call chunks. It has no text
-    /// content delta. `chat_text_usage_trailing.txt` and the LiteLLM
-    /// captures omit it.
+    /// which is HAND-AUTHORED. The recorded `api.openai.com` captures send
+    /// this key on their tool-call chunks. They have no text content delta.
+    /// `chat_text_usage_trailing.txt` and the LiteLLM captures omit it.
     /// The null stays on purpose. It is the frame
     /// `scan_finds_only_a_populated_finish_reason` uses to prove the marker
     /// does not fire on a null value.
@@ -2130,8 +2134,7 @@ mod openai_chat {
     }
 
     /// An args-only continuation: no `id`, no `name` key at all. Matches
-    /// `tool_call_stream_fragmented_name.txt`'s third tool-call line and
-    /// `chat_parallel_tool_calls.txt`'s argument-continuation lines.
+    /// `tool_call_stream_fragmented_name.txt`'s third tool-call line.
     fn tool_call_args(args_frag: &str) -> Vec<u8> {
         frame(json!({
             "id": RESPONSE_ID,
@@ -2177,11 +2180,37 @@ mod openai_chat {
         format!("data: {payload}\n\n").into_bytes()
     }
 
+    /// The capture of one tool call, which `ToolCallCleanStop` serves.
+    const SINGLE_RAW: &[u8] = include_bytes!("../fixtures/openai_chat/single_tool_call.raw");
+
+    /// The one call of [`SINGLE_RAW`]. The arguments have no space after the
+    /// colon.
+    const SINGLE_CALLS: &[ExpectedCall] = &[ExpectedCall {
+        name: TOOL_NAME,
+        args: "{\"city\":\"Berlin\"}",
+    }];
+
+    /// The capture of two tool calls, which `ParallelToolCallCleanStop`
+    /// serves.
+    const PARALLEL_RAW: &[u8] = include_bytes!("../fixtures/openai_chat/parallel_tool_calls.raw");
+
+    /// The two calls of [`PARALLEL_RAW`], in wire order.
+    const PARALLEL_CALLS: &[ExpectedCall] = &[
+        ExpectedCall {
+            name: TOOL_NAME,
+            args: "{\"city\": \"Berlin\"}",
+        },
+        ExpectedCall {
+            name: TOOL_NAME,
+            args: "{\"city\": \"Paris\"}",
+        },
+    ];
+
     /// The scripted response for one scenario.
     ///
     /// Returns `None` for `ThinkingToolCallCleanStop`, which this subject
-    /// declines, like `bedrock::script`, and for the scenarios that it has no
-    /// capture for (uncaptured).
+    /// declines, like `bedrock::script`, and for `CancelOnItem` and
+    /// `ReasoningCleanStop`, which it also declines.
     fn script(scenario: Scenario) -> Option<Script> {
         // The two-delta opening every text scenario shares. The content is
         // arbitrary (as in `bedrock::opening`); the envelope is what is
@@ -2277,26 +2306,18 @@ mod openai_chat {
                 ];
                 (chunks, None, Ending::Clean)
             }
-            // A whole tool call: the name arrives with the first delta
-            // (empty args), the arguments arrive on the next delta (so
-            // exactly one emitted `ToolCallDelta` carries the name), then a
-            // tool_calls stop reason and the usage-bearing trailing chunk.
-            Scenario::ToolCallCleanStop => {
-                let chunks = vec![
-                    tool_call_start(TOOL_CALL_ID, TOOL_NAME),
-                    tool_call_args("{\"city\":\"Berlin\"}"),
-                    finish_chunk("tool_calls"),
-                    usage_chunk(),
-                    done(),
-                ];
-                (chunks, None, Ending::Clean)
-            }
+            // `fixtures/openai_chat/single_tool_call.raw`, CAPTURED. See
+            // `single_tool_call_script_is_the_capture` for the provenance.
+            Scenario::ToolCallCleanStop => (captured_frames(SINGLE_RAW), None, Ending::Clean),
             // Declined — the scenario serves an anthropic thinking block.
             Scenario::ThinkingToolCallCleanStop => return None,
             // Not served — see the reason in `stream`.
             Scenario::ReasoningCleanStop => return None,
-            // Not served — see the reason in `stream`.
-            Scenario::ParallelToolCallCleanStop => return None,
+            // `fixtures/openai_chat/parallel_tool_calls.raw`, CAPTURED. See
+            // `parallel_script_is_the_capture` for the provenance.
+            Scenario::ParallelToolCallCleanStop => {
+                (captured_frames(PARALLEL_RAW), None, Ending::Clean)
+            }
             // `fixtures/openai_chat/zero_arg_tool_call.raw`, CAPTURED against
             // the real OpenAI Chat Completions API (`gpt-5-mini`, wire model
             // `gpt-5-mini-2025-08-07`, 2026-11-24 20:39:21 UTC) with one
@@ -2325,29 +2346,44 @@ mod openai_chat {
 
     /// The request driven through `Model::invoke`.
     ///
-    /// Carries a tool definition for both tool scenarios so the exchange is
-    /// coherent — a response returning `tool_calls` for a request that
-    /// offered no tools would not be a coherent exchange.
+    /// Each tool scenario offers its tool, so that the exchange is coherent:
+    /// a response with `tool_calls` for a request that offered no tools would
+    /// not be a coherent exchange. The two SMA-859 captures use the tool and
+    /// the user message of their own requests. `ZeroArgToolCallCleanStop`
+    /// uses the tool and the forced tool choice of its capture.
     fn request(scenario: Scenario) -> ModelRequest {
+        let message = match scenario {
+            Scenario::ParallelToolCallCleanStop => {
+                "Get the weather in Berlin and the weather in Paris. Call the tool for both \
+                 cities in one turn."
+            }
+            _ => "What is the weather in Berlin?",
+        };
         let mut req = ModelRequest::new();
         req.messages = vec![Item::UserMessage {
             content: vec![ContentPart::Text {
-                text: "What is the weather in Berlin?".into(),
+                text: message.into(),
             }],
         }];
-        if matches!(
-            scenario,
-            Scenario::ToolCallCleanStop | Scenario::FragmentedToolName
-        ) {
-            req.tools = vec![ToolDef::new(
+        let weather_tool = |description: &str| {
+            ToolDef::new(
                 TOOL_NAME,
-                "Look up the current weather for a city.",
+                description,
                 json!({
                     "type": "object",
                     "properties": { "city": { "type": "string" } },
                     "required": ["city"]
                 }),
-            )];
+            )
+        };
+        if matches!(
+            scenario,
+            Scenario::ToolCallCleanStop | Scenario::ParallelToolCallCleanStop
+        ) {
+            req.tools = vec![weather_tool("Get the current weather for a city.")];
+        }
+        if scenario == Scenario::FragmentedToolName {
+            req.tools = vec![weather_tool("Look up the current weather for a city.")];
         }
         if scenario == Scenario::ZeroArgToolCallCleanStop {
             // The tool and the forced choice of the capture.
@@ -2411,9 +2447,9 @@ mod openai_chat {
                 Scenario::CleanStop
                 | Scenario::TruncatedAfterStopReason
                 | Scenario::ErrorAfterTerminalEvent => Some(FinishReason::Stop),
-                Scenario::ToolCallCleanStop | Scenario::ZeroArgToolCallCleanStop => {
-                    Some(FinishReason::ToolCalls)
-                }
+                Scenario::ToolCallCleanStop
+                | Scenario::ParallelToolCallCleanStop
+                | Scenario::ZeroArgToolCallCleanStop => Some(FinishReason::ToolCalls),
                 // Truncated, errored and cancelled streams must withhold
                 // `Finish` entirely, and so — per the module doc's
                 // "FragmentedToolName deliberately never completes" section —
@@ -2426,8 +2462,7 @@ mod openai_chat {
                 | Scenario::CancelAfterStopReason
                 | Scenario::FragmentedToolName
                 | Scenario::ThinkingToolCallCleanStop
-                | Scenario::ReasoningCleanStop
-                | Scenario::ParallelToolCallCleanStop => None,
+                | Scenario::ReasoningCleanStop => None,
             }
         }
 
@@ -2439,7 +2474,9 @@ mod openai_chat {
 
         fn fixture_calls(&self, scenario: Scenario) -> &'static [ExpectedCall] {
             match scenario {
-                // The one call of the zero-argument capture.
+                // The calls of the captures.
+                Scenario::ToolCallCleanStop => SINGLE_CALLS,
+                Scenario::ParallelToolCallCleanStop => PARALLEL_CALLS,
                 Scenario::ZeroArgToolCallCleanStop => ZERO_ARG_CALLS,
                 _ => &[],
             }
@@ -2464,11 +2501,6 @@ mod openai_chat {
             // Chat Completions has no field that carries reasoning text.
             if scenario == Scenario::ReasoningCleanStop {
                 return Outcome::Declined("the Chat Completions wire carries no reasoning text");
-            }
-            // Parallel tool calls can occur on this wire, but the repo
-            // fixture of them is hand-authored, not captured (SMA-859).
-            if scenario == Scenario::ParallelToolCallCleanStop {
-                return Outcome::Uncaptured("no captured parallel tool-call stream");
             }
 
             let script =
@@ -2544,6 +2576,95 @@ mod openai_chat {
         let script = script(Scenario::ZeroArgToolCallCleanStop).expect("served");
         assert_eq!(script.chunks.len(), 5);
         assert_eq!(script.chunks.concat(), ZERO_ARG_RAW);
+    }
+
+    /// The script is the capture: the frames of the file.
+    ///
+    /// Provenance: CAPTURED from the OpenAI Chat Completions API at
+    /// `https://api.openai.com/v1/chat/completions`. The wire model is
+    /// `gpt-5.4-mini-2026-03-17`. The capture ran on 2026-12-28 at 19:55:07
+    /// UTC. The request is
+    /// `tests/provider-stream-conformance/fixtures/openai_chat/single_tool_call.request.json`.
+    /// The file is `fixtures/openai_chat/single_tool_call.raw`. It is 2998
+    /// bytes. Its SHA-256 is
+    /// `31c44c322db37344c92b82508f59df535cd873b6a20681393cd064efd5e98283`.
+    /// No test checks the SHA-256. The file has no header, as in the SMA-860
+    /// `.raw` convention (see `.gitattributes`).
+    ///
+    /// Finding: the stream has one `get_weather` call, at tool-call index 0.
+    /// The role and the call start, with `arguments` `""`, share one chunk.
+    /// Five argument fragments follow. The joined arguments have no space
+    /// after the colon.
+    ///
+    /// The script reads the file, so the comparison of the joined chunks with
+    /// the file cannot fail today. It protects against a later change of the
+    /// script source.
+    ///
+    /// Removed: nothing. Added: nothing. Changed: nothing.
+    #[test]
+    fn single_tool_call_script_is_the_capture() {
+        assert_eq!(SINGLE_RAW.len(), 2998);
+        let script = script(Scenario::ToolCallCleanStop).expect("served");
+        assert_eq!(script.ending, Ending::Clean);
+        assert_eq!(script.gate_after, None);
+        assert_eq!(script.chunks.len(), 9);
+        assert_eq!(script.chunks.concat(), SINGLE_RAW);
+        assert_eq!(script.chunks.last(), Some(&done()));
+        let stops = script
+            .chunks
+            .iter()
+            .filter(|c| contains(c, FINISH_REASON_MARKER))
+            .count();
+        assert_eq!(stops, 1);
+    }
+
+    /// The script is the capture: the frames of the file.
+    ///
+    /// Provenance: CAPTURED from the OpenAI Chat Completions API at
+    /// `https://api.openai.com/v1/chat/completions`. The wire model is
+    /// `gpt-5.4-mini-2026-03-17`. The capture ran on 2026-12-28 at 19:55:08
+    /// UTC. The request is
+    /// `tests/provider-stream-conformance/fixtures/openai_chat/parallel_tool_calls.request.json`.
+    /// The file is `fixtures/openai_chat/parallel_tool_calls.raw`. It is 4723
+    /// bytes. Its SHA-256 is
+    /// `3695fb64579712be8f5c9a58d095b2fc59d80cd81b0a472ea773bebdf3fde847`.
+    /// No test checks the SHA-256. The file has no header, as in the SMA-860
+    /// `.raw` convention (see `.gitattributes`).
+    ///
+    /// Finding: the stream has two `get_weather` calls, at tool-call index 0
+    /// and 1. The role comes in its own chunk. Each call is a start with
+    /// `arguments` `""` and then four argument fragments. The first call is
+    /// complete before the second call starts.
+    ///
+    /// The script reads the file, so the comparison of the joined chunks with
+    /// the file cannot fail today. It protects against a later change of the
+    /// script source.
+    ///
+    /// Removed: nothing. Added: nothing. Changed: nothing.
+    #[test]
+    fn parallel_script_is_the_capture() {
+        assert_eq!(PARALLEL_RAW.len(), 4723);
+        let script = script(Scenario::ParallelToolCallCleanStop).expect("served");
+        assert_eq!(script.ending, Ending::Clean);
+        assert_eq!(script.gate_after, None);
+        assert_eq!(script.chunks.len(), 14);
+        assert_eq!(script.chunks.concat(), PARALLEL_RAW);
+        assert_eq!(script.chunks.last(), Some(&done()));
+        let stops = script
+            .chunks
+            .iter()
+            .filter(|c| contains(c, FINISH_REASON_MARKER))
+            .count();
+        assert_eq!(stops, 1);
+
+        // This is the index of the tool call, not `choices[0].index`.
+        let indexes: Vec<u64> = script
+            .chunks
+            .iter()
+            .filter_map(|chunk| captured_json(chunk))
+            .filter_map(|value| value["choices"][0]["delta"]["tool_calls"][0]["index"].as_u64())
+            .collect();
+        assert_calls_in_sequence(&indexes);
     }
 
     /// `ErrorAfterTerminalEvent` sends the `CleanStop` bytes and then aborts.

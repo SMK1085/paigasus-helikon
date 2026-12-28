@@ -132,15 +132,8 @@ pub const UNCAPTURED: &[(&str, Scenario, &str, &str)] = &[
         "no captured reasoning stream",
         "SMA-858",
     ),
-    // Parallel tool calls can occur for each of these subjects, but no
-    // capture of one exists yet. The repo fixtures for `openai/chat` are
-    // hand-authored; `openai/responses` has only inline or typed events.
-    (
-        "openai/chat",
-        Scenario::ParallelToolCallCleanStop,
-        "no captured parallel tool-call stream",
-        "SMA-859",
-    ),
+    // Parallel tool calls can occur on the `openai/responses` wire. A capture
+    // of them is committed, but the subject does not serve it yet.
     (
         "openai/responses",
         Scenario::ParallelToolCallCleanStop,
