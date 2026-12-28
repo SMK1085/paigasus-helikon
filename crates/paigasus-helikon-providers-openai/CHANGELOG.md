@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.18](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.17...paigasus-helikon-providers-openai-v0.6.18) - 2026-12-28
+
+### Fixed
+
+- *(providers-openai)* SMA-957 refuse a tool call whose item did not complete ([#546](https://github.com/SMK1085/paigasus-helikon/pull/546))
+
 ### Fixed
 
 - SMA-957 end a `completed` response with `FinishReason::Length` when a tool call item ends with status `incomplete` or `in_progress`, so the loop runs no tool call of that turn.
