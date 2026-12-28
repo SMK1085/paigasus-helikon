@@ -207,11 +207,13 @@ The book and the rustdoc name them.
   with `$(…)` or `${…}`, or with the escapes `\x{…}`, `\0` and `\cX` of `$'…'`.
 - A `))` in quotes in a `$((` that is a subshell: `echo $((echo 'a))' ); rm x)`.
 - A comment sign after a newline in a subscript, and a `)` in a subscript in a substitution.
+- A substitution that is not closed, in a subscript outside quotes. bash 3.2 reports an error and still runs a later
+  substitution of the same command, and we can miss it: `a[$(x #]=$(rm y)`. All other shells refuse the line.
 - A `#` in a regex that starts with `]]|`, because the `]]` can also be the end of the test.
 - An argument that looks like an array and starts with `#`, in zsh only: `echo x=(#$(rm y))`.
 - A subscript in `((…))` in dash, which reads no arithmetic there.
 - A redirect of a segment with only `command -v`, in a substitution in double quotes. In dash, also the command after an
-  `&>` in such a segment: `X=$(command -v a &>f rm x)`.
+  `&>` in such a segment: `X="$(command -v a &>f rm x)"`.
 - A command after a substitution that has a `case` pattern without its `(`:
   `X=$(case a in a) echo f;; esac; echo g) rm x`.
 

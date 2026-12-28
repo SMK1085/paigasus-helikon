@@ -206,7 +206,7 @@ Sometimes the matcher cannot know if a word is an option value or the program. F
 
 ### Substitutions
 
-A shell runs the command of `$(…)`, backticks, `<(…)` and `>(…)` wherever the substitution is in the line. A deny rule, the guards and the `BashTool` deny list read it there too. A deny rule for `rm` matches these lines:
+A shell runs the command of `$(…)`, backticks, `<(…)` and `>(…)` wherever the substitution is in the line. A deny rule, the guards and the `BashTool` deny list read it there too, with the limits below. A deny rule for `rm` matches these lines:
 
 | Position of the substitution | Lines that match |
 | --- | --- |
@@ -220,6 +220,8 @@ A shell runs the command of `$(…)`, backticks, `<(…)` and `>(…)` wherever 
 A here-document without a quoted delimiter is also read, because the shell runs the substitutions in it. So the rule matches a `$(rm x)` in the text of `cat <<E`.
 
 A rule for a usual program now matches it in a substitution. A rule for `git` matches `X=$(git rev-parse HEAD)`, a rule for `date` matches `echo "$(date)"`, and a rule for `env` matches `echo $(env)`. This is correct, because the shell runs the program there.
+
+A deny rule has no exception for a substitution, and a person cannot approve a denied call. If your agent needs such a line, take the program out of the deny rules and out of the `BashTool` deny list. There is no ask rule for a program name, so use a `PermissionPolicy`. It can look for the program in the result of `command_match::command_names` and return `AskUser`, and an `ApprovalHandler` then decides. It can also return `Allow` for the exact lines that you know. The policy does not run in each case: `Bypass` mode and a matching allow rule allow the line without it, and `DontAsk` mode denies a line that no allow rule matches.
 
 The rule does not match these lines:
 
@@ -237,7 +239,9 @@ The reading of a substitution has limits. The rule does not match these lines:
 - `eval 'echo $(rm x)'` and `trap 'echo $(rm x)' EXIT`. The text of `eval` and `trap` is not read.
 - `$(echo rm) x`, because the output of a substitution is the program.
 - A command after a substitution that has a `case` pattern without its `(`: `X=$(case a in a) echo f;; esac; echo g) rm x`. With `(a)`, the rule matches.
-- A redirect of a segment with only `command -v`, in a substitution in double quotes: the guard does not see the write in `X="$(command -v docker > /etc/passwd)"`.
+- A command after `&>file` in a segment with only `command -v`, in a substitution in double quotes: `X="$(command -v a &>f rm x)"`. Only dash runs `rm` there.
+
+The destructive guard has one more limit. In a substitution in double quotes, it does not see a redirect of a segment with only `command -v`, as in `X="$(command -v docker > /etc/passwd)"`.
 
 Some rare forms of one shell can also hide a substitution, such as some subscripts, `[[ … ]]` tests and here-document delimiters. A deny rule is not a sandbox.
 
@@ -245,7 +249,8 @@ The rule can also match without need:
 
 - A branch that does not run: `${x:-$(rm y)}` when `x` has a value.
 - A lookup behind a shell or a wrapper: a rule for `docker` matches `X="$(bash -lc 'command -v docker')"` and `X="$(timeout 5 command -v docker)"`.
-- In a substitution, a line of a quoted here-document that starts with the delimiter and has a `)`. bash ends the here-document there, and other shells do not.
+- In a substitution, a line of a quoted here-document that starts with the delimiter and has a `)`. bash ends the here-document there, and other shells do not. An example is `echo "$(cat <<'E'` with the next line `E $(rm x) )`.
+- On Windows, a text that looks like a substitution. The matcher reads quotes and substitutions as `sh` does, but `cmd.exe` has no substitutions. So a rule for `rm` matches ``git commit -m "remove `rm x` calls"``, although `cmd.exe` does not run `rm`.
 - A text that only one kind of shell runs. bash does not accept `echo "${x:-it's}" '$(rm x)'`, but the rule matches it, because zsh and dash read the quotes in another way.
 
 ### Allow rules & filesystem path rules
@@ -501,7 +506,7 @@ The v1 Bash guard and deny-matching are pragmatic, not based on a full POSIX she
 - **The text after `&>file` is also read as a command**, because `dash` has no `&>` and runs that text. So an allow rule for `ls` does not match `ls &>f dir`, and a deny rule for `rm` matches `which &>f rm`. To prevent this, use the portable form at the end: `ls dir >f 2>&1`. Do not use `ls dir &>f` in `dash`: it runs `ls dir` in the background and writes nothing to `f`. An allow rule for `cmd` also does not match `cmd &> >(tee log)`.
 - **A pipe after a numeric glob of `zsh` is not read.** So the guard misses the write in `ls <->|tee .env`.
 - **A quote in a here-document can hide a later command** from a deny rule and a guard. An example is a here-document with the line `it's`, and `rm -rf /` after its end. The rules still read a substitution after it, such as `echo $(rm x)`.
-- **The lines of a here-document are read as commands.** So a line such as `> .env`, or the Mermaid line `A -->|.env| B`, can ask without need. The same applies to a Dockerfile: a deny rule for `rm` matches `RUN apt-get update && rm -rf /var/lib/apt/lists/*`, also when the line is continued with `\`. In a substitution in double quotes, the lines are not read, as in `git commit -m "$(cat <<'EOF' … EOF)"`. With a quoted delimiter, a substitution inside a line is not read, but a line that starts with `$(` or a backtick still matches.
+- **The lines of a here-document are read as commands.** So a line such as `> .env`, or the Mermaid line `A -->|.env| B`, can ask without need. The same applies to a Dockerfile: a deny rule for `rm` matches `RUN apt-get update && rm -rf /var/lib/apt/lists/*`, also when the line is continued with `\`. With a quoted delimiter, a substitution inside a line is not read, but a line that starts with `$(` or a backtick still matches. A here-document in a substitution in double quotes is different: its lines are not read as commands, as in `git commit -m "$(cat <<'EOF' … EOF)"`.
 - **An assignment can ask without need** when text follows a substitution that has a redirect, for example `JOBS=${JOBS:-$(nproc 2>/dev/null)}`. Double quotes around the value prevent this.
 
 ## How they compose

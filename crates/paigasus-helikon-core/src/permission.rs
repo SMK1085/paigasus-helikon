@@ -124,10 +124,13 @@ impl DenyRule {
     /// `echo "$(env)"` and `X=$(env)`, and a rule for `git` matches
     /// `X=$(git rev-parse HEAD)`. A substitution in single quotes, in a comment or in
     /// a here-document with a quoted delimiter is only text, so the rule does not read
-    /// it. `X=$(command -v docker)` does not match a rule for `docker`, but
+    /// it there. But the rule reads the lines of a here-document as commands. So a line
+    /// that starts with `$(` or a backtick still matches, also with a quoted delimiter.
+    /// In a substitution in double quotes, the rule does not read these lines.
+    /// `X=$(command -v docker)` does not match a rule for `docker`, but
     /// `X="$(timeout 5 command -v docker)"` matches it without need, as the same text
-    /// does outside a substitution. A redirect of a segment with only `command -v` is
-    /// not read in `X="$(command -v docker > /etc/passwd)"`. The rule does
+    /// does outside a substitution. A rule for `rm` does not match
+    /// `X="$(command -v a &>f rm x)"`, although dash runs `rm` there. The rule does
     /// not read `${ rm x; }` of bash 5.3, `=(rm x)` of zsh, or the lines of a
     /// here-document for a shell in a substitution in double quotes, as in
     /// `"$(bash <<E … E)"`. It does not read the syntax of `cmd.exe`, so a rule for
@@ -460,7 +463,9 @@ impl GuardRule {
     /// The guards read the command after the same words as
     /// [`DenyRule::bash_command`], so they also match `if true; then rm -rf /; fi`
     /// and `$(rm -rf /)`. They read a substitution at each position, so they also
-    /// match `echo "$(rm -rf /)"`.
+    /// match `echo "$(rm -rf /)"`. In a substitution in double quotes, they do not read
+    /// a redirect of a segment with only `command -v`, as in
+    /// `X="$(command -v docker > /etc/passwd)"`.
     pub fn destructive_defaults() -> Vec<GuardRule> {
         vec![
             GuardRule {
@@ -500,8 +505,10 @@ impl GuardRule {
     /// `<(…)` and `>(…)` that a shell runs, at each position. So it matches
     /// `echo $(sudo id)`, `X="$(sudo id)"` and `>f $(sudo id)`. It does not read such a
     /// text in single quotes, in a comment or in a here-document with a quoted
-    /// delimiter. It does not match `command -v sudo`, which only looks for the
-    /// program.
+    /// delimiter. But a here-document line that starts with `$(` or a backtick still
+    /// matches, also with a quoted delimiter. In a substitution in double quotes, the
+    /// guard does not read these lines. It does not match `command -v sudo`, which
+    /// only looks for the program.
     ///
     /// The guard is not a sandbox. It does not read these forms:
     ///
