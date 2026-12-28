@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "69dc3531e3ed",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-898-a-cut-after-the-last-data-chunk-fails-a",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "tests/provider-stream-conformance/tests/conformance.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/69/dc3531e3ed/0/metadata.json",
+      "transcript": "/69/dc3531e3ed/0/full.jsonl",
+      "compact_transcript": "/69/dc3531e3ed/0/transcript.jsonl",
+      "content_hash": "/69/dc3531e3ed/0/content_hash.txt",
+      "prompt": "/69/dc3531e3ed/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 11339,
+    "cache_read_tokens": 758235,
+    "output_tokens": 3875,
+    "api_call_count": 4,
+    "subagent_tokens": {
+      "input_tokens": 22,
+      "cache_creation_tokens": 195965,
+      "cache_read_tokens": 1050316,
+      "output_tokens": 9349,
+      "api_call_count": 11
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 66,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 18,
+      "credentialed_uri": 0,
+      "entropy": 48,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
