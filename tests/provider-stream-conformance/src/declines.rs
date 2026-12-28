@@ -133,15 +133,8 @@ pub const UNCAPTURED: &[(&str, Scenario, &str, &str)] = &[
         "SMA-858",
     ),
     // Parallel tool calls can occur for each of these subjects, but no
-    // capture of one exists yet. The repo fixtures for `anthropic` and
-    // `openai/chat` are hand-authored; the others have only inline or typed
-    // events.
-    (
-        "anthropic",
-        Scenario::ParallelToolCallCleanStop,
-        "no captured parallel tool-call stream",
-        "SMA-859",
-    ),
+    // capture of one exists yet. The repo fixtures for `openai/chat` are
+    // hand-authored; `openai/responses` has only inline or typed events.
     (
         "openai/chat",
         Scenario::ParallelToolCallCleanStop,
