@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- *(providers)* SMA-955: `ExpiredToken` and `ExpiredTokenException` now map by the credentials of the last request of a send. Before, an expired refreshable credential in an earlier SDK attempt decided the result.
+
+### Upgrade notes
+
+- For a client with an identity cache, two sequences in one send change from `ModelError::Transport` to `ModelError::Other`. In both, the SDK first sends an expired refreshable credential, and Bedrock rejects all requests as expired.
+  - The credential source then gives a static key, for example from a custom provider that changes its source.
+  - The credential source then gives a new refreshable credential that is not expired.
+- `RetryingModel` does not retry `Other`. A send that starts with one of these credentials already gave `Other`.
+
 ## [0.5.15](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-bedrock-v0.5.14...paigasus-helikon-providers-bedrock-v0.5.15) - 2026-12-26
 
 ### Other
