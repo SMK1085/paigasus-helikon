@@ -2,7 +2,7 @@
 
 The Paigasus gateway can stand between your clients and your agent. The client authenticates to the gateway. The gateway decides if the client can call the agent, and then calls the agent with a bearer value that only the gateway and the agent know. This page shows the agent side.
 
-> **Status.** The gateway calls an agent over [AG-UI](https://docs.ag-ui.com/). The server on this page serves the Helikon runs routes, not AG-UI. So you can protect and probe this server today, and you can call it directly, but the gateway cannot run it. The AG-UI server of Helikon is in `paigasus-helikon-runtime-agentcore`; see [Runtimes](./runtimes.md). It does not use the bearer layer yet.
+> **Status.** The gateway calls an agent over [AG-UI](https://docs.ag-ui.com/). The server in "A complete server" serves the Helikon runs routes, not AG-UI. So you can protect and probe it, and you can call it directly, but the gateway cannot run it. For the gateway, use the AG-UI server; see [The AG-UI server](#the-ag-ui-server).
 
 ## What the agent must do
 
@@ -19,6 +19,19 @@ The Paigasus gateway can stand between your clients and your agent. The client a
 ```
 
 This is the example `bearer_server` of `paigasus-helikon-runtime-axum`. It listens on the loopback address. In a container, listen on `0.0.0.0:8080`.
+
+## The AG-UI server
+
+`AgentCoreServer::agui_route` of `paigasus-helikon-runtime-agentcore` serves AG-UI 1.0 on a path of your choice. It takes the same `BearerAuth`, and it adds `GET /healthz`:
+
+```rust,ignore
+let auth = BearerAuth::from_file("/run/secrets/agent-bearer")?;
+let app = server.agui_route("/ag-ui").auth(Arc::new(auth)).router();
+```
+
+The example `agui_server` of that crate is a complete server. It reads the same variables as `bearer_server`. [Runtimes](./runtimes.md) tells you what the server does with each request field.
+
+Only one router in an app can have `GET /healthz`: axum panics at start if two routers that you merge have it. To merge a second AG-UI router, call `.without_health_route()` on it.
 
 ## Make the bearer value
 

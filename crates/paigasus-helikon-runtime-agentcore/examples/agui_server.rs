@@ -2,12 +2,14 @@
 //! agent has one tool and an offline model, so it needs no key and no network.
 //!
 //! ```text
+//! AGENT_BEARER="$(openssl rand -hex 32)"; export AGENT_BEARER
 //! cargo run -p paigasus-helikon-runtime-agentcore --example agui_server --features ag-ui
 //!
 //! curl -s localhost:8080/healthz
 //!
 //! # The answer is an SSE stream of AG-UI events, with one call of the tool `add`.
-//! curl -N -X POST localhost:8080/ag-ui -H 'content-type: application/json' -d '{
+//! curl -N -X POST localhost:8080/ag-ui -H "Authorization: Bearer $AGENT_BEARER" \
+//!   -H 'content-type: application/json' -d '{
 //!   "threadId": "thread-123",
 //!   "runId": "run-456",
 //!   "messages": [{"id": "msg-1", "role": "user", "content": "What is 2 + 3?"}]
@@ -19,12 +21,12 @@
 //! # Register the agent
 //!
 //! A platform that calls external agents, such as paigasus, needs the URL of the AG-UI
-//! path (`http://HOST:PORT/ag-ui`) and can use `/healthz` as the health check. Give the
-//! listen address as the first argument, for example `0.0.0.0:9000`.
+//! path (`https://HOST/ag-ui`), the bearer value, and `/healthz` as the health path. The
+//! example reads the value from the file in `AGENT_BEARER_FILE` or from the variable
+//! `AGENT_BEARER`. With no value, it stops with an error.
 //!
-//! This example admits every request, so it listens on the loopback address by default.
-//! Before you give a real agent a public address, set an `AuthLayer` with
-//! `AgUiRoute::auth`.
+//! It listens on the loopback address by default. Give a different listen address as the
+//! first argument, for example `0.0.0.0:8080` in a container. Use TLS in front of it.
 //!
 //! # AgentCore
 //!
@@ -41,6 +43,7 @@ use paigasus_helikon_core::{
     ModelError, ModelEvent, ModelRequest, Tool, ToolContext, ToolEffect, ToolError, ToolOutput,
 };
 use paigasus_helikon_runtime_agentcore::AgentCoreServer;
+use paigasus_helikon_runtime_axum::BearerAuth;
 use serde_json::{json, Value};
 
 /// Takes the place of a real model: it calls `add` with the numbers in the last user
@@ -152,6 +155,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .init();
 
+    // The `?` is important: with no value, the server must not start.
+    let auth = match std::env::var_os("AGENT_BEARER_FILE") {
+        Some(path) => BearerAuth::from_file(path)?,
+        None => BearerAuth::from_env("AGENT_BEARER")?,
+    };
+
     let add = Add {
         schema: json!({
             "type": "object",
@@ -175,6 +184,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| "127.0.0.1:8080".to_owned());
     let listener = tokio::net::TcpListener::bind(&address).await?;
     tracing::info!("AG-UI at http://{}/ag-ui", listener.local_addr()?);
-    axum::serve(listener, server.agui_route("/ag-ui").router()).await?;
+    let app = server.agui_route("/ag-ui").auth(Arc::new(auth)).router();
+    axum::serve(listener, app).await?;
     Ok(())
 }

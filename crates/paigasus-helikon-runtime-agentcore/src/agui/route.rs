@@ -4,12 +4,13 @@ use std::sync::Arc;
 
 use axum::{
     extract::{Request, State},
+    http::{header::WWW_AUTHENTICATE, HeaderValue, StatusCode},
     middleware::{from_fn_with_state, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
-    Json, Router,
+    routing::post,
+    Router,
 };
-use paigasus_helikon_runtime_axum::{AuthLayer, ServerError};
+use paigasus_helikon_runtime_axum::{with_health_route, AuthLayer, ServerError};
 
 use crate::{
     agui::{sse, types::Rules},
@@ -69,7 +70,8 @@ impl<Ctx: Send + Sync + 'static> AgUiRoute<Ctx> {
     /// Set the authentication layer of the AG-UI path. If unset, all requests are
     /// admitted without authentication.
     ///
-    /// The layer runs before the server reads the body. An identity that it puts into
+    /// [`BearerAuth`](paigasus_helikon_runtime_axum::BearerAuth) is a ready layer for one
+    /// shared bearer value. The layer runs before the server reads the body. An identity that it puts into
     /// `parts.extensions` reaches the
     /// [`ContextProvider`](paigasus_helikon_runtime_axum::ContextProvider).
     pub fn auth(mut self, auth: Arc<dyn AuthLayer>) -> Self {
@@ -97,7 +99,7 @@ impl<Ctx: Send + Sync + 'static> AgUiRoute<Ctx> {
         }
         let mut router = Router::new().route(&self.path, run);
         if self.health {
-            router = router.route("/healthz", get(healthz));
+            router = with_health_route(router);
         }
         router.with_state(self.state)
     }
@@ -111,11 +113,6 @@ async fn run<Ctx: Send + Sync + 'static>(
     sse::run(state, request, Rules::Protocol, None).await
 }
 
-/// `GET /healthz`.
-async fn healthz() -> Json<serde_json::Value> {
-    Json(serde_json::json!({"status": "ok"}))
-}
-
 /// Ask the [`AuthLayer`], and put the parts that it changed back into the request.
 async fn authenticate(
     State(auth): State<Arc<dyn AuthLayer>>,
@@ -125,7 +122,17 @@ async fn authenticate(
     let (mut parts, body) = request.into_parts();
     match auth.authenticate(&mut parts).await {
         Ok(()) => next.run(Request::from_parts(parts, body)).await,
-        Err(rejection) => ServerError::from(rejection).into_response(),
+        Err(rejection) => {
+            let mut response = ServerError::from(rejection).into_response();
+            if response.status() == StatusCode::UNAUTHORIZED {
+                if let Some(challenge) = auth.challenge() {
+                    response
+                        .headers_mut()
+                        .insert(WWW_AUTHENTICATE, HeaderValue::from_static(challenge));
+                }
+            }
+            response
+        }
     }
 }
 
@@ -134,15 +141,12 @@ mod tests {
     use std::time::Duration;
 
     use async_trait::async_trait;
-    use axum::{
-        body::Body,
-        http::{header, request::Parts, StatusCode},
-    };
+    use axum::{body::Body, routing::get};
     use futures_util::stream::{self, BoxStream, StreamExt as _};
     use paigasus_helikon_core::{
         Agent, AgentError, AgentEvent, AgentInput, CancellationToken, RunContext, TokenUsage,
     };
-    use paigasus_helikon_runtime_axum::AuthRejection;
+    use paigasus_helikon_runtime_axum::BearerAuth;
     use serde_json::{json, Value};
     use tower::ServiceExt as _;
 
@@ -177,22 +181,6 @@ mod tests {
         }
     }
 
-    /// Accepts one bearer value.
-    struct TestAuth;
-
-    #[async_trait]
-    impl AuthLayer for TestAuth {
-        async fn authenticate(&self, parts: &mut Parts) -> Result<(), AuthRejection> {
-            match parts.headers.get(header::AUTHORIZATION) {
-                Some(value) if value == "Bearer good" => Ok(()),
-                _ => Err(AuthRejection {
-                    status: StatusCode::UNAUTHORIZED,
-                    message: "missing or wrong bearer value".to_owned(),
-                }),
-            }
-        }
-    }
-
     fn server(
         hang: Option<tokio::sync::mpsc::UnboundedSender<CancellationToken>>,
     ) -> AgentCoreServer<()> {
@@ -208,7 +196,7 @@ mod tests {
         Router::new().route("/", get(|| async { "home" })).merge(
             server(None)
                 .agui_route("/agents/demo")
-                .auth(Arc::new(TestAuth))
+                .auth(Arc::new(BearerAuth::new("good").unwrap()))
                 .router(),
         )
     }
@@ -275,10 +263,14 @@ mod tests {
     async fn a_request_with_no_or_a_wrong_bearer_value_gets_401() {
         for bearer in [None, Some("bad")] {
             // Also with a broken body: the layer runs before the server reads it.
-            let (status, content_type, _) =
-                send(app(), post_run("/agents/demo", bearer, &json!("broken"))).await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED);
-            assert_eq!(content_type, "application/json");
+            let request = post_run("/agents/demo", bearer, &json!("broken"));
+            let response = app().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(response.headers()["content-type"], "application/json");
+            assert_eq!(
+                response.headers().get(WWW_AUTHENTICATE),
+                Some(&"Bearer".parse().unwrap())
+            );
         }
     }
 

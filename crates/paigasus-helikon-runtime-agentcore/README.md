@@ -208,17 +208,19 @@ let server = AgentCoreServer::<()>::builder()
     .with_default_context()
     .build()?;
 
+let auth = BearerAuth::from_file("/run/secrets/agent-bearer")?;
 let app = Router::new()
-    .merge(server.agui_route("/ag-ui").auth(my_auth_layer).router());
+    .merge(server.agui_route("/ag-ui").auth(Arc::new(auth)).router());
 ```
 
-- `auth` takes an `AuthLayer` of `paigasus-helikon-runtime-axum`. A refused credential gives `401`. With no layer, all requests are admitted.
+- `auth` takes an `AuthLayer` of `paigasus-helikon-runtime-axum`. `BearerAuth` of that crate is a ready layer for one bearer value. A refused credential gives `401` with the `WWW-Authenticate` value of the layer. With no layer, all requests are admitted.
 - `GET /healthz` gives `200` with no credential. `without_health_route` removes it. Two routers with `/healthz` in one app panic at start, so keep this route on only one of them.
 - When the client closes the connection, the server cancels the run.
 
 The example `agui_server` is such a server, with one tool and an offline model. `examples/agui_client.mjs` runs it with the official AG-UI client:
 
 ```bash
+AGENT_BEARER="$(openssl rand -hex 32)"; export AGENT_BEARER
 cargo run -p paigasus-helikon-runtime-agentcore --example agui_server --features ag-ui
 ```
 

@@ -1,7 +1,7 @@
 // Runs two turns against `agui_server.rs` with the official AG-UI client, and checks them.
 //
 //   npm install --no-save @ag-ui/client@1
-//   node agui_client.mjs http://127.0.0.1:8080/ag-ui
+//   node agui_client.mjs http://127.0.0.1:8080/ag-ui   # with AGENT_BEARER of the server
 //
 // The client checks each event against the AG-UI schema and checks the event order. A
 // wrong event makes `runAgent` fail.
@@ -9,7 +9,11 @@ import assert from "node:assert/strict";
 import { EventType, HttpAgent } from "@ag-ui/client";
 
 const url = process.argv[2] ?? "http://127.0.0.1:8080/ag-ui";
-const agent = new HttpAgent({ url, threadId: `thread-${Date.now()}` });
+const agent = new HttpAgent({
+  url,
+  threadId: `thread-${Date.now()}`,
+  headers: { Authorization: `Bearer ${process.env.AGENT_BEARER}` },
+});
 const known = new Set(Object.values(EventType));
 
 for (const [question, answer] of [
