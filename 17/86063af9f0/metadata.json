@@ -1,0 +1,51 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "1786063af9f0",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-859-capture-a-parallel-tool-call-stream-for-five",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "docs/runbooks/bedrock-live-capture.md",
+    "docs/superpowers/probes/2026-12-28-sma-859-parallel-tool-call-probes/README.md",
+    "tests/provider-stream-conformance/src/lib.rs",
+    "tests/provider-stream-conformance/tests/conformance.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/17/86063af9f0/0/metadata.json",
+      "transcript": "/17/86063af9f0/0/full.jsonl",
+      "compact_transcript": "/17/86063af9f0/0/transcript.jsonl",
+      "content_hash": "/17/86063af9f0/0/content_hash.txt",
+      "prompt": "/17/86063af9f0/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 22,
+    "cache_creation_tokens": 165806,
+    "cache_read_tokens": 2285422,
+    "output_tokens": 8881,
+    "api_call_count": 10,
+    "subagent_tokens": {
+      "input_tokens": 58,
+      "cache_creation_tokens": 528888,
+      "cache_read_tokens": 3699390,
+      "output_tokens": 37664,
+      "api_call_count": 29
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 113,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 113,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

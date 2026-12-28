@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01URHiSJVmAm4yNMBms5Ncfi",
+  "agent_id": "a42c45a00035a000f",
+  "subagent_type": "general-purpose",
+  "task_description": "Whole-branch review of SMA-859",
+  "token_usage": {
+    "input_tokens": 20,
+    "cache_creation_tokens": 258211,
+    "cache_read_tokens": 1611029,
+    "output_tokens": 15983,
+    "api_call_count": 10
+  },
+  "started_at": "2026-12-28T21:34:21.997981+01:00",
+  "completed_at": "2026-12-28T21:37:20.39741+01:00"
+}
