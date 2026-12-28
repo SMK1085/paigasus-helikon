@@ -1,0 +1,33 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "08b2ca41bfaa",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-859-capture-a-parallel-tool-call-stream-for-five",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "docs/superpowers/plans/2026-12-28-sma-859-parallel-tool-call-captures.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/08/b2ca41bfaa/0/metadata.json",
+      "transcript": "/08/b2ca41bfaa/0/full.jsonl",
+      "compact_transcript": "/08/b2ca41bfaa/0/transcript.jsonl",
+      "content_hash": "/08/b2ca41bfaa/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "redaction": {
+    "replacements": 77,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 77,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
