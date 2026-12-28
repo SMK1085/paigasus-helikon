@@ -5,8 +5,11 @@
 //! the `/invocations` path: a container configured `serverProtocol: HTTP` that calls
 //! [`AgentCoreServer::serve_agui`] will serve traffic successfully but with the wrong
 //! event vocabulary. Pick the mode that matches the runtime's configured protocol.
+//!
+//! [`route::AgUiRoute`] serves the same runs outside AgentCore.
 
 pub(crate) mod map;
+pub(crate) mod route;
 pub(crate) mod sse;
 pub(crate) mod types;
 pub(crate) mod ws;

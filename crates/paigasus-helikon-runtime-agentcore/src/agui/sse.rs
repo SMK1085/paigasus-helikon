@@ -1,4 +1,14 @@
-//! AG-UI `POST /invocations` — [`RunAgentInput`] in, an AG-UI SSE event stream out.
+//! The AG-UI run over HTTP: a `RunAgentInput` body in, an AG-UI SSE event stream out.
+//!
+//! [`invocations`] is AgentCore's `POST /invocations`. [`run`] is the shared part, and
+//! [`crate::AgUiRoute`] uses it on a path of the developer's choice.
+//!
+//! # A refused request has no stream
+//!
+//! AG-UI 1.0 answers a request that does not start a run with an HTTP error status and
+//! no event stream. So each refusal here is a JSON error body. The AgentCore platform
+//! writes its own errors as `RUN_ERROR` frames, but its contract lets the container
+//! decide how it handles a validation error.
 //!
 //! # Stateless per request
 //!
@@ -50,7 +60,6 @@ use std::sync::Arc;
 
 use axum::{
     extract::{Request, State},
-    http::{header, StatusCode},
     response::{
         sse::{Event, KeepAlive},
         IntoResponse, Response, Sse,
@@ -67,7 +76,7 @@ use uuid::Uuid;
 use crate::{
     agui::{
         map::EventMapper,
-        types::{event, RunAgentInput},
+        types::{Refusal, Rules, RunRequest},
     },
     server::AppState,
     session::extract_session_id,
@@ -76,52 +85,49 @@ use crate::{
 /// Upper bound on the buffered request body (2 MiB), matching `/invocations`.
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 
-/// `POST /invocations` — see the [module docs](self) for the full contract.
+/// AgentCore's `POST /invocations`: the platform session header wins over the thread id
+/// of the body.
 pub(crate) async fn invocations<Ctx: Send + Sync + 'static>(
     State(state): State<AppState<Ctx>>,
     request: Request,
 ) -> Response {
-    let (parts, body) = request.into_parts();
-
     // Validate the session header for its own sake even though AG-UI mode does not
-    // persist through it — a malformed header is still a contract violation. Owned
-    // (`to_owned`, not the borrowed `&str` the extractor returns) because `parts` is
-    // consumed by `state.context.build` further down, and this value must outlive it.
-    let header_session: Option<String> = match extract_session_id(&parts.headers) {
+    // persist through it — a malformed header is still a contract violation.
+    let header_session = match extract_session_id(request.headers()) {
         Ok(id) => id.map(str::to_owned),
-        Err(e) => {
-            return error_stream(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", &e.to_string());
-        }
+        Err(e) => return Refusal::malformed(e.to_string()).into_response(),
     };
+    run(state, request, Rules::AgentCore, header_session).await
+}
 
+/// Run the agent for one request — see the [module docs](self) for the full contract.
+///
+/// `thread_id` replaces the thread id of the body.
+pub(crate) async fn run<Ctx: Send + Sync + 'static>(
+    state: AppState<Ctx>,
+    request: Request,
+    rules: Rules,
+    thread_id: Option<String>,
+) -> Response {
+    let (parts, body) = request.into_parts();
     let bytes = match axum::body::to_bytes(body, MAX_BODY_BYTES).await {
         Ok(b) => b,
         Err(e) => {
-            return error_stream(
-                StatusCode::BAD_REQUEST,
-                "VALIDATION_ERROR",
-                &format!("failed to read request body: {e}"),
-            );
+            return Refusal::malformed(format!(
+                "failed to read the request body (limit {MAX_BODY_BYTES} bytes): {e}"
+            ))
+            .into_response();
         }
     };
-    let input: RunAgentInput = match serde_json::from_slice(&bytes) {
-        Ok(i) => i,
-        Err(e) => {
-            return error_stream(
-                StatusCode::BAD_REQUEST,
-                "VALIDATION_ERROR",
-                &format!("invalid RunAgentInput body: {e}"),
-            );
-        }
+    let request = match RunRequest::parse(&bytes, rules) {
+        Ok(r) => r,
+        Err(refusal) => return refusal.into_response(),
     };
 
-    let thread_id = header_session
-        .or_else(|| input.thread_id.clone())
+    let thread_id = thread_id
+        .or(request.thread_id)
         .unwrap_or_else(|| Uuid::new_v4().to_string());
-    let run_id = input
-        .run_id
-        .clone()
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let run_id = request.run_id.unwrap_or_else(|| Uuid::new_v4().to_string());
 
     // Fresh, unshared session: see the module docs. `InMemorySessionProvider::session`
     // never actually errs when `key.id` is `None` (an anonymous request always gets a
@@ -132,13 +138,9 @@ pub(crate) async fn invocations<Ctx: Send + Sync + 'static>(
         .await
     {
         Ok(s) => s,
-        Err(e) => {
-            return error_stream(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "INTERNAL_ERROR",
-                &e.to_string(),
-            );
-        }
+        // The status and the public text are those of `ServerError`, so an internal
+        // detail goes to the log and not to the client.
+        Err(e) => return e.into_response(),
     };
 
     let cancel = CancellationToken::new();
@@ -146,17 +148,13 @@ pub(crate) async fn invocations<Ctx: Send + Sync + 'static>(
     let cancel_for_run = cancel.clone();
     let ctx = match state.context.build(&parts, session, cancel).await {
         Ok(c) => c,
-        Err(e) => {
-            return error_stream(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "INTERNAL_ERROR",
-                &e.to_string(),
-            );
-        }
+        // The status and the public text are those of `ServerError`, so an internal
+        // detail goes to the log and not to the client.
+        Err(e) => return e.into_response(),
     };
     let ctx = crate::invoke::restrict_unsupported_run_features(ctx);
 
-    let agent_input = input.into_agent_input();
+    let agent_input = request.input;
     let (tx, rx) = mpsc::channel::<AgentEvent>(64);
     let runner = Arc::clone(&state.runner);
     let agent = Arc::clone(&state.agent);
@@ -184,10 +182,15 @@ pub(crate) async fn invocations<Ctx: Send + Sync + 'static>(
         }
     });
 
-    let mapper = EventMapper::new(thread_id.clone(), run_id.clone());
+    let mapper = EventMapper::new(
+        thread_id,
+        run_id,
+        request.parent_run_id,
+        request.tool_call_ids,
+    );
     // The transport-level `RUN_STARTED` (see the module docs); queued ahead of anything
     // the agent's own stream produces.
-    let start_frame = event::run_started(&thread_id, &run_id);
+    let start_frame = mapper.run_started();
 
     let frames = stream::unfold(
         FrameGen {
@@ -258,17 +261,6 @@ async fn next_frame(mut state: FrameGen) -> Option<(Value, FrameGen)> {
             }
         }
     }
-}
-
-/// A single-frame `RUN_ERROR` stream with a real HTTP status.
-///
-/// AG-UI serializes every error as a `RUN_ERROR` SSE event; the status code is the
-/// error's own when the stream has not begun (this function's every caller), and `200`
-/// once it has (the in-stream `AGENT_ERROR` case [`EventMapper::push`] handles instead).
-fn error_stream(status: StatusCode, code: &str, message: &str) -> Response {
-    let frame = event::run_error(code, message);
-    let body = format!("data: {frame}\n\n");
-    (status, [(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
 }
 
 #[cfg(test)]
@@ -404,7 +396,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_invalid_body_yields_a_run_error_frame() {
+    async fn an_invalid_body_yields_an_http_error_with_no_event_stream() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let s = server(seen);
         let resp = s
@@ -418,14 +410,14 @@ mod tests {
             )
             .await
             .unwrap();
-        let status = resp.status();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.headers()["content-type"], "application/json");
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
             .unwrap();
-        let body = String::from_utf8(bytes.to_vec()).unwrap();
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert!(body.contains(r#""type":"RUN_ERROR""#), "body: {body}");
-        assert!(body.contains("VALIDATION_ERROR"), "body: {body}");
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let error = body["error"].as_str().unwrap();
+        assert!(error.contains("invalid RunAgentInput body"), "{error}");
     }
 
     #[tokio::test]

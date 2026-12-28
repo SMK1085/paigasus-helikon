@@ -37,6 +37,7 @@ tower              = { workspace = true }
 anyhow             = { workspace = true }
 tracing-subscriber = { workspace = true }
 tokio-tungstenite  = { workspace = true }
+jsonschema         = { workspace = true }
 
 [features]
 default           = ["mcp", "a2a", "ag-ui", "ws"]

@@ -105,9 +105,8 @@
 //!
 //! # AG-UI-protocol mode (feature `ag-ui`, default on)
 //!
-//! `AgentCoreServer::serve_agui` binds `0.0.0.0:8080` and serves AG-UI's event
-//! vocabulary over SSE at `POST /invocations` plus a WebSocket at `GET /ws`. AG-UI and
-//! the HTTP protocol are alternative `serverProtocol` settings for one container and
+//! `AgentCoreServer::serve_agui` binds `0.0.0.0:8080` and serves AG-UI 1.0 over
+//! SSE at `POST /invocations` plus a WebSocket at `GET /ws`. AG-UI and the HTTP protocol are alternative `serverProtocol` settings for one container and
 //! share both the port and the path, so a deployment runs one or the other.
 //!
 //! **AG-UI mode is stateless per request and cannot use a persistent session backend in
@@ -115,8 +114,15 @@
 //! while the runner seeds the model with `history ++ input.messages`; pairing a
 //! persisted session with a full client history would double-count every prior turn. So
 //! each request gets a fresh, unshared session and `messages` is treated as the whole
-//! conversation. The session header is still validated, and used only as a fallback
-//! source for the AG-UI `threadId`.
+//! conversation. The session header is still validated. If it is present, it replaces
+//! the `threadId` of the body.
+//!
+//! To serve AG-UI outside AgentCore, on a path of your choice and with an `AuthLayer`,
+//! use `AgentCoreServer::agui_route`.
+//!
+//! A request that the server cannot run gets an HTTP `400` or `422` and no event stream.
+//! A value in `tools`, `state`, `forwardedProps` or `resume` is such a request. The
+//! README of this crate lists what happens to each request field.
 //!
 //! **Concurrent agents map imperfectly.** AG-UI's text and tool-call events assume one
 //! active span at a time, so an agent interleaving two tool calls has its spans
@@ -171,6 +177,8 @@ pub use a2a::types::{
 
 #[cfg(feature = "ag-ui")]
 mod agui;
+#[cfg(feature = "ag-ui")]
+pub use agui::route::AgUiRoute;
 
 #[cfg(any(feature = "ws", feature = "ag-ui"))]
 mod frame;

@@ -10,7 +10,7 @@
 //!
 //! It differs in exactly four ways:
 //!
-//! 1. Inbound text frames are parsed as [`RunAgentInput`] rather than
+//! 1. Inbound text frames are parsed as a `RunAgentInput` ([`RunRequest`]) rather than
 //!    [`crate::InvocationRequest`].
 //! 2. Each run gets its own [`EventMapper`], seeded with `thread_id` (the header
 //!    session id, else the body's `threadId`, else a fresh UUID) and `run_id` (the
@@ -47,7 +47,7 @@
 //! is closed on the wire promptly rather than only at connection teardown (which may be
 //! never).
 //!
-//! A body that fails to parse sends a `RUN_ERROR` frame (`VALIDATION_ERROR`) and keeps
+//! A body that is refused sends a `RUN_ERROR` frame (`VALIDATION_ERROR`) and keeps
 //! the connection open, exactly like a run whose input is otherwise invalid — a
 //! malformed frame is a client error, not a reason to drop the socket.
 //!
@@ -72,7 +72,7 @@ use uuid::Uuid;
 use crate::{
     agui::{
         map::EventMapper,
-        types::{event, RunAgentInput},
+        types::{event, Rules, RunRequest},
     },
     error::AgentCoreError,
     frame::{FrameBudget, SplitStrategy},
@@ -84,7 +84,7 @@ use crate::{
 /// the HTTP-protocol `/ws`.
 const MAX_INBOUND_BYTES: usize = 2 * 1024 * 1024;
 
-/// `GET /ws` — upgrade to a WebSocket carrying [`RunAgentInput`]/AG-UI-event vocabulary.
+/// `GET /ws` — upgrade to a WebSocket carrying `RunAgentInput`/AG-UI-event vocabulary.
 /// See the [module docs](self) for the full contract and how it differs from the
 /// HTTP-protocol `/ws` (`crate::ws::ws_upgrade`).
 pub(crate) async fn ws_upgrade<Ctx: Send + Sync + 'static>(
@@ -218,16 +218,13 @@ async fn connection<Ctx: Send + Sync + 'static>(
                     finish_run(&mut sink, &mut budget, prev).await;
                 }
 
-                let input: RunAgentInput = match serde_json::from_str(&text) {
+                let request = match RunRequest::parse(text.as_bytes(), Rules::AgentCore) {
                     Ok(r) => r,
-                    Err(e) => {
+                    Err(refusal) => {
                         send_frames(
                             &mut sink,
                             &mut budget,
-                            vec![event::run_error(
-                                "VALIDATION_ERROR",
-                                &format!("invalid RunAgentInput body: {e}"),
-                            )],
+                            vec![event::run_error("VALIDATION_ERROR", &refusal.message)],
                         )
                         .await;
                         continue;
@@ -236,11 +233,10 @@ async fn connection<Ctx: Send + Sync + 'static>(
 
                 let thread_id = session_id
                     .clone()
-                    .or_else(|| input.thread_id.clone())
+                    .or(request.thread_id)
                     .unwrap_or_else(|| Uuid::new_v4().to_string());
-                let run_id = input
+                let run_id = request
                     .run_id
-                    .clone()
                     .unwrap_or_else(|| Uuid::new_v4().to_string());
 
                 // Fresh, unshared session per run — never the server's configured
@@ -282,7 +278,7 @@ async fn connection<Ctx: Send + Sync + 'static>(
                 let runner = Arc::clone(&state.runner);
                 let agent = Arc::clone(&state.agent);
                 let run_config = state.run_config.clone();
-                let agent_input = input.into_agent_input();
+                let agent_input = request.input;
 
                 // Detached driver, exactly as `crate::ws`'s does: the runner's
                 // finalize step only runs when its stream is driven to termination,
@@ -314,9 +310,13 @@ async fn connection<Ctx: Send + Sync + 'static>(
                 // anything; `send_mapped` discards any `AgentEvent::RunStarted` this
                 // run's own stream produces, so a well-behaved agent's own signal never
                 // produces a duplicate.
-                let start_frame = event::run_started(&thread_id, &run_id);
-                let mapper = EventMapper::new(thread_id, run_id);
-                send_frames(&mut sink, &mut budget, vec![start_frame]).await;
+                let mapper = EventMapper::new(
+                    thread_id,
+                    run_id,
+                    request.parent_run_id,
+                    request.tool_call_ids,
+                );
+                send_frames(&mut sink, &mut budget, vec![mapper.run_started()]).await;
                 in_flight = Some(InFlight { cancel, handle, rx, mapper });
             }
             outcome = recv_in_flight(&mut in_flight) => {

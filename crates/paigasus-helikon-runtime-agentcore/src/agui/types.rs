@@ -1,95 +1,554 @@
 //! AG-UI wire types: the `RunAgentInput` request body and the outbound event frames.
 //!
-//! AWS passes request payloads to the container without validation, so unknown fields
-//! (`tools`, `context`, `state`, `forwardedProps`) are accepted and ignored rather than
-//! rejected — compliant AG-UI clients always send them.
+//! The shapes follow the AG-UI 1.0 schema, <https://docs.ag-ui.com/spec/1.0/schema.json>.
+//!
+//! # What happens to each request field
+//!
+//! No field is dropped in silence. A field works, or a value in it is refused:
+//!
+//! | Field | Result |
+//! | --- | --- |
+//! | `threadId`, `runId` | Used in `RUN_STARTED` and `RUN_FINISHED` |
+//! | `parentRunId` | Comes back in `RUN_STARTED` |
+//! | `protocolVersion` | A version that is not 1.x gives a warning in the log |
+//! | `messages` | The conversation. Necessary |
+//! | `context` | Reaches the model as a user message before the conversation |
+//! | `tools`, `state`, `forwardedProps`, `resume` | An empty value is accepted. A value is refused |
+//! | An unknown field | Ignored with a warning in the log, as AG-UI 1.0 demands |
+//!
+//! `context` is client data, so it does not become a system message. A gateway that
+//! refuses system messages of a client can thus pass `context`.
 
-use paigasus_helikon_core::{AgentInput, ContentPart, Item};
+use std::collections::{HashMap, HashSet};
+
+use axum::{
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Json,
+};
+use paigasus_helikon_core::{AgentInput, ContentPart, Item, MediaSource};
 use serde::Deserialize;
+use serde_json::{Map, Value};
 
-/// AG-UI's `RunAgentInput` request body.
+use crate::error::ErrorBody;
+
+/// The AG-UI protocol version that this server speaks.
+pub(crate) const PROTOCOL_VERSION: &str = "1.0";
+
+/// The result text for a tool call in the history that has no result. The same text
+/// that core stores in a session for such a call.
+const NO_RESULT_TEXT: &str = "tool call did not complete (run cancelled/timed out)";
+
+/// How strict the server is about fields that AG-UI 1.0 makes necessary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rules {
+    /// The AgentCore routes. A missing `threadId`, `runId`, message `id` or message
+    /// `content` is accepted, as it was before AG-UI 1.0.
+    AgentCore,
+    /// [`crate::AgUiRoute`]. The 1.0 schema decides.
+    Protocol,
+}
+
+/// A request that the server does not run. No run starts, so no event stream exists.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Refusal {
+    /// `400` for a body that the AG-UI 1.0 schema rejects. `422` for a body that the
+    /// schema accepts and this server cannot run.
+    pub(crate) status: StatusCode,
+    /// What is wrong, for the developer of the client.
+    pub(crate) message: String,
+}
+
+impl Refusal {
+    /// The body does not follow the schema.
+    pub(crate) fn malformed(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            message: message.into(),
+        }
+    }
+
+    /// The body follows the schema, and this server cannot run it.
+    fn unsupported(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            message: message.into(),
+        }
+    }
+}
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        let body = ErrorBody {
+            error: self.message,
+        };
+        (self.status, Json(body)).into_response()
+    }
+}
+
+/// AG-UI's `RunAgentInput` request body, as it is on the wire.
 ///
-/// Only the fields this runtime models are captured; `tools`, `context`, `state` and
-/// `forwardedProps` are deliberately absent so serde ignores them (there is no
-/// `deny_unknown_fields` here, by design — see the module docs).
+/// An explicit `null` in an optional field counts as an absent field: clients from
+/// before 1.0 send it.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RunAgentInput {
-    /// Client-supplied conversation id. Used only when the platform session header is
-    /// absent, and never for persistence — AG-UI mode is stateless per request.
-    // Both the AG-UI SSE endpoint (SMA-461 Task 6, src/agui/sse.rs) and the AG-UI
-    // WebSocket endpoint (SMA-461 Task 7, src/agui/ws.rs) read this to fall back to a
-    // client-supplied thread id when the platform session header is absent.
     #[serde(default)]
-    pub(crate) thread_id: Option<String>,
-    /// Client-supplied run id, echoed back in `RUN_STARTED`/`RUN_FINISHED`.
-    // Both the AG-UI SSE endpoint (SMA-461 Task 6, src/agui/sse.rs) and the AG-UI
-    // WebSocket endpoint (SMA-461 Task 7, src/agui/ws.rs) read this and hand it to
-    // `EventMapper::new`, which echoes it in `RUN_STARTED`/`RUN_FINISHED`.
+    thread_id: Option<String>,
     #[serde(default)]
-    pub(crate) run_id: Option<String>,
+    run_id: Option<String>,
+    #[serde(default)]
+    parent_run_id: Option<String>,
+    #[serde(default)]
+    protocol_version: Option<String>,
     /// The full conversation. AG-UI clients resend the entire history each request.
     #[serde(default)]
-    pub(crate) messages: Vec<AgUiMessage>,
+    messages: Option<Vec<AgUiMessage>>,
+    #[serde(default)]
+    context: Option<Vec<ContextEntry>>,
+    #[serde(default)]
+    tools: Option<Vec<Value>>,
+    #[serde(default)]
+    state: Option<Value>,
+    #[serde(default)]
+    forwarded_props: Option<Value>,
+    #[serde(default)]
+    resume: Option<Vec<Value>>,
+    /// Fields that AG-UI 1.0 does not define.
+    #[serde(flatten)]
+    unknown: Map<String, Value>,
 }
 
-/// One entry in `RunAgentInput::messages`.
+/// One entry of `RunAgentInput.context`.
 #[derive(Debug, Deserialize)]
-pub(crate) struct AgUiMessage {
-    /// Client-assigned message id. Unused by this runtime.
-    // No planned caller in this plan reads a client-assigned inbound message id —
-    // outbound message ids are generated fresh by the mapper (SMA-461 Task 5).
-    // Kept only because the field is part of AG-UI's documented message shape.
-    #[allow(dead_code)]
+struct ContextEntry {
+    description: String,
+    value: String,
+}
+
+/// One entry of `RunAgentInput.messages`, for all roles.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgUiMessage {
     #[serde(default)]
-    pub(crate) id: Option<String>,
-    /// `"user"`, `"assistant"`, `"system"`/`"developer"`. Any other role — including
-    /// AG-UI's `"tool"` — is dropped; see [`RunAgentInput::into_agent_input`].
-    pub(crate) role: String,
-    /// Message text. A message without content contributes nothing.
+    id: Option<String>,
+    role: String,
+    /// A text or a list of content parts. An object for the role `activity`.
     #[serde(default)]
-    pub(crate) content: Option<String>,
+    content: Option<Value>,
+    /// Role `assistant` only.
+    #[serde(default)]
+    tool_calls: Option<Vec<AgUiToolCall>>,
+    /// Role `tool` only.
+    #[serde(default)]
+    tool_call_id: Option<String>,
+    /// Role `tool` only: why the call failed.
+    #[serde(default)]
+    error: Option<String>,
+}
+
+/// One tool call of an assistant message.
+#[derive(Debug, Deserialize)]
+struct AgUiToolCall {
+    id: String,
+    function: AgUiFunctionCall,
+}
+
+/// The name and the arguments of a tool call.
+#[derive(Debug, Deserialize)]
+struct AgUiFunctionCall {
+    name: String,
+    /// JSON text. A model can produce text that is not valid JSON.
+    arguments: String,
+}
+
+/// A request that the server can run.
+#[derive(Debug)]
+pub(crate) struct RunRequest {
+    /// The thread id of the body, if it has one.
+    pub(crate) thread_id: Option<String>,
+    /// The run id of the body, if it has one.
+    pub(crate) run_id: Option<String>,
+    /// The run that started this one, for `RUN_STARTED`.
+    pub(crate) parent_run_id: Option<String>,
+    /// Each tool call id of the history. An event of the new run must not use one of
+    /// them for a different call.
+    pub(crate) tool_call_ids: HashSet<String>,
+    /// The conversation for the agent.
+    pub(crate) input: AgentInput,
+}
+
+impl RunRequest {
+    /// Parse and check a request body.
+    pub(crate) fn parse(body: &[u8], rules: Rules) -> Result<Self, Refusal> {
+        let input: RunAgentInput = serde_json::from_slice(body)
+            .map_err(|e| Refusal::malformed(format!("invalid RunAgentInput body: {e}")))?;
+        input.into_request(rules)
+    }
 }
 
 impl RunAgentInput {
-    /// Convert the whole conversation into an [`AgentInput`].
+    /// Check the fields and convert the whole conversation.
     ///
     /// AG-UI mode is stateless per request (the client owns thread state), so *every*
     /// message becomes part of the input rather than only the newest turn.
-    ///
-    /// # Unmodelled roles are dropped, not reassigned
-    ///
-    /// AG-UI defines `tool` (tool results) and `developer` alongside the three roles
-    /// this runtime models. `developer` maps onto [`Item::System`]; everything else —
-    /// `tool` included — is dropped. Folding an unrecognised role into a user message
-    /// would be worse than losing it: a tool result relabelled as user input changes
-    /// the conversation the model actually sees, and attributes to the user something
-    /// they never said.
-    // Both the AG-UI SSE endpoint (SMA-461 Task 6, src/agui/sse.rs) and the AG-UI
-    // WebSocket endpoint (SMA-461 Task 7, src/agui/ws.rs) call this to seed the agent
-    // run from the decoded request body.
-    pub(crate) fn into_agent_input(self) -> AgentInput {
-        let mut input = AgentInput::new();
-        input.messages = self
+    fn into_request(self, rules: Rules) -> Result<RunRequest, Refusal> {
+        if rules == Rules::Protocol {
+            for (name, value) in [("threadId", &self.thread_id), ("runId", &self.run_id)] {
+                if value.is_none() {
+                    return Err(Refusal::malformed(format!("`{name}` is missing")));
+                }
+            }
+        }
+        let messages = self
             .messages
+            .ok_or_else(|| Refusal::malformed("`messages` is missing"))?;
+
+        if self.tools.is_some_and(|t| !t.is_empty()) {
+            return Err(Refusal::unsupported(
+                "`tools` is not supported: this agent cannot call tools of the client. \
+                 Send an empty list or omit the field",
+            ));
+        }
+        if self.resume.is_some_and(|r| !r.is_empty()) {
+            return Err(Refusal::unsupported(
+                "`resume` is not supported: this agent has no interrupts",
+            ));
+        }
+        for (name, value) in [
+            ("state", &self.state),
+            ("forwardedProps", &self.forwarded_props),
+        ] {
+            if value.as_ref().is_some_and(|v| !is_empty(v)) {
+                return Err(Refusal::unsupported(format!(
+                    "`{name}` is not supported: this agent does not read it. \
+                     Send an empty object or omit the field"
+                )));
+            }
+        }
+        if let Some(version) = &self.protocol_version {
+            if version.split('.').next() != Some("1") {
+                tracing::warn!(
+                    target: "paigasus::runtime_agentcore::agui",
+                    ?version,
+                    "the client speaks a different AG-UI version; the server answers with {PROTOCOL_VERSION}"
+                );
+            }
+        }
+        if !self.unknown.is_empty() {
+            let fields: Vec<&String> = self.unknown.keys().collect();
+            tracing::warn!(
+                target: "paigasus::runtime_agentcore::agui",
+                ?fields,
+                "ignored request fields that AG-UI 1.0 does not define"
+            );
+        }
+
+        let (mut items, tool_call_ids) = convert_messages(messages, rules)?;
+        // Without this check the result depends on the model: one vendor refuses a
+        // request with no conversation, and a different one runs it.
+        if !items.iter().any(is_conversation) {
+            return Err(Refusal::unsupported(
+                "`messages` holds no message that the agent can answer",
+            ));
+        }
+        let context: Vec<ContentPart> = self
+            .context
+            .unwrap_or_default()
             .into_iter()
-            .filter_map(|m| {
-                let text = m.content?;
-                let content = vec![ContentPart::Text { text }];
-                Some(match m.role.as_str() {
-                    "user" => Item::UserMessage { content },
-                    "assistant" => Item::AssistantMessage {
-                        content,
-                        agent: None,
-                    },
-                    "system" | "developer" => Item::System { content },
-                    // Dropped rather than misattributed — see the method docs.
-                    _ => return None,
-                })
+            .map(|c| ContentPart::Text {
+                text: format!(
+                    "Context from the application: {}\n{}",
+                    c.description, c.value
+                ),
             })
             .collect();
-        input
+        if !context.is_empty() {
+            items.insert(0, Item::UserMessage { content: context });
+        }
+
+        let mut input = AgentInput::new();
+        input.messages = items;
+        Ok(RunRequest {
+            thread_id: self.thread_id,
+            run_id: self.run_id,
+            parent_run_id: self.parent_run_id,
+            tool_call_ids,
+            input,
+        })
     }
+}
+
+/// Whether a free-form value says nothing: `null` or an empty object.
+fn is_empty(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Object(map) => map.is_empty(),
+        _ => false,
+    }
+}
+
+/// Whether an item gives the model something to answer.
+fn is_conversation(item: &Item) -> bool {
+    match item {
+        Item::System { .. } => false,
+        Item::UserMessage { content } | Item::AssistantMessage { content, .. } => {
+            content.iter().any(|part| match part {
+                ContentPart::Text { text } => !text.trim().is_empty(),
+                _ => true,
+            })
+        }
+        _ => true,
+    }
+}
+
+/// Convert the messages to items, and return each tool call id of the history.
+///
+/// The history is a record: the server never runs a call from it. A call with no
+/// result gets a result that says so, because most models refuse an open call. A
+/// stream that was cut in a tool call leaves such a call at the client.
+fn convert_messages(
+    messages: Vec<AgUiMessage>,
+    rules: Rules,
+) -> Result<(Vec<Item>, HashSet<String>), Refusal> {
+    let answered: HashSet<String> = messages
+        .iter()
+        .filter(|m| m.role == "tool")
+        .filter_map(|m| m.tool_call_id.clone())
+        .collect();
+    // `true` after the result of the call.
+    let mut calls: HashMap<String, bool> = HashMap::new();
+    let mut open: Vec<String> = Vec::new();
+    let mut items = Vec::new();
+
+    for (index, message) in messages.into_iter().enumerate() {
+        let at = format!("messages[{index}]");
+        if rules == Rules::Protocol {
+            if message.id.is_none() {
+                return Err(Refusal::malformed(format!("`{at}.id` is missing")));
+            }
+            let optional_content = message.role == "assistant" || !is_known_role(&message.role);
+            if message.content.is_none() && !optional_content {
+                return Err(Refusal::malformed(format!("`{at}.content` is missing")));
+            }
+        }
+        match message.role.as_str() {
+            "user" => {
+                let content = content_parts(message.content, &at)?;
+                if !content.is_empty() {
+                    close_calls(&mut open, &mut items);
+                    items.push(Item::UserMessage { content });
+                }
+            }
+            "system" | "developer" => {
+                let content = text_parts(message.content, &at)?;
+                if !content.is_empty() {
+                    close_calls(&mut open, &mut items);
+                    items.push(Item::System { content });
+                }
+            }
+            "assistant" => {
+                let mut content = text_parts(message.content, &at)?;
+                // A message that carries only tool calls can have an empty text.
+                content.retain(|p| !matches!(p, ContentPart::Text { text } if text.is_empty()));
+                if !content.is_empty() {
+                    close_calls(&mut open, &mut items);
+                    items.push(Item::AssistantMessage {
+                        content,
+                        agent: None,
+                    });
+                }
+                for call in message.tool_calls.unwrap_or_default() {
+                    if calls.insert(call.id.clone(), false).is_some() {
+                        return Err(Refusal::unsupported(format!(
+                            "`{at}` repeats the tool call id {:?}",
+                            call.id
+                        )));
+                    }
+                    if !answered.contains(&call.id) {
+                        open.push(call.id.clone());
+                    }
+                    items.push(Item::ToolCall {
+                        args: call_args(&call),
+                        call_id: call.id,
+                        name: call.function.name,
+                    });
+                }
+            }
+            "tool" => {
+                let call_id = message
+                    .tool_call_id
+                    .ok_or_else(|| Refusal::malformed(format!("`{at}.toolCallId` is missing")))?;
+                match calls.get_mut(&call_id) {
+                    Some(done) if !*done => *done = true,
+                    Some(_) => {
+                        return Err(Refusal::unsupported(format!(
+                            "`{at}` is a second result for the tool call {call_id:?}"
+                        )));
+                    }
+                    None => {
+                        return Err(Refusal::unsupported(format!(
+                            "`{at}` is a result for the tool call {call_id:?}, and no \
+                             assistant message before it has that call"
+                        )));
+                    }
+                }
+                let mut content = content_parts(message.content, &at)?;
+                content.retain(|p| !matches!(p, ContentPart::Text { text } if text.is_empty()));
+                if let Some(error) = message.error {
+                    content.push(ContentPart::Text {
+                        text: format!("Error: {error}"),
+                    });
+                }
+                items.push(Item::ToolResult { call_id, content });
+            }
+            // Material for the display of the client. The server sends no
+            // `REASONING_ENCRYPTED_VALUE`, so a reasoning message holds nothing that a
+            // model can use again.
+            "reasoning" | "activity" => tracing::debug!(
+                target: "paigasus::runtime_agentcore::agui",
+                role = message.role,
+                "a display message does not go to the model"
+            ),
+            // Dropped, not reassigned: a message with a new role would say something
+            // that its author did not say.
+            _ => tracing::warn!(
+                target: "paigasus::runtime_agentcore::agui",
+                role = ?message.role,
+                "ignored a message with a role that AG-UI 1.0 does not define"
+            ),
+        }
+    }
+    close_calls(&mut open, &mut items);
+    Ok((items, calls.into_keys().collect()))
+}
+
+/// Whether AG-UI 1.0 defines the role.
+fn is_known_role(role: &str) -> bool {
+    matches!(
+        role,
+        "user" | "assistant" | "system" | "developer" | "tool" | "reasoning" | "activity"
+    )
+}
+
+/// Give each open call its result.
+fn close_calls(open: &mut Vec<String>, items: &mut Vec<Item>) {
+    for call_id in open.drain(..) {
+        tracing::warn!(
+            target: "paigasus::runtime_agentcore::agui",
+            ?call_id,
+            "a tool call in the history has no result; the model gets a note"
+        );
+        items.push(Item::ToolResult {
+            call_id,
+            content: vec![ContentPart::Text {
+                text: NO_RESULT_TEXT.to_owned(),
+            }],
+        });
+    }
+}
+
+/// The arguments of a call as JSON. A model API accepts only an object here.
+fn call_args(call: &AgUiToolCall) -> Value {
+    let text = call.function.arguments.trim();
+    match serde_json::from_str::<Value>(text) {
+        Ok(args @ Value::Object(_)) => args,
+        _ => {
+            if !text.is_empty() {
+                tracing::warn!(
+                    target: "paigasus::runtime_agentcore::agui",
+                    call_id = ?call.id,
+                    "the arguments of a tool call in the history are not a JSON object; \
+                     the model gets an empty object"
+                );
+            }
+            Value::Object(Map::new())
+        }
+    }
+}
+
+/// The text parts of a message content.
+fn text_parts(content: Option<Value>, at: &str) -> Result<Vec<ContentPart>, Refusal> {
+    let mut parts = content_parts(content, at)?;
+    let before = parts.len();
+    parts.retain(|p| matches!(p, ContentPart::Text { .. }));
+    if parts.len() != before {
+        warn_skipped(at, "a media part in a message that holds only text");
+    }
+    Ok(parts)
+}
+
+/// Convert a message content: a text, or a list of AG-UI content parts.
+///
+/// A part that core cannot carry is skipped with a warning. AG-UI 1.0 does not permit
+/// a failed run because of such a part. A known part with a wrong value is malformed.
+fn content_parts(content: Option<Value>, at: &str) -> Result<Vec<ContentPart>, Refusal> {
+    let parts = match content {
+        None => return Ok(Vec::new()),
+        Some(Value::String(text)) => return Ok(vec![ContentPart::Text { text }]),
+        Some(Value::Array(parts)) => parts,
+        Some(_) => {
+            return Err(Refusal::malformed(format!(
+                "`{at}.content` must be a text or a list of content parts"
+            )));
+        }
+    };
+    let mut out = Vec::new();
+    for (index, part) in parts.iter().enumerate() {
+        let at = format!("{at}.content[{index}]");
+        match text_field(part, "type", &at)? {
+            "text" => out.push(ContentPart::Text {
+                text: text_field(part, "text", &at)?.to_owned(),
+            }),
+            "image" => {
+                out.extend(media_source(part, &at)?.map(|source| ContentPart::Image { source }))
+            }
+            "audio" => {
+                out.extend(media_source(part, &at)?.map(|source| ContentPart::Audio { source }))
+            }
+            _ => warn_skipped(&at, "a part of a type that the agent cannot use"),
+        }
+    }
+    Ok(out)
+}
+
+/// The source of a media part. `None` for a source that core cannot carry, for example
+/// a file handle of a model vendor.
+fn media_source(part: &Value, at: &str) -> Result<Option<MediaSource>, Refusal> {
+    let at = format!("{at}.source");
+    let source = part
+        .get("source")
+        .ok_or_else(|| Refusal::malformed(format!("`{at}` is missing")))?;
+    Ok(match text_field(source, "type", &at)? {
+        "data" => Some(MediaSource::Base64 {
+            mime_type: text_field(source, "mimeType", &at)?.to_owned(),
+            data: text_field(source, "value", &at)?.to_owned(),
+        }),
+        "url" => Some(MediaSource::Url {
+            url: text_field(source, "value", &at)?.to_owned(),
+        }),
+        _ => {
+            warn_skipped(&at, "a media source that the agent cannot use");
+            None
+        }
+    })
+}
+
+/// A necessary text field of an object in the body.
+fn text_field<'a>(object: &'a Value, name: &str, at: &str) -> Result<&'a str, Refusal> {
+    object
+        .get(name)
+        .and_then(Value::as_str)
+        .ok_or_else(|| Refusal::malformed(format!("`{at}.{name}` must be a text")))
+}
+
+/// Log a content part that does not reach the model.
+fn warn_skipped(at: &str, what: &str) {
+    tracing::warn!(
+        target: "paigasus::runtime_agentcore::agui",
+        at,
+        "skipped {what}"
+    );
 }
 
 /// Constructors for the outbound AG-UI event frames.
@@ -99,24 +558,45 @@ impl RunAgentInput {
 pub(crate) mod event {
     use serde_json::{json, Value};
 
-    /// `RUN_STARTED`.
-    // Called by `EventMapper::push` (src/agui/map.rs) on the run's first event.
-    pub(crate) fn run_started(thread_id: &str, run_id: &str) -> Value {
-        json!({"type": "RUN_STARTED", "threadId": thread_id, "runId": run_id})
+    /// `RUN_STARTED`, with the protocol version that this server speaks.
+    ///
+    /// `protocolVersion` is always the version of this server, never an echo of the
+    /// version in the request.
+    pub(crate) fn run_started(thread_id: &str, run_id: &str, parent_run_id: Option<&str>) -> Value {
+        let mut frame = json!({
+            "type": "RUN_STARTED",
+            "threadId": thread_id,
+            "runId": run_id,
+            "protocolVersion": super::PROTOCOL_VERSION,
+        });
+        if let Some(parent) = parent_run_id {
+            frame["parentRunId"] = Value::String(parent.to_owned());
+        }
+        frame
     }
 
-    /// `RUN_FINISHED`.
-    // Called by `EventMapper::push` (src/agui/map.rs) on the run's terminal event.
+    /// `RUN_FINISHED` of a run that completed. An absent `outcome` means success.
     pub(crate) fn run_finished(thread_id: &str, run_id: &str) -> Value {
         json!({"type": "RUN_FINISHED", "threadId": thread_id, "runId": run_id})
     }
 
+    /// `RUN_FINISHED` of a run that the host stopped before it completed.
+    ///
+    /// AG-UI 1.0 does not permit a stopped run to look like a success.
+    pub(crate) fn run_cancelled(thread_id: &str, run_id: &str) -> Value {
+        json!({
+            "type": "RUN_FINISHED",
+            "threadId": thread_id,
+            "runId": run_id,
+            "outcome": {"type": "cancelled"},
+        })
+    }
+
     /// `RUN_ERROR`.
     // Called by `EventMapper::push` (src/agui/map.rs) for an in-stream
-    // `AGENT_ERROR`; by `error_stream` (SMA-461 Task 6, src/agui/sse.rs) for a
-    // pre-stream HTTP error; and directly by the AG-UI WebSocket endpoint (SMA-461
-    // Task 7, src/agui/ws.rs) for a malformed inbound frame or a session/context
-    // failure, neither of which closes the connection.
+    // `AGENT_ERROR`, and by the AG-UI WebSocket endpoint (src/agui/ws.rs) for a
+    // refused inbound frame or a session/context failure, neither of which closes the
+    // connection. The SSE endpoint answers a refused request with an HTTP error.
     pub(crate) fn run_error(code: &str, message: &str) -> Value {
         json!({"type": "RUN_ERROR", "code": code, "message": message})
     }
@@ -152,23 +632,29 @@ pub(crate) mod event {
         json!({"type": "TEXT_MESSAGE_END", "messageId": message_id})
     }
 
-    /// `THINKING_TEXT_MESSAGE_START`.
-    // Called by `EventMapper::push` (src/agui/map.rs) when a thinking block opens.
-    pub(crate) fn thinking_start(message_id: &str) -> Value {
-        json!({"type": "THINKING_TEXT_MESSAGE_START", "messageId": message_id})
+    /// `REASONING_START`: opens a reasoning span.
+    pub(crate) fn reasoning_start(message_id: &str) -> Value {
+        json!({"type": "REASONING_START", "messageId": message_id})
     }
 
-    /// `THINKING_TEXT_MESSAGE_CONTENT`.
-    // Called by `EventMapper::push` (src/agui/map.rs) per thinking delta.
-    pub(crate) fn thinking_content(message_id: &str, delta: &str) -> Value {
-        json!({"type": "THINKING_TEXT_MESSAGE_CONTENT", "messageId": message_id, "delta": delta})
+    /// `REASONING_MESSAGE_START`: opens the message in a reasoning span.
+    pub(crate) fn reasoning_message_start(message_id: &str) -> Value {
+        json!({"type": "REASONING_MESSAGE_START", "messageId": message_id, "role": "reasoning"})
     }
 
-    /// `THINKING_TEXT_MESSAGE_END`.
-    // Called by `EventMapper::push`/`finish` (src/agui/map.rs) when a thinking
-    // block closes.
-    pub(crate) fn thinking_end(message_id: &str) -> Value {
-        json!({"type": "THINKING_TEXT_MESSAGE_END", "messageId": message_id})
+    /// `REASONING_MESSAGE_CONTENT`.
+    pub(crate) fn reasoning_message_content(message_id: &str, delta: &str) -> Value {
+        json!({"type": "REASONING_MESSAGE_CONTENT", "messageId": message_id, "delta": delta})
+    }
+
+    /// `REASONING_MESSAGE_END`.
+    pub(crate) fn reasoning_message_end(message_id: &str) -> Value {
+        json!({"type": "REASONING_MESSAGE_END", "messageId": message_id})
+    }
+
+    /// `REASONING_END`: closes a reasoning span.
+    pub(crate) fn reasoning_end(message_id: &str) -> Value {
+        json!({"type": "REASONING_END", "messageId": message_id})
     }
 
     /// `TOOL_CALL_START`.
@@ -207,10 +693,14 @@ pub(crate) mod event {
         json!({"type": "TOOL_CALL_END", "toolCallId": call_id})
     }
 
-    /// `TOOL_CALL_RESULT`.
-    // Called by `EventMapper::push` (src/agui/map.rs) on a `ToolResult` item.
-    pub(crate) fn tool_call_result(call_id: &str, content: &str) -> Value {
-        json!({"type": "TOOL_CALL_RESULT", "toolCallId": call_id, "content": content})
+    /// `TOOL_CALL_RESULT`. The result is a message, so it has a `messageId` of its own.
+    pub(crate) fn tool_call_result(message_id: &str, call_id: &str, content: &str) -> Value {
+        json!({
+            "type": "TOOL_CALL_RESULT",
+            "messageId": message_id,
+            "toolCallId": call_id,
+            "content": content,
+        })
     }
 
     /// `CUSTOM` — the escape hatch for Helikon events AG-UI has no native type for.
@@ -224,82 +714,402 @@ pub(crate) mod event {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use paigasus_helikon_core::{ContentPart, Item};
+    use serde_json::json;
 
-    #[test]
-    fn deserializes_the_documented_run_agent_input_shape() {
-        let raw = r#"{
-            "threadId": "thread-123",
-            "runId": "run-456",
-            "messages": [{"id": "msg-1", "role": "user", "content": "Hello, agent!"}],
-            "tools": [],
-            "context": [],
-            "state": {},
-            "forwardedProps": {}
-        }"#;
-        let input: RunAgentInput = serde_json::from_str(raw).unwrap();
-        assert_eq!(input.thread_id.as_deref(), Some("thread-123"));
-        assert_eq!(input.run_id.as_deref(), Some("run-456"));
-        assert_eq!(input.messages.len(), 1);
+    fn parse(rules: Rules, body: Value) -> Result<RunRequest, Refusal> {
+        RunRequest::parse(body.to_string().as_bytes(), rules)
+    }
+
+    /// A valid 1.0 body with one more field.
+    fn with_field(name: &str, value: Value) -> Value {
+        let mut body = json!({
+            "threadId": "t1",
+            "runId": "r1",
+            "messages": [{"id": "m1", "role": "user", "content": "hi"}],
+        });
+        body[name] = value;
+        body
+    }
+
+    fn items(messages: Value) -> Vec<Item> {
+        parse(Rules::Protocol, with_field("messages", messages))
+            .unwrap()
+            .input
+            .messages
+    }
+
+    fn refusal(name: &str, value: Value) -> Refusal {
+        parse(Rules::Protocol, with_field(name, value)).unwrap_err()
+    }
+
+    /// `Item` has no `PartialEq`, so compare the JSON forms.
+    fn assert_items(got: &[Item], want: &[Item]) {
+        assert_eq!(
+            serde_json::to_value(got).unwrap(),
+            serde_json::to_value(want).unwrap()
+        );
+    }
+
+    fn text(text: &str) -> ContentPart {
+        ContentPart::Text {
+            text: text.to_owned(),
+        }
     }
 
     #[test]
-    fn unknown_fields_are_ignored_not_rejected() {
-        let raw = r#"{"messages": [], "somethingBrandNew": {"a": 1}}"#;
-        let input: RunAgentInput = serde_json::from_str(raw).unwrap();
-        assert!(input.messages.is_empty());
+    fn the_documented_agentcore_body_runs_on_both_rule_sets() {
+        for rules in [Rules::AgentCore, Rules::Protocol] {
+            let request = parse(
+                rules,
+                json!({
+                    "threadId": "thread-123",
+                    "runId": "run-456",
+                    "messages": [{"id": "msg-1", "role": "user", "content": "Hello, agent!"}],
+                    "tools": [],
+                    "context": [],
+                    "state": {},
+                    "forwardedProps": {}
+                }),
+            )
+            .unwrap();
+            assert_eq!(request.thread_id.as_deref(), Some("thread-123"));
+            assert_eq!(request.run_id.as_deref(), Some("run-456"));
+            assert_items(
+                &request.input.messages,
+                &[Item::UserMessage {
+                    content: vec![text("Hello, agent!")],
+                }],
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_id_is_refused_only_by_the_protocol_rules() {
+        let body = json!({"messages": [{"role": "user", "content": "hi"}]});
+        assert!(parse(Rules::AgentCore, body.clone()).is_ok());
+        assert_eq!(
+            parse(Rules::Protocol, body).unwrap_err(),
+            Refusal::malformed("`threadId` is missing")
+        );
+        for (name, expected) in [("threadId", "`threadId`"), ("runId", "`runId`")] {
+            let refusal = refusal(name, Value::Null);
+            assert_eq!(refusal.status, StatusCode::BAD_REQUEST);
+            assert!(refusal.message.contains(expected), "{refusal:?}");
+        }
+        let refusal = refusal("messages", json!([{"role": "user", "content": "hi"}]));
+        assert_eq!(refusal, Refusal::malformed("`messages[0].id` is missing"));
+    }
+
+    #[test]
+    fn a_body_with_no_conversation_is_refused() {
+        for rules in [Rules::AgentCore, Rules::Protocol] {
+            assert_eq!(
+                parse(rules, json!({"threadId": "t1", "runId": "r1"})).unwrap_err(),
+                Refusal::malformed("`messages` is missing")
+            );
+            for messages in [
+                json!([]),
+                json!([{"id": "m1", "role": "system", "content": "be nice"}]),
+                json!([{"id": "m1", "role": "user", "content": " "}]),
+                json!([{"id": "m1", "role": "reasoning", "content": "hm"}]),
+            ] {
+                let refusal = parse(rules, with_field("messages", messages)).unwrap_err();
+                assert_eq!(refusal.status, StatusCode::UNPROCESSABLE_ENTITY);
+            }
+        }
+    }
+
+    #[test]
+    fn an_unsupported_field_accepts_an_empty_value_and_refuses_a_value() {
+        for (name, empty, value) in [
+            (
+                "tools",
+                json!([]),
+                json!([{"name": "confirm", "description": "Ask the user"}]),
+            ),
+            ("state", json!({}), json!({"count": 1})),
+            ("forwardedProps", json!({}), json!({"command": {}})),
+            (
+                "resume",
+                json!([]),
+                json!([{"interruptId": "i1", "status": "resolved"}]),
+            ),
+        ] {
+            assert!(
+                parse(Rules::Protocol, with_field(name, empty)).is_ok(),
+                "{name}"
+            );
+            assert!(
+                parse(Rules::Protocol, with_field(name, Value::Null)).is_ok(),
+                "{name}"
+            );
+            let refusal = refusal(name, value);
+            assert_eq!(refusal.status, StatusCode::UNPROCESSABLE_ENTITY, "{name}");
+            assert!(
+                refusal.message.contains(&format!("`{name}`")),
+                "{refusal:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_known_field_with_a_wrong_type_is_malformed() {
+        for (name, value) in [
+            ("threadId", json!(1)),
+            ("parentRunId", json!({})),
+            ("protocolVersion", json!(1.0)),
+            ("messages", json!("hi")),
+            ("tools", json!({})),
+            ("context", json!([{"description": "no value"}])),
+            ("resume", json!("yes")),
+            (
+                "messages",
+                json!([{"id": "m1", "role": "user", "content": 1}]),
+            ),
+            (
+                "messages",
+                json!([{"id": "m1", "role": "user", "content": [{"type": "text"}]}]),
+            ),
+            (
+                "messages",
+                json!([{"id": "m1", "role": "user", "content": [{"type": "image"}]}]),
+            ),
+        ] {
+            let refusal = refusal(name, value.clone());
+            assert_eq!(refusal.status, StatusCode::BAD_REQUEST, "{name}: {value}");
+        }
+    }
+
+    #[test]
+    fn a_repeated_field_is_malformed() {
+        let body = br#"{"threadId":"a","threadId":"b","runId":"r","messages":[]}"#;
+        let refusal = RunRequest::parse(body, Rules::Protocol).unwrap_err();
+        assert!(refusal.message.contains("duplicate field"), "{refusal:?}");
+    }
+
+    #[test]
+    fn context_reaches_the_model_as_a_user_message() {
+        let request = parse(
+            Rules::Protocol,
+            with_field(
+                "context",
+                json!([{"description": "The open page", "value": "/orders/7"}]),
+            ),
+        )
+        .unwrap();
+        assert_items(
+            &request.input.messages[..1],
+            &[Item::UserMessage {
+                content: vec![text(
+                    "Context from the application: The open page\n/orders/7",
+                )],
+            }],
+        );
+        assert_eq!(request.input.messages.len(), 2);
+    }
+
+    #[test]
+    fn parent_run_id_and_versions_are_accepted() {
+        let request = parse(
+            Rules::Protocol,
+            with_field("parentRunId", json!("parent-1")),
+        )
+        .unwrap();
+        assert_eq!(request.parent_run_id.as_deref(), Some("parent-1"));
+        for version in ["1.0", "1.7", "2.0", "draft"] {
+            assert!(parse(
+                Rules::Protocol,
+                with_field("protocolVersion", json!(version))
+            )
+            .is_ok());
+        }
+    }
+
+    #[test]
+    fn unknown_fields_do_not_fail_the_request() {
+        let request = parse(Rules::Protocol, with_field("thread_id", json!("other"))).unwrap();
+        assert_eq!(request.thread_id.as_deref(), Some("t1"));
     }
 
     #[test]
     fn maps_roles_onto_items() {
-        let raw = r#"{"messages":[
-            {"role":"user","content":"hi"},
-            {"role":"assistant","content":"hello"},
-            {"role":"system","content":"be nice"}
-        ]}"#;
-        let input: RunAgentInput = serde_json::from_str(raw).unwrap();
-        let agent_input = input.into_agent_input();
-        assert_eq!(agent_input.messages.len(), 3);
-        assert!(matches!(agent_input.messages[0], Item::UserMessage { .. }));
-        assert!(matches!(
-            agent_input.messages[1],
-            Item::AssistantMessage { .. }
-        ));
-        assert!(matches!(agent_input.messages[2], Item::System { .. }));
-        let Item::UserMessage { content } = &agent_input.messages[0] else {
-            panic!("expected a user message");
-        };
-        assert!(matches!(&content[0], ContentPart::Text { text } if text == "hi"));
+        let messages = items(json!([
+            {"id": "1", "role": "system", "content": "be nice"},
+            {"id": "2", "role": "developer", "content": "be short"},
+            {"id": "3", "role": "user", "content": "hi"},
+            {"id": "4", "role": "assistant", "content": "hello"},
+            {"id": "5", "role": "reasoning", "content": "hm"},
+            {"id": "6", "role": "activity", "activityType": "PLAN", "content": {"a": 1}},
+            {"id": "7", "role": "narrator", "content": "meanwhile"},
+        ]));
+        assert_items(
+            &messages,
+            &[
+                Item::System {
+                    content: vec![text("be nice")],
+                },
+                Item::System {
+                    content: vec![text("be short")],
+                },
+                Item::UserMessage {
+                    content: vec![text("hi")],
+                },
+                Item::AssistantMessage {
+                    content: vec![text("hello")],
+                    agent: None,
+                },
+            ],
+        );
     }
 
     #[test]
-    fn messages_without_content_are_skipped() {
-        let raw = r#"{"messages":[{"role":"user"},{"role":"user","content":"real"}]}"#;
-        let input: RunAgentInput = serde_json::from_str(raw).unwrap();
-        assert_eq!(input.into_agent_input().messages.len(), 1);
+    fn agentcore_messages_without_content_are_skipped() {
+        let body = json!({"messages": [{"role": "user"}, {"role": "user", "content": "real"}]});
+        let request = parse(Rules::AgentCore, body.clone()).unwrap();
+        assert_eq!(request.input.messages.len(), 1);
     }
 
     #[test]
-    fn event_constructors_use_the_documented_field_names() {
-        let e = event::run_started("t1", "r1");
-        assert_eq!(e["type"], "RUN_STARTED");
-        assert_eq!(e["threadId"], "t1");
-        assert_eq!(e["runId"], "r1");
+    fn content_parts_reach_the_model_and_unknown_parts_do_not_fail_the_request() {
+        let messages = items(json!([{"id": "1", "role": "user", "content": [
+            {"type": "text", "text": "look"},
+            {"type": "image", "source": {"type": "data", "value": "QUJD", "mimeType": "image/png"}},
+            {"type": "image", "source": {"type": "url", "value": "https://example.com/a.png"}},
+            {"type": "audio", "source": {"type": "data", "value": "QUJD", "mimeType": "audio/wav"}},
+            {"type": "image", "source": {"type": "file", "value": "file-1"}},
+            {"type": "document", "source": {"type": "file", "value": "file-1"}},
+            {"type": "hologram"},
+        ]}]));
+        assert_items(
+            &messages,
+            &[Item::UserMessage {
+                content: vec![
+                    text("look"),
+                    ContentPart::Image {
+                        source: MediaSource::Base64 {
+                            mime_type: "image/png".to_owned(),
+                            data: "QUJD".to_owned(),
+                        },
+                    },
+                    ContentPart::Image {
+                        source: MediaSource::Url {
+                            url: "https://example.com/a.png".to_owned(),
+                        },
+                    },
+                    ContentPart::Audio {
+                        source: MediaSource::Base64 {
+                            mime_type: "audio/wav".to_owned(),
+                            data: "QUJD".to_owned(),
+                        },
+                    },
+                ],
+            }],
+        );
+    }
 
-        let e = event::text_message_content("m0", "chunk");
-        assert_eq!(e["type"], "TEXT_MESSAGE_CONTENT");
-        assert_eq!(e["messageId"], "m0");
-        assert_eq!(e["delta"], "chunk");
+    fn call(id: &str, args: &str) -> Value {
+        json!({"id": id, "type": "function", "function": {"name": "search", "arguments": args}})
+    }
 
-        let e = event::tool_call_start("tc1", "search", "m0");
-        assert_eq!(e["type"], "TOOL_CALL_START");
-        assert_eq!(e["toolCallId"], "tc1");
-        assert_eq!(e["toolCallName"], "search");
-        assert_eq!(e["parentMessageId"], "m0");
+    fn call_item(id: &str, args: Value) -> Item {
+        Item::ToolCall {
+            call_id: id.to_owned(),
+            name: "search".to_owned(),
+            args,
+        }
+    }
 
-        let e = event::custom("helikon.guardrail", serde_json::json!({"kind": "input"}));
-        assert_eq!(e["type"], "CUSTOM");
-        assert_eq!(e["name"], "helikon.guardrail");
-        assert_eq!(e["value"]["kind"], "input");
+    fn result_item(id: &str, content: Vec<ContentPart>) -> Item {
+        Item::ToolResult {
+            call_id: id.to_owned(),
+            content,
+        }
+    }
+
+    #[test]
+    fn a_tool_round_of_the_history_reaches_the_model() {
+        let request = parse(
+            Rules::Protocol,
+            with_field(
+                "messages",
+                json!([
+                    {"id": "1", "role": "user", "content": "find it"},
+                    {"id": "2", "role": "assistant", "content": "",
+                     "toolCalls": [call("c1", r#"{"q":1}"#), call("c2", "")]},
+                    {"id": "3", "role": "tool", "toolCallId": "c1", "content": "found"},
+                    {"id": "4", "role": "tool", "toolCallId": "c2", "content": "", "error": "no net"},
+                ]),
+            ),
+        )
+        .unwrap();
+        assert_items(
+            &request.input.messages[1..],
+            &[
+                call_item("c1", json!({"q": 1})),
+                call_item("c2", json!({})),
+                result_item("c1", vec![text("found")]),
+                result_item("c2", vec![text("Error: no net")]),
+            ],
+        );
+        assert_eq!(
+            request.tool_call_ids,
+            HashSet::from(["c1".to_owned(), "c2".to_owned()])
+        );
+    }
+
+    /// A cut stream leaves a call with no result at the client. The next run must work.
+    #[test]
+    fn a_call_with_no_result_gets_a_note_before_the_next_message() {
+        let messages = items(json!([
+            {"id": "1", "role": "assistant", "toolCalls": [call("c1", "{\"q\":"), call("c2", "{}")]},
+            {"id": "2", "role": "tool", "toolCallId": "c2", "content": "ok"},
+            {"id": "3", "role": "user", "content": "go on"},
+        ]));
+        assert_items(
+            &messages,
+            &[
+                call_item("c1", json!({})),
+                call_item("c2", json!({})),
+                result_item("c2", vec![text("ok")]),
+                result_item("c1", vec![text(NO_RESULT_TEXT)]),
+                Item::UserMessage {
+                    content: vec![text("go on")],
+                },
+            ],
+        );
+    }
+
+    #[test]
+    fn a_history_with_ambiguous_calls_is_refused() {
+        let round =
+            |id: &str| json!({"id": id, "role": "assistant", "toolCalls": [call("c1", "{}")]});
+        let result =
+            |id: &str| json!({"id": id, "role": "tool", "toolCallId": "c1", "content": "x"});
+        for messages in [
+            json!([result("1")]),
+            json!([result("1"), round("2")]),
+            json!([round("1"), result("2"), result("3")]),
+            json!([round("1"), result("2"), round("3")]),
+        ] {
+            let refusal = refusal("messages", messages);
+            assert_eq!(refusal.status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(refusal.message.contains("c1"), "{refusal:?}");
+        }
+        let refusal = refusal(
+            "messages",
+            json!([{"id": "1", "role": "tool", "content": "x"}]),
+        );
+        assert_eq!(refusal.status, StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn run_started_declares_the_version_of_the_server() {
+        let e = event::run_started("t1", "r1", None);
+        assert_eq!(
+            e,
+            json!({"type": "RUN_STARTED", "threadId": "t1", "runId": "r1", "protocolVersion": "1.0"})
+        );
+        let e = event::run_started("t1", "r1", Some("r0"));
+        assert_eq!(e["parentRunId"], "r0");
     }
 }
