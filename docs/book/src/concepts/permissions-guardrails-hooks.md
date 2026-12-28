@@ -80,7 +80,7 @@ A deferred tool call does not wait inside the run. The run ends, and the host de
 
 - `AgentAsTool` sub-runs and workflow children keep the flag off.
 - Handoff children keep the flag as the parent has it.
-- `TemporalRunner`, `runtime-axum`, `runtime-actix` and `runtime-agentcore` do not support deferral. They clear the flag.
+- `TemporalRunner`, `runtime-axum`, `runtime-actix` and `runtime-agentcore` do not support deferral. They clear the flag. The exception is AG-UI in `runtime-agentcore` with `agui_interrupts`: it turns the flag on, and the client resolves the calls (see [Runtimes](./runtimes.md)).
 - With the flag off, a `Defer` is a deny. The reason is "approval deferred, but this run cannot defer: ..." followed by the prompt. When output redaction is on, the reason carries the redacted prompt.
 
 **The end of the run.** The run stops with `StopReason::Deferred { calls }`. The stream ends with `AgentEvent::RunDeferred`, after one `ApprovalRequested` event for each call. The session gets one `tool_deferred` event for each call. `collect_typed` returns `AgentError::Incomplete`, because the run has no completed answer.

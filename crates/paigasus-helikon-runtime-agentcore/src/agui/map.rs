@@ -86,16 +86,22 @@
 //!
 //! A `helikon.approval` frame carries two ids. `tool_call_id` is the AG-UI id of the
 //! current occurrence: it links the approval to the call's span. `call_id` is the
-//! provider id: it matches `RunDeferred.calls[].call_id`, which the client uses to
-//! resolve the deferral.
+//! provider id: it matches `RunDeferred.calls[].call_id`. The frame is only for clients
+//! that read it. A client answers the interrupts in `RUN_FINISHED`, which use the AG-UI
+//! id as `toolCallId`.
+//!
+//! # A resumed run
+//!
+//! The result of an approved call goes to the span of the interrupted run. So
+//! [`EventMapper::resume`] gives the mapper the ids of that run.
 
 use std::collections::{HashMap, HashSet};
 
-use paigasus_helikon_core::{AgentEvent, ContentPart, Item};
+use paigasus_helikon_core::{AgentEvent, ContentPart, Item, PendingToolCall};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::agui::types::event;
+use crate::agui::{interrupt::InterruptedRun, types::event};
 
 /// The text of `RUN_ERROR` for a failed run. The detail goes to the log.
 const PUBLIC_RUN_FAILED: &str = "the run failed";
@@ -255,6 +261,69 @@ impl EventMapper {
     /// The `RUN_STARTED` frame of this run.
     pub(crate) fn run_started(&self) -> Value {
         event::run_started(&self.thread_id, &self.run_id, self.parent_run_id.as_deref())
+    }
+
+    /// Continue the ids of `run`: its calls have their spans, and no new call can use
+    /// one of its ids.
+    pub(crate) fn resume(&mut self, run: &InterruptedRun) {
+        self.used_ids
+            .extend(run.used_tool_call_ids().iter().cloned());
+        for interrupt in run.interrupts() {
+            self.completed_calls.insert(interrupt.tool_call_id.clone());
+            self.current.insert(
+                interrupt.call_id.clone(),
+                Occurrence {
+                    agui_id: interrupt.tool_call_id.clone(),
+                    named: true,
+                    item_seen: true,
+                    handoffs_before: 0,
+                },
+            );
+        }
+    }
+
+    /// The tool call ids that no new call of the thread can use.
+    pub(crate) fn used_ids(&self) -> &HashSet<String> {
+        &self.used_ids
+    }
+
+    /// The last frames of a run that waits for a decision about `calls`.
+    pub(crate) fn interrupted(
+        &mut self,
+        calls: &[PendingToolCall],
+        expires_at: &str,
+    ) -> Vec<Value> {
+        let mut out = Vec::new();
+        self.close_all(&mut out);
+        let interrupts = calls
+            .iter()
+            .map(|call| {
+                event::tool_approval(
+                    call.deferral_id(),
+                    &self.agui_id_of(call.call_id()),
+                    call.tool(),
+                    call.args(),
+                    call.prompt(),
+                    expires_at,
+                )
+            })
+            .collect();
+        self.ended = true;
+        out.push(event::run_interrupted(
+            &self.thread_id,
+            &self.run_id,
+            interrupts,
+        ));
+        out
+    }
+
+    /// The last frames of a run that ends with an error of the server.
+    pub(crate) fn failed(&mut self, code: &str, message: &str) -> Vec<Value> {
+        let mut out = Vec::new();
+        self.close_all(&mut out);
+        self.ended = true;
+        out.push(event::run_error(code, message));
+        out
     }
 
     /// Map one event, emitting any bracketing frames it implies.
@@ -511,6 +580,15 @@ impl EventMapper {
                 );
                 out.push(event::run_error("AGENT_ERROR", PUBLIC_RUN_FAILED));
             }
+            // The transport handles this event when interrupts are on. In the other
+            // case nobody can answer, and the run must not look like a success.
+            AgentEvent::RunDeferred { .. } => {
+                out.extend(self.failed(
+                    "AGENT_ERROR",
+                    "a tool call waits for an approval, and this route has no interrupts",
+                ));
+                self.streamed_text = false;
+            }
             // The usage of one model call is for the caller of `RunResult`. AG-UI has no
             // frame for it, and the run-end CUSTOM frames already carry the total usage.
             AgentEvent::ModelUsage { .. } => {}
@@ -763,7 +841,7 @@ impl EventMapper {
 
     /// The AG-UI id of the current occurrence of provider id `call_id`, or `call_id`
     /// itself when it has none (a result for a call this mapper never saw).
-    fn agui_id_of(&self, call_id: &str) -> String {
+    pub(crate) fn agui_id_of(&self, call_id: &str) -> String {
         self.current
             .get(call_id)
             .map_or_else(|| call_id.to_owned(), |occ| occ.agui_id.clone())
@@ -3089,6 +3167,17 @@ mod tests {
         frames.extend(frames_of(&[AgentEvent::RunFailed {
             error: "boom".to_owned(),
         }]));
+        frames.extend(mapper().interrupted(
+            &[PendingToolCall::new(
+                "i1",
+                "c1",
+                "pay",
+                serde_json::json!({"amount": 5}),
+                "",
+                vec!["root".to_owned()],
+            )],
+            "2026-12-28T00:00:00Z",
+        ));
         frames.push(event::run_started("t1", "r1", Some("r0")));
         for frame in &frames {
             assert!(
@@ -3135,9 +3224,30 @@ mod tests {
             .split("\"type\": \"")
             .skip(1)
             .map(|rest| rest.split('"').next().unwrap())
-            .filter(|name| *name != "cancelled")
+            .filter(|name| !["cancelled", "interrupt", "object", "boolean"].contains(name))
             .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(constructors.into_iter().collect::<Vec<_>>(), all);
+    }
+
+    /// A run that waits for an approval is not a success, also when nobody can answer.
+    #[test]
+    fn a_deferred_run_with_no_interrupts_is_an_error() {
+        let frames = frames_of(&[
+            tc_delta("c1", Some("pay"), "{}"),
+            AgentEvent::RunDeferred {
+                calls: Vec::new(),
+                usage: TokenUsage::default(),
+            },
+        ]);
+        assert_eq!(
+            kinds_of(&frames),
+            [
+                "TOOL_CALL_START",
+                "TOOL_CALL_ARGS",
+                "TOOL_CALL_END",
+                "RUN_ERROR"
+            ]
+        );
     }
 
     /// `finish` ends a run one time, and only if the run did not end by itself.
@@ -3159,11 +3269,19 @@ mod tests {
             AgentEvent::RunFailed {
                 error: "boom".to_owned(),
             },
+            AgentEvent::RunDeferred {
+                calls: Vec::new(),
+                usage: TokenUsage::default(),
+            },
         ] {
             let mut m = mapper();
             m.push(&terminal);
             assert!(m.finish().is_empty(), "{terminal:?}");
         }
+
+        let mut m = mapper();
+        m.interrupted(&[], "2026-12-28T00:00:00Z");
+        assert!(m.finish().is_empty());
     }
 
     /// A stopped run is not a success (AG-UI 1.0, "Cancelled runs").

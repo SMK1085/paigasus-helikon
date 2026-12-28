@@ -64,6 +64,9 @@ pub(crate) struct AppStateInner<Ctx> {
     /// Caller-supplied agent-card URL, used when `AGENTCORE_RUNTIME_URL` is unset.
     #[cfg(feature = "a2a")]
     pub(crate) card_url: Option<String>,
+    /// AG-UI interrupts. `None` means that a call that needs an approval is denied.
+    #[cfg(feature = "ag-ui")]
+    pub(crate) interrupts: Option<crate::AgUiInterrupts>,
     /// Shared health-check state backing `GET /ping`.
     ping: Arc<PingState>,
 }
@@ -122,6 +125,8 @@ pub struct AgentCoreServerBuilder<Ctx> {
     card: Option<crate::AgentCard>,
     #[cfg(feature = "a2a")]
     card_url: Option<String>,
+    #[cfg(feature = "ag-ui")]
+    interrupts: Option<crate::AgUiInterrupts>,
 }
 
 impl<Ctx: Send + Sync + 'static> AgentCoreServerBuilder<Ctx> {
@@ -138,6 +143,8 @@ impl<Ctx: Send + Sync + 'static> AgentCoreServerBuilder<Ctx> {
             card: None,
             #[cfg(feature = "a2a")]
             card_url: None,
+            #[cfg(feature = "ag-ui")]
+            interrupts: None,
         }
     }
 
@@ -230,6 +237,8 @@ impl<Ctx: Send + Sync + 'static> AgentCoreServerBuilder<Ctx> {
                     card: self.card,
                     #[cfg(feature = "a2a")]
                     card_url: self.card_url,
+                    #[cfg(feature = "ag-ui")]
+                    interrupts: self.interrupts,
                     ping: Arc::new(PingState::default()),
                 }),
             },
@@ -269,6 +278,22 @@ impl<Ctx: Send + Sync + 'static> AgentCoreServerBuilder<Ctx> {
     /// complete card, which carries its own url.
     pub fn agent_card_url(mut self, url: impl Into<String>) -> Self {
         self.card_url = Some(url.into());
+        self
+    }
+}
+
+/// AG-UI builder configuration.
+#[cfg(feature = "ag-ui")]
+impl<Ctx: Send + Sync + 'static> AgentCoreServerBuilder<Ctx> {
+    /// Let a tool call that needs an approval end an AG-UI run with an interrupt, and let
+    /// the client answer it with `resume`.
+    ///
+    /// It has an effect on `POST /invocations` of the AG-UI mode and on
+    /// [`AgentCoreServer::agui_route`], and none on `/ws`. If unset, such a call is
+    /// denied. Read [`AgUiInterrupts`](crate::AgUiInterrupts) first: it says who can
+    /// approve, and which store you need.
+    pub fn agui_interrupts(mut self, interrupts: crate::AgUiInterrupts) -> Self {
+        self.interrupts = Some(interrupts);
         self
     }
 }

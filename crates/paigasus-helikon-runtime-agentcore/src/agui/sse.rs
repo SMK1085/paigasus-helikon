@@ -26,6 +26,9 @@
 //!
 //! [`Runner::run_streamed`]: paigasus_helikon_core::Runner::run_streamed
 //!
+//! A run with `resume` is the exception: it gets the stored log of the interrupted run,
+//! and nothing from `messages`. See [`crate::agui::interrupt`].
+//!
 //! # Every run emits exactly one `RUN_STARTED`
 //!
 //! AG-UI's contract opens every run with `RUN_STARTED`, but nothing in
@@ -67,7 +70,9 @@ use axum::{
 };
 use futures_util::stream::{self, StreamExt as _};
 use paigasus_helikon_core::{AgentEvent, CancellationToken, Session};
-use paigasus_helikon_runtime_axum::{InMemorySessionProvider, SessionKey, SessionProvider as _};
+use paigasus_helikon_runtime_axum::{
+    InMemorySessionProvider, Principal, ServerError, SessionKey, SessionProvider as _,
+};
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio_util::sync::DropGuard;
@@ -75,6 +80,7 @@ use uuid::Uuid;
 
 use crate::{
     agui::{
+        interrupt::AgUiInterrupts,
         map::EventMapper,
         types::{Refusal, Rules, RunRequest},
     },
@@ -119,7 +125,7 @@ pub(crate) async fn run<Ctx: Send + Sync + 'static>(
             .into_response();
         }
     };
-    let request = match RunRequest::parse(&bytes, rules) {
+    let request = match RunRequest::parse(&bytes, rules, state.interrupts.is_some()) {
         Ok(r) => r,
         Err(refusal) => return refusal.into_response(),
     };
@@ -128,6 +134,21 @@ pub(crate) async fn run<Ctx: Send + Sync + 'static>(
         .or(request.thread_id)
         .unwrap_or_else(|| Uuid::new_v4().to_string());
     let run_id = request.run_id.unwrap_or_else(|| Uuid::new_v4().to_string());
+
+    let interrupts = state.interrupts.clone().map(|interrupts| {
+        let principal = parts.extensions.get::<Principal>().map(|p| p.0.as_str());
+        let key = SessionKey::new(principal, Some(&thread_id))
+            .storage_key()
+            .expect("a key with a thread id");
+        (interrupts, key)
+    });
+    let resume = match &interrupts {
+        Some((interrupts, key)) => match interrupts.check(key, &request.resume).await {
+            Ok(resume) => resume,
+            Err(refusal) => return refusal.into_response(),
+        },
+        None => None,
+    };
 
     // Fresh, unshared session: see the module docs. `InMemorySessionProvider::session`
     // never actually errs when `key.id` is `None` (an anonymous request always gets a
@@ -143,18 +164,54 @@ pub(crate) async fn run<Ctx: Send + Sync + 'static>(
         Err(e) => return e.into_response(),
     };
 
+    if let Some(resume) = &resume {
+        if let Err(e) = session.append(resume.run.events()).await {
+            return ServerError::Internal(e.to_string()).into_response();
+        }
+    }
+
     let cancel = CancellationToken::new();
     // Retained for the response stream's drop-guard; see the module docs.
     let cancel_for_run = cancel.clone();
-    let ctx = match state.context.build(&parts, session, cancel).await {
+    let ctx = match state
+        .context
+        .build(&parts, Arc::clone(&session), cancel)
+        .await
+    {
         Ok(c) => c,
         // The status and the public text are those of `ServerError`, so an internal
         // detail goes to the log and not to the client.
         Err(e) => return e.into_response(),
     };
-    let ctx = crate::invoke::restrict_unsupported_run_features(ctx);
+    let ctx = if interrupts.is_some() {
+        // The flag is off for this call only, so that it logs no wrong warning. The
+        // session must be the one that this handler reads after the run.
+        let ctx =
+            crate::invoke::restrict_unsupported_run_features(ctx.with_deferred_tool_calls(false));
+        AgUiInterrupts::enable(ctx).with_session(Arc::clone(&session))
+    } else {
+        crate::invoke::restrict_unsupported_run_features(ctx)
+    };
 
-    let agent_input = request.input;
+    let mut mapper = EventMapper::new(
+        thread_id,
+        run_id,
+        request.parent_run_id,
+        request.tool_call_ids,
+    );
+    let mut agent_input = request.input;
+    if let (Some((interrupts, key)), Some(resume)) = (&interrupts, resume) {
+        // The last step that can refuse the request. After it, no other request can run
+        // these calls.
+        if let Err(refusal) = interrupts.claim(key, &resume).await {
+            return refusal.into_response();
+        }
+        mapper.resume(&resume.run);
+        for (id, resolution) in resume.resolutions {
+            agent_input = agent_input.with_resolution(id, resolution);
+        }
+    }
+
     let (tx, rx) = mpsc::channel::<AgentEvent>(64);
     let runner = Arc::clone(&state.runner);
     let agent = Arc::clone(&state.agent);
@@ -182,12 +239,6 @@ pub(crate) async fn run<Ctx: Send + Sync + 'static>(
         }
     });
 
-    let mapper = EventMapper::new(
-        thread_id,
-        run_id,
-        request.parent_run_id,
-        request.tool_call_ids,
-    );
     // The transport-level `RUN_STARTED` (see the module docs); queued ahead of anything
     // the agent's own stream produces.
     let start_frame = mapper.run_started();
@@ -198,6 +249,7 @@ pub(crate) async fn run<Ctx: Send + Sync + 'static>(
             mapper,
             pending: VecDeque::from([start_frame]),
             finished: false,
+            interrupts: interrupts.map(|(interrupts, key)| (interrupts, key, session)),
             disconnect: cancel_for_run.drop_guard(),
         },
         next_frame,
@@ -227,6 +279,9 @@ struct FrameGen {
     /// `close_all`) forever once `pending` drained empty, since `close_all` on an
     /// already-fully-closed mapper is a legal, silent no-op rather than an error.
     finished: bool,
+    /// Where a run that waits for an approval goes: the store, its key, and the session
+    /// that the runner writes. `None` when interrupts are off.
+    interrupts: Option<(AgUiInterrupts, String, Arc<dyn Session>)>,
     /// Held only for its `Drop` side effect: firing [`CancellationToken::cancel`] when
     /// this state — and with it, the SSE response — is dropped (a client disconnect).
     /// Never read directly.
@@ -247,6 +302,17 @@ async fn next_frame(mut state: FrameGen) -> Option<(Value, FrameGen)> {
         }
         match state.rx.recv().await {
             Some(ev) => {
+                // Here and not in the driver: if the client is gone, nobody knows the
+                // interrupt, and a stored one would block the thread.
+                if let (AgentEvent::RunDeferred { calls, .. }, Some((interrupts, key, session))) =
+                    (&ev, &state.interrupts)
+                {
+                    let frames = interrupts
+                        .save(key, session.as_ref(), calls, &mut state.mapper)
+                        .await;
+                    state.pending.extend(frames);
+                    continue;
+                }
                 // The transport already emitted its own `RUN_STARTED` up front (see the
                 // module docs) — never forward the agent's own copy, or a well-behaved
                 // agent that follows the `AgentEvent::RunStarted` convention would

@@ -164,7 +164,7 @@ AgentCore's **AG-UI runtime type**: [AG-UI 1.0](https://docs.ag-ui.com/spec/1.0/
 | Endpoints | `POST /invocations` (SSE), `GET /ws`, `GET /ping` |
 | Request body | AG-UI's `RunAgentInput`, see [the table](#ag-ui-request-fields) |
 | Response | AG-UI events: `RUN_STARTED` (with `protocolVersion` `1.0`), `TEXT_MESSAGE_*`, `REASONING_*`, `TOOL_CALL_*`, `STEP_*`, `CUSTOM`, `RUN_FINISHED`/`RUN_ERROR` |
-| Refused request | HTTP `400` or `422` with `{"error": "..."}` and no event stream. On `/ws`, a `RUN_ERROR` frame |
+| Refused request | HTTP `400` or `422` with `{"error": "..."}` and no event stream. An error about an interrupt also has a `code`, and can have the status `409` or `500`. On `/ws`, a `RUN_ERROR` frame |
 
 AG-UI and the HTTP protocol are alternative `serverProtocol` settings for one container and share both port and path, so a deployment runs one or the other — and `agui_router()`/`router()` must never both be merged into one app.
 
@@ -188,7 +188,7 @@ The server drops no field in silence. A warning in the log has the names of the 
 | `tools` | Ignored with a warning in the log. The model does not see the tools of the client, so it never calls them |
 | `state` | Ignored with a warning in the log. The server sends no state events, so the state of the client does not change |
 | `forwardedProps` | Ignored with a warning in the log. CopilotKit always sends a value here |
-| `resume` | An empty value is accepted. A value gives `422` |
+| `resume` | Answers the [open interrupts](#tool-approvals-agentcoreserverbuilderagui_interrupts) of the thread. `422` on `/ws` and when interrupts are off |
 | Unknown fields | Ignored with a warning in the log, as AG-UI 1.0 demands |
 
 - `content` can be a text or a list of parts. `text`, `image` and `audio` parts reach the model. The server skips other parts with a warning in the log.
@@ -197,6 +197,69 @@ The server drops no field in silence. A warning in the log has the names of the 
 - **The model sees the history as true.** The server is stateless, so it cannot check it. A client can write an answer or a tool result that never existed. Do not make a security decision from the history. Let the tools check the permissions of the caller.
 - A run that the host stops ends with `RUN_FINISHED` and the outcome `cancelled`.
 - A failed run ends with `RUN_ERROR` and a fixed text. The cause is in the log, target `paigasus::runtime_agentcore::agui`.
+
+### Tool approvals (`AgentCoreServerBuilder::agui_interrupts`)
+
+With this setting, a tool call that needs an approval ends the run with an AG-UI interrupt. A new run with `resume` continues it. Without the setting, and always on `/ws`, such a call is denied.
+
+```rust,ignore
+let server = AgentCoreServer::<()>::builder()
+    .agent(Arc::new(my_agent))
+    .context_provider(Arc::new(my_context_with_a_permission_policy))
+    .agui_interrupts(AgUiInterrupts::new(Arc::new(my_database_store)))
+    .build()?;
+```
+
+A call needs an approval when the permission policy gives `AskUser` or `Defer`, or when a guard rule asks. The guards that are on by default are included. If the context has an `ApprovalHandler`, that handler decides, and only its `Defer` gives an interrupt. A run inside an `AgentAsTool` or a workflow cannot give an interrupt: a call there that would have to wait is denied.
+
+The run ends with this event:
+
+```json
+{
+  "type": "RUN_FINISHED", "threadId": "thread-1", "runId": "run-1",
+  "outcome": {"type": "interrupt", "interrupts": [{
+    "id": "3f0c…", "reason": "tool_call", "message": "Approve call to pay?", "toolCallId": "call_1",
+    "responseSchema": {"type": "object", "properties": {"approved": {"type": "boolean"}}, "required": ["approved"]},
+    "expiresAt": "2026-12-29T12:00:00Z",
+    "metadata": {"tool_name": "pay", "tool_input": {"amount": 5}, "ag-ui:tool-execution": "server"}
+  }]}
+}
+```
+
+The answer is a run with the same `threadId`, a new `runId`, and one entry for **each** open interrupt:
+
+```json
+{
+  "threadId": "thread-1", "runId": "run-2", "messages": [],
+  "resume": [{"interruptId": "3f0c…", "status": "resolved", "payload": {"approved": true}}]
+}
+```
+
+`{"approved": false}` and the status `cancelled` deny the call. The form is that of the AG-UI adapter for Strands.
+
+- The tool, the arguments and the conversation come from the server. The client cannot change them. The server checks only the form of `messages`, and ignores `context` with a warning in the log. A new user message in the same request gives `422`: send it after the resumed run.
+- An approval runs the tool at most one time, also when two answers come at the same time. If the server stops after it accepted the answer, the tool can also run zero times.
+- An interrupt belongs to its thread. If the `AuthLayer` sets a `Principal`, it also belongs to that principal.
+- A refused answer runs nothing, and the interrupt stays open.
+
+| `code` | Status | Cause |
+| --- | --- | --- |
+| `PENDING_INTERRUPTS` | `409` | The thread has open interrupts, and the request has no `resume` |
+| `UNKNOWN_INTERRUPT_ID` | `409` | The thread has no such interrupt: a wrong id or thread, a second answer, or a lost store |
+| `INTERRUPT_EXPIRED` | `409` | An approval after `expiresAt` |
+| `PARTIAL_RESUME` | `422` | An open interrupt has no answer |
+| `INVALID_PAYLOAD` | `422` | The payload is not exactly `{"approved": true}` or `{"approved": false}` |
+| `INTERRUPT_RESUME_ERROR` | `422`, `500` | Two answers for one interrupt, or an error of the store |
+
+A run that cannot store its interrupt ends with `RUN_ERROR` and one of these codes.
+
+**Keep time.** An interrupt can be approved for 24 hours. `AgUiInterrupts::keep_time` changes that. Until then, the thread accepts only answers. Only the event `RUN_FINISHED` has the interrupt ids. A client that lost it must use a new thread, or wait. After it, a denial still works, and a request with no `resume` drops the interrupt and starts a normal run.
+
+**An approval by a person needs a durable store.** `AgUiInterrupts::in_memory` is for tests and development: a restart loses the open interrupts, replicas do not share them, and at 1024 interrupted runs a new one replaces the one that expires first. For production, implement `InterruptStore` over a database. Its `claim` must be atomic for all replicas. The store holds the raw conversation and the raw tool arguments, so protect it as you protect a session store.
+
+**Each client that can call the route can approve the calls of its own threads.** Set an `AuthLayer`, and use interrupts only if that is correct for your tools.
+
+The event `CUSTOM` with the name `helikon.approval` still comes before the interrupt, for clients that read it. New clients use the interrupt.
 
 ### AG-UI outside AgentCore (`AgentCoreServer::agui_route`)
 
@@ -217,7 +280,7 @@ let app = Router::new()
 - `GET /healthz` gives `200` with no credential. `without_health_route` removes it. Two routers with `/healthz` in one app panic at start, so keep this route on only one of them.
 - When the client closes the connection, the server cancels the run.
 
-The example `agui_server` is such a server, with one tool and an offline model. `examples/agui_client.mjs` runs it with the official AG-UI client:
+The example `agui_server` is such a server, with an offline model and a tool that needs an approval. `examples/agui_client.mjs` runs it with the official AG-UI client:
 
 ```bash
 AGENT_BEARER="$(openssl rand -hex 32)"; export AGENT_BEARER
@@ -328,7 +391,7 @@ runtime.addEndpoint('production', {
 
 ## Abrupt termination and session persistence
 
-AgentCore gives no documented `SIGTERM` contract — termination (idle timeout, max lifetime, or scale-down) can be abrupt. **In HTTP-protocol mode**, durable conversation state belongs in the configured `Session` backend (e.g. `paigasus-helikon-sessions-sqlite`/`-postgres`/`-redis` via a custom `SessionProvider`), never in container memory — the default `InMemorySessionProvider` loses everything on termination, same as any in-process cache. **In A2A-protocol mode**, the same applies twice over: conversation state belongs in the `Session` backend, and A2A *tasks* belong in a durable `TaskStore` (`AgentCoreServerBuilder::task_store`) if clients rely on `tasks/get`/`tasks/resubscribe` surviving a restart — the default `InMemoryTaskStore` loses every task with the microVM. **In AG-UI-protocol mode**, persistence is unavailable in v0: every request gets a fresh, unshared session (see that section above). **In MCP-protocol mode**, this guidance likewise does not apply: `AgentCoreServer::mcp_router`/`serve_mcp` always give the wrapped `McpAgentServer` a fresh, unshared in-memory session per call (mirroring `paigasus-helikon-mcp`'s own per-call-context design) and do not consult this server's configured session/context providers at all — MCP mode cannot use a persistent session backend in v0.
+AgentCore gives no documented `SIGTERM` contract — termination (idle timeout, max lifetime, or scale-down) can be abrupt. **In HTTP-protocol mode**, durable conversation state belongs in the configured `Session` backend (e.g. `paigasus-helikon-sessions-sqlite`/`-postgres`/`-redis` via a custom `SessionProvider`), never in container memory — the default `InMemorySessionProvider` loses everything on termination, same as any in-process cache. **In A2A-protocol mode**, the same applies twice over: conversation state belongs in the `Session` backend, and A2A *tasks* belong in a durable `TaskStore` (`AgentCoreServerBuilder::task_store`) if clients rely on `tasks/get`/`tasks/resubscribe` surviving a restart — the default `InMemoryTaskStore` loses every task with the microVM. **In AG-UI-protocol mode**, persistence is unavailable in v0: every request gets a fresh, unshared session (see that section above). The exception is an open tool approval: it belongs in a durable `InterruptStore`, because the in-memory one loses it with the microVM. **In MCP-protocol mode**, this guidance likewise does not apply: `AgentCoreServer::mcp_router`/`serve_mcp` always give the wrapped `McpAgentServer` a fresh, unshared in-memory session per call (mirroring `paigasus-helikon-mcp`'s own per-call-context design) and do not consult this server's configured session/context providers at all — MCP mode cannot use a persistent session backend in v0.
 
 ## Session keys carry no principal in this runtime
 

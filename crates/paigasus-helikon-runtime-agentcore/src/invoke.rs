@@ -174,7 +174,8 @@ pub(crate) async fn invocations<Ctx: Send + Sync + 'static>(
 
 /// Clears the run features that this runtime does not support.
 ///
-/// This runtime does not support deferred tool calls. The helper clears the flag,
+/// This runtime does not support deferred tool calls, except for AG-UI interrupts,
+/// which set the flag again after this helper. The helper clears the flag,
 /// so a `Defer` decision becomes a `Deny`, and logs one warning when the flag
 /// was set.
 ///

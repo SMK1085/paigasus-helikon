@@ -218,7 +218,7 @@ async fn connection<Ctx: Send + Sync + 'static>(
                     finish_run(&mut sink, &mut budget, prev).await;
                 }
 
-                let request = match RunRequest::parse(text.as_bytes(), Rules::AgentCore) {
+                let request = match RunRequest::parse(text.as_bytes(), Rules::AgentCore, false) {
                     Ok(r) => r,
                     Err(refusal) => {
                         send_frames(
