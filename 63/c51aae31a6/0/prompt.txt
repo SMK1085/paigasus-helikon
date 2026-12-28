@@ -1,0 +1,113 @@
+<agent-message from="ad0cb2c5c27976d67">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ## Verdict: APPROVE WITH CHANGES
+  The direction is sound. I found no evidence in the repo that contradicts the owner's choice of all three providers. The state table contradicts itself on the case that matters most (B1), so correct it before coding. Five MAJOR items cover one false claim about UTF-8, two ways a truncated turn can look complete, and tests or guards that can pass without proving anything.
+  
+  **How I checked.** I only read files. I ran no tests, no commands and no mutations, and I changed nothing.
+  - Read in full or in the relevant parts: the three drivers, the conformance crate, the SMA-891 and SMA-895 specs, the probe data and the `eventsource-stream` 0.2.3 source.
+  - Read only in part: `responses.rs` (lines 1262-1311 plus grep) and the SMA-531 spec (grep only).
+  
+  **File key.** ROOT = `/Users/smaschek/dev/paigasus/paigasus-helikon/.claude/worktrees/sma-898`
+  - spec = `ROOT/docs/superpowers/specs/2026-12-28-sma-898-cut-after-last-data-chunk-design.md`
+  - gemini, litellm = `ROOT/crates/paigasus-helikon-providers-{gemini,litellm}/src/`
+  - chat.rs, transport.rs, responses.rs = `ROOT/crates/paigasus-helikon-providers-openai/src/backend/`
+  - lib.rs, check.rs, fakes.rs = `ROOT/tests/provider-stream-conformance/src/`
+  - conformance.rs = `ROOT/tests/provider-stream-conformance/tests/conformance.rs`
+  - utf8_stream.rs, event_stream.rs = `/Users/smaschek/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/eventsource-stream-0.2.3/src/`
+  
+  ## Findings
+  
+  ### BLOCKER
+  - **B1. The state table contradicts itself, and one boolean cannot hold the rule** (spec:49-64)
+    - **What is wrong:**
+      - Take this sequence: stop reason + usage, content, usage-only chunk, cut. Row 3 ("usage, no content, after a stop reason") gives true. Row 4 ("false, until a new stop reason comes") gives false.
+      - The test at spec:168 shows that false is the intent, but the table is the normative text.
+      - The natural code is `finish_reason.is_some() && usage`, and it follows row 3. The translators never clear `finish_reason` (gemini stream.rs:86-88, litellm stream.rs:371-374, chat.rs:445).
+      - `CONTINUATION` has the same hole, and no listed test covers it. `CONTINUATION` followed by a usage-only chunk gives true by row 3. For `STOP` + usage followed by `CONTINUATION`, the text does not say that the state goes back to false.
+    - **Why it matters:** This breaks the anti-goal at spec:93. `ModelTurnAccumulator::finish` refuses tool calls when there is no `Finish`. A wrong `Finish` therefore lets tool calls from a truncated turn run.
+    - **Suggested fix:** Replace the table with three states and ordered, first-match transitions.
+      1. Chunk skipped as unparseable: Open.
+      2. `CONTINUATION`: Open.
+      3. Any other usable stop reason: Complete if the chunk has usage, else StopSeen.
+      4. Content with no stop reason: Open.
+      5. Usage while in StopSeen: Complete.
+      6. Anything else: no change.
+      - Say that usage before the stop reason does not count.
+      - Add tests for `CONTINUATION` then usage-only, and for `STOP` + usage then `CONTINUATION`.
+  
+  ### MAJOR
+  - **M1. A transport error can hide undelivered bytes, and the UTF-8 test cannot pass as described** (spec:78-79, 160-161, 170)
+    - **What is wrong:**
+      - `eventsource-stream` keeps invalid bytes in a buffer and returns only the valid prefix (utf8_stream.rs:61-71). It gives the `Utf8` error only when the body ends cleanly (74-83). On a cut, line 73 returns `Transport`.
+      - So "stop reason + usage, invalid UTF-8, cut" gives `Transport` with state true, and therefore `Finish`. The spec promises `Err`.
+      - The test section says that the server cuts the body without a clean end. That test fails. With a clean end it passes, but it misses this hole.
+      - A half-received SSE event has the same problem (event_stream.rs:287). Examples are a late tool-call delta or an in-band error frame that the cut splits.
+    - **Why it matters:** The spec's own reason is "bytes arrived after the last chunk, so the last chunk was not the end". That reason applies here, but the design does the opposite.
+    - **Suggested fix:** Choose one of these:
+      - (a) Observe the byte stream before `.eventsource()`. Record whether non-blank bytes arrived after the last event delimiter. If they did, and they are not a prefix of `data: [DONE]`, give `Err`.
+      - (b) Add this case to "Accepted risks" and pin it with a test (partial event, then a cut).
+      - In both cases, correct spec:78-79 and say that the UTF-8 test needs a clean end.
+  
+  - **M2. A stop reason that is blank or on every chunk makes each chunk "complete"** (spec:54, 61-63, 100-102)
+    - **What is wrong:**
+      - LiteLLM stores `finish_reason: ""` with no filter (litellm stream.rs:371-374). Gemini does the same for `""` and `FINISH_REASON_UNSPECIFIED` (gemini stream.rs:86-88).
+      - If those chunks also have usage, a cut in the middle of the text gives `Finish(Other(""))`. On main it gives `Err`.
+      - A server that repeats a real stop reason and usage on each content chunk also matches row 1.
+      - `"usage": {}` counts as usage, because LiteLLM's `Usage` is `#[serde(default)]` (litellm sse.rs:105-130).
+      - The accepted risk at spec:100-102 says that only a "slightly old" usage value is at stake. That is too mild. Usage on every chunk removes the only extra signal, so the late deltas of issue 56865 can be lost with no error.
+    - **Evidence limit:** I have no capture of a server that does this. The probe rules out repeated stop reasons for the three current Gemini models. Vertex was not measured.
+    - **Suggested fix:**
+      - Do not count a blank or `UNSPECIFIED` value as a stop reason for the state.
+      - Count usage only if it is an object with a non-zero count.
+      - When content follows a stop reason, including content on a chunk that repeats the stop reason, keep the state false for the rest of the stream. A repeated stop reason with no content (the OpenRouter form, spec:178) still completes. This replaces "until a new stop reason comes" in row 4.
+      - One gap stays: a cut directly after the first such chunk. Put it in the rewritten accepted risk.
+  
+  - **M3. The new scenario can be switched off with one line** (spec:133-137)
+    - **What is wrong:**
+      - The spec says that `ErrorBeforeEndSentinel` "uses the in-band floors of `ErrorAfterTerminalEvent`". That floor selects the in-band or end-of-body rule from `fixture_finish_reason` being `Some` or `None` (lib.rs:1444-1501).
+      - The check that requires a reviewed table row runs only for `ErrorAfterTerminalEvent` (lib.rs:605-631).
+      - If the builder widens the condition at 1444, a subject that returns `None` gets the end-of-body rule. It then passes with `Err` and no table row.
+      - `classify` does not catch this, because it accepts a stream with an `Err` (check.rs:88). The floor is the only thing that detects the behavior of main.
+    - **Suggested fix:**
+      - For `ErrorBeforeEndSentinel`, make `None` always a failure, and add a unit test for that.
+      - List every place to change: `expects_stop_reason` (lib.rs:125-140), the token-delta floor group, the "no `Err`" exclusion (1512-1523), `Scenario::ALL` and its exhaustiveness test (1782), the fakes in fakes.rs, and the hand-written declines of the fake subjects (about lib.rs:2090 and 3000).
+  
+  - **M4. No standing guard proves that the new scripts really cut the body** (spec:150-151, 160-184)
+    - **What is wrong:**
+      - After this change, `Ending::Clean` and `Ending::Abort` give the same events for `ErrorBeforeEndSentinel`, and for Gemini's `ErrorAfterTerminalEvent`. A script that changes to a clean end stays green. The mutation checks run only once.
+      - The Gemini guard test (conformance.rs:5579-5587) unwraps `script(Scenario::ErrorAfterStopReason)`. When Gemini declines that scenario, the script becomes `None` and the test panics.
+    - **Suggested fix:**
+      - Require one guard test for each serving subject. It asserts `Ending::Abort`, no gate, and chunks equal to `CleanStop` minus the `[DONE]` frame. Add the rule to the guard doc at conformance.rs:17-22.
+      - Compare the Gemini guard with `TruncatedAfterStopReason` instead.
+      - For the crate tests, use the pattern in `ROOT/crates/paigasus-helikon-providers-openai/tests/responses_transport_error.rs`. Its `serve_cut_body` (28-46) and control case (94-112) prove that the server makes a transport error. Use the same helper for the control and the positive case. Assert `Err(ModelError::Transport(_))` in the control.
+      - Assert the WARN line in the positive case. Only that line separates a cut from a clean end.
+  
+  - **M5. The cancel test is vacuous** (spec:171)
+    - **What is wrong:** For "cancel after the last chunk, then a cut: no item", the biased `select!` returns before the driver reads the transport error (chat.rs:84-88, gemini model.rs:142-146, litellm model.rs:157-161). The test passes on main, and it passes if the new arm has no cancel check.
+    - **Suggested fix:**
+      - For Chat and LiteLLM, use a tool call with zero arguments, so that `finish()` gives `[ToolCallDelta, Finish]`. Cancel when the flushed delta arrives after the cut, then assert that no `Finish` follows.
+      - Gemini's flush has one item, so this test cannot exist there. Say so in the spec.
+      - Use the same zero-argument call for the test at spec:164. Otherwise no test covers the name flush on the new arm.
+  
+  ### MINOR
+  - **m1. Gemini loses its suite coverage for "a cut after a stop reason alone gives `Err`"** (spec:144-147) - Gemini declines `ErrorAfterStopReason`, and the "stop reason only" mutation check (183-184) names only Chat and LiteLLM. | Why it matters: only the crate test at spec:166 then guards Gemini. | Suggested fix: say so, and add a Gemini mutation check against that crate test.
+  - **m2. "Content" includes shapes that the drivers cannot see** (spec:61-62) - Chat reads only `content` and `tool_calls`, so refusal and reasoning text are invisible to it. Gemini's `Part` (gemini sse.rs:36-47) drops parts such as `executableCode` and `inlineData`. | Why it matters: such content after the stop reason does not reset the state. | Suggested fix: count an unknown Gemini part as content, and state the Chat limit.
+  - **m3. Chat ignores an `error` value that is not an object** (chat.rs:44-46, 106) - After stop reason + usage, `{"error":"..."}` is ignored, and a cut then gives `Finish`. | Why it matters: spec:76 says that a server error always gives `Err`. | Suggested fix: reset the state for a non-null `error` value, or record the exception.
+  - **m4. The spec says that the mdBook does not describe this behavior** (spec:155-156) - `ROOT/docs/book/src/concepts/model-providers.md`:66-69 states the exact rule that the spec reinterprets: no `Finish` "after a mid-stream error". | Why it matters: the reading "a cut after a complete turn is not mid-stream" is recorded nowhere that implementors look. | Suggested fix: add one sentence there. That file is outside every crate directory, so it avoids the core release that spec:92 wants to prevent.
+  - **m5. Several doc comments become false** - gemini model.rs:216-221 ("An error never reaches this point"), litellm stream.rs:3-10 and 737-750, chat.rs:90-92 ("the single end-of-stream site"). | Why it matters: the spec lists only the conformance module docs. | Suggested fix: add them to the driver section.
+  - **m6. The WARN line is not fully specified** (spec:69-71) - There is no `target:`, which the workspace lint requires, and no error kind. | Why it matters: an operator cannot tell a timeout from a reset. | Suggested fix: name the target for each crate, allow a fixed kind label (timeout, body, decode), and test that no URL or error text is logged.
+  - **m7. Test rows are missing** - Usage before a stop reason that has no usage, then a cut. Stop + usage, content, then a cut. Reasoning after the stop reason. Stop + usage, content, new stop + usage, then a cut. | Why it matters: these are the transitions where a wrong implementation differs. | Suggested fix: add them as translator unit tests. The expected result of the last row depends on M2.
+  - **m8. The decline reason is not true for every subject** (spec:138-139) - Anthropic's `message_stop` follows `message_delta` and has no turn data, so it looks like an end sentinel. | Why it matters: a reviewed table must state the real reason. | Suggested fix: write a reason for each subject.
+  - **m9. There are no upgrade notes** (spec:155) - `Err` becomes `Finish`, which callers can see. The Gemini `CHANGELOG.md`:95 says "An error after a `finishReason` now fails the run." | Why it matters: that line now reads as the opposite. | Suggested fix: add an upgrade note to the PR.
+  - **m10. "So this cut is rare" is too strong** (spec:39-40) - The number is a client-side gap for Gemini only. If the last chunk and the end arrive in one read, the gap looks smaller than it is. Chat and LiteLLM were not measured. | Suggested fix: limit the sentence to what was measured.
+  
+  ### QUESTIONS
+  - **Q1. What is the real difference from Anthropic, Bedrock and Responses?** Spec:88-89 excludes them because "they have an in-band terminal event". SMA-895 Gate 1 says that Chat and LiteLLM also have one (`[DONE]`). Anthropic's `message_delta` gives the same stop-reason-and-usage signal, and SMA-891 keeps `Err` there. The SMA-531 spec (76-80) also rejected a flush on the transport-error arm. The scope can stand, but the stated reason does not support it.
+  - **Q2. Is the unmeasured Vertex risk accepted in writing?** Spec:42-45 is honest that Vertex and safety stops were not measured, but the rule is on for both. Either run the probe on Vertex before release, or move this to "Accepted risks".
+  - **Q3. Must the Responses error values stay identical when `SseStream` changes?** `responses_transport_error.rs` pins the behavior, but not the error text. `gate_stream_error` also logs the kind and the length of the text (responses.rs:1277-1295). If the values must stay identical, say so and add an assertion.
+  
+  ## What's good
+  - **The signal is stricter than "stop reason only".** In-band errors still give `Err`, and LiteLLM issue 56865 is a good reason for the usage condition.
+  - **The evidence is honest.** The probe claims that I compared with the summary file match: 81 of 81 turns, maximum gap 0.0094 s, grounding data on the finish chunk. I did not compute the median. The statement that `transport.rs` maps both error kinds to `Transport` is also correct (transport.rs:99-105).
+  - **Useful coverage stays.** Chat and LiteLLM keep `ErrorAfterStopReason` for the no-usage case. The `[DONE]` guard from SMA-895 stays, and so do the end-of-body table checks.
+</agent-message>
