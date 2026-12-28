@@ -13,11 +13,21 @@ use futures_core::stream::BoxStream;
 use futures_util::StreamExt;
 use paigasus_helikon_core::ModelError;
 
+use crate::backend::cut_guard::cut_kind;
 use crate::builder::redact_userinfo;
 use crate::error::{classify_api_error, read_error_fields, ErrorOrigin};
 
 /// A stream of raw SSE `data:` strings.
-pub(crate) type SseStream = BoxStream<'static, Result<String, ModelError>>;
+pub(crate) type SseStream = BoxStream<'static, Result<String, SseError>>;
+
+/// An error of the SSE stream.
+pub(crate) struct SseError {
+    /// The mapped error.
+    pub(crate) error: ModelError,
+    /// The kind of the cut, if the response body was cut. `None` for a
+    /// decoding error of the SSE parser.
+    pub(crate) cut: Option<&'static str>,
+}
 
 /// A failed POST.
 ///
@@ -98,8 +108,15 @@ pub(crate) async fn post_sse<B: serde::Serialize>(
                 }
                 Err(e) => {
                     yield Err(match e {
-                        EventStreamError::Transport(e) => transport_error(e, &url),
-                        other => ModelError::Transport(other.to_string()),
+                        EventStreamError::Transport(e) => SseError {
+                            // Read the kind before `transport_error` takes `e`.
+                            cut: Some(cut_kind(&e)),
+                            error: transport_error(e, &url),
+                        },
+                        other => SseError {
+                            error: ModelError::Transport(other.to_string()),
+                            cut: None,
+                        },
                     });
                     break;
                 }
@@ -336,7 +353,7 @@ mod tests {
         .await
         .map_err(|e| e.error)
         .expect("2xx gives a stream");
-        stream.collect().await
+        stream.map(|item| item.map_err(|e| e.error)).collect().await
     }
 
     #[tokio::test]
