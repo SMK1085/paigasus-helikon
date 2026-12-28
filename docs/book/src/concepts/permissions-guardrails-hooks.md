@@ -249,7 +249,7 @@ The rule can also match without need:
 
 - A branch that does not run: `${x:-$(rm y)}` when `x` has a value.
 - A lookup behind a shell or a wrapper: a rule for `docker` matches `X="$(bash -lc 'command -v docker')"` and `X="$(timeout 5 command -v docker)"`.
-- In a substitution, a line of a quoted here-document that starts with the delimiter and has a `)`. bash ends the here-document there, and other shells do not. An example is `echo "$(cat <<'E'` with the next line `E $(rm x) )`.
+- In a substitution, a line of a quoted here-document that starts with the delimiter and has a `)`. A newer bash ends the here-document there, and other shells do not. An example is `echo "$(cat <<'E'` with the next line `E $(rm x) )"`.
 - On Windows, a text that looks like a substitution. The matcher reads quotes and substitutions as `sh` does, but `cmd.exe` has no substitutions. So a rule for `rm` matches ``git commit -m "remove `rm x` calls"``, although `cmd.exe` does not run `rm`.
 - A text that only one kind of shell runs. bash does not accept `echo "${x:-it's}" '$(rm x)'`, but the rule matches it, because zsh and dash read the quotes in another way.
 
