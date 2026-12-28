@@ -305,6 +305,63 @@ async fn bash_deny_matches_compound_subcommand() {
     assert_eq!(ok.content["exit_code"], 0);
 }
 
+/// The shell runs the command of a substitution also in double quotes, so the
+/// deny list reads it there (SMA-1035).
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_deny_reads_a_substitution_in_double_quotes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tool: BashTool =
+        BashTool::builder(HostBackend::builder(Sandbox::open(tmp.path()).unwrap()).build())
+            .deny_commands(["touch"])
+            .build();
+    let err = tool
+        .invoke(
+            &tool_ctx(),
+            serde_json::json!({ "command": "echo \"$(touch c)\"" }),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ToolError::Denied { .. }), "{err:?}");
+    assert!(!tmp.path().join("c").exists(), "the substitution ran");
+}
+
+/// The allow list names the program of the substitution in its reason. The same
+/// text in single quotes is permitted, as before (SMA-1035).
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_allow_list_names_the_program_of_a_substitution() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tool: BashTool =
+        BashTool::builder(HostBackend::builder(Sandbox::open(tmp.path()).unwrap()).build())
+            .allow_commands(["echo"])
+            .build();
+    let err = tool
+        .invoke(
+            &tool_ctx(),
+            serde_json::json!({ "command": "echo $(touch c)" }),
+        )
+        .await
+        .unwrap_err();
+    let ToolError::Denied { reason } = err else {
+        panic!("{err:?}");
+    };
+    assert!(
+        reason.contains("command `touch` is not in the allow list"),
+        "{reason:?}"
+    );
+    assert!(!tmp.path().join("c").exists(), "the substitution ran");
+    let ok = tool
+        .invoke(
+            &tool_ctx(),
+            serde_json::json!({ "command": "echo '$(touch c)'" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok.content["stdout"], "$(touch c)\n");
+    assert!(!tmp.path().join("c").exists(), "the quoted text ran");
+}
+
 /// In `echo } then mv x`, the words after `echo` are arguments. The deny list
 /// also reads `mv` there, but the allow list must not refuse the line.
 #[cfg(unix)]
