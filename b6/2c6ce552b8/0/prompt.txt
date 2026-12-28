@@ -1,0 +1,7 @@
+<task-notification>
+<task-id>bmdpp57w9</task-id>
+<tool-use-id>toolu_01CeiqNWVEHrgWhJ1Vw5cXq8</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-smaschek-dev-paigasus-paigasus-helikon--claude-worktrees-sma-1026/5bfe0630-99d3-43e9-9e0a-0ff47a539f8a/tasks/bmdpp57w9.output</output-file>
+<status>completed</status>
+<summary>Background command "Check the CodeRabbit CLI and run the first local review pass" completed (exit code 0)</summary>
+</task-notification>
