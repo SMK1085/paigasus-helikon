@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The deny rules, the destructive guards and the privilege guard now read the commands of `$(…)`, backticks, `<(…)` and `>(…)` at each position: in an argument, an assignment, double quotes and a here-document without a quoted delimiter. So a deny rule for `rm` matches `echo $(rm x)`, `X=$(rm x)`, `echo "$(rm x)"` and `cat <(rm x)`. Before, they read such a command only at the start of a command. A substitution in single quotes, in a comment or in the text of a quoted here-document is not read in this way. The allow check does not change.
+- The deny rules and the guards now also read the command after a substitution with a here-document, a `case` pattern without its `(` or a shift in `((…))`. So a deny rule for `rm` matches `X=$(case a in a) echo f;; esac; echo g) rm x`, and `rm x` after a backtick substitution that ends in the last line of a here-document.
+
+### Upgrade notes
+
+- `resolve_all` and `command_names` now give more entries for a line with a substitution. The new entries come after the other entries of the same text. `resolve_for_allow` gives the same result as before.
+- A deny rule for a usual program now matches it in a substitution. For example, a rule for `git` matches `X=$(git rev-parse HEAD)`, and a rule for `date` matches `echo "$(date)"`. `X=$(command -v docker)` and `X=$(which docker)` do not match a rule for `docker`.
+- A guard now asks for more lines, such as `echo "$(rm -rf /)"` and `echo $(sudo id)`. An agent without an approval handler is denied for these lines, also in `Bypass` mode.
+- The reason of a line that an allow list refuses can change. For `echo $(touch c)` and the list `echo`, a `BashTool` now names `touch`. The line was refused before and stays refused.
+- A deny rule can now match some lines without need, such as `${x:-$(rm y)}` when `x` has a value.
+
 ## [0.9.13](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.12...paigasus-helikon-core-v0.9.13) - 2026-12-26
 
 ### Fixed

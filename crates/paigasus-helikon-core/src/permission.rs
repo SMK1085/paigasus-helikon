@@ -119,10 +119,22 @@ impl DenyRule {
     /// `sudo -h host rm x`. The rule also reads the command after a shell keyword,
     /// `!`, `{`, `(`, `$(`, a backtick, a `case` pattern and a function head, so a
     /// rule for `rm` matches `if rm x; then :; fi`, `(rm x)` and `f() { rm x; }`.
-    /// A rule for `env` matches `$(env)`. The rule does not see the first program
-    /// of a substitution that is not at the start of a command, as in `echo $(env)`
-    /// or `X=$(env)`, or after a redirect or a wrapper, as in `>f $(env)`. It does
-    /// not read the syntax of `cmd.exe`, so a rule for `del` does not match
+    /// The rule reads the text of each `$(…)`, backtick, `<(…)` and `>(…)` that a
+    /// shell runs, at each position. So a rule for `env` matches `$(env)`,
+    /// `echo "$(env)"` and `X=$(env)`, and a rule for `git` matches
+    /// `X=$(git rev-parse HEAD)`. A substitution in single quotes, in a comment or in
+    /// a here-document with a quoted delimiter is only text, so the rule does not read
+    /// it there. But the rule reads the lines of a here-document as commands. So a line
+    /// that starts with `$(` or a backtick still matches, also with a quoted delimiter.
+    /// In a substitution in double quotes, the rule does not read these lines.
+    /// `X=$(command -v docker)` does not match a rule for `docker`, but
+    /// `X="$(timeout 5 command -v docker)"` matches it without need, as the same text
+    /// does outside a substitution. A rule for `rm` does not match
+    /// `X="$(command -v a &>f rm x)"`, although dash runs `rm` there. The rule does
+    /// not read `${ rm x; }` of bash 5.3, `=(rm x)` of zsh, or the lines of a
+    /// here-document for a shell in a substitution in double quotes, as in
+    /// `"$(bash <<E … E)"`. It does not read the syntax of `cmd.exe`, so a rule for
+    /// `del` does not match
     /// `echo ' & del x & '`. It compares the exact name, so a rule for `rm` does
     /// not match `/bin/rm`. It does not read the text of `eval` and `trap`, as in
     /// `trap 'rm x' EXIT`, or a command after a `{` directly after `))`, as in
@@ -131,7 +143,8 @@ impl DenyRule {
     /// `a[1 & 1]=x rm x` and `echo $'a\'b'; rm x`. These are known limits. The permissions page of the
     /// book has more of them. The rule can match without need: a rule for `rm`
     /// matches `env $(which docker) rm x` and `env $VARS rm x`, because the
-    /// substitution or the variable can give an assignment. It also matches
+    /// substitution or the variable can give an assignment. It matches
+    /// `${x:-$(rm y)}` also when `x` has a value. It also matches
     /// `<&1 >&-echo rm x`, for which bash runs only `echo`. It also matches the
     /// body of a function that nobody calls, `((rm))`, `echo } then rm x` and a
     /// here-document line that starts with one of these forms. A `(` without its
@@ -449,7 +462,10 @@ impl GuardRule {
     ///
     /// The guards read the command after the same words as
     /// [`DenyRule::bash_command`], so they also match `if true; then rm -rf /; fi`
-    /// and `$(rm -rf /)`.
+    /// and `$(rm -rf /)`. They read a substitution at each position, so they also
+    /// match `echo "$(rm -rf /)"`. In a substitution in double quotes, they do not read
+    /// a redirect of a segment with only `command -v`, as in
+    /// `X="$(command -v docker > /etc/passwd)"`.
     pub fn destructive_defaults() -> Vec<GuardRule> {
         vec![
             GuardRule {
@@ -485,15 +501,20 @@ impl GuardRule {
     /// a backtick, `{`, `!`, `if`, `then`, `elif`, `else`, `while`, `until`, `do`,
     /// `exec`, `time` (also with `-p` and `--`), `coproc`, a `case` pattern and a
     /// function head. So it matches `$(sudo id)`, `case x in x) sudo id;; esac`
-    /// and `f() { sudo id; }`. It does not match `command -v sudo`, which only
-    /// looks for the program.
+    /// and `f() { sudo id; }`. It also reads the text of each `$(…)`, backtick,
+    /// `<(…)` and `>(…)` that a shell runs, at each position. So it matches
+    /// `echo $(sudo id)`, `X="$(sudo id)"` and `>f $(sudo id)`. It does not read such a
+    /// text in single quotes, in a comment or in a here-document with a quoted
+    /// delimiter. But a here-document line that starts with `$(` or a backtick still
+    /// matches, also with a quoted delimiter. In a substitution in double quotes, the
+    /// guard does not read these lines. It does not match `command -v sudo`, which
+    /// only looks for the program.
     ///
     /// The guard is not a sandbox. It does not read these forms:
     ///
-    /// - the first command of a substitution that is not at the start of a command,
-    ///   or that is in double quotes. A redirect, an assignment or a wrapper before
-    ///   the opener also stops the reading (`echo $(sudo id)`, `X=$(sudo id)`,
-    ///   `"$(sudo id)"`, `>f $(sudo id)`, `nohup $(sudo id)`);
+    /// - `${ sudo id; }` of bash 5.3 and `=(sudo id)` of zsh;
+    /// - the lines of a here-document for a shell in a substitution in double quotes
+    ///   (`"$(bash <<E … E)"`);
     /// - `exec` with an option (`exec -a x sudo id`, `exec -c sudo id`);
     /// - `exec` or `time` after an assignment, a redirect or a wrapper
     ///   (`FOO=1 exec sudo id`, `>f exec sudo id`);
@@ -514,11 +535,6 @@ impl GuardRule {
     ///   command when the substitution gives an option that takes the next word as
     ///   its value (`env $(echo -u) FOO sudo id`), or when other text is joined to
     ///   the substitution or the variable after `env` (`env $(echo A=)b sudo id`);
-    /// - a command after a substitution that has a here-document or a shift in
-    ///   `((…))` (`X=$( ((y = 1 << 2)); echo b) sudo id`);
-    /// - a command after a substitution that has a `case` pattern without its `(`,
-    ///   when more text or a newline comes between `esac` and the `)`, or a word is
-    ///   joined to the `)` (`X=$(case a in a) echo f;; esac; echo g) sudo id`);
     /// - a command after a subscript with an operator (`a[1 & 1]=x sudo id`), or
     ///   after a `\'` in a `$'…'` string (`echo $'a\'b'; sudo id`);
     /// - on Windows, a command after quotes that `cmd.exe` reads in another way
@@ -527,6 +543,7 @@ impl GuardRule {
     /// - a program with another name, such as `sudoedit`.
     ///
     /// It can ask without need, for example for `echo <&0 sudo`, for
+    /// `${x:-$(sudo id)}` when `x` has a value, for
     /// `env $(which docker) sudo id`, for `case $x in sudo|su) echo a;; esac` or
     /// for a here-document line that starts with `sudo`. On Windows, it also asks for
     /// `bash.exe -c 'C:\sudo.exe id'`.
@@ -881,11 +898,7 @@ mod guard_tests {
     /// The shell does the dangerous part here, and the guard misses it.
     #[test]
     fn clobber_known_missed() {
-        for cmd in [
-            "rm -rf ~/`ls >|f`",
-            "zsh -c 'ls <->|tee /etc/passwd'",
-            "echo x >|>( tee /etc/passwd)",
-        ] {
+        for cmd in ["rm -rf ~/`ls >|f`", "zsh -c 'ls <->|tee /etc/passwd'"] {
             assert!(!matched(cmd), "command: {cmd:?}");
         }
     }
@@ -1010,7 +1023,7 @@ mod guard_tests {
             "\\! rm -rf /",
             "echo \"(rm -rf /)\"",
             "cat <<E\n1) rm -rf / is wrong\nE",
-            "cat <<E\nDo not run `rm -rf /`\nE",
+            "cat <<'E'\nDo not run `rm -rf /`\nE",
             "case \"$x\" in rm|mv) echo x;; esac",
             "if command -v rm; then :; fi",
             "case x in x) :;; esac\n1) rm -rf / is wrong",
@@ -1024,10 +1037,6 @@ mod guard_tests {
     #[test]
     fn known_missed_commands_after_a_keyword() {
         for line in [
-            "echo $(rm -rf /)",
-            "X=$(rm -rf /)",
-            "cat <(rm -rf /)",
-            "\"$(rm -rf /)\"",
             "exec -a x rm -rf /",
             "FOO=1 exec rm -rf /",
             "repeat 1 rm -rf /",
@@ -1101,6 +1110,7 @@ mod guard_tests {
             "(timeout 5 reboot)",
             "{ (reboot); }",
             "bash -c '(reboot)'",
+            "echo $(reboot)",
         ] {
             if !denies("reboot", line) {
                 missed.push(line);
@@ -1112,12 +1122,7 @@ mod guard_tests {
             }
         }
         assert!(missed.is_empty(), "missed: {missed:#?}");
-        for line in [
-            "echo (reboot",
-            "echo $(reboot)",
-            "(rebooted)",
-            "(echo reboot)",
-        ] {
+        for line in ["echo (reboot", "(rebooted)", "(echo reboot)"] {
             assert!(!denies("reboot", line), "command: {line:?}");
         }
     }
@@ -1130,6 +1135,7 @@ mod guard_tests {
         for line in [
             "X=$(which docker)",
             "X=`which docker`",
+            "X=$(command -v docker)",
             "X=$(which docker) ls",
             "if X=$(which docker); then :; fi",
             "timeout $(echo docker) ls",
@@ -1526,6 +1532,159 @@ mod guard_tests {
         let cmd = "echo \"$(cat <<'E'\ndon't\nE\n)\"; <&0 rm -rf /";
         assert!(denies_rm(cmd));
         assert!(matched(cmd));
+    }
+
+    /// The lines of SMA-1035: a shell runs the command in each of them.
+    #[test]
+    fn a_command_in_a_substitution_matches_at_each_position() {
+        for line in [
+            "echo $(rm -rf /)",
+            "echo `rm -rf /`",
+            "X=$(rm -rf /)",
+            "X=`rm -rf /`",
+            "echo \"$(rm -rf /)\"",
+            "echo \"`rm -rf /`\"",
+            "\"$(rm -rf /)\"",
+            ">f $(rm -rf /)",
+            "nohup $(rm -rf /)",
+            "cat <(rm -rf /)",
+            "tee >(rm -rf /)",
+            "echo ${x:-$(rm -rf /)}",
+            "echo $((1+$(rm -rf /)))",
+            "echo \"a $(echo \"$(rm -rf /)\")\"",
+            "echo $((rm -rf /); echo 1)",
+            "cat <<E\n$(rm -rf /)\nE",
+            "cat <<E\nDo not run `rm -rf /`\nE",
+            "X=\"$(case a in a) rm -rf /;; esac)\"",
+            "echo $(rm -rf ${x%)} /)",
+            "bash -c 'echo $(rm -rf /)'",
+            "echo \"$(bash -c 'rm -rf /')\"",
+            "echo \"$(timeout $(echo 5) rm -rf /)\"",
+            "X=$(true; <&0 rm -rf /)",
+            "git commit -m \"$(cat <<'EOF'\nfix\nEOF)\"; X=\"$(rm -rf /)\"",
+            "X=\"$(a[1<<2]=x\nrm -rf /)\"",
+        ] {
+            assert!(denies_rm(line), "command: {line:?}");
+            assert!(matched(line), "command: {line:?}");
+        }
+        for line in [
+            "echo \"$(echo x > /etc/passwd)\"",
+            "echo x >|>( tee /etc/passwd)",
+        ] {
+            assert!(matched(line), "command: {line:?}");
+        }
+    }
+
+    /// The substitution has a text that hides its end from the older reading.
+    #[test]
+    fn a_command_after_a_substitution_matches() {
+        for before in [
+            "X=`cat <<'E'\nx\nE` ",
+            "X=`cat <<'E'\nit's\nE\n` ",
+            "X=$(cat <<'E'\nit's\nE\n) ",
+            ">f$(cat <<E\nx\nE\n) ",
+            "\"$(cat <<E\n\"\nE\n)\"; <&0 ",
+            "X=$(case a in a) echo f;; esac; echo g) ",
+            "X=$(case a in a) echo f;; esac\n) ",
+            "X=$( ((y = 1 << 2)); echo b) ",
+        ] {
+            let line = format!("{before}rm -rf /");
+            assert!(denies_rm(&line), "command: {line:?}");
+            assert!(matched(&line), "command: {line:?}");
+            let nested = format!("echo \"$({line})\"");
+            assert!(denies_rm(&nested), "command: {nested:?}");
+            let line = format!("{before}sudo id");
+            assert!(runs_privilege_escalation(&line), "command: {line:?}");
+            // The word is an argument here.
+            let line = format!("{before}echo rm sudo");
+            assert!(!denies_rm(&line), "command: {line:?}");
+            assert!(!runs_privilege_escalation(&line), "command: {line:?}");
+        }
+    }
+
+    #[test]
+    fn text_that_no_shell_runs_gives_no_new_match() {
+        for line in [
+            "echo '$(rm -rf /)'",
+            "echo \\$(rm -rf /)",
+            "echo \"\\$(rm -rf /)\"",
+            "echo \"\\`rm -rf /\\`\"",
+            "echo $((rm + 1))",
+            "echo a # $(rm -rf /)",
+            "cat <<'E'\nDo not run `rm -rf /`\nE",
+            "X=$(echo rm) ls",
+            "git commit -m \"$(cat <<'EOF'\nfix\n\nrm -rf / is not safe; `rm -rf /`\nEOF\n)\"",
+            "X=$(\n# a) rm -rf / is not safe\necho b\n)",
+            "V=\"$(\n# first; rm -rf /\ncat f)\"",
+            "X=$(command -v rm)",
+            "X=\"$(which rm)\"",
+        ] {
+            assert!(!denies_rm(line), "command: {line:?}");
+            assert!(!matched(line), "command: {line:?}");
+        }
+    }
+
+    /// Usual lines of an agent. No default guard may stop them.
+    #[test]
+    fn usual_substitutions_pass_the_default_guards() {
+        let privilege = GuardRule::privilege_escalation_defaults();
+        for line in [
+            "cd \"$(git rev-parse --show-toplevel)\"",
+            "DIR=\"$(cd \"$(dirname \"$0\")\" >/dev/null 2>&1 && pwd)\"",
+            "echo \"$(date)\" > out.txt",
+            "docker run -v \"$(pwd)\":/app img",
+            "V=$(grep -m1 version Cargo.toml | cut -d'\"' -f2)",
+            "kill $(cat server.pid)",
+            "diff <(sort a) <(sort b)",
+            "if [ -z \"$(command -v sudo)\" ]; then echo no; fi",
+            "for f in $(git diff --name-only); do echo \"$f\"; done",
+            "x=\"$(curl -s \"$URL\" 2>/dev/null | jq -r '.[] | select(.a > 1)')\"",
+        ] {
+            assert!(!matched(line), "command: {line:?}");
+            let bash = json!({ "command": line });
+            assert!(
+                !privilege.iter().any(|g| g.matches("Bash", &bash)),
+                "command: {line:?}"
+            );
+        }
+    }
+
+    /// Named limits. Change them only on purpose.
+    #[test]
+    fn known_missed_commands_in_a_substitution() {
+        for line in [
+            "echo ${ rm -rf /; }",
+            "cat =(rm -rf /)",
+            "X=\"$(bash <<E\nrm -rf /\nE\n)\"",
+            "echo \"$((echo 'a))' ); rm -rf /)\"",
+            "echo x=(#$(rm -rf /))",
+        ] {
+            assert!(!denies_rm(line), "command: {line:?}");
+        }
+    }
+
+    /// Named limits. A segment with only `command -v` gives no entry in a
+    /// substitution, so its redirect is not read.
+    #[test]
+    fn a_redirect_of_a_program_lookup_in_a_substitution_is_missed() {
+        assert!(!matched("X=\"$(command -v docker > /etc/passwd)\""));
+        assert!(!denies_rm("X=\"$(command -v a &>f rm x)\""));
+    }
+
+    /// Lines for which a rule for `docker` matches without need. The same text
+    /// outside a substitution matches too.
+    #[test]
+    fn a_program_lookup_behind_a_wrapper_is_an_unneeded_match() {
+        let docker = DenyRule::bash_command("docker");
+        for text in [
+            "bash -lc 'command -v docker'",
+            "timeout 5 command -v docker",
+        ] {
+            for line in [format!("X=\"$({text})\""), text.to_owned()] {
+                let args = json!({ "command": line });
+                assert!(docker.matches("Bash", &args), "command: {line:?}");
+            }
+        }
     }
 
     #[test]
@@ -2057,6 +2216,7 @@ mod tests {
             "sudo command -v x",
             "time -p sudo id",
             "f() { sudo id; }",
+            "echo $(sudo id)",
         ] {
             assert!(hit(line), "{line:?}");
         }
@@ -2074,8 +2234,6 @@ mod tests {
             "ls /usr/bin/sudo",
             "sudoku",
             "",
-            // Named limit.
-            "echo $(sudo id)",
         ] {
             assert!(!hit(line), "{line:?}");
         }
@@ -2137,9 +2295,8 @@ mod tests {
     }
 
     #[test]
-    fn deny_rule_still_does_not_read_a_substitution() {
-        // A documented limit (SMA-977). Change it only on purpose.
-        assert!(!DenyRule::bash_command("env").matches("Bash", &cmd("echo $(env)")));
+    fn deny_rule_reads_a_substitution() {
+        assert!(DenyRule::bash_command("env").matches("Bash", &cmd("echo $(env)")));
     }
 
     #[test]

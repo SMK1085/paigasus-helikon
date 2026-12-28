@@ -139,7 +139,7 @@ The default action for a matched rule is `Ask`, which **resolves to Deny when no
 
 ### The privilege guard
 
-The default privilege guard asks before a Bash line that runs `sudo`, `doas`, `su`, `pkexec` or `run0`. Its action is `Ask`, so an agent without an approval handler is denied, also in `Bypass` mode. It compares base names without case. So it matches `sudo id`, `echo x | sudo -s`, `/usr/bin/sudo id`, `bash -lc 'sudo id'` and `<&0 sudo id`. It also reads the command after the words in [Operator-aware deny matching](#operator-aware-deny-matching), so it matches `case x in x) sudo id;; esac`, `f() { sudo id; }`, `$(sudo id)`, `time -p sudo id` and `coproc sudo id`. On Windows, the base name also has no extension of a program file, so the guard matches `sudo.exe id`, `bash.exe -c 'sudo id'` and `C:\Windows\System32\sudo.exe id`. An approval clears only one guard, so `sudo rm -rf /` asks two times.
+The default privilege guard asks before a Bash line that runs `sudo`, `doas`, `su`, `pkexec` or `run0`. Its action is `Ask`, so an agent without an approval handler is denied, also in `Bypass` mode. It compares base names without case. So it matches `sudo id`, `echo x | sudo -s`, `/usr/bin/sudo id`, `bash -lc 'sudo id'` and `<&0 sudo id`. It also reads the command after the words in [Operator-aware deny matching](#operator-aware-deny-matching), so it matches `case x in x) sudo id;; esac`, `f() { sudo id; }`, `$(sudo id)`, `time -p sudo id` and `coproc sudo id`. It reads a [substitution](#substitutions) at each position, so it also matches `echo $(sudo id)` and `X="$(sudo id)"`. On Windows, the base name also has no extension of a program file, so the guard matches `sudo.exe id`, `bash.exe -c 'sudo id'` and `C:\Windows\System32\sudo.exe id`. An approval clears only one guard, so `sudo rm -rf /` asks two times.
 
 To run these programs without a question, and to keep the destructive guards, write:
 
@@ -153,7 +153,7 @@ let ctx = RunContext::ephemeral(())
 
 The guard does not read each form. It does not find `sudo` in these lines:
 
-- The first command of a substitution that is not at the start of a command, or that is in double quotes: `echo $(sudo id)`, `X=$(sudo id)` and `"$(sudo id)"`. The same applies after a redirect or a wrapper, as in `>f $(sudo id)`. The guard also misses a command after a substitution that has a `case` pattern without its `(`, in some layouts.
+- Some forms in or around a substitution: `echo ${ sudo id; }` of bash 5.3, `cat =(sudo id)` of zsh, and the lines of a here-document for a shell in a substitution in double quotes (`"$(bash <<E … E)"`). See [Substitutions](#substitutions).
 - `eval sudo id`, `trap 'sudo id' EXIT`, `builtin command sudo id`, `xargs sudo id` and `find . -exec sudo id ';'`.
 - `exec -a x sudo id`, `exec -c sudo id`, `FOO=1 exec sudo id` and `>f exec sudo id`.
 - `FOO=1 time sudo id`, `timeout 5 time sudo id` and `/usr/bin/time sudo id`.
@@ -163,7 +163,7 @@ The guard does not read each form. It does not find `sudo` in these lines:
 - `$(echo) sudo id` and some other shell forms. See "A deny rule and a guard miss a command in some shell forms" in [Scope & limitations](#scope--limitations).
 - On Windows, a command after quotes that `cmd.exe` reads in another way than `sh`, such as `echo it's & sudo id`.
 
-It also does not match other programs, such as `sudoedit`. It can ask without need, for example for `echo <&0 sudo`, for `env $(which docker) sudo id`, for `case $x in sudo|su) echo a;; esac` or for a here-document line that starts with `sudo`. On Windows, it also asks for `bash.exe -c 'C:\sudo.exe id'`. The rustdoc of `GuardRule::privilege_escalation_defaults` has more of the known limits.
+It also does not match other programs, such as `sudoedit`. It can ask without need, for example for `echo <&0 sudo`, for `${x:-$(sudo id)}` when `x` has a value, for `env $(which docker) sudo id`, for `case $x in sudo|su) echo a;; esac` or for a here-document line that starts with `sudo`. On Windows, it also asks for `bash.exe -c 'C:\sudo.exe id'`. The rustdoc of `GuardRule::privilege_escalation_defaults` has more of the known limits.
 
 ### Operator-aware deny matching
 
@@ -184,7 +184,7 @@ The matcher also reads the command after the words that can come before it at th
 - A function head: `f() { rm x; }` and `function f { rm x; }`.
 - The opener of a subshell or a substitution: `(rm x)`, `$(rm x)` and a backtick.
 
-The guards read the command after these words too. A deny rule also reads a name that touches the closer, so a rule for `reboot` matches `(reboot)`, `$(reboot)` and `(cd x; reboot)`. The closer must end a subshell or a substitution. So a rule for `docker` does not match `[[ $x =~ ^(git|docker)$ ]]` or `cp !(git|docker) x`. An allow rule and an allow list refuse these lines, as before.
+The guards read the command after these words too. A substitution is also read in other positions, see [Substitutions](#substitutions). A deny rule also reads a name that touches the closer, so a rule for `reboot` matches `(reboot)`, `$(reboot)` and `(cd x; reboot)`. The closer must end a subshell or a substitution. So a rule for `docker` does not match `[[ $x =~ ^(git|docker)$ ]]` or `cp !(git|docker) x`. An allow rule and an allow list refuse these lines, as before.
 
 A deny rule also matches each wrapper that the matcher removes. `DenyRule::bash_command("sudo")` matches `sudo -s` and `sudo rm x`. A rule for `env` or `timeout` also blocks `env FOO=1 make` or `timeout 5 make`. A segment with only a wrapper, such as `sudo -s`, has the last wrapper as its program. A host with its own deny check can call `command_match::command_names`. It returns the removed wrappers and the programs of each sub-command.
 
@@ -203,6 +203,56 @@ Sometimes the matcher cannot know if a word is an option value or the program. F
 
 - **deny list** — the command is denied if **any** sub-command's program is denied. A deny entry also matches a removed wrapper, as for `DenyRule`.
 - **allow list** — the command is permitted only if **every** sub-command's program is in the list. An entry for `rm` also permits `sudo rm x`. An entry `sudo` has no effect: `sudo rm x` needs only `rm`, and the list refuses `sudo -s` and `sudo -s X`. An allow list also refuses a line that it cannot check. See [Scope & limitations](#scope--limitations).
+
+### Substitutions
+
+A shell runs the command of `$(…)`, backticks, `<(…)` and `>(…)` wherever the substitution is in the line. A deny rule, the guards and the `BashTool` deny list read it there too, with the limits below. A deny rule for `rm` matches these lines:
+
+| Position of the substitution | Lines that match |
+| --- | --- |
+| An argument | `echo $(rm x)`, ``echo `rm x` ``, `cat <(rm x)`, `tee >(rm x)` |
+| An assignment | `X=$(rm x)`, `A=($(rm x))` |
+| Double quotes | `echo "$(rm x)"`, ``X="`rm x`"`` |
+| After a redirect, a wrapper or other text | `>f $(rm x)`, `nohup $(rm x)`, `x$(rm x)` |
+| Inside an expansion | `echo ${x:-$(rm x)}`, `echo $((1+$(rm x)))` |
+| A `-c` text of a shell | `bash -c 'echo $(rm x)'` |
+
+The rule also matches a command after a substitution, as in `X=$(date) rm x`, also when the substitution has more than one line, a here-document or a `case` command.
+
+A here-document without a quoted delimiter is also read, because the shell runs the substitutions in it. So the rule matches a `$(rm x)` in the text of `cat <<E`.
+
+A rule for a usual program now matches it in a substitution. A rule for `git` matches `X=$(git rev-parse HEAD)`, a rule for `date` matches `echo "$(date)"`, and a rule for `env` matches `echo $(env)`. This is correct, because the shell runs the program there.
+
+A deny rule has no exception for a substitution, and a person cannot approve a denied call. If your agent needs such a line, take the program out of the deny rules and out of the `BashTool` deny list. There is no ask rule for a program name, so use a `PermissionPolicy`. It can look for the program in the result of `command_match::command_names` and return `AskUser`, and an `ApprovalHandler` then decides. It can also return `Allow` for the exact lines that you know. The policy does not run in each case: `Bypass` mode and a matching allow rule allow the line without it, and `DontAsk` mode denies a line that no allow rule matches.
+
+The rule does not match these lines:
+
+- `echo '$(rm x)'`, `echo \$(rm x)`, `echo "\$(rm x)"` and `ls # $(rm x)`. Single quotes, a `\` and a comment make the substitution plain text.
+- `echo "<(rm x)"`. `<(…)` is not a substitution in double quotes.
+- `echo $((rm + x))`. This is arithmetic.
+- `git commit -m "$(cat <<'EOF' … EOF)"`, with a line `rm is not safe` in the message. The text of the here-document is not a command.
+- `X=$(which docker)` and `X=$(command -v docker)`, for a rule for `docker`. These lines look for the program and do not run it. A rule for `which` matches the first line.
+- `X=$(echo rm) ls`. The output of a substitution is not known.
+
+The reading of a substitution has limits. The rule does not match these lines:
+
+- `echo ${ rm x; }` of bash 5.3 and `cat =(rm x)` of zsh.
+- `"$(bash <<E … E)"`, where a shell reads the lines of a here-document in a substitution in double quotes.
+- `eval 'echo $(rm x)'` and `trap 'echo $(rm x)' EXIT`. The text of `eval` and `trap` is not read.
+- `$(echo rm) x`, because the output of a substitution is the program.
+- A command after `&>file` in a segment with only `command -v`, in a substitution in double quotes: `X="$(command -v a &>f rm x)"`. Only dash runs `rm` there.
+
+The destructive guard has one more limit. In a substitution in double quotes, it does not see a redirect of a segment with only `command -v`, as in `X="$(command -v docker > /etc/passwd)"`.
+
+Some rare forms of one shell can also hide a substitution, such as some subscripts, `[[ … ]]` tests and here-document delimiters. A deny rule is not a sandbox.
+
+The rule can also match without need:
+
+- A branch that does not run: `${x:-$(rm y)}` when `x` has a value.
+- A lookup behind a shell or a wrapper: a rule for `docker` matches `X="$(bash -lc 'command -v docker')"` and `X="$(timeout 5 command -v docker)"`.
+- In a substitution, a line of a quoted here-document that starts with the delimiter and has a `)`. A newer bash ends the here-document there, and other shells do not. An example is `echo "$(cat <<'E'` with the next line `E $(rm x) )"`.
+- On Windows, a text that looks like a substitution. The matcher reads quotes and substitutions as `sh` does, but `cmd.exe` has no substitutions. So a rule for `rm` matches ``git commit -m "remove `rm x` calls"``, although `cmd.exe` does not run `rm`.
+- A text that only one kind of shell runs. bash does not accept `echo "${x:-it's}" '$(rm x)'`, but the rule matches it, because zsh and dash read the quotes in another way.
 
 ### Allow rules & filesystem path rules
 
@@ -381,7 +431,7 @@ let ctx = RunContext::ephemeral(())
 
 The v1 Bash guard and deny-matching are pragmatic, not based on a full POSIX shell parser. The rules read the text of a line, and a line can still hide a command from them. The matcher is not a sandbox. Use an OS sandbox as the real boundary (see [Tools](./tools.md)). For input that you do not trust, do not depend on deny rules and guards only. An allow list is stricter, because it refuses most lines that it cannot check. Known limitations:
 
-- **Command substitution is not parsed.** Program names and arguments inside `$(…)`, backticks or a subshell are not reliably resolved. The rules read the first command there only when the `(`, `$(` or backtick is at the start of a command. So `$(rm -rf /)`, `( rm -rf / )` and `(cd x; rm -rf /)` are matched. In an argument, an assignment or double quotes, the first command is not read: `echo $(rm -rf /)`, `X=$(rm -rf /)`, `cat <(rm x)` and `"$(rm -rf /)"` are not matched. It is also not read after a redirect, an assignment or a wrapper (`>f $(rm x)`, `nohup $(rm x)`), after other text in the same word (`x$(rm x)`), in `<(rm x)`, or in the `${ rm x; }` of bash 5.3. Outside double quotes, a later command in a substitution is found, also in an argument: `echo $(true; rm -rf /)` is matched. The guard checks redirect targets there only when the substitution is not in double quotes: `$(echo x > /etc/passwd)` is matched, `"$(echo x > /etc/passwd)"` is not. The same conditions apply to the arguments of `tee`, `dd of=` and `rm`: `(tee /etc/passwd)` is matched and `echo $(tee /etc/passwd)` is not. The output of a substitution is not known, so `> $(echo /etc/passwd)` is not matched. Text joined to a substitution that has a redirect can ask for approval without need, for example `cd $(git rev-parse --show-toplevel 2>/dev/null)/src`.
+- **The matcher does not parse each form of a substitution.** It reads the commands of a substitution at each position. [Substitutions](#substitutions) has the forms that it misses and the matches without need. The guards also read the redirect targets and the arguments of `tee`, `dd of=` and `rm` there, so `"$(echo x > /etc/passwd)"` and `echo $(tee /etc/passwd)` ask. The output of a substitution is not known, so `> $(echo /etc/passwd)` is not matched. Text joined to a substitution that has a redirect can ask for approval without need, for example `cd $(git rev-parse --show-toplevel 2>/dev/null)/src`.
 - **An allow rule or an allow list refuses a line with one of the forms below, because the shell can then run a command that the parser did not read.** The check does not find every such line. The known gaps are in the list below. An unmatched `AllowRule` does not allow the line. The line then goes to the mode, or to `canUseTool`. In `DontAsk` mode it is denied. A `BashTool` allow list works in a different way. It refuses the line with `ToolError::Denied` before the backend runs. No approval can change this. An allow rule for `echo` does not match `echo $(env)`. A `BashTool` allow list of `echo` refuses it. These lines ask:
   - A substitution, a subshell or a here-document: `echo $(env)`, `` echo `env` ``, `echo (x)`, `cat <<EOF`. A `$` before `(` also asks, so `echo \$(x)` asks.
   - A form that the shell reads as code or as arithmetic: `echo ${HOME:-/tmp}`, `echo $'\n'`, `echo $"x"`, `echo $[1+1]`, `echo $a[1]`, the zsh forms `echo $=a[1]` and `echo $~x`, and `a[x]=1`. In zsh, `$~x` reads the value as a glob, and a glob qualifier such as `(e:…:)` runs code. A bare `${HOME}` and `"$HOME"` still match (on Windows, `"$HOME"` asks, see the Windows bullets below).
@@ -402,7 +452,7 @@ The v1 Bash guard and deny-matching are pragmatic, not based on a full POSIX she
   - A line with a `zsh`, in any form: `zsh -c 'echo x'` and `sudo zsh -c 'echo x'` also ask. zsh reads `$ZDOTDIR/.zshenv` (by default `$HOME/.zshenv`) before its payload, also when it is not interactive. An earlier command can write code into that file.
 
   The scan reports more lines than the shell runs as commands. For example, it also reports `${HOME}>f`, `echo a[1]=x`, `echo a=b[1]`, `<<<<` and `echo $HOME; bash -c 'echo x'`. An agent in `DontAsk` mode can write the plain form where one exists.
-- **A deny rule does not read each program in a substitution.** A deny rule for `env` matches `$(env)` and `(env)`, because the opener is at the start of the command. It does not match `echo $(env)` or `X=$(env)`. A reliable reading needs a full shell parser. Also, `eval` and `bash -c "$(…)"` run text that no reading can know. When this matters, use an allow rule, a guard or a sandbox.
+- **A deny rule cannot read text that the shell makes when it runs.** For `eval` and `bash -c "$(cat script)"`, the rules read `eval` and the `cat` of the substitution. They cannot read the text that then runs. When this matters, use an allow rule, a guard or a sandbox.
 - **On Windows, the allow check refuses more lines**, because the backend runs `cmd /C`, and `cmd.exe` reads a line in another way than `sh`. It refuses a line with `'`, `"`, `\`, `^`, `%`, `!`, `;` or a newline. It also refuses a line with an assignment, some redirect forms, and programs such as `cmd`, `start` and `set`. So `git commit -m "x"`, `type src\a.rs`, `echo a; echo b` and `echo x > a,b` ask.
 - **What still matches on Windows, and its limits.** `echo ok && dir` and `git commit -m x` still match. A rule for `@cmd`, `start,x` or `cmd/c` matches that exact name, and `cmd.exe` then runs `cmd` or `start`. These rules come from documentation and reading. The Windows CI job runs a small set of lines with `cmd.exe`. A custom backend that runs `cmd.exe` on Linux does not get these rules.
 - **An allow rule does not check other redirect targets.** A rule for `echo` permits `echo x > Makefile`.
@@ -416,11 +466,8 @@ The v1 Bash guard and deny-matching are pragmatic, not based on a full POSIX she
 - **A deny rule and a guard do not read the syntax of `cmd.exe`.** They read quotes as `sh` does, also on Windows. So a rule for `del` does not match `echo ' & del x & '` or `echo it's & del x`, and the privilege guard does not match `echo "C:\dir\" & sudo id` or `echo \" & C:\x\sudo.exe id`. The guard also misses a program in a `-c` payload in double quotes with doubled backslashes, as in `bash.exe -c "C:\\x\\sudo.exe id"`.
 - **A deny rule and a guard miss a command in some shell forms.** They read the command after most redirects, assignments and substitutions, as in `<&1 rm -rf /` and `X=$(date +%s) rm -rf /`. But a deny rule for `rm` does not match these lines, and the guards have the same limits for most of them:
   - A substitution or a variable that gives nothing, or that gives options, before the command: `$(echo) rm x`, `$SUDO rm -rf /` with an empty variable, and `nice $(echo -5) rm x`. The matcher reads the substitution or the variable as the program. After `env`, as in `env $(cat .env) rm x` and `env $VARS rm x`, and in the place of the duration of `timeout`, the matcher also reads the word after it as a possible program. But it still misses the command when the substitution gives an option that takes the next word as its value, as in `env $(echo -u) FOO rm x`. It also misses the command when other text is joined to the substitution or the variable after `env`, as in `env $(echo A=)b rm x`.
-  - A later command in a substitution, after a redirect or an assignment such as those above: `X=$(true; <&0 rm x)`.
-  - A command after a substitution that has a here-document: `<$(cat <<E … ) rm x`. In bash 5.3, also after a `{ …; }` in a `${ …; }`: `X=${ { echo a; }; } rm x`.
-  - A command after a substitution that has a `case` pattern without its `(`, in some layouts: `X=$(case a in a) echo f;; esac; echo g) rm x`. This also occurs with a newline between `esac` and the `)`, with the `case` in a loop, an `if`, a group or a function in the substitution, and with a word joined to the `)`. With `(a)`, the rules read these lines.
-  - A command after a quoted substitution with a here-document, as in `"$(cat <<E … )"; <&0 rm x`. This occurs only for some texts, for example a text with one `"` or one backtick.
-  - An operator in a subscript, or a shift in `((…))` in a substitution: `a[1 & 1]=x rm x` and `X=$( ((y = 1 << 2)); echo b) rm x`.
+  - In bash 5.3, a command after a `{ …; }` in a `${ …; }`: `X=${ { echo a; }; } rm x`.
+  - A command after an operator in a subscript: `a[1 & 1]=x rm x`.
   - A `\'` in a `$'…'` string: `echo $'a\'b'; rm x`. The matcher reads `$'…'` as `'…'`, so the last quote opens a new string.
 
   An allow rule and an allow list refuse each of these lines.
@@ -429,10 +476,9 @@ The v1 Bash guard and deny-matching are pragmatic, not based on a full POSIX she
   - `exec` or `time` after an assignment or a redirect, as in `FOO=1 exec rm x`. Also `timeout 5 time rm x`, `/usr/bin/time rm x`, `builtin rm x`, and `coproc N` before `if`, `while`, `until` or `case`, as in `coproc N while rm x; do :; done`.
   - A `{` directly after `))`, as in `for ((i=0;i<3;i++)) { rm x; }`.
   - The words of zsh only: `repeat 1 rm x`, `noglob rm x`, `nocorrect rm x`, `- rm x`, `for i (1) rm x` and `{ :; } always { rm x }`. Also a redirect before `case` (`>f case x in x) rm x;; esac`) and a function head with two names or with quotes (`f g() { rm x; }`).
-  - A command after a wrapper with a substitution, when all of it is in a substitution: `$(timeout $(echo 5) rm x)`.
   - Some rare `case` forms: a later branch after the pattern `y|esac)` or after a here-document line `esac`, a `case` in a substitution in the word of another `case`, and a pattern with a group and text after it, as in `(a|b)*) rm x` in zsh and `@(a|b)*) rm x` in bash with `extglob`.
   - A word that the matcher skips, when it is not the first word: a rule for `time` does not match `! time ls`.
-- **A deny rule and a guard can match these forms without need.** The matcher does not know which shell runs the line, or what a substitution gives. bash writes `echo x >!/etc/passwd` to a file with the name `!/etc/passwd`, but zsh writes to `/etc/passwd`, so the guard asks. A deny rule for `rm` matches `env $(which docker) rm x` and `env $DOCKER rm x`. It also matches `<&1 >&-echo rm x`: bash runs only `echo`, but zsh writes to the file `-echo` and runs `rm x`. The rule also matches these lines:
+- **A deny rule and a guard can match these forms without need.** The matcher does not know which shell runs the line, or what a substitution gives. bash writes `echo x >!/etc/passwd` to a file with the name `!/etc/passwd`, but zsh writes to `/etc/passwd`, so the guard asks. A deny rule for `rm` matches `env $(which docker) rm x` and `env $DOCKER rm x`. It also matches `<&1 >&-echo rm x`: bash runs only `echo`, but zsh writes to the file `-echo` and runs `rm x`. [Substitutions](#substitutions) has more of these matches. The rule also matches these lines:
   - The body of a function that nobody calls: `f() { rm x; }`.
   - `((rm))`. bash and zsh read arithmetic there, and dash runs `rm`.
   - `echo } then rm -rf /`, where the `}` is an argument.
@@ -458,8 +504,8 @@ The v1 Bash guard and deny-matching are pragmatic, not based on a full POSIX she
 - **Redaction limitations:** only the first `KEY=`/`KEY:` occurrence per line is processed; value-scan matching is case-sensitive; key-name matching requires underscore form (`X_API_KEY`, not `X-API-KEY`) and does not scan JSON object keys.
 - **The text after `&>file` is also read as a command**, because `dash` has no `&>` and runs that text. So an allow rule for `ls` does not match `ls &>f dir`, and a deny rule for `rm` matches `which &>f rm`. To prevent this, use the portable form at the end: `ls dir >f 2>&1`. Do not use `ls dir &>f` in `dash`: it runs `ls dir` in the background and writes nothing to `f`. An allow rule for `cmd` also does not match `cmd &> >(tee log)`.
 - **A pipe after a numeric glob of `zsh` is not read.** So the guard misses the write in `ls <->|tee .env`.
-- **A quote in a here-document can hide a later command** from a deny rule and a guard. An example is a here-document with the line `it's`, and `rm -rf /` after its end.
-- **The lines of a here-document are read as commands.** So a line such as `> .env`, or the Mermaid line `A -->|.env| B`, can ask without need. The same applies to a Dockerfile: a deny rule for `rm` matches `RUN apt-get update && rm -rf /var/lib/apt/lists/*`, also when the line is continued with `\`.
+- **A quote in a here-document can hide a later command** from a deny rule and a guard. An example is a here-document with the line `it's`, and `rm -rf /` after its end. The rules still read a substitution after it, such as `echo $(rm x)`.
+- **The lines of a here-document are read as commands.** So a line such as `> .env`, or the Mermaid line `A -->|.env| B`, can ask without need. The same applies to a Dockerfile: a deny rule for `rm` matches `RUN apt-get update && rm -rf /var/lib/apt/lists/*`, also when the line is continued with `\`. With a quoted delimiter, a substitution inside a line is not read, but a line that starts with `$(` or a backtick still matches. A here-document in a substitution in double quotes is different: its lines are not read as commands, as in `git commit -m "$(cat <<'EOF' … EOF)"`.
 - **An assignment can ask without need** when text follows a substitution that has a redirect, for example `JOBS=${JOBS:-$(nproc 2>/dev/null)}`. Double quotes around the value prevent this.
 
 ## How they compose

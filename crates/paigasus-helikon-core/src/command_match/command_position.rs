@@ -19,7 +19,7 @@ use super::{is_env_assignment, read_word_marked, tokenize};
 const BLANKS: [char; 2] = [' ', '\t'];
 
 /// The keywords that a command follows directly. `time` can have options first.
-const KEYWORDS: &[&str] = &[
+pub(super) const KEYWORDS: &[&str] = &[
     "{", "!", "if", "then", "elif", "else", "while", "until", "do", "exec", "time",
 ];
 

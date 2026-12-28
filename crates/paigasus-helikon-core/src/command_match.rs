@@ -2,6 +2,10 @@
 //! to match Bash sub-commands. Models Claude Code's pragmatic Bash matcher —
 //! not a full POSIX shell grammar. See the crate's permissions concept page for
 //! the enumerated coverage and known bypasses.
+//!
+//! The deny rules and the guards also read the commands of each `$(…)`,
+//! backtick, `<(…)` and `>(…)` that a shell runs, at each position. The allow
+//! check does not use this reading.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -18,13 +22,14 @@ mod redirect_rewrite;
 mod rewrite_compare;
 mod shell_options;
 mod split_value;
+mod substitutions;
 mod unread_scan;
 mod uutils_env;
 mod wrapper_options;
 mod wrapper_walk;
 
 pub(crate) use cmd_exe::Platform;
-use command_position::{OpenCases, OpenItems};
+use command_position::{only_finds_a_program, OpenCases, OpenItems};
 pub(crate) use privilege::runs_privilege_escalation;
 #[cfg(test)]
 pub(crate) use redirect_rewrite::HIDING;
@@ -387,13 +392,31 @@ fn c_payload(args: &[String]) -> Option<&str> {
 /// than one such text, because bash and zsh read `>! f x` and `>&-f x`
 /// differently. In an added text, `_` is in the place of a substitution. So `_`
 /// can be a program, as for `$(echo) x`, and most lines with a substitution give
-/// their commands twice.
+/// their commands twice. The function also reads such a text when the substitution
+/// has a here-document or a `case` pattern, as in `X=$(cat <<E … E) ls`.
 ///
 /// A segment can start with a shell keyword such as `if`, with `!`, `{`, `(`,
 /// `$(` or a backtick, with a `case` pattern or with a function head. Then it
 /// also gives the entries of the command after these words. So `if rm x` gives
 /// `if` and `rm`, `(rm x)` gives `(rm` and `rm`, and `f() { rm x; }` gives `f()`,
 /// `rm` and `}`. The function can thus read a segment more than once.
+///
+/// The function also reads the text of each `$(…)`, backtick, `<(…)` and `>(…)`
+/// that a shell runs, at each position: in an argument, an assignment, double
+/// quotes, a `${x:-…}`, a `$((…))` or a here-document without a quoted delimiter. So
+/// `echo $(rm x)` and `X="$(rm x)"` give `rm`. First come the entries of all
+/// readings of a text, as above. Then come the entries of its substitutions, the
+/// outer one before the ones in it. A command text of a shell gives the same two
+/// parts, at the place of that shell. In a substitution, a segment such as
+/// `command -v x` gives no entry here, because it only looks for a program.
+///
+/// A substitution in single quotes, in a comment or in a here-document with a quoted
+/// delimiter is only text, so it is not read. The function also does not read
+/// `${ rm x; }` of bash 5.3, `=(rm x)` of zsh, the text of `eval` and `trap`, the
+/// output of a substitution, and the lines of a here-document for a shell in a
+/// substitution in double quotes, as in `"$(bash <<E … E)"`. The function is not a
+/// full shell parser, so it can also give a command that does not run, as the `rm` of
+/// `${x:-$(rm y)}` when `x` has a value.
 ///
 /// After a wrapper, a word can be an option value or the program. Then the
 /// segment gives one entry for each possible program, in source order. So
@@ -1036,7 +1059,10 @@ struct SegmentReading<'t> {
 /// only. For an allow check, use [`resolve_for_allow`].
 ///
 /// The list also has the programs after a keyword, an opener, a `case` pattern
-/// or a function head, as [`resolve_all`] describes. It can also have names that
+/// or a function head, and the programs of each substitution, as [`resolve_all`]
+/// describes. So `X=$(git rev-parse HEAD)` gives `git`. The names of the
+/// substitutions of a text come after all other names of that text. The limits of
+/// [`resolve_all`] apply here too. The list can also have names that
 /// [`resolve_all`] does not have. A command without arguments can touch the
 /// closer, as in `(reboot)`, `$(env)` and `(cd x; reboot)`. Then the list also
 /// has the name without the closer, here `reboot` or `env`. In
@@ -1129,8 +1155,9 @@ pub(crate) fn resolve_all_for_guard(command: &str) -> Vec<GuardCommand> {
 enum Texts {
     /// Each segment, for the allow check.
     Segments,
-    /// Each segment, and the commands after a keyword, an opener, a `case`
-    /// pattern or a function head in it, for all other readers.
+    /// Each segment, the commands after a keyword, an opener, a `case` pattern
+    /// or a function head in it, and the text of each substitution, for all other
+    /// readers.
     Commands,
 }
 
@@ -1362,13 +1389,33 @@ fn resolve_into(command: &str, depth: usize, texts: Texts, out: &mut Vec<GuardCo
     // The `bash -c` texts that this call followed. Many readings and many
     // segments can give the same text.
     let mut followed = HashSet::new();
-    for text in readings(command) {
-        resolve_joined(&text, depth, texts, &mut followed, out);
+    let read = readings(command);
+    for text in &read {
+        resolve_joined(text, false, depth, texts, &mut followed, out);
+    }
+    if texts == Texts::Segments {
+        return;
+    }
+    let substitutions::Texts { lines, bodies } = substitutions::texts(command);
+    for line in lines {
+        // Most of these texts are one of the readings above.
+        for text in readings(&line).iter().filter(|text| !read.contains(text)) {
+            resolve_joined(text, false, depth, texts, &mut followed, out);
+        }
+    }
+    for body in bodies {
+        for text in readings(&body) {
+            resolve_joined(&text, true, depth, texts, &mut followed, out);
+        }
     }
 }
 
+/// Add the commands of `command`, which is one of the [`readings`]. With
+/// `is_substitution`, it is the text of a substitution. There, a segment that only
+/// looks for a program gives no entry. So `X=$(command -v docker)` gives no new match.
 fn resolve_joined(
     command: &str,
+    is_substitution: bool,
     depth: usize,
     texts: Texts,
     followed: &mut HashSet<String>,
@@ -1385,7 +1432,8 @@ fn resolve_joined(
         // after a keyword, an opener, a `case` pattern or a function head.
         let commands = cases.commands(seg);
         let closers = open.follow(&cases.advance(seg));
-        for text in std::iter::once(seg).chain(commands) {
+        let own = (!is_substitution || !only_finds_a_program(seg)).then_some(seg);
+        for text in own.into_iter().chain(commands) {
             resolve_text(seg, text, &closers, depth, texts, followed, out);
         }
     }
@@ -2360,6 +2408,7 @@ fn read_word_marked(s: &str, start: usize) -> Word {
 #[cfg(test)]
 mod resolve_tests {
     use super::linear_time::assert_linear;
+    use super::substitutions::without_substitutions;
     use super::*;
 
     /// The result of the sh rules. The rules for `cmd.exe` have their own test.
@@ -2686,6 +2735,8 @@ mod resolve_tests {
         ] {
             let has_touch = || command_names(line).iter().any(|name| name == "touch");
             assert!(has_touch(), "{line:?}");
+            // The line with a `_` for each substitution has the zsh meaning too.
+            let has_touch = || without_substitutions(has_touch);
             assert!(!without_dash_word(has_touch), "{line:?}");
         }
         assert_eq!(
@@ -2763,7 +2814,9 @@ mod resolve_tests {
 
     fn last_candidates(cmd: &str) -> Vec<String> {
         let all = resolve_all_for_guard(cmd);
-        all.last().unwrap().arg_candidates.last().unwrap().clone()
+        let tee_or_dd = |c: &&GuardCommand| ["tee", "dd"].contains(&c.command.program.as_str());
+        let last = all.iter().rfind(tee_or_dd).unwrap();
+        last.arg_candidates.last().unwrap().clone()
     }
 
     #[test]
@@ -2785,12 +2838,15 @@ mod resolve_tests {
             ("bash -c 'echo x | tee .env)'", &[".env"]),
         ];
         for (cmd, want) in cases {
-            assert_eq!(last_candidates(cmd), *want, "command: {cmd}");
+            // A backtick without its end gives one more text of the line, with a `_`.
+            let last = without_substitutions(|| last_candidates(cmd));
+            assert_eq!(last, *want, "command: {cmd}");
         }
-        // The last entry is of the rewritten text, so the source text needs its own
+        // The last entry is of a text with a `_`, so the source text needs its own
         // check.
         let cmd = "tee $(mktemp)";
-        assert_eq!(without_rewrite(|| last_candidates(cmd)), ["$(mktemp)"]);
+        let source = || without_substitutions(|| last_candidates(cmd));
+        assert_eq!(without_rewrite(source), ["$(mktemp)"]);
         assert_eq!(last_candidates(cmd), ["_"]);
     }
 
@@ -3012,6 +3068,12 @@ mod resolve_tests {
                 // `-oo` takes `--x` and `zsh`, so each shell has the same text.
                 format!("sudo {}a b -lc 'rm {}'", "--x zsh -oo ".repeat(n), long),
                 format!("env -S '{}a b -lc rm'", "--x zsh -oo ".repeat(n)),
+                "echo \"$(a)\" ".repeat(n),
+                // Equal texts are read once, so these have a new text each time.
+                (0..n).map(|i| format!("echo \"$(a{i})\" ")).collect(),
+                (0..n)
+                    .map(|i| format!("echo \"$(bash -c 'b{i}')\" "))
+                    .collect(),
             ]
         };
         let n = 5_000;
@@ -3282,8 +3344,9 @@ mod resolve_tests {
             .into_iter()
             .map(|c| c.program)
             .collect();
-        // The last two are of the rewritten text.
-        assert_eq!(programs, vec!["$(ls", "ls", "rm", "_", "rm"]);
+        // The last `_` and `rm` are of the rewritten text. The last `ls` is of the
+        // text of the substitution.
+        assert_eq!(programs, vec!["$(ls", "ls", "rm", "_", "rm", "ls"]);
     }
 
     #[test]
@@ -4155,6 +4218,7 @@ mod split_tests {
 
 #[cfg(test)]
 mod resolve_all_tests {
+    use super::substitutions::without_substitutions;
     use super::*;
 
     fn programs(cmd: &str) -> Vec<String> {
@@ -4244,7 +4308,7 @@ mod resolve_all_tests {
     #[test]
     fn an_ampersand_redirect_is_read_both_ways() {
         // A line with a substitution gives its commands again, from the rewritten
-        // text.
+        // text, and then the commands of the substitution.
         let cases: &[(&str, &[&str])] = &[
             ("echo x &>f rm y", &["echo", "rm"]),
             ("echo x&>f rm y", &["echo", "rm"]),
@@ -4254,17 +4318,20 @@ mod resolve_all_tests {
             ("echo a &>f b &>g c", &["echo", "b", "c"]),
             (
                 "echo x &>log_$(date +%s) rm y",
-                &["echo", "rm", "echo", "rm"],
+                &["echo", "rm", "echo", "rm", "date"],
             ),
-            ("echo $(a &>f rm y) z", &["echo", "rm", "echo"]),
+            ("echo $(a &>f rm y) z", &["echo", "rm", "echo", "a", "rm"]),
             ("bash -c 'echo x' &>f rm y", &["bash", "echo", "rm"]),
             ("echo x &>f bash -c 'rm y'", &["echo", "bash", "rm"]),
-            ("echo $(a &>/dev/null) x", &["echo", "echo"]),
-            ("echo `a &>/dev/null` x", &["echo", "echo"]),
-            ("echo `a &>/dev/null` `b &>/dev/null` x", &["echo", "echo"]),
+            ("echo $(a &>/dev/null) x", &["echo", "echo", "a"]),
+            ("echo `a &>/dev/null` x", &["echo", "echo", "a"]),
+            (
+                "echo `a &>/dev/null` `b &>/dev/null` x",
+                &["echo", "echo", "a", "b"],
+            ),
             ("echo x &>f", &["echo"]),
-            ("echo x &> b_$(date +%s).log", &["echo", "echo"]),
-            ("echo x &> b_`date +%s`.log", &["echo", "echo"]),
+            ("echo x &> b_$(date +%s).log", &["echo", "echo", "date"]),
+            ("echo x &> b_`date +%s`.log", &["echo", "echo", "date"]),
             ("echo x &>f # quiet", &["echo"]),
             ("echo x &>f 2>&1 # quiet", &["echo"]),
             ("echo x # c &>f rm y", &["echo", "rm"]),
@@ -4285,6 +4352,36 @@ mod resolve_all_tests {
             ["echo", "sudo", "rm"]
         );
         assert_eq!(split_operators("cmd &>file x"), ["cmd &>file x"]);
+    }
+
+    #[test]
+    fn the_commands_of_a_substitution_come_last() {
+        let line = "echo \"$(rm a; ls \"$(cat b)\")\"; X=`id` date";
+        let old = without_substitutions(|| resolve_all(line));
+        let new = resolve_all(line);
+        assert!(new.starts_with(&old), "{new:?}");
+        assert!(!old.iter().any(|c| c.program == "cat"), "{old:?}");
+        let added: Vec<&str> = new[old.len()..]
+            .iter()
+            .map(|c| c.program.as_str())
+            .collect();
+        assert_eq!(added, ["rm", "ls", "cat", "id"]);
+        // The allow check does not read them.
+        let allow = || resolve_for_allow_on(line, Platform::Other);
+        assert_eq!(allow(), without_substitutions(allow));
+        // The switch also turns them off for the privilege guard.
+        let escalates = || runs_privilege_escalation("echo $(sudo id)");
+        assert!(escalates());
+        assert!(!without_substitutions(escalates));
+    }
+
+    #[test]
+    fn a_segment_that_only_looks_for_a_program_gives_no_entry_in_a_substitution() {
+        let names = |line: &str| command_names(line).join(" ");
+        assert_eq!(names("X=$(command -v docker)"), "-v");
+        assert_eq!(names("X=\"$(command -v docker || id)\""), "id");
+        // As before, the segment itself gives its entries.
+        assert_eq!(names("command -v docker"), "command docker");
     }
 
     #[test]

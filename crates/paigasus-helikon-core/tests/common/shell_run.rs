@@ -90,6 +90,21 @@ pub fn bash_at_least(tested: &[Shell], major: u32, minor: u32) -> bool {
         })
 }
 
+/// Whether the `dash` of the host reads `$'…'` as a quote. This depends on
+/// the version. Without it, the `$` is an ordinary character.
+pub fn dash_reads_dollar_quotes(tested: &[Shell]) -> bool {
+    tested
+        .iter()
+        .find(|s| s.name == "dash")
+        .is_some_and(|dash| {
+            Command::new(&dash.argv[0])
+                .args(["-c", "[ $'a' = a ]"])
+                .stdin(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        })
+}
+
 /// The `PATH` for each run: the directories of the shells that the host has,
 /// without duplicates, and then `/usr/bin:/bin`. A seeded line such as
 /// `zsh -c '...'` must find the nested shell.

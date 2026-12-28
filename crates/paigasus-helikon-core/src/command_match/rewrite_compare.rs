@@ -1,14 +1,17 @@
-//! The checks that the rewritten texts and the command position only add names
-//! and matches.
+//! The checks that the rewritten texts, the command position and the
+//! substitutions only add names and matches.
 //!
-//! The checks make lines with the forms that the parser misreads. There are three
-//! comparisons for each line. The first one compares the results with the results
+//! The checks make lines with the forms that the parser misreads. There are four
+//! comparisons. The first one compares the results with the results
 //! without the rewritten texts (SMA-1022). The second one compares them with the
 //! state before SMA-1031, which had no text with the zsh meaning of `>&-word`.
 //! The first comparison cannot show that a match of that state is not lost. The
 //! third one compares them with the state before SMA-1034, which did not read the
 //! command after a keyword, an opener, a `case` pattern or a function head. The
-//! old states of the first two comparisons are also before SMA-1034.
+//! old states of the first two comparisons are also before SMA-1034. These three
+//! comparisons read no substitution, in the old and in the new state, so their
+//! counts have no name of SMA-1035. The fourth one compares the results with the
+//! state before SMA-1035, which did not read the text of each substitution.
 
 use std::collections::BTreeSet;
 use std::thread;
@@ -16,6 +19,7 @@ use std::thread;
 use serde_json::{json, Value};
 
 use super::command_position::without_command_position;
+use super::substitutions::without_substitutions;
 use super::{
     command_names, readings, resolve_for_allow_on, runs_privilege_escalation, without_dash_word,
     without_rewrite, Platform, HIDING,
@@ -83,6 +87,39 @@ const POSITION_LINES: &[&str] = &[
     "case $1 in a) (cd x; ls);; rm) b;; esac",
 ];
 
+/// The openers and closers of the substitutions (SMA-1035), and the forms around
+/// them. Only their comparison uses them.
+const SUBSTITUTION_FORMS: &[&str] = &[
+    "$(",
+    ")",
+    "`",
+    "<(",
+    ">(",
+    "\"$(",
+    ")\"",
+    "X=$(",
+    "$((",
+    "))",
+    "echo $(a)",
+    "cat <<E\n",
+    "cat <<'E'\n",
+    "\nE\n",
+    "case x in x)",
+    "$(case x in x)",
+    ";; esac",
+];
+
+/// The lines of the substitutions. Only their comparison uses them.
+const SUBSTITUTION_LINES: &[&str] = &[
+    "echo $(rm -rf /)",
+    "echo \"$(sudo id)\"",
+    "X=`rm x` ls",
+    "diff <(rm x) >(tee /etc/passwd)",
+    "cat <<E\n$(rm -rf /)\nE",
+    "cat <<'E'\n$(rm -rf /)\nE",
+    "X=$(case a in a) rm x;; esac)",
+];
+
 /// The forms and the lines of one comparison, and its pair step.
 ///
 /// A comparison compares each single form at each position. All pairs take too
@@ -112,6 +149,13 @@ const REWRITES: Corpus = Corpus {
 const COMMAND_POSITION: Corpus = Corpus {
     more_forms: &[MORE_FORMS, POSITION_FORMS],
     lines: &[LINES, POSITION_LINES],
+    pair_step: 53,
+};
+
+/// The comparison of the substitutions (SMA-1035).
+const SUBSTITUTIONS: Corpus = Corpus {
+    more_forms: &[SUBSTITUTION_FORMS],
+    lines: &[LINES, SUBSTITUTION_LINES],
     pair_step: 53,
 };
 
@@ -245,9 +289,16 @@ struct Old {
 /// The lines come from `corpus`. `old_of` gives the old state. It gets the line,
 /// and the function that gives the results of the line. The test switches apply to
 /// one thread, so each thread calls it itself.
-fn compare(corpus: &Corpus, old_of: impl Fn(&str, &dyn Fn() -> Results) -> Old + Sync) -> Counts {
+///
+/// With `no_substitutions`, the old and the new state read no substitution. So
+/// the counts have only the names of the change under test.
+fn compare(
+    corpus: &Corpus,
+    no_substitutions: bool,
+    old_of: impl Fn(&str, &dyn Fn() -> Results) -> Old + Sync,
+) -> Counts {
     let lines = generated_lines(corpus);
-    let compare_part = |part: &[String]| {
+    let compare_lines = |part: &[String]| {
         let destructive = GuardRule::destructive_defaults();
         let (mut wrong, mut counts) = (Vec::new(), Counts::default());
         for line in part {
@@ -267,6 +318,14 @@ fn compare(corpus: &Corpus, old_of: impl Fn(&str, &dyn Fn() -> Results) -> Old +
             counts.allowed += usize::from(new.allowed.is_some());
         }
         (wrong, counts)
+    };
+    // The switch applies to one thread, so each thread sets it for its part.
+    let compare_part = |part: &[String]| {
+        if no_substitutions {
+            without_substitutions(|| compare_lines(part))
+        } else {
+            compare_lines(part)
+        }
     };
     let threads = thread::available_parallelism().map_or(1, usize::from);
     let (mut wrong, mut total) = (Vec::new(), Counts::default());
@@ -307,7 +366,7 @@ fn the_rewrite_only_adds() {
         new_name,
         changed_guard,
         allowed,
-    } = compare(&REWRITES, |_, results| Old {
+    } = compare(&REWRITES, true, |_, results| Old {
         results: without_command_position(|| without_rewrite(results)),
         without_change: Some(without_rewrite(results)),
         fault: None,
@@ -322,7 +381,7 @@ fn the_rewrite_only_adds() {
 
 #[test]
 fn the_dash_word_text_only_adds() {
-    let counts = compare(&REWRITES, |line, results| {
+    let counts = compare(&REWRITES, true, |line, results| {
         // The texts of the baseline must be first, and in the same order.
         let texts = without_dash_word(|| readings(line));
         let changed = !readings(line).starts_with(&texts);
@@ -347,7 +406,7 @@ fn the_command_position_only_adds() {
     let has_rm = || command_names("if true; then rm x; fi").contains(&"rm".to_owned());
     assert!(has_rm());
     assert!(!without_command_position(has_rm));
-    let counts = compare(&COMMAND_POSITION, |line, results| {
+    let counts = compare(&COMMAND_POSITION, true, |line, results| {
         // The allow check does not read the new texts. Compare the full entries.
         let allow = || resolve_for_allow_on(line, Platform::Other);
         let same = allow() == without_command_position(allow);
@@ -356,6 +415,38 @@ fn the_command_position_only_adds() {
             without_change: None,
             // The allow check reads the old texts in both states today, so this
             // guards against a later change.
+            fault: (!same).then_some("the result of the allow check changed"),
+        }
+    });
+    let Counts {
+        new_name,
+        changed_guard,
+        ..
+    } = counts;
+    assert!(new_name >= 100, "{new_name} lines with a new name");
+    assert!(
+        changed_guard >= 100,
+        "{changed_guard} lines with a changed guard result"
+    );
+}
+
+#[test]
+fn the_substitutions_only_add() {
+    // The switch must turn off the new texts for the privilege guard and for the
+    // names. Otherwise the comparison below compares the new state with itself.
+    let escalates = || runs_privilege_escalation("echo $(sudo id)");
+    assert!(escalates());
+    assert!(!without_substitutions(escalates));
+    let has_rm = || command_names("echo $(rm x)").contains(&"rm".to_owned());
+    assert!(has_rm());
+    assert!(!without_substitutions(has_rm));
+    let counts = compare(&SUBSTITUTIONS, false, |line, results| {
+        // The allow check does not read the new texts. Compare the full entries.
+        let allow = || resolve_for_allow_on(line, Platform::Other);
+        let same = allow() == without_substitutions(allow);
+        Old {
+            results: without_substitutions(results),
+            without_change: None,
             fault: (!same).then_some("the result of the allow check changed"),
         }
     });
