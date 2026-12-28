@@ -26,7 +26,7 @@ use paigasus_helikon_runtime_agentcore::{
     InMemoryInterruptStore, InterruptStore, InterruptedRun,
 };
 use paigasus_helikon_runtime_axum::{
-    AuthLayer, AuthRejection, ContextProvider, Principal, ServerError,
+    AuthLayer, AuthRejection, BearerAuth, ContextProvider, Principal, ServerError,
 };
 use serde_json::{json, Value};
 use tokio::sync::Barrier;
@@ -222,12 +222,47 @@ impl Fixture {
         Self::with(interrupts, answers, Arc::new(tool), effects, Vec::new())
     }
 
+    /// The approval tool behind one shared bearer value, as the gateway calls it.
+    fn behind_bearer(answers: Vec<Vec<ModelEvent>>) -> Self {
+        let effects = Arc::new(Mutex::new(Vec::new()));
+        let tool = Guarded {
+            effects: Arc::clone(&effects),
+            schema: json!({"type": "object"}),
+        };
+        Self::with_auth(
+            Some(AgUiInterrupts::in_memory()),
+            answers,
+            Arc::new(tool),
+            effects,
+            Vec::new(),
+            Arc::new(BearerAuth::new("good").unwrap()),
+        )
+    }
+
     fn with(
         interrupts: Option<AgUiInterrupts>,
         answers: Vec<Vec<ModelEvent>>,
         tool: Arc<dyn Tool<()>>,
         effects: Arc<Mutex<Vec<String>>>,
         secrets: Vec<String>,
+    ) -> Self {
+        Self::with_auth(
+            interrupts,
+            answers,
+            tool,
+            effects,
+            secrets,
+            Arc::new(UserHeader),
+        )
+    }
+
+    fn with_auth(
+        interrupts: Option<AgUiInterrupts>,
+        answers: Vec<Vec<ModelEvent>>,
+        tool: Arc<dyn Tool<()>>,
+        effects: Arc<Mutex<Vec<String>>>,
+        secrets: Vec<String>,
+        auth: Arc<dyn AuthLayer>,
     ) -> Self {
         let model = Arc::new(ScriptedModel {
             answers: Mutex::new(answers.into()),
@@ -248,7 +283,7 @@ impl Fixture {
             .build()
             .unwrap()
             .agui_route("/ag-ui")
-            .auth(Arc::new(UserHeader))
+            .auth(auth)
             .router();
         Self {
             app,
@@ -262,7 +297,7 @@ impl Fixture {
     }
 
     async fn send_as(&self, user: Option<&str>, body: Value) -> Answer {
-        let mut request = Request::post("/ag-ui");
+        let mut request = Request::post("/ag-ui").header("authorization", "Bearer good");
         if let Some(user) = user {
             request = request.header("x-user", user);
         }
@@ -686,10 +721,10 @@ async fn an_old_approval_does_not_answer_a_new_interrupt_with_the_same_tool_call
     // The resumed run interrupts again.
     let second = f.send(resume("t1", old.clone())).await;
     assert_eq!(f.effects(), ["first"]);
-    assert_eq!(second.interrupts()[0]["toolCallId"], "c1~2");
+    assert_eq!(second.interrupts()[0]["toolCallId"], "c1-2");
     assert_eq!(
         second.of_type("TOOL_CALL_START")[0]["toolCallId"],
-        "c1~2",
+        "c1-2",
         "the interrupt names the span of its call"
     );
     f.send(resume("t1", old))
@@ -701,7 +736,7 @@ async fn an_old_approval_does_not_answer_a_new_interrupt_with_the_same_tool_call
         .send(resume("t1", json!([entry(second.interrupt_id(), true)])))
         .await;
     third.assert_success();
-    assert_eq!(third.of_type("TOOL_CALL_RESULT")[0]["toolCallId"], "c1~2");
+    assert_eq!(third.of_type("TOOL_CALL_RESULT")[0]["toolCallId"], "c1-2");
     assert_eq!(f.effects(), ["first", "second"]);
 }
 
@@ -1092,6 +1127,21 @@ async fn a_principal_gets_its_open_interrupts_again_and_no_model_runs() {
 
 /// Two equal keys: a proxy that reads the first one and a server that reads the last one
 /// would see different decisions.
+/// `BearerAuth` sets no principal: a header with a user name changes nothing.
+#[tokio::test]
+async fn behind_a_shared_bearer_value_the_interrupt_id_is_the_only_secret() {
+    let f = Fixture::behind_bearer(vec![calls(&[("c1", "a")])]);
+    let first = f.send_as(Some("alice"), question("t1")).await;
+    let id = first.interrupt_id();
+    let again = f.send_as(Some("alice"), question("t1")).await;
+    again.assert_refused(StatusCode::CONFLICT, "PENDING_INTERRUPTS");
+    assert!(!again.last().to_string().contains(id));
+    f.send_as(Some("bob"), resume("t1", json!([entry(id, true)])))
+        .await
+        .assert_success();
+    assert_eq!(f.effects(), ["a"]);
+}
+
 #[tokio::test]
 async fn a_payload_with_two_equal_keys_is_no_answer() {
     let f = Fixture::in_memory(vec![calls(&[("c1", "original")])]);

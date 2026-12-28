@@ -33,6 +33,15 @@ The example `agui_server` of that crate is a complete server. It reads the same 
 
 Only one router in an app can have `GET /healthz`: axum panics at start if two routers that you merge have it. To merge a second AG-UI router, call `.without_health_route()` on it.
 
+## Tool approvals
+
+The AG-UI server can stop a run and wait for an approval; see [Runtimes](./runtimes.md). Behind the gateway, all requests come from one caller, so the agent cannot check who approves:
+
+- Each caller that knows the thread id and the interrupt id can approve the call.
+- A client that lost the end of the run cannot get the interrupt id again. It gets `409` with the code `PENDING_INTERRUPTS`, until the interrupt expires or the client uses a new thread.
+
+Decide in the gateway who can call the agent, and use approvals only if each of these callers can approve.
+
 ## Make the bearer value
 
 Use a long random value, and use a different value for each agent:

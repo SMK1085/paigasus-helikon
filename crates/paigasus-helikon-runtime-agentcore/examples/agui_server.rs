@@ -24,7 +24,8 @@
 //! run then ends with an interrupt. Send its id back to continue:
 //!
 //! ```text
-//! curl -N -X POST localhost:8080/ag-ui -H 'content-type: application/json' -d '{
+//! curl -N -X POST localhost:8080/ag-ui -H "Authorization: Bearer $AGENT_BEARER" \
+//!   -H 'content-type: application/json' -d '{
 //!   "threadId": "thread-123",
 //!   "runId": "run-457",
 //!   "messages": [],

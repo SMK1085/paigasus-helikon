@@ -273,7 +273,7 @@ AG-UI 1.0 recommends that a server ignores each entry that it does not know. Thi
 
 - If the `AuthLayer` sets a `Principal`, an interrupt belongs to that principal and its thread.
 - With no `Principal`, nobody owns a thread. Each caller that knows the thread id and the interrupt id can approve the call. The server logs one warning about this.
-- A bearer value that many people share is one caller. An `AuthLayer` that checks only such a value cannot tell them apart, so it sets no `Principal`. The program in front of the agent must then control who approves.
+- A bearer value that many people share is one caller. `BearerAuth` checks only such a value, so it sets no `Principal`, and the limit for each principal has no effect. The program in front of the agent must then control who approves.
 
 The event `CUSTOM` with the name `helikon.approval` still comes before the interrupt, for clients that read it. New clients use the interrupt.
 
