@@ -149,7 +149,10 @@ three. Most lines give the same bodies three times, and equal bodies count once.
   - A line can have more than one, as in `cat <<'A' <<B`. The texts come in the same order.
   - The text starts at the next newline of the same substitution, also in a Paren or an array that opens later, as in
     `cat <<'E' | (`. A newline in a string or in an inner substitution does not start it. When a Paren ends first, as in
-    `(cat <<'E')`, the here-document waits on.
+    `(cat <<'E')`, the here-document waits on. A newline in a pattern group does not start it, and one in `((…))` starts it
+    only in dash, which reads two subshells there.
+  - The escapes of a `$'…'` delimiter are decoded, as in `<<$'\x45'`. After `<<-`, a delimiter that starts with a tab needs
+    that tab in bash. zsh removes the tabs of both, and dash finds no end.
 - **No end found:** the body goes to the end of the text. That reads too much rather than too little.
 
 **Why here-document text is not in a body.** `git commit -m "$(cat <<'EOF' … EOF)"` is a usual form. Its body is
@@ -200,8 +203,8 @@ The book and the rustdoc name them.
   `"$(bash <<E … E)"`. Outside double quotes they are read, as today.
 - The text of `eval` and `trap`, and the output of a substitution, as today.
 - `((x=1<<2))` and `$[1<<2]` in dash, which reads a here-document there.
-- A here-document without its delimiter line in bash 3.2, which can end it at a `)`, and a delimiter with a newline or
-  with `$(…)`.
+- A here-document without its delimiter line in bash 3.2, which can end it at a `)`, and a delimiter with a newline,
+  with `$(…)` or `${…}`, or with the escapes `\x{…}`, `\0` and `\cX` of `$'…'`.
 - A `))` in quotes in a `$((` that is a subshell: `echo $((echo 'a))' ); rm x)`.
 - A comment sign after a newline in a subscript, and a `)` in a subscript in a substitution.
 - A `#` in a regex that starts with `]]|`, because the `]]` can also be the end of the test.
