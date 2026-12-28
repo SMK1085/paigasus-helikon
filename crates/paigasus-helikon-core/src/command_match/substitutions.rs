@@ -10,11 +10,16 @@
 //! longer than the line. Only the text in backticks is scanned again. Backticks in
 //! backticks need two times the `\` at each level, so there are few such levels.
 //!
+//! The shells read some forms differently, and one wrong quote hides all the text
+//! after it. So there is one scan with the rules of each [`Family`], and one more when
+//! a `((` or `$((` was a subshell.
+//!
 //! This is not a full shell parser. Where the end of a substitution is not found,
 //! its text goes to the end of the line.
 #![allow(dead_code)] // The matcher does not call `bodies` yet.
 
-use std::collections::HashSet;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::command_position::KEYWORDS;
 
@@ -28,11 +33,124 @@ pub(super) fn bodies(command: &str) -> Vec<String> {
     if !has_opener(command) {
         return Vec::new();
     }
+    let mut texts = Vec::new();
+    for family in [Family::Bash, Family::Zsh, Family::Dash] {
+        let mut rules = Rules::new(family);
+        let line = Kind::line(family);
+        texts.extend(scan(command, line, &mut rules).into_iter().skip(1));
+        if family.reads_subshells_again() && !rules.found.is_empty() {
+            rules.subshells = std::mem::take(&mut rules.found);
+            let line = Kind::line(family);
+            texts.extend(scan(command, line, &mut rules).into_iter().skip(1));
+        }
+    }
     let mut seen = HashSet::new();
-    let texts = scan(command, Kind::line()).into_iter().skip(1);
+    texts.retain(|text| !text.trim().is_empty() && seen.insert(text.clone()));
     texts
-        .filter(|text| !text.trim().is_empty() && seen.insert(text.clone()))
-        .collect()
+}
+
+/// Shells that read a line in the same way. Each difference between them is a method
+/// here.
+#[derive(Clone, Copy, PartialEq)]
+enum Family {
+    Bash,
+    Zsh,
+    Dash,
+}
+
+impl Family {
+    /// `$'…'` is a quote with escapes. Without it, the `$` is an ordinary character.
+    fn has_dollar_quotes(self) -> bool {
+        self != Self::Dash
+    }
+
+    /// The `$'` of `$$'…'` opens such a quote.
+    fn has_dollar_quotes_after_dollar(self) -> bool {
+        self == Self::Zsh
+    }
+
+    /// The `$` of `$"E"` is not a part of the word.
+    fn has_translated_strings(self) -> bool {
+        self == Self::Bash
+    }
+
+    /// `[[ … ]]` and the subscript of an assignment are not ordinary words.
+    fn has_tests_and_subscripts(self) -> bool {
+        self != Self::Dash
+    }
+
+    /// A `'` in `"${x:-…}"` goes with the next one.
+    fn pairs_quotes_in_strings(self) -> bool {
+        self == Self::Bash
+    }
+
+    /// In a substitution, a line that only starts with the delimiter also ends a
+    /// here-document when it has a `)`, as in `$(cat <<E … E)`.
+    fn ends_document_before_paren(self) -> bool {
+        self == Self::Bash
+    }
+
+    /// The text of a here-document in `$(cat <<E)` starts at the next newline after it.
+    /// Without this, it has no text.
+    fn keeps_waiting_documents(self) -> bool {
+        self == Self::Bash
+    }
+
+    /// A substitution in a here-document goes on after a line with the delimiter.
+    fn reads_document_in_place(self) -> bool {
+        self == Self::Dash
+    }
+
+    /// A `\` hides a `"` in backticks in a here-document.
+    fn has_escaped_quotes_in_documents(self) -> bool {
+        self == Self::Dash
+    }
+
+    /// `(a|b)c` can be the pattern of a `case`.
+    fn has_pattern_after_group(self) -> bool {
+        self == Self::Zsh
+    }
+
+    /// A `||` directly after a regex ends it.
+    fn ends_regex_at_or(self) -> bool {
+        self == Self::Zsh
+    }
+
+    /// What can come after the target of a redirect before the command.
+    fn after_target(self) -> Next {
+        match self {
+            Self::Zsh => Next::Command,
+            Self::Bash | Self::Dash => Next::AfterAssignment,
+        }
+    }
+
+    /// `((a); b)` and `$((a); b)` are subshells, so a second scan is useful.
+    fn reads_subshells_again(self) -> bool {
+        self != Self::Dash
+    }
+}
+
+/// The offsets of the openers `((` and `$((` that did not end in `))`, for each scanned
+/// text. A text in backticks has its own offsets.
+type Openers = HashMap<String, HashSet<usize>>;
+
+/// What the scans of a line and of the texts in it have in common.
+struct Rules {
+    family: Family,
+    /// Read these openers as subshells.
+    subshells: Openers,
+    /// The openers that this scan found.
+    found: Openers,
+}
+
+impl Rules {
+    fn new(family: Family) -> Self {
+        Self {
+            family,
+            subshells: Openers::new(),
+            found: Openers::new(),
+        }
+    }
 }
 
 /// True when `command` has a character sequence that can open a substitution.
@@ -56,16 +174,26 @@ fn peek(bytes: &[u8], mut from: usize) -> (usize, Option<u8>) {
 /// `text` with each substitution as `_`, and then the text of each substitution in
 /// it, in the order of the openers. A text can be empty. `kind` tells how to read
 /// `text`.
-fn scan(text: &str, kind: Kind) -> Vec<String> {
+fn scan(text: &str, kind: Kind, rules: &mut Rules) -> Vec<String> {
     let mut scanner = Scanner {
+        full: text,
         text,
         bytes: text.as_bytes(),
         i: 0,
         levels: Vec::new(),
         top: Level::new(kind, 0, 0),
         texts: vec![String::new()],
+        waiting: VecDeque::new(),
+        lines: HashMap::new(),
+        subshells: rules.subshells.get(text).cloned().unwrap_or_default(),
+        found: HashSet::new(),
+        rules,
     };
     scanner.run();
+    if !scanner.found.is_empty() {
+        let found = scanner.rules.found.entry(text.to_owned());
+        found.or_default().extend(scanner.found);
+    }
     scanner.texts
 }
 
@@ -82,12 +210,14 @@ enum Kind {
     /// `'…'` in a `"${x:-…}"`, or the text between the quotes in a subscript. bash
     /// pairs the quotes, but still runs the substitutions between them.
     PairedQuotes,
+    /// The text of a here-document without a quoted delimiter.
+    Document(OpenDocument),
 }
 
 impl Kind {
     /// The kind of a full command line.
-    fn line() -> Self {
-        Self::Command(Commands::new(Group::Line))
+    fn line(family: Family) -> Self {
+        Self::Command(Commands::new(Group::Line, family))
     }
 }
 
@@ -111,6 +241,7 @@ enum Group {
 
 /// The place of the scan in a level of the kind [`Kind::Command`].
 struct Commands {
+    family: Family,
     group: Group,
     /// `i` is in a word. When it is false, a word or a comment can start.
     in_word: bool,
@@ -123,6 +254,54 @@ struct Commands {
     brackets: usize,
     /// The level is a [`Group::Pattern`] in such a subscript.
     in_subscript: bool,
+    /// The pattern of a `case` started with its own `(`, which is still open.
+    has_open_pattern: bool,
+    /// The here-documents of this line. Their texts start after the next newline.
+    documents: Vec<Document>,
+}
+
+/// A here-document, as in `<<E` or `<<-'E'`.
+struct Document {
+    /// The delimiter without its quotes.
+    delimiter: String,
+    /// The delimiter has a quote or a `\`, so no substitution runs in the text.
+    is_quoted: bool,
+    /// It is `<<-`. The tabs at the start of a line do not count.
+    strips_tabs: bool,
+    /// A line that starts with the delimiter and has a `)` ends the text.
+    ends_before_paren: bool,
+}
+
+impl Document {
+    /// The end of the delimiter when `line` starts with it.
+    fn end_of_delimiter(&self, line: &[u8]) -> Option<usize> {
+        let mut from = 0;
+        while self.strips_tabs && line.get(from) == Some(&b'\t') {
+            from += 1;
+        }
+        for c in self.delimiter.bytes() {
+            let (at, found) = match self.is_quoted {
+                true => (from, line.get(from).copied()),
+                false => peek(line, from),
+            };
+            if found != Some(c) {
+                return None;
+            }
+            from = at + 1;
+        }
+        Some(from)
+    }
+}
+
+/// An open here-document.
+struct OpenDocument {
+    document: Document,
+    /// The here-documents of the same line that come after it.
+    rest: VecDeque<Document>,
+    /// The scan goes on here after the text.
+    after: usize,
+    /// The end of [`Scanner::text`] outside the here-document.
+    outer_end: usize,
 }
 
 /// What the next word can be.
@@ -198,6 +377,10 @@ struct Level {
     kind: Kind,
     /// The first byte after the opener.
     start: usize,
+    /// The first byte of the opener.
+    opener: usize,
+    /// The level is in a substitution of the same scan.
+    in_substitution: bool,
     /// The index of its text in [`Scanner::texts`].
     text: usize,
     /// The level is read as in double quotes: a `'` is not a quote.
@@ -210,6 +393,8 @@ impl Level {
         Self {
             kind,
             start,
+            opener: start,
+            in_substitution: false,
             text,
             as_in_string,
         }
@@ -217,14 +402,17 @@ impl Level {
 }
 
 impl Commands {
-    fn new(group: Group) -> Self {
+    fn new(group: Group, family: Family) -> Self {
         let mut commands = Self {
+            family,
             group,
             in_word: false,
             next: Next::Argument,
             cases: 0,
             brackets: 0,
             in_subscript: false,
+            has_open_pattern: false,
+            documents: Vec::new(),
         };
         commands.start_command();
         commands
@@ -265,9 +453,19 @@ impl Commands {
         self.in_word = false;
     }
 
+    /// Whether a `<<` opens a here-document. It is a shift in a subscript.
+    fn can_open_document(&self) -> bool {
+        matches!(
+            self.group,
+            Group::Line | Group::Substitution | Group::Subshell
+        ) && self.brackets == 0
+            && !self.is_in_test()
+    }
+
     /// Whether a `(` here opens a subshell, and not a part of a word.
     fn can_open_subshell(&self) -> bool {
         !self.in_word
+            && self.brackets == 0
             && matches!(
                 self.next,
                 Next::Command | Next::AfterTime | Next::AfterCoproc | Next::AfterName
@@ -275,14 +473,14 @@ impl Commands {
     }
 
     /// What can come after the keyword `word`. `None` when it is not a keyword.
-    fn after_keyword(word: &str) -> Option<Next> {
+    fn after_keyword(&self, word: &str) -> Option<Next> {
         match word {
             "time" => Some(Next::AfterTime),
             "coproc" => Some(Next::AfterCoproc),
             "for" | "select" => Some(Next::LoopName),
             "function" => Some(Next::FunctionName),
             "case" => Some(Next::CaseSubject),
-            "[[" => Some(Next::Test),
+            "[[" if self.family.has_tests_and_subscripts() => Some(Next::Test),
             _ => KEYWORDS.contains(&word).then_some(Next::Command),
         }
     }
@@ -299,20 +497,18 @@ impl Commands {
         let before = self.next;
         self.next = match self.next {
             Next::AfterTime if matches!(word, "-p" | "--") => Next::AfterTime,
-            Next::Command | Next::AfterTime | Next::AfterCoproc => {
-                match Self::after_keyword(word) {
-                    Some(next) => next,
-                    None if word == "esac" => self.end_case(),
-                    None if CLOSING_WORDS.contains(&word) => Next::Command,
-                    None if self.next == Next::AfterCoproc => Next::AfterName,
-                    None => after_assignment(run),
-                }
-            }
+            Next::Command | Next::AfterTime | Next::AfterCoproc => match self.after_keyword(word) {
+                Some(next) => next,
+                None if word == "esac" => self.end_case(),
+                None if CLOSING_WORDS.contains(&word) => Next::Command,
+                None if self.next == Next::AfterCoproc => Next::AfterName,
+                None => self.after_assignment(run),
+            },
             Next::LoopName => Next::AfterName,
             Next::FunctionName => Next::Command,
-            Next::AfterName => Self::after_keyword(word).unwrap_or(Next::Argument),
-            Next::Target => Next::AfterAssignment,
-            Next::AfterAssignment => after_assignment(run),
+            Next::AfterName => self.after_keyword(word).unwrap_or(Next::Argument),
+            Next::Target => self.family.after_target(),
+            Next::AfterAssignment => self.after_assignment(run),
             Next::CaseSubject => Next::CaseIn,
             Next::CaseIn if word == "in" => {
                 self.cases += 1;
@@ -331,6 +527,9 @@ impl Commands {
             Next::Test => match word {
                 "=~" => Next::TestRegex,
                 "==" | "!=" | "=" => Next::TestPattern,
+                // In zsh, the operand of `-eq` can be `(#1)`. No other shell reads a `(`
+                // after such an operator.
+                _ if word.len() > 1 && word.starts_with('-') => Next::TestPattern,
                 _ => Next::Test,
             },
             next @ (Next::TestPattern | Next::TestRegex | Next::Argument) => next,
@@ -365,6 +564,17 @@ impl Commands {
                 b']' => self.brackets -= 1,
                 _ => {}
             }
+        }
+    }
+
+    /// What can come after the first word of a command, which starts with `run`.
+    fn after_assignment(&self, run: &str) -> Next {
+        let after = after_name(run);
+        let is_subscript = self.family.has_tests_and_subscripts() && after.starts_with('[');
+        if is_subscript || after.starts_with('=') || after.starts_with("+=") {
+            Next::AfterAssignment
+        } else {
+            Next::Argument
         }
     }
 
@@ -406,19 +616,105 @@ fn is_descriptor(word: &str) -> bool {
         || (!word.is_empty() && word.bytes().all(|c| c.is_ascii_digit()))
 }
 
-/// What can come after the first word of a command, which starts with `run`.
-fn after_assignment(run: &str) -> Next {
-    if ["=", "+=", "["]
-        .iter()
-        .any(|part| after_name(run).starts_with(part))
-    {
-        Next::AfterAssignment
-    } else {
-        Next::Argument
+/// The lines of a text, to find the end of a here-document.
+struct Lines<'a> {
+    /// Each line, in the order of the line texts.
+    sorted: Vec<Line<'a>>,
+    /// For a delimiter, the lines that end its here-document, in the order of the text.
+    /// With `true`, a line that only starts with the delimiter and has a `)` is one of
+    /// them.
+    ///
+    /// A line has few distinct delimiters at its start. So the work for all delimiters
+    /// stays linear, but a search from each here-document would not.
+    ends: HashMap<(String, bool), Vec<LineEnd>>,
+}
+
+struct Line<'a> {
+    text: Cow<'a, str>,
+    has_paren: bool,
+    start: usize,
+    /// The first byte after the newline.
+    end: usize,
+}
+
+#[derive(Clone, Copy)]
+struct LineEnd {
+    start: usize,
+    /// The first byte after the newline. `None` when the line goes on after the
+    /// delimiter.
+    end: Option<usize>,
+}
+
+impl<'a> Lines<'a> {
+    /// With `is_joined`, a `\` hides a newline.
+    fn new(text: &'a str, strips_tabs: bool, is_joined: bool) -> Self {
+        let mut sorted = Vec::new();
+        let mut start = 0;
+        let mut joined = String::new();
+        let mut part = 0;
+        for piece in text.split_inclusive('\n') {
+            let end = part + piece.len();
+            let line = piece.strip_suffix('\n').unwrap_or(piece);
+            let escapes = line.bytes().rev().take_while(|&c| c == b'\\').count();
+            part = end;
+            if is_joined && escapes % 2 == 1 && line.len() < piece.len() {
+                joined.push_str(&line[..line.len() - 1]);
+                continue;
+            }
+            let mut line = if joined.is_empty() {
+                Cow::Borrowed(line)
+            } else {
+                Cow::Owned(std::mem::take(&mut joined) + line)
+            };
+            if strips_tabs && line.starts_with('\t') {
+                line = Cow::Owned(line.trim_start_matches('\t').to_owned());
+            }
+            sorted.push(Line {
+                has_paren: line.contains(')'),
+                text: line,
+                start,
+                end,
+            });
+            start = end;
+        }
+        sorted.sort_unstable_by(|a, b| a.text.cmp(&b.text));
+        Self {
+            sorted,
+            ends: HashMap::new(),
+        }
+    }
+
+    /// The first line from `from` that ends the here-document of `delimiter`.
+    fn find(&mut self, delimiter: &str, before_paren: bool, from: usize) -> Option<LineEnd> {
+        let sorted = &self.sorted;
+        let key = (delimiter.to_owned(), before_paren);
+        let ends = self.ends.entry(key).or_insert_with(|| {
+            let first = sorted.partition_point(|line| *line.text < *delimiter);
+            let lines = &sorted[first..];
+            let count = lines.partition_point(|line| line.text.starts_with(delimiter));
+            let mut ends: Vec<LineEnd> = lines[..count]
+                .iter()
+                .filter_map(|line| {
+                    let is_full = line.text.len() == delimiter.len();
+                    (is_full || (before_paren && line.has_paren)).then_some(LineEnd {
+                        start: line.start,
+                        end: is_full.then_some(line.end),
+                    })
+                })
+                .collect();
+            ends.sort_unstable_by_key(|line| line.start);
+            ends
+        });
+        let next = ends.partition_point(|line| line.start < from);
+        ends.get(next).copied()
     }
 }
 
 struct Scanner<'a> {
+    /// The text to scan.
+    full: &'a str,
+    /// The part of `full` up to the end of the open here-document. An opener in a
+    /// here-document has no effect after it.
     text: &'a str,
     bytes: &'a [u8],
     /// The next byte to read. It is always at the start of a character.
@@ -428,16 +724,34 @@ struct Scanner<'a> {
     top: Level,
     /// The text of the line, and of each substitution in the order of the openers.
     texts: Vec<String>,
+    /// The here-documents of closed substitutions that still wait for their text.
+    waiting: VecDeque<Document>,
+    /// The [`Lines`] of `full`, with each pair of its two options.
+    lines: HashMap<(bool, bool), Lines<'a>>,
+    /// The openers in this text that are subshells.
+    subshells: HashSet<usize>,
+    /// The openers in this text that did not end in `))`.
+    found: HashSet<usize>,
+    rules: &'a mut Rules,
 }
 
-impl Scanner<'_> {
+impl<'a> Scanner<'a> {
     fn run(&mut self) {
         loop {
+            if let Some(after) = self.end_of_document_in_place() {
+                self.close_document(after);
+            }
             // A `\` and a newline are nothing. A comment and single quotes, where they
             // are text, are read in one step.
             let (i, c) = peek(self.bytes, self.i);
             self.i = i;
-            let Some(c) = c else { return };
+            let Some(c) = c else {
+                match self.end_text() {
+                    Some(after) => self.close_document(after),
+                    None => return,
+                }
+                continue;
+            };
             match self.top.kind {
                 Kind::Command(_) => self.read_command(c),
                 Kind::Arithmetic(kind) => self.read_arithmetic(c, kind),
@@ -446,9 +760,139 @@ impl Scanner<'_> {
                 Kind::PairedQuotes if c == b'\'' => self.close(1),
                 // The `'` after a `\` still ends these quotes.
                 Kind::PairedQuotes if c == b'\\' && self.peek(1).1 == Some(b'\'') => self.copy(1),
-                Kind::PairedQuotes if c == b'"' => self.copy(1),
-                Kind::String | Kind::PairedQuotes => self.read_common(c),
+                Kind::PairedQuotes | Kind::Document(_) if c == b'"' => self.copy(1),
+                Kind::String | Kind::PairedQuotes | Kind::Document(_) => self.read_common(c),
             }
+            if c == b'\n' {
+                self.start_documents();
+            }
+        }
+    }
+
+    fn family(&self) -> Family {
+        self.rules.family
+    }
+
+    /// Set the end of the text to scan.
+    fn set_end(&mut self, end: usize) {
+        self.text = &self.full[..end];
+        self.bytes = self.text.as_bytes();
+    }
+
+    /// Close the levels at the end of the text, up to an open here-document. Return
+    /// where the scan goes on after it.
+    fn end_text(&mut self) -> Option<usize> {
+        loop {
+            match &self.top.kind {
+                Kind::Document(open) => return Some(open.after),
+                Kind::Arithmetic(Arithmetic::Substitution | Arithmetic::Command) => {
+                    self.found.insert(self.top.opener);
+                }
+                _ => {}
+            }
+            self.top = self.levels.pop()?;
+        }
+    }
+
+    /// After a newline, start the texts of the here-documents that wait for it.
+    fn start_documents(&mut self) {
+        let mut documents = std::mem::take(&mut self.waiting);
+        if let Some(commands) = self.commands() {
+            documents.extend(commands.documents.drain(..));
+        }
+        self.read_documents(documents);
+    }
+
+    /// Read the texts of `documents`, of which the first one starts here. No text goes
+    /// into the text of the top level.
+    fn read_documents(&mut self, mut documents: VecDeque<Document>) {
+        while let Some(document) = documents.pop_front() {
+            let in_place = !document.is_quoted && self.family().reads_document_in_place();
+            let (end, after) = if in_place {
+                (self.text.len(), self.text.len())
+            } else {
+                self.find_end(&document)
+            };
+            if !document.is_quoted {
+                let open = OpenDocument {
+                    document,
+                    rest: documents,
+                    after,
+                    outer_end: self.text.len(),
+                };
+                self.open_substitution(Kind::Document(open), self.i);
+                return self.set_end(end);
+            }
+            self.i = after;
+            if !self.is_at_line_start() {
+                // The other texts start at the next line.
+                self.waiting = documents;
+                return;
+            }
+        }
+    }
+
+    /// Close the open here-document. The scan goes on at `after`.
+    fn close_document(&mut self, after: usize) {
+        let Some(outer) = self.levels.pop() else {
+            return;
+        };
+        let inner = std::mem::replace(&mut self.top, outer);
+        self.texts[inner.text].clear();
+        if let Kind::Document(open) = inner.kind {
+            self.set_end(open.outer_end);
+            self.i = after;
+            // A here-document that still waits in the text has no text.
+            self.waiting.clear();
+            if self.is_at_line_start() {
+                self.read_documents(open.rest);
+            } else {
+                self.waiting = open.rest;
+            }
+        }
+    }
+
+    fn is_at_line_start(&self) -> bool {
+        self.i == self.bytes.len() || self.bytes[..self.i].ends_with(b"\n")
+    }
+
+    /// The end of the text of `document`, which starts here, and the place after its
+    /// delimiter.
+    fn find_end(&mut self, document: &Document) -> (usize, usize) {
+        let options = (document.strips_tabs, !document.is_quoted);
+        let full = self.full;
+        let lines = self
+            .lines
+            .entry(options)
+            .or_insert_with(|| Lines::new(full, options.0, options.1));
+        let end = self.text.len();
+        match lines.find(&document.delimiter, document.ends_before_paren, self.i) {
+            Some(line) if line.start < end => {
+                let after = line.end.unwrap_or_else(|| {
+                    let rest = &self.bytes[line.start..];
+                    line.start + document.end_of_delimiter(rest).unwrap_or(0)
+                });
+                (line.start, after.min(end))
+            }
+            _ => (end, end),
+        }
+    }
+
+    /// The place after the delimiter line of a here-document that is read in place, when
+    /// this line starts here.
+    fn end_of_document_in_place(&self) -> Option<usize> {
+        let Kind::Document(open) = &self.top.kind else {
+            return None;
+        };
+        if !self.family().reads_document_in_place() || !self.is_at_line_start() {
+            return None;
+        }
+        let rest = &self.bytes[self.i..];
+        let end = open.document.end_of_delimiter(rest)?;
+        match rest.get(end) {
+            None => Some(self.bytes.len()),
+            Some(b'\n') => Some(self.i + end + 1),
+            Some(_) => None,
         }
     }
 
@@ -493,6 +937,8 @@ impl Scanner<'_> {
         if matches!(level.kind, Kind::Parameter(_)) {
             level.as_in_string = self.top.as_in_string;
         }
+        level.opener = self.i;
+        level.in_substitution = self.top.in_substitution;
         self.levels.push(std::mem::replace(&mut self.top, level));
         self.i = start;
     }
@@ -501,7 +947,21 @@ impl Scanner<'_> {
     fn open_substitution(&mut self, kind: Kind, start: usize) {
         self.open(kind, start);
         self.top.text = self.texts.len();
+        self.top.in_substitution = true;
         self.texts.push(String::new());
+    }
+
+    /// Open a `$(`, `<(` or `>(`.
+    fn open_command_substitution(&mut self, start: usize) {
+        let commands = Commands::new(Group::Substitution, self.family());
+        self.open_substitution(Kind::Command(commands), start);
+    }
+
+    /// Open a `(` that is a subshell at the start of the top level.
+    fn open_subshell(&mut self, start: usize) {
+        self.push("(");
+        let commands = Commands::new(Group::Subshell, self.family());
+        self.open(Kind::Command(commands), start);
     }
 
     /// Close the top level, of which the closer has `length` bytes. A substitution is
@@ -567,7 +1027,8 @@ impl Scanner<'_> {
             commands.in_word = false;
         } else if c != b';' && commands.is_in_test() {
             // In a regex, a `|` is a part of the word. A `&&` or `||` ends each other word.
-            commands.in_word = c == b'|' && commands.next == Next::TestRegex;
+            let is_or = after == Some(b'|') && commands.family.ends_regex_at_or();
+            commands.in_word = c == b'|' && commands.next == Next::TestRegex && !is_or;
             if !commands.in_word {
                 commands.next = Next::Test;
             }
@@ -600,16 +1061,98 @@ impl Scanner<'_> {
             if !commands.in_word {
                 commands.read_word("", false);
             }
-            let kind = Kind::Command(Commands::new(Group::Substitution));
-            return self.open_substitution(kind, second + 1);
+            return self.open_command_substitution(second + 1);
         }
+        let can_open_document = commands.can_open_document();
         commands.read_redirect();
+        if c == b'<' && after == Some(b'<') {
+            if let (_, Some(b'<')) = peek(self.bytes, second + 1) {
+                // The `<<<` of a string. Its last `<` is read as a redirect.
+                self.push("<<");
+                self.i = second + 1;
+                return;
+            }
+            if can_open_document && self.read_document_operator(second + 1) {
+                return;
+            }
+        }
         self.copy(1);
         // The second character of `>&`, `<&` and `>|` is not an operator.
         if after == Some(b'&') || (c == b'>' && after == Some(b'|')) {
             self.i = second;
             self.copy(1);
         }
+    }
+
+    /// Read the `<<` of a here-document and its delimiter. `from` is the byte after the
+    /// `<<`. False when there is no delimiter.
+    fn read_document_operator(&mut self, from: usize) -> bool {
+        let (dash, c) = peek(self.bytes, from);
+        let strips_tabs = c == Some(b'-');
+        let from = if strips_tabs { dash + 1 } else { from };
+        let Some((delimiter, is_quoted, end)) = self.delimiter(from) else {
+            return false;
+        };
+        self.copy_to(end);
+        let ends_before_paren =
+            self.top.in_substitution && self.family().ends_document_before_paren();
+        if let Some(commands) = self.commands() {
+            commands.read_word("", false);
+            commands.documents.push(Document {
+                delimiter,
+                is_quoted,
+                strips_tabs,
+                ends_before_paren,
+            });
+        }
+        true
+    }
+
+    /// The word from `from` without its quotes, whether it has a quote, and its end.
+    fn delimiter(&self, from: usize) -> Option<(String, bool, usize)> {
+        let mut word = String::new();
+        let mut is_quoted = false;
+        let mut quote = None;
+        let mut i = from;
+        while matches!(peek(self.bytes, i).1, Some(b' ' | b'\t')) {
+            i = peek(self.bytes, i).0 + 1;
+        }
+        loop {
+            if quote.is_none() || quote == Some(b'"') {
+                i = peek(self.bytes, i).0;
+            }
+            let Some(c) = self.text[i..].chars().next() else {
+                break;
+            };
+            let next = self.bytes.get(i + 1).copied();
+            match (quote, c, next) {
+                (None, ' ' | '\t' | '\n' | ';' | '&' | '|' | '<' | '>' | '(' | ')', _) => break,
+                (None, '\'' | '"', _) => {
+                    is_quoted = true;
+                    quote = Some(self.bytes[i]);
+                }
+                (None, '$', Some(b'\'')) if self.family().has_dollar_quotes() => {
+                    is_quoted = true;
+                    quote = Some(b'$');
+                    i += 1;
+                }
+                (None, '$', Some(b'"')) if self.family().has_translated_strings() => {}
+                (Some(b'"'), '"', _) | (Some(b'\'' | b'$'), '\'', _) => quote = None,
+                (None, '\\', Some(_))
+                | (Some(b'"'), '\\', Some(b'"' | b'\\' | b'$' | b'`'))
+                | (Some(b'$'), '\\', Some(b'\'' | b'\\')) => {
+                    is_quoted = true;
+                    i += 1;
+                    let hidden = self.text[i..].chars().next()?;
+                    word.push(hidden);
+                    i += hidden.len_utf8();
+                    continue;
+                }
+                _ => word.push(c),
+            }
+            i += c.len_utf8();
+        }
+        (is_quoted || !word.is_empty()).then_some((word, is_quoted, i))
     }
 
     /// Read a `(` that is not a part of `$(`, `<(` or `>(`.
@@ -622,6 +1165,7 @@ impl Scanner<'_> {
         if !commands.in_word && commands.next == Next::Pattern {
             // The own `(` of a pattern.
             commands.next = Next::PatternRest;
+            commands.has_open_pattern = true;
             return self.copy(1);
         }
         let is_subshell = commands.can_open_subshell();
@@ -629,6 +1173,10 @@ impl Scanner<'_> {
             && (is_subshell || (!commands.in_word && commands.next == Next::LoopName))
         {
             commands.start_command();
+            if self.subshells.contains(&self.i) {
+                self.open_subshell(second);
+                return self.open_subshell(second + 1);
+            }
             self.push("((");
             return self.open(Kind::Arithmetic(Arithmetic::Command), second + 1);
         }
@@ -643,7 +1191,7 @@ impl Scanner<'_> {
             commands.in_word = true;
             Group::Pattern
         };
-        let mut inner = Commands::new(group);
+        let mut inner = Commands::new(group, commands.family);
         inner.in_subscript =
             group == Group::Pattern && (commands.in_subscript || commands.brackets > 0);
         self.push("(");
@@ -655,14 +1203,32 @@ impl Scanner<'_> {
             return;
         };
         let group = commands.group;
+        if std::mem::take(&mut commands.has_open_pattern)
+            && commands.is_in_pattern()
+            && commands.family.has_pattern_after_group()
+            && self.has_more_pattern()
+        {
+            return self.copy(1);
+        }
+        let Some(commands) = self.commands() else {
+            return;
+        };
         if commands.is_in_pattern() || group == Group::Line {
             commands.start_command();
             return self.copy(1);
         }
+        let documents = std::mem::take(&mut commands.documents);
         // This is done one time for each level, so the work stays linear.
         let inner = &self.bytes[self.top.start..self.i];
         let is_empty = inner.iter().all(|c| matches!(c, b' ' | b'\t'));
         self.close(1);
+        if group != Group::Substitution {
+            if let Some(commands) = self.commands() {
+                commands.documents.extend(documents);
+            }
+        } else if self.family().keeps_waiting_documents() {
+            self.waiting.extend(documents);
+        }
         // The `()` of a function head.
         if is_empty && group != Group::Substitution {
             if let Some(commands) = self.commands() {
@@ -670,6 +1236,20 @@ impl Scanner<'_> {
                     commands.start_command();
                 }
             }
+        }
+    }
+
+    /// Whether the pattern of a `case` goes on after the `)` of its first group, as in
+    /// `(a)b` and `(a) | b`.
+    fn has_more_pattern(&self) -> bool {
+        let (next, c) = self.peek(1);
+        match c {
+            Some(b' ' | b'\t') => {
+                let rest = &self.bytes[next..];
+                rest.iter().find(|c| !matches!(c, b' ' | b'\t')) == Some(&b'|')
+            }
+            Some(c) => !b"\n;&<>)".contains(&c),
+            None => false,
         }
     }
 
@@ -725,6 +1305,8 @@ impl Scanner<'_> {
     fn read_quote(&mut self) {
         if self.has_single_quotes() {
             self.read_single_quotes(false);
+        } else if !self.family().pairs_quotes_in_strings() {
+            self.copy(1);
         } else {
             self.push("'");
             self.open(Kind::PairedQuotes, self.i + 1);
@@ -753,7 +1335,7 @@ impl Scanner<'_> {
         if !self.is_in_subscript() {
             return self.copy_to(after);
         }
-        let mut texts = scan(&self.text[start..end], Kind::PairedQuotes);
+        let mut texts = scan(&self.text[start..end], Kind::PairedQuotes, self.rules);
         let inner = std::mem::take(&mut texts[0]);
         self.push("'");
         self.push(&inner);
@@ -785,15 +1367,16 @@ impl Scanner<'_> {
         let after = at + 1;
         match c {
             Some(b'(') => match peek(self.bytes, after) {
+                (inner, Some(b'(')) if self.subshells.contains(&self.i) => {
+                    self.open_command_substitution(inner);
+                    self.open_subshell(inner + 1);
+                }
                 (inner, Some(b'(')) => {
                     let kind = Kind::Arithmetic(Arithmetic::Substitution);
                     self.open_substitution(kind, inner + 1);
                     self.push("(");
                 }
-                _ => {
-                    let kind = Kind::Command(Commands::new(Group::Substitution));
-                    self.open_substitution(kind, after);
-                }
+                _ => self.open_command_substitution(after),
             },
             Some(b'[') => {
                 self.push("$[");
@@ -807,9 +1390,13 @@ impl Scanner<'_> {
                 // `$$` is the process ID.
                 self.copy(1);
                 self.i = at;
-                self.copy(1);
+                let opens_quote =
+                    self.peek(1).1 == Some(b'\'') && self.family().has_dollar_quotes_after_dollar();
+                if !opens_quote {
+                    self.copy(1);
+                }
             }
-            Some(b'\'') if self.has_single_quotes() => {
+            Some(b'\'') if self.has_single_quotes() && self.family().has_dollar_quotes() => {
                 self.copy(1);
                 self.i = at;
                 self.read_single_quotes(true);
@@ -838,8 +1425,12 @@ impl Scanner<'_> {
     /// Read a text in backticks. The shells first search for the end, also in single
     /// quotes and in a comment, and remove one level of `\`.
     fn read_backticks(&mut self) {
+        let has_escaped_quotes = match self.top.kind {
+            Kind::Document(_) => self.family().has_escaped_quotes_in_documents(),
+            _ => self.top.as_in_string,
+        };
         let is_hidden =
-            |c: u8| matches!(c, b'`' | b'$' | b'\\') || (c == b'"' && self.top.as_in_string);
+            |c: u8| matches!(c, b'`' | b'$' | b'\\') || (c == b'"' && has_escaped_quotes);
         let mut body = String::new();
         let mut copied = self.i + 1;
         let mut end = copied;
@@ -859,7 +1450,8 @@ impl Scanner<'_> {
         // The loop stops only at a backtick or at the end, so `end` is not in a character.
         end = end.min(self.bytes.len());
         body.push_str(&self.text[copied..end]);
-        self.texts.extend(scan(&body, Kind::line()));
+        let line = Kind::line(self.family());
+        self.texts.extend(scan(&body, line, self.rules));
         self.push("_");
         self.i = self.bytes.len().min(end + 1);
     }
@@ -898,11 +1490,13 @@ impl Scanner<'_> {
         // It was a subshell at the start of a substitution or of another subshell. The
         // level goes on after the inner one.
         self.copy(1);
-        self.top.kind = Kind::Command(Commands::new(if is_substitution {
+        self.found.insert(self.top.opener);
+        let group = if is_substitution {
             Group::Substitution
         } else {
             Group::Subshell
-        }));
+        };
+        self.top.kind = Kind::Command(Commands::new(group, self.family()));
         self.top.as_in_string = false;
     }
 
@@ -934,10 +1528,7 @@ impl Scanner<'_> {
         match c {
             b'\'' => self.read_quote(),
             b'<' | b'>' if !self.top.as_in_string => match self.peek(1) {
-                (paren, Some(b'(')) => {
-                    let kind = Kind::Command(Commands::new(Group::Substitution));
-                    self.open_substitution(kind, paren + 1);
-                }
+                (paren, Some(b'(')) => self.open_command_substitution(paren + 1),
                 _ => self.copy(1),
             },
             _ => self.read_common(c),
@@ -1048,10 +1639,6 @@ mod tests {
             ("echo \"${(%):-'$(a)'}\"", &["a"]),
             ("echo `echo '\\`b\\`'` $(a)", &["echo '`b`'", "a"]),
             ("echo $(a", &["a"]),
-            (
-                "$(if [[ b ]] then case b in b) :;; esac; fi; a)",
-                &["if [[ b ]] then case b in b) :;; esac; fi; a"],
-            ),
             (
                 "$(coproc N case b in b) :;; esac; a)",
                 &["coproc N case b in b) :;; esac; a"],
@@ -1228,6 +1815,151 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_here_document_is_read_only_without_a_quoted_delimiter() {
+        let cases: &[(&str, &[&str])] = &[
+            ("cat <<E\nit's $(a) `b`\nE\nc $(d)", &["a", "b", "d"]),
+            ("cat <<E\n${x:-'$(a)'} \\$(b) \\`c\\`\nE", &["a"]),
+            ("cat <<'E'\n$(a) it's\nE\nc $(d)", &["d"]),
+            ("cat <<'E'\r\n$(a)\r\nE\r\nc $(d)", &["d"]),
+            ("cat <<\\E\n$(a)\nE", &[]),
+            ("cat <<\"E F\"\n$(a)\nE F", &[]),
+            ("cat <<E''\n$(a)\nE", &[]),
+            ("cat <<$'E'\n$(a)\nE", &[]),
+            ("cat <<-'E'\n\t$(a)\n\tE\nb $(c)", &["c"]),
+            ("cat <<'A' <<B\n$(a)\nA\n$(b)\nB", &["b"]),
+            ("cat <<'E' $(a)\n$(b)\nE", &["a"]),
+            ("cat <<'E' \"x\n$(a)\"\n$(b)\nE", &["a"]),
+            ("(cat <<'E')\n$(a)\nE", &[]),
+            ("cat <<'E'\n$(a)", &[]),
+            ("cat <<'E'\nfoo \\\nE\necho $(a)", &["a"]),
+            ("cat <<<'$(a)' <<<$(b)", &["b"]),
+            ("echo $((1<<2))\necho '$(a)'", &[]),
+            ("for ((i=1;i<9;i=i<<1)); do :; done\necho '$(a)'", &[]),
+            ("echo $[1<<2]\necho '$(a)'", &[]),
+            ("X=\"$(cat <<'E'\nrm )\nE\n)\"; $(a)", &["cat <<'E'\n", "a"]),
+        ];
+        for (line, want) in cases {
+            assert_eq!(bodies(line), *want, "line: {line:?}");
+        }
+    }
+
+    /// The shells read these lines differently. Each body that one of them runs is there.
+    #[test]
+    fn each_shell_family_has_its_own_scan() {
+        for (line, want) in [
+            ("X=\"$(cat <<'EOF'\nfix\nEOF)\"; Y=\"$(a)\"", "a"), // bash
+            ("echo $(cat <<'EOF'\nEOFx) $(a)\nEOF\n)", "a"),     // bash
+            ("echo \"${x:-'}\"'$(a)}\"", "a"),                   // bash
+            ("echo \"${x:-it's}\" $(a)", "a"),                   // zsh, dash
+            ("echo $'a\\' $(a)", "a"),                           // dash
+            ("echo $(cat <<'E')\n$(a)\nE\n", "a"),               // zsh, dash
+        ] {
+            assert!(bodies(line).iter().any(|b| b == want), "line: {line:?}");
+        }
+    }
+
+    #[test]
+    fn an_arithmetic_opener_can_be_a_subshell() {
+        for (line, want) in [
+            ("echo $((a); echo 1)", "(a); echo 1"),
+            ("echo $((a) )", "(a) "),
+            ("echo $((cat <(a)); echo 1)", "a"),
+            ("((cat <(a)); echo 1)", "a"),
+            ("echo `echo $((cat <(a)); b)`", "a"),
+        ] {
+            assert!(bodies(line).iter().any(|b| b == want), "line: {line:?}");
+        }
+    }
+
+    /// The text of a here-document starts at a newline, and ends at its delimiter.
+    #[test]
+    fn a_here_document_does_not_hide_the_text_after_it() {
+        let cases: &[(&str, &[&str])] = &[
+            ("cat <<EF\nit's\nE\\\nF\necho $(a)", &["a"]),
+            ("cat << 'E'\nit's\nE\necho $(a)", &["a"]),
+            ("cat <<'E' # it's\nit's\nE\necho $(a)", &["a"]),
+            ("2>f <<'E' cat\nit's\nE\necho $(a)", &["a"]),
+            ("cat <<'E' $(b\nc)\nit's\nE\necho $(a)", &["b\nc", "a"]),
+            ("cat <<E\n$(b '\nE\necho $(a)", &["b '\n", "a"]),
+            ("cat <<E\n`b '\nE\necho $(a)", &["b '\n", "a"]),
+            ("cat <<E\n${x:-\nE\necho $(a)", &["a"]),
+            ("cat <<E\n\"\nE\necho '$(a)'", &[]),
+            ("cat <<A <<'B'\n$(a)\nA\n$(b)\nB\n$(c)", &["a", "c"]),
+            ("cat <<E\n$(cat <<'F'\nit's\nF\na)\nE", &["cat <<'F'\na"]),
+            ("a[1<<2]=x\necho '$(b)' $(a)", &["a"]),
+            ("[[ a << b ]]\necho '$(b)' $(a)", &["a"]),
+        ];
+        for (line, want) in cases {
+            let found = bodies(line);
+            for body in *want {
+                assert!(found.iter().any(|b| b == body), "{line:?}: {found:?}");
+            }
+            if want.is_empty() {
+                assert_eq!(found, [""; 0], "line: {line:?}");
+            }
+        }
+    }
+
+    /// Rules of one family, each one seen in the real shell.
+    #[test]
+    fn a_rule_of_one_family_hides_nothing_in_it() {
+        for (line, want) in [
+            // zsh
+            (
+                "X=$(case ac in (a|b)c) :;; esac; touch c)",
+                "case ac in (a|b)c) :;; esac; touch c",
+            ),
+            (
+                "X=$(case a in (a) | b) :;; esac; touch c)",
+                "case a in (a) | b) :;; esac; touch c",
+            ),
+            (
+                "X=$(case a in (a)c) :;; (b)d) :;; esac; touch c)",
+                "case a in (a)c) :;; (b)d) :;; esac; touch c",
+            ),
+            (
+                "X=$(if (true) >/dev/null then case a in a) :;; esac; fi; touch c)",
+                "if (true) >/dev/null then case a in a) :;; esac; fi; touch c",
+            ),
+            ("[[ x =~ x||#it's\n x ]]; echo $(touch c)", "touch c"),
+            ("[[ x -eq (#1) ]]; echo $(touch c)", "touch c"),
+            // bash and zsh. In dash, the `then` is an argument of `[[`.
+            (
+                "$(if [[ b ]] then case b in b) :;; esac; fi; a)",
+                "if [[ b ]] then case b in b) :;; esac; fi; a",
+            ),
+            (r"echo $$'a\'b' $(touch c)", "touch c"),
+            // bash and dash
+            (
+                "X=$(case a in (a)true;; esac; touch c)",
+                "case a in (a)true;; esac; touch c",
+            ),
+            // bash
+            ("a['${a[')(#]=$(touch c)", "touch c"),
+            ("cat <<$\"E\"\nit's\nE\necho $(touch c)", "touch c"),
+            ("X=$(cat <<-'E'\n\tit's\n\tE); echo $(touch c)", "touch c"),
+            (
+                "X=$( (cat <<'E'\nit's\nE); touch c)",
+                " (cat <<'E'\n); touch c",
+            ),
+            (
+                "X=$(cat <<'E' <<'F'\nx\nE) $(touch c)\nit's\nF\n)",
+                "touch c",
+            ),
+            ("X=\"$(cat <<'E')\n\"$(b)\nE\n$(touch c)\"", "touch c"),
+            ("echo $(cat <<'E')\nit's\nE $(touch c)", "touch c"),
+            // dash
+            ("a[x # it's\necho '$(#' $(touch c)", "touch c"),
+            ("[[ x # it's\necho $(touch c)", "touch c"),
+            ("cat <<E\n$(echo '\nE\n')$(touch c)\nE", "touch c"),
+            ("cat <<$'E'\nit's\n$E\necho $(touch c)", "touch c"),
+        ] {
+            let found = bodies(line);
+            assert!(found.iter().any(|b| b == want), "{line:?}: {found:?}");
+        }
+    }
+
     /// Each part of a line can be at the end or before a character of more than one
     /// byte. The scan must not cut in a character.
     #[test]
@@ -1251,6 +1983,9 @@ mod tests {
             "\n",
             "#",
             "/",
+            "<<E\n",
+            "<<'E'",
+            "\nE",
             "<",
             ">",
             "&",
@@ -1300,12 +2035,34 @@ mod tests {
                 "a['$(#']=x ",
                 "a=([x ",
                 "$$",
+                "<<E ",
+                "cat <<'E'\nE\n",
+                "$((a) ) ",
+                "((a) ) ",
+                "$(cat <<'E'\nx\nE)",
+                "$(cat <<E\n",
+                "$(cat <<E)\"",
+                "cat <<E\n$(a\nE\n",
             ]
             .iter()
             .map(|part| part.repeat(n))
             .collect();
             lines.push("$(".repeat(n) + &")".repeat(n));
             lines.push("$(a) ".to_owned() + &" ".repeat(n) + &")".repeat(n));
+            lines.push("cat <<E\n".to_owned() + &"$(a) \n".repeat(n));
+            // Each here-document has its own delimiter, and a line that starts with it.
+            let nested = |i: usize| format!("$(cat <<E{i}\n");
+            let ends = |i: usize| format!("E{i}x)\n");
+            lines.push((0..n).map(nested).chain((0..n).rev().map(ends)).collect());
+            // Each here-document ends in a line that goes on.
+            lines.push("$(cat ".to_owned() + &"<<E ".repeat(n) + &"\nE)".repeat(n));
+            // Ten levels of backticks. Each level doubles the `\` and adds one.
+            let mut line = "a $(b) ".repeat(n);
+            for level in 0..10 {
+                let quote = "\\".repeat((1 << level) - 1) + "`";
+                line = quote.clone() + &line + &quote;
+            }
+            lines.push(line);
             lines
         };
         assert_linear(1 << 14, lines, bodies);
