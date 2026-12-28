@@ -94,8 +94,8 @@ pub enum Scenario {
     ReasoningCleanStop,
     /// Two or more complete tool calls, then a stop reason. The stop reason
     /// can be a natural stop. In each served capture the calls come one after
-    /// the other, or whole in one chunk. No capture has interleaved arguments
-    /// (SMA-859 design, §4).
+    /// the other, or whole in one chunk. No served capture has interleaved
+    /// arguments. The SMA-859 design, §4, records the probes.
     ParallelToolCallCleanStop,
     /// One complete tool call with empty arguments (blank or `{}`), then a
     /// tool-use stop reason.

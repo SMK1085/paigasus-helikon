@@ -19,7 +19,8 @@ The table shows the second run only.
   the main checkout and the AWS profile. It prints no key.
 - `make_requests.py`: writes the request bodies in `requests/`.
 - `summ.py`: prints the shape of each raw body. An optional argument selects the
-  probes by name.
+  probes by name. It needs Python 3.12 or later, because an f-string has a
+  backslash in its expression.
 - `out/`: the results. Git ignores it. The selected bodies are fixtures under
   `tests/provider-stream-conformance/fixtures/`.
 

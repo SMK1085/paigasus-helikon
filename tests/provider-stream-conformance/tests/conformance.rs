@@ -953,8 +953,10 @@ mod bedrock {
     }
 
     /// The soundness claim behind [`Bedrock::encodes_stop_reason`]'s substring
-    /// scan: `messageStop` occurs in the `messageStop` frame and in no other
-    /// frame this subject builds.
+    /// scan: `messageStop` occurs in the hand-built `messageStop` frame and in
+    /// no other hand-built frame. The zero-argument frames that this test lists
+    /// do not have it. `parallel_script_is_the_capture` checks that the
+    /// captured parallel body has exactly one such frame.
     ///
     /// Without this, a future helper whose event name or payload happened to
     /// contain the marker would turn `encodes_stop_reason` into a function that
@@ -2526,10 +2528,12 @@ mod openai_chat {
 
     /// The soundness claim behind [`OpenAiChat::encodes_stop_reason`]'s
     /// substring scan: [`FINISH_REASON_MARKER`] occurs in the finish_reason
-    /// chunk and in no other frame this subject builds — in particular, not
-    /// in an ordinary content delta, which is the explicit-null pitfall the
-    /// task brief calls out (`"finish_reason":null` contains `finish_reason`
-    /// but not the marker).
+    /// chunk and in no other hand-built frame — in particular, not in an
+    /// ordinary content delta, which is the explicit-null pitfall the task
+    /// brief calls out (`"finish_reason":null` contains `finish_reason` but not
+    /// the marker). `single_tool_call_script_is_the_capture` and
+    /// `parallel_script_is_the_capture` check that their captured bodies have
+    /// exactly one such frame each.
     #[test]
     fn scan_finds_only_a_populated_finish_reason() {
         assert!(
@@ -3379,14 +3383,15 @@ mod litellm {
 
     /// The soundness claim behind [`LiteLlm::encodes_stop_reason`]'s
     /// substring scan: [`FINISH_REASON_MARKER`] occurs in the finish_reason
-    /// chunk and in no other frame this subject builds — in particular, not
+    /// chunk and in no other hand-built frame — in particular, not
     /// in an ordinary content delta, whether that delta omits the key
     /// entirely (this module's own `text_delta`) or carries it as an
     /// explicit `null` (a shape no committed litellm-crate fixture carries
     /// and no recorded capture sends — taken from
     /// `providers-openai/tests/chat_wire.rs`'s `happy_path_text_completion`
     /// body, which is HAND-AUTHORED; see `openai_chat`'s citation of the
-    /// same file).
+    /// same file). `captured_stop_reason_is_behind_the_gate` checks that the
+    /// captured reasoning body has exactly one such frame.
     #[test]
     fn scan_finds_only_a_populated_finish_reason() {
         assert!(
@@ -3631,7 +3636,7 @@ mod litellm {
 ///   143-153), [`tool_use_start_at`] (line 141, without its `caller` key) and
 ///   `ThinkingToolCallCleanStop`'s script. The fixture holds a text block
 ///   between the thinking block and the tool call. That script leaves it out,
-///   so the tool call sits at index 1. That helper,
+///   so the tool call sits at index 1. [`tool_use_start_at`],
 ///   [`input_json_delta_at`] and [`content_block_stop_at`] carry that index.
 ///   The script also leaves out other parts of the capture. See the
 ///   `ThinkingToolCallCleanStop` arm in [`script`] for the list.
@@ -4776,10 +4781,13 @@ mod anthropic {
 
     /// The soundness claim behind [`Anthropic::encodes_stop_reason`]'s
     /// substring scan: [`STOP_REASON_MARKER`] occurs in `message_delta`'s
-    /// populated `stop_reason` and in no other frame this subject builds —
+    /// populated `stop_reason` and in no other hand-built frame —
     /// in particular, not in `message_start`, which carries a literal
     /// `"stop_reason":null` (see its doc comment), the Anthropic-specific
     /// pitfall the task brief calls out.
+    /// `single_tool_call_script_is_the_capture` and
+    /// `parallel_script_is_the_capture` check that their captured bodies have
+    /// exactly one such frame each.
     ///
     /// This is also the only detector for `ErrorAfterStopReason` degrading
     /// into `ErrorMidGeneration`. Their `ModelEvent` streams are not
@@ -5869,10 +5877,11 @@ mod gemini {
 
     /// The soundness claim behind [`Gemini::encodes_stop_reason`]'s substring
     /// scan: a [`FINISH_REASON_MARKERS`] form occurs in [`stop_chunk`]'s populated
-    /// `finishReason` and in no other frame this subject builds — in
+    /// `finishReason` and in no other hand-built frame — in
     /// particular, not in an ordinary content-only chunk, which has no
     /// `finishReason` key at all (see [`text_delta`]'s doc), and not in a
-    /// `functionCall`-only chunk either.
+    /// `functionCall`-only chunk either. The captured stop chunks also have a
+    /// marker form.
     #[test]
     fn scan_finds_only_a_populated_finish_reason() {
         assert!(
@@ -6709,9 +6718,11 @@ mod openai_responses {
     /// The soundness claim behind
     /// [`OpenAiResponses::encodes_stop_reason`]'s substring scan:
     /// [`COMPLETED_MARKER`] occurs in [`completed`]'s output and in no other
-    /// frame this subject builds — in particular, not in an ordinary content
-    /// delta or any of the tool-call frames, none of which carry a `type`
+    /// hand-built frame — in particular, not in an ordinary content delta or
+    /// any of the hand-built tool-call frames, none of which carry a `type`
     /// value starting with `response.completed`.
+    /// `parallel_script_is_the_capture` checks that the captured parallel body
+    /// has exactly one such frame.
     #[test]
     fn scan_finds_only_the_terminal_event() {
         assert!(
