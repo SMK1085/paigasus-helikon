@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use async_stream::stream;
 use async_trait::async_trait;
-use eventsource_stream::Eventsource;
+use eventsource_stream::{EventStreamError, Eventsource};
 use futures_core::stream::BoxStream;
 use futures_util::StreamExt;
 use paigasus_helikon_core::{
@@ -12,6 +12,7 @@ use paigasus_helikon_core::{
 };
 
 use crate::builder::{BuildError, Config, LiteLlmModelBuilder};
+use crate::cut_guard::cut_kind;
 use crate::error::{classify, parse_retry_after_ms};
 use crate::error_body::{not_read_text, read_limited_body};
 use crate::sse::StreamChunk;
@@ -171,7 +172,28 @@ impl Model for LiteLlmModel {
                         return;
                     }
                     Some(Err(e)) => {
-                        yield Err(ModelError::Transport(e.to_string()));
+                        // A cut after a complete turn ends the turn as a clean
+                        // end does (SMA-898).
+                        match &e {
+                            EventStreamError::Transport(t) if translator.complete_if_cut() => {
+                                tracing::warn!(
+                                    target: "paigasus::litellm::sse",
+                                    kind = cut_kind(t),
+                                    "response body cut after a complete turn"
+                                );
+                            }
+                            _ => {
+                                yield Err(ModelError::Transport(e.to_string()));
+                                return;
+                            }
+                        }
+                        for ev in translator.finish() {
+                            // No item after cancellation, also inside one batch (SMA-899).
+                            if cancel.is_cancelled() {
+                                return;
+                            }
+                            yield Ok(ev);
+                        }
                         return;
                     }
                     Some(Ok(event)) => {
@@ -194,6 +216,7 @@ impl Model for LiteLlmModel {
                                     event_len = event.data.len(),
                                     "unparseable SSE event payload; skipping"
                                 );
+                                translator.note_skipped_chunk();
                                 continue;
                             }
                         };
