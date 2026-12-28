@@ -147,8 +147,9 @@ three. Most lines give the same bodies three times, and equal bodies count once.
   hides the full text. Without a quote, the substitutions of the text go into the list. In both cases the text and the
   delimiter line are not in the body around them, and the newline before them is.
   - A line can have more than one, as in `cat <<'A' <<B`. The texts come in the same order.
-  - The text starts at the next newline of the same Command or Paren. A newline in a string or in an inner
-    substitution does not start it. When a Paren ends first, as in `(cat <<'E')`, the level around it has the here-document.
+  - The text starts at the next newline of the same substitution, also in a Paren or an array that opens later, as in
+    `cat <<'E' | (`. A newline in a string or in an inner substitution does not start it. When a Paren ends first, as in
+    `(cat <<'E')`, the here-document waits on.
 - **No end found:** the body goes to the end of the text. That reads too much rather than too little.
 
 **Why here-document text is not in a body.** `git commit -m "$(cat <<'EOF' … EOF)"` is a usual form. Its body is
@@ -187,8 +188,8 @@ It uses `Texts::Segments`, so it never reads a body. `unread_scan` does not chan
 - Some limits of today go away: `$(timeout $(echo 5) rm x)`, `X=$(true; <&0 rm x)` and `echo x >|>( tee /etc/passwd)`.
 - Matches without need: a branch that does not run (`${x:-$(rm y)}` when `x` has a value), and the difference between
   the families, when the text does not run in the shell of the host. An example is `echo "${x:-it's}" '$(rm x)'`, which
-  bash does not accept. Others are a substitution in quotes after a `[` without its `]`, and one in a `${…}` in a pattern
-  in double quotes.
+  bash does not accept. Others are a substitution in quotes after a `[` without its `]`, one in a `${…}` in a pattern
+  in double quotes, and one in a line of a quoted here-document that starts with the delimiter and has a `)`.
 
 ### Limits that stay
 
@@ -198,8 +199,9 @@ The book and the rustdoc name them.
 - The lines of a here-document that a shell reads, in a substitution in double quotes:
   `"$(bash <<E … E)"`. Outside double quotes they are read, as today.
 - The text of `eval` and `trap`, and the output of a substitution, as today.
-- `((x=1<<2))`, `$[1<<2]` and `a[1<<2]=x` in dash, which reads a here-document there. In bash, the shift in
-  `a[1<<2]=x` is read as a here-document, so in double quotes the lines after it can be missed.
+- `((x=1<<2))` and `$[1<<2]` in dash, which reads a here-document there.
+- A here-document without its delimiter line in bash 3.2, which can end it at a `)`, and a delimiter with a newline or
+  with `$(…)`.
 - A `))` in quotes in a `$((` that is a subshell: `echo $((echo 'a))' ); rm x)`.
 - A comment sign after a newline in a subscript, and a `)` in a subscript in a substitution.
 - A `#` in a regex that starts with `]]|`, because the `]]` can also be the end of the test.
@@ -267,6 +269,6 @@ A reviewer attacked the first version on 2026-12-28. We ran its shell claims in 
   `((`; `<<` as a shift; the state "as in double quotes"; the start of a command and of a word; no comment text in a
   body; `>(` in `${…}`; the order of the entries; four more pinned tests; the three classes of the differential test; the
   test switches; the reason of the allow list; the claim about linear work.
-- **Not changed:** a shift in a subscript and a quoted `))` are named limits. They are rare, and each needs one more level or scan.
+- **Not changed:** a quoted `))` is a named limit. It is rare, and it needs one more scan.
 - **During the implementation:** `$$`, `[[ … ]]` and subscripts were not in the design. A review in real shells showed that each of
   them could hide a substitution, so they have a rule now.
