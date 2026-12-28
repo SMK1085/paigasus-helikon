@@ -229,7 +229,7 @@ pub(crate) type SseStream = BoxStream<'static, Result<String, SseError>>;
 | `content_then_cut_is_an_error` (control) | text | `assert_cut_error` |
 | `complete_turn_then_cut_finishes` | text; `"stop"`; `U` | as in Task 1, with this target |
 | `length_stop_then_cut_finishes` | text; `"length"`; `U` | `Finish(Length)` |
-| `name_only_tool_call_then_cut_finishes` | the `name_only_chunks!` body of `O/tests/cancellation.rs`, or its LiteLLM form if there is none | the named `ToolCallDelta`, then `Finish(ToolCalls)` |
+| `name_only_tool_call_then_cut_finishes` | `NAME_ONLY_TOOL_CALL_BODY` of `O/tests/cancellation.rs`, without its `data: [DONE]` frame | the named `ToolCallDelta`, then `Finish(ToolCalls)` |
 | `stop_without_usage_then_cut_is_an_error` | text; `"stop"` | `assert_cut_error` |
 | `error_object_after_a_complete_turn_is_an_error` | text; `"stop"`; `U`; `{"error":{"message":"m","type":"server_error"}}` | last item `Err`, no `Finish` |
 | `error_text_after_a_complete_turn_is_a_cut_error` | text; `"stop"`; `U`; a valid empty chunk with `"error":"overloaded"` | `assert_cut_error` |
