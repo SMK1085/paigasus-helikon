@@ -136,7 +136,7 @@ const LIMIT_LINES: &[(&str, Needs)] = &[
     ("echo ${ touch c; }", Bash(5, 3)),
     ("cat =(touch c)", Zsh),
     ("echo x=(#$(touch c))", Zsh),
-    ("X=\"$(bash <<E\ntouch c\nE\n)\"", Any),
+    ("X=\"$(bash <<E\ntouch c\nE\n)\"", Bash(3, 0)),
     ("echo \"$((echo 'a))' ); touch c)\"", BashOrZsh),
     ("X=$(case a in a) echo f;; esac; echo g) touch c", ZshOrDash),
 ];
