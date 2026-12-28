@@ -198,7 +198,7 @@ It uses `Texts::Segments`, so it never reads a body. `unread_scan` does not chan
 
 The book and the rustdoc name them.
 
-- `${ rm x; }` and `${| rm x; }` of bash 5.3, and `=(rm x)` of zsh.
+- `${ rm x; }` of bash 5.3, and `=(rm x)` of zsh. Outside double quotes, `${| rm x; }` matches, because of its `|`.
 - The lines of a here-document that a shell reads, in a substitution in double quotes:
   `"$(bash <<E … E)"`. Outside double quotes they are read, as today.
 - The text of `eval` and `trap`, and the output of a substitution, as today.
