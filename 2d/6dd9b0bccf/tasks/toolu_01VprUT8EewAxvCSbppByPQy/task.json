@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01VprUT8EewAxvCSbppByPQy",
+  "agent_id": "a2c583945f23ecc38",
+  "subagent_type": "general-purpose",
+  "task_description": "Scoped re-review of the fix wave",
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 90088,
+    "cache_read_tokens": 535045,
+    "output_tokens": 6130,
+    "api_call_count": 7
+  },
+  "started_at": "2026-12-27T23:35:45.032258+01:00",
+  "completed_at": "2026-12-27T23:36:30.117599+01:00"
+}

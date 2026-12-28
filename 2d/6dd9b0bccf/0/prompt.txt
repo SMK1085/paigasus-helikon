@@ -1,0 +1,15 @@
+merge with --admin
+
+---
+
+Run cleanup
+
+---
+
+<task-notification>
+<task-id>byunoylsp</task-id>
+<tool-use-id>toolu_01JeQ2ycbsp3CgVvTPLCtety</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-smaschek-dev-paigasus-paigasus-helikon--claude-worktrees-sma-1026/5bfe0630-99d3-43e9-9e0a-0ff47a539f8a/tasks/byunoylsp.output</output-file>
+<status>completed</status>
+<summary>Background command "Wait for the publish run, then check crates.io and the GitHub releases" completed (exit code 0)</summary>
+</task-notification>
