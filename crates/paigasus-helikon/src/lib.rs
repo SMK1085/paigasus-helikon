@@ -91,3 +91,6 @@ pub mod schema {
     /// [`paigasus_helikon_core::schema::strict`].
     pub use paigasus_helikon_core::schema::strict;
 }
+
+#[cfg(feature = "otel")]
+pub mod otel;

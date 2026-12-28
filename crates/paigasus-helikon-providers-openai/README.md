@@ -103,6 +103,14 @@ The `Other` text of these errors starts with `openai stream error`. The exceptio
 
 The server's own error message can reach you in two cases. For an HTTP error, the error text can hold the message from the JSON error object. For an in-band stream error, the error text holds the message of that error. The WARN log line of a Responses `error` or `response.failed` event holds only the kind and the variant. It never holds the message or the code.
 
+## Framework marker
+
+The HTTP client that the provider builds sends `User-Agent: paigasus-helikon/<version>`.
+This is a hint for tools, not proof. The version is the version of
+`paigasus-helikon-core`. An HTTP proxy gets the header too, on the `CONNECT` request. A client that you pass with `http_client` keeps its
+own value. `paigasus_helikon_core::markers::disable()` turns all markers off. Call it
+before you build the model.
+
 ## Links
 
 - [API reference (docs.rs)](https://docs.rs/paigasus-helikon-providers-openai)

@@ -164,6 +164,14 @@ recorded test fixtures or request logs.
   also a 2xx that is not SSE. A cancel during the read ends the stream with no
   item.
 
+## Framework marker
+
+The HTTP client that the provider builds sends `User-Agent: paigasus-helikon/<version>`.
+This is a hint for tools, not proof. The version is the version of
+`paigasus-helikon-core`. An HTTP proxy gets the header too, on the `CONNECT` request. A client that you pass with `http_client` keeps its
+own value. `paigasus_helikon_core::markers::disable()` turns all markers off. Call it
+before you build the model.
+
 ## Links
 
 - [API reference (docs.rs)](https://docs.rs/paigasus-helikon-providers-litellm)

@@ -35,6 +35,7 @@ Each feature gates one sibling crate behind a module on `paigasus_helikon::`:
 | `runtime-temporal` | `runtime_temporal` | `paigasus-helikon-runtime-temporal` |
 | `runtime-agentcore` | `runtime_agentcore` | `paigasus-helikon-runtime-agentcore` |
 | `evals` | `evals` | `paigasus-helikon-evals` |
+| `otel` | `otel` (scope helper for OpenTelemetry) | `opentelemetry` |
 
 Feature names are kebab-case; the module aliases are snake-case. **Note:** the `bedrock` feature gates `paigasus-helikon-providers-bedrock`, which is distinct from `runtime-agentcore` (the Bedrock AgentCore runtime host — see the [Runtimes guide](https://smk1085.github.io/paigasus-helikon/concepts/runtimes.html)). The `paigasus_helikon::schema::strict()` JSON-Schema normalizer is available regardless of features.
 

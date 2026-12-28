@@ -430,6 +430,20 @@ rationale. This is only about the `SessionProvider`. `agui_route` has an
 `AuthLayer`, does not use the `SessionProvider`, and binds tool approvals to the
 `Principal` of the request.
 
+## Framework markers
+
+These are hints for tools, not proof. `paigasus_helikon_core::markers::disable()` turns
+all of them off. Call it before you build the server.
+
+- `serve_agui` serves `GET /.well-known/paigasus-helikon.json`, outside the
+  authentication. It holds the framework name and the version of
+  `paigasus-helikon-core`. `agui_router` and `agui_route` do not have it by default,
+  because an app can merge them and axum panics on two routes with one path. Call
+  `marker_route(true)` on the builder or on the `AgUiRoute`. The router reads the switch
+  when you build it.
+- The derived A2A card (the switch applies at each request) has the extension `https://paigasus.io/extensions/helikon/v1`. A
+  card from `agent_card` has it only after `agent_card_helikon_extension()`.
+
 ## Links
 
 - [API reference (docs.rs)](https://docs.rs/paigasus-helikon-runtime-agentcore)

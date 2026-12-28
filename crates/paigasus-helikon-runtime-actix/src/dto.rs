@@ -199,10 +199,10 @@ pub struct AsyncAccepted {
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AgentInfo {
-    /// Machine-readable agent name (matches [`paigasus_helikon_core::Agent::name`]).
+    /// Machine-readable agent name (matches `Agent::name`).
     pub name: String,
     /// Human-readable agent description (matches
-    /// [`paigasus_helikon_core::Agent::description`]).
+    /// `Agent::description`).
     pub description: String,
 }
 

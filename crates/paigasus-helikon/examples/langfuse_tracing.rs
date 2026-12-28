@@ -3,7 +3,7 @@
 //! Run:
 //!   LANGFUSE_HOST=https://cloud.langfuse.com \
 //!   LANGFUSE_PUBLIC_KEY=pk-... LANGFUSE_SECRET_KEY=sk-... \
-//!   cargo run -p paigasus-helikon --example langfuse_tracing --features runtime-tokio
+//!   cargo run -p paigasus-helikon --example langfuse_tracing --features runtime-tokio,otel
 //!
 //! Manual verification (acceptance criterion): open the run in Langfuse and confirm
 //! the trace tree `invoke_agent → agent.turn → chat / execute_tool`, token counts on
@@ -14,7 +14,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use base64::Engine as _;
 use futures_core::stream::BoxStream;
-use opentelemetry::trace::TracerProvider as _;
 use opentelemetry::{Array, Value};
 use opentelemetry_otlp::{WithExportConfig, WithHttpConfig};
 use opentelemetry_sdk::error::OTelSdkResult;
@@ -152,7 +151,7 @@ async fn main() -> anyhow::Result<()> {
     let provider = SdkTracerProvider::builder()
         .with_span_processor(BatchSpanProcessor::builder(TagsArrayExporter(otlp)).build())
         .build();
-    let tracer = provider.tracer("paigasus-helikon");
+    let tracer = paigasus_helikon::otel::tracer(&provider);
     tracing_subscriber::registry()
         .with(tracing_opentelemetry::layer().with_tracer(tracer))
         .init();

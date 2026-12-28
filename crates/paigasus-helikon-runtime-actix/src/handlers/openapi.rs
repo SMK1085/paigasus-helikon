@@ -7,6 +7,7 @@
 #![cfg(feature = "openapi")]
 
 use actix_web::web::{Data, Json};
+use paigasus_helikon_core::markers;
 use utoipa::OpenApi as _;
 
 use crate::{
@@ -113,6 +114,24 @@ async fn _events_doc() {}
 )]
 struct ApiDoc;
 
+/// Put the framework marker into `info`, or take the framework name out of it when the
+/// markers are off (see [`markers`]).
+fn mark(info: &mut utoipa::openapi::Info) {
+    if markers::enabled() {
+        info.extensions = Some(
+            utoipa::openapi::extensions::Extensions::builder()
+                .add(markers::OPENAPI_VERSION_FIELD, markers::VERSION)
+                .build(),
+        );
+    } else {
+        info.title = "Agent Server".to_owned();
+        // These two describe the framework, not the app.
+        info.contact = None;
+        info.license = None;
+        info.description = Some("REST/SSE/WebSocket runtime for agents.".to_owned());
+    }
+}
+
 // ── handler ───────────────────────────────────────────────────────────────────
 
 /// `GET /openapi.json` — serve the OpenAPI specification for this server.
@@ -128,6 +147,7 @@ pub(crate) async fn openapi_json<Ctx: Send + Sync + 'static>(
     if !state.health_route {
         spec.paths.paths.remove("/healthz");
     }
+    mark(&mut spec.info);
 
     // Build a sorted list of mounted agent entries and append them to the
     // spec's info description so the served document reflects the live

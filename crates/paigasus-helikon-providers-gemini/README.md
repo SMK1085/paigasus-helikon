@@ -117,6 +117,14 @@ The adapter reads up to 16 KiB of an error body, for up to 2 s, also for a 5xx. 
 
 An `error` object can also arrive in an HTTP 200 stream. It gives the same variant as the same error on the HTTP path. No `Finish` event follows it.
 
+## Framework marker
+
+The HTTP client that the provider builds sends `User-Agent: paigasus-helikon/<version>`.
+This is a hint for tools, not proof. The version is the version of
+`paigasus-helikon-core`. An HTTP proxy gets the header too, on the `CONNECT` request. A client that you pass with `http_client` keeps its
+own value. `paigasus_helikon_core::markers::disable()` turns all markers off. Call it
+before you build the model.
+
 ## Links
 
 - [API reference (docs.rs)](https://docs.rs/paigasus-helikon-providers-gemini)

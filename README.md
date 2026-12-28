@@ -26,7 +26,7 @@ Paigasus is the umbrella; Helikon is the spring. The SDK is the artifact you dra
 cargo add paigasus-helikon --features openai,macros
 ```
 
-Turn on the features you need — `openai`, `anthropic`, `bedrock`, `gemini`, `litellm`, `mcp`, `tools`, `tools-web`, `tools-os-sandbox`, `tools-microvm`, `sessions-sqlite`, `sessions-postgres`, `sessions-redis`, `runtime-tokio`, `runtime-axum`, `runtime-actix`, `runtime-temporal`, `runtime-agentcore`, `evals`, `macros`. See the [crate roster](https://smk1085.github.io/paigasus-helikon/reference/crates.html) for the full feature → crate map, and [docs.rs](https://docs.rs/paigasus-helikon) for the current published version.
+Turn on the features you need — `openai`, `anthropic`, `bedrock`, `gemini`, `litellm`, `mcp`, `tools`, `tools-web`, `tools-os-sandbox`, `tools-microvm`, `sessions-sqlite`, `sessions-postgres`, `sessions-redis`, `runtime-tokio`, `runtime-axum`, `runtime-actix`, `runtime-temporal`, `runtime-agentcore`, `evals`, `macros`, `otel`. See the [crate roster](https://smk1085.github.io/paigasus-helikon/reference/crates.html) for the full feature → crate map, and [docs.rs](https://docs.rs/paigasus-helikon) for the current published version.
 
 ## Workspace at a glance
 

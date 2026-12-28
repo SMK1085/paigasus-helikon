@@ -67,6 +67,13 @@ pub(crate) struct AppStateInner<Ctx> {
     /// AG-UI interrupts. `None` means that a call that needs an approval is denied.
     #[cfg(feature = "ag-ui")]
     pub(crate) interrupts: Option<crate::AgUiInterrupts>,
+    /// Whether a caller-supplied card gets the Helikon extension entry.
+    #[cfg(feature = "a2a")]
+    pub(crate) card_extension: bool,
+    /// The explicit choice for the marker route of the AG-UI routers. `None` is the
+    /// default: on for `serve_agui`, off for a router that the app merges or serves.
+    #[cfg(feature = "ag-ui")]
+    pub(crate) marker_route: Option<bool>,
     /// Shared health-check state backing `GET /ping`.
     ping: Arc<PingState>,
 }
@@ -127,6 +134,10 @@ pub struct AgentCoreServerBuilder<Ctx> {
     card_url: Option<String>,
     #[cfg(feature = "ag-ui")]
     interrupts: Option<crate::AgUiInterrupts>,
+    #[cfg(feature = "a2a")]
+    card_extension: bool,
+    #[cfg(feature = "ag-ui")]
+    marker_route: Option<bool>,
 }
 
 impl<Ctx: Send + Sync + 'static> AgentCoreServerBuilder<Ctx> {
@@ -145,6 +156,10 @@ impl<Ctx: Send + Sync + 'static> AgentCoreServerBuilder<Ctx> {
             card_url: None,
             #[cfg(feature = "ag-ui")]
             interrupts: None,
+            #[cfg(feature = "a2a")]
+            card_extension: false,
+            #[cfg(feature = "ag-ui")]
+            marker_route: None,
         }
     }
 
@@ -186,6 +201,19 @@ impl<Ctx: Send + Sync + 'static> AgentCoreServerBuilder<Ctx> {
     /// [`RunConfig::default`].
     pub fn run_config(mut self, config: RunConfig) -> Self {
         self.run_config = config;
+        self
+    }
+
+    /// Turn the marker route `GET /.well-known/paigasus-helikon.json` of the AG-UI
+    /// routers on or off (see [`paigasus_helikon_core::markers`]).
+    ///
+    /// By default `serve_agui` serves it, and `agui_router` and `agui_route` do not: an
+    /// app can merge those routers, and axum panics on two routes with one path.
+    /// [`markers::disable`](paigasus_helikon_core::markers::disable) removes the route
+    /// in each case.
+    #[cfg(feature = "ag-ui")]
+    pub fn marker_route(mut self, enabled: bool) -> Self {
+        self.marker_route = Some(enabled);
         self
     }
 
@@ -239,6 +267,10 @@ impl<Ctx: Send + Sync + 'static> AgentCoreServerBuilder<Ctx> {
                     card_url: self.card_url,
                     #[cfg(feature = "ag-ui")]
                     interrupts: self.interrupts,
+                    #[cfg(feature = "a2a")]
+                    card_extension: self.card_extension,
+                    #[cfg(feature = "ag-ui")]
+                    marker_route: self.marker_route,
                     ping: Arc::new(PingState::default()),
                 }),
             },
@@ -250,6 +282,14 @@ impl<Ctx: Send + Sync + 'static> AgentCoreServerBuilder<Ctx> {
 /// setters, and their `build()` initializers — compiles out together.
 #[cfg(feature = "a2a")]
 impl<Ctx: Send + Sync + 'static> AgentCoreServerBuilder<Ctx> {
+    /// Add the Helikon entry in `capabilities.extensions` to the card from
+    /// [`agent_card`](AgentCoreServerBuilder::agent_card). The derived card always has it.
+    /// [`paigasus_helikon_core::markers::disable`] removes it from both.
+    pub fn agent_card_helikon_extension(mut self) -> Self {
+        self.card_extension = true;
+        self
+    }
+
     /// Override the A2A task store. Defaults to a bounded
     /// [`InMemoryTaskStore`](crate::InMemoryTaskStore).
     ///
