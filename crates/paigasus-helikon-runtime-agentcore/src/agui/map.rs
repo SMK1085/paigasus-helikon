@@ -176,6 +176,9 @@ pub(crate) struct EventMapper {
     /// revisit), so the name has to be remembered rather than read off the delta at
     /// hand — otherwise those spans render as `"unknown"`.
     call_names: HashMap<String, String>,
+    /// AG-UI call id → the text message of its turn, recorded when the call starts. A
+    /// buffered call can open after a parallel branch began a new turn.
+    call_parents: HashMap<String, String>,
     /// Calls whose deltas arrived while a *different* call was open, or while the
     /// call waits for its name (see `awaiting_name`): `(AG-UI id, accumulated args)`.
     /// AG-UI permits only one active tool-call span at a time, while core's `ToolCallDelta`s for different ids may interleave freely
@@ -230,6 +233,7 @@ impl EventMapper {
             used_ids: history_call_ids,
             open_call: None,
             call_names: HashMap::new(),
+            call_parents: HashMap::new(),
             buffered_calls: Vec::new(),
             completed_calls: HashSet::new(),
             awaiting_name: HashSet::new(),
@@ -622,6 +626,8 @@ impl EventMapper {
     fn new_occurrence(&mut self, call_id: &str) -> String {
         let agui_id = self.unused_id(call_id);
         self.used_ids.insert(agui_id.clone());
+        self.call_parents
+            .insert(agui_id.clone(), self.parent_message.clone());
         self.current.insert(
             call_id.to_owned(),
             Occurrence {
@@ -677,7 +683,7 @@ impl EventMapper {
             out.push(event::tool_call_start(
                 call_id,
                 self.name_of(call_id),
-                &self.parent_message,
+                self.parent_of(call_id),
             ));
             if let Some(buffered) = buffered {
                 out.push(event::tool_call_args(call_id, &buffered));
@@ -734,7 +740,11 @@ impl EventMapper {
     /// Emit one complete, self-contained span for AG-UI id `call_id` and record it
     /// as closed.
     fn emit_span(&mut self, call_id: &str, name: &str, args: &str, out: &mut Vec<Value>) {
-        out.push(event::tool_call_start(call_id, name, &self.parent_message));
+        out.push(event::tool_call_start(
+            call_id,
+            name,
+            self.parent_of(call_id),
+        ));
         out.push(event::tool_call_args(call_id, args));
         out.push(event::tool_call_end(call_id));
         self.completed_calls.insert(call_id.to_owned());
@@ -746,6 +756,11 @@ impl EventMapper {
         self.call_names
             .get(call_id)
             .map_or("unknown", String::as_str)
+    }
+
+    /// The parent message recorded for AG-UI id `call_id`, or an empty text.
+    fn parent_of(&self, call_id: &str) -> &str {
+        self.call_parents.get(call_id).map_or("", String::as_str)
     }
 
     /// Remove and return the args buffered for AG-UI id `call_id` while a different call
@@ -2960,6 +2975,31 @@ mod tests {
             .map(|f| f.get("parentMessageId"))
             .collect();
         assert_eq!(parents, [Some(&text["messageId"]), None]);
+    }
+
+    /// The call `b` is buffered while `a` is open. A parallel branch starts a turn before
+    /// `b` opens, and `b` keeps the parent of its own turn.
+    #[test]
+    fn a_buffered_call_keeps_its_parent_across_a_parallel_turn() {
+        let frames = frames_of(&[
+            turn(1),
+            AgentEvent::TokenDelta {
+                text: "I search".to_owned(),
+            },
+            tc_delta("a", Some("search"), "{}"),
+            tc_delta("b", Some("search"), "{}"),
+            turn(1),
+            tc_item("a", "search"),
+            tc_item("b", "search"),
+            completed(),
+        ]);
+        let text = &message_ids(&frames)[0];
+        let parents: Vec<&Value> = frames
+            .iter()
+            .filter(|f| f["type"] == "TOOL_CALL_START")
+            .map(|f| &f["parentMessageId"])
+            .collect();
+        assert_eq!(parents, [text, text]);
     }
 
     /// Each event that the mapper can emit is valid under the AG-UI 1.0 schema. The

@@ -304,21 +304,16 @@ fn is_conversation(item: &Item) -> bool {
 
 /// Convert the messages to items, and return each tool call id of the history.
 ///
-/// The history is a record: the server never runs a call from it. A call with no
-/// result gets a result that says so, because most models refuse an open call. A
-/// stream that was cut in a tool call leaves such a call at the client.
+/// The history is a record: the server never runs a call from it. The results come
+/// directly after the calls of their assistant message, because a model API refuses a
+/// different order. A call with no result gets a result that says so: a stream that was
+/// cut in a tool call leaves such a call at the client.
 fn convert_messages(
     messages: Vec<AgUiMessage>,
     rules: Rules,
 ) -> Result<(Vec<Item>, HashSet<String>), Refusal> {
-    let answered: HashSet<String> = messages
-        .iter()
-        .filter(|m| m.role == "tool")
-        .filter_map(|m| m.tool_call_id.clone())
-        .collect();
-    // `true` after the result of the call.
-    let mut calls: HashMap<String, bool> = HashMap::new();
-    let mut open: Vec<String> = Vec::new();
+    // Tool call id → the index of its result in `items`, or `None` after the result.
+    let mut calls: HashMap<String, Option<usize>> = HashMap::new();
     let mut items = Vec::new();
 
     for (index, message) in messages.into_iter().enumerate() {
@@ -336,14 +331,12 @@ fn convert_messages(
             "user" => {
                 let content = content_parts(message.content, &at)?;
                 if !content.is_empty() {
-                    close_calls(&mut open, &mut items);
                     items.push(Item::UserMessage { content });
                 }
             }
             "system" | "developer" => {
                 let content = text_parts(message.content, &at)?;
                 if !content.is_empty() {
-                    close_calls(&mut open, &mut items);
                     items.push(Item::System { content });
                 }
             }
@@ -352,26 +345,33 @@ fn convert_messages(
                 // A message that carries only tool calls can have an empty text.
                 content.retain(|p| !matches!(p, ContentPart::Text { text } if text.is_empty()));
                 if !content.is_empty() {
-                    close_calls(&mut open, &mut items);
                     items.push(Item::AssistantMessage {
                         content,
                         agent: None,
                     });
                 }
+                let mut results = Vec::new();
                 for call in message.tool_calls.unwrap_or_default() {
-                    if calls.insert(call.id.clone(), false).is_some() {
+                    if calls.insert(call.id.clone(), None).is_some() {
                         return Err(Refusal::unsupported(format!(
                             "`{at}` repeats the tool call id {:?}",
                             call.id
                         )));
                     }
-                    if !answered.contains(&call.id) {
-                        open.push(call.id.clone());
-                    }
+                    results.push(call.id.clone());
                     items.push(Item::ToolCall {
                         args: call_args(&call),
                         call_id: call.id,
                         name: call.function.name,
+                    });
+                }
+                for call_id in results {
+                    calls.insert(call_id.clone(), Some(items.len()));
+                    items.push(Item::ToolResult {
+                        call_id,
+                        content: vec![ContentPart::Text {
+                            text: NO_RESULT_TEXT.to_owned(),
+                        }],
                     });
                 }
             }
@@ -379,20 +379,19 @@ fn convert_messages(
                 let call_id = message
                     .tool_call_id
                     .ok_or_else(|| Refusal::malformed(format!("`{at}.toolCallId` is missing")))?;
-                match calls.get_mut(&call_id) {
-                    Some(done) if !*done => *done = true,
-                    Some(_) => {
-                        return Err(Refusal::unsupported(format!(
+                let result = match calls.get_mut(&call_id) {
+                    Some(result) => result.take().ok_or_else(|| {
+                        Refusal::unsupported(format!(
                             "`{at}` is a second result for the tool call {call_id:?}"
-                        )));
-                    }
+                        ))
+                    })?,
                     None => {
                         return Err(Refusal::unsupported(format!(
                             "`{at}` is a result for the tool call {call_id:?}, and no \
                              assistant message before it has that call"
                         )));
                     }
-                }
+                };
                 let mut content = content_parts(message.content, &at)?;
                 content.retain(|p| !matches!(p, ContentPart::Text { text } if text.is_empty()));
                 if let Some(error) = message.error {
@@ -400,7 +399,7 @@ fn convert_messages(
                         text: format!("Error: {error}"),
                     });
                 }
-                items.push(Item::ToolResult { call_id, content });
+                items[result] = Item::ToolResult { call_id, content };
             }
             // Material for the display of the client. The server sends no
             // `REASONING_ENCRYPTED_VALUE`, so a reasoning message holds nothing that a
@@ -419,7 +418,17 @@ fn convert_messages(
             ),
         }
     }
-    close_calls(&mut open, &mut items);
+    let open: Vec<&String> = calls
+        .iter()
+        .filter_map(|(id, result)| result.map(|_| id))
+        .collect();
+    if !open.is_empty() {
+        tracing::warn!(
+            target: "paigasus::runtime_agentcore::agui",
+            call_ids = ?open,
+            "tool calls in the history have no result; the model gets a note"
+        );
+    }
     Ok((items, calls.into_keys().collect()))
 }
 
@@ -429,23 +438,6 @@ fn is_known_role(role: &str) -> bool {
         role,
         "user" | "assistant" | "system" | "developer" | "tool" | "reasoning" | "activity"
     )
-}
-
-/// Give each open call its result.
-fn close_calls(open: &mut Vec<String>, items: &mut Vec<Item>) {
-    for call_id in open.drain(..) {
-        tracing::warn!(
-            target: "paigasus::runtime_agentcore::agui",
-            ?call_id,
-            "a tool call in the history has no result; the model gets a note"
-        );
-        items.push(Item::ToolResult {
-            call_id,
-            content: vec![ContentPart::Text {
-                text: NO_RESULT_TEXT.to_owned(),
-            }],
-        });
-    }
 }
 
 /// The arguments of a call as JSON. A model API accepts only an object here.
@@ -1059,7 +1051,7 @@ mod tests {
 
     /// A cut stream leaves a call with no result at the client. The next run must work.
     #[test]
-    fn a_call_with_no_result_gets_a_note_before_the_next_message() {
+    fn a_call_with_no_result_gets_a_note_directly_after_its_calls() {
         let messages = items(json!([
             {"id": "1", "role": "assistant", "toolCalls": [call("c1", "{\"q\":"), call("c2", "{}")]},
             {"id": "2", "role": "tool", "toolCallId": "c2", "content": "ok"},
@@ -1070,11 +1062,34 @@ mod tests {
             &[
                 call_item("c1", json!({})),
                 call_item("c2", json!({})),
-                result_item("c2", vec![text("ok")]),
                 result_item("c1", vec![text(NO_RESULT_TEXT)]),
+                result_item("c2", vec![text("ok")]),
                 Item::UserMessage {
                     content: vec![text("go on")],
                 },
+            ],
+        );
+    }
+
+    /// A model API refuses a user message or a new round between a call and its result.
+    #[test]
+    fn a_late_result_moves_to_its_call() {
+        let messages = items(json!([
+            {"id": "1", "role": "assistant", "toolCalls": [call("c1", "{}")]},
+            {"id": "2", "role": "user", "content": "go on"},
+            {"id": "3", "role": "assistant", "toolCalls": [call("c2", "{}")]},
+            {"id": "4", "role": "tool", "toolCallId": "c1", "content": "late"},
+        ]));
+        assert_items(
+            &messages,
+            &[
+                call_item("c1", json!({})),
+                result_item("c1", vec![text("late")]),
+                Item::UserMessage {
+                    content: vec![text("go on")],
+                },
+                call_item("c2", json!({})),
+                result_item("c2", vec![text(NO_RESULT_TEXT)]),
             ],
         );
     }
