@@ -96,6 +96,22 @@ impl Family {
         self == Self::Bash
     }
 
+    /// An unknown escape in `$'…'` keeps its `\`.
+    fn keeps_unknown_escapes(self) -> bool {
+        self == Self::Bash
+    }
+
+    /// `<<-` compares a line with its tabs first. So a delimiter that starts with a tab
+    /// ends the text only at the same line.
+    fn compares_tabs_first(self) -> bool {
+        self == Self::Bash
+    }
+
+    /// `<<-` also removes the tabs at the start of the delimiter.
+    fn strips_tabs_of_delimiter(self) -> bool {
+        self == Self::Zsh
+    }
+
     /// A substitution in a here-document goes on after a line with the delimiter.
     fn reads_document_in_place(self) -> bool {
         self == Self::Dash
@@ -114,6 +130,12 @@ impl Family {
     /// A `||` directly after a regex ends it.
     fn ends_regex_at_or(self) -> bool {
         self == Self::Zsh
+    }
+
+    /// `((` is always two subshells. The scan still reads an arithmetic, but a newline in
+    /// it starts the text of a here-document.
+    fn starts_documents_in_arithmetic(self) -> bool {
+        self == Self::Dash
     }
 
     /// What can come after the target of a redirect before the command.
@@ -183,6 +205,7 @@ fn scan(text: &str, kind: Kind, rules: &mut Rules) -> Vec<String> {
         levels: Vec::new(),
         top: Level::new(kind, 0, 0),
         texts: vec![String::new()],
+        documents: vec![VecDeque::new()],
         waiting: VecDeque::new(),
         lines: HashMap::new(),
         subshells: rules.subshells.get(text).cloned().unwrap_or_default(),
@@ -256,8 +279,6 @@ struct Commands {
     in_subscript: bool,
     /// The pattern of a `case` started with its own `(`, which is still open.
     has_open_pattern: bool,
-    /// The here-documents of this line. Their texts start after the next newline.
-    documents: Vec<Document>,
 }
 
 /// A here-document, as in `<<E` or `<<-'E'`.
@@ -273,6 +294,18 @@ struct Document {
 }
 
 impl Document {
+    /// Apply the rule of `family` for a `<<-` with a delimiter that starts with a tab.
+    fn read_tabs(&mut self, family: Family) {
+        if !self.strips_tabs || !self.delimiter.starts_with('\t') {
+            return;
+        }
+        if family.compares_tabs_first() {
+            self.strips_tabs = false;
+        } else if family.strips_tabs_of_delimiter() {
+            self.delimiter = self.delimiter.trim_start_matches('\t').to_owned();
+        }
+    }
+
     /// The end of the delimiter when `line` starts with it.
     fn end_of_delimiter(&self, line: &[u8]) -> Option<usize> {
         let mut from = 0;
@@ -412,7 +445,6 @@ impl Commands {
             brackets: 0,
             in_subscript: false,
             has_open_pattern: false,
-            documents: Vec::new(),
         };
         commands.start_command();
         commands
@@ -616,10 +648,78 @@ fn is_descriptor(word: &str) -> bool {
         || (!word.is_empty() && word.bytes().all(|c| c.is_ascii_digit()))
 }
 
+/// The text of a `$'…'` without its escapes, and the place after its last `'`. `from` is
+/// the first byte in the quotes.
+fn dollar_quoted(text: &str, from: usize, family: Family) -> (String, usize) {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::new();
+    let mut i = from;
+    while let Some(&c) = bytes.get(i) {
+        i += 1;
+        if c == b'\'' {
+            break;
+        }
+        let (b'\\', Some(&escape)) = (c, bytes.get(i)) else {
+            decoded.push(c);
+            continue;
+        };
+        i += 1;
+        let digits = match escape {
+            b'0'..=b'7' => Some((i - 1, 3, 8)),
+            b'x' => Some((i, 2, 16)),
+            b'u' => Some((i, 4, 16)),
+            b'U' => Some((i, 8, 16)),
+            _ => None,
+        };
+        if let Some((start, length, radix)) = digits {
+            let is_digit = |c: &&u8| char::from(**c).is_digit(radix);
+            let count = bytes[start..]
+                .iter()
+                .take(length)
+                .take_while(is_digit)
+                .count();
+            if let Ok(number) = u32::from_str_radix(&text[start..start + count], radix) {
+                i = start + count;
+                if matches!(escape, b'u' | b'U') {
+                    let c = char::from_u32(number).unwrap_or_default();
+                    decoded.extend(c.encode_utf8(&mut [0; 4]).bytes());
+                } else {
+                    // The shells keep the last 8 bits of an octal number.
+                    decoded.push((number & 0xff) as u8);
+                }
+                continue;
+            }
+        }
+        let c = match escape {
+            b'a' => 7,
+            b'b' => 8,
+            b'e' | b'E' => 27,
+            b'f' => 12,
+            b'n' => b'\n',
+            b'r' => b'\r',
+            b't' => b'\t',
+            b'v' => 11,
+            b'\\' | b'\'' | b'"' | b'?' => escape,
+            _ => {
+                if family.keeps_unknown_escapes() {
+                    decoded.push(b'\\');
+                }
+                escape
+            }
+        };
+        decoded.push(c);
+    }
+    // A delimiter that is not UTF-8 is in no line.
+    (String::from_utf8_lossy(&decoded).into_owned(), i)
+}
+
 /// The lines of a text, to find the end of a here-document.
 struct Lines<'a> {
-    /// Each line, in the order of the line texts.
-    sorted: Vec<Line<'a>>,
+    text: &'a str,
+    /// Each line, in the order of the text.
+    lines: Vec<Line>,
+    /// The text of each line and its index in `lines`, in the order of the line texts.
+    sorted: Vec<(Cow<'a, str>, usize)>,
     /// For a delimiter, the lines that end its here-document, in the order of the text.
     /// With `true`, a line that only starts with the delimiter and has a `)` is one of
     /// them.
@@ -629,12 +729,11 @@ struct Lines<'a> {
     ends: HashMap<(String, bool), Vec<LineEnd>>,
 }
 
-struct Line<'a> {
-    text: Cow<'a, str>,
-    has_paren: bool,
+struct Line {
     start: usize,
     /// The first byte after the newline.
     end: usize,
+    last_paren: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -648,15 +747,17 @@ struct LineEnd {
 impl<'a> Lines<'a> {
     /// With `is_joined`, a `\` hides a newline.
     fn new(text: &'a str, strips_tabs: bool, is_joined: bool) -> Self {
+        let mut lines = Vec::new();
         let mut sorted = Vec::new();
-        let mut start = 0;
         let mut joined = String::new();
-        let mut part = 0;
+        let (mut start, mut part) = (0, 0);
+        let mut last_paren = None;
         for piece in text.split_inclusive('\n') {
             let end = part + piece.len();
+            last_paren = piece.rfind(')').map(|at| part + at).or(last_paren);
+            part = end;
             let line = piece.strip_suffix('\n').unwrap_or(piece);
             let escapes = line.bytes().rev().take_while(|&c| c == b'\\').count();
-            part = end;
             if is_joined && escapes % 2 == 1 && line.len() < piece.len() {
                 joined.push_str(&line[..line.len() - 1]);
                 continue;
@@ -669,34 +770,43 @@ impl<'a> Lines<'a> {
             if strips_tabs && line.starts_with('\t') {
                 line = Cow::Owned(line.trim_start_matches('\t').to_owned());
             }
-            sorted.push(Line {
-                has_paren: line.contains(')'),
-                text: line,
+            sorted.push((line, lines.len()));
+            lines.push(Line {
                 start,
                 end,
+                last_paren: last_paren.take(),
             });
             start = end;
         }
-        sorted.sort_unstable_by(|a, b| a.text.cmp(&b.text));
+        sorted.sort_unstable();
         Self {
+            text,
+            lines,
             sorted,
             ends: HashMap::new(),
         }
     }
 
-    /// The first line from `from` that ends the here-document of `delimiter`.
-    fn find(&mut self, delimiter: &str, before_paren: bool, from: usize) -> Option<LineEnd> {
-        let sorted = &self.sorted;
-        let key = (delimiter.to_owned(), before_paren);
+    /// The first line from `from` that ends `document`.
+    fn find(&mut self, document: &Document, from: usize) -> Option<LineEnd> {
+        if let Some(end) = self.end_in_joined_line(document, from) {
+            return Some(end);
+        }
+        let (lines, sorted) = (&self.lines, &self.sorted);
+        let delimiter = document.delimiter.as_str();
+        let key = (delimiter.to_owned(), document.ends_before_paren);
         let ends = self.ends.entry(key).or_insert_with(|| {
-            let first = sorted.partition_point(|line| *line.text < *delimiter);
-            let lines = &sorted[first..];
-            let count = lines.partition_point(|line| line.text.starts_with(delimiter));
-            let mut ends: Vec<LineEnd> = lines[..count]
+            let first = sorted.partition_point(|(text, _)| **text < *delimiter);
+            let sorted = &sorted[first..];
+            let count = sorted.partition_point(|(text, _)| text.starts_with(delimiter));
+            let mut ends: Vec<LineEnd> = sorted[..count]
                 .iter()
-                .filter_map(|line| {
-                    let is_full = line.text.len() == delimiter.len();
-                    (is_full || (before_paren && line.has_paren)).then_some(LineEnd {
+                .filter_map(|(text, index)| {
+                    let line = &lines[*index];
+                    let is_full = text.len() == delimiter.len();
+                    let is_end =
+                        is_full || (document.ends_before_paren && line.last_paren.is_some());
+                    is_end.then_some(LineEnd {
                         start: line.start,
                         end: is_full.then_some(line.end),
                     })
@@ -707,6 +817,24 @@ impl<'a> Lines<'a> {
         });
         let next = ends.partition_point(|line| line.start < from);
         ends.get(next).copied()
+    }
+
+    /// The same for a `from` that is not at the start of a line of `lines`. The `\` before
+    /// it is in a comment or in quotes, so it does not hide the newline.
+    fn end_in_joined_line(&self, document: &Document, from: usize) -> Option<LineEnd> {
+        let next = self.lines.partition_point(|line| line.start <= from);
+        let line = self.lines.get(next.checked_sub(1)?)?;
+        if line.start == from || line.end <= from {
+            return None;
+        }
+        let rest = &self.text.as_bytes()[from..];
+        let end = document.end_of_delimiter(rest)?;
+        let is_full = matches!(peek(rest, end).1, None | Some(b'\n'));
+        let has_paren = line.last_paren.is_some_and(|at| at >= from);
+        (is_full || (document.ends_before_paren && has_paren)).then_some(LineEnd {
+            start: from,
+            end: is_full.then_some(line.end),
+        })
     }
 }
 
@@ -724,6 +852,9 @@ struct Scanner<'a> {
     top: Level,
     /// The text of the line, and of each substitution in the order of the openers.
     texts: Vec<String>,
+    /// For the line and for each open substitution, the here-documents that wait for the
+    /// next newline. A `(…)` in a substitution has no own list.
+    documents: Vec<VecDeque<Document>>,
     /// The here-documents of closed substitutions that still wait for their text.
     waiting: VecDeque<Document>,
     /// The [`Lines`] of `full`, with each pair of its two options.
@@ -790,15 +921,23 @@ impl<'a> Scanner<'a> {
                 }
                 _ => {}
             }
-            self.top = self.levels.pop()?;
+            self.pop_level()?;
         }
     }
 
     /// After a newline, start the texts of the here-documents that wait for it.
     fn start_documents(&mut self) {
         let mut documents = std::mem::take(&mut self.waiting);
-        if let Some(commands) = self.commands() {
-            documents.extend(commands.documents.drain(..));
+        // A newline in a pattern, a string or a `${…}` does not start them.
+        let is_start = match &self.top.kind {
+            Kind::Command(commands) => commands.group != Group::Pattern,
+            Kind::Arithmetic(Arithmetic::Command | Arithmetic::Paren) => {
+                self.family().starts_documents_in_arithmetic()
+            }
+            _ => false,
+        };
+        if let (true, Some(own)) = (is_start, self.documents.last_mut()) {
+            documents.append(own);
         }
         self.read_documents(documents);
     }
@@ -834,10 +973,9 @@ impl<'a> Scanner<'a> {
 
     /// Close the open here-document. The scan goes on at `after`.
     fn close_document(&mut self, after: usize) {
-        let Some(outer) = self.levels.pop() else {
+        let Some(inner) = self.pop_level() else {
             return;
         };
-        let inner = std::mem::replace(&mut self.top, outer);
         self.texts[inner.text].clear();
         if let Kind::Document(open) = inner.kind {
             self.set_end(open.outer_end);
@@ -866,7 +1004,7 @@ impl<'a> Scanner<'a> {
             .entry(options)
             .or_insert_with(|| Lines::new(full, options.0, options.1));
         let end = self.text.len();
-        match lines.find(&document.delimiter, document.ends_before_paren, self.i) {
+        match lines.find(document, self.i) {
             Some(line) if line.start < end => {
                 let after = line.end.unwrap_or_else(|| {
                     let rest = &self.bytes[line.start..];
@@ -948,6 +1086,7 @@ impl<'a> Scanner<'a> {
         self.open(kind, start);
         self.top.text = self.texts.len();
         self.top.in_substitution = true;
+        self.documents.push(VecDeque::new());
         self.texts.push(String::new());
     }
 
@@ -964,13 +1103,22 @@ impl<'a> Scanner<'a> {
         self.open(Kind::Command(commands), start);
     }
 
+    /// Remove the top level and return it. `None` when it is the last one.
+    fn pop_level(&mut self) -> Option<Level> {
+        let outer = self.levels.pop()?;
+        let inner = std::mem::replace(&mut self.top, outer);
+        if inner.text != self.top.text {
+            self.documents.pop();
+        }
+        Some(inner)
+    }
+
     /// Close the top level, of which the closer has `length` bytes. A substitution is
     /// a `_` in the text around it.
     fn close(&mut self, length: usize) {
-        let Some(outer) = self.levels.pop() else {
+        let Some(inner) = self.pop_level() else {
             return self.copy(length);
         };
-        let inner = std::mem::replace(&mut self.top, outer);
         if inner.text == self.top.text {
             self.copy(length);
         } else {
@@ -1096,14 +1244,18 @@ impl<'a> Scanner<'a> {
         self.copy_to(end);
         let ends_before_paren =
             self.top.in_substitution && self.family().ends_document_before_paren();
+        let mut document = Document {
+            delimiter,
+            is_quoted,
+            strips_tabs,
+            ends_before_paren,
+        };
+        document.read_tabs(self.family());
         if let Some(commands) = self.commands() {
             commands.read_word("", false);
-            commands.documents.push(Document {
-                delimiter,
-                is_quoted,
-                strips_tabs,
-                ends_before_paren,
-            });
+        }
+        if let Some(documents) = self.documents.last_mut() {
+            documents.push_back(document);
         }
         true
     }
@@ -1133,14 +1285,14 @@ impl<'a> Scanner<'a> {
                 }
                 (None, '$', Some(b'\'')) if self.family().has_dollar_quotes() => {
                     is_quoted = true;
-                    quote = Some(b'$');
-                    i += 1;
+                    let (decoded, end) = dollar_quoted(self.text, i + 2, self.family());
+                    word.push_str(&decoded);
+                    i = end;
+                    continue;
                 }
                 (None, '$', Some(b'"')) if self.family().has_translated_strings() => {}
-                (Some(b'"'), '"', _) | (Some(b'\'' | b'$'), '\'', _) => quote = None,
-                (None, '\\', Some(_))
-                | (Some(b'"'), '\\', Some(b'"' | b'\\' | b'$' | b'`'))
-                | (Some(b'$'), '\\', Some(b'\'' | b'\\')) => {
+                (Some(b'"'), '"', _) | (Some(b'\''), '\'', _) => quote = None,
+                (None, '\\', Some(_)) | (Some(b'"'), '\\', Some(b'"' | b'\\' | b'$' | b'`')) => {
                     is_quoted = true;
                     i += 1;
                     let hidden = self.text[i..].chars().next()?;
@@ -1217,18 +1369,15 @@ impl<'a> Scanner<'a> {
             commands.start_command();
             return self.copy(1);
         }
-        let documents = std::mem::take(&mut commands.documents);
         // This is done one time for each level, so the work stays linear.
         let inner = &self.bytes[self.top.start..self.i];
         let is_empty = inner.iter().all(|c| matches!(c, b' ' | b'\t'));
-        self.close(1);
-        if group != Group::Substitution {
-            if let Some(commands) = self.commands() {
-                commands.documents.extend(documents);
+        if group == Group::Substitution && self.family().keeps_waiting_documents() {
+            if let Some(documents) = self.documents.last_mut() {
+                self.waiting.append(documents);
             }
-        } else if self.family().keeps_waiting_documents() {
-            self.waiting.extend(documents);
         }
+        self.close(1);
         // The `()` of a function head.
         if is_empty && group != Group::Substitution {
             if let Some(commands) = self.commands() {
@@ -1901,6 +2050,62 @@ mod tests {
         }
     }
 
+    /// The text of each here-document starts at the next newline of the same
+    /// substitution, also in a subshell or an array that opens after it.
+    #[test]
+    fn a_here_document_starts_in_a_later_group() {
+        let cases: &[(&str, &[&str])] = &[
+            ("cat <<'E' | (\nit's\nE\ncat); echo $(a)", &["a"]),
+            ("cat <<'E' > f && (\nit's\nE\ncat); echo $(a)", &["a"]),
+            ("if cat <<'E'; then (\nit's\nE\n:); fi; echo $(a)", &["a"]),
+            ("cat <<'E' && x=(\nit's\nE\nb); echo $(a)", &["a"]),
+            ("cat <<'E' | (\nplain\nE\ncat)\necho $(a)", &["a"]),
+            ("cat <<'E' | (\nuse $(b) and `d`\nE\ncat)", &[]),
+            ("(cat <<'E' | (\nit's\nE\ncat)); echo $(a)", &["a"]),
+            (
+                "X=$(cat <<'E' | (\nit's\nE\nb)); echo $(a)",
+                &["cat <<'E' | (\nb)", "a"],
+            ),
+            ("cat <<'E' && f() (\nit's\nE\n:); echo $(a)", &["a"]),
+            ("cat <<'E' && [[ ( b &&\nit's\nE\nb ) ]]; echo $(a)", &["a"]),
+            // A newline in these does not start it.
+            (
+                "cat <<'E' $(b\nc) | (\nit's\nE\n); echo $(a)",
+                &["b\nc", "a"],
+            ),
+            ("cat <<'E' && [[ x =~ (b|\n$(a)) ]]\n$(b)\nE", &["a"]),
+            ("cat <<'E' && ((1+\n$(a)))\n$(b)\nE", &["a"]),
+        ];
+        for (line, want) in cases {
+            assert_eq!(bodies(line), *want, "line: {line:?}");
+        }
+    }
+
+    /// The delimiter is the word after the shell removed its quotes.
+    #[test]
+    fn a_here_document_ends_at_each_form_of_its_delimiter() {
+        for line in [
+            "cat <<$'\\x45'\nit's\nE\necho $(a)",
+            "cat <<$'\\105'\nit's\nE\necho $(a)",
+            "cat <<$'E\\t'\nit's\nE\t\necho $(a)",
+            "cat <<$'\\u0045'\nit's\nE\necho $(a)",
+            "cat <<$'\\U00000045'\nit's\nE\necho $(a)",
+            "cat <<$'\\x450'\nit's\nE0\necho $(a)",
+            "cat <<$'\\xc3\\xa9'\nit's\né\necho $(a)",
+            "cat <<$'\\q'\nit's\n\\q\necho $(a)",
+            "cat <<$'\\q'\nit's\nq\necho $(a)",
+            "cat <<-'\tE'\nit's\n\tE\necho $(a)",
+            "cat <<-'\tE'\nit's\nE\necho $(a)",
+            "cat <<E # \\\nE\necho $(a)",
+            "X=$(cat <<E #\\\nE $(a)\n)",
+        ] {
+            let found = bodies(line);
+            assert!(found.iter().any(|b| b == "a"), "{line:?}: {found:?}");
+        }
+        // The `\` at the end of a comment does not hide the newline.
+        assert_eq!(bodies("cat <<E # \\\nE\necho '$(a)'"), [""; 0]);
+    }
+
     /// Rules of one family, each one seen in the real shell.
     #[test]
     fn a_rule_of_one_family_hides_nothing_in_it() {
@@ -1954,6 +2159,7 @@ mod tests {
             ("[[ x # it's\necho $(touch c)", "touch c"),
             ("cat <<E\n$(echo '\nE\n')$(touch c)\nE", "touch c"),
             ("cat <<$'E'\nit's\n$E\necho $(touch c)", "touch c"),
+            ("cat <<'E' | ((\nit's\nE\ncat))\necho $(touch c)", "touch c"),
         ] {
             let found = bodies(line);
             assert!(found.iter().any(|b| b == want), "{line:?}: {found:?}");
@@ -2054,6 +2260,9 @@ mod tests {
             let nested = |i: usize| format!("$(cat <<E{i}\n");
             let ends = |i: usize| format!("E{i}x)\n");
             lines.push((0..n).map(nested).chain((0..n).rev().map(ends)).collect());
+            lines.push("( ".repeat(n) + "cat " + &"<<E ".repeat(n) + &")".repeat(n));
+            // Each here-document starts after a `\\` and a newline that does not hide it.
+            lines.push("cat <<E #\\\nE #\\\n".repeat(n));
             // Each here-document ends in a line that goes on.
             lines.push("$(cat ".to_owned() + &"<<E ".repeat(n) + &"\nE)".repeat(n));
             // Ten levels of backticks. Each level doubles the `\` and adds one.
@@ -2063,7 +2272,8 @@ mod tests {
                 line = quote.clone() + &line + &quote;
             }
             lines.push(line);
-            lines
+            // Without an opener, a line has no scan.
+            lines.iter().map(|line| format!("$(a);{line}")).collect()
         };
         assert_linear(1 << 14, lines, bodies);
     }
