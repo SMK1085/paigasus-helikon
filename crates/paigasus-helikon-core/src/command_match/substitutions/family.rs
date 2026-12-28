@@ -90,7 +90,7 @@ impl Family {
     }
 
     /// A keyword can come after the target of a redirect, as in `>f if a; then b; fi`.
-    pub(super) fn after_target(self) -> bool {
+    pub(super) fn reads_keyword_after_target(self) -> bool {
         self == Self::Zsh
     }
 

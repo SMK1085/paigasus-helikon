@@ -187,7 +187,7 @@ impl Commands {
             Next::LoopName => Next::AfterName,
             Next::FunctionName => Next::Command,
             Next::AfterName => self.after_keyword(word).unwrap_or(Next::Argument),
-            Next::Target if self.family.after_target() => Next::Command,
+            Next::Target if self.family.reads_keyword_after_target() => Next::Command,
             Next::Target => Next::AfterAssignment,
             Next::AfterAssignment => self.after_assignment(run),
             Next::CaseSubject => Next::CaseIn,

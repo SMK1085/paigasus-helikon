@@ -30,7 +30,9 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use paigasus_helikon_core::command_match::command_names;
-use shell_run::{bash_at_least, run_all, run_line, run_path, shells, Shell, KILL};
+use shell_run::{
+    bash_at_least, dash_reads_dollar_quotes, run_all, run_line, run_path, shells, Shell, KILL,
+};
 
 /// What the host needs so that one shell at least must run the command of a
 /// line. A line can run in more shells than its need names.
@@ -40,17 +42,19 @@ enum Needs {
     Any,
     /// The host has bash or zsh.
     BashOrZsh,
-    /// The host has zsh or dash. bash 3.2 or a later bash does not run the line.
+    /// The host has zsh or dash. No version of bash runs the line, or only some
+    /// versions do. So a host with only bash does not meet this need.
     ZshOrDash,
     /// The host has zsh.
     Zsh,
-    /// The host has dash.
-    Dash,
+    /// The host has a dash that does not read `$'…'` as a quote. This depends
+    /// on the version. No other shell runs the line.
+    DashWithoutDollarQuotes,
     /// The first `bash` on the `PATH` has at least this version (major, minor).
     Bash(u32, u32),
 }
 
-use Needs::{Any, Bash, BashOrZsh, Dash, Zsh, ZshOrDash};
+use Needs::{Any, Bash, BashOrZsh, DashWithoutDollarQuotes, Zsh, ZshOrDash};
 
 const LINES: &[(&str, Needs)] = &[
     // The lines of the first table in the design, in its order.
@@ -79,7 +83,7 @@ const LINES: &[(&str, Needs)] = &[
     ("X=$(echo ${x%)}; touch c)", ZshOrDash),
     ("echo $(cat <<'E')\n$(touch c)\nE", ZshOrDash),
     ("echo $'a\\'b' $(touch c)", BashOrZsh),
-    ("echo $'a\\' $(touch c)", Dash),
+    ("echo $'a\\' $(touch c)", DashWithoutDollarQuotes),
     ("echo \"$(cat <<'E'\nx\nE)\"; X=\"$(touch c)\"", Bash(3, 0)),
     ("echo \"${x:-'}\"'$(touch c)}\"", Bash(3, 0)),
     ("echo \"${x:-it's}\" $(touch c)", ZshOrDash),
@@ -212,12 +216,13 @@ fn run_in_shells(lines: &[(&str, Option<Needs>)]) {
     }));
     let names: Vec<&str> = tested.iter().map(|s| s.name).collect();
     let has = |name| names.contains(&name);
+    let dollar_quotes_in_dash = dash_reads_dollar_quotes(&tested);
     let met = |need: Needs| match need {
         Any => true,
         BashOrZsh => has("bash") || has("zsh"),
         ZshOrDash => has("zsh") || has("dash"),
         Zsh => has("zsh"),
-        Dash => has("dash"),
+        DashWithoutDollarQuotes => has("dash") && !dollar_quotes_in_dash,
         Bash(major, minor) => bash_at_least(&tested, major, minor),
     };
     let mut skipped = Vec::new();

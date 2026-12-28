@@ -1490,6 +1490,10 @@ mod tests {
                 "X=$(case a in (a)true;; esac; touch c)",
                 "case a in (a)true;; esac; touch c",
             ),
+            (
+                "[[ x =~ x||#it's\n x ]]; echo $'a\\'' $(touch c)",
+                "touch c",
+            ),
             // bash
             ("a['${a[')(#]=$(touch c)", "touch c"),
             ("cat <<$\"E\"\nit's\nE\necho $(touch c)", "touch c"),
@@ -1510,6 +1514,7 @@ mod tests {
             ("cat <<E\n$(echo '\nE\n')$(touch c)\nE", "touch c"),
             ("cat <<$'E'\nit's\n$E\necho $(touch c)", "touch c"),
             ("cat <<'E' | ((\nit's\nE\ncat))\necho $(touch c)", "touch c"),
+            ("cat <<E\n`echo \\\"'$(touch c)'\\\"`\nE", "touch c"),
         ] {
             let found = bodies(line);
             assert!(found.iter().any(|b| b == want), "{line:?}: {found:?}");
@@ -1517,7 +1522,8 @@ mod tests {
     }
 
     /// Each part of a line can be at the end or before a character of more than one
-    /// byte. The scan must not cut in a character.
+    /// byte. The scan must not cut in a character. Four parts are only for the forms
+    /// that cut the text, because all groups of four need too much time.
     #[test]
     fn no_short_line_panics() {
         let parts = [
@@ -1555,7 +1561,16 @@ mod tests {
         for a in parts {
             for b in parts {
                 for c in parts {
-                    for d in parts {
+                    bodies(&[a, b, c].concat());
+                    bodies(&["`", a, b, c].concat());
+                }
+            }
+        }
+        let cutters = ["\\", "\\\n", "$'", "`", "é", "<<E"];
+        for a in cutters {
+            for b in cutters {
+                for c in cutters {
+                    for d in cutters {
                         bodies(&[a, b, c, d].concat());
                         bodies(&["`", a, b, c, d].concat());
                     }
