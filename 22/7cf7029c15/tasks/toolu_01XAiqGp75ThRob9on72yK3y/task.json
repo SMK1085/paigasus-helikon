@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01XAiqGp75ThRob9on72yK3y",
+  "agent_id": "aaff6eac4a014ca55",
+  "subagent_type": "general-purpose",
+  "task_description": "Final fix wave for SMA-1035",
+  "token_usage": {
+    "input_tokens": 26,
+    "cache_creation_tokens": 145231,
+    "cache_read_tokens": 1503158,
+    "output_tokens": 20007,
+    "api_call_count": 13
+  },
+  "started_at": "2026-12-28T14:59:58.540895+01:00",
+  "completed_at": "2026-12-28T15:11:18.194992+01:00"
+}
