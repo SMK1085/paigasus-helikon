@@ -113,6 +113,8 @@ struct Commands {
     /// The number of open `[` in the subscript of an assignment, as in `a[x #y]=1`.
     /// No comment starts in it. A `[` without its `]` has no effect after the line.
     brackets: usize,
+    /// The level is a [`Group::Pattern`] in such a subscript.
+    in_subscript: bool,
 }
 
 /// What the next word can be.
@@ -214,6 +216,7 @@ impl Commands {
             next: Next::Argument,
             cases: 0,
             brackets: 0,
+            in_subscript: false,
         };
         commands.start_command();
         commands
@@ -239,7 +242,7 @@ impl Commands {
 
     /// Whether a `(` after a `=` opens an array.
     fn can_open_array(&self) -> bool {
-        self.in_word && self.brackets == 0 && !self.is_in_test()
+        self.in_word && self.brackets == 0 && self.group != Group::Pattern && !self.is_in_test()
     }
 
     fn can_start_comment(&self) -> bool {
@@ -310,11 +313,16 @@ impl Commands {
             Next::CaseIn => Next::Argument,
             Next::Pattern if word == "esac" => self.end_case(),
             Next::Pattern | Next::PatternRest => Next::PatternRest,
+            // `[[ … ]] then` needs no `;`. The word before the `]]` can look like an
+            // operator, as in `[[ -n = ]]`.
+            Next::Test | Next::TestPattern | Next::TestRegex
+                if word == "]]" && self.group != Group::Condition =>
+            {
+                Next::Command
+            }
             Next::Test => match word {
                 "=~" => Next::TestRegex,
                 "==" | "!=" | "=" => Next::TestPattern,
-                // `[[ … ]] then` needs no `;`.
-                "]]" if self.group != Group::Condition => Next::Command,
                 _ => Next::Test,
             },
             next @ (Next::TestPattern | Next::TestRegex | Next::Argument) => next,
@@ -380,6 +388,14 @@ fn after_name(word: &str) -> &str {
         return "";
     }
     after
+}
+
+/// True for `2` and `{name}`, which are a part of a redirect directly before a `<` or
+/// `>`.
+fn is_descriptor(word: &str) -> bool {
+    let name = word.strip_prefix('{');
+    name.is_some_and(|name| after_name(name) == "}")
+        || (!word.is_empty() && word.bytes().all(|c| c.is_ascii_digit()))
 }
 
 /// What can come after the first word of a command, which starts with `run`.
@@ -543,7 +559,10 @@ impl Scanner<'_> {
             commands.in_word = false;
         } else if c != b';' && commands.is_in_test() {
             // In a regex, a `|` is a part of the word. A `&&` or `||` ends each other word.
-            commands.in_word = commands.next == Next::TestRegex;
+            commands.in_word = c == b'|' && commands.next == Next::TestRegex;
+            if !commands.in_word {
+                commands.next = Next::Test;
+            }
         } else {
             commands.start_command();
             // `;;`, `;&` and `;|` end the commands of a pattern.
@@ -616,8 +635,11 @@ impl Scanner<'_> {
             commands.in_word = true;
             Group::Pattern
         };
+        let mut inner = Commands::new(group);
+        inner.in_subscript =
+            group == Group::Pattern && (commands.in_subscript || commands.brackets > 0);
         self.push("(");
-        self.open(Kind::Command(Commands::new(group)), self.i + 1);
+        self.open(Kind::Command(inner), self.i + 1);
     }
 
     fn read_closing_paren(&mut self) {
@@ -651,10 +673,13 @@ impl Scanner<'_> {
             self.bytes.get(end),
             Some(b'\'' | b'"' | b'`' | b'$' | b'\\')
         );
+        // The `2` of `2>f` is a part of the redirect.
+        let is_descriptor =
+            matches!(self.bytes.get(end), Some(b'<' | b'>')) && is_descriptor(&word);
         let Some(commands) = self.commands() else {
             return;
         };
-        let is_start = !commands.in_word;
+        let is_start = !commands.in_word && !is_descriptor;
         if is_start {
             commands.read_word(&word, is_full_word);
         }
@@ -774,7 +799,7 @@ impl Scanner<'_> {
     fn has_single_quotes(&self) -> bool {
         match &self.top.kind {
             // A subscript can be a number, and the shells expand the text in its quotes.
-            Kind::Command(commands) => commands.brackets == 0,
+            Kind::Command(commands) => commands.brackets == 0 && !commands.in_subscript,
             Kind::Parameter(Part::Subscript(_)) => false,
             Kind::Parameter(Part::Pattern | Part::Replaced) => true,
             _ => !self.top.as_in_string,
@@ -1068,6 +1093,21 @@ mod tests {
             ("[[ (x)# it's $(b)\n ]]; echo $(a)", &["a"]),
             ("[[ x\n# it's $(b)\n]]; echo $(a)", &["a"]),
             ("[[ x ]] # $(b)", &[]),
+            ("[[ x =~ x&&#it's $(b)\n x ]]; echo $(a)", &["a"]),
+            ("[[ x == x&&#it's $(b)\n x ]]; echo $(a)", &["a"]),
+            ("[[ x == x||#it's $(b)\n x ]]; echo $(a)", &["a"]),
+            (
+                "X=$([[ -n = ]] && case a in a) :;; esac; touch c)",
+                &["[[ -n = ]] && case a in a) :;; esac; touch c"],
+            ),
+            (
+                "X=$([[ = == = ]] && case a in a) :;; esac; touch c)",
+                &["[[ = == = ]] && case a in a) :;; esac; touch c"],
+            ),
+            (
+                "X=$([[ -n =~ ]] && case a in a) :;; esac; touch c)",
+                &["[[ -n =~ ]] && case a in a) :;; esac; touch c"],
+            ),
             ("[[ x == = ]] # $(b)", &[]),
             (
                 "X=$(echo ]] case x in y) ; touch c",
@@ -1088,9 +1128,12 @@ mod tests {
             ("a=([x #y]=$(a))", &["a"]),
             ("b=1 a[1 # $(a)]=x", &["a"]),
             (">f a[1 # $(a)]=x", &["a"]),
+            ("2>/dev/null a[x #y]=$(a)", &["a"]),
+            ("{fd}>/dev/null a[x #y]=$(a)", &["a"]),
             ("a[1;# $(a)]=x", &["a"]),
             ("a[1|# $(a)]=x", &["a"]),
             ("a[x=(1 # 2)$(a)]=x", &["a"]),
+            ("a[(x=(1 # 2)$(a))]=x", &["a"]),
             ("a[$x[1] #y]=1 b[z #w]=$(a)", &["a"]),
             ("a[x]=1 # $(b)", &[]),
             ("a[x #y]=1 # $(b)", &[]),
@@ -1112,6 +1155,10 @@ mod tests {
             ("a['$(a)']=x", &["a"]),
             ("a=(['$(a)']=x)", &["a"]),
             ("a[1+$'$(a)']=x", &["a"]),
+            ("a[('$(a)')]=x", &["a"]),
+            ("a=([('$(a)')]=x)", &["a"]),
+            ("a[((1)+'$(a)')]=x", &["a"]),
+            ("a[(1)]=('$(b)')", &[]),
             ("echo ${a['$(a)']}", &["a"]),
             ("a[x #' b]$(a) && $']=", &["a"]),
             ("a['x']='$(b)'", &[]),
