@@ -1494,6 +1494,9 @@ mod tests {
                 "[[ x =~ x||#it's\n x ]]; echo $'a\\'' $(touch c)",
                 "touch c",
             ),
+            // The two rules of the rows above must stay off in bash.
+            ("cat <<E\n`echo \\\"'\"'$(touch c)`\nE", "touch c"),
+            ("[[ x =~ x||#y ]]; echo $(touch c)", "touch c"),
             // bash
             ("a['${a[')(#]=$(touch c)", "touch c"),
             ("cat <<$\"E\"\nit's\nE\necho $(touch c)", "touch c"),
