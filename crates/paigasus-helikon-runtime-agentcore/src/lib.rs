@@ -121,8 +121,9 @@
 //! use `AgentCoreServer::agui_route`.
 //!
 //! A request that the server cannot run gets an HTTP `400` or `422` and no event stream.
-//! A value in `tools`, `state`, `forwardedProps` or `resume` is such a request. The
-//! README of this crate lists what happens to each request field.
+//! A value in `resume` is such a request. A value in `tools`, `state` or
+//! `forwardedProps` is ignored with a warning in the log. The README of this crate lists
+//! what happens to each request field.
 //!
 //! **Concurrent agents map imperfectly.** AG-UI's text and tool-call events assume one
 //! active span at a time, so an agent interleaving two tool calls has its spans

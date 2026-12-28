@@ -325,11 +325,11 @@ mod tests {
     async fn a_refused_body_is_an_http_error_with_no_event_stream() {
         let mut no_messages = valid_body();
         no_messages.as_object_mut().unwrap().remove("messages");
-        let mut tools = valid_body();
-        tools["tools"] = json!([{"name": "confirm", "description": "Ask"}]);
+        let mut resume = valid_body();
+        resume["resume"] = json!([{"interruptId": "i1", "status": "resolved"}]);
         for (body, expected, field) in [
             (no_messages, StatusCode::BAD_REQUEST, "`messages`"),
-            (tools, StatusCode::UNPROCESSABLE_ENTITY, "`tools`"),
+            (resume, StatusCode::UNPROCESSABLE_ENTITY, "`resume`"),
         ] {
             let (status, content_type, text) =
                 send(app(), post_run("/agents/demo", Some("good"), &body)).await;

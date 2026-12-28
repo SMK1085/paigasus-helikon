@@ -4,7 +4,7 @@
 //!
 //! # What happens to each request field
 //!
-//! No field is dropped in silence. A field works, or a value in it is refused:
+//! No field is dropped in silence:
 //!
 //! | Field | Result |
 //! | --- | --- |
@@ -13,7 +13,8 @@
 //! | `protocolVersion` | A version that is not 1.x gives a warning in the log |
 //! | `messages` | The conversation. Necessary |
 //! | `context` | Reaches the model as a user message, after the leading system messages |
-//! | `tools`, `state`, `forwardedProps`, `resume` | An empty value is accepted. A value is refused |
+//! | `tools`, `state`, `forwardedProps` | A value is ignored with a warning in the log |
+//! | `resume` | An empty value is accepted. A value is refused |
 //! | An unknown field | Ignored with a warning in the log, as AG-UI 1.0 demands |
 //!
 //! `context` is client data, so it does not become a system message. A gateway that
@@ -204,26 +205,24 @@ impl RunAgentInput {
             .messages
             .ok_or_else(|| Refusal::malformed("`messages` is missing"))?;
 
-        if self.tools.is_some_and(|t| !t.is_empty()) {
-            return Err(Refusal::unsupported(
-                "`tools` is not supported: this agent cannot call tools of the client. \
-                 Send an empty list or omit the field",
-            ));
-        }
         if self.resume.is_some_and(|r| !r.is_empty()) {
             return Err(Refusal::unsupported(
                 "`resume` is not supported: this agent has no interrupts",
             ));
         }
-        for (name, value) in [
-            ("state", &self.state),
-            ("forwardedProps", &self.forwarded_props),
+        // Normal clients fill these fields, so a value must not stop the run.
+        for (field, value) in [
+            ("tools", self.tools.map(Value::Array)),
+            ("state", self.state),
+            ("forwardedProps", self.forwarded_props),
         ] {
-            if value.as_ref().is_some_and(|v| !is_empty(v)) {
-                return Err(Refusal::unsupported(format!(
-                    "`{name}` is not supported: this agent does not read it. \
-                     Send an empty object or omit the field"
-                )));
+            if let Some(value) = value.filter(|v| !is_empty(v)) {
+                tracing::warn!(
+                    target: "paigasus::runtime_agentcore::agui",
+                    field,
+                    names = ?names_in(&value),
+                    "the agent does not read this request field; its value is ignored"
+                );
             }
         }
         if let Some(version) = &self.protocol_version {
@@ -284,12 +283,23 @@ impl RunAgentInput {
     }
 }
 
-/// Whether a free-form value says nothing: `null` or an empty object.
+/// Whether a value says nothing: `null`, an empty object or an empty list.
 fn is_empty(value: &Value) -> bool {
     match value {
         Value::Null => true,
         Value::Object(map) => map.is_empty(),
+        Value::Array(list) => list.is_empty(),
         _ => false,
+    }
+}
+
+/// The keys of an object, or the `name` of each tool in a list. For the log, which must
+/// not get a value of the client.
+fn names_in(value: &Value) -> Vec<&str> {
+    match value {
+        Value::Object(map) => map.keys().map(String::as_str).collect(),
+        Value::Array(list) => list.iter().filter_map(|v| v["name"].as_str()).collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -840,37 +850,62 @@ mod tests {
         }
     }
 
+    /// The body that `@copilotkit/core` 1.93.2 sends for an agent with no tools and no
+    /// properties, recorded on 2026-12-28. Changed: the values of the ids. It always has
+    /// a value in `forwardedProps`.
     #[test]
-    fn an_unsupported_field_accepts_an_empty_value_and_refuses_a_value() {
-        for (name, empty, value) in [
+    fn the_body_of_copilotkit_runs() {
+        let body = br#"{"threadId":"t-1","runId":"00000000-0000-4000-8000-000000000001","protocolVersion":"1.0","state":{},"messages":[{"id":"00000000-0000-4000-8000-000000000002","role":"user","content":"What is 2 + 3?"}],"tools":[],"context":[],"forwardedProps":{"__copilotkitRequestId":"00000000-0000-4000-8000-000000000003"}}"#;
+        let request = RunRequest::parse(body, Rules::Protocol).unwrap();
+        assert_eq!(request.input.messages.len(), 1);
+    }
+
+    /// Normal clients fill these fields, so a value must not stop the run. The model
+    /// does not get it.
+    #[test]
+    fn a_field_that_the_agent_does_not_read_does_not_stop_the_run() {
+        for (name, value) in [
             (
                 "tools",
-                json!([]),
                 json!([{"name": "confirm", "description": "Ask the user"}]),
             ),
-            ("state", json!({}), json!({"count": 1})),
-            ("forwardedProps", json!({}), json!({"command": {}})),
-            (
-                "resume",
-                json!([]),
-                json!([{"interruptId": "i1", "status": "resolved"}]),
-            ),
+            ("state", json!({"count": 1})),
+            ("state", json!([1, 2])),
+            ("forwardedProps", json!({"command": {}})),
         ] {
-            assert!(
-                parse(Rules::Protocol, with_field(name, empty)).is_ok(),
-                "{name}"
-            );
-            assert!(
-                parse(Rules::Protocol, with_field(name, Value::Null)).is_ok(),
-                "{name}"
-            );
-            let refusal = refusal(name, value);
-            assert_eq!(refusal.status, StatusCode::UNPROCESSABLE_ENTITY, "{name}");
-            assert!(
-                refusal.message.contains(&format!("`{name}`")),
-                "{refusal:?}"
+            let request = parse(Rules::Protocol, with_field(name, value)).unwrap();
+            assert_items(
+                &request.input.messages,
+                &[Item::UserMessage {
+                    content: vec![text("hi")],
+                }],
             );
         }
+    }
+
+    /// The log gets names only: a value can be personal data.
+    #[test]
+    fn the_log_text_of_an_ignored_value_has_names_only() {
+        assert_eq!(names_in(&json!({"b": "secret", "a": 1})), ["a", "b"]);
+        assert_eq!(
+            names_in(&json!([{"name": "confirm", "description": "secret"}, {"x": 1}])),
+            ["confirm"]
+        );
+        assert!(names_in(&json!("secret")).is_empty());
+    }
+
+    /// An answer to an interrupt changes what the run must do, so the server refuses it.
+    #[test]
+    fn resume_accepts_an_empty_value_and_refuses_a_value() {
+        for empty in [json!([]), Value::Null] {
+            assert!(parse(Rules::Protocol, with_field("resume", empty)).is_ok());
+        }
+        let refusal = refusal(
+            "resume",
+            json!([{"interruptId": "i1", "status": "resolved"}]),
+        );
+        assert_eq!(refusal.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(refusal.message.contains("`resume`"), "{refusal:?}");
     }
 
     #[test]

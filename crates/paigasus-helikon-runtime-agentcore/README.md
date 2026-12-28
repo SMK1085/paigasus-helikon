@@ -176,7 +176,7 @@ AG-UI and the HTTP protocol are alternative `serverProtocol` settings for one co
 
 ### AG-UI request fields
 
-The server drops no field in silence.
+The server drops no field in silence. A warning in the log has the names of the keys or tools, and never a value.
 
 | Field | Result |
 | --- | --- |
@@ -185,7 +185,10 @@ The server drops no field in silence.
 | `parentRunId` | Comes back in `RUN_STARTED` |
 | `context` | Reaches the model as a user message, after the leading system messages |
 | `protocolVersion` | The server always answers with its own version. A version that is not 1.x gives a warning in the log |
-| `tools`, `state`, `forwardedProps`, `resume` | An empty value is accepted. A value gives `422` |
+| `tools` | Ignored with a warning in the log. The model does not see the tools of the client, so it never calls them |
+| `state` | Ignored with a warning in the log. The server sends no state events, so the state of the client does not change |
+| `forwardedProps` | Ignored with a warning in the log. CopilotKit always sends a value here |
+| `resume` | An empty value is accepted. A value gives `422` |
 | Unknown fields | Ignored with a warning in the log, as AG-UI 1.0 demands |
 
 - `content` can be a text or a list of parts. `text`, `image` and `audio` parts reach the model. The server skips other parts with a warning in the log.
