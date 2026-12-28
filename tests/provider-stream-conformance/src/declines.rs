@@ -132,14 +132,6 @@ pub const UNCAPTURED: &[(&str, Scenario, &str, &str)] = &[
         "no captured reasoning stream",
         "SMA-858",
     ),
-    // Parallel tool calls can occur on the `openai/responses` wire. A capture
-    // of them is committed, but the subject does not serve it yet.
-    (
-        "openai/responses",
-        Scenario::ParallelToolCallCleanStop,
-        "no captured parallel tool-call stream",
-        "SMA-859",
-    ),
 ];
 
 /// Every subject whose wire has no in-band terminal event, with its reason.
@@ -192,10 +184,7 @@ pub const KNOWN_GAPS: &[(&str, Scenario, KnownViolation, &str)] = &[];
 /// The scenarios that [`UNCAPTURED`] may name. Moving an older scenario into
 /// the table needs a reviewed edit to this list.
 #[cfg(test)]
-const UNCAPTURED_SCENARIOS: &[Scenario] = &[
-    Scenario::ReasoningCleanStop,
-    Scenario::ParallelToolCallCleanStop,
-];
+const UNCAPTURED_SCENARIOS: &[Scenario] = &[Scenario::ReasoningCleanStop];
 
 /// The subject names registered in `tests/conformance.rs` — one `mod` per
 /// subject, each holding a `StreamUnderTest` impl whose `name()` returns one
