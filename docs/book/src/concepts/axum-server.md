@@ -143,6 +143,9 @@ Builds the per-request `RunContext`. Implement this to inject request-scoped dat
 #[async_trait]
 pub trait AuthLayer: Send + Sync {
     async fn authenticate(&self, parts: &mut axum::http::request::Parts) -> Result<(), AuthRejection>;
+
+    // The `WWW-Authenticate` value of a 401 answer. Optional.
+    fn challenge(&self) -> Option<&'static str> { None }
 }
 ```
 

@@ -38,6 +38,10 @@ use std::{
 use actix_web::{
     body::EitherBody,
     dev::{forward_ready, Service, ServiceRequest, ServiceResponse, Transform},
+    http::{
+        header::{HeaderValue, WWW_AUTHENTICATE},
+        StatusCode,
+    },
     Error, ResponseError,
 };
 
@@ -102,7 +106,14 @@ where
             // The `&HttpRequest` borrow ends before `req` is moved into
             // `service.call(req)` below, so there is no conflict.
             if let Err(rejection) = auth.authenticate(req.request()).await {
-                let response = ServerError::Unauthorized(rejection).error_response();
+                let mut response = ServerError::Unauthorized(rejection).error_response();
+                if response.status() == StatusCode::UNAUTHORIZED {
+                    if let Some(challenge) = auth.challenge() {
+                        response
+                            .headers_mut()
+                            .insert(WWW_AUTHENTICATE, HeaderValue::from_static(challenge));
+                    }
+                }
                 return Ok(req.into_response(response).map_into_right_body());
             }
             service

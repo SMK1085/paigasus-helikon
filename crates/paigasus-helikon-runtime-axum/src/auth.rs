@@ -71,10 +71,20 @@ pub trait AuthLayer: Send + Sync {
         &self,
         parts: &mut axum::http::request::Parts,
     ) -> Result<(), AuthRejection>;
+
+    /// The `WWW-Authenticate` value that the server adds to a `401` answer of
+    /// this layer, for example `Bearer`. The default is no header.
+    fn challenge(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 #[async_trait]
 impl AuthLayer for BearerAuth {
+    fn challenge(&self) -> Option<&'static str> {
+        Some("Bearer")
+    }
+
     async fn authenticate(
         &self,
         parts: &mut axum::http::request::Parts,

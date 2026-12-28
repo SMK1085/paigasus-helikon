@@ -4,8 +4,9 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use axum::{
     extract::{Request, State},
+    http::{header::WWW_AUTHENTICATE, HeaderValue, StatusCode},
     middleware::Next,
-    response::Response,
+    response::{IntoResponse as _, Response},
     routing::{get, post},
     Router,
 };
@@ -521,15 +522,25 @@ async fn auth_middleware<Ctx: Send + Sync + 'static>(
     State(state): State<AppState<Ctx>>,
     req: Request,
     next: Next,
-) -> Result<Response, ServerError> {
+) -> Response {
     if let Some(auth) = &state.auth {
         let (mut parts, body) = req.into_parts();
-        auth.authenticate(&mut parts).await?;
+        if let Err(rejection) = auth.authenticate(&mut parts).await {
+            let mut response = ServerError::Unauthorized(rejection).into_response();
+            if response.status() == StatusCode::UNAUTHORIZED {
+                if let Some(challenge) = auth.challenge() {
+                    response
+                        .headers_mut()
+                        .insert(WWW_AUTHENTICATE, HeaderValue::from_static(challenge));
+                }
+            }
+            return response;
+        }
         // Reassemble so identity values placed into `parts.extensions` survive.
         let req = Request::from_parts(parts, body);
-        Ok(next.run(req).await)
+        next.run(req).await
     } else {
-        Ok(next.run(req).await)
+        next.run(req).await
     }
 }
 

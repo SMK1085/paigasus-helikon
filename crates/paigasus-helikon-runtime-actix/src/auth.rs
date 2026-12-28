@@ -84,10 +84,20 @@ pub trait AuthLayer: Send + Sync {
     /// - Return `Err(`[`AuthRejection`]`)` to reject the request. The server
     ///   will respond with the status code and message from the rejection.
     async fn authenticate(&self, req: &HttpRequest) -> Result<(), AuthRejection>;
+
+    /// The `WWW-Authenticate` value that the server adds to a `401` answer of
+    /// this layer, for example `Bearer`. The default is no header.
+    fn challenge(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 #[async_trait(?Send)]
 impl AuthLayer for BearerAuth {
+    fn challenge(&self) -> Option<&'static str> {
+        Some("Bearer")
+    }
+
     async fn authenticate(&self, req: &HttpRequest) -> Result<(), AuthRejection> {
         let values = req.headers().get_all(AUTHORIZATION);
         if self.accepts(values.map(|v| v.as_bytes())) {

@@ -133,6 +133,16 @@ async fn a_missing_or_wrong_value_gives_401_on_each_route() {
     }
 }
 
+/// RFC 9110 requires a challenge on each 401.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_401_names_the_bearer_scheme() {
+    for (name, base) in boot(WITH_BEARER).await {
+        let response = reqwest::get(format!("{base}/agents")).await.unwrap();
+        assert_eq!(response.status(), 401, "{name}");
+        assert_eq!(response.headers()["www-authenticate"], "Bearer", "{name}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_correct_value_is_accepted() {
     let auth = [("authorization", "Bearer s3cr3t-bearer-value")];
