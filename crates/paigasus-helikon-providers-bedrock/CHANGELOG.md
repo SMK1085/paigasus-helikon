@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.16](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-bedrock-v0.5.15...paigasus-helikon-providers-bedrock-v0.5.16) - 2026-12-28
+
+### Fixed
+
+- *(providers)* SMA-955 let the last identity decide the expired token result ([#545](https://github.com/SMK1085/paigasus-helikon/pull/545))
+- *(providers)* SMA-960 end a bedrock placeholder tool call as malformed output ([#543](https://github.com/SMK1085/paigasus-helikon/pull/543))
+
 ### Fixed
 
 - *(providers)* SMA-955: `ExpiredToken` and `ExpiredTokenException` now map by the credentials of the last request of a send. Before, an expired refreshable credential in an earlier SDK attempt decided the result.
