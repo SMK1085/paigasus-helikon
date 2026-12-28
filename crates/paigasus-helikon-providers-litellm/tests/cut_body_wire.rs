@@ -248,7 +248,8 @@ async fn name_only_tool_call_then_cut_finishes() {
 
 #[tokio::test]
 async fn captured_turn_then_cut_finishes() {
-    // CAPTURED from a LiteLLM 1.98.0 proxy on 2026-11-24. The file is a byte-for-byte copy of
+    // CAPTURED from a LiteLLM 1.98.0 proxy on 2026-11-24. The file is a
+    // byte-for-byte copy of
     // `tests/provider-stream-conformance/fixtures/litellm/zero_arg_tool_call.raw`,
     // so that no test of this crate reads a file outside the crate. The proxy
     // config and the request are beside that file. See the conformance suite

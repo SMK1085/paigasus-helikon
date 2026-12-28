@@ -15,6 +15,9 @@
 //! `docs/superpowers/specs/2026-12-05-sma-895-error-after-terminal-event-scenario-design.md`,
 //! records the `ErrorAfterTerminalEvent` scenario and the
 //! `END_OF_BODY_TERMINATION` table.
+//! The SMA-898 design,
+//! `docs/superpowers/specs/2026-12-28-sma-898-cut-after-last-data-chunk-design.md`,
+//! records the `ErrorBeforeEndSentinel` scenario.
 //! The SMA-900 design,
 //! `docs/superpowers/specs/2026-12-17-sma-900-cancel-on-item-design.md`,
 //! records the `CancelOnItem` scenario, its control run and the `KNOWN_GAPS`
@@ -73,6 +76,9 @@ pub enum Scenario {
     /// aborted. A wire with no terminal event sends the turn through the chunk
     /// that completes it.
     ErrorAfterTerminalEvent,
+    /// A complete turn through the last data chunk, then the body is aborted
+    /// before the end sentinel (`[DONE]`).
+    ErrorBeforeEndSentinel,
     /// Cancelled mid-generation; no stop reason is ever observed.
     CancelMidGeneration,
     /// Stop reason observed, then cancelled before end-of-stream.
@@ -112,6 +118,7 @@ impl Scenario {
         Scenario::ErrorMidGeneration,
         Scenario::ErrorAfterStopReason,
         Scenario::ErrorAfterTerminalEvent,
+        Scenario::ErrorBeforeEndSentinel,
         Scenario::CancelMidGeneration,
         Scenario::CancelAfterStopReason,
         Scenario::CancelOnItem,
@@ -137,6 +144,7 @@ impl Scenario {
                 | Scenario::TruncatedAfterStopReason
                 | Scenario::ErrorAfterStopReason
                 | Scenario::ErrorAfterTerminalEvent
+                | Scenario::ErrorBeforeEndSentinel
                 | Scenario::CancelAfterStopReason
                 | Scenario::CancelOnItem
                 | Scenario::ToolCallCleanStop
@@ -228,8 +236,9 @@ pub enum Violation {
     FinishOnCancel,
     /// A `Finish` was emitted after a mid-stream error (assertion 6).
     FinishAfterError,
-    /// The subject has in-band termination, but the stream ended with no
-    /// `Finish`, so the cut after the terminal event lost a complete turn.
+    /// The subject has in-band termination, or serves
+    /// `ErrorBeforeEndSentinel`, but the stream ended with no `Finish`, so the
+    /// body cut lost a complete turn.
     /// This is a fidelity expectation for in-band subjects. It is stricter than
     /// the contract, which allows an `Err` with no `Finish` after a cut.
     NoFinishAtTerminalEvent,
@@ -367,13 +376,15 @@ pub trait StreamUnderTest {
     /// The `FinishReason` this subject's fixture for `scenario` declares, or
     /// `None` for scenarios that must not produce a `Finish` at all.
     ///
-    /// Exactly seven scenarios always end with a `Finish`, and the floor checks
-    /// this value for all seven: `CleanStop`, `ToolCallCleanStop`,
+    /// The floor's clean-stop rule checks this value for seven scenarios that
+    /// always end with a `Finish`: `CleanStop`, `ToolCallCleanStop`,
     /// `ThinkingToolCallCleanStop`, `ReasoningCleanStop`,
     /// `ParallelToolCallCleanStop`, `ZeroArgToolCallCleanStop`, and
     /// `TruncatedAfterStopReason`, where
     /// assertion 3 requires the buffered stop reason to be flushed at
-    /// end-of-stream. `ErrorAfterTerminalEvent` is the one scenario where the
+    /// end-of-stream. `ErrorBeforeEndSentinel` must return `Some(reason)`: the
+    /// stream ends with that `Finish` and no `Err`.
+    /// `ErrorAfterTerminalEvent` is the one scenario where the
     /// subject chooses: `Some(reason)` means in-band termination (the stream
     /// ends with that `Finish` and no `Err`), and `None` means end-of-body
     /// termination (an `Err` and no `Finish`). A `None` needs a row in
@@ -1165,8 +1176,8 @@ async fn drain(
 /// (`EventAfterError`), which classifies it.
 ///
 /// Two further floors report missing evidence only: no `Err` outside the two
-/// error scenarios and `ErrorAfterTerminalEvent` (cancellation scenarios
-/// included), and a `Usage` in `CleanStop`.
+/// error scenarios, `ErrorAfterTerminalEvent` and `ErrorBeforeEndSentinel`
+/// (cancellation scenarios included), and a `Usage` in `CleanStop`.
 ///
 /// `ErrorAfterTerminalEvent` has two rules, chosen by `finish_reason`. With
 /// `Some(reason)` (in-band termination), the stream needs a `Finish`
@@ -1174,6 +1185,9 @@ async fn drain(
 /// An `Err` after the `Finish` is left to `classify` (`EventAfterFinish`). With
 /// `None` (end-of-body termination), the stream needs an `Err`, and a `Finish`
 /// with no `Err` means that the table `END_OF_BODY_TERMINATION` is stale.
+///
+/// `ErrorBeforeEndSentinel` has the in-band rule only. With `None`, it always
+/// fails as `InsufficientEvidence`.
 ///
 /// `ReasoningCleanStop` has two more floors: at least one `ReasoningDelta`,
 /// and a declared channel order. When a subject declares a channel order
@@ -1229,6 +1243,7 @@ fn floor_violation(
         | Scenario::ErrorMidGeneration
         | Scenario::ErrorAfterStopReason
         | Scenario::ErrorAfterTerminalEvent
+        | Scenario::ErrorBeforeEndSentinel
         | Scenario::CancelMidGeneration
         | Scenario::CancelAfterStopReason => {
             if !events
@@ -1450,7 +1465,10 @@ fn floor_violation(
         }
     }
 
-    if scenario == Scenario::ErrorAfterTerminalEvent {
+    if matches!(
+        scenario,
+        Scenario::ErrorAfterTerminalEvent | Scenario::ErrorBeforeEndSentinel
+    ) {
         let first_finish = events.iter().find_map(|event| match event {
             Ok(ModelEvent::Finish { reason }) => Some(reason.clone()),
             _ => None,
@@ -1482,13 +1500,19 @@ fn floor_violation(
                     .any(|e| matches!(e, Ok(ModelEvent::Usage { .. })))
                 {
                     return Some(Violation::InsufficientEvidence(
-                        "no Usage in ErrorAfterTerminalEvent: the script carries the usage \
-                         chunk, so a stream without one did not serve the scenario's bytes",
+                        "no Usage after a body cut: the script carries the usage chunk, so a \
+                         stream without one did not serve the scenario's bytes",
                     ));
                 }
                 if observed != expected {
                     return Some(Violation::FinishReasonMismatch { expected, observed });
                 }
+            }
+            // This scenario has no end-of-body termination.
+            None if scenario == Scenario::ErrorBeforeEndSentinel => {
+                return Some(Violation::InsufficientEvidence(
+                    "ErrorBeforeEndSentinel needs a declared FinishReason",
+                ));
             }
             // End-of-body termination: the cut is the terminator.
             None => {
@@ -1509,8 +1533,8 @@ fn floor_violation(
         }
     }
 
-    // Outside the two error scenarios and `ErrorAfterTerminalEvent` no `Err` is
-    // expected. This is a fidelity
+    // Outside the two error scenarios, `ErrorAfterTerminalEvent` and
+    // `ErrorBeforeEndSentinel` no `Err` is expected. This is a fidelity
     // floor on the scripts, stricter than the contract: a translator may
     // legally turn a truncated body into an `Err`, but the scripts of the
     // clean scenarios do not do so. Without this, a
@@ -1523,6 +1547,7 @@ fn floor_violation(
         Scenario::ErrorMidGeneration
             | Scenario::ErrorAfterStopReason
             | Scenario::ErrorAfterTerminalEvent
+            | Scenario::ErrorBeforeEndSentinel
     ) && events.iter().any(Result::is_err)
     {
         return Some(Violation::InsufficientEvidence(
@@ -1796,6 +1821,7 @@ mod tests {
             Scenario::ErrorMidGeneration,
             Scenario::ErrorAfterStopReason,
             Scenario::ErrorAfterTerminalEvent,
+            Scenario::ErrorBeforeEndSentinel,
             Scenario::CancelMidGeneration,
             Scenario::CancelAfterStopReason,
             Scenario::CancelOnItem,
@@ -1813,6 +1839,7 @@ mod tests {
                 | Scenario::ErrorMidGeneration
                 | Scenario::ErrorAfterStopReason
                 | Scenario::ErrorAfterTerminalEvent
+                | Scenario::ErrorBeforeEndSentinel
                 | Scenario::CancelMidGeneration
                 | Scenario::CancelAfterStopReason
                 | Scenario::CancelOnItem
@@ -2067,6 +2094,10 @@ mod tests {
             Scenario::CancelAfterStopReason,
             "no observable event between MessageStop and Metadata",
         ),
+        (
+            Scenario::ErrorBeforeEndSentinel,
+            "the wire has no end sentinel after `metadata`",
+        ),
         THINKING_DECLINE,
     ];
 
@@ -2098,10 +2129,16 @@ mod tests {
                     &[],
                 ),
                 "anthropic" => (
-                    &[(
-                        Scenario::FragmentedToolName,
-                        "name arrives whole in content_block_start",
-                    )],
+                    &[
+                        (
+                            Scenario::FragmentedToolName,
+                            "name arrives whole in content_block_start",
+                        ),
+                        (
+                            Scenario::ErrorBeforeEndSentinel,
+                            "a cut before `message_stop` is `ErrorAfterStopReason`",
+                        ),
+                    ],
                     &[],
                 ),
                 "bedrock" => (BEDROCK_DECLINES, BEDROCK_UNCAPTURED),
@@ -2250,7 +2287,7 @@ mod tests {
         }
 
         /// Mirrors what `fakes::conforming` emits: `ToolCalls` for the tool
-        /// scenarios, `Stop` for the other two that end with a `Finish`.
+        /// scenarios, `Stop` for the others that end with a `Finish`.
         fn fixture_finish_reason(&self, scenario: Scenario) -> Option<FinishReason> {
             match scenario {
                 Scenario::CleanStop => match self.finish_reason {
@@ -2275,6 +2312,7 @@ mod tests {
                     | FinishDecl::Absent
                     | FinishDecl::WrongOnCancelOnItem => Some(FinishReason::Stop),
                 },
+                Scenario::ErrorBeforeEndSentinel => Some(FinishReason::Stop),
                 Scenario::CancelOnItem => match self.finish_reason {
                     FinishDecl::WrongOnCancelOnItem => Some(FinishReason::Stop),
                     _ => None,
@@ -2300,6 +2338,7 @@ mod tests {
                 | Scenario::ErrorMidGeneration
                 | Scenario::ErrorAfterStopReason
                 | Scenario::ErrorAfterTerminalEvent
+                | Scenario::ErrorBeforeEndSentinel
                 | Scenario::CancelMidGeneration
                 | Scenario::CancelAfterStopReason
                 | Scenario::CancelOnItem
@@ -2916,6 +2955,91 @@ mod tests {
         assert_eq!(
             classify(&events, Scenario::ErrorAfterTerminalEvent, false),
             Some(Violation::EventAfterFinish)
+        );
+    }
+
+    /// The floor result for `ErrorBeforeEndSentinel` on `events`.
+    fn sentinel_floor(
+        events: &[Result<ModelEvent, ModelError>],
+        finish_reason: Option<FinishReason>,
+    ) -> Option<Violation> {
+        crate::floor_violation(
+            Scenario::ErrorBeforeEndSentinel,
+            events,
+            TOOL_NAME,
+            finish_reason,
+            None,
+            &[],
+        )
+    }
+
+    /// A complete turn and no `Err` is the good shape.
+    #[test]
+    fn end_sentinel_cut_complete_turn_passes_its_floor() {
+        let events = vec![delta(), usage_event(), finish_event(FinishReason::Stop)];
+        assert_eq!(sentinel_floor(&events, Some(FinishReason::Stop)), None);
+    }
+
+    /// A subject that lost its `Finish` to the cut fails.
+    #[test]
+    fn end_sentinel_cut_without_finish_fails() {
+        let events = vec![delta(), usage_event(), Err(ModelError::Unavailable)];
+        assert_eq!(
+            sentinel_floor(&events, Some(FinishReason::Stop)),
+            Some(Violation::NoFinishAtTerminalEvent)
+        );
+    }
+
+    /// The script carries usage, so a stream with none served other bytes.
+    #[test]
+    fn end_sentinel_cut_without_usage_fails() {
+        let events = vec![delta(), finish_event(FinishReason::Stop)];
+        assert_insufficient(
+            sentinel_floor(&events, Some(FinishReason::Stop)),
+            "no Usage",
+        );
+    }
+
+    /// The `Finish` carries the declared reason.
+    #[test]
+    fn end_sentinel_cut_wrong_reason_fails() {
+        let events = vec![
+            delta(),
+            usage_event(),
+            finish_event(FinishReason::ToolCalls),
+        ];
+        assert_eq!(
+            sentinel_floor(&events, Some(FinishReason::Stop)),
+            Some(Violation::FinishReasonMismatch {
+                expected: FinishReason::Stop,
+                observed: FinishReason::ToolCalls,
+            })
+        );
+    }
+
+    /// An `Err` after `Finish` passes the floor, so `classify` names it.
+    #[test]
+    fn end_sentinel_cut_err_after_finish_reaches_classify() {
+        let events = vec![
+            delta(),
+            usage_event(),
+            finish_event(FinishReason::Stop),
+            Err(ModelError::Unavailable),
+        ];
+        assert_eq!(sentinel_floor(&events, Some(FinishReason::Stop)), None);
+        assert_eq!(
+            classify(&events, Scenario::ErrorBeforeEndSentinel, false),
+            Some(Violation::EventAfterFinish)
+        );
+    }
+
+    /// `None` never selects end-of-body termination for this scenario.
+    #[test]
+    fn end_sentinel_cut_without_a_declared_reason_always_fails() {
+        let events = vec![delta(), usage_event(), Err(ModelError::Unavailable)];
+        assert_insufficient(
+            sentinel_floor(&events, None),
+            "ErrorBeforeEndSentinel needs a declared FinishReason",
         );
     }
 

@@ -48,6 +48,28 @@ pub const DECLINED: &[(&str, Scenario, &str)] = &[
         Scenario::ErrorAfterStopReason,
         "stop reason and usage are on the same chunk, which completes the turn",
     ),
+    // Only the Chat Completions wire of `openai/chat` and `litellm` has an end
+    // sentinel after the last data chunk (SMA-898).
+    (
+        "gemini",
+        Scenario::ErrorBeforeEndSentinel,
+        "the wire has no end sentinel; the last data chunk is the terminal event",
+    ),
+    (
+        "openai/responses",
+        Scenario::ErrorBeforeEndSentinel,
+        "the terminal event is the last data event",
+    ),
+    (
+        "anthropic",
+        Scenario::ErrorBeforeEndSentinel,
+        "a cut before `message_stop` is `ErrorAfterStopReason`",
+    ),
+    (
+        "bedrock",
+        Scenario::ErrorBeforeEndSentinel,
+        "the wire has no end sentinel after `metadata`",
+    ),
     // terminal_events builds Usage and Finish from one upstream event, so
     // "stop reason observed but no Finish yet" is not a reachable state.
     (

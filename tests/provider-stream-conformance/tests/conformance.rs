@@ -22,6 +22,12 @@
 //! cannot complete a turn after a cut declares `None` for the finish reason of
 //! this scenario. It needs a row in `END_OF_BODY_TERMINATION`.
 //!
+//! A subject whose wire has an end sentinel after the last data chunk
+//! (`[DONE]`) serves `ErrorBeforeEndSentinel`. The script sends the clean-stop
+//! chunks without the sentinel, with `Ending::Abort` and no gate. A clean end
+//! and a cut give the same events, so the subject also adds a guard test that
+//! checks these values. Each other subject declines the scenario.
+//!
 //! A subject that serves `CancelOnItem` also adds a gate guard test. The test
 //! asserts that the script sends the bytes of a captured script and that the
 //! gate is directly after the chunk that carries the trigger's event. A gate
@@ -527,6 +533,8 @@ mod bedrock {
             // drops the cut after the terminal event. This depends on the
             // one-poll abort deferral in `script_frames`.
             Scenario::ErrorAfterTerminalEvent => (clean_stop(), None, Ending::Abort),
+            // Declined: see the reason in `stream`.
+            Scenario::ErrorBeforeEndSentinel => return None,
             // The stop reason is observed, then the body simply ends — no
             // `metadata`, so the translator's buffered stop reason has to be
             // flushed by the EOF path in `model.rs` (`translator.finish()`).
@@ -806,7 +814,8 @@ mod bedrock {
                 | Scenario::ErrorAfterStopReason
                 | Scenario::CancelMidGeneration => None,
                 // Declined; never reached.
-                Scenario::CancelAfterStopReason
+                Scenario::ErrorBeforeEndSentinel
+                | Scenario::CancelAfterStopReason
                 | Scenario::FragmentedToolName
                 | Scenario::ThinkingToolCallCleanStop
                 | Scenario::ReasoningCleanStop => None,
@@ -836,6 +845,10 @@ mod bedrock {
 
         async fn stream(&self, scenario: Scenario, cancel: CancellationToken) -> Outcome {
             match scenario {
+                // No end sentinel follows `metadata` (SMA-898).
+                Scenario::ErrorBeforeEndSentinel => {
+                    return Outcome::Declined("the wire has no end sentinel after `metadata`")
+                }
                 // The name is set once, whole, in the `contentBlockStart`
                 // toolUse block; there is no second event it could be split
                 // across.
@@ -2226,10 +2239,16 @@ mod openai_chat {
             chunks
         };
 
-        // The full stream: through the stop reason, then usage, then [DONE].
-        let clean_stop = || {
+        // Through the stop reason, then usage: all data chunks, no `[DONE]`.
+        let through_usage = || {
             let mut chunks = through_stop();
             chunks.push(usage_chunk());
+            chunks
+        };
+
+        // The full stream: through the stop reason, then usage, then [DONE].
+        let clean_stop = || {
+            let mut chunks = through_usage();
             chunks.push(done());
             chunks
         };
@@ -2252,6 +2271,10 @@ mod openai_chat {
             // never reads the cut. This depends on the one-poll abort
             // deferral in `script_frames`.
             Scenario::ErrorAfterTerminalEvent => (clean_stop(), None, Ending::Abort),
+            // The `CleanStop` chunks without `[DONE]`, and then the body is
+            // aborted. The stop reason and the usage came, so the turn is
+            // complete (SMA-898). The guard test checks these bytes.
+            Scenario::ErrorBeforeEndSentinel => (through_usage(), None, Ending::Abort),
             // The stop reason is observed, then the body simply ends — no
             // usage, no [DONE] — so the translator's buffered stop reason has
             // to be flushed by the EOF path (`ChatTranslator::finish`).
@@ -2449,7 +2472,8 @@ mod openai_chat {
                 Scenario::CancelOnItem => None,
                 Scenario::CleanStop
                 | Scenario::TruncatedAfterStopReason
-                | Scenario::ErrorAfterTerminalEvent => Some(FinishReason::Stop),
+                | Scenario::ErrorAfterTerminalEvent
+                | Scenario::ErrorBeforeEndSentinel => Some(FinishReason::Stop),
                 Scenario::ToolCallCleanStop
                 | Scenario::ParallelToolCallCleanStop
                 | Scenario::ZeroArgToolCallCleanStop => Some(FinishReason::ToolCalls),
@@ -2680,6 +2704,19 @@ mod openai_chat {
         assert_eq!(cut.ending, Ending::Abort);
         assert_eq!(cut.gate_after, None);
         assert_eq!(cut.chunks, script(Scenario::CleanStop).unwrap().chunks);
+    }
+
+    /// `ErrorBeforeEndSentinel` sends the `CleanStop` chunks without `[DONE]`
+    /// and then aborts. A clean end and a cut give the same events, so only
+    /// this test proves that the script cuts the body.
+    #[test]
+    fn error_before_end_sentinel_script_cuts_before_done() {
+        let cut = script(Scenario::ErrorBeforeEndSentinel).expect("served");
+        assert_eq!(cut.ending, Ending::Abort);
+        assert_eq!(cut.gate_after, None);
+        let mut chunks = cut.chunks;
+        chunks.push(done());
+        assert_eq!(chunks, script(Scenario::CleanStop).unwrap().chunks);
     }
 
     #[tokio::test]
@@ -3045,10 +3082,16 @@ mod litellm {
             chunks
         };
 
-        // The full stream: through the stop reason, then usage, then [DONE].
-        let clean_stop = || {
+        // Through the stop reason, then usage: all data chunks, no `[DONE]`.
+        let through_usage = || {
             let mut chunks = through_stop();
             chunks.push(usage_chunk());
+            chunks
+        };
+
+        // The full stream: through the stop reason, then usage, then [DONE].
+        let clean_stop = || {
+            let mut chunks = through_usage();
             chunks.push(done());
             chunks
         };
@@ -3078,6 +3121,10 @@ mod litellm {
             // (`litellm/src/model.rs`), so it never reads the cut. This
             // depends on the one-poll abort deferral in `script_frames`.
             Scenario::ErrorAfterTerminalEvent => (clean_stop(), None, Ending::Abort),
+            // The `CleanStop` chunks without `[DONE]`, and then the body is
+            // aborted. The stop reason and the usage came, so the turn is
+            // complete (SMA-898). The guard test checks these bytes.
+            Scenario::ErrorBeforeEndSentinel => (through_usage(), None, Ending::Abort),
             // The stop reason is observed, then the body simply ends — no
             // usage, no [DONE] — so the translator's buffered stop reason has
             // to be flushed by the EOF path (`ChatTranslator::finish`).
@@ -3308,6 +3355,7 @@ mod litellm {
                 Scenario::CleanStop
                 | Scenario::TruncatedAfterStopReason
                 | Scenario::ErrorAfterTerminalEvent
+                | Scenario::ErrorBeforeEndSentinel
                 | Scenario::ReasoningCleanStop
                 | Scenario::ParallelToolCallCleanStop => Some(FinishReason::Stop),
                 Scenario::ToolCallCleanStop | Scenario::ZeroArgToolCallCleanStop => {
@@ -3551,6 +3599,19 @@ mod litellm {
         assert_eq!(cut.ending, Ending::Abort);
         assert_eq!(cut.gate_after, None);
         assert_eq!(cut.chunks, script(Scenario::CleanStop).unwrap().chunks);
+    }
+
+    /// `ErrorBeforeEndSentinel` sends the `CleanStop` chunks without `[DONE]`
+    /// and then aborts. A clean end and a cut give the same events, so only
+    /// this test proves that the script cuts the body.
+    #[test]
+    fn error_before_end_sentinel_script_cuts_before_done() {
+        let cut = script(Scenario::ErrorBeforeEndSentinel).expect("served");
+        assert_eq!(cut.ending, Ending::Abort);
+        assert_eq!(cut.gate_after, None);
+        let mut chunks = cut.chunks;
+        chunks.push(done());
+        assert_eq!(chunks, script(Scenario::CleanStop).unwrap().chunks);
     }
 
     #[tokio::test]
@@ -4269,9 +4330,10 @@ mod anthropic {
     }
 
     /// The scripted response for one scenario, or `None` for
-    /// `FragmentedToolName`, which this subject declines.
+    /// `FragmentedToolName` and `ErrorBeforeEndSentinel`, which this subject
+    /// declines.
     ///
-    /// Returning an `Option` rather than panicking on the declined scenario is
+    /// Returning an `Option` rather than panicking on a declined scenario is
     /// what lets [`Anthropic::encodes_stop_reason`] call this for *every*
     /// scenario and measure the bytes — see `bedrock::script`'s doc for the
     /// same pattern.
@@ -4352,6 +4414,8 @@ mod anthropic {
             // `message_stop`. This depends on the one-poll abort deferral in
             // `script_frames`.
             Scenario::ErrorAfterTerminalEvent => (clean_stop(), None, Ending::Abort),
+            // Declined: see the reason in `stream`.
+            Scenario::ErrorBeforeEndSentinel => return None,
             // The exact SMA-531 shape: `message_delta` is observed, then the
             // body simply ends — no `message_stop` — so the translator's
             // buffered stop reason has to be flushed by the EOF path
@@ -4686,7 +4750,7 @@ mod anthropic {
                 | Scenario::CancelMidGeneration
                 | Scenario::CancelAfterStopReason => None,
                 // Declined; never reached.
-                Scenario::FragmentedToolName => None,
+                Scenario::ErrorBeforeEndSentinel | Scenario::FragmentedToolName => None,
             }
         }
 
@@ -4708,6 +4772,7 @@ mod anthropic {
                 | Scenario::ErrorMidGeneration
                 | Scenario::ErrorAfterStopReason
                 | Scenario::ErrorAfterTerminalEvent
+                | Scenario::ErrorBeforeEndSentinel
                 | Scenario::CancelMidGeneration
                 | Scenario::CancelAfterStopReason
                 | Scenario::FragmentedToolName
@@ -4738,6 +4803,7 @@ mod anthropic {
                 | Scenario::ErrorMidGeneration
                 | Scenario::ErrorAfterStopReason
                 | Scenario::ErrorAfterTerminalEvent
+                | Scenario::ErrorBeforeEndSentinel
                 | Scenario::CancelMidGeneration
                 | Scenario::CancelAfterStopReason
                 | Scenario::FragmentedToolName
@@ -4752,6 +4818,11 @@ mod anthropic {
         }
 
         async fn stream(&self, scenario: Scenario, cancel: CancellationToken) -> Outcome {
+            // `message_stop` is the last event, so a cut before it is a cut
+            // after the stop reason (SMA-898).
+            if scenario == Scenario::ErrorBeforeEndSentinel {
+                return Outcome::Declined("a cut before `message_stop` is `ErrorAfterStopReason`");
+            }
             // The name is set once, whole, in the `content_block_start`
             // `tool_use` block. That is so in each committed fixture with a
             // `tool_use` block, including the three SMA-840 captures. No
@@ -5515,6 +5586,8 @@ mod gemini {
             // `Err` (SMA-898). It depends on the one-poll abort deferral in
             // `script_frames`.
             Scenario::ErrorAfterTerminalEvent => (through_stop(), None, Ending::Abort),
+            // Declined: see the reason in `stream`.
+            Scenario::ErrorBeforeEndSentinel => return None,
             // One content delta goes out, then the server parks holding the
             // second back (`gate_after: Some(1)` pauses *before* the chunk at
             // index 1, per `server.rs`'s `feed` loop) — no `finishReason`
@@ -5769,7 +5842,8 @@ mod gemini {
                 | Scenario::CancelMidGeneration
                 | Scenario::CancelAfterStopReason => None,
                 // Declined or uncaptured; never reached.
-                Scenario::FragmentedToolName
+                Scenario::ErrorBeforeEndSentinel
+                | Scenario::FragmentedToolName
                 | Scenario::ThinkingToolCallCleanStop
                 | Scenario::ReasoningCleanStop => None,
             }
@@ -5797,6 +5871,7 @@ mod gemini {
                 | Scenario::ErrorMidGeneration
                 | Scenario::ErrorAfterStopReason
                 | Scenario::ErrorAfterTerminalEvent
+                | Scenario::ErrorBeforeEndSentinel
                 | Scenario::CancelMidGeneration
                 | Scenario::CancelAfterStopReason
                 | Scenario::FragmentedToolName
@@ -5816,6 +5891,12 @@ mod gemini {
             // split across.
             if scenario == Scenario::FragmentedToolName {
                 return Outcome::Declined("name arrives whole in functionCall");
+            }
+            // The wire has no `[DONE]` frame (SMA-898).
+            if scenario == Scenario::ErrorBeforeEndSentinel {
+                return Outcome::Declined(
+                    "the wire has no end sentinel; the last data chunk is the terminal event",
+                );
             }
             if scenario == Scenario::ErrorAfterStopReason {
                 return Outcome::Declined(
@@ -5978,7 +6059,7 @@ mod gemini {
 /// backend (`ResponsesTranslator`, `crates/paigasus-helikon-providers-openai/
 /// src/backend/responses.rs`). This is the last subject registered.
 ///
-/// # Why this subject declines five scenarios
+/// # Why this subject declines its scenarios
 ///
 /// `terminal_events` (`backend/responses.rs`) builds `Usage` and `Finish`
 /// together from a single upstream event — `response.completed` or
@@ -5994,6 +6075,8 @@ mod gemini {
 /// event, so there is no second event a name fragment could split across.
 /// `ThinkingToolCallCleanStop` is declined because the scenario serves an
 /// anthropic thinking block.
+/// `ErrorBeforeEndSentinel` is declined too: no data event follows the
+/// terminal event (SMA-898).
 ///
 /// `ErrorAfterTerminalEvent` is served, not declined. The terminal event
 /// `response.completed` comes before the end of the body, so an abort after it
@@ -6329,10 +6412,10 @@ mod openai_responses {
         },
     ];
 
-    /// The scripted response for one scenario, or `None` for the five this
+    /// The scripted response for one scenario, or `None` for the ones this
     /// subject declines or for a scenario that it has no capture for
     /// (uncaptured) — see the module doc's "Why this subject declines
-    /// five scenarios" section. Returning an `Option` rather than panicking
+    /// its scenarios" section. Returning an `Option` rather than panicking
     /// on a declined scenario is what lets
     /// [`OpenAiResponses::encodes_stop_reason`] call this for *every*
     /// scenario and measure the bytes — see `bedrock::script`'s doc for the
@@ -6392,6 +6475,8 @@ mod openai_responses {
             Scenario::ErrorMidGeneration => (opening(), None, Ending::Abort),
             // Declined for the same reason as `TruncatedAfterStopReason`.
             Scenario::ErrorAfterStopReason => return None,
+            // Declined: see the reason in `stream`.
+            Scenario::ErrorBeforeEndSentinel => return None,
             // One content delta goes out, then the server parks holding the
             // second back (`gate_after: Some(1)` pauses *before* the chunk at
             // index 1) — no terminal event anywhere in this script, so no
@@ -6602,7 +6687,8 @@ mod openai_responses {
                 | Scenario::ErrorMidGeneration
                 | Scenario::CancelMidGeneration => None,
                 // Declined; never reached.
-                Scenario::TruncatedAfterStopReason
+                Scenario::ErrorBeforeEndSentinel
+                | Scenario::TruncatedAfterStopReason
                 | Scenario::ErrorAfterStopReason
                 | Scenario::CancelAfterStopReason
                 | Scenario::FragmentedToolName
@@ -6632,6 +6718,7 @@ mod openai_responses {
                 | Scenario::ErrorMidGeneration
                 | Scenario::ErrorAfterStopReason
                 | Scenario::ErrorAfterTerminalEvent
+                | Scenario::ErrorBeforeEndSentinel
                 | Scenario::CancelMidGeneration
                 | Scenario::CancelAfterStopReason
                 | Scenario::FragmentedToolName
@@ -6650,12 +6737,16 @@ mod openai_responses {
                 // `Usage`/`Finish` are built from one upstream event with no
                 // earlier point at which a stop reason is buffered but
                 // unflushed, and there is no flush-on-EOF path either. See
-                // the module doc's "Why this subject declines five
+                // the module doc's "Why this subject declines its
                 // scenarios" section.
                 Scenario::TruncatedAfterStopReason
                 | Scenario::ErrorAfterStopReason
                 | Scenario::CancelAfterStopReason => {
                     return Outcome::Declined("stop reason and Finish are the same event")
+                }
+                // No data event follows the terminal event (SMA-898).
+                Scenario::ErrorBeforeEndSentinel => {
+                    return Outcome::Declined("the terminal event is the last data event")
                 }
                 // The whole function `name` arrives in `output_item.added`;
                 // there is no second event a fragment could split across.

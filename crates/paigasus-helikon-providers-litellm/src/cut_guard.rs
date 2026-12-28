@@ -1,8 +1,8 @@
 //! Decides if a cut response body still holds a complete turn (SMA-898).
 //!
 //! The `[DONE]` frame can be lost when the body is cut. So a transport error
-//! after the last chunk does not show if the turn is complete. [`CutState`] follows the data
-//! chunks and answers this question for the driver.
+//! after the last chunk does not show if the turn is complete. [`CutState`]
+//! follows the data chunks and answers this question for the driver.
 
 /// What one data chunk says about the end of the turn.
 #[derive(Debug, Default, Clone, Copy)]

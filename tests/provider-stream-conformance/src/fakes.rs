@@ -313,6 +313,11 @@ mod tests {
                 Violation::EventAfterFinish,
             ),
             (
+                Fake::ErrAfterFinish,
+                Scenario::ErrorBeforeEndSentinel,
+                Violation::EventAfterFinish,
+            ),
+            (
                 Fake::DoubleFinish,
                 Scenario::CleanStop,
                 Violation::DuplicateFinish,
@@ -407,7 +412,8 @@ mod tests {
         match scenario {
             Scenario::CleanStop
             | Scenario::TruncatedAfterStopReason
-            | Scenario::ErrorAfterTerminalEvent => Some(FinishReason::Stop),
+            | Scenario::ErrorAfterTerminalEvent
+            | Scenario::ErrorBeforeEndSentinel => Some(FinishReason::Stop),
             Scenario::ToolCallCleanStop
             | Scenario::ThinkingToolCallCleanStop
             | Scenario::ReasoningCleanStop
@@ -437,6 +443,7 @@ mod tests {
             | Scenario::ErrorMidGeneration
             | Scenario::ErrorAfterStopReason
             | Scenario::ErrorAfterTerminalEvent
+            | Scenario::ErrorBeforeEndSentinel
             | Scenario::CancelMidGeneration
             | Scenario::CancelAfterStopReason
             | Scenario::CancelOnItem
@@ -477,6 +484,7 @@ mod tests {
             | Scenario::ErrorMidGeneration
             | Scenario::ErrorAfterStopReason
             | Scenario::ErrorAfterTerminalEvent
+            | Scenario::ErrorBeforeEndSentinel
             | Scenario::CancelMidGeneration
             | Scenario::CancelAfterStopReason
             | Scenario::CancelOnItem
