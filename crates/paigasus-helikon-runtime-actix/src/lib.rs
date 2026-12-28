@@ -9,6 +9,7 @@
 
 mod event_log;
 mod handlers;
+pub use handlers::health::configure_health;
 mod middleware;
 mod registry;
 mod runtime;
@@ -25,6 +26,9 @@ mod context;
 pub use context::{ContextProvider, DefaultContextProvider};
 mod auth;
 pub use auth::{AuthLayer, Principal};
+
+mod bearer;
+pub use bearer::{BearerAuth, BearerAuthError};
 
 mod server;
 pub use server::{AgentServer, AgentServerBuilder};

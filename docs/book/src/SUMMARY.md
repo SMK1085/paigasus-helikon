@@ -23,6 +23,7 @@
 - [Structured Output & Builder](./concepts/structured-output-builder.md)
 - [Runtimes](./concepts/runtimes.md)
 - [Axum Server Runtime](./concepts/axum-server.md)
+- [Behind the Paigasus Gateway](./concepts/behind-paigasus-gateway.md)
 
 # Reference
 

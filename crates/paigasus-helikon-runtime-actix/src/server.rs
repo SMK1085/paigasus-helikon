@@ -42,6 +42,9 @@ pub(crate) struct AppStateInner<Ctx> {
     /// Refuse `X-Session-Id` from callers with no established
     /// [`Principal`](crate::Principal).
     pub require_principal: bool,
+    /// The explicit choice for `GET /healthz`. `None` is the default: on for a
+    /// server that this crate starts, off for an embedded one.
+    pub health_route_choice: Option<bool>,
 }
 
 /// Cheaply-cloneable actix extraction state.
@@ -52,12 +55,16 @@ pub(crate) struct AppStateInner<Ctx> {
 /// what [`web::Data`] and the `configure()` closure bound require.
 pub(crate) struct AppState<Ctx> {
     inner: Arc<AppStateInner<Ctx>>,
+    /// The routes that hold this state include `GET /healthz`. The OpenAPI
+    /// document reads it.
+    pub health_route: bool,
 }
 
 impl<Ctx> Clone for AppState<Ctx> {
     fn clone(&self) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
+            health_route: self.health_route,
         }
     }
 }
@@ -95,6 +102,7 @@ pub struct AgentServerBuilder<Ctx> {
     /// `None` until set explicitly; `build()` then defaults it to
     /// `self.auth.is_some()`.
     require_principal: Option<bool>,
+    health_route: Option<bool>,
 }
 
 impl<Ctx: Send + Sync + 'static> AgentServerBuilder<Ctx> {
@@ -114,6 +122,7 @@ impl<Ctx: Send + Sync + 'static> AgentServerBuilder<Ctx> {
             max_in_flight: 1024,
             max_run_duration: Duration::from_secs(3600),
             require_principal: None,
+            health_route: None,
         }
     }
 
@@ -164,8 +173,25 @@ impl<Ctx: Send + Sync + 'static> AgentServerBuilder<Ctx> {
     }
 
     /// Set an authentication layer.  If unset, all requests are admitted without authentication.
+    ///
+    /// [`BearerAuth`](crate::BearerAuth) is a ready layer for one bearer value.
     pub fn auth(mut self, auth: Arc<dyn AuthLayer>) -> Self {
         self.auth = Some(auth);
+        self
+    }
+
+    /// Turn the health route on or off.
+    ///
+    /// `GET /healthz` gives `200` and `{"status":"ok"}` with no authentication,
+    /// also when an [`AuthLayer`] is configured.
+    ///
+    /// **Default:** on for [`serve`](AgentServer::serve) and
+    /// [`serve_with_listener`](AgentServer::serve_with_listener), and off for
+    /// [`configure`](AgentServer::configure). The host app of an embedded server can have
+    /// its own `/healthz`, and actix answers with the first of two equal routes. An explicit
+    /// value applies to all of them.
+    pub fn health_route(mut self, enabled: bool) -> Self {
+        self.health_route = Some(enabled);
         self
     }
 
@@ -336,7 +362,9 @@ impl<Ctx: Send + Sync + 'static> AgentServerBuilder<Ctx> {
                 run_config: self.run_config,
                 locks: SessionLocks::new(),
                 require_principal,
+                health_route_choice: self.health_route,
             }),
+            health_route: false,
         };
 
         Ok(AgentServer { state })
@@ -391,9 +419,21 @@ impl<Ctx: Send + Sync + 'static> AgentServer<Ctx> {
     ///
     /// The routes mounted are `GET /agents`, `POST /agents/{name}/runs`,
     /// `GET /agents/{name}/runs/{id}/events`, and — behind the `openapi`
-    /// feature — `GET /openapi.json`.
+    /// feature — `GET /openapi.json`. An [`AuthLayer`] covers each of them.
+    ///
+    /// The closure mounts no `GET /healthz`, unless the builder turned it on with
+    /// [`health_route(true)`](AgentServerBuilder::health_route). That route is
+    /// outside the authentication.
     pub fn configure(&self) -> impl Fn(&mut ServiceConfig) + Send + Clone + 'static {
-        let state = self.state.clone();
+        self.build_configure(self.state.health_route_choice.unwrap_or(false))
+    }
+
+    fn build_configure(
+        &self,
+        health_route: bool,
+    ) -> impl Fn(&mut ServiceConfig) + Send + Clone + 'static {
+        let mut state = self.state.clone();
+        state.health_route = health_route;
         move |cfg: &mut ServiceConfig| {
             // Idempotent: spawns exactly one sweeper across all workers, on the
             // process-wide runtime. Runs on the embed path too (host calls
@@ -402,6 +442,11 @@ impl<Ctx: Send + Sync + 'static> AgentServer<Ctx> {
             state
                 .registry
                 .spawn_sweeper(&crate::runtime::shared_handle());
+            // Outside the authentication. It must come before the scope below,
+            // because the scope matches each path and actix takes the first match.
+            if state.health_route {
+                cfg.configure(handlers::health::configure_health);
+            }
             let scope = web::scope("")
                 .app_data(Data::new(state.clone()))
                 .route("/agents", web::get().to(handlers::agents::list::<Ctx>))
@@ -420,7 +465,7 @@ impl<Ctx: Send + Sync + 'static> AgentServer<Ctx> {
             );
             //
             // When an `AuthLayer` is configured, wrap the whole scope in the
-            // `AuthGuard` middleware so EVERY route is gated (parity with the
+            // `AuthGuard` middleware so EVERY route in it is gated (parity with the
             // axum runtime's router-level gate). `.wrap()` changes the scope's
             // type, so the `cfg.service(...)` call is branched rather than the
             // scope reassigned.
@@ -463,7 +508,7 @@ impl<Ctx: Send + Sync + 'static> AgentServer<Ctx> {
         listener
             .set_nonblocking(true)
             .map_err(|e| ServerError::Internal(e.to_string()))?;
-        let cfg = self.configure();
+        let cfg = self.build_configure(self.state.health_route_choice.unwrap_or(true));
         HttpServer::new(move || App::new().configure(cfg.clone()))
             .listen(listener)
             .map_err(|e| ServerError::Internal(e.to_string()))?

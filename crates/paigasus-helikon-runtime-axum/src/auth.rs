@@ -7,8 +7,15 @@
 //! downstream use.
 
 use async_trait::async_trait;
+use axum::http::{
+    header::{Entry, AUTHORIZATION},
+    StatusCode,
+};
 
-use crate::error::AuthRejection;
+use crate::{
+    bearer::{BearerAuth, REJECTION_MESSAGE},
+    error::AuthRejection,
+};
 
 /// Middleware hook called by the server on every inbound request before routing.
 ///
@@ -64,6 +71,50 @@ pub trait AuthLayer: Send + Sync {
         &self,
         parts: &mut axum::http::request::Parts,
     ) -> Result<(), AuthRejection>;
+
+    /// The `WWW-Authenticate` value that the server adds to a `401` answer of
+    /// this layer, for example `Bearer`. The default is no header.
+    fn challenge(&self) -> Option<&'static str> {
+        None
+    }
+}
+
+#[async_trait]
+impl AuthLayer for BearerAuth {
+    fn challenge(&self) -> Option<&'static str> {
+        Some("Bearer")
+    }
+
+    async fn authenticate(
+        &self,
+        parts: &mut axum::http::request::Parts,
+    ) -> Result<(), AuthRejection> {
+        // The `Debug` output of the headers must not hold the value either: the
+        // parts go to the `ContextProvider` after this layer.
+        if let Entry::Occupied(mut values) = parts.headers.entry(AUTHORIZATION) {
+            for value in values.iter_mut() {
+                value.set_sensitive(true);
+            }
+        }
+        let values = parts.headers.get_all(AUTHORIZATION);
+        if self.accepts(values.iter().map(|v| v.as_bytes())) {
+            Ok(())
+        } else {
+            Err(AuthRejection {
+                status: StatusCode::UNAUTHORIZED,
+                message: REJECTION_MESSAGE.to_owned(),
+            })
+        }
+    }
+}
+
+/// The one warning of [`BearerAuth`] for a very short value. It is here and not in
+/// `bearer.rs`, because the `tracing` target names the crate.
+pub(crate) fn warn_very_short_bearer_value() {
+    tracing::warn!(
+        target: "paigasus::runtime_axum::auth",
+        "the bearer value is very short, so a caller can guess it; use a long random value"
+    );
 }
 
 /// A stable identity for the authenticated caller.
