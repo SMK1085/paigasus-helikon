@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/invocations` in the AG-UI mode answers a refused request with HTTP `400` or `422`, a JSON body `{"error": "..."}` and no event stream. Before, it sent a `RUN_ERROR` event. `/ws` continues to send `RUN_ERROR`.
 - A value in `resume` is refused. Before, the server ignored it. A value in `tools`, `state` or `forwardedProps` is still ignored, now with a warning in the log.
 - A request with no message that the agent can answer is refused. So is a tool result with no call before it, and a repeated tool call id.
+- The alias of a repeated tool call id is `{id}-{n}`. Before, it was `{id}~{n}`, and Anthropic refuses `~` in an id.
 - `RUN_ERROR` of a failed run has a fixed text. The cause is in the log.
 - A run that the host stops has the outcome `cancelled` in `RUN_FINISHED`. A run whose stream has no terminal event ends with `RUN_ERROR`.
 

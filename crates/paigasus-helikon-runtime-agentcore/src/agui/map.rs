@@ -48,10 +48,10 @@
 //! the occurrence that the earlier unnamed delta started. There is no reset at
 //! `TurnStarted`: under `ParallelAgent` a sibling's `TurnStarted` can arrive between
 //! one call's deltas and its item. The first occurrence of `x` keeps the id `x`; a
-//! later one gets `x~n`, with the smallest `n` ≥ 2 that the run has not emitted yet,
+//! later one gets `x-n`, with the smallest `n` ≥ 2 that the run has not emitted yet,
 //! so an alias never equals a provider id of the run. Every frame of the call
 //! (`START`, `ARGS`, `END`, `RESULT`) uses that AG-UI id. A result for a provider id
-//! with no occurrence uses the provider id, or the next free `{id}~{n}` when the run
+//! with no occurrence uses the provider id, or the next free `{id}-{n}` when the run
 //! already emitted that id, and the run counts the id as used.
 //! A `HandoffItem` changes no occurrence and emits no tool-call frame. Core drops the
 //! non-transfer calls of a handoff response, so such a call never gets its item, and
@@ -128,7 +128,7 @@ enum TextKind {
 /// One occurrence of a provider call id: one tool call of the run.
 #[derive(Debug, Clone)]
 struct Occurrence {
-    /// The AG-UI `toolCallId` of this occurrence: the provider id, or `{id}~{n}`.
+    /// The AG-UI `toolCallId` of this occurrence: the provider id, or `{id}-{n}`.
     agui_id: String,
     /// Whether a `ToolCallDelta` with `name: Some(..)` was seen for this occurrence.
     named: bool,
@@ -386,7 +386,7 @@ impl EventMapper {
                     // The result belongs to the current occurrence of its provider id:
                     // in a sequential flow a result comes before the next call that
                     // could reuse the id. With no occurrence, the result uses the
-                    // provider id, or the next free `{id}~{n}` when the run already
+                    // provider id, or the next free `{id}-{n}` when the run already
                     // emitted that id (for example as the alias of another call). The
                     // run counts the id as used, so a later call with that provider
                     // id gets an alias.
@@ -653,7 +653,7 @@ impl EventMapper {
     }
 
     /// Start a new occurrence of provider id `call_id` and return its AG-UI id:
-    /// `call_id` itself when the run has not used it, else `{call_id}~{n}` with the
+    /// `call_id` itself when the run has not used it, else `{call_id}-{n}` with the
     /// smallest `n` ≥ 2 that the run has not used.
     fn new_occurrence(&mut self, call_id: &str) -> String {
         let agui_id = self.unused_id(call_id);
@@ -673,12 +673,12 @@ impl EventMapper {
     }
 
     /// The first AG-UI id for provider id `call_id` that the run has not used:
-    /// `call_id` itself, else `{call_id}~{n}` with the smallest `n` ≥ 2 that is not
+    /// `call_id` itself, else `{call_id}-{n}` with the smallest `n` ≥ 2 that is not
     /// used. It does not mark the id as used.
     fn unused_id(&self, call_id: &str) -> String {
         if self.used_ids.contains(call_id) {
             (2u64..)
-                .map(|n| format!("{call_id}~{n}"))
+                .map(|n| format!("{call_id}-{n}"))
                 .find(|alias| !self.used_ids.contains(alias))
                 .expect("an unbounded range always yields an unused alias")
         } else {
@@ -1056,7 +1056,7 @@ mod tests {
     /// not from the mapper's rule: it cuts the events at each `TurnStarted`, and each
     /// provider id seen (as a delta or an item) in one cut is one occurrence. A
     /// `HandoffItem` is not a cut: in the fixtures, a handoff child's calls come after
-    /// its own `TurnStarted`, and a sibling branch's call can cross a handoff. Occurrence 1 of `x` is `x`, a later one is `x~n` with the
+    /// its own `TurnStarted`, and a sibling branch's call can cross a handoff. Occurrence 1 of `x` is `x`, a later one is `x-n` with the
     /// smallest `n` ≥ 2 that no earlier occurrence took. This holds for the
     /// sequential fixtures only: a `ParallelAgent` fixture, where a sibling's
     /// `TurnStarted` cuts one call in two, must use [`assert_tool_call_nesting`].
@@ -1092,7 +1092,7 @@ mod tests {
             }
             let id = if taken.contains(call_id) {
                 (2..)
-                    .map(|n| format!("{call_id}~{n}"))
+                    .map(|n| format!("{call_id}-{n}"))
                     .find(|alias| !taken.contains(alias))
                     .unwrap()
             } else {
@@ -1130,12 +1130,12 @@ mod tests {
                     item: Item::ToolResult { call_id, .. },
                 } => {
                     // A result with no occurrence uses the provider id, or the next
-                    // free `{id}~{n}` when that id is already taken, and the mapper
+                    // free `{id}-{n}` when that id is already taken, and the mapper
                     // counts the id as used, as the oracle does here.
                     let id = latest.get(call_id).cloned().unwrap_or_else(|| {
                         let id = if taken.contains(call_id) {
                             (2..)
-                                .map(|n| format!("{call_id}~{n}"))
+                                .map(|n| format!("{call_id}-{n}"))
                                 .find(|alias| !taken.contains(alias))
                                 .unwrap()
                         } else {
@@ -2310,10 +2310,10 @@ mod tests {
             assert_tool_calls_well_formed(&events, &frames);
             assert_eq!(
                 starts(&frames),
-                pairs(&[("fc_0", "a"), ("fc_0~2", "b")]),
+                pairs(&[("fc_0", "a"), ("fc_0-2", "b")]),
                 "the second use of fc_0 is a new call with its own id and name: {frames:?}"
             );
-            assert_eq!(result_ids(&frames), vec!["fc_0", "fc_0~2"], "{frames:?}");
+            assert_eq!(result_ids(&frames), vec!["fc_0", "fc_0-2"], "{frames:?}");
         }
     }
 
@@ -2370,15 +2370,15 @@ mod tests {
             pairs(&[
                 ("fc_1", "balance"),
                 ("fc_0", "search"),
-                ("fc_1~2", "transfer_to_billing"),
-                ("fc_0~2", "lookup"),
-                ("fc_1~3", "pay"),
+                ("fc_1-2", "transfer_to_billing"),
+                ("fc_0-2", "lookup"),
+                ("fc_1-3", "pay"),
             ]),
             "{frames:?}"
         );
         assert_eq!(
             result_ids(&frames),
-            vec!["fc_1", "fc_1~2", "fc_0~2", "fc_1~3"],
+            vec!["fc_1", "fc_1-2", "fc_0-2", "fc_1-3"],
             "{frames:?}"
         );
     }
@@ -2396,16 +2396,16 @@ mod tests {
             got,
             pairs(&[
                 ("fc_0", "search"),
-                ("fc_0~2", "lookup"),
+                ("fc_0-2", "lookup"),
                 ("fc_1", "balance"),
-                ("fc_1~2", "transfer_to_billing"),
-                ("fc_1~3", "pay"),
+                ("fc_1-2", "transfer_to_billing"),
+                ("fc_1-3", "pay"),
             ]),
             "{frames:?}"
         );
         assert_eq!(
             result_ids(&frames),
-            vec!["fc_1", "fc_1~2", "fc_0~2", "fc_1~3"],
+            vec!["fc_1", "fc_1-2", "fc_0-2", "fc_1-3"],
             "{frames:?}"
         );
     }
@@ -2479,14 +2479,14 @@ mod tests {
     }
 
     /// SMA-810 (G5): an alias never equals a provider id that the run already
-    /// emitted. The run uses `x~2` as a real provider id, then reuses `x`.
+    /// emitted. The run uses `x-2` as a real provider id, then reuses `x`.
     #[test]
     fn an_alias_skips_an_emitted_provider_id() {
         let events = vec![
             turn(1),
-            tc_delta("x~2", Some("real"), "{}"),
-            tc_item("x~2", "real"),
-            tc_result("x~2", "r0"),
+            tc_delta("x-2", Some("real"), "{}"),
+            tc_item("x-2", "real"),
+            tc_result("x-2", "r0"),
             turn(2),
             tc_delta("x", Some("first"), "{\"n\":1}"),
             tc_item("x", "first"),
@@ -2501,10 +2501,10 @@ mod tests {
         assert_tool_calls_well_formed(&events, &frames);
         assert_eq!(
             starts(&frames),
-            pairs(&[("x~2", "real"), ("x", "first"), ("x~3", "second")]),
+            pairs(&[("x-2", "real"), ("x", "first"), ("x-3", "second")]),
             "{frames:?}"
         );
-        assert_eq!(result_ids(&frames), vec!["x~2", "x", "x~3"], "{frames:?}");
+        assert_eq!(result_ids(&frames), vec!["x-2", "x", "x-3"], "{frames:?}");
     }
 
     /// SMA-810 (G5): a `helikon.approval` frame for a reused id carries the AG-UI id
@@ -2533,7 +2533,7 @@ mod tests {
             .iter()
             .find(|f| f["name"] == "helikon.approval")
             .unwrap();
-        assert_eq!(approval["value"]["tool_call_id"], "fc_0~2", "{frames:?}");
+        assert_eq!(approval["value"]["tool_call_id"], "fc_0-2", "{frames:?}");
         assert_eq!(approval["value"]["call_id"], "fc_0", "{frames:?}");
         assert_eq!(approval["value"]["tool"], "pay", "{frames:?}");
     }
@@ -2556,14 +2556,14 @@ mod tests {
         assert_tool_calls_well_formed(&events, &frames);
         assert_eq!(
             starts(&frames),
-            pairs(&[("fc_0~2", "lookup")]),
+            pairs(&[("fc_0-2", "lookup")]),
             "{frames:?}"
         );
-        assert_eq!(result_ids(&frames), vec!["fc_0", "fc_0~2"], "{frames:?}");
+        assert_eq!(result_ids(&frames), vec!["fc_0", "fc_0-2"], "{frames:?}");
     }
 
     /// SMA-810 (G5): a result with no occurrence whose provider id the run already
-    /// emitted (here as the alias `x~2` of another call) gets a new AG-UI id by the
+    /// emitted (here as the alias `x-2` of another call) gets a new AG-UI id by the
     /// same smallest-unused rule, so it does not attach to that other call.
     #[test]
     fn a_result_with_no_occurrence_never_reuses_an_emitted_id() {
@@ -2577,23 +2577,23 @@ mod tests {
             tc_item("x", "b"),
             tc_result("x", "rb"),
             turn(3),
-            tc_result("x~2", "orphan"),
+            tc_result("x-2", "orphan"),
             completed(),
         ];
         let frames = frames_of(&events);
         assert_tool_calls_well_formed(&events, &frames);
         assert_eq!(
             starts(&frames),
-            pairs(&[("x", "a"), ("x~2", "b")]),
+            pairs(&[("x", "a"), ("x-2", "b")]),
             "{frames:?}"
         );
-        assert_eq!(result_ids(&frames), vec!["x", "x~2", "x~2~2"], "{frames:?}");
+        assert_eq!(result_ids(&frames), vec!["x", "x-2", "x-2-2"], "{frames:?}");
     }
 
     /// SMA-810 (G5): core drops the non-transfer calls of a handoff response, so
     /// `search fc_0` never gets a `ToolCallItem`. The child's first delta for `fc_0`
     /// has no name, so the mapper holds it. The next delta carries the name `lookup`:
-    /// it starts a new occurrence `fc_0~2`, and the held chunk is its first args. The
+    /// it starts a new occurrence `fc_0-2`, and the held chunk is its first args. The
     /// `search` span keeps only its own args. The transfer result uses the
     /// transfer's id.
     #[test]
@@ -2625,7 +2625,7 @@ mod tests {
             pairs(&[
                 ("fc_0", "search"),
                 ("fc_1", "transfer_to_billing"),
-                ("fc_0~2", "lookup"),
+                ("fc_0-2", "lookup"),
             ]),
             "{frames:?}"
         );
@@ -2637,8 +2637,8 @@ mod tests {
                 .collect()
         };
         assert_eq!(args_of("fc_0"), "{\"q\":\"s\"}", "{frames:?}");
-        assert_eq!(args_of("fc_0~2"), "{\"id\":7}", "{frames:?}");
-        assert_eq!(result_ids(&frames), vec!["fc_1", "fc_0~2"], "{frames:?}");
+        assert_eq!(args_of("fc_0-2"), "{\"id\":7}", "{frames:?}");
+        assert_eq!(result_ids(&frames), vec!["fc_1", "fc_0-2"], "{frames:?}");
     }
 
     /// SMA-810 (G5): under `ParallelAgent`, branch B hands off while branch A's call
@@ -2646,7 +2646,7 @@ mod tests {
     /// `a`: A's unnamed chunk after the handoff is held, and A's item gives it to `a`.
     /// With unique provider ids the frames are exactly the frames of the mapper
     /// before SMA-810: one span `a` named `lookup` with all of its args, and the
-    /// result on `a`. No alias `a~2` appears.
+    /// result on `a`. No alias `a-2` appears.
     #[test]
     fn a_sibling_call_across_a_handoff_keeps_its_span_and_its_id() {
         let handoff = AgentEvent::HandoffItem {
@@ -2865,10 +2865,10 @@ mod tests {
         assert_tool_calls_well_formed(&events, &frames);
         assert_eq!(
             starts(&frames),
-            pairs(&[("x", "a"), ("x~2", "b")]),
+            pairs(&[("x", "a"), ("x-2", "b")]),
             "{frames:?}"
         );
-        assert_eq!(result_ids(&frames), vec!["x", "x~2"], "{frames:?}");
+        assert_eq!(result_ids(&frames), vec!["x", "x-2"], "{frames:?}");
     }
 
     /// A first-use call whose first delta has no name streams live, as before
@@ -2921,16 +2921,16 @@ mod tests {
         assert_tool_calls_well_formed(&events, &frames);
         assert_eq!(
             starts(&frames),
-            pairs(&[("x", "a"), ("x~2", "b")]),
+            pairs(&[("x", "a"), ("x-2", "b")]),
             "{frames:?}"
         );
         let args: String = frames
             .iter()
-            .filter(|f| f["type"] == "TOOL_CALL_ARGS" && f["toolCallId"] == "x~2")
+            .filter(|f| f["type"] == "TOOL_CALL_ARGS" && f["toolCallId"] == "x-2")
             .map(|f| f["delta"].as_str().unwrap())
             .collect();
         assert_eq!(args, "{\"q\":1}", "{frames:?}");
-        assert_eq!(result_ids(&frames), vec!["x", "x~2"], "{frames:?}");
+        assert_eq!(result_ids(&frames), vec!["x", "x-2"], "{frames:?}");
     }
 
     /// The ids of the frames that open a message or are one, in frame order.
@@ -2993,7 +2993,23 @@ mod tests {
             .filter(|f| f["type"] == "TOOL_CALL_START" || f["type"] == "TOOL_CALL_RESULT")
             .map(|f| f["toolCallId"].as_str().unwrap())
             .collect();
-        assert_eq!(ids, ["fc_0~2", "fc_0~2", "c2", "c2"]);
+        assert_eq!(ids, ["fc_0-2", "fc_0-2", "c2", "c2"]);
+    }
+
+    /// The client sends the id back in the history, and it then goes to the vendor of
+    /// the model. Anthropic accepts only `^[a-zA-Z0-9_-]+$`.
+    #[test]
+    fn an_alias_has_only_characters_that_each_vendor_accepts() {
+        let mut m = mapper();
+        m.used_ids.insert("fc_0".to_owned());
+        let alias = m.unused_id("fc_0");
+        assert_ne!(alias, "fc_0");
+        assert!(
+            alias
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'),
+            "{alias}"
+        );
     }
 
     /// A client puts a call into its parent message. So the parent is the text message

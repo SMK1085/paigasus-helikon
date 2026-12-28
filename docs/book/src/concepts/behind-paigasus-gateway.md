@@ -49,6 +49,8 @@ If the file is missing, or if the value is empty, the program stops with an erro
 
 ## Check the server
 
+The server uses the shell in which you started it. Open a second shell and set `AGENT_BEARER` to the same value there.
+
 ```sh
 curl http://localhost:8080/healthz
 # {"status":"ok"}
