@@ -30,6 +30,14 @@ We ran each line in bash 5.3, bash 3.2, zsh 5.9 and dash. The tests use `touch c
 | `echo $(cat <<'E')` newline `$(touch c)` newline `E` | no | runs | runs | runs |
 | `echo $'a\'b' $(touch c)` | runs | runs | runs | no |
 | `echo $'a\' $(touch c)` | no | no | no | runs |
+| `echo "$(cat <<'E'` newline `x` newline `E)"; X="$(touch c)"` | runs | runs | no | no |
+| `echo "${x:-'}"'$(touch c)}"` | runs | runs | no | no |
+| `echo "${x:-it's}" $(touch c)` | no | no | runs | runs |
+| `echo $(( '$(touch c)' ))`, and `${x:-'$(touch c)'}` in a here-document | runs | runs | runs | runs |
+| `echo "${x/a/'$(touch c)'}"` | no | runs | runs | no |
+| `echo $((cat <(touch c)); echo 1)`, `((cat <(touch c)); echo 1)` | runs | runs | runs | no |
+| `X="$(for ((i=1;i<9;i=i<<1)); do` newline `touch c` newline `done)"` | runs | runs | runs | no |
+| `echo ${x:->(touch c)}` | runs | runs | no | no |
 | `cat =(touch c)` | no | no | runs | no |
 | `echo ${ touch c; }` | runs | no | no | no |
 | `'$(touch c)'`, `\$(touch c)`, `"\$(touch c)"`, `$((touch + c))`, `: # $(touch c)`, `"<(touch c)"` | no | no | no | no |
@@ -55,7 +63,7 @@ These are the acceptance criteria of the issue.
 
 ## Approaches
 
-1. **A separate scanner that takes the substitutions out of the line (chosen by Sven, 2026-12-28).** One pass
+1. **A separate scanner that takes the substitutions out of the line (chosen by Sven, 2026-12-28).** It
    finds each substitution. Its body goes through the present matcher as one more text. It only adds texts, so
    no match is lost. Cost: a new module, and a second scanner next to `redirect_rewrite.rs`.
 2. **Extend the scanner of `redirect_rewrite.rs`.** Less code, but that scanner does not know the end of a
@@ -76,38 +84,60 @@ shell runs it.
 pub(super) fn bodies(command: &str) -> Vec<String>;
 ```
 
-The scanner reads the source line one time from left to right, with a stack of levels. A level that is a
+The scanner reads the source line from left to right, with a stack of levels. A level that is a
 substitution has a buffer for its body.
+
+**One scan for each shell family.** The shells read some forms differently, and one wrong quote hides all the
+text after it. So the scanner runs with the rules of bash, then of zsh, then of dash, and gives the bodies of all
+three. Most lines give the same bodies three times, and equal bodies count once. A line without `$(`, a backtick,
+`<(` and `>(` has no scan.
+
+| Rule | bash | zsh | dash |
+| -- | -- | -- | -- |
+| A `\'` in `$'…'` | does not end it | does not end it | ends it (`$'` is not special) |
+| In a substitution, a here-document line that starts with the delimiter and has a `)` | ends the here-document. The scan goes on after the delimiter | is text | is text |
+| A `'` in `"${x:-…}"` | goes with the next `'`. A `}` and a `"` between them are ordinary | is ordinary | is ordinary |
+| A here-document that waits for its text when its `$(` ends, as in `$(cat <<'E')` | goes to the level around it | has no text | has no text |
 
 | Level | Opens at | Closes at | Reads in it |
 | -- | -- | -- | -- |
 | Command | the line, `$(`, `<(`, `>(` | the `)` that no inner level takes | all rows |
 | Paren | another `(` in a command | `)` | as Command |
-| Arithmetic | `$((`, and `((` at the start of a command | `))` | `$(`, backtick, `${`, quotes, `(` |
-| Parameter | `${` | `}` | `$(`, backtick, `${`, quotes, and `<(` when not in double quotes |
+| Arithmetic | `$((`, `$[`, and `((` at the start of a command or after `for` | `))`, or `]` for `$[` | `$(`, backtick, `${`, `"`, `(`, `\` |
+| Parameter | `${` | `}` | `$(`, `$((`, backtick, `${`, quotes, `\`, and `<(` and `>(` when not as in double quotes |
 | String | `"` | `"` | `$(`, `$((`, backtick, `${`, `\` |
-| Here-document body | the newline after `<<E` | the delimiter line | `$(`, `$((`, backtick, `${`, `\` |
+| Here-document text | the newline after `<<E` | the delimiter line | `$(`, `$((`, backtick, `${`, `\` |
 
 - **An inner substitution** goes into the list with its own body. In the body around it, it becomes `_`. So
   the bodies together are not longer than the line.
-- **Single quotes, `\` and comments** hide a substitution. A `#` starts a comment only at the start of a word
-  of a Command or a Paren. A `\` with a newline is removed, but not in single quotes, in a comment or in a
-  here-document with a quoted delimiter.
-- **A single quote in `"${…}"`** is a quote after the operators `#`, `%` and `/`. After all other operators it is
-  an ordinary character.
-- **`$'…'`:** a `\'` does not end it. Dash does not know this form. When a `$'` text has a `\'`, a second scan
-  reads it as dash does, and the bodies of both scans count.
-- **`$((`** is arithmetic only when its end is `))`. In all other cases it is a `$(` with a subshell, and its text is a
-  body. The scanner decides this at the end of the level. For an unclosed `$((`, the text is a body too.
-- **Backticks:** the body ends at the next backtick without a `\`, also in single quotes. The scanner removes the
-  `\` before `` ` ``, `$` and `\` (in double quotes also before `"`), and then scans the body in the same way.
+- **Single quotes, `\` and comments** hide a substitution. A `\` with a newline is removed, but not in single
+  quotes, in a comment or in a here-document with a quoted delimiter.
+- **As in double quotes.** A String, an Arithmetic and a here-document text have this state, and a `${` in them takes it
+  over. A single quote is not a quote there. The one exception is a `${` after the operators `#`, `##`, `%` and `%%`, and the pattern
+  after `/` and `//`: there it is a quote. The text after the second `/` has the usual rule again. A substitution, a
+  `<(` or a `>(` starts new, without this state.
+- **Comments:** a `#` starts a comment only at the start of a word of a Command or a Paren. A word starts after a blank,
+  a newline, an operator, or the `)` of a Paren, and not after the `)` of a substitution. The text of a comment is not in a
+  body, but its newline is. So `"$(` newline `# first; rm the old tag` newline `cat f)"` gives no `rm`.
+- **`((` and `$((`** can also be a subshell. When one does not end in `))`, the scan runs one more time, and reads
+  each of these openers, by its position, as `(` + `(` or `$(` + `(`. The bodies of both scans count. In the first scan, the
+  text of such a `$((` is a body too, as for one without an end. In the second scan, a `$((` of this kind that is found only then is
+  not read again. So there are at most two scans for each family. Dash needs no second scan.
+- **Backticks:** the body ends at the next backtick that no `\` hides, also in single quotes. In `` `echo \\` ``, the last backtick is the end. The scanner removes the
+  `\` before `` ` ``, `$` and `\` (in double quotes also before `"`), and then scans the body with the rules of the same family.
+- **The start of a command** is the start of a Command or a Paren, the place after a newline, `;`, `&`, `|`, `;;` and a
+  `case` pattern, and the place after each word of `KEYWORDS` of `command_position.rs`, `coproc`, `time -p` and a
+  function head. The two modules use the same list.
 - **`case`:** a `case` word at the start of a command makes the next `)` after its `in`, `;;`, `;&` or `;|` the end
-  of a pattern. An `esac` at the start of a command or of a pattern ends it. `echo case in` and `for case in` do not count.
+  of a pattern. A pattern can have its own `(`. An `esac` at the start of a command or of a pattern ends it.
+  `echo case in` and `for case in` do not count.
 - **Here-documents:** `<<` and `<<-`, but not `<<<`, and not in arithmetic. A delimiter with a quote or a `\`
-  hides the full here-document body. Without a quote, its substitutions go into the list. In both cases the
-  text of the here-document is not a part of the body around it. When the substitution ends before the
-  newline, as in `$(cat <<'E')`, its here-document has no text.
-- **No end found:** the body goes to the end of the text. That can read too much, but it hides no argument.
+  hides the full text. Without a quote, the substitutions of the text go into the list. In both cases the text and the
+  delimiter line are not in the body around them, and the newline before them is.
+  - A line can have more than one, as in `cat <<'A' <<B`. The texts come in the same order.
+  - The text starts at the next newline of the same Command or Paren. A newline in a string or in an inner
+    substitution does not start it. When a Paren ends first, as in `(cat <<'E')`, the level around it has the here-document.
+- **No end found:** the body goes to the end of the text. That reads too much rather than too little.
 
 **Why here-document text is not in a body.** `git commit -m "$(cat <<'EOF' … EOF)"` is a usual form. Its body is
 `cat <<'EOF'`, so a rule for `rm` does not match a message with a line `rm is not safe`.
@@ -118,7 +148,8 @@ substitution has a buffer for its body.
 ### The deny rules and the destructive guards
 
 `resolve_into` reads `readings(command)` as today. Then, only for `Texts::Commands`, it does the same with each text of
-`bodies(command)`, at the same depth and with the same `followed` set. A `bash -c` text goes through `resolve_into`,
+`bodies(command)`, at the same depth and with the same `followed` set. The new entries come after all
+entries of the readings of the same text, and the rustdoc of `resolve_all` says so. A `bash -c` text goes through `resolve_into`,
 so its substitutions are read too.
 
 A segment of a body for which `only_finds_a_program` is true is not read. So `X=$(command -v docker)` does not newly
@@ -126,7 +157,7 @@ match a rule for `docker`. This is a usual line, and it runs nothing.
 
 ### The privilege guard
 
-`runs_at` calls `text_runs` for the command as today, and then for each body. The text with changed `\` of Windows
+`runs_at` calls `text_runs` for the command as today, and then for each body, with the same `followed` set. The text with changed `\` of Windows
 gives no bodies, because `cmd.exe` has no substitution.
 
 ### The allow check
@@ -139,8 +170,12 @@ It uses `Texts::Segments`, so it never reads a body. `unread_scan` does not chan
 - A rule for a usual program matches more lines: `git` for `X=$(git rev-parse HEAD)`, `date` for
   `echo "$(date)"`, `env` for `echo $(env)`. The shell runs the program there, so this is correct.
 - The guards read redirects and later commands in double quotes, as in `echo "$(echo x > /etc/passwd)"`.
+- For a line that the `BashTool` allow list refuses, the reason can change. For `echo $(touch c)` and the list `echo`, it
+  names `touch` now. The line stays refused.
+- Some limits of today go away: `$(timeout $(echo 5) rm x)`, `X=$(true; <&0 rm x)` and `echo x >|>( tee /etc/passwd)`.
 - Matches without need: a branch that does not run (`${x:-$(rm y)}` when `x` has a value), and the difference between
-  the shells (`$(cat <<'E')` in bash 5.3, the second scan of `$'`).
+  the families, when the text does not run in the shell of the host. An example is `echo "${x:-it's}" '$(rm x)'`, which
+  bash does not accept.
 
 ### Limits that stay
 
@@ -150,7 +185,9 @@ The book and the rustdoc name them.
 - The lines of a here-document that a shell reads, in a substitution in double quotes:
   `"$(bash <<E … E)"`. Outside double quotes they are read, as today.
 - The text of `eval` and `trap`, and the output of a substitution, as today.
-- `((x=1<<2))` in dash, which reads a here-document there.
+- `((x=1<<2))`, `$[1<<2]` and `a[1<<2]=x` in dash, which reads a here-document there. In bash, the shift in
+  `a[1<<2]=x` is read as a here-document, so in double quotes the lines after it can be missed.
+- A `))` in quotes in a `$((` that is a subshell: `echo $((echo 'a))' ); rm x)`.
 - A redirect of a segment with only `command -v`, in a substitution in double quotes.
 - A command after a substitution that has a `case` pattern without its `(`:
   `X=$(case a in a) echo f;; esac; echo g) rm x`.
@@ -159,9 +196,9 @@ The book and the rustdoc name them.
 
 - **No lost match:** the present texts and entries stay, and the bodies are only added.
 - **The allow check does not change:** it does not call the new module.
-- **Linear:** the scan reads each character once, and the bodies together are not longer than the line. A backtick
-  body is scanned again. Each nested backtick needs two times the `\` of the one around it, so a line of length `n`
-  has at most `log2(n)` such levels.
+- **Linear:** there are at most five scans of a line. Each reads a character once, and its bodies together are not longer than
+  the line. The one exception is a backtick body, which is scanned again. Each nested backtick needs two times the
+  `\` of the one around it, so a line of length `n` has at most `log2(n)` such levels.
 
 ## Tests
 
@@ -170,27 +207,47 @@ The book and the rustdoc name them.
 - `permission.rs`: each form for a deny rule for `rm`, the destructive guard and the privilege guard, also in
   `bash -c '…'`. The lines that must not match, and a test that pins each limit.
 - These lines stay not matched: `X=$(which docker)` and `X=$(command -v docker)` for `docker`, `X=$(echo rm) ls`,
-  the commit message in a quoted here-document, and `X=$(` newline `# a) rm -rf / is not safe` newline `echo b` newline `)`.
+  the commit message in a quoted here-document, and `X=$(` newline `# a) rm -rf / is not safe` newline `echo b` newline `)`,
+  and `V="$(` newline `# first; rm the old tag` newline `cat f)"`.
 - Pinned rows that change on purpose:
   - `known_missed_commands_after_a_keyword`: `echo $(rm -rf /)`, `X=$(rm -rf /)`, `cat <(rm -rf /)`, `"$(rm -rf /)"`;
   - `a_program_name_that_touches_a_closer_matches`: `echo $(reboot)`;
   - `deny_rule_still_does_not_read_a_substitution`: `echo $(env)`;
   - `text_that_only_looks_like_a_keyword_does_not_match`: `` cat <<E `` with `` `rm -rf /` `` now matches, and
     the same line with `<<'E'` takes its place;
-  - `echo $(sudo id)` in `permission.rs` and `privilege.rs`.
+  - `echo $(sudo id)` in `permission.rs` and `privilege.rs`;
+  - `clobber_known_missed` in `permission.rs`: `echo x >|>( tee /etc/passwd)` now matches;
+  - `an_ampersand_redirect_is_read_both_ways` in `command_match.rs`: seven rows with a substitution get its entries at the end;
+  - `redirect_closer_does_not_change_words_or_fd_dup`: `$(ls 2>/dev/null);rm x` gets one more `ls`;
+  - `argument_candidates_end_at_an_unpaired_closer`: for `tee $(mktemp)`, the last entry is now `mktemp`, so the test
+    looks for the entry of `tee`.
 - `rewrite_compare.rs`: a comparison with the state before SMA-1035, through a new test switch. No name and no guard
-  match is lost, `resolve_for_allow` is equal, and at least 100 lines get a new name.
+  match is lost, `resolve_for_allow` is equal, and at least 100 lines get a new name. Because
+  `without_command_position` also turns off the bodies of the deny rules, the comparison of SMA-1034 sets
+  `without_change`, so that it counts only its own names.
 - `command_match_baseline.rs` passes with no change to its fixture. If a row changes, the plan stops and we look at it.
-- A new `tests/substitution_differential.rs` with the helpers of `common/shell_run.rs`. When a shell makes the file
-  `c`, `command_names` must have `touch`. For the lines that no shell runs, `command_names` must not have it.
+- A new `tests/substitution_differential.rs` with the helpers of `common/shell_run.rs`. It has three
+  classes of lines. (1) A shell makes the file `c`, and `command_names` must have `touch`. (2) No shell makes it, and
+  `command_names` must not have it. These lines have a word before the opener, as in `echo $((touch + c))`, because a line that
+  starts with `$((touch` matches today. (3) A named limit: a shell makes it, and `command_names` still misses it.
 - `tools/tests/bash.rs`: one line for the deny list, and one for the allow list.
 
 ## Documentation
 
 - `permissions-guardrails-hooks.md`: the privilege guard limit, "Command substitution is not parsed", "A deny rule does not
-  read each program in a substitution", the missed forms, the matches without need and the here-document notes.
+  read each program in a substitution", the missed forms (some go away), the matches without need and the here-document notes.
 - Rustdoc of `resolve_all`, `command_names`, `DenyRule::bash_command` and `GuardRule::privilege_escalation_defaults`,
   and the module text of `command_match.rs`.
 - The Unreleased sections of `core/CHANGELOG.md` and `tools/CHANGELOG.md`, with an upgrade note: a rule for a usual
   program now matches it in a substitution, and an agent without an approval handler is denied.
 - No README names these forms. release-plz makes the version bumps.
+
+## Changes after the challenge
+
+A reviewer attacked the first version on 2026-12-28. We ran its shell claims in the four shells before we changed the text.
+
+- **Changed:** one scan for each shell family (the end `EOF)`, `'` in `"${…}"`, a here-document that waits); the second scan for
+  `((`; `<<` as a shift; the state "as in double quotes"; the start of a command and of a word; no comment text in a
+  body; `>(` in `${…}`; the order of the entries; four more pinned tests; the three classes of the differential test; the
+  test switches; the reason of the allow list; the claim about linear work.
+- **Not changed:** a shift in a subscript and a quoted `))` are named limits. They are rare, and each needs one more level or scan.
