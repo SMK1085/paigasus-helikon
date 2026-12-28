@@ -19,6 +19,10 @@ use thiserror::Error;
 /// a wrong value, so an answer does not tell a caller which one it sent.
 pub(crate) const REJECTION_MESSAGE: &str = "missing or invalid bearer credential";
 
+/// A value with fewer characters gives a warning. 16 characters can hold 64 random
+/// bits in hexadecimal form.
+const VERY_SHORT: usize = 16;
+
 /// An [`AuthLayer`](crate::AuthLayer) that accepts one bearer value.
 ///
 /// A request must have exactly one `Authorization: Bearer <value>` header with
@@ -45,6 +49,9 @@ pub(crate) const REJECTION_MESSAGE: &str = "missing or invalid bearer credential
 /// The constructors remove ASCII whitespace at the start and at the end, because
 /// a secret file often ends with a newline. The rest must be visible ASCII
 /// characters with no space. Give the value alone, without the word `Bearer`.
+///
+/// A value with fewer than 16 characters is accepted, but the constructor logs a
+/// warning. Install the `tracing` subscriber before you make the layer.
 ///
 /// The layer reads the value one time. Restart the server after a change.
 ///
@@ -118,6 +125,9 @@ impl BearerAuth {
         }
         if !value.iter().all(u8::is_ascii_graphic) {
             return Err(BearerAuthError::InvalidCharacter { origin: origin() });
+        }
+        if value.len() < VERY_SHORT {
+            crate::auth::warn_very_short_bearer_value();
         }
         Ok(Self {
             digest: Sha256::digest(value).into(),

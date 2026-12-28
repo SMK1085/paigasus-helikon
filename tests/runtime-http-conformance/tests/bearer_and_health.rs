@@ -21,13 +21,14 @@ const HEALTH_BODY: &str = r#"{"status":"ok"}"#;
 #[derive(Clone, Copy)]
 struct Setup {
     bearer: bool,
-    health_route: bool,
+    /// `None` keeps the default of the builder.
+    health_route: Option<bool>,
     allow_unbound_sessions: bool,
 }
 
 const WITH_BEARER: Setup = Setup {
     bearer: true,
-    health_route: true,
+    health_route: None,
     allow_unbound_sessions: false,
 };
 const WITHOUT_BEARER: Setup = Setup {
@@ -39,9 +40,10 @@ const WITHOUT_BEARER: Setup = Setup {
 /// names, so one macro body builds both.
 macro_rules! build_server {
     ($runtime:ident, $setup:expr) => {{
-        let mut builder = $runtime::AgentServer::<()>::builder()
-            .with_default_context()
-            .health_route($setup.health_route);
+        let mut builder = $runtime::AgentServer::<()>::builder().with_default_context();
+        if let Some(enabled) = $setup.health_route {
+            builder = builder.health_route(enabled);
+        }
         if $setup.bearer {
             let auth = $runtime::BearerAuth::new(VALUE).expect("valid bearer value");
             builder = builder.auth(Arc::new(auth));
@@ -209,7 +211,7 @@ async fn healthz_needs_no_credential_and_names_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_health_route_can_be_turned_off() {
     let setup = Setup {
-        health_route: false,
+        health_route: Some(false),
         ..WITH_BEARER
     };
     let auth = [("authorization", "Bearer s3cr3t-bearer-value")];
@@ -224,6 +226,90 @@ async fn the_health_route_can_be_turned_off() {
     for (name, base) in boot(WITH_BEARER).await {
         let (_, spec) = send(Method::GET, format!("{base}/openapi.json"), &auth).await;
         assert!(spec.contains("/healthz"), "{name}");
+    }
+}
+
+/// Boot both runtimes inside a host app: `router()` is merged into an axum app
+/// and `configure()` is mounted on an actix app. With `host_route`, the host app
+/// has its own `GET /healthz`.
+async fn boot_embedded(setup: Setup, host_route: bool) -> [(&'static str, String); 2] {
+    let axum = build_server!(paigasus_helikon_runtime_axum, setup);
+    let mut app = axum::Router::new().merge(axum.router());
+    if host_route {
+        app = app.route("/healthz", axum::routing::get(|| async { "host" }));
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let axum_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.expect("axum") });
+
+    let cfg = build_server!(paigasus_helikon_runtime_actix, setup).configure();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let actix_addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let app = move || {
+            let mut app = actix_web::App::new();
+            if host_route {
+                app = app.route("/healthz", actix_web::web::get().to(|| async { "host" }));
+            }
+            app.configure(cfg.clone())
+        };
+        let server = actix_web::HttpServer::new(app).workers(1);
+        actix_web::rt::System::new()
+            .block_on(async move { server.listen(listener).unwrap().run().await })
+            .expect("actix");
+    });
+    [
+        ("axum", format!("http://{axum_addr}")),
+        ("actix", format!("http://{actix_addr}")),
+    ]
+}
+
+/// A host app keeps its own `GET /healthz`, and an update of Helikon adds no
+/// route to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_embedded_server_has_no_health_route_by_default() {
+    let auth = [("authorization", "Bearer s3cr3t-bearer-value")];
+    for (name, base) in boot_embedded(WITH_BEARER, true).await {
+        let response = send(Method::GET, format!("{base}/healthz"), &[]).await;
+        assert_eq!(response, (StatusCode::OK, "host".to_owned()), "{name}");
+        let (status, _) = send(Method::GET, format!("{base}/agents"), &[]).await;
+        assert_eq!(status, 401, "{name}");
+    }
+    for (name, base) in boot_embedded(WITH_BEARER, false).await {
+        let (status, _) = send(Method::GET, format!("{base}/healthz"), &[]).await;
+        assert_eq!(status, 401, "{name}");
+        let (_, spec) = send(Method::GET, format!("{base}/openapi.json"), &auth).await;
+        assert!(!spec.contains("/healthz"), "{name}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_embedded_server_can_turn_the_health_route_on() {
+    let setup = Setup {
+        health_route: Some(true),
+        ..WITH_BEARER
+    };
+    let auth = [("authorization", "Bearer s3cr3t-bearer-value")];
+    for (name, base) in boot_embedded(setup, false).await {
+        let response = send(Method::GET, format!("{base}/healthz"), &[]).await;
+        assert_eq!(response, (StatusCode::OK, HEALTH_BODY.to_owned()), "{name}");
+        let (_, spec) = send(Method::GET, format!("{base}/openapi.json"), &auth).await;
+        assert!(spec.contains("/healthz"), "{name}");
+    }
+}
+
+/// Only the literal path is open. actix decodes a path before it matches a
+/// route, and axum does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_encoded_health_path_is_not_the_health_route() {
+    for (name, base) in boot(WITH_BEARER).await {
+        for path in ["/%68ealthz", "/health%7a", "/healthz/", "//healthz"] {
+            let (status, _) = send(Method::GET, format!("{base}{path}"), &[]).await;
+            assert_eq!(status, 401, "{name} {path}");
+        }
+        let (status, _) = send(Method::GET, format!("{base}/healthz?x=1"), &[]).await;
+        assert_eq!(status, 200, "{name}: a query does not change the path");
     }
 }
 
@@ -252,6 +338,7 @@ fn capture_logs() -> Capture {
             tracing_subscriber::fmt()
                 .with_max_level(tracing_subscriber::filter::LevelFilter::TRACE)
                 .with_ansi(false)
+                .without_time()
                 .with_writer(move || writer.clone())
                 .init();
             capture
@@ -290,6 +377,41 @@ async fn no_log_line_and_no_body_holds_the_value() {
             "{line}"
         );
     }
+}
+
+/// A very short value gives one warning when the layer is made. The warning
+/// holds neither the value nor its length.
+#[test]
+fn a_very_short_value_gives_one_warning() {
+    let capture = capture_logs();
+    let warnings = |target: &str| -> Vec<String> {
+        String::from_utf8_lossy(&capture.0.lock().unwrap())
+            .lines()
+            .filter(|line| line.contains("WARN") && line.contains(target))
+            .map(str::to_owned)
+            .collect()
+    };
+    macro_rules! check {
+        ($runtime:ident, $target:literal) => {
+            $runtime::BearerAuth::new("0123456789abcdef").unwrap();
+            assert!(warnings($target).is_empty(), "16 characters: no warning");
+
+            $runtime::BearerAuth::new("sh0rt-value-15c").unwrap();
+            let lines = warnings($target);
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(lines[0].contains("very short"), "{lines:?}");
+            assert!(!lines[0].contains("sh0rt-value"), "{lines:?}");
+            assert!(!lines[0].contains("15"), "{lines:?}");
+        };
+    }
+    check!(
+        paigasus_helikon_runtime_axum,
+        "paigasus::runtime_axum::auth"
+    );
+    check!(
+        paigasus_helikon_runtime_actix,
+        "paigasus::runtime_actix::auth"
+    );
 }
 
 /// The two copies of the framework-free part must not drift.

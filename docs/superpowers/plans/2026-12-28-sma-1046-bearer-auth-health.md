@@ -12,6 +12,7 @@
 - The layer keeps a SHA-256 digest and compares digests with `subtle`. No log line, error or `Debug` output holds the value.
 - The layer inserts no `Principal`. A request with `X-Session-Id` gets 403, unless the developer calls `allow_unbound_sessions()`.
 - The body of `GET /healthz` is the constant `{"status":"ok"}`.
+- The health route is on for a server that Helikon starts, and off for `router()` and `configure()`.
 - No version bump by hand. No change in `paigasus-helikon-core`.
 
 ## Tasks

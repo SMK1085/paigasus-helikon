@@ -108,6 +108,15 @@ impl AuthLayer for BearerAuth {
     }
 }
 
+/// The one warning of [`BearerAuth`] for a very short value. It is here and not in
+/// `bearer.rs`, because the `tracing` target names the crate.
+pub(crate) fn warn_very_short_bearer_value() {
+    tracing::warn!(
+        target: "paigasus::runtime_axum::auth",
+        "the bearer value is very short, so a caller can guess it; use a long random value"
+    );
+}
+
 /// A stable identity for the authenticated caller.
 ///
 /// An [`AuthLayer`] establishes it by inserting the value into the request's

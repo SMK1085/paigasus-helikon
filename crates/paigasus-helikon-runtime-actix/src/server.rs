@@ -42,8 +42,9 @@ pub(crate) struct AppStateInner<Ctx> {
     /// Refuse `X-Session-Id` from callers with no established
     /// [`Principal`](crate::Principal).
     pub require_principal: bool,
-    /// Serve `GET /healthz` outside the authentication.
-    pub health_route: bool,
+    /// The explicit choice for `GET /healthz`. `None` is the default: on for a
+    /// server that this crate starts, off for an embedded one.
+    pub health_route_choice: Option<bool>,
 }
 
 /// Cheaply-cloneable actix extraction state.
@@ -54,12 +55,16 @@ pub(crate) struct AppStateInner<Ctx> {
 /// what [`web::Data`] and the `configure()` closure bound require.
 pub(crate) struct AppState<Ctx> {
     inner: Arc<AppStateInner<Ctx>>,
+    /// The routes that hold this state include `GET /healthz`. The OpenAPI
+    /// document reads it.
+    pub health_route: bool,
 }
 
 impl<Ctx> Clone for AppState<Ctx> {
     fn clone(&self) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
+            health_route: self.health_route,
         }
     }
 }
@@ -97,7 +102,7 @@ pub struct AgentServerBuilder<Ctx> {
     /// `None` until set explicitly; `build()` then defaults it to
     /// `self.auth.is_some()`.
     require_principal: Option<bool>,
-    health_route: bool,
+    health_route: Option<bool>,
 }
 
 impl<Ctx: Send + Sync + 'static> AgentServerBuilder<Ctx> {
@@ -117,7 +122,7 @@ impl<Ctx: Send + Sync + 'static> AgentServerBuilder<Ctx> {
             max_in_flight: 1024,
             max_run_duration: Duration::from_secs(3600),
             require_principal: None,
-            health_route: true,
+            health_route: None,
         }
     }
 
@@ -175,13 +180,18 @@ impl<Ctx: Send + Sync + 'static> AgentServerBuilder<Ctx> {
         self
     }
 
-    /// Turn the health route on or off. Default: on.
+    /// Turn the health route on or off.
     ///
     /// `GET /healthz` gives `200` and `{"status":"ok"}` with no authentication,
-    /// also when an [`AuthLayer`] is configured. Turn it off when the host
-    /// app has its own `/healthz`, which would otherwise compete with this one.
+    /// also when an [`AuthLayer`] is configured.
+    ///
+    /// **Default:** on for [`serve`](AgentServer::serve) and
+    /// [`serve_with_listener`](AgentServer::serve_with_listener), and off for
+    /// [`configure`](AgentServer::configure). The host app of an embedded server can have
+    /// its own `/healthz`, and actix answers with the first of two equal routes. An explicit
+    /// value applies to all of them.
     pub fn health_route(mut self, enabled: bool) -> Self {
-        self.health_route = enabled;
+        self.health_route = Some(enabled);
         self
     }
 
@@ -352,8 +362,9 @@ impl<Ctx: Send + Sync + 'static> AgentServerBuilder<Ctx> {
                 run_config: self.run_config,
                 locks: SessionLocks::new(),
                 require_principal,
-                health_route: self.health_route,
+                health_route_choice: self.health_route,
             }),
+            health_route: false,
         };
 
         Ok(AgentServer { state })
@@ -407,12 +418,22 @@ impl<Ctx: Send + Sync + 'static> AgentServer<Ctx> {
     /// freely, so the same closure can configure every worker's `App`.
     ///
     /// The routes mounted are `GET /agents`, `POST /agents/{name}/runs`,
-    /// `GET /agents/{name}/runs/{id}/events`, `GET /healthz` (see
-    /// [`health_route`](AgentServerBuilder::health_route)), and — behind the
-    /// `openapi` feature — `GET /openapi.json`. An [`AuthLayer`] covers each of
-    /// them except `GET /healthz`.
+    /// `GET /agents/{name}/runs/{id}/events`, and — behind the `openapi`
+    /// feature — `GET /openapi.json`. An [`AuthLayer`] covers each of them.
+    ///
+    /// The closure mounts no `GET /healthz`, unless the builder turned it on with
+    /// [`health_route(true)`](AgentServerBuilder::health_route). That route is
+    /// outside the authentication.
     pub fn configure(&self) -> impl Fn(&mut ServiceConfig) + Send + Clone + 'static {
-        let state = self.state.clone();
+        self.build_configure(self.state.health_route_choice.unwrap_or(false))
+    }
+
+    fn build_configure(
+        &self,
+        health_route: bool,
+    ) -> impl Fn(&mut ServiceConfig) + Send + Clone + 'static {
+        let mut state = self.state.clone();
+        state.health_route = health_route;
         move |cfg: &mut ServiceConfig| {
             // Idempotent: spawns exactly one sweeper across all workers, on the
             // process-wide runtime. Runs on the embed path too (host calls
@@ -487,7 +508,7 @@ impl<Ctx: Send + Sync + 'static> AgentServer<Ctx> {
         listener
             .set_nonblocking(true)
             .map_err(|e| ServerError::Internal(e.to_string()))?;
-        let cfg = self.configure();
+        let cfg = self.build_configure(self.state.health_route_choice.unwrap_or(true));
         HttpServer::new(move || App::new().configure(cfg.clone()))
             .listen(listener)
             .map_err(|e| ServerError::Internal(e.to_string()))?

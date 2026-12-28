@@ -45,8 +45,9 @@ pub(crate) struct AppStateInner<Ctx> {
     /// Refuse `X-Session-Id` from callers with no established
     /// [`Principal`](crate::Principal).
     pub require_principal: bool,
-    /// Serve `GET /healthz` outside the authentication.
-    pub health_route: bool,
+    /// The explicit choice for `GET /healthz`. `None` is the default: on for a
+    /// server that this crate starts, off for an embedded one.
+    pub health_route_choice: Option<bool>,
 }
 
 /// Cheaply-cloneable axum extraction state.
@@ -55,12 +56,16 @@ pub(crate) struct AppStateInner<Ctx> {
 /// Cloning is an [`Arc`] increment, not a deep copy.
 pub(crate) struct AppState<Ctx> {
     inner: Arc<AppStateInner<Ctx>>,
+    /// The routes that hold this state include `GET /healthz`. The OpenAPI
+    /// document reads it.
+    pub health_route: bool,
 }
 
 impl<Ctx> Clone for AppState<Ctx> {
     fn clone(&self) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
+            health_route: self.health_route,
         }
     }
 }
@@ -98,7 +103,7 @@ pub struct AgentServerBuilder<Ctx> {
     /// `None` until set explicitly; `build()` then defaults it to
     /// `self.auth.is_some()`.
     require_principal: Option<bool>,
-    health_route: bool,
+    health_route: Option<bool>,
 }
 
 impl<Ctx: Send + Sync + 'static> AgentServerBuilder<Ctx> {
@@ -118,7 +123,7 @@ impl<Ctx: Send + Sync + 'static> AgentServerBuilder<Ctx> {
             max_in_flight: 1024,
             max_run_duration: Duration::from_secs(3600),
             require_principal: None,
-            health_route: true,
+            health_route: None,
         }
     }
 
@@ -176,14 +181,18 @@ impl<Ctx: Send + Sync + 'static> AgentServerBuilder<Ctx> {
         self
     }
 
-    /// Turn the health route on or off. Default: on.
+    /// Turn the health route on or off.
     ///
     /// `GET /healthz` gives `200` and `{"status":"ok"}` with no authentication,
-    /// also when an [`AuthLayer`] is configured. Turn it off when you merge
-    /// [`AgentServer::router`] into an app that has its own `/healthz`: axum panics
-    /// on two equal routes.
+    /// also when an [`AuthLayer`] is configured.
+    ///
+    /// **Default:** on for [`serve`](AgentServer::serve) and
+    /// [`serve_with_listener`](AgentServer::serve_with_listener), and off for
+    /// [`router`](AgentServer::router). The host app of an embedded server can have
+    /// its own `/healthz`, and axum panics on two equal routes. An explicit
+    /// value applies to all of them.
     pub fn health_route(mut self, enabled: bool) -> Self {
-        self.health_route = enabled;
+        self.health_route = Some(enabled);
         self
     }
 
@@ -354,8 +363,9 @@ impl<Ctx: Send + Sync + 'static> AgentServerBuilder<Ctx> {
                 run_config: self.run_config,
                 locks: SessionLocks::new(),
                 require_principal,
-                health_route: self.health_route,
+                health_route_choice: self.health_route,
             }),
+            health_route: false,
         };
 
         Ok(AgentServer { state })
@@ -431,10 +441,19 @@ impl<Ctx: Send + Sync + 'static> AgentServer<Ctx> {
     /// When an [`AuthLayer`] is configured, a request-level authentication
     /// middleware wraps **every** agent route — including `GET /agents`,
     /// `GET /openapi.json`, and the WebSocket events endpoint — and not just the
-    /// run-creation handler. Only `GET /healthz` is outside it; see
-    /// [`health_route`](AgentServerBuilder::health_route).
+    /// run-creation handler.
+    ///
+    /// The router has no `GET /healthz`, unless the builder turned it on with
+    /// [`health_route(true)`](AgentServerBuilder::health_route). That route is
+    /// outside the authentication.
     pub fn router(&self) -> Router {
+        self.build_router(self.state.health_route_choice.unwrap_or(false))
+    }
+
+    fn build_router(&self, health_route: bool) -> Router {
         self.state.registry.spawn_sweeper();
+        let mut state = self.state.clone();
+        state.health_route = health_route;
         let router = Router::new()
             .route("/agents", get(handlers::agents::list::<Ctx>))
             .route(
@@ -449,7 +468,7 @@ impl<Ctx: Send + Sync + 'static> AgentServer<Ctx> {
         #[cfg(feature = "openapi")]
         let router = router.route("/openapi.json", get(handlers::openapi::openapi_json::<Ctx>));
 
-        let router = router.with_state(self.state.clone());
+        let router = router.with_state(state);
 
         // Gate every route behind the auth layer (if configured). The middleware
         // carries its own state clone, so it is applied after `with_state`.
@@ -464,7 +483,7 @@ impl<Ctx: Send + Sync + 'static> AgentServer<Ctx> {
 
         // `Router::layer` covers only the routes that exist when it is called. So
         // a route that is added after it is outside the authentication.
-        if self.state.health_route {
+        if health_route {
             handlers::health::with_health_route(router)
         } else {
             router
@@ -488,7 +507,8 @@ impl<Ctx: Send + Sync + 'static> AgentServer<Ctx> {
         listener: tokio::net::TcpListener,
     ) -> Result<(), ServerError> {
         self.state.registry.spawn_sweeper();
-        axum::serve(listener, self.router())
+        let router = self.build_router(self.state.health_route_choice.unwrap_or(true));
+        axum::serve(listener, router)
             .await
             .map_err(|e| ServerError::Internal(e.to_string()))
     }

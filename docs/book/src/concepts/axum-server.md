@@ -44,7 +44,7 @@ The server exposes these routes under a flat prefix (no configurable base path):
 | `GET` | `/agents/{name}/runs/{id}/events` | Replay a run's event log over WebSocket |
 | `GET` | `/agents` | List all registered agents and their descriptions |
 | `GET` | `/openapi.json` | OpenAPI 3.1 schema (requires the `openapi` feature, enabled by default) |
-| `GET` | `/healthz` | Health check — `200` with `{"status":"ok"}`, outside the authentication (`.health_route(false)` removes it) |
+| `GET` | `/healthz` | Health check — `200` with `{"status":"ok"}`, outside the authentication. On by default for `.serve()` only; see [Embedding](#embedding-in-a-larger-router) |
 
 ### Response shapes for `POST /agents/{name}/runs`
 
@@ -170,6 +170,7 @@ let server = AgentServer::<()>::builder()
 - A missing file, an unset variable and an empty value are errors. They never give an open server.
 - A request with no value or with a wrong value gets `401` on each route except `GET /healthz`.
 - The layer compares SHA-256 digests in constant time. The value is in no log line, no error and no `Debug` output.
+- A value with fewer than 16 characters gives one warning in the log (target `paigasus::runtime_axum::auth`), without the value.
 - The layer reads the value one time. Restart the server after a change.
 - All callers share the value, so the layer inserts no `Principal`. A request with `X-Session-Id` gets `403`, unless you call `.allow_unbound_sessions()`.
 
@@ -203,7 +204,7 @@ let app = axum::Router::new()
 axum::serve(listener, app).await?;
 ```
 
-The health route moves with the prefix: here it is `/api/v1/healthz`. If you `merge` the router into an app that has its own `/healthz`, call `.health_route(false)` on the builder. Without that call, axum panics on the two equal routes. For an axum app that is not an `AgentServer`, `with_health_route(router)` adds the same route (`configure_health` in actix-web).
+The embedded router has no `GET /healthz` by default, because the host app can have its own. To add it, call `.health_route(true)` on the builder. It then moves with the prefix: here to `/api/v1/healthz`. Do not turn it on if you `merge` the router into an app that has its own `/healthz`: axum panics on two equal routes. `.health_route(false)` also removes the route from a server that `.serve()` starts. For an axum app that is not an `AgentServer`, `with_health_route(router)` adds the same route (`configure_health` in actix-web).
 
 ## actix-web variant
 

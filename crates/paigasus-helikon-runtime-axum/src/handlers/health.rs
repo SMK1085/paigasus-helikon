@@ -19,8 +19,8 @@ async fn healthz() -> impl IntoResponse {
 /// Add the health route to `router`: `GET /healthz` gives `200` and
 /// `{"status":"ok"}`.
 ///
-/// [`AgentServer::router`](crate::AgentServer::router) has this route already.
-/// Use this function for a different axum app. Call it after the authentication
+/// A server that [`AgentServer::serve`](crate::AgentServer::serve) starts has this
+/// route already. Use this function for a different axum app. Call it after the authentication
 /// layer of that app, because [`Router::layer`] does not cover a route that is
 /// added later. So a probe needs no credential:
 ///

@@ -5,6 +5,7 @@
 //! and no version.
 
 use actix_web::{
+    guard,
     http::header::ContentType,
     web::{self, ServiceConfig},
     HttpResponse,
@@ -25,8 +26,8 @@ async fn healthz() -> HttpResponse {
 /// Mount only the health route: `GET /healthz` gives `200` and
 /// `{"status":"ok"}`.
 ///
-/// [`AgentServer::configure`](crate::AgentServer::configure) mounts this route
-/// already. Use this function for a different actix app. Call it outside the
+/// A server that [`AgentServer::serve`](crate::AgentServer::serve) starts has this
+/// route already. Use this function for a different actix app. Call it outside the
 /// scope that has the authentication, and before a scope that matches each path:
 ///
 /// ```
@@ -39,6 +40,11 @@ async fn healthz() -> HttpResponse {
 pub fn configure_health(cfg: &mut ServiceConfig) {
     cfg.service(
         web::resource(HEALTH_PATH)
+            // actix decodes a path before it matches, so `/%68ealthz` would match
+            // too. axum does not decode it. A prefix can stand before the path.
+            .guard(guard::fn_guard(|ctx| {
+                ctx.head().uri.path().ends_with(HEALTH_PATH)
+            }))
             .route(web::get().to(healthz))
             // axum answers HEAD on each GET route. actix does not.
             .route(web::head().to(healthz)),
