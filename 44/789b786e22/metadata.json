@@ -1,0 +1,50 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "44789b786e22",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-898-a-cut-after-the-last-data-chunk-fails-a",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-gemini/tests/cut_body_wire.rs",
+    "crates/paigasus-helikon-providers-openai/src/backend/chat.rs",
+    "crates/paigasus-helikon-providers-openai/tests/cut_body_wire.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/44/789b786e22/0/metadata.json",
+      "transcript": "/44/789b786e22/0/full.jsonl",
+      "compact_transcript": "/44/789b786e22/0/transcript.jsonl",
+      "content_hash": "/44/789b786e22/0/content_hash.txt",
+      "prompt": "/44/789b786e22/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 10920,
+    "cache_read_tokens": 676497,
+    "output_tokens": 4413,
+    "api_call_count": 4,
+    "subagent_tokens": {
+      "input_tokens": 20,
+      "cache_creation_tokens": 235081,
+      "cache_read_tokens": 901122,
+      "output_tokens": 9859,
+      "api_call_count": 10
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 51,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 18,
+      "credentialed_uri": 0,
+      "entropy": 33,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
