@@ -250,7 +250,7 @@ async fn connection<Ctx: Send + Sync + 'static>(
                         send_frames(
                             &mut sink,
                             &mut budget,
-                            vec![event::run_error("INTERNAL_ERROR", &e.to_string())],
+                            vec![event::server_error(&e)],
                         )
                         .await;
                         continue;
@@ -266,7 +266,7 @@ async fn connection<Ctx: Send + Sync + 'static>(
                         send_frames(
                             &mut sink,
                             &mut budget,
-                            vec![event::run_error("INTERNAL_ERROR", &e.to_string())],
+                            vec![event::server_error(&e)],
                         )
                         .await;
                         continue;
@@ -684,7 +684,7 @@ mod tests {
 
         let kinds = tokio::time::timeout(Duration::from_secs(5), async {
             let mut kinds = Vec::new();
-            for _ in 0..4 {
+            for _ in 0..5 {
                 let Some(Ok(Message::Text(t))) = sock.next().await else {
                     break;
                 };
@@ -705,8 +705,9 @@ mod tests {
                 "TEXT_MESSAGE_START",
                 "TEXT_MESSAGE_CONTENT",
                 "TEXT_MESSAGE_END",
+                "RUN_ERROR",
             ],
-            "the span must close with no fabricated terminal event: {kinds:?}"
+            "the span must close and the run must end: {kinds:?}"
         );
 
         // No further frame was sent by the client, and the connection must not

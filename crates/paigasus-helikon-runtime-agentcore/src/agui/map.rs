@@ -97,6 +97,12 @@ use uuid::Uuid;
 
 use crate::agui::types::event;
 
+/// The text of `RUN_ERROR` for a failed run. The detail goes to the log.
+const PUBLIC_RUN_FAILED: &str = "the run failed";
+
+/// The text of `RUN_ERROR` for a run whose stream had no terminal event.
+const PUBLIC_RUN_NO_TERMINAL: &str = "the run ended before producing a terminal event";
+
 /// Which text-like pair is currently open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpenText {
@@ -198,6 +204,8 @@ pub(crate) struct EventMapper {
     awaiting_name: HashSet<String>,
     /// Whether a `STEP_STARTED` is currently unmatched.
     step_open: bool,
+    /// Whether the run already ended with `RUN_FINISHED` or `RUN_ERROR`.
+    ended: bool,
     /// The number of `HandoffItem`s that the run has seen.
     handoffs_seen: u32,
     /// Held unnamed args chunks per provider id: `(provider id, chunks)`. The next
@@ -238,6 +246,7 @@ impl EventMapper {
             completed_calls: HashSet::new(),
             awaiting_name: HashSet::new(),
             step_open: false,
+            ended: false,
             handoffs_seen: 0,
             held_chunks: Vec::new(),
         }
@@ -470,6 +479,7 @@ impl EventMapper {
             }
             AgentEvent::RunCompleted { .. } => {
                 self.close_all(&mut out);
+                self.ended = true;
                 self.streamed_text = false;
                 out.push(event::run_finished(&self.thread_id, &self.run_id));
             }
@@ -481,6 +491,7 @@ impl EventMapper {
             // the reason and usage.
             AgentEvent::RunStopped { .. } => {
                 self.close_all(&mut out);
+                self.ended = true;
                 self.streamed_text = false;
                 out.push(self.custom("helikon.run_stopped", ev));
                 out.push(event::run_cancelled(&self.thread_id, &self.run_id));
@@ -488,7 +499,17 @@ impl EventMapper {
             AgentEvent::RunFailed { error } => {
                 self.close_all(&mut out);
                 self.streamed_text = false;
-                out.push(event::run_error("AGENT_ERROR", error));
+                self.ended = true;
+                // The text can name internal hosts or hold a vendor's answer, so the
+                // client gets a fixed text.
+                tracing::error!(
+                    target: "paigasus::runtime_agentcore::agui",
+                    thread_id = ?self.thread_id,
+                    run_id = ?self.run_id,
+                    ?error,
+                    "the run failed"
+                );
+                out.push(event::run_error("AGENT_ERROR", PUBLIC_RUN_FAILED));
             }
             // The usage of one model call is for the caller of `RunResult`. AG-UI has no
             // frame for it, and the run-end CUSTOM frames already carry the total usage.
@@ -500,8 +521,9 @@ impl EventMapper {
         out
     }
 
-    /// Close any pairs still open. Only needed when a stream ends without a terminal
-    /// event; the terminal arms already close every open pair themselves.
+    /// End a run whose stream had no terminal event: close each open pair and emit
+    /// `RUN_ERROR`, because AG-UI 1.0 demands a terminal event. A no-op after a terminal
+    /// event.
     // Called by both the AG-UI SSE endpoint (SMA-461 Task 6) and the AG-UI WebSocket
     // endpoint (SMA-461 Task 7) once their channel from the underlying `Agent` stream
     // closes, in case that stream ended without a terminal event (e.g. a misbehaving
@@ -509,6 +531,16 @@ impl EventMapper {
     pub(crate) fn finish(&mut self) -> Vec<Value> {
         let mut out = Vec::new();
         self.close_all(&mut out);
+        if !self.ended {
+            self.ended = true;
+            tracing::warn!(
+                target: "paigasus::runtime_agentcore::agui",
+                thread_id = ?self.thread_id,
+                run_id = ?self.run_id,
+                "the event stream of the agent ended with no terminal event"
+            );
+            out.push(event::run_error("AGENT_ERROR", PUBLIC_RUN_NO_TERMINAL));
+        }
         out
     }
 
@@ -837,7 +869,10 @@ mod tests {
                 out.push(f["type"].as_str().unwrap().to_owned());
             }
         }
-        for f in m.finish() {
+        // Not `finish`: most of these sequences are a part of a run with no terminal.
+        let mut rest = Vec::new();
+        m.close_all(&mut rest);
+        for f in rest {
             out.push(f["type"].as_str().unwrap().to_owned());
         }
         out
@@ -851,7 +886,8 @@ mod tests {
         for e in events {
             out.extend(m.push(e));
         }
-        out.extend(m.finish());
+        // Not `finish`: most of these sequences are a part of a run with no terminal.
+        m.close_all(&mut out);
         out
     }
 
@@ -3086,6 +3122,32 @@ mod tests {
             .filter(|name| *name != "cancelled")
             .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(constructors.into_iter().collect::<Vec<_>>(), all);
+    }
+
+    /// `finish` ends a run one time, and only if the run did not end by itself.
+    #[test]
+    fn finish_gives_a_terminal_event_only_when_one_is_missing() {
+        let mut m = mapper();
+        m.push(&AgentEvent::TokenDelta {
+            text: "x".to_owned(),
+        });
+        assert_eq!(kinds_of(&m.finish()), ["TEXT_MESSAGE_END", "RUN_ERROR"]);
+        assert!(m.finish().is_empty());
+
+        for terminal in [
+            completed(),
+            AgentEvent::RunStopped {
+                reason: "host".to_owned(),
+                usage: TokenUsage::default(),
+            },
+            AgentEvent::RunFailed {
+                error: "boom".to_owned(),
+            },
+        ] {
+            let mut m = mapper();
+            m.push(&terminal);
+            assert!(m.finish().is_empty(), "{terminal:?}");
+        }
     }
 
     /// A stopped run is not a success (AG-UI 1.0, "Cancelled runs").

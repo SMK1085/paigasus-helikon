@@ -112,6 +112,55 @@ async fn run(messages: Value) -> (StatusCode, String, Vec<Vec<Item>>, usize) {
     )
 }
 
+/// Fails with a text that an outside client must not see.
+struct FailingModel;
+
+#[async_trait]
+impl Model for FailingModel {
+    async fn invoke(
+        &self,
+        _request: ModelRequest,
+        _cancel: CancellationToken,
+    ) -> Result<BoxStream<'static, Result<ModelEvent, ModelError>>, ModelError> {
+        Err(ModelError::Other(anyhow::anyhow!(
+            "POST https://llm.internal.example/v1: connection refused"
+        )))
+    }
+
+    fn capabilities(&self) -> ModelCapabilities {
+        ModelCapabilities::default()
+    }
+}
+
+#[tokio::test]
+async fn a_failed_run_does_not_tell_the_client_the_internal_error() {
+    let agent = LlmAgent::builder::<()>()
+        .name("clerk")
+        .shared_model(Arc::new(FailingModel))
+        .build();
+    let app = AgentCoreServer::<()>::builder()
+        .agent(Arc::new(agent))
+        .with_default_context()
+        .build()
+        .unwrap()
+        .agui_route("/ag-ui")
+        .router();
+    let body = json!({
+        "threadId": "t1", "runId": "r1",
+        "messages": [{"id": "1", "role": "user", "content": "hi"}],
+    });
+    let request = Request::post("/ag-ui")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(body.contains(r#""type":"RUN_ERROR""#), "{body}");
+    assert!(!body.contains("internal.example"), "{body}");
+}
+
 /// A client could put a call that nobody approved into the history. The server must
 /// give it a result text, and never run it.
 #[tokio::test]

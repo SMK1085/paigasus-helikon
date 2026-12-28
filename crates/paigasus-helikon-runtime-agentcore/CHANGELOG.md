@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** the AG-UI server speaks AG-UI 1.0. `AgentCoreServer::agui_route` serves it outside AgentCore, on a path of choice and with an `AuthLayer`.
+
 ### Fixed
 
 - **Breaking:** each SSE frame of the A2A methods `message/stream` and `tasks/resubscribe` is now a JSON-RPC 2.0 response, as A2A 0.3 requires. Before, a frame was the bare event.
@@ -14,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Upgrade notes
 
 - A client that reads the bare event must now read the `result` member of each frame. The `id` member is the id of the request that opened the stream. A client that uses an A2A SDK needs no change. The stored event log and the non-stream answers do not change.
+- `REASONING_*` events replace the `THINKING_*` events. A client that reads `THINKING_*` must read `REASONING_*`.
+- `/invocations` in the AG-UI mode answers a refused request with HTTP `400` or `422`, a JSON body `{"error": "..."}` and no event stream. Before, it sent a `RUN_ERROR` event. `/ws` continues to send `RUN_ERROR`.
+- A value in `tools`, `state`, `forwardedProps` or `resume` is refused. Before, the server ignored it.
+- A request with no message that the agent can answer is refused. So is a tool result with no call before it, and a repeated tool call id.
+- `RUN_ERROR` of a failed run has a fixed text. The cause is in the log.
+- A run that the host stops has the outcome `cancelled` in `RUN_FINISHED`. A run whose stream has no terminal event ends with `RUN_ERROR`.
 
 ## [0.6.16](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-agentcore-v0.6.15...paigasus-helikon-runtime-agentcore-v0.6.16) - 2026-12-26
 

@@ -12,7 +12,7 @@
 //! | `parentRunId` | Comes back in `RUN_STARTED` |
 //! | `protocolVersion` | A version that is not 1.x gives a warning in the log |
 //! | `messages` | The conversation. Necessary |
-//! | `context` | Reaches the model as a user message before the conversation |
+//! | `context` | Reaches the model as a user message, after the leading system messages |
 //! | `tools`, `state`, `forwardedProps`, `resume` | An empty value is accepted. A value is refused |
 //! | An unknown field | Ignored with a warning in the log, as AG-UI 1.0 demands |
 //!
@@ -264,7 +264,12 @@ impl RunAgentInput {
             })
             .collect();
         if !context.is_empty() {
-            items.insert(0, Item::UserMessage { content: context });
+            // After the system messages, so that they stay the start of the prompt.
+            let at = items
+                .iter()
+                .take_while(|i| matches!(i, Item::System { .. }))
+                .count();
+            items.insert(at, Item::UserMessage { content: context });
         }
 
         let mut input = AgentInput::new();
@@ -380,11 +385,7 @@ fn convert_messages(
                     .tool_call_id
                     .ok_or_else(|| Refusal::malformed(format!("`{at}.toolCallId` is missing")))?;
                 let result = match calls.get_mut(&call_id) {
-                    Some(result) => result.take().ok_or_else(|| {
-                        Refusal::unsupported(format!(
-                            "`{at}` is a second result for the tool call {call_id:?}"
-                        ))
-                    })?,
+                    Some(result) => result.take(),
                     None => {
                         return Err(Refusal::unsupported(format!(
                             "`{at}` is a result for the tool call {call_id:?}, and no \
@@ -399,7 +400,16 @@ fn convert_messages(
                         text: format!("Error: {error}"),
                     });
                 }
-                items[result] = Item::ToolResult { call_id, content };
+                match result {
+                    Some(result) => items[result] = Item::ToolResult { call_id, content },
+                    // Parallel branches can use one provider id, so this server itself
+                    // can send two results for one call.
+                    None => tracing::warn!(
+                        target: "paigasus::runtime_agentcore::agui",
+                        ?call_id,
+                        "ignored a second result for a tool call in the history"
+                    ),
+                }
             }
             // Material for the display of the client. The server sends no
             // `REASONING_ENCRYPTED_VALUE`, so a reasoning message holds nothing that a
@@ -548,6 +558,7 @@ fn warn_skipped(at: &str, what: &str) {
 /// Frames are `serde_json::Value` because they flow straight into the frame budget,
 /// which works on `Value`; a typed enum would be converted right back.
 pub(crate) mod event {
+    use paigasus_helikon_runtime_axum::ServerError;
     use serde_json::{json, Value};
 
     /// `RUN_STARTED`, with the protocol version that this server speaks.
@@ -591,6 +602,24 @@ pub(crate) mod event {
     // connection. The SSE endpoint answers a refused request with an HTTP error.
     pub(crate) fn run_error(code: &str, message: &str) -> Value {
         json!({"type": "RUN_ERROR", "code": code, "message": message})
+    }
+
+    /// `RUN_ERROR` for a run that did not start because of a [`ServerError`]. The detail
+    /// of a fault of the server goes only to the log.
+    pub(crate) fn server_error(error: &ServerError) -> Value {
+        match error {
+            ServerError::BadRequest(_)
+            | ServerError::Unauthorized(_)
+            | ServerError::UnknownAgent(_) => run_error("INTERNAL_ERROR", &error.to_string()),
+            _ => {
+                tracing::error!(
+                    target: "paigasus::runtime_agentcore::agui",
+                    %error,
+                    "a run did not start"
+                );
+                run_error("INTERNAL_ERROR", "internal error")
+            }
+        }
     }
 
     /// `STEP_STARTED`.
@@ -872,6 +901,22 @@ mod tests {
         }
     }
 
+    /// Only the client's own mistakes come back in detail.
+    #[test]
+    fn a_server_error_is_public_only_when_it_describes_the_request() {
+        use paigasus_helikon_runtime_axum::ServerError;
+        let secret = || "db.internal.example refused".to_owned();
+        for error in [
+            ServerError::Internal(secret()),
+            ServerError::RunStart(secret()),
+            ServerError::Unavailable(secret()),
+        ] {
+            assert_eq!(event::server_error(&error)["message"], "internal error");
+        }
+        let frame = event::server_error(&ServerError::BadRequest("no tenant".to_owned()));
+        assert_eq!(frame["message"], "bad request: no tenant");
+    }
+
     #[test]
     fn a_repeated_field_is_malformed() {
         let body = br#"{"threadId":"a","threadId":"b","runId":"r","messages":[]}"#;
@@ -1094,6 +1139,44 @@ mod tests {
         );
     }
 
+    /// Parallel branches can use one provider id, so the server itself can send two
+    /// results for one call. The client then has both in its history.
+    #[test]
+    fn the_first_result_of_a_call_stays() {
+        let messages = items(json!([
+            {"id": "1", "role": "assistant", "toolCalls": [call("c1", "{}")]},
+            {"id": "2", "role": "tool", "toolCallId": "c1", "content": "first"},
+            {"id": "3", "role": "tool", "toolCallId": "c1", "content": "second"},
+        ]));
+        assert_items(
+            &messages,
+            &[
+                call_item("c1", json!({})),
+                result_item("c1", vec![text("first")]),
+            ],
+        );
+    }
+
+    #[test]
+    fn context_comes_after_the_system_messages_of_the_client() {
+        let mut body = with_field(
+            "messages",
+            json!([
+                {"id": "1", "role": "system", "content": "be nice"},
+                {"id": "2", "role": "developer", "content": "be short"},
+                {"id": "3", "role": "user", "content": "hi"},
+            ]),
+        );
+        body["context"] = json!([{"description": "page", "value": "/"}]);
+        let messages = parse(Rules::Protocol, body).unwrap().input.messages;
+        let system: Vec<bool> = messages
+            .iter()
+            .map(|i| matches!(i, Item::System { .. }))
+            .collect();
+        assert_eq!(system, [true, true, false, false]);
+        assert!(format!("{:?}", messages[2]).contains("Context from the application"));
+    }
+
     #[test]
     fn a_history_with_ambiguous_calls_is_refused() {
         let round =
@@ -1103,7 +1186,6 @@ mod tests {
         for messages in [
             json!([result("1")]),
             json!([result("1"), round("2")]),
-            json!([round("1"), result("2"), result("3")]),
             json!([round("1"), result("2"), round("3")]),
         ] {
             let refusal = refusal("messages", messages);

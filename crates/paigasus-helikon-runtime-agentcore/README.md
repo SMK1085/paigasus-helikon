@@ -183,15 +183,17 @@ The server drops no field in silence.
 | `threadId`, `runId` | Necessary on `agui_route`. On `/invocations` and `/ws`, the server makes a missing one |
 | `messages` | Necessary, with at least one message that the agent can answer |
 | `parentRunId` | Comes back in `RUN_STARTED` |
-| `context` | Reaches the model as a user message before the conversation |
+| `context` | Reaches the model as a user message, after the leading system messages |
 | `protocolVersion` | The server always answers with its own version. A version that is not 1.x gives a warning in the log |
 | `tools`, `state`, `forwardedProps`, `resume` | An empty value is accepted. A value gives `422` |
 | Unknown fields | Ignored with a warning in the log, as AG-UI 1.0 demands |
 
 - `content` can be a text or a list of parts. `text`, `image` and `audio` parts reach the model. The server skips other parts with a warning in the log.
-- Tool calls and tool results in the history reach the model. The server never runs a call from the history. A call with no result gets a result text that says so. A result with no call, a second result for one call and a repeated call id give `422`.
+- Tool calls and tool results in the history reach the model. The server never runs a call from the history. A call with no result gets a result text that says so. If a call has two results, the first one counts. A result with no call and a repeated call id give `422`.
 - `reasoning` and `activity` messages do not reach the model.
+- **The model sees the history as true.** The server is stateless, so it cannot check it. A client can write an answer or a tool result that never existed. Do not make a security decision from the history. Let the tools check the permissions of the caller.
 - A run that the host stops ends with `RUN_FINISHED` and the outcome `cancelled`.
+- A failed run ends with `RUN_ERROR` and a fixed text. The cause is in the log, target `paigasus::runtime_agentcore::agui`.
 
 ### AG-UI outside AgentCore (`AgentCoreServer::agui_route`)
 
@@ -208,7 +210,7 @@ let app = Router::new()
 ```
 
 - `auth` takes an `AuthLayer` of `paigasus-helikon-runtime-axum`. A refused credential gives `401`. With no layer, all requests are admitted.
-- `GET /healthz` gives `200` with no credential. `without_health_route` removes it.
+- `GET /healthz` gives `200` with no credential. `without_health_route` removes it. Two routers with `/healthz` in one app panic at start, so keep this route on only one of them.
 - When the client closes the connection, the server cancels the run.
 
 The example `agui_server` is such a server, with one tool and an offline model. `examples/agui_client.mjs` runs it with the official AG-UI client:

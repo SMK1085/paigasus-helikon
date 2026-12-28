@@ -43,8 +43,8 @@
 //! synthesizing one on cancellation or timeout — but an [`Agent`](paigasus_helikon_core::Agent)
 //! whose stream simply ends with neither a terminal event nor a cancellation in flight
 //! defeats even that. This handler calls [`EventMapper::finish`] once the channel from
-//! the detached driver closes, so a text/tool-call/step span left open by such a stream
-//! is still closed on the wire rather than left dangling.
+//! the detached driver closes: it closes each open text, tool-call and step span, and it
+//! ends the stream with `RUN_ERROR`.
 //!
 //! # Disconnect
 //!
@@ -500,10 +500,10 @@ mod tests {
     /// Regression: an agent whose stream ends with no terminal event at all (neither a
     /// real `RunCompleted`/`RunFailed` nor a cancellation/timeout for `TokioRunner` to
     /// synthesize one from) must still leave the wire well-formed — `EventMapper`'s
-    /// still-open tool-call span is closed via `EventMapper::finish`, not left
-    /// dangling.
+    /// still-open tool-call span is closed via `EventMapper::finish`, and the stream
+    /// ends with `RUN_ERROR`. AG-UI 1.0 demands a terminal event.
     #[tokio::test]
-    async fn a_stream_that_ends_without_a_terminal_event_still_closes_open_spans() {
+    async fn a_stream_that_ends_without_a_terminal_event_closes_its_spans_and_gives_run_error() {
         struct TrailsOffAgent;
 
         #[async_trait]
@@ -554,9 +554,8 @@ mod tests {
             body.contains(r#""type":"TOOL_CALL_END""#),
             "the dangling tool-call span must still be closed: {body}"
         );
-        assert!(
-            !body.contains(r#""type":"RUN_FINISHED""#) && !body.contains(r#""type":"RUN_ERROR""#),
-            "no terminal was ever observed, so none may be fabricated: {body}"
-        );
+        let last = body.trim_end().lines().last().unwrap();
+        assert!(last.contains(r#""type":"RUN_ERROR""#), "{body}");
+        assert_eq!(body.matches("RUN_ERROR").count(), 1, "{body}");
     }
 }
