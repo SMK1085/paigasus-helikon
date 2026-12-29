@@ -83,9 +83,9 @@ All approaches walk the source chain of a `DispatchFailure` and look for
 - **C. B plus `CredentialsNotLoaded`.** A short IMDS outage at the start of an EC2
   instance becomes a hard failure (fact 7).
 
-**Sven chose B on 2026-12-29.** He chose it before the challenge found the second
-group of fact 3. Gate 1 asks him to confirm it. A narrower rule needs a match on
-the error text, because the inner error is only a string.
+**Sven chose B on 2026-12-29.** He confirmed it at Gate 1, after the challenge
+found the second group of fact 3. A narrower rule needs a match on the error text,
+because the inner error is only a string.
 
 ## Design
 
