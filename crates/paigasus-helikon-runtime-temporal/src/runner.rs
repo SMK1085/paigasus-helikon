@@ -33,6 +33,7 @@
 //! session read failure is a hard error (the run cannot faithfully resume from
 //! an unreadable session); session writes are best-effort.
 
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -48,9 +49,14 @@ use temporalio_client::{
     WorkflowGetResultOptions, WorkflowHandle, WorkflowQueryOptions, WorkflowStartOptions,
 };
 use temporalio_common::HasWorkflowDefinition;
+use tokio::sync::mpsc;
+use tracing::Instrument as _;
 
 use crate::error::outcome_to_run_result;
-use crate::live::{await_run, classify, QueryFailure, WorkflowRun};
+use crate::live::{
+    await_run, classify, drive, guarded_stream, LivePoll, LiveTail, QueryFailure, StreamedRun,
+    WorkflowRun,
+};
 use crate::payloads::{
     DriverConfig, DurableRunOutcome, LiveEventsPage, LiveEventsQuery, WorkflowInput,
 };
@@ -100,6 +106,15 @@ impl WorkflowRun for SdkRun {
     }
 }
 
+/// What a run has after the steps before the workflow start.
+struct PreparedRun {
+    input: WorkflowInput,
+    timeout: Option<Duration>,
+    cancel: CancellationToken,
+    session: Arc<dyn Session>,
+    recorder: Arc<Mutex<SessionRecorder>>,
+}
+
 /// Configuration for a [`TemporalRunner`].
 ///
 /// `#[non_exhaustive]`: construct via [`TemporalRunnerConfig::new`] and the
@@ -129,6 +144,8 @@ pub struct TemporalRunnerConfig {
     /// Optional request-scoped seed forwarded to the worker's seeded ctx
     /// factory. Private: set via [`Self::with_ctx_seed`]. Default `None`.
     ctx_seed: Option<serde_json::Value>,
+    /// The poll limits of live events. `None` turns live delivery off.
+    live_poll: Option<LivePoll>,
 }
 
 impl TemporalRunnerConfig {
@@ -140,6 +157,7 @@ impl TemporalRunnerConfig {
             workflow_id: None,
             execution_timeout_margin: Duration::from_secs(60),
             ctx_seed: None,
+            live_poll: Some(LivePoll::default()),
         }
     }
 
@@ -148,6 +166,27 @@ impl TemporalRunnerConfig {
     /// Temporal history — keep it small and secret-free.
     pub fn with_ctx_seed(mut self, seed: serde_json::Value) -> Self {
         self.ctx_seed = Some(seed);
+        self
+    }
+
+    /// Set the limits of the interval between two polls for live events.
+    ///
+    /// [`Runner::run_streamed`] polls the workflow for new events. The interval
+    /// starts at `min`. It grows to `max` while no new events arrive. The
+    /// defaults are 250 ms and 2 s. `min` is at least 50 ms. `max` is at least
+    /// `min`. This method also turns live events on again after
+    /// [`Self::without_live_events`].
+    pub fn with_live_poll_interval(mut self, min: Duration, max: Duration) -> Self {
+        self.live_poll = Some(LivePoll::new(min, max));
+        self
+    }
+
+    /// Turn live events off.
+    ///
+    /// [`Runner::run_streamed`] then returns the stream only after the end of
+    /// the run and the session write.
+    pub fn without_live_events(mut self) -> Self {
+        self.live_poll = None;
         self
     }
 }
@@ -187,12 +226,13 @@ impl TemporalRunner {
         await_run(&run, &cancel, None).await
     }
 
-    /// Start the durable workflow of one run.
-    async fn start(
+    /// Start the durable workflow of one run. The future owns all that it
+    /// needs, so a spawned task can await it.
+    fn start(
         &self,
         input: WorkflowInput,
         timeout: Option<Duration>,
-    ) -> Result<SdkRun, RunError> {
+    ) -> impl Future<Output = Result<SdkRun, RunError>> + Send + 'static {
         // Workflow id is minted client-side (never inside the workflow, which
         // must stay deterministic).
         let workflow_id = self
@@ -207,30 +247,27 @@ impl TemporalRunner {
             .maybe_execution_timeout(execution_timeout)
             .build();
 
-        let handle = self
-            .client
-            .start_workflow(DurableAgentWorkflow::run, input, start_opts)
-            .await
-            .map_err(|e| {
-                RunError::Other(anyhow::anyhow!("failed to start temporal workflow: {e}"))
-            })?;
-        Ok(SdkRun { handle })
+        let client = self.client.clone();
+        async move {
+            let handle = client
+                .start_workflow(DurableAgentWorkflow::run, input, start_opts)
+                .await
+                .map_err(|e| {
+                    RunError::Other(anyhow::anyhow!("failed to start temporal workflow: {e}"))
+                })?;
+            Ok(SdkRun { handle })
+        }
     }
 
-    /// Shared run path for both [`Runner::run`] and [`Runner::run_streamed`].
-    ///
-    /// Returns the run's events plus its mapped terminal result. The outer
-    /// `Err` is reserved for a session **read** failure (load fails before the
-    /// run starts); every other exit — including workflow start/await
-    /// infrastructure failures — finalizes the session recorder and reports its
-    /// outcome as the inner `Result`.
-    async fn run_inner<Ctx>(
+    /// The steps of a run before the workflow start. An `Err` is a deferred
+    /// resume or a session read failure.
+    async fn prepare<Ctx>(
         &self,
         agent: &(dyn Agent<Ctx> + '_),
         ctx: RunContext<Ctx>,
         input: AgentInput,
         config: RunConfig,
-    ) -> Result<(Vec<AgentEvent>, Result<RunResult, RunError>), RunError>
+    ) -> Result<PreparedRun, RunError>
     where
         Ctx: Send + Sync + 'static,
     {
@@ -262,7 +299,7 @@ impl TemporalRunner {
         // Session read failure is a hard error (mirrors `TokioRunner`).
         let (merged, recorder) = load_and_record(&session, agent.name(), input).await?;
 
-        let workflow_input = WorkflowInput {
+        let input = WorkflowInput {
             agent_name: agent.name().to_owned(),
             conversation: merged.messages,
             config: DriverConfig {
@@ -273,7 +310,41 @@ impl TemporalRunner {
             ctx_seed: self.config.ctx_seed.clone(),
         };
 
-        match self.run_workflow(workflow_input, timeout, cancel).await {
+        Ok(PreparedRun {
+            input,
+            timeout,
+            cancel,
+            session,
+            recorder,
+        })
+    }
+
+    /// The buffered run path of [`Runner::run`] and of
+    /// [`Runner::run_streamed`] without live events.
+    ///
+    /// Returns the run's events plus its mapped terminal result. The outer
+    /// `Err` is reserved for a failure before the run starts; every other exit
+    /// — including workflow start/await infrastructure failures — finalizes the
+    /// session recorder and reports its outcome as the inner `Result`.
+    async fn run_inner<Ctx>(
+        &self,
+        agent: &(dyn Agent<Ctx> + '_),
+        ctx: RunContext<Ctx>,
+        input: AgentInput,
+        config: RunConfig,
+    ) -> Result<(Vec<AgentEvent>, Result<RunResult, RunError>), RunError>
+    where
+        Ctx: Send + Sync + 'static,
+    {
+        let PreparedRun {
+            input,
+            timeout,
+            cancel,
+            session,
+            recorder,
+        } = self.prepare(agent, ctx, input, config).await?;
+
+        match self.run_workflow(input, timeout, cancel).await {
             Ok(outcome) => {
                 record_and_finalize(&session, &recorder, &outcome.events).await;
                 let events = outcome.events.clone();
@@ -305,12 +376,8 @@ where
         result
     }
 
-    /// **Buffered, not live.** The durable workflow runs to completion first;
-    /// the returned stream then replays the already-recorded
-    /// [`AgentEvent`]s as an immediate, finite stream. Because persistence
-    /// happened *before* the stream exists (a strictly stronger guarantee than
-    /// the trait's warning), dropping the stream early loses nothing. Live
-    /// token streaming across the workflow boundary is future work.
+    /// Delivers events while the run is in progress, unless the configuration
+    /// turns live events off (see [`TemporalRunnerConfig::without_live_events`]).
     ///
     /// On a failed run a terminal `RunFailed` event is present whenever the
     /// durable log did not already end in a terminal. An agent failure is also
@@ -329,8 +396,37 @@ where
         input: AgentInput,
         config: RunConfig,
     ) -> Result<RunResultStreaming, RunError> {
-        let (events, result) = self.run_inner(agent, ctx, input, config).await?;
-        Ok(into_streaming(events, result))
+        let Some(poll) = self.config.live_poll else {
+            let (events, result) = self.run_inner(agent, ctx, input, config).await?;
+            return Ok(into_streaming(events, result));
+        };
+
+        let PreparedRun {
+            input,
+            timeout,
+            cancel,
+            session,
+            recorder,
+        } = self.prepare(agent, ctx, input, config).await?;
+        let failure = FailureSlot::new();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let run = StreamedRun {
+            session,
+            recorder,
+            cancel,
+            failure: failure.clone(),
+            tail: LiveTail {
+                poll,
+                tx,
+                sent: Vec::new(),
+            },
+        };
+        let task = drive(self.start(input, timeout), run);
+        tokio::spawn(task.instrument(tracing::Span::current()));
+        Ok(RunResultStreaming::with_failure(
+            guarded_stream(rx),
+            failure,
+        ))
     }
 }
 
@@ -602,6 +698,38 @@ mod tests {
     #[test]
     fn ctx_seed_defaults_none() {
         assert_eq!(TemporalRunnerConfig::new("q").ctx_seed, None);
+    }
+
+    fn poll(min_ms: u64, max_ms: u64) -> Option<LivePoll> {
+        Some(LivePoll {
+            min: Duration::from_millis(min_ms),
+            max: Duration::from_millis(max_ms),
+        })
+    }
+
+    fn with_poll(min_ms: u64, max_ms: u64) -> TemporalRunnerConfig {
+        TemporalRunnerConfig::new("q")
+            .with_live_poll_interval(Duration::from_millis(min_ms), Duration::from_millis(max_ms))
+    }
+
+    #[test]
+    fn live_events_are_on_by_default() {
+        assert_eq!(TemporalRunnerConfig::new("q").live_poll, poll(250, 2000));
+    }
+
+    #[test]
+    fn the_poll_interval_is_stored_with_its_limits() {
+        assert_eq!(with_poll(100, 500).live_poll, poll(100, 500));
+        assert_eq!(with_poll(1, 500).live_poll, poll(50, 500));
+        assert_eq!(with_poll(1000, 500).live_poll, poll(1000, 1000));
+    }
+
+    #[test]
+    fn live_events_can_go_off_and_on_again() {
+        let off = TemporalRunnerConfig::new("q").without_live_events();
+        assert_eq!(off.live_poll, None);
+        let on = off.with_live_poll_interval(Duration::from_millis(100), Duration::from_secs(1));
+        assert_eq!(on.live_poll, poll(100, 1000));
     }
 
     /// A cancelled run's synthesized terminal must carry the *canonical*

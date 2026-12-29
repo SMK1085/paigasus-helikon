@@ -6,9 +6,6 @@
 //! [`drive`] is the task of a streamed run. It sends the events to the channel
 //! that [`guarded_stream`] reads.
 
-// Only the streamed run uses `drive`. `run_streamed` does not do that yet.
-#![allow(dead_code)]
-
 use std::convert::Infallible;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
