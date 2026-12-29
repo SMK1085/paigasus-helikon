@@ -1,0 +1,33 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "1cb420297886",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-949-bedrock-identity-errors-that-cannot-recover",
+  "checkpoints_count": 8,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-bedrock/src/credential_refresh.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/1c/b420297886/0/metadata.json",
+      "transcript": "/1c/b420297886/0/full.jsonl",
+      "compact_transcript": "/1c/b420297886/0/transcript.jsonl",
+      "content_hash": "/1c/b420297886/0/content_hash.txt",
+      "prompt": "/1c/b420297886/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 37,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 9,
+      "credentialed_uri": 0,
+      "entropy": 28,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
