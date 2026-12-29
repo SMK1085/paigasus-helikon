@@ -1,6 +1,6 @@
 # SMA-981: reasoning effort and current models for the OpenAI provider
 
-Status: approach approved by Sven on 2026-12-29. Spec approval is pending. Linear: SMA-981.
+Status: approved by Sven on 2026-12-29. Linear: SMA-981.
 Crate: `paigasus-helikon-providers-openai`.
 
 ## 1. Intent
