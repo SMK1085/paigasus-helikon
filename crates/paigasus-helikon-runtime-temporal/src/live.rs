@@ -1,21 +1,31 @@
-//! The wait of the client for a workflow run.
+//! The client side of one workflow run.
 //!
 //! [`await_run`] waits for the result, sends the cancel request of the caller
 //! and, with a [`LiveTail`], polls the workflow for new events.
+//!
+//! [`drive`] is the task of a streamed run. It sends the events to the channel
+//! that [`guarded_stream`] reads.
 
-// Only the streamed run builds a `LiveTail`. It does not do that yet.
+// Only the streamed run uses `drive`. `run_streamed` does not do that yet.
 #![allow(dead_code)]
 
 use std::convert::Infallible;
+use std::future::Future;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use paigasus_helikon_core::{AgentEvent, CancellationToken, RunError};
+use futures_util::stream::{self, BoxStream, StreamExt as _};
+use paigasus_helikon_core::{
+    AgentEvent, CancellationToken, FailureSlot, RunError, Session, SessionRecorder,
+};
 use temporalio_client::errors::WorkflowQueryError;
 use temporalio_client::tonic::Code;
 use tokio::sync::mpsc;
 
+use crate::error::outcome_to_run_result;
 use crate::payloads::{DurableRunOutcome, LiveEventsPage};
+use crate::runner::{finalize, record_and_finalize, seal_events};
 
 /// The lowest permitted poll interval.
 const POLL_FLOOR: Duration = Duration::from_millis(50);
@@ -23,6 +33,8 @@ const POLL_FLOOR: Duration = Duration::from_millis(50);
 const CANCEL_RETRY: Duration = Duration::from_secs(1);
 /// The number of handler failures in sequence that stops the polls.
 const HANDLER_FAILURE_LIMIT: u32 = 3;
+/// The error of a stream whose task stopped with no terminal event.
+const TASK_ENDED: &str = "temporal run task ended before the run finished";
 
 /// The limits of the interval between two polls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,18 +237,122 @@ async fn poll_live<R: WorkflowRun + ?Sized>(run: &R, tail: &mut LiveTail) {
     }
 }
 
+/// What [`drive`] needs for one streamed run.
+pub(crate) struct StreamedRun {
+    pub(crate) session: Arc<dyn Session>,
+    pub(crate) recorder: Arc<Mutex<SessionRecorder>>,
+    pub(crate) cancel: CancellationToken,
+    pub(crate) failure: FailureSlot,
+    pub(crate) tail: LiveTail,
+}
+
+/// Start, wait, finalize, then send the rest.
+///
+/// The session gets only the events of the outcome, and it is written before the
+/// consumer can see the terminal event. A dropped stream does not stop the run.
+pub(crate) async fn drive<R, F>(start: F, run: StreamedRun)
+where
+    R: WorkflowRun,
+    F: Future<Output = Result<R, RunError>> + Send,
+{
+    let StreamedRun {
+        session,
+        recorder,
+        cancel,
+        failure,
+        mut tail,
+    } = run;
+
+    // The start does not race the cancel token. `await_run` sends the cancel
+    // request for a token that fired during the start.
+    let outcome = match start.await {
+        Ok(run) => await_run(&run, &cancel, Some(&mut tail)).await,
+        Err(error) => Err(error),
+    };
+
+    let (mut rest, result) = match outcome {
+        Ok(outcome) => {
+            record_and_finalize(&session, &recorder, &outcome.events).await;
+            let (rest, differs) = remaining(&tail.sent, outcome.events.clone());
+            if differs {
+                tracing::warn!(
+                    target: "paigasus::runtime_temporal::live",
+                    "the sent live events differ from the run outcome; the stream can have a gap or a duplicate"
+                );
+            }
+            (rest, outcome_to_run_result(outcome))
+        }
+        Err(error) => {
+            finalize(&session, &recorder).await;
+            (Vec::new(), Err(error))
+        }
+    };
+
+    seal_events(&mut rest, result, &failure);
+    for event in rest {
+        // The consumer can be gone. That is not an error.
+        if tail.tx.send(event).is_err() {
+            break;
+        }
+    }
+}
+
+/// The events to send after the outcome, and whether `sent` differs from the log.
+///
+/// A terminal event at the end of the log is always in the result.
+pub(crate) fn remaining(
+    sent: &[serde_json::Value],
+    mut events: Vec<AgentEvent>,
+) -> (Vec<AgentEvent>, bool) {
+    let terminal = events.last().is_some_and(AgentEvent::is_terminal);
+    let end = events.len() - usize::from(terminal);
+    let differs = sent.len() > end
+        || sent
+            .iter()
+            .zip(&events)
+            .any(|(sent, event)| serde_json::to_value(event).ok().as_ref() != Some(sent));
+    (events.split_off(sent.len().min(end)), differs)
+}
+
+/// Adds one `RunFailed` if the channel closes with no terminal event.
+pub(crate) fn guarded_stream(
+    rx: mpsc::UnboundedReceiver<AgentEvent>,
+) -> BoxStream<'static, AgentEvent> {
+    // The state is `None` after the added event. The flag is `true` after a
+    // terminal event.
+    stream::unfold(Some((rx, false)), |state| async move {
+        let (mut rx, ended) = state?;
+        match rx.recv().await {
+            Some(event) => {
+                let ended = ended || event.is_terminal();
+                Some((event, Some((rx, ended))))
+            }
+            None if ended => None,
+            None => {
+                let error = TASK_ENDED.to_owned();
+                Some((AgentEvent::RunFailed { error }, None))
+            }
+        }
+    })
+    .boxed()
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
-    use std::sync::Mutex;
 
-    use paigasus_helikon_core::TokenUsage;
+    use paigasus_helikon_core::{
+        AgentError, AgentInput, ContentPart, ConversationSnapshot, Item, MemorySession,
+        RunInterrupt, RunResult, RunResultStreaming, SequenceId, SessionError, SessionEvent,
+        TokenUsage,
+    };
     use temporalio_client::tonic::Status;
     use temporalio_common::data_converters::PayloadConversionError;
     use tokio::time::{sleep, Instant};
 
     use super::*;
-    use crate::payloads::RunStatusPayload;
+    use crate::error::ErrorKindPayload;
+    use crate::payloads::{FinalOutputPayload, RunStatusPayload};
 
     #[derive(Clone)]
     enum Reply {
@@ -261,6 +377,8 @@ mod tests {
         fallback: Reply,
         /// The time and the offset of each query.
         queries: Mutex<Vec<(u128, u64)>>,
+        /// The result of the run. Without it, the run is cancelled with no events.
+        outcome: Mutex<Option<Result<DurableRunOutcome, RunError>>>,
     }
 
     impl Fake {
@@ -275,7 +393,13 @@ mod tests {
                 replies: Mutex::default(),
                 fallback: Reply::Page(Vec::new(), false),
                 queries: Mutex::default(),
+                outcome: Mutex::default(),
             }
+        }
+
+        fn outcome(self, outcome: Result<DurableRunOutcome, RunError>) -> Self {
+            *self.outcome.lock().unwrap() = Some(outcome);
+            self
         }
 
         fn replies(self, replies: impl IntoIterator<Item = Reply>) -> Self {
@@ -311,11 +435,8 @@ mod tests {
             if !self.result_after.is_zero() {
                 sleep(self.result_after).await;
             }
-            Ok(DurableRunOutcome {
-                status: RunStatusPayload::Cancelled,
-                events: Vec::new(),
-                usage: TokenUsage::default(),
-            })
+            let scripted = self.outcome.lock().unwrap().take();
+            scripted.unwrap_or_else(|| outcome(RunStatusPayload::Cancelled, Vec::new()))
         }
 
         async fn cancel(&self) -> Result<(), String> {
@@ -349,6 +470,33 @@ mod tests {
                 Reply::Hang => std::future::pending().await,
             }
         }
+    }
+
+    /// `drive` takes the run by value, and a test reads the fake after it.
+    #[async_trait]
+    impl WorkflowRun for &Fake {
+        async fn result(&self) -> Result<DurableRunOutcome, RunError> {
+            (**self).result().await
+        }
+
+        async fn cancel(&self) -> Result<(), String> {
+            (**self).cancel().await
+        }
+
+        async fn live_events(&self, offset: u64) -> Result<LiveEventsPage, QueryFailure> {
+            (**self).live_events(offset).await
+        }
+    }
+
+    fn outcome(
+        status: RunStatusPayload,
+        events: Vec<AgentEvent>,
+    ) -> Result<DurableRunOutcome, RunError> {
+        Ok(DurableRunOutcome {
+            status,
+            events,
+            usage: TokenUsage::default(),
+        })
     }
 
     fn event(turn: u32) -> AgentEvent {
@@ -636,5 +784,377 @@ mod tests {
         // The query ends at 650. The next one starts 250 ms later.
         assert_eq!(run.query_times(), [250, 900]);
         assert_eq!(run.offsets(), [0, 1]);
+    }
+
+    // ---- the detached run task and its stream --------------------------------
+
+    fn completed() -> RunStatusPayload {
+        RunStatusPayload::Completed(FinalOutputPayload {
+            content: vec![ContentPart::Text {
+                text: "done".to_owned(),
+            }],
+            usage: TokenUsage::default(),
+        })
+    }
+
+    fn run_completed() -> AgentEvent {
+        AgentEvent::RunCompleted {
+            usage: TokenUsage::default(),
+        }
+    }
+
+    fn tool_call(call_id: &str) -> AgentEvent {
+        AgentEvent::ToolCallItem {
+            item: Item::ToolCall {
+                call_id: call_id.to_owned(),
+                name: "lookup".to_owned(),
+                args: serde_json::json!({}),
+            },
+        }
+    }
+
+    fn tool_output(call_id: &str) -> AgentEvent {
+        AgentEvent::ToolOutputItem {
+            item: Item::ToolResult {
+                call_id: call_id.to_owned(),
+                content: Vec::new(),
+            },
+        }
+    }
+
+    /// A full log of a completed run with two tool calls.
+    fn full_log() -> Vec<AgentEvent> {
+        vec![
+            tool_call("c1"),
+            tool_output("c1"),
+            tool_call("c2"),
+            tool_output("c2"),
+            run_completed(),
+        ]
+    }
+
+    fn polled(events: &[AgentEvent]) -> Reply {
+        Reply::Page(events.to_vec(), false)
+    }
+
+    fn json(events: &[AgentEvent]) -> Vec<serde_json::Value> {
+        events
+            .iter()
+            .map(|event| serde_json::to_value(event).unwrap())
+            .collect()
+    }
+
+    /// The kind and the call id of each session event.
+    async fn session_log(session: &dyn Session) -> Vec<String> {
+        session
+            .events(None)
+            .await
+            .unwrap()
+            .iter()
+            .map(|event| match event {
+                SessionEvent::UserMessage { .. } => "user".to_owned(),
+                SessionEvent::ToolCalled { call_id, .. } => format!("called {call_id}"),
+                SessionEvent::ToolReturned { call_id, .. } => format!("returned {call_id}"),
+                other => panic!("unexpected session event {other:?}"),
+            })
+            .collect()
+    }
+
+    const FULL_SESSION: [&str; 5] = [
+        "user",
+        "called c1",
+        "returned c1",
+        "called c2",
+        "returned c2",
+    ];
+
+    fn streamed(session: Arc<dyn Session>) -> (StreamedRun, mpsc::UnboundedReceiver<AgentEvent>) {
+        let mut recorder = SessionRecorder::new("a");
+        recorder.record_input(&AgentInput::from_user_text("q").messages);
+        let (tail, rx) = tail();
+        let run = StreamedRun {
+            session,
+            recorder: Arc::new(Mutex::new(recorder)),
+            cancel: CancellationToken::new(),
+            failure: FailureSlot::new(),
+            tail,
+        };
+        (run, rx)
+    }
+
+    /// Drive `fake` to its end. Return the stream items and the session log.
+    async fn delivered(fake: &Fake) -> (Vec<AgentEvent>, Vec<String>) {
+        let session = Arc::new(MemorySession::new());
+        let (run, rx) = streamed(session.clone());
+        let (_, events) = tokio::join!(
+            drive(async { Ok(fake) }, run),
+            guarded_stream(rx).collect::<Vec<_>>()
+        );
+        (events, session_log(session.as_ref()).await)
+    }
+
+    async fn collected(fake: &Fake) -> (Result<RunResult, RunError>, Vec<String>) {
+        let session = Arc::new(MemorySession::new());
+        let (run, rx) = streamed(session.clone());
+        let streaming = RunResultStreaming::with_failure(guarded_stream(rx), run.failure.clone());
+        let (_, result) = tokio::join!(drive(async { Ok(fake) }, run), streaming.collect());
+        (result, session_log(session.as_ref()).await)
+    }
+
+    fn assert_remaining(sent: &[AgentEvent], rest: &[AgentEvent], differs: bool) {
+        let log = vec![event(0), event(1), run_completed()];
+        let (actual, actual_differs) = remaining(&json(sent), log);
+        assert_eq!(json(&actual), json(rest), "sent: {sent:?}");
+        assert_eq!(actual_differs, differs, "sent: {sent:?}");
+    }
+
+    #[test]
+    fn remaining_gives_the_events_after_the_sent_prefix() {
+        assert_remaining(&[event(0)], &[event(1), run_completed()], false);
+        assert_remaining(&[], &[event(0), event(1), run_completed()], false);
+        assert_remaining(&[event(0), event(1)], &[run_completed()], false);
+    }
+
+    #[test]
+    fn remaining_reports_a_difference() {
+        assert_remaining(&[event(7)], &[event(1), run_completed()], true);
+        assert_remaining(&[event(0), event(1), event(2)], &[run_completed()], true);
+        assert_remaining(
+            &[event(0), event(1), event(2), event(3)],
+            &[run_completed()],
+            true,
+        );
+    }
+
+    #[test]
+    fn remaining_of_a_log_with_no_terminal() {
+        let (rest, differs) = remaining(&json(&[event(0), event(1)]), vec![event(0)]);
+        assert!(rest.is_empty());
+        assert!(differs);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn streamed_events_equal_the_outcome_events() {
+        let log = full_log();
+        // The result arrives before the first poll, between the polls and after them.
+        for (result_after, queries) in [(100, 0), (400, 1), (2000, 4)] {
+            let fake = Fake::new(result_after)
+                .replies([polled(&log[..2]), polled(&log[2..4])])
+                .outcome(outcome(completed(), log.clone()));
+            let (events, session) = delivered(&fake).await;
+            assert_eq!(fake.query_times().len(), queries, "at {result_after}");
+            assert_eq!(json(&events), json(&log), "at {result_after}");
+            assert_eq!(session, FULL_SESSION, "at {result_after}");
+        }
+    }
+
+    /// A session whose append takes one second.
+    #[derive(Default)]
+    struct SlowSession(MemorySession);
+
+    #[async_trait]
+    impl Session for SlowSession {
+        async fn append(&self, events: &[SessionEvent]) -> Result<(), SessionError> {
+            sleep(Duration::from_secs(1)).await;
+            self.0.append(events).await
+        }
+
+        async fn events(
+            &self,
+            since: Option<SequenceId>,
+        ) -> Result<Vec<SessionEvent>, SessionError> {
+            self.0.events(since).await
+        }
+
+        async fn snapshot(&self) -> Result<ConversationSnapshot, SessionError> {
+            self.0.snapshot().await
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn session_is_written_before_the_terminal_is_visible() {
+        let log = full_log();
+        let fake = Fake::new(400)
+            .replies([polled(&log[..2])])
+            .outcome(outcome(completed(), log));
+        let session = Arc::new(SlowSession::default());
+        let (run, mut rx) = streamed(session.clone());
+        tokio::join!(drive(async { Ok(&fake) }, run), async {
+            loop {
+                let event = rx.recv().await.expect("a terminal event arrives");
+                if event.is_terminal() {
+                    assert_eq!(session_log(session.as_ref()).await, FULL_SESSION);
+                    break;
+                }
+            }
+        });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn session_gets_the_outcome_when_the_sent_events_differ() {
+        let log = full_log();
+        let fake = Fake::new(400)
+            .replies([polled(&[tool_call("other")])])
+            .outcome(outcome(completed(), log.clone()));
+        let (events, session) = delivered(&fake).await;
+        assert_eq!(events.len(), log.len());
+        assert_eq!(json(&events[1..]), json(&log[1..]));
+        assert_eq!(session, FULL_SESSION);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_completed_run_collects_ok() {
+        let fake = Fake::new(100).outcome(outcome(completed(), full_log()));
+        let (result, _) = collected(&fake).await;
+        let result = result.expect("the run is Ok");
+        assert_eq!(result.events.len(), 5);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_agent_failure_collects_the_typed_error() {
+        let failed = RunStatusPayload::AgentFailed(ErrorKindPayload::MaxTurnsExceeded(3));
+        let fake = Fake::new(100).outcome(outcome(failed, Vec::new()));
+        let (result, _) = collected(&fake).await;
+        assert!(matches!(
+            result,
+            Err(RunError::Agent(AgentError::MaxTurnsExceeded(3)))
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_interrupted_run_collects_the_canonical_text() {
+        for (status, interrupt) in [
+            (RunStatusPayload::Cancelled, RunInterrupt::Cancelled),
+            (RunStatusPayload::TimedOut, RunInterrupt::TimedOut),
+        ] {
+            let fake = Fake::new(100).outcome(outcome(status, vec![event(0)]));
+            let (result, _) = collected(&fake).await;
+            match result {
+                Err(RunError::Other(error)) => {
+                    assert_eq!(error.to_string(), interrupt.terminal_message());
+                }
+                other => panic!(
+                    "expected RunError::Other, got {:?}",
+                    other.map(|r| r.events)
+                ),
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_log_that_ends_in_run_completed_collects_ok() {
+        let log = vec![event(0), run_completed()];
+        let fake = Fake::new(100).outcome(outcome(RunStatusPayload::Cancelled, log));
+        let (result, _) = collected(&fake).await;
+        assert_eq!(result.expect("the log wins").events.len(), 2);
+    }
+
+    const INFRA: &str = "temporal workflow failed: boom";
+
+    fn infra() -> RunError {
+        RunError::Other(anyhow::anyhow!(INFRA))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_result_error_gives_one_run_failed() {
+        let replies = [polled(&[tool_call("c1")])];
+        let fake = Fake::new(400).replies(replies).outcome(Err(infra()));
+        let (events, session) = delivered(&fake).await;
+        assert_eq!(
+            json(&events),
+            json(&[
+                tool_call("c1"),
+                AgentEvent::RunFailed {
+                    error: INFRA.to_owned()
+                }
+            ])
+        );
+        assert_eq!(session, ["user"]);
+
+        let fake = Fake::new(400).outcome(Err(infra()));
+        let (result, _) = collected(&fake).await;
+        assert!(matches!(result, Err(RunError::Other(e)) if e.to_string() == INFRA));
+    }
+
+    #[tokio::test]
+    async fn start_failure_gives_one_run_failed() {
+        let session = Arc::new(MemorySession::new());
+        let (run, rx) = streamed(session.clone());
+        drive(async { Err::<&Fake, _>(infra()) }, run).await;
+        let events = guarded_stream(rx).collect::<Vec<_>>().await;
+        assert_eq!(
+            json(&events),
+            json(&[AgentEvent::RunFailed {
+                error: INFRA.to_owned()
+            }])
+        );
+        assert_eq!(session_log(session.as_ref()).await, ["user"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancel_before_the_start_cancels_the_started_run() {
+        let fake = Fake::new(100);
+        let (run, _rx) = streamed(Arc::new(MemorySession::new()));
+        run.cancel.cancel();
+        let start = async {
+            sleep(Duration::from_millis(30)).await;
+            Ok(&fake)
+        };
+        drive(start, run).await;
+        assert_eq!(fake.cancel_times(), [30]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropped_stream_still_writes_the_session() {
+        let fake = Fake::new(400).outcome(outcome(completed(), full_log()));
+        let session = Arc::new(MemorySession::new());
+        let (run, rx) = streamed(session.clone());
+        drop(guarded_stream(rx));
+        drive(async { Ok(&fake) }, run).await;
+        assert_eq!(session_log(session.as_ref()).await, FULL_SESSION);
+        assert!(fake.query_times().is_empty());
+        assert!(fake.cancel_times().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unread_stream_still_writes_the_session() {
+        let log = full_log();
+        let fake = Fake::new(400)
+            .replies([polled(&log[..2])])
+            .outcome(outcome(completed(), log));
+        let session = Arc::new(MemorySession::new());
+        let (run, _rx) = streamed(session.clone());
+        // A spawn, as in the caller: the future of `drive` must be `Send`.
+        let fake: &'static Fake = Box::leak(Box::new(fake));
+        tokio::spawn(drive(async move { Ok(fake) }, run))
+            .await
+            .expect("the task ends");
+        assert_eq!(session_log(session.as_ref()).await, FULL_SESSION);
+    }
+
+    #[tokio::test]
+    async fn closed_channel_without_terminal_fails_collect() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        tx.send(event(0)).unwrap();
+        drop(tx);
+        match RunResultStreaming::new(guarded_stream(rx)).collect().await {
+            Err(RunError::Other(error)) => assert_eq!(
+                error.to_string(),
+                "temporal run task ended before the run finished"
+            ),
+            other => panic!(
+                "expected RunError::Other, got {:?}",
+                other.map(|r| r.events)
+            ),
+        }
+    }
+
+    #[tokio::test]
+    async fn guard_adds_nothing_after_a_terminal() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        tx.send(run_completed()).unwrap();
+        drop(tx);
+        let events = guarded_stream(rx).collect::<Vec<_>>().await;
+        assert_eq!(json(&events), json(&[run_completed()]));
     }
 }

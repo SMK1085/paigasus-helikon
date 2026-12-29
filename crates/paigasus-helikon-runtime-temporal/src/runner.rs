@@ -275,13 +275,7 @@ impl TemporalRunner {
 
         match self.run_workflow(workflow_input, timeout, cancel).await {
             Ok(outcome) => {
-                {
-                    let mut rec = recorder.lock().expect("session recorder mutex poisoned");
-                    for event in &outcome.events {
-                        rec.observe(event);
-                    }
-                }
-                finalize(&session, &recorder).await;
+                record_and_finalize(&session, &recorder, &outcome.events).await;
                 let events = outcome.events.clone();
                 Ok((events, outcome_to_run_result(outcome)))
             }
@@ -382,14 +376,13 @@ fn append_synthetic_terminal(events: &mut Vec<AgentEvent>, event: Option<AgentEv
     }
 }
 
-/// Assemble the durable run's `(events, result)` into the handle
-/// [`Runner::run_streamed`] returns. Pure, so the whole assembly is unit-tested
-/// without a Temporal server (SMA-516).
-fn into_streaming(
-    mut events: Vec<AgentEvent>,
+/// Wire `result` into the terminal state of a streamed run: set the failure
+/// slot and add the terminal frame that `events` does not have.
+pub(crate) fn seal_events(
+    events: &mut Vec<AgentEvent>,
     result: Result<RunResult, RunError>,
-) -> RunResultStreaming {
-    let failure = FailureSlot::new();
+    failure: &FailureSlot,
+) {
     let terminal = synthetic_terminal_event(&result);
     // Move the structured error into the slot only for an agent failure;
     // the event itself was already rendered above.
@@ -403,7 +396,18 @@ fn into_streaming(
     // not (cancellation/timeout/infra), so a failed run never collects as
     // `Ok`. `append_synthetic_terminal` owns the guard that stops this from
     // appending a *second* terminal (SMA-422).
-    append_synthetic_terminal(&mut events, terminal);
+    append_synthetic_terminal(events, terminal);
+}
+
+/// Assemble the durable run's `(events, result)` into the handle
+/// [`Runner::run_streamed`] returns. Pure, so the whole assembly is unit-tested
+/// without a Temporal server (SMA-516).
+fn into_streaming(
+    mut events: Vec<AgentEvent>,
+    result: Result<RunResult, RunError>,
+) -> RunResultStreaming {
+    let failure = FailureSlot::new();
+    seal_events(&mut events, result, &failure);
 
     RunResultStreaming::with_failure(stream::iter(events).boxed(), failure)
 }
@@ -464,10 +468,25 @@ fn reject_deferred_resume(events: &[SessionEvent], input: &AgentInput) -> Result
     Ok(())
 }
 
+/// Record all events of the outcome, then finalize.
+pub(crate) async fn record_and_finalize(
+    session: &Arc<dyn Session>,
+    recorder: &Arc<Mutex<SessionRecorder>>,
+    events: &[AgentEvent],
+) {
+    {
+        let mut rec = recorder.lock().expect("session recorder mutex poisoned");
+        for event in events {
+            rec.observe(event);
+        }
+    }
+    finalize(session, recorder).await;
+}
+
 /// Post-run finalization: drain the recorder and append the run's events.
 /// Persistence is best-effort — an append error is logged, never propagated.
 /// (Mirrors `TokioRunner::finalize`.)
-async fn finalize(session: &Arc<dyn Session>, recorder: &Arc<Mutex<SessionRecorder>>) {
+pub(crate) async fn finalize(session: &Arc<dyn Session>, recorder: &Arc<Mutex<SessionRecorder>>) {
     let events = recorder
         .lock()
         .expect("session recorder mutex poisoned")
