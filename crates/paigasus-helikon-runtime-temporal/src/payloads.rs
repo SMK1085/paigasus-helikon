@@ -98,7 +98,7 @@ pub(crate) struct LiveEventsPage {
     pub(crate) has_more: bool,
 }
 
-/// The maximum size of the serialized events in one [`LiveEventsPage`].
+/// The limit for the sum of the serialized events in one [`LiveEventsPage`].
 pub(crate) const LIVE_EVENTS_PAGE_MAX_BYTES: usize = 1_048_576;
 
 /// The page of `log` that starts at `offset`.
@@ -212,6 +212,11 @@ mod tests {
 
         let page = live_events_page(&log, 0, one * 3 / 2);
         assert_eq!(page.events.len(), 1);
+        assert!(page.has_more);
+
+        let two = one + serde_json::to_vec(&log[1]).expect("serialize").len();
+        let page = live_events_page(&log, 0, two);
+        assert_eq!(page.events.len(), 2);
         assert!(page.has_more);
     }
 

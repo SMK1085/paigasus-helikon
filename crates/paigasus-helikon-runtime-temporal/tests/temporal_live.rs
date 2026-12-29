@@ -1894,17 +1894,6 @@ fn event_types(page: &serde_json::Value) -> Vec<&str> {
         .collect()
 }
 
-/// Print a query error with its gRPC code.
-fn print_query_error(case: &str, error: &WorkflowQueryError) {
-    let code = match error {
-        WorkflowQueryError::Rpc(status) | WorkflowQueryError::NotFound(status) => {
-            Some(status.code())
-        }
-        _ => None,
-    };
-    eprintln!("{case}: code={code:?} error={error:?}");
-}
-
 /// A query gives the events of a run while a tool call is in progress. A new
 /// worker gives the same events from a replay of the history.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1941,34 +1930,6 @@ async fn live_query_returns_events_during_a_blocked_tool() {
             .await
     });
 
-    // No worker polls the queue yet. Wait for the workflow, then query it.
-    let client = connect(&addr).await;
-    let handle = client.get_workflow_handle::<UntypedWorkflow>(&workflow_id);
-    let start = std::time::Instant::now();
-    while handle
-        .fetch_history(WorkflowFetchHistoryOptions::default())
-        .into_events()
-        .await
-        .is_err()
-    {
-        assert!(
-            start.elapsed() < Duration::from_secs(30),
-            "the workflow did not start"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let asked = std::time::Instant::now();
-    let early = tokio::time::timeout(
-        Duration::from_secs(60),
-        query_events(&client, &workflow_id, "live_events"),
-    )
-    .await;
-    match &early {
-        Ok(Err(error)) => print_query_error("query before the first worker", error),
-        other => eprintln!("query before the first worker: {other:?}"),
-    }
-    eprintln!("query before the first worker took {:?}", asked.elapsed());
-
     let worker = start_worker(
         addr.clone(),
         queue.clone(),
@@ -1979,6 +1940,7 @@ async fn live_query_returns_events_during_a_blocked_tool() {
     );
     wait_for_file(&flag_path, Duration::from_secs(60)).await;
 
+    let client = connect(&addr).await;
     let page = query_events(&client, &workflow_id, "live_events")
         .await
         .expect("the query succeeds during the tool call");
@@ -1991,7 +1953,6 @@ async fn live_query_returns_events_during_a_blocked_tool() {
     let unknown = query_events(&client, &workflow_id, "no_such_query")
         .await
         .expect_err("an unknown query fails");
-    print_query_error("unknown query", &unknown);
     assert!(
         matches!(
             &unknown,
