@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Breaking** (`runtime-temporal`): `run_streamed` returns before the run ends, and the stream gives the events while the workflow runs. Read the stream to its end before you use the result or the session.
+- **Breaking** (`runtime-temporal`): the run continues after you drop the stream, and it can write the session after the drop. Cancel the token of the `RunContext` to stop the run.
+- **Breaking** (`runtime-temporal`): a `timeout` around the `run_streamed` call no longer limits the run. Use `RunConfig::timeout`.
+- `TemporalRunnerConfig::without_live_events()` restores the earlier behavior of the `runtime-temporal` runner.
+
 ## [0.15.0](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-v0.14.11...paigasus-helikon-v0.15.0) - 2026-12-29
 
 ### Added

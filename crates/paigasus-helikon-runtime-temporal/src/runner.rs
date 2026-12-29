@@ -27,11 +27,13 @@
 //! assistant message or holds only `System` items, the run adds a "Continue."
 //! user message to the model request. The session does not store it.
 //!
-//! The runner finalizes the run's events into the session on **every** exit
-//! path — success, agent failure, cancellation, timeout, or infrastructure
-//! error — matching `TokioRunner`'s finalize-on-every-exit guarantee. A
-//! session read failure is a hard error (the run cannot faithfully resume from
-//! an unreadable session); session writes are best-effort.
+//! The runner finalizes the run's events into the session after **each** end of
+//! a run: success, agent failure, cancellation, timeout or infrastructure error.
+//! The write can be lost if the process stops, or if the task of a streamed run
+//! panics. It is also lost if the caller drops the future of `run`, or of a
+//! buffered `run_streamed`, before it completes. A session read failure is a
+//! hard error (the run cannot faithfully resume from an unreadable session);
+//! session writes are best-effort.
 
 use std::future::Future;
 use std::sync::{Arc, Mutex};
@@ -385,8 +387,19 @@ where
         result
     }
 
-    /// Delivers events while the run is in progress, unless the configuration
-    /// turns live events off (see [`TemporalRunnerConfig::without_live_events`]).
+    /// Returns before the run ends. The stream then gives the events while the
+    /// workflow runs, one turn at a time. It gives no token deltas. The session
+    /// is written before the stream shows the terminal event. With
+    /// [`TemporalRunnerConfig::without_live_events`], this method returns only
+    /// after the end of the run and the session write.
+    ///
+    /// A dropped stream does not stop the run. To stop the run, cancel the token
+    /// of the context. The crate documentation, section "Live Events", gives the
+    /// limits and the cost.
+    ///
+    /// An outer `Err` is a session read failure or an input that resumes
+    /// deferred tool calls. A failed start of the workflow ends the stream with
+    /// `RunFailed`.
     ///
     /// On a failed run a terminal `RunFailed` event is present whenever the
     /// durable log did not already end in a terminal. An agent failure is also

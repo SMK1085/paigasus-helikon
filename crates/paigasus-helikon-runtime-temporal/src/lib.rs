@@ -140,6 +140,73 @@
 //! }
 //! ```
 //!
+//! # Live Events
+//!
+//! [`Runner::run_streamed`](paigasus_helikon_core::Runner::run_streamed) does not wait for the run.
+//! It reads the session and returns. The stream then gives you the events while the workflow runs.
+//! The events and their order are the same as in a buffered run. The runner writes the session before
+//! the stream shows the terminal event.
+//!
+//! ## What you see
+//!
+//! The events arrive for each turn, not for each token:
+//!
+//! - There are no token, reasoning or tool call deltas.
+//! - The tool calls of a turn arrive after its model call. The tool results of a turn arrive together,
+//!   after the slowest tool.
+//! - A run with only one model call shows almost no progress before its end.
+//!
+//! ## Cost
+//!
+//! The runner polls the workflow with a query. A query adds nothing to the history, but a worker must
+//! answer it. If the workflow is not in the cache of that worker, the worker replays its history first.
+//! A worker also holds the event log two times for each cached workflow.
+//!
+//! ## Configuration
+//!
+//! The poll interval starts at 250 ms. It doubles while no new events arrive, up to 2 s. New events set
+//! it back to 250 ms.
+//!
+//! - [`runner::TemporalRunnerConfig::with_live_poll_interval`] changes the two limits.
+//! - [`runner::TemporalRunnerConfig::without_live_events`] turns live events off. `run_streamed` then
+//!   returns only after the end of the run and the session write.
+//!
+//! `run` does not poll.
+//!
+//! ## When live delivery fails
+//!
+//! A failed query does not fail the run and does not delay its result. The runner tries again after a
+//! temporary error. It stops the polls after a permanent error, for example a missing permission. It
+//! also stops after three failures of the worker in sequence. It then logs a warning, and the other
+//! events arrive at the end of the run.
+//!
+//! In this table, "new" is a version of this crate with live events. "Old" is an earlier version.
+//!
+//! | Client | Worker | Stream |
+//! |---|---|---|
+//! | new | new | live |
+//! | new | old | buffered, with one warning |
+//! | old | new | buffered |
+//! | new | mixed | live, or buffered after three failed queries in sequence |
+//!
+//! ## A dropped stream does not stop the run
+//!
+//! If you drop the stream, the run continues. The runner stops the polls, waits for the result and
+//! writes the session. To stop the run, cancel the token of the
+//! [`RunContext`](paigasus_helikon_core::RunContext). Set
+//! [`RunConfig::timeout`](paigasus_helikon_core::RunConfig::timeout) to limit the time of a run. A
+//! timeout around the `run_streamed` call does not limit it.
+//!
+//! - Your process and its Tokio runtime must stay alive until the run ends. If they stop, the workflow
+//!   continues, but the session gets no write.
+//! - The run can write the session after the drop. A session still permits only one writer at a time.
+//!   Only a read to the end of the stream tells you that the write is done.
+//!
+//! The runner keeps your `RunContext` until the end of the run. A guard in your user context, for
+//! example a `DropGuard` of the cancel token, thus drops after the run and not with the stream.
+//!
+//! `TokioRunner` is different: a dropped stream stops its run.
+//!
 //! # v0 Constraint Set
 //!
 //! The durable Temporal runtime v0 explicitly does not support:
@@ -420,6 +487,12 @@
 //! written by a 0.7 worker — `temporal-it` starts a fresh server, so it only ever replays
 //! its own 1.0 histories. Prefer draining in-flight runs across this upgrade, or use a
 //! blue-green task queue, exactly as for the 0.5.0 envelope change below.
+//!
+//! **Live events and a mixed fleet.** The live events query adds no command to the history. But one
+//! worker can answer the query, and a worker with different code can complete the run. The stream
+//! of `run_streamed` can then have a duplicate or a gap. The runner logs a warning when the sent
+//! events differ from the run outcome. The session never has this defect, because it gets only the
+//! events of the outcome.
 //!
 //! **The set of registered tool names is part of the replay surface.** The deterministic core
 //! decides whether a tool call is unknown by comparing its name with the registered tool names,

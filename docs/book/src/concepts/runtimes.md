@@ -20,6 +20,14 @@ The `runtime-tokio`, `runtime-axum` and `runtime-actix` crates are covered in th
 
 The client-side `TemporalRunner::run()` starts an internal agent-loop workflow on a configured task queue and awaits its outcome. The workflow is a thin, deterministic adapter over a pure `DurableDriver` (SDK-free, unit-testable) that drives `core::transition` exactly like the ephemeral loop does, but requests a `call_model` activity per model turn and one `invoke_tool` activity per tool call (started concurrently, bounded by `parallel_tool_call_limit`) instead of calling `Model::invoke`/`Tool::invoke` directly. A `TemporalAgentWorker` process registers the agent's tools/model/settings and serves those activities.
 
+### Live events
+
+`run_streamed` returns before the run ends, and the stream gives the events while the workflow runs. The events arrive for each turn: there are no token deltas. The tool results of one turn arrive together.
+
+A dropped stream does not stop the run. The runner still writes the session, if your process stays alive. To stop the run, cancel the token of the `RunContext`. To limit its time, set `RunConfig::timeout`, because a timeout around the `run_streamed` call does not limit the run.
+
+The runner polls the workflow with a query, and a worker must answer each poll. `TemporalRunnerConfig::with_live_poll_interval` sets the interval. `TemporalRunnerConfig::without_live_events` gives the buffered stream, which arrives after the run. A worker with an earlier version of the crate also gives a buffered stream. See the [crate docs](https://docs.rs/paigasus-helikon-runtime-temporal) (§ "Live Events").
+
 ### v0 constraint set (rejected at registration, fail-fast)
 
 - **Hooks and guardrails** — arbitrary user async code cannot be made deterministic inside a workflow.
