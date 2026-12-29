@@ -32,6 +32,14 @@ tests/provider-stream-conformance/fixtures/**/*.raw binary
 # Gemini SSE fixtures (SMA-827): split on literal newlines by tests, so pin LF.
 crates/paigasus-helikon-providers-gemini/tests/fixtures/*.sse text eol=lf
 
+# SMA-898: a byte-for-byte copy of a conformance capture. It uses CRLF, so no
+# eol translation, as for the original.
+crates/paigasus-helikon-providers-gemini/tests/fixtures/*.raw binary
+
+# SMA-898: a byte-for-byte copy of a LiteLLM conformance capture. No eol
+# translation, as for the original.
+crates/paigasus-helikon-providers-litellm/tests/fixtures/*.raw binary
+
 # SMA-1005 command matcher baseline: one JSON record for each line, so pin LF.
 crates/paigasus-helikon-core/tests/fixtures/*.jsonl text eol=lf
 

@@ -3,7 +3,8 @@
 //! Two invariants carry this module:
 //!
 //! 1. **`Finish` is emitted only from [`ChatTranslator::finish`]**, called at
-//!    `[DONE]`/EOF — never inline with a chunk. With
+//!    `[DONE]`, at EOF, or when the body is cut after a complete turn
+//!    (SMA-898) — never inline with a chunk. With
 //!    `stream_options.include_usage`, the usage snapshot arrives in a chunk
 //!    *after* the one carrying `finish_reason`, so an inline `Finish` would be
 //!    followed by `Usage` and violate core's "Finish is the terminal event"
@@ -36,6 +37,7 @@ use std::collections::{HashMap, HashSet};
 
 use paigasus_helikon_core::{FinishReason, ModelEvent};
 
+use crate::cut_guard::{ChunkFacts, CutState};
 use crate::sse::{StreamChunk, ToolCallChunk};
 
 /// Correlation key for a streaming tool call.
@@ -99,8 +101,8 @@ impl Pending {
 /// Accumulates SSE deltas and produces [`ModelEvent`]s.
 ///
 /// One instance tracks a single streamed response. `consume` is called once
-/// per chunk in order; `finish` is called once at stream end (`[DONE]` or
-/// EOF) to emit the terminal event, if any.
+/// per chunk in order; `finish` is called once at stream end (`[DONE]`, EOF,
+/// or a cut after a complete turn) to emit the terminal event, if any.
 pub(crate) struct ChatTranslator {
     /// Resolved call ids, keyed by correlation [`Key`].
     ///
@@ -157,6 +159,8 @@ pub(crate) struct ChatTranslator {
     finish_reason: Option<String>,
     /// Whether the multi-choice warning has already fired for this stream.
     warned_multi_choice: bool,
+    /// What a cut of the body means at this point (SMA-898).
+    cut_state: CutState,
 }
 
 impl ChatTranslator {
@@ -173,6 +177,7 @@ impl ChatTranslator {
             warned_withheld_upgrade: HashSet::new(),
             finish_reason: None,
             warned_multi_choice: false,
+            cut_state: CutState::Open,
         }
     }
 
@@ -329,6 +334,13 @@ impl ChatTranslator {
     /// Consume one chunk. Never emits `Finish`.
     pub(crate) fn consume(&mut self, chunk: StreamChunk) -> Vec<ModelEvent> {
         let mut out = Vec::new();
+
+        self.cut_state = if has_unusable_stop(&chunk) {
+            // The reason replaces the buffered one, so a cut must stay an error.
+            self.cut_state.after_unusable()
+        } else {
+            self.cut_state.after(chunk_facts(&chunk))
+        };
 
         if chunk.choices.len() > 1 && !self.warned_multi_choice {
             self.warned_multi_choice = true;
@@ -734,8 +746,23 @@ impl ChatTranslator {
         out
     }
 
+    /// Record a data chunk that the driver could not parse and skipped.
+    pub(crate) fn note_skipped_chunk(&mut self) {
+        // The chunk can hold content, so the turn is not known to be whole.
+        self.cut_state = CutState::Spoiled;
+    }
+
+    /// Whether the turn is complete if the body is cut now (SMA-898).
+    pub(crate) fn complete_if_cut(&self) -> bool {
+        self.cut_state == CutState::Complete
+    }
+
     /// Emit any buffered tool name, then the terminal `Finish`, if a
     /// `finish_reason` was ever observed.
+    ///
+    /// The driver calls it at `[DONE]`, at the end of the body, and when the
+    /// body is cut after a complete turn (SMA-898). At each other cut, the
+    /// driver returns an error and does not call it.
     ///
     /// Emits no `Finish` on a truncated stream: fabricating `Finish::Stop`
     /// would make a dropped connection indistinguishable from a clean
@@ -799,6 +826,39 @@ impl ChatTranslator {
             keys = ?keys,
             "stream ended with buffered tool-call fragments whose id was never resolved; dropping them"
         );
+    }
+}
+
+/// `true` if `chunk` has a blank stop reason.
+fn has_unusable_stop(chunk: &StreamChunk) -> bool {
+    chunk
+        .choices
+        .first()
+        .and_then(|c| c.finish_reason.as_deref())
+        .is_some_and(|r| r.trim().is_empty())
+}
+
+/// What `chunk` says about the end of the turn.
+///
+/// It reads only the first choice, as [`ChatTranslator::consume`] does.
+fn chunk_facts(chunk: &StreamChunk) -> ChunkFacts {
+    let choice = chunk.choices.first();
+    let not_empty = |t: &Option<String>| t.as_deref().is_some_and(|t| !t.is_empty());
+    ChunkFacts {
+        contradicts: false,
+        content: choice.and_then(|c| c.delta.as_ref()).is_some_and(|d| {
+            not_empty(&d.content)
+                || not_empty(&d.reasoning_content)
+                || not_empty(&d.reasoning)
+                || d.tool_calls.as_ref().is_some_and(|t| !t.is_empty())
+        }),
+        stop: choice
+            .and_then(|c| c.finish_reason.as_deref())
+            .is_some_and(|r| !r.trim().is_empty()),
+        usage: chunk
+            .usage
+            .as_ref()
+            .is_some_and(|u| u.prompt_tokens != 0 || u.completion_tokens != 0),
     }
 }
 
@@ -2637,5 +2697,146 @@ mod tests {
                 withheld[0].1
             );
         }
+    }
+
+    // SMA-898: what a cut body means. All chunks below are HAND-AUTHORED, not
+    // captured (SMA-898).
+
+    fn usage() -> serde_json::Value {
+        serde_json::json!({"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2})
+    }
+
+    fn delta_chunk(delta: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({"choices": [{"index": 0, "delta": delta}]})
+    }
+
+    fn stop(reason: &str) -> serde_json::Value {
+        serde_json::json!({"choices": [{"index": 0, "delta": {}, "finish_reason": reason}]})
+    }
+
+    /// The usage chunk of LiteLLM: one choice with an empty delta.
+    fn usage_only() -> serde_json::Value {
+        serde_json::json!({"choices": [{"index": 0, "delta": {}}], "usage": usage()})
+    }
+
+    fn stop_with_usage(reason: &str) -> serde_json::Value {
+        let mut c = stop(reason);
+        c["usage"] = usage();
+        c
+    }
+
+    fn after(chunks: &[serde_json::Value]) -> ChatTranslator {
+        let mut t = ChatTranslator::new();
+        for c in chunks {
+            t.consume(chunk(c.clone()));
+        }
+        t
+    }
+
+    #[test]
+    fn usage_chunk_after_stop_is_complete() {
+        assert!(after(&[stop("stop"), usage_only()]).complete_if_cut());
+    }
+
+    #[test]
+    fn stop_alone_is_not_complete() {
+        assert!(!after(&[stop("stop")]).complete_if_cut());
+    }
+
+    #[test]
+    fn usage_on_the_stop_chunk_is_complete() {
+        assert!(after(&[stop_with_usage("stop")]).complete_if_cut());
+    }
+
+    #[test]
+    fn repeated_stop_with_usage_is_complete() {
+        assert!(after(&[stop("stop"), stop_with_usage("stop")]).complete_if_cut());
+    }
+
+    #[test]
+    fn tool_call_after_stop_spoils() {
+        let call = tc_chunk(serde_json::json!([
+            {"index": 0, "id": "c1", "function": {"name": "x", "arguments": "{}"}}
+        ]));
+        assert!(!after(&[stop("stop"), call, usage_only()]).complete_if_cut());
+    }
+
+    #[test]
+    fn text_after_stop_spoils() {
+        let text = delta_chunk(serde_json::json!({"content": "x"}));
+        assert!(!after(&[stop("stop"), text, usage_only()]).complete_if_cut());
+    }
+
+    #[test]
+    fn empty_content_after_stop_keeps_complete() {
+        let empty = delta_chunk(serde_json::json!({
+            "content": "", "reasoning_content": "", "reasoning": "", "tool_calls": []
+        }));
+        assert!(after(&[stop("stop"), usage_only(), empty]).complete_if_cut());
+    }
+
+    #[test]
+    fn reasoning_after_stop_spoils() {
+        for field in ["reasoning_content", "reasoning"] {
+            let reasoning = delta_chunk(serde_json::json!({ field: "x" }));
+            let t = after(&[stop("stop"), reasoning, usage_only()]);
+            assert!(!t.complete_if_cut(), "{field}");
+        }
+    }
+
+    #[test]
+    fn zero_usage_does_not_count() {
+        let mut zero = usage_only();
+        zero["usage"] = serde_json::json!({"prompt_tokens": 0, "completion_tokens": 0});
+        assert!(!after(&[stop("stop"), zero]).complete_if_cut());
+    }
+
+    #[test]
+    fn empty_usage_object_does_not_count() {
+        let mut empty = usage_only();
+        empty["usage"] = serde_json::json!({});
+        assert!(!after(&[stop("stop"), empty]).complete_if_cut());
+    }
+
+    #[test]
+    fn blank_stop_after_a_stop_spoils() {
+        for reason in ["", " "] {
+            let t = after(&[stop("stop"), usage_only(), stop(reason)]);
+            assert!(!t.complete_if_cut(), "after usage: {reason:?}");
+            let t = after(&[stop("stop"), stop(reason), usage_only()]);
+            assert!(!t.complete_if_cut(), "before usage: {reason:?}");
+        }
+    }
+
+    #[test]
+    fn blank_stop_before_the_stop_changes_nothing() {
+        let t = after(&[stop(""), stop("stop"), usage_only()]);
+        assert!(t.complete_if_cut());
+    }
+
+    #[test]
+    fn blank_stop_does_not_count() {
+        for reason in ["", " "] {
+            let t = after(&[stop(reason), usage_only()]);
+            assert!(!t.complete_if_cut(), "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn skipped_chunk_before_stop_spoils() {
+        let mut t = after(&[]);
+        t.note_skipped_chunk();
+        for c in [stop("stop"), usage_only()] {
+            t.consume(chunk(c));
+        }
+        assert!(!t.complete_if_cut());
+    }
+
+    #[test]
+    fn skipped_chunk_after_stop_spoils() {
+        let mut t = after(&[stop("stop"), usage_only()]);
+        assert!(t.complete_if_cut(), "control: complete before the skip");
+        t.note_skipped_chunk();
+        assert!(!t.complete_if_cut());
     }
 }

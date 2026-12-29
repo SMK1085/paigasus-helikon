@@ -41,6 +41,35 @@ pub const DECLINED: &[(&str, Scenario, &str)] = &[
         Scenario::CancelAfterStopReason,
         "no observable event between MessageStop and Metadata",
     ),
+    // The chunk with the stop reason also has the usage, so it completes the
+    // turn. A cut after it is `ErrorAfterTerminalEvent` (SMA-898).
+    (
+        "gemini",
+        Scenario::ErrorAfterStopReason,
+        "stop reason and usage are on the same chunk, which completes the turn",
+    ),
+    // Only the Chat Completions wire of `openai/chat` and `litellm` has an end
+    // sentinel after the last data chunk (SMA-898).
+    (
+        "gemini",
+        Scenario::ErrorBeforeEndSentinel,
+        "the wire has no end sentinel; the last data chunk is the terminal event",
+    ),
+    (
+        "openai/responses",
+        Scenario::ErrorBeforeEndSentinel,
+        "the terminal event is the last data event",
+    ),
+    (
+        "anthropic",
+        Scenario::ErrorBeforeEndSentinel,
+        "a cut before `message_stop` is `ErrorAfterStopReason`",
+    ),
+    (
+        "bedrock",
+        Scenario::ErrorBeforeEndSentinel,
+        "the wire has no end sentinel after `metadata`",
+    ),
     // terminal_events builds Usage and Finish from one upstream event, so
     // "stop reason observed but no Finish yet" is not a reachable state.
     (
@@ -141,10 +170,10 @@ pub const UNCAPTURED: &[(&str, Scenario, &str, &str)] = &[
 /// Like [`DECLINED`], the suite checks it in both directions. A subject cannot
 /// move between in-band and end-of-body termination with a one-line change in
 /// a match arm. The change needs a reviewed edit to this table.
-pub const END_OF_BODY_TERMINATION: &[(&str, &str)] = &[(
-    "gemini",
-    "the wire has no in-band terminal event; the end of the body is the terminator",
-)];
+///
+/// No subject has this termination now (SMA-898). The table stays, so that a
+/// new subject with it needs a reviewed row.
+pub const END_OF_BODY_TERMINATION: &[(&str, &str)] = &[];
 
 /// The contract violations that a [`KNOWN_GAPS`] row can name.
 ///

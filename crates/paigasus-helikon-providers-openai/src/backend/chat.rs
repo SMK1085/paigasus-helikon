@@ -23,6 +23,7 @@ use paigasus_helikon_core::{
 
 use serde_json::Value;
 
+use crate::backend::cut_guard::{ChunkFacts, CutState};
 use crate::backend::event::{parse_json, parse_value, ParseFailure};
 use crate::backend::inband::map_inband_error;
 use crate::backend::transport::post_sse;
@@ -46,6 +47,13 @@ use crate::translate::{
 /// value that is not an object (`null`, a string, `false`) is ignored.
 /// [`ChatTranslator`] then turns the chunks into a
 /// `BoxStream<Result<ModelEvent, ModelError>>`.
+///
+/// A body that is cut after a complete turn ends the turn as a clean end does,
+/// with no `Err` and one WARN line (SMA-898). The turn is complete when a stop
+/// reason came with usage, or usage came after it, and nothing after the stop
+/// reason contradicts that. An ignored `error` value that is not `null`, at any
+/// point of the stream, also prevents a complete turn. Each other cut gives
+/// `Err(Transport)`.
 ///
 /// Cancellation via [`CancellationToken`] is honoured at both the initial
 /// request future and each poll of the upstream SSE stream (`tokio::select!`
@@ -88,8 +96,8 @@ pub(crate) async fn invoke(
             };
             match next {
                 None => {
-                    // `post_sse` consumes `[DONE]` internally and ends
-                    // iteration, so this is the single end-of-stream site.
+                    // A clean end of the body and `[DONE]` reach this point:
+                    // `post_sse` consumes `[DONE]` and ends the iteration.
                     for ev in translator.finish() {
                         // No item after cancellation, so no Finish after cancel (SMA-894).
                         if cancel.is_cancelled() { return; }
@@ -98,13 +106,34 @@ pub(crate) async fn invoke(
                     return;
                 }
                 Some(Err(e)) => {
-                    yield Err(e);
+                    // A cut after a complete turn ends the turn as a clean end
+                    // does (SMA-898).
+                    match e.cut {
+                        Some(kind) if translator.complete_if_cut() => {
+                            tracing::warn!(
+                                target: "paigasus::openai::chat",
+                                kind,
+                                "response body cut after a complete turn"
+                            );
+                        }
+                        _ => {
+                            yield Err(e.error);
+                            return;
+                        }
+                    }
+                    for ev in translator.finish() {
+                        // No item after cancellation (SMA-894).
+                        if cancel.is_cancelled() { return; }
+                        yield Ok(ev);
+                    }
                     return;
                 }
                 Some(Ok(data)) => {
                     let parsed = parse_json(&data).and_then(|value| {
-                        if let Some(Value::Object(map)) = value.get("error") {
-                            return Ok(Err(map_inband_error(map)));
+                        match value.get("error") {
+                            Some(Value::Object(map)) => return Ok(Err(map_inband_error(map))),
+                            None | Some(Value::Null) => {}
+                            Some(_) => translator.note_ignored_error(),
                         }
                         parse_value::<CreateChatCompletionStreamResponse>(value, data.len())
                             .map(Ok)
@@ -300,6 +329,27 @@ impl PendingToolCall {
     }
 }
 
+/// What `chunk` says about the end of the turn, over all of its choices.
+fn chunk_facts(chunk: &CreateChatCompletionStreamResponse) -> ChunkFacts {
+    // The deprecated `function_call` and the `audio` delta do not count, because
+    // this driver drops them on every path.
+    let content = chunk.choices.iter().any(|c| {
+        let delta = &c.delta;
+        delta.content.as_deref().is_some_and(|t| !t.is_empty())
+            || delta.refusal.as_deref().is_some_and(|t| !t.is_empty())
+            || delta.tool_calls.as_ref().is_some_and(|t| !t.is_empty())
+    });
+    ChunkFacts {
+        contradicts: false,
+        content,
+        stop: chunk.choices.iter().any(|c| c.finish_reason.is_some()),
+        usage: chunk
+            .usage
+            .as_ref()
+            .is_some_and(|u| u.prompt_tokens != 0 || u.completion_tokens != 0),
+    }
+}
+
 /// Accumulates Chat Completions SSE deltas and emits [`ModelEvent`]s.
 ///
 /// Maps upstream tool-call `index` values to their `call_id` once a first
@@ -357,6 +407,8 @@ pub(crate) struct ChatTranslator {
     /// Finish reason observed so far, emitted only by [`Self::finish`] at
     /// end-of-stream. Last observed value wins.
     finish_reason: Option<FinishReason>,
+    /// What a cut of the body means now (SMA-898).
+    cut_state: CutState,
 }
 
 impl ChatTranslator {
@@ -373,7 +425,22 @@ impl ChatTranslator {
             pending: HashMap::new(),
             next_seq: 0,
             finish_reason: None,
+            cut_state: CutState::Open,
         }
+    }
+
+    /// `true` if the turn is complete when the body is cut now (SMA-898).
+    pub(crate) fn complete_if_cut(&self) -> bool {
+        self.cut_state == CutState::Complete
+    }
+
+    /// Record a chunk with an `error` value that the driver ignores. After
+    /// such a chunk, a cut of the body stays an error (SMA-898).
+    pub(crate) fn note_ignored_error(&mut self) {
+        self.cut_state = self.cut_state.after(ChunkFacts {
+            contradicts: true,
+            ..ChunkFacts::default()
+        });
     }
 
     /// Ensure a buffer exists for `index`, stamping a fresh `seq` on creation.
@@ -401,6 +468,8 @@ impl ChatTranslator {
     /// appear anywhere.
     pub(crate) fn consume(&mut self, chunk: CreateChatCompletionStreamResponse) -> Vec<ModelEvent> {
         let mut out: Vec<ModelEvent> = Vec::new();
+
+        self.cut_state = self.cut_state.after(chunk_facts(&chunk));
 
         for choice in &chunk.choices {
             // Text deltas.
@@ -1011,6 +1080,104 @@ mod tests {
         }))
         .expect("valid usage chunk");
         assert_eq!(cache_write_of_chunk(chunk), None);
+    }
+
+    /// A chunk with one choice, or with no choice for `Value::Null`.
+    fn cut_chunk(choice: Value, usage: Value) -> CreateChatCompletionStreamResponse {
+        let choices = if choice.is_null() {
+            serde_json::json!([])
+        } else {
+            serde_json::json!([choice])
+        };
+        serde_json::from_value(serde_json::json!({
+            "id": "c1", "object": "chat.completion.chunk", "created": 0,
+            "model": "m", "choices": choices, "usage": usage
+        }))
+        .expect("valid chunk")
+    }
+
+    fn finish_choice(reason: &str, delta: Value) -> Value {
+        serde_json::json!({"index": 0, "delta": delta, "finish_reason": reason})
+    }
+
+    fn stop() -> CreateChatCompletionStreamResponse {
+        cut_chunk(finish_choice("stop", serde_json::json!({})), Value::Null)
+    }
+
+    fn usage() -> Value {
+        serde_json::json!({"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2})
+    }
+
+    fn usage_only() -> CreateChatCompletionStreamResponse {
+        cut_chunk(Value::Null, usage())
+    }
+
+    fn delta_only(delta: Value) -> CreateChatCompletionStreamResponse {
+        cut_chunk(serde_json::json!({"index": 0, "delta": delta}), Value::Null)
+    }
+
+    fn consumed(chunks: Vec<CreateChatCompletionStreamResponse>) -> ChatTranslator {
+        let mut t = ChatTranslator::new();
+        for chunk in chunks {
+            t.consume(chunk);
+        }
+        t
+    }
+
+    #[test]
+    fn usage_chunk_after_stop_is_complete() {
+        assert!(consumed(vec![stop(), usage_only()]).complete_if_cut());
+    }
+
+    #[test]
+    fn stop_alone_is_not_complete() {
+        assert!(!consumed(vec![stop()]).complete_if_cut());
+    }
+
+    #[test]
+    fn usage_on_the_stop_chunk_is_complete() {
+        let chunk = cut_chunk(finish_choice("stop", serde_json::json!({})), usage());
+        assert!(consumed(vec![chunk]).complete_if_cut());
+    }
+
+    #[test]
+    fn repeated_stop_with_usage_is_complete() {
+        // The OpenRouter form.
+        let again = cut_chunk(
+            finish_choice("stop", serde_json::json!({"content": ""})),
+            usage(),
+        );
+        assert!(consumed(vec![stop(), again]).complete_if_cut());
+    }
+
+    #[test]
+    fn tool_call_after_stop_spoils() {
+        let call = delta_only(serde_json::json!({"tool_calls": [
+            {"index": 0, "id": "call_1", "function": {"name": "f", "arguments": "{}"}}
+        ]}));
+        assert!(!consumed(vec![stop(), call, usage_only()]).complete_if_cut());
+    }
+
+    #[test]
+    fn refusal_after_stop_spoils() {
+        let refusal = delta_only(serde_json::json!({"refusal": "no"}));
+        assert!(!consumed(vec![stop(), refusal, usage_only()]).complete_if_cut());
+    }
+
+    #[test]
+    fn zero_usage_does_not_count() {
+        let zero = cut_chunk(
+            Value::Null,
+            serde_json::json!({"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}),
+        );
+        assert!(!consumed(vec![stop(), zero]).complete_if_cut());
+    }
+
+    #[test]
+    fn ignored_error_value_spoils() {
+        let mut t = consumed(vec![stop(), usage_only()]);
+        t.note_ignored_error();
+        assert!(!t.complete_if_cut());
     }
 
     fn make_chunk(

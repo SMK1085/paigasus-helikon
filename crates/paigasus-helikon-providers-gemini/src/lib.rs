@@ -79,6 +79,7 @@ pub const PROVIDER_DATA_KEY: &str = "gemini";
 mod auth;
 mod builder;
 mod capabilities;
+mod cut_guard;
 mod error;
 mod error_body;
 mod model;

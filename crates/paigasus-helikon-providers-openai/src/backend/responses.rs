@@ -147,7 +147,7 @@ pub(crate) async fn invoke(
                     return;
                 }
                 Some(Err(e)) => {
-                    match translator.gate_stream_error(e, "transport") {
+                    match translator.gate_stream_error(e.error, "transport") {
                         Some(e) => {
                             yield Err(e);
                             return;

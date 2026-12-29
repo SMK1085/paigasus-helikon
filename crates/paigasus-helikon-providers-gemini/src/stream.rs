@@ -2,6 +2,7 @@
 
 use paigasus_helikon_core::{FinishReason, ModelError, ModelEvent};
 
+use crate::cut_guard::{ChunkFacts, CutState};
 use crate::sse::GeminiChunk;
 use crate::PROVIDER_DATA_KEY;
 
@@ -13,6 +14,7 @@ pub(crate) struct StreamTranslator {
     api: &'static str,
     saw_function_call: bool,
     finish_reason: Option<String>,
+    cut_state: CutState,
 }
 
 impl StreamTranslator {
@@ -24,6 +26,7 @@ impl StreamTranslator {
             api,
             saw_function_call: false,
             finish_reason: None,
+            cut_state: CutState::Open,
         }
     }
 
@@ -45,6 +48,14 @@ impl StreamTranslator {
                 return out;
             }
         }
+
+        // Read the facts before the code below moves the fields.
+        self.cut_state = if has_unusable_stop(&chunk) {
+            // The reason replaces the buffered one, so a cut must stay an error.
+            self.cut_state.after_unusable()
+        } else {
+            self.cut_state.after(chunk_facts(&chunk))
+        };
 
         if let Some(cand) = chunk.candidates.into_iter().next() {
             if let Some(content) = cand.content {
@@ -101,6 +112,17 @@ impl StreamTranslator {
         out
     }
 
+    /// Record a data chunk that the driver could not parse and skipped.
+    pub(crate) fn note_skipped_chunk(&mut self) {
+        // The chunk can hold content, so the turn is not known to be whole.
+        self.cut_state = CutState::Spoiled;
+    }
+
+    /// Whether the turn is complete if the body is cut now (SMA-898).
+    pub(crate) fn complete_if_cut(&self) -> bool {
+        self.cut_state == CutState::Complete
+    }
+
     /// Emit the terminal `Finish` — only when a `finishReason` was observed.
     ///
     /// Returns plain events, not `Result`s: this flush cannot fail. It only
@@ -136,6 +158,42 @@ impl StreamTranslator {
             other => FinishReason::Other(other.to_owned()),
         };
         vec![ModelEvent::Finish { reason: fr }]
+    }
+}
+
+/// `true` if `reason` is not blank and not `FINISH_REASON_UNSPECIFIED`.
+fn is_usable_stop(reason: &str) -> bool {
+    !reason.trim().is_empty() && reason != "FINISH_REASON_UNSPECIFIED"
+}
+
+/// `true` if `chunk` has a stop reason that is not usable.
+fn has_unusable_stop(chunk: &GeminiChunk) -> bool {
+    chunk
+        .candidates
+        .first()
+        .and_then(|c| c.finish_reason.as_deref())
+        .is_some_and(|r| !is_usable_stop(r))
+}
+
+/// What `chunk` says about the end of the turn.
+///
+/// Content is non-empty text, a `functionCall`, or a part with neither `text`
+/// nor `functionCall`. `CONTINUATION` says that the output is not complete.
+fn chunk_facts(chunk: &GeminiChunk) -> ChunkFacts {
+    let cand = chunk.candidates.first();
+    let reason = cand.and_then(|c| c.finish_reason.as_deref());
+    ChunkFacts {
+        contradicts: reason == Some("CONTINUATION"),
+        content: cand.and_then(|c| c.content.as_ref()).is_some_and(|c| {
+            c.parts.iter().any(|p| {
+                p.function_call.is_some() || p.text.as_deref().is_none_or(|t| !t.is_empty())
+            })
+        }),
+        stop: reason.is_some_and(is_usable_stop),
+        usage: chunk
+            .usage_metadata
+            .as_ref()
+            .is_some_and(|u| u.prompt_token_count != 0 || u.candidates_token_count != 0),
     }
 }
 
@@ -466,5 +524,134 @@ mod tests {
         assert_eq!(evs.len(), 2);
         assert!(matches!(&evs[0], Ok(ModelEvent::ToolCallDelta { call_id, .. }) if call_id == "a"));
         assert_eq!(*data_of(&evs[1]).1, serde_json::json!({"index":0}));
+    }
+
+    // SMA-898: what a cut body means. All chunks below are HAND-AUTHORED, not
+    // captured (SMA-898).
+
+    fn usage() -> serde_json::Value {
+        serde_json::json!({ "promptTokenCount": 1, "candidatesTokenCount": 1 })
+    }
+
+    fn candidate(part: serde_json::Value, reason: Option<&str>) -> serde_json::Value {
+        let mut c = serde_json::json!({ "content": { "parts": [ part ] } });
+        if let Some(reason) = reason {
+            c["finishReason"] = reason.into();
+        }
+        c
+    }
+
+    /// One text part, a finish reason, and usage.
+    fn stop(reason: &str) -> serde_json::Value {
+        serde_json::json!({
+            "candidates": [ candidate(serde_json::json!({ "text": "a" }), Some(reason)) ],
+            "usageMetadata": usage()
+        })
+    }
+
+    fn usage_only() -> serde_json::Value {
+        serde_json::json!({ "usageMetadata": usage() })
+    }
+
+    fn part_only(part: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({ "candidates": [ candidate(part, None) ] })
+    }
+
+    fn after(chunks: &[serde_json::Value]) -> StreamTranslator {
+        let mut t = StreamTranslator::new("gemini-3.8-flash".to_owned(), "developer");
+        for c in chunks {
+            let _ = t.consume(chunk(c.clone()));
+        }
+        t
+    }
+
+    #[test]
+    fn stop_with_usage_is_complete() {
+        assert!(after(&[stop("STOP")]).complete_if_cut());
+    }
+
+    #[test]
+    fn stop_without_usage_is_not_complete() {
+        let c = serde_json::json!({
+            "candidates": [ candidate(serde_json::json!({ "text": "a" }), Some("STOP")) ]
+        });
+        assert!(!after(&[c]).complete_if_cut());
+    }
+
+    #[test]
+    fn empty_text_part_after_stop_keeps_complete() {
+        let t = after(&[stop("STOP"), part_only(serde_json::json!({ "text": "" }))]);
+        assert!(t.complete_if_cut());
+    }
+
+    #[test]
+    fn function_call_after_stop_spoils() {
+        let call = serde_json::json!({ "functionCall": { "name": "x", "args": {} } });
+        let t = after(&[stop("STOP"), part_only(call), usage_only()]);
+        assert!(!t.complete_if_cut());
+    }
+
+    #[test]
+    fn unknown_part_after_stop_spoils() {
+        let part = serde_json::json!({ "executableCode": {} });
+        assert!(!after(&[stop("STOP"), part_only(part)]).complete_if_cut());
+    }
+
+    #[test]
+    fn continuation_never_completes() {
+        assert!(!after(&[stop("CONTINUATION"), usage_only()]).complete_if_cut());
+    }
+
+    #[test]
+    fn continuation_after_stop_spoils() {
+        assert!(!after(&[stop("STOP"), stop("CONTINUATION")]).complete_if_cut());
+    }
+
+    #[test]
+    fn blank_or_unspecified_stop_does_not_count() {
+        for reason in ["", "FINISH_REASON_UNSPECIFIED"] {
+            assert!(!after(&[stop(reason)]).complete_if_cut(), "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn unusable_stop_after_a_complete_turn_spoils() {
+        for reason in ["", "FINISH_REASON_UNSPECIFIED"] {
+            let late = serde_json::json!({ "candidates": [ { "finishReason": reason } ] });
+            assert!(
+                !after(&[stop("STOP"), late]).complete_if_cut(),
+                "{reason:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unusable_stop_before_the_stop_changes_nothing() {
+        let early = serde_json::json!({ "candidates": [ { "finishReason": "" } ] });
+        assert!(after(&[early, stop("STOP")]).complete_if_cut());
+    }
+
+    #[test]
+    fn zero_usage_does_not_count() {
+        let c = serde_json::json!({
+            "candidates": [ candidate(serde_json::json!({ "text": "a" }), Some("STOP")) ],
+            "usageMetadata": {}
+        });
+        assert!(!after(&[c]).complete_if_cut());
+    }
+
+    #[test]
+    fn skipped_chunk_before_stop_spoils() {
+        let mut t = after(&[]);
+        t.note_skipped_chunk();
+        let _ = t.consume(chunk(stop("STOP")));
+        assert!(!t.complete_if_cut());
+    }
+
+    #[test]
+    fn skipped_chunk_after_stop_spoils() {
+        let mut t = after(&[stop("STOP")]);
+        t.note_skipped_chunk();
+        assert!(!t.complete_if_cut());
     }
 }

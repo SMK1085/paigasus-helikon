@@ -73,6 +73,11 @@ pub trait Model: Send + Sync {
     /// - Implementations MUST emit `Finish` at end-of-stream when a stop
     ///   reason was observed, and MUST NOT emit it on truncation with no stop
     ///   reason observed, on cancellation, or after a mid-stream error.
+    /// - A transport error after a complete turn is not a mid-stream error. An
+    ///   implementation MAY treat it as end-of-stream: it then emits `Finish`
+    ///   and no `Err`. The turn is complete only if a stop reason and the usage
+    ///   arrived, and no data that the implementation saw contradicts that. If
+    ///   it is not sure, it MUST yield the `Err`.
     ///
     /// When the [`CancellationToken`] fires, implementations MUST end the
     /// stream, also when the provider has no cancel operation. In that case,
