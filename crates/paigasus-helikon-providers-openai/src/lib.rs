@@ -63,6 +63,7 @@ mod builder;
 mod capabilities;
 mod error;
 mod model;
+mod sse_body;
 #[cfg(test)]
 mod test_tracing;
 mod translate;

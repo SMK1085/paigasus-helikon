@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use async_stream::stream;
 use async_trait::async_trait;
-use eventsource_stream::{EventStreamError, Eventsource};
+use eventsource_stream::EventStreamError;
 use futures_core::stream::BoxStream;
 use futures_util::StreamExt;
 use paigasus_helikon_core::{
@@ -16,6 +16,7 @@ use crate::cut_guard::cut_kind;
 use crate::error::{classify, parse_retry_after_ms};
 use crate::error_body::{not_read_text, read_limited_body};
 use crate::sse::StreamChunk;
+use crate::sse_body::sse_events;
 use crate::stream::ChatTranslator;
 
 /// LiteLLM proxy provider.
@@ -151,7 +152,7 @@ impl Model for LiteLlmModel {
                 return;
             }
 
-            let mut events = response.bytes_stream().eventsource();
+            let mut events = sse_events(response.bytes_stream());
             let mut translator = ChatTranslator::new();
 
             loop {

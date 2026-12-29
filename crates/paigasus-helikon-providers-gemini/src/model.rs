@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use async_stream::stream;
 use async_trait::async_trait;
-use eventsource_stream::{EventStreamError, Eventsource};
+use eventsource_stream::EventStreamError;
 use futures_core::stream::BoxStream;
 use futures_util::StreamExt;
 use paigasus_helikon_core::{
@@ -17,6 +17,7 @@ use crate::cut_guard::cut_kind;
 use crate::error::{classify_http, classify_in_stream, parse_retry_after_ms};
 use crate::error_body::read_limited_body;
 use crate::sse::GeminiChunk;
+use crate::sse_body::sse_events;
 use crate::stream::StreamTranslator;
 use crate::transport::{auth_header, stream_url};
 
@@ -137,7 +138,7 @@ impl Model for GeminiModel {
                 return;
             }
 
-            let mut event_stream = response.bytes_stream().eventsource();
+            let mut event_stream = sse_events(response.bytes_stream());
             let mut translator = StreamTranslator::new(cfg.model_id.clone(), cfg.transport.api_name());
             loop {
                 let next = tokio::select! {

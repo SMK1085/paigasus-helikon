@@ -37,4 +37,21 @@ ignore = [
     # `cargo tree --all-features -i chrono` is empty; revisit on every bump of
     # those crates (SMA-779). Mirrored in /deny.toml.
     "RUSTSEC-2026-0543",
+    #
+    # eventsource-stream 0.2.3 (the newest release) panics when a stream starts
+    # with a UTF-8 byte order mark. No release has the fix. Our code guards the
+    # parser: the Anthropic, Gemini, LiteLLM and OpenAI provider crates call it
+    # only through `sse_events` in their `src/sse_body.rs`. That function removes
+    # one leading mark, and the parser never sees the start of a body as its first
+    # text. async-openai also calls the parser, with no guard, but only in the
+    # stream functions of its `Client`. We do not reach them: providers-openai uses
+    # only the `config`, `traits` and `types` modules, makes no `Client`, and has no
+    # async-openai item with a client in its public API. The test
+    # tests/provider-stream-conformance/tests/byte_order_mark.rs checks the guard,
+    # each provider, and these two source rules. The crate stays in Cargo.lock
+    # through async-openai also if we replace our own use. Remove this entry when
+    # Cargo.lock has a fixed release of eventsource-stream, or when `cargo tree
+    # --all-features -i eventsource-stream` finds no package. Upstream fix:
+    # jpopesculian/eventsource-stream#10 (SMA-1115). Mirrored in /deny.toml.
+    "RUSTSEC-2026-0733",
 ]

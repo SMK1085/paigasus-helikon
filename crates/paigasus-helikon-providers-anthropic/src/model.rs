@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use async_stream::stream;
 use async_trait::async_trait;
-use eventsource_stream::Eventsource;
 use futures_core::stream::BoxStream;
 use futures_util::StreamExt;
 use paigasus_helikon_core::{
@@ -19,6 +18,7 @@ use crate::http::{build_headers, messages_url};
 use crate::policy::{ForcedChoicePolicy, OutputPath};
 use crate::settings::ExtendedThinking;
 use crate::sse::AnthropicEvent;
+use crate::sse_body::sse_events;
 use crate::stream::MessageTranslator;
 use crate::translate::build_body;
 
@@ -126,7 +126,7 @@ impl Model for AnthropicModel {
             };
             let response = sent.output;
 
-            let mut event_stream = response.bytes_stream().eventsource();
+            let mut event_stream = sse_events(response.bytes_stream());
             let mut translator = MessageTranslator::new(sent.synthesizing_output);
 
             loop {

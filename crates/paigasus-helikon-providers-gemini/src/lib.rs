@@ -84,6 +84,7 @@ mod error;
 mod error_body;
 mod model;
 mod sse;
+mod sse_body;
 mod stream;
 mod translate;
 mod transport;
