@@ -543,18 +543,18 @@ impl crate::BedrockModel {
     /// If the SDK sends refreshable credentials that are already expired,
     /// `ExpiredToken` gives `ModelError::Transport`, and `RetryingModel`
     /// retries it. After Bedrock rejects such credentials, the handle and its
-    /// clones do not send them again. If the credential source then fails
-    /// permanently, they return `ModelError::Refused`. Static keys,
-    /// environment variables and `credential_process` still give
-    /// `ModelError::Other`. If the last request of a send ends with this
-    /// rejection, the credential of that request decides the result. The default
-    /// `RetryPolicy` is too short for a long outage of the source. See the
-    /// crate README for a longer policy.
+    /// clones do not send them again. If the credential source then reports a
+    /// denied role or an expired SSO session, they return
+    /// `ModelError::Refused`. Static keys, environment variables and
+    /// `credential_process` still give `ModelError::Other`. If the last request
+    /// of a send ends with this rejection, the credential of that request
+    /// decides the result. The default `RetryPolicy` is too short for a long
+    /// outage of the source. See the crate README for a longer policy.
     ///
-    /// A permanent credential failure, for example a denied assume role or an
-    /// expired SSO session, gives `ModelError::Refused`. `RetryingModel` does
-    /// not retry it. The AWS SDK also reports a few temporary failures in this
-    /// way. The crate README lists them.
+    /// If the AWS SDK reports a credential failure as permanent, the result is
+    /// `ModelError::Refused`. Examples are a denied assume role and an expired
+    /// SSO session. `RetryingModel` does not retry it. The AWS SDK also reports
+    /// a few temporary failures in this way. The crate README lists them.
     ///
     /// ## Region
     ///

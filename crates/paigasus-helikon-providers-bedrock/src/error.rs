@@ -414,8 +414,8 @@ fn is_refusal(error: &(dyn std::error::Error + 'static)) -> bool {
     std::iter::successors(Some(error), |e| e.source()).any(|e| e.is::<RejectedCredentialsError>())
 }
 
-/// Returns `true` when `error` or one of its sources is a credential error that
-/// a second try cannot correct.
+/// Returns `true` when `error` or one of its sources is a credential error of a
+/// class that the provider treats as permanent.
 fn is_permanent_identity_failure(error: &(dyn std::error::Error + 'static)) -> bool {
     std::iter::successors(Some(error), |e| e.source()).any(|e| {
         matches!(

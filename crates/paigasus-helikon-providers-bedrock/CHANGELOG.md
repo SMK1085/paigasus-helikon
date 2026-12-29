@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- *(providers)* SMA-949: a permanent credential failure now gives `ModelError::Refused`. Before, it gave `ModelError::Transport`, and `RetryingModel` retried it for nothing. Examples are a denied assume role, an expired SSO session and a broken AWS configuration file.
+- *(providers)* SMA-949: a credential failure that the AWS SDK reports as permanent, or as a configuration error, now gives `ModelError::Refused`. Before, it gave `ModelError::Transport`, and `RetryingModel` retried it for nothing. Examples are a denied assume role, an expired SSO session and a broken AWS configuration file.
 
 ### Upgrade notes
 

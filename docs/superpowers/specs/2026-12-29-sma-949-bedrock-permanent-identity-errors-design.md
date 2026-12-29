@@ -28,7 +28,8 @@ The facts come from the locked crates: `aws-config` 1.15.0,
 `aws-credential-types` 1.4.0, `aws-runtime` 1.12.0, `aws-smithy-runtime-api`
 1.23.1. The source of `aws-smithy-runtime` 1.17.3 was not on disk. For that crate
 the facts come from 1.17.2, and the offline tests of this change must confirm
-them. Paths are relative to each crate's `src/`.
+them. Paths are relative to each crate's `src/`. The final review compared 1.17.3
+with 1.17.2 and found no difference in `src/`.
 
 1. **Two classes are permanent by definition.** `CredentialsError::NonRecoverable`
    is a "terminal, non-recoverable error; the caller must act".
@@ -124,10 +125,11 @@ starts.
 
 Temporary failures that are now fatal. The provider cannot see the difference:
 
-- **SSO refresh during a network failure.** When the SSO session token is expired
-  and its refresh fails because of the network, the SDK drops the network error
-  and reports `SourceExpired` (`sso/token.rs:142-148`). The SDK then waits 30 seconds
-  before the next refresh. The default `RetryPolicy` could not bridge this before.
+- **SSO refresh during a network failure or a server error.** When the SSO
+  session token is expired and its refresh fails, the SDK drops each
+  `CreateToken` error, not only a network error, and reports `SourceExpired`
+  (`sso/token.rs:142-148`). The SDK then waits 30 seconds before the next
+  refresh. The default `RetryPolicy` could not bridge this before.
   The longer policy in the README could, and now it does not.
 - **SSO token cache errors.** A temporary file error in the session path is
   `NonRecoverable` (`sso/credentials.rs:300`).
