@@ -271,9 +271,11 @@ where
     };
 
     let (mut rest, result) = match outcome {
-        Ok(outcome) => {
+        Ok(mut outcome) => {
             record_and_finalize(&session, &recorder, &outcome.events).await;
-            let (rest, differs) = remaining(&tail.sent, outcome.events.clone());
+            // `seal_events` does not read the events of the result.
+            let events = std::mem::take(&mut outcome.events);
+            let (rest, differs) = remaining(&tail.sent, events);
             if differs {
                 tracing::warn!(
                     target: "paigasus::runtime_temporal::live",
@@ -334,6 +336,8 @@ pub(crate) fn guarded_stream(
             }
         }
     })
+    // `unfold` panics on a poll after its end.
+    .fuse()
     .boxed()
 }
 
@@ -1013,7 +1017,17 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_agent_failure_collects_the_typed_error() {
         let failed = RunStatusPayload::AgentFailed(ErrorKindPayload::MaxTurnsExceeded(3));
-        let fake = Fake::new(100).outcome(outcome(failed, Vec::new()));
+        let log = vec![
+            event(0),
+            AgentEvent::RunFailed {
+                error: AgentError::MaxTurnsExceeded(3).to_string(),
+            },
+        ];
+        let fake = Fake::new(100).outcome(outcome(failed.clone(), log.clone()));
+        let (events, _) = delivered(&fake).await;
+        assert_eq!(json(&events), json(&log), "exactly one terminal event");
+
+        let fake = Fake::new(100).outcome(outcome(failed, log));
         let (result, _) = collected(&fake).await;
         assert!(matches!(
             result,
@@ -1039,6 +1053,19 @@ mod tests {
                 ),
             }
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_interrupt_after_live_events_adds_one_terminal() {
+        let log = vec![event(0), event(1)];
+        let fake = Fake::new(400)
+            .replies([polled(&log[..1])])
+            .outcome(outcome(RunStatusPayload::Cancelled, log.clone()));
+        let (events, _) = delivered(&fake).await;
+        assert_eq!(fake.query_times(), [250]);
+        let mut expected = log;
+        expected.push(RunInterrupt::Cancelled.terminal_event());
+        assert_eq!(json(&events), json(&expected));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1117,6 +1144,23 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_stream_dropped_after_a_live_event_still_writes_the_session() {
+        let log = full_log();
+        let fake = Fake::new(10_000)
+            .replies([polled(&log[..1])])
+            .outcome(outcome(completed(), log));
+        let session = Arc::new(MemorySession::new());
+        let (run, rx) = streamed(session.clone());
+        tokio::join!(drive(async { Ok(&fake) }, run), async move {
+            let first = guarded_stream(rx).next().await;
+            assert!(matches!(first, Some(AgentEvent::ToolCallItem { .. })));
+        });
+        assert_eq!(session_log(session.as_ref()).await, FULL_SESSION);
+        assert_eq!(fake.query_times(), [250]);
+        assert!(fake.cancel_times().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn unread_stream_still_writes_the_session() {
         let log = full_log();
         let fake = Fake::new(400)
@@ -1154,7 +1198,9 @@ mod tests {
         let (tx, rx) = mpsc::unbounded_channel();
         tx.send(run_completed()).unwrap();
         drop(tx);
-        let events = guarded_stream(rx).collect::<Vec<_>>().await;
-        assert_eq!(json(&events), json(&[run_completed()]));
+        let mut stream = guarded_stream(rx);
+        assert!(stream.next().await.is_some_and(|event| event.is_terminal()));
+        assert!(stream.next().await.is_none());
+        assert!(stream.next().await.is_none(), "a poll after the end");
     }
 }
