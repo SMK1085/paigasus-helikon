@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use async_openai::config::{Config, OpenAIConfig};
-use eventsource_stream::{EventStreamError, Eventsource};
+use eventsource_stream::EventStreamError;
 use futures_core::stream::BoxStream;
 use futures_util::StreamExt;
 use paigasus_helikon_core::ModelError;
@@ -16,6 +16,7 @@ use paigasus_helikon_core::ModelError;
 use crate::backend::cut_guard::cut_kind;
 use crate::builder::redact_userinfo;
 use crate::error::{classify_api_error, read_error_fields, ErrorOrigin};
+use crate::sse_body::sse_events;
 
 /// A stream of raw SSE `data:` strings.
 pub(crate) type SseStream = BoxStream<'static, Result<String, SseError>>;
@@ -93,7 +94,7 @@ pub(crate) async fn post_sse<B: serde::Serialize>(
         });
     }
 
-    let mut events = response.bytes_stream().eventsource();
+    let mut events = sse_events(response.bytes_stream());
     let stream = async_stream::stream! {
         while let Some(item) = events.next().await {
             match item {

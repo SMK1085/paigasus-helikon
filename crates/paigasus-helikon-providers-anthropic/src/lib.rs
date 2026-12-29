@@ -134,6 +134,7 @@ mod policy;
 mod provider_data;
 mod settings;
 mod sse;
+mod sse_body;
 mod stream;
 #[cfg(test)]
 mod test_support;

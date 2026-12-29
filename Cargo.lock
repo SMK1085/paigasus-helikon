@@ -4229,6 +4229,8 @@ dependencies = [
  "aws-sdk-bedrockruntime",
  "aws-smithy-eventstream",
  "aws-smithy-types",
+ "eventsource-stream",
+ "futures-core",
  "futures-util",
  "http-body-util",
  "hyper",
