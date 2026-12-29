@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- *(providers)* SMA-949: a permanent credential failure now gives `ModelError::Refused`. Before, it gave `ModelError::Transport`, and `RetryingModel` retried it for nothing. Examples are a denied assume role, an expired SSO session and a broken AWS configuration file.
+
+### Upgrade notes
+
+- If your code matches `ModelError::Transport` for these credential failures, match `ModelError::Refused` too.
+- A few temporary failures also give `Refused`, because the AWS SDK reports them as permanent or as a configuration error. An example is a role that was changed seconds ago. `RetryingModel` no longer retries them. The crate README lists them.
+- Missing credentials and most network errors to the credential source still give `Transport`. The crate README lists the exceptions.
+
 ## [0.5.17](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-bedrock-v0.5.16...paigasus-helikon-providers-bedrock-v0.5.17) - 2026-12-29
 
 ### Other

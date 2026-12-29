@@ -493,7 +493,7 @@ the retry if the cache has no new credentials. See
 [credential refresh](https://docs.aws.amazon.com/sdkref/latest/guide/feature-credential-refresh.html)
 in the AWS reference.
 
-- **Expired token:** the SDK can send refreshable credentials that are already expired. This happens after a failed refresh, or when the source gives expired credentials. Bedrock then rejects them with `ExpiredToken` or `ExpiredTokenException`. The provider returns `ModelError::Transport`, and `RetryingModel` retries it. With the older behavior version, SSO, the ECS/container endpoint, assume role and web identity also gave `Transport`. Before, IMDS gave `Other`. The `Transport` error can continue for up to about 90 seconds after the source is available again. After Bedrock rejects such a credential, the model handle and its clones do not send it again. They return `Transport` without a request until the credential cache gets a new access key. Reuse the handle or its clones, because each separate handle sends one request. Parallel calls can each send one request before the first rejection arrives. A late rejection from a parallel call can, in rare cases, cause one more request.
+- **Expired token:** the SDK can send refreshable credentials that are already expired. This happens after a failed refresh, or when the source gives expired credentials. Bedrock then rejects them with `ExpiredToken` or `ExpiredTokenException`. The provider returns `ModelError::Transport`, and `RetryingModel` retries it. With the older behavior version, SSO, the ECS/container endpoint, assume role and web identity also gave `Transport`. Before, IMDS gave `Other`. The `Transport` error can continue for up to about 90 seconds after the source is available again. After Bedrock rejects such a credential, the model handle and its clones do not send it again. They return `Transport` without a request until the credential cache gets a new access key. If the credential source fails permanently, they return `Refused`. Reuse the handle or its clones, because each separate handle sends one request. Parallel calls can each send one request before the first rejection arrives. A late rejection from a parallel call can, in rare cases, cause one more request.
 - Static keys, environment variables and `credential_process` still give `ModelError::Other` for this rejection. `RetryingModel` does not retry `Other`. One send can use more than one credential, for example when a custom provider changes its source. If the last request ends with this rejection, the credential of that request decides the result.
 - A client from `aws_sdk_bedrockruntime::Config::builder()` does not detect this case. A hand-built `SdkConfig` without an identity cache does not detect it either. For these clients the error stays `Other`, and they send the rejected credentials again. To fix this, set the identity cache on the config builder. This needs the `aws-runtime` crate. The cache is the same one that `aws-config` sets for `v2026_12_14`. Do not use `IdentityCache::lazy()` or `no_cache()`.
 
@@ -517,10 +517,20 @@ in the AWS reference.
 
   The waits are 5, 10, 20, 40 and 60 seconds, 135 seconds in total. This bridges an outage that ends within about 75 seconds after the call starts, not an outage of 135 seconds. With jitter on, the waits can be too short. Without jitter, parallel callers also retry at the same time after throttling. You can also use more attempts. The policy also applies to throttling, 5xx errors and other `Transport` errors.
 - These counts apply to refreshable credentials that are already expired and a client with an identity cache, as from `from_env`. While the cache gives the same credential, one call sends 1 request with it, with any retry policy. Later calls on the handle send none. A forced tool choice on an Anthropic model can add one request.
+- **Permanent credential failure:** the provider returns `ModelError::Refused` when the SDK raises `NonRecoverable`, `SourceExpired` or `InvalidConfiguration`. Examples are a denied assume role, an expired SSO session and a broken `~/.aws/config`. `RetryingModel` does not retry `Refused`. The failed credential load sends no request to Bedrock. While the cache still serves credentials for `SourceExpired` or `InvalidConfiguration`, you get no error from this load.
+  - These failures stay `ModelError::Transport`: no credentials found, most network errors to the credential source, and a failed `credential_process`. A broken profile gives its real error one time. Each later call on that client gives `Transport`.
+  - Some temporary failures also give `Refused`. A longer `RetryPolicy` does not bridge them. Make a new call later. Examples are:
+    - a role that you changed some seconds ago;
+    - an EC2 role that is not ready (`AssumeRoleUnauthorizedAccess`);
+    - an ECS token file with invalid characters;
+    - a network outage while the SDK refreshes an expired SSO session;
+    - a temporary file error in the SSO token cache.
+  - A failed DNS lookup of the ECS credential URI also gives `Refused`. The client keeps this result, so build a new model.
+  - STS `InvalidIdentityToken` for web identity gives `Refused`. STS can possibly give this code for a short time. We did not verify this.
 - The SDK starts a refresh up to 60 minutes before the credentials expire. If
   the source refuses the refresh permanently, for example because of a denied
-  assume role, requests fail at once, also when the cached credentials are
-  still valid.
+  assume role, requests fail at once with `ModelError::Refused`. This also
+  occurs when the cached credentials are still valid.
 - If static session keys expire, the source gives the same keys again. The SDK
   thus sends the rejected request up to 3 times.
 - If you build your own `SdkConfig` with `v2026_12_14`, do not set
