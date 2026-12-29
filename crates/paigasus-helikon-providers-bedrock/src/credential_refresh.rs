@@ -1012,7 +1012,9 @@ async fn each_permanent_class_is_refused_without_a_request() {
 
         refused_reason(&events);
         assert!(http.authorization_headers().is_empty(), "{:?}", failure());
-        // The SDK does not retry an identity failure.
+        // The source gets one call. The cache does not keep
+        // `InvalidConfiguration`, so this class shows that the SDK does not
+        // retry an identity failure.
         assert_eq!(creds.calls(), 1, "{:?}", failure());
     }
 }
@@ -1104,11 +1106,30 @@ async fn a_denied_refresh_after_a_rejection_is_refused() {
     let clock = ManualTimeSource::new(at(T0_SECS));
     let creds = Scripted::steps(vec![Ok(marked("AKIDSTALE", Some(at(1)))), Err(denied)]);
     let http = Switchable::new(expired_token);
-    let sdk = sdk_loader(creds, &http).time_source(clock).load().await;
+    let sdk = sdk_loader(creds.clone(), &http)
+        .time_source(clock)
+        .load()
+        .await;
     let model = model_from(&sdk).await;
 
     refused_reason(&invoke_once(&model, hi()).await);
     refused_reason(&invoke_once(&model, hi()).await);
+
+    assert_eq!(sent_keys(&http), ["AKIDSTALE"]);
+    // The cache keeps the denial, so the second call does not ask the source.
+    assert_eq!(creds.calls(), 2);
+}
+
+#[tokio::test]
+async fn a_configuration_error_after_a_rejection_stays_transport() {
+    let clock = ManualTimeSource::new(at(T0_SECS));
+    let creds = Scripted::steps(vec![Ok(marked("AKIDSTALE", Some(at(1)))), Err(bad_config)]);
+    let http = Switchable::new(expired_token);
+    let sdk = sdk_loader(creds, &http).time_source(clock).load().await;
+    let model = model_from(&sdk).await;
+
+    // The cache treats this class as temporary and gives the old key again.
+    assert_not_sent(&invoke_once(&model, hi()).await);
 
     assert_eq!(sent_keys(&http), ["AKIDSTALE"]);
 }
