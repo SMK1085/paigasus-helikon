@@ -25,7 +25,7 @@ Pass `model` to `LlmAgent::builder::<()>().model(model)`. The provider lives ent
 
 Use `OpenAiModel::responses(id)` for the Responses API. Use `OpenAiModel::chat(id)` for Chat Completions.
 
-- GPT-6 models need the Responses API for tool calls. The exceptions are `gpt-6-luna` and `gpt-6-sol`: they accept tools on Chat Completions with the reasoning effort `none`. See [Reasoning effort](#reasoning-effort).
+- GPT-6 models need the Responses API for tool calls. The exceptions are `gpt-6-luna` and `gpt-6-sol`: they accept tools on Chat Completions with the reasoning effort `none`. The `gpt-5.6` models also need the effort `none` for tools there. See [Reasoning effort](#reasoning-effort).
 - Use `chat(id)` with `base_url` for an OpenAI-compatible server. Such a server often serves only Chat Completions.
 - `provider()` returns `"openai"`, and traces record it as `gen_ai.provider.name`. For another server, set `.provider_name("openai_compatible")` on the builder. The name is a part of the origin of stored reasoning and `phase`: it decides if they go back to the model. Keep it the same for a stored history.
 - The Responses API stores responses by default. To turn this off, call `store(false)` on the builder. See [Stored responses and reasoning](#stored-responses-and-reasoning).
@@ -51,7 +51,7 @@ A model accepts only some levels. OpenAI refuses the others with HTTP 400.
 - An agent with the effort `none` runs without reasoning. For reasoning with tools, use the Responses API.
 - With a level other than `none`, GPT-6 models refuse `temperature` and `top_p`. This also applies if you set no effort and the default of the model is not `none`. The adapter does not remove them.
 - The effort applies to the model instance, not to one request. For two efforts, build two models.
-- On Chat Completions, `capabilities().tools` is `true` for `gpt-6-luna` and `gpt-6-sol` only with the effort `none`. The adapter compares the full id. For another id of these models, set the effort `none` and also use `with_capabilities`. The adapter sends the tools also if the flag is off. OpenAI then refuses a request that breaks the rule for the model.
+- On Chat Completions, `capabilities().tools` is `true` for `gpt-6-luna`, `gpt-6-sol`, `gpt-5.6`, `gpt-5.6-sol`, `gpt-5.6-terra` and `gpt-5.6-luna` only with the effort `none`. The adapter compares the full id. For another id of these models, set the effort `none` and also use `with_capabilities`. The adapter sends the tools also if the flag is off. OpenAI then refuses a request that breaks the rule for the model.
 - To send `max_output_tokens` to a GPT-6 model on Chat Completions, set `OutputLimitField::MaxCompletionTokens`.
 
 ## Stored responses and reasoning

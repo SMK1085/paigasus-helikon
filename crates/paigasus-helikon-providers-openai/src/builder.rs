@@ -262,8 +262,8 @@ impl OpenAiModelBuilder {
     /// Each model supports only some levels. OpenAI refuses the others with
     /// HTTP 400.
     ///
-    /// On Chat Completions, `gpt-6-luna` and `gpt-6-sol` accept tools only
-    /// with [`ReasoningEffort::None`]. Only then does
+    /// On Chat Completions, `gpt-6-luna`, `gpt-6-sol` and the `gpt-5.6` models
+    /// accept tools only with [`ReasoningEffort::None`]. Only then does
     /// [`capabilities()`](paigasus_helikon_core::Model::capabilities) report
     /// `tools`. The adapter compares the full id. For another id of these
     /// models, set this effort and also use [`Self::with_capabilities`].

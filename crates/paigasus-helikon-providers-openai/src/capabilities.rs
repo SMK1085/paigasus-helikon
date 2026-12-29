@@ -33,6 +33,21 @@ pub(crate) const fn conservative_defaults() -> ModelCapabilities {
     // parallel_tool_calls intentionally not set — see doc comment
 }
 
+/// The ids that keep `tools` on Chat Completions with the effort `none`.
+///
+/// For these ids, OpenAI accepts function tools there only with this effort. A
+/// live run showed that `gpt-6-luna`, `gpt-6-sol` and `gpt-5.6-terra` accept
+/// tools with it, and that OpenAI refuses `gpt-5.6-terra` with no effort. The
+/// other `gpt-5.6` ids follow by family.
+const CHAT_TOOLS_WITH_EFFORT_NONE: [&str; 6] = [
+    "gpt-5.6",
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    "gpt-5.6-luna",
+    "gpt-6-sol",
+    "gpt-6-luna",
+];
+
 /// Capability snapshot keyed by exact model id.
 ///
 /// Cross-check entries against OpenAI's published model docs at
@@ -82,8 +97,9 @@ pub(crate) const KNOWN_MODELS: &[(&str, ModelCapabilities)] = &[
     ),
     // Current Responses-family reasoning models. server_managed_state /
     // reasoning are masked off when paired with Backend::Chat in
-    // `mask_for_backend`. GPT-6 models also lose tools there. Only
-    // gpt-6-luna and gpt-6-sol keep them, with the reasoning effort `none`.
+    // `mask_for_backend`. GPT-6 and gpt-5.6 models also lose tools there. Only
+    // the ids in `CHAT_TOOLS_WITH_EFFORT_NONE` keep them, with the reasoning
+    // effort `none`.
     (
         "gpt-5.4",
         ModelCapabilities::empty()
@@ -270,11 +286,11 @@ pub(crate) fn lookup(model_id: &str) -> ModelCapabilities {
 /// Mask off capabilities that don't make sense for the chosen backend.
 ///
 /// `server_managed_state` and `reasoning` are Responses-API features;
-/// they get cleared when paired with [`Backend::Chat`]. GPT-6 models (ids
-/// starting with `gpt-6`) also lose `tools` and `parallel_tool_calls` on the
-/// chat backend: their tool calls need the Responses API. `gpt-6-luna` and
-/// `gpt-6-sol` are the exception. They keep `tools` if `effort` is
-/// [`ReasoningEffort::None`]. The match on these two ids is exact.
+/// they get cleared when paired with [`Backend::Chat`]. Ids that start with
+/// `gpt-6` or `gpt-5.6` also lose `tools` and `parallel_tool_calls` on the
+/// chat backend. `gpt-5.6`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`,
+/// `gpt-6-sol` and `gpt-6-luna` are the exception. They keep `tools` if
+/// `effort` is [`ReasoningEffort::None`]. The match on these six ids is exact.
 /// Forwards-compatible: add new masking rules here when future capabilities
 /// turn out to be backend-specific.
 pub(crate) fn mask_for_backend(
@@ -287,9 +303,9 @@ pub(crate) fn mask_for_backend(
         Backend::Chat => {
             caps.server_managed_state = false;
             caps.reasoning = false;
-            if model_id.starts_with("gpt-6") {
+            if model_id.starts_with("gpt-6") || model_id.starts_with("gpt-5.6") {
                 let keeps_tools = effort == Some(ReasoningEffort::None)
-                    && matches!(model_id, "gpt-6-luna" | "gpt-6-sol");
+                    && CHAT_TOOLS_WITH_EFFORT_NONE.contains(&model_id);
                 caps.tools &= keeps_tools;
                 caps.parallel_tool_calls = false;
             }
@@ -425,9 +441,15 @@ mod tests {
         }
     }
 
+    fn gpt6_and_gpt56_ids() -> impl Iterator<Item = &'static str> {
+        FULL_IDS
+            .into_iter()
+            .filter(|id| id.starts_with("gpt-6") || id.starts_with("gpt-5.6"))
+    }
+
     #[test]
-    fn mask_clears_tools_for_gpt6_on_chat() {
-        for id in FULL_IDS.into_iter().filter(|id| id.starts_with("gpt-6")) {
+    fn mask_clears_tools_for_gpt6_and_gpt56_on_chat() {
+        for id in gpt6_and_gpt56_ids() {
             let c = mask_for_backend(lookup(id), Backend::Chat, id, None);
             assert!(
                 !c.tools && !c.parallel_tool_calls && !c.reasoning && !c.server_managed_state,
@@ -444,15 +466,23 @@ mod tests {
     }
 
     #[test]
-    fn effort_none_keeps_tools_for_luna_and_sol_on_chat() {
+    fn effort_none_keeps_tools_for_the_listed_ids_on_chat() {
         use ReasoningEffort as E;
-        for id in FULL_IDS.into_iter().filter(|id| id.starts_with("gpt-6")) {
+        for id in gpt6_and_gpt56_ids() {
             let tools = |effort| mask_for_backend(lookup(id), Backend::Chat, id, effort).tools;
             assert!(!tools(None), "{id}");
             assert!(!tools(Some(E::Low)), "{id}");
             assert_eq!(
                 tools(Some(E::None)),
-                matches!(id, "gpt-6-luna" | "gpt-6-sol"),
+                matches!(
+                    id,
+                    "gpt-5.6"
+                        | "gpt-5.6-sol"
+                        | "gpt-5.6-terra"
+                        | "gpt-5.6-luna"
+                        | "gpt-6-sol"
+                        | "gpt-6-luna"
+                ),
                 "{id}"
             );
             let chat = mask_for_backend(lookup(id), Backend::Chat, id, Some(E::None));
@@ -463,7 +493,25 @@ mod tests {
             let responses = mask_for_backend(lookup(id), Backend::Responses, id, Some(E::None));
             assert_eq!(responses, lookup(id), "{id}");
         }
-        let dated = "gpt-6-luna-2026-01-01";
-        assert!(!mask_for_backend(lookup(dated), Backend::Chat, dated, Some(E::None)).tools);
+        for dated in ["gpt-6-luna-2026-01-01", "gpt-5.6-terra-2026-01-01"] {
+            let c = mask_for_backend(lookup(dated), Backend::Chat, dated, Some(E::None));
+            assert!(!c.tools, "{dated}");
+        }
+    }
+
+    #[test]
+    fn other_models_keep_tools_on_chat_with_no_effort() {
+        for id in [
+            "gpt-5.4",
+            "gpt-5.4-mini",
+            "gpt-5.5",
+            "gpt-4o",
+            "some-mystery-model-9000",
+        ] {
+            for effort in [None, Some(ReasoningEffort::Low)] {
+                let c = mask_for_backend(lookup(id), Backend::Chat, id, effort);
+                assert!(c.tools, "{id} {effort:?}");
+            }
+        }
     }
 }

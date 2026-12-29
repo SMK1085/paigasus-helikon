@@ -146,6 +146,12 @@ Sven runs these tests before the PR opens, because the key is not in the agent s
 - If `gpt-5.6-terra` fails with no effort but passes with `none`, the `gpt-5.6*` ids get the rule of
   Luna and Sol.
 
+**Result (Sven, 2026-12-30).** With effort `none`, `gpt-6-luna`, `gpt-6-sol` and `gpt-5.6-terra` passed.
+With no effort, OpenAI refused `gpt-5.6-terra` with HTTP 400: "On this model, function tools conflict with
+the default 'reasoning_effort' in Chat Completions." So Sol stays in the exception list, and the rule of
+section 5.3 also applies to `gpt-5.6*`. The exact ids `gpt-5.6`, `gpt-5.6-sol`, `gpt-5.6-terra` and
+`gpt-5.6-luna` join the exception list. Only Terra was measured. The other three follow by family.
+
 ### 5.6 Documentation
 
 The crate README and `docs/book/src/concepts/model-providers.md` say that GPT-6 models need Responses

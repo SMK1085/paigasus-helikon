@@ -355,10 +355,11 @@ async fn agent_with_output_type_finalizes() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// SMA-981: a chat tool loop with a reasoning effort. `gpt-6-luna` and
-/// `gpt-6-sol` accept function tools on Chat Completions only with the effort
-/// `none`. The case `gpt-5.6-terra` with no effort is a probe: we do not know
-/// its result, so it only prints.
+/// SMA-981: a chat tool loop with a reasoning effort. `gpt-6-luna`,
+/// `gpt-6-sol` and `gpt-5.6-terra` accept function tools on Chat Completions
+/// with the effort `none`. OpenAI refuses the tools for `gpt-5.6-terra` with
+/// no effort. That case passes only if the run fails and the error text
+/// contains `reasoning_effort`.
 #[tokio::test]
 #[ignore]
 async fn chat_tool_loop_with_reasoning_effort() {
@@ -366,15 +367,15 @@ async fn chat_tool_loop_with_reasoning_effort() {
         println!("[live] SMA-981 skipped: OPENAI_API_KEY is not set");
         return;
     }
-    // (model, effort, a problem fails the test)
+    // (model, effort, OpenAI refuses the request)
     let cases = [
-        ("gpt-6-luna", Some(ReasoningEffort::None), true),
-        ("gpt-6-sol", Some(ReasoningEffort::None), true),
-        ("gpt-5.6-terra", Some(ReasoningEffort::None), true),
-        ("gpt-5.6-terra", None, false),
+        ("gpt-6-luna", Some(ReasoningEffort::None), false),
+        ("gpt-6-sol", Some(ReasoningEffort::None), false),
+        ("gpt-5.6-terra", Some(ReasoningEffort::None), false),
+        ("gpt-5.6-terra", None, true),
     ];
     let mut failures: Vec<String> = Vec::new();
-    for (model_id, effort, required) in cases {
+    for (model_id, effort, expect_refusal) in cases {
         let (label, builder) = match effort {
             Some(effort) => (
                 format!("{effort:?}").to_lowercase(),
@@ -397,11 +398,14 @@ async fn chat_tool_loop_with_reasoning_effort() {
             )
             .await;
         let mut tool_results = 0;
+        let mut run_error: Option<String> = None;
         let problem = match run {
-            Err(e) => Some(format!("run did not start: {e}")),
+            Err(e) => {
+                run_error = Some(e.to_string());
+                Some(format!("run did not start: {e}"))
+            }
             Ok(stream) => {
                 let events: Vec<AgentEvent> = stream.collect().await;
-                let mut run_error: Option<String> = None;
                 let mut last = String::new();
                 for ev in &events {
                     match ev {
@@ -421,7 +425,7 @@ async fn chat_tool_loop_with_reasoning_effort() {
                         _ => {}
                     }
                 }
-                if let Some(error) = run_error {
+                if let Some(error) = &run_error {
                     Some(format!("run failed: {error}"))
                 } else if tool_results == 0 {
                     Some(format!("no tool result, text={last:?}"))
@@ -432,11 +436,22 @@ async fn chat_tool_loop_with_reasoning_effort() {
                 }
             }
         };
+        let refused = run_error
+            .as_deref()
+            .is_some_and(|e| e.contains("reasoning_effort"));
+        let (problem, verdict) = match (expect_refusal, problem) {
+            (false, problem) => (problem, "ok"),
+            (true, _) if refused => (None, "ok (refused as expected)"),
+            (true, problem) => (
+                Some(problem.unwrap_or_else(|| "OpenAI did not refuse the request".to_owned())),
+                "ok",
+            ),
+        };
         println!(
             "[live] SMA-981 {model_id} effort={label} tool_results={tool_results}: {}",
-            problem.as_deref().unwrap_or("ok")
+            problem.as_deref().unwrap_or(verdict)
         );
-        if let Some(p) = problem.filter(|_| required) {
+        if let Some(p) = problem {
             failures.push(format!("{model_id} effort={label}: {p}"));
         }
     }
