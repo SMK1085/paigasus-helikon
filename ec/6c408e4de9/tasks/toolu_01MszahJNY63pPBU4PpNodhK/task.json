@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01MszahJNY63pPBU4PpNodhK",
+  "agent_id": "ae8f31f73132248eb",
+  "subagent_type": "general-purpose",
+  "task_description": "Fix final review findings SMA-981",
+  "token_usage": {
+    "input_tokens": 40,
+    "cache_creation_tokens": 109092,
+    "cache_read_tokens": 1712936,
+    "output_tokens": 16434,
+    "api_call_count": 20
+  },
+  "started_at": "2026-12-29T23:36:01.173939+01:00",
+  "completed_at": "2026-12-29T23:38:55.756207+01:00"
+}
