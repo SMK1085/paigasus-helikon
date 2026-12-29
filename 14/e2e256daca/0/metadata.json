@@ -1,0 +1,113 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "14e2e256daca",
+  "session_id": "1a991669-d857-4a24-95a2-5b0f0273196b",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-29T22:11:43.794627Z",
+  "branch": "feature/sma-949-bedrock-identity-errors-that-cannot-recover",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-29-sma-949-bedrock-permanent-identity-errors-design.md"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-6",
+  "turn_id": "bbd58a2a17f4",
+  "checkpoint_transcript_start": 345,
+  "transcript_lines_at_start": 345,
+  "compact_transcript_start": 28,
+  "token_usage": {
+    "input_tokens": 4,
+    "cache_creation_tokens": 5589,
+    "cache_read_tokens": 479845,
+    "output_tokens": 1973,
+    "api_call_count": 2
+  },
+  "session_token_usage": {
+    "input_tokens": 32,
+    "cache_creation_tokens": 219172,
+    "cache_read_tokens": 2637273,
+    "output_tokens": 20453,
+    "api_call_count": 15,
+    "subagent_tokens": {
+      "input_tokens": 52,
+      "cache_creation_tokens": 517865,
+      "cache_read_tokens": 3371689,
+      "output_tokens": 69497,
+      "api_call_count": 26
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 12,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 6,
+      "credentialed_uri": 0,
+      "entropy": 6,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "prompt-skill-claude-code-feature-pipeline-2026-12-29T21:48:00.156421Z",
+      "event_type": "prompt_invocation",
+      "skill": {
+        "name": "feature-pipeline"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "prompt_slash_command",
+        "confidence": "explicit"
+      },
+      "turn_id": "f69102e37b7e",
+      "timestamp": "2026-12-29T21:48:00.156421Z",
+      "native": {
+        "command": "/feature-pipeline"
+      },
+      "collapse": {
+        "target": "user_message",
+        "label": "/feature-pipeline",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01CetrMLXsqfPXxWK9JWucNT",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:brainstorming"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "a843d0daaaa6",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 102,
+        "end": 103,
+        "entry_ids": [
+          "c20d5610-9c40-4437-a89b-4210a66ccb79"
+        ],
+        "tool_use_id": "toolu_01CetrMLXsqfPXxWK9JWucNT"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01CetrMLXsqfPXxWK9JWucNT"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:brainstorming",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 4
+  }
+}

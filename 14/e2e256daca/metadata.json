@@ -1,0 +1,40 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "14e2e256daca",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-949-bedrock-identity-errors-that-cannot-recover",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-29-sma-949-bedrock-permanent-identity-errors-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/14/e2e256daca/0/metadata.json",
+      "transcript": "/14/e2e256daca/0/full.jsonl",
+      "compact_transcript": "/14/e2e256daca/0/transcript.jsonl",
+      "content_hash": "/14/e2e256daca/0/content_hash.txt",
+      "prompt": "/14/e2e256daca/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 4,
+    "cache_creation_tokens": 5589,
+    "cache_read_tokens": 479845,
+    "output_tokens": 1973,
+    "api_call_count": 2
+  },
+  "redaction": {
+    "replacements": 12,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 6,
+      "credentialed_uri": 0,
+      "entropy": 6,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
