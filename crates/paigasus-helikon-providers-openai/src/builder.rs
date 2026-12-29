@@ -262,6 +262,12 @@ impl OpenAiModelBuilder {
     /// Each model supports only some levels. OpenAI refuses the others with
     /// HTTP 400.
     ///
+    /// On Chat Completions, `gpt-6-luna` and `gpt-6-sol` accept tools only
+    /// with [`ReasoningEffort::None`]. Only then does
+    /// [`capabilities()`](paigasus_helikon_core::Model::capabilities) report
+    /// `tools`. The match is on the exact id. For another id of these models,
+    /// use [`Self::with_capabilities`].
+    ///
     /// With a level other than [`ReasoningEffort::None`], OpenAI refuses
     /// `temperature` and `top_p` on GPT-6 models. The adapter sends them if
     /// the caller sets them.
@@ -303,6 +309,7 @@ impl OpenAiModelBuilder {
                 capabilities::lookup(&self.model_id),
                 self.backend,
                 &self.model_id,
+                self.reasoning_effort,
             )
         });
 
@@ -440,6 +447,27 @@ mod tests {
         restore_env_key(prev);
         assert!(!model.capabilities().reasoning);
         assert!(!model.capabilities().server_managed_state);
+        assert!(!model.capabilities().tools);
+    }
+
+    #[test]
+    fn effort_none_gives_gpt6_luna_tools_on_chat() {
+        let model = OpenAiModel::chat("gpt-6-luna")
+            .api_key("sk-test")
+            .reasoning_effort(ReasoningEffort::None)
+            .build()
+            .unwrap();
+        assert!(model.capabilities().tools);
+    }
+
+    #[test]
+    fn with_capabilities_wins_over_the_effort() {
+        let model = OpenAiModel::chat("gpt-6-luna")
+            .api_key("sk-test")
+            .with_capabilities(ModelCapabilities::empty())
+            .reasoning_effort(ReasoningEffort::None)
+            .build()
+            .unwrap();
         assert!(!model.capabilities().tools);
     }
 
