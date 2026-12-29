@@ -162,6 +162,11 @@ impl DurableDriver {
         }
     }
 
+    /// The events of the run until now.
+    pub(crate) fn events(&self) -> &[AgentEvent] {
+        &self.events
+    }
+
     /// What the workflow must do next.
     ///
     /// Idempotent at the boundaries: called before [`Self::apply_instructions`]

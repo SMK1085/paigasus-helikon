@@ -34,12 +34,14 @@ use paigasus_helikon_core::{
 };
 use paigasus_helikon_runtime_temporal::runner::{TemporalRunner, TemporalRunnerConfig};
 use paigasus_helikon_runtime_temporal::worker::{RetryPolicyConfig, TemporalAgentWorker};
+use temporalio_client::errors::WorkflowQueryError;
 use temporalio_client::grpc::WorkflowService;
 use temporalio_client::tonic::IntoRequest;
 use temporalio_client::{
-    Client, ClientOptions, Connection, ConnectionOptions, UntypedWorkflow,
-    WorkflowFetchHistoryOptions,
+    Client, ClientOptions, Connection, ConnectionOptions, UntypedQuery, UntypedWorkflow,
+    WorkflowFetchHistoryOptions, WorkflowQueryOptions,
 };
+use temporalio_common::data_converters::{PayloadConverter, RawValue};
 use temporalio_common::protos::temporal::api::{
     common::v1::WorkflowExecution,
     enums::v1::PendingActivityState,
@@ -1854,4 +1856,184 @@ async fn cancel_during_a_tool_call_returns_cancelled() {
         "a cancelled run maps to Err(RunError::Cancelled): {result:?}"
     );
     assert_eq!(calls, 1);
+}
+
+// ---------------------------------------------------------------------------
+// The live events query (SMA-459)
+// ---------------------------------------------------------------------------
+
+/// Send the query `name` with offset 0 to the run `workflow_id`. Returns the
+/// JSON of the result.
+async fn query_events(
+    client: &Client,
+    workflow_id: &str,
+    name: &str,
+) -> Result<serde_json::Value, WorkflowQueryError> {
+    let input = RawValue::from_value(
+        &serde_json::json!({ "offset": 0 }),
+        &PayloadConverter::default(),
+    );
+    let result = client
+        .get_workflow_handle::<UntypedWorkflow>(workflow_id)
+        .query(
+            UntypedQuery::new(name),
+            input,
+            WorkflowQueryOptions::default(),
+        )
+        .await?;
+    Ok(serde_json::from_slice(&result.payloads[0].data).expect("the result is JSON"))
+}
+
+/// The `type` tag of each event in a page.
+fn event_types(page: &serde_json::Value) -> Vec<&str> {
+    page["events"]
+        .as_array()
+        .expect("a page has events")
+        .iter()
+        .map(|event| event["type"].as_str().expect("an event has a type"))
+        .collect()
+}
+
+/// Print a query error with its gRPC code.
+fn print_query_error(case: &str, error: &WorkflowQueryError) {
+    let code = match error {
+        WorkflowQueryError::Rpc(status) | WorkflowQueryError::NotFound(status) => {
+            Some(status.code())
+        }
+        _ => None,
+    };
+    eprintln!("{case}: code={code:?} error={error:?}");
+}
+
+/// A query gives the events of a run while a tool call is in progress. A new
+/// worker gives the same events from a replay of the history.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_query_returns_events_during_a_blocked_tool() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let queue = format!("helikon-live-{}", uuid::Uuid::new_v4());
+    let workflow_id = format!("helikon-live-run-{}", uuid::Uuid::new_v4());
+    let flag_path = fresh_temp_path("helikon-live-blockonce");
+
+    let (model, _model_calls, _requests) = scripted_model(Some("blockonce"), "live-done");
+    let (tool, _tool_invocations) = block_once_tool(flag_path.clone());
+    let agent = Arc::new(
+        LlmAgent::builder::<()>()
+            .name("live")
+            .model(model)
+            .tool(tool)
+            .build(),
+    );
+
+    let mut config = TemporalRunnerConfig::new(queue.clone());
+    config.workflow_id = Some(workflow_id.clone());
+    let runner = TemporalRunner::new(connect(&addr).await, config);
+    let agent_for_run = Arc::clone(&agent);
+    let run_handle = tokio::spawn(async move {
+        runner
+            .run(
+                agent_for_run.as_ref(),
+                RunContext::ephemeral(()),
+                AgentInput::from_user_text("go"),
+                RunConfig::default(),
+            )
+            .await
+    });
+
+    // No worker polls the queue yet. Wait for the workflow, then query it.
+    let client = connect(&addr).await;
+    let handle = client.get_workflow_handle::<UntypedWorkflow>(&workflow_id);
+    let start = std::time::Instant::now();
+    while handle
+        .fetch_history(WorkflowFetchHistoryOptions::default())
+        .into_events()
+        .await
+        .is_err()
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "the workflow did not start"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let asked = std::time::Instant::now();
+    let early = tokio::time::timeout(
+        Duration::from_secs(60),
+        query_events(&client, &workflow_id, "live_events"),
+    )
+    .await;
+    match &early {
+        Ok(Err(error)) => print_query_error("query before the first worker", error),
+        other => eprintln!("query before the first worker: {other:?}"),
+    }
+    eprintln!("query before the first worker took {:?}", asked.elapsed());
+
+    let worker = start_worker(
+        addr.clone(),
+        queue.clone(),
+        Arc::clone(&agent),
+        Duration::from_secs(5),
+        Duration::from_secs(10),
+        5,
+    );
+    wait_for_file(&flag_path, Duration::from_secs(60)).await;
+
+    let page = query_events(&client, &workflow_id, "live_events")
+        .await
+        .expect("the query succeeds during the tool call");
+    let types = event_types(&page);
+    assert_eq!(types.first(), Some(&"run_started"), "{types:?}");
+    assert!(types.contains(&"tool_call_item"), "{types:?}");
+    assert!(!types.contains(&"tool_output_item"), "{types:?}");
+    assert_eq!(page["has_more"], false);
+
+    let unknown = query_events(&client, &workflow_id, "no_such_query")
+        .await
+        .expect_err("an unknown query fails");
+    print_query_error("unknown query", &unknown);
+    assert!(
+        matches!(
+            &unknown,
+            WorkflowQueryError::Rpc(status)
+                if status.code() == temporalio_client::tonic::Code::InvalidArgument
+        ),
+        "{unknown:?}"
+    );
+
+    // The first tool attempt times out after 5 s and the retry returns.
+    let run = tokio::time::timeout(Duration::from_secs(120), run_handle)
+        .await
+        .expect("the run completes within 120s")
+        .expect("run task did not panic")
+        .expect("the run is Ok");
+    worker.stop().await;
+    let _ = std::fs::remove_file(&flag_path);
+
+    // A new worker has no cached state. It replays the history for the query.
+    let worker = start_worker(
+        addr.clone(),
+        queue,
+        Arc::clone(&agent),
+        Duration::from_secs(5),
+        Duration::from_secs(10),
+        5,
+    );
+    let replayed = tokio::time::timeout(
+        Duration::from_secs(60),
+        query_events(&client, &workflow_id, "live_events"),
+    )
+    .await
+    .expect("the query after the run resolves within 60s")
+    .expect("the query succeeds after the run");
+    worker.stop().await;
+
+    let outcome_events = serde_json::to_value(&run.events).expect("serialize the events");
+    let (terminal, earlier) = outcome_events
+        .as_array()
+        .expect("an array of events")
+        .split_last()
+        .expect("the run has events");
+    assert_eq!(terminal["type"], "run_completed");
+    assert_eq!(replayed["events"].as_array(), Some(&earlier.to_vec()));
 }

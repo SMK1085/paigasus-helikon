@@ -22,6 +22,12 @@
 //! driver); concurrency and timers use the SDK's deterministic
 //! [`temporalio_sdk::workflows::join_all`] / durable-timer primitives.
 //!
+//! # Live events
+//!
+//! The workflow keeps a copy of the driver's event log in its state. The
+//! `live_events` query reads that copy. The copy and the query make no workflow
+//! command, so older histories replay with no change.
+//!
 //! # Registry closure (how the plan reaches the workflow)
 //!
 //! An [`crate::driver::AgentPlan`] must **never** be serialized (its
@@ -41,16 +47,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::FutureExt as _;
-use paigasus_helikon_core::{RunInterrupt, TokenUsage, ToolCallOutcome, ToolCallRequest};
+use paigasus_helikon_core::{
+    AgentEvent, RunInterrupt, TokenUsage, ToolCallOutcome, ToolCallRequest,
+};
 use temporalio_common::protos::temporal::api::common::v1::RetryPolicy;
 use temporalio_macros::{workflow, workflow_methods};
-use temporalio_sdk::{ActivityExecutionError, ActivityOptions, WorkflowContext, WorkflowResult};
+use temporalio_sdk::{
+    ActivityExecutionError, ActivityOptions, WorkflowContext, WorkflowContextView, WorkflowResult,
+};
 
 use crate::activities::{AgentActivities, TOOL_CALL_INTERRUPTED_TYPE};
 use crate::activity_input::{CallModelArgs, InvokeToolArgs, RenderInstructionsArgs};
 use crate::driver::{AgentPlan, DriverEffect, DurableDriver};
 use crate::error::ErrorKindPayload;
-use crate::payloads::{DurableRunOutcome, RunStatusPayload, WorkflowInput};
+use crate::payloads::{
+    live_events_page, DurableRunOutcome, LiveEventsPage, LiveEventsQuery, RunStatusPayload,
+    WorkflowInput, LIVE_EVENTS_PAGE_MAX_BYTES,
+};
 use crate::worker::RetryPolicyConfig;
 
 /// Default per-attempt activity timeout (start-to-close) for every durable
@@ -253,13 +266,18 @@ pub(crate) struct DurableAgentWorkflow {
     /// Process-local run configuration (agent plans + activity options),
     /// cloned in by the workflow factory.
     config: Arc<WorkflowActivityConfig>,
+    /// The events of the run until now, for the `live_events` query.
+    events: Vec<AgentEvent>,
 }
 
 impl DurableAgentWorkflow {
     /// Construct a workflow instance for the factory closure. Cheap: clones a
     /// single `Arc`.
     pub(crate) fn new(config: Arc<WorkflowActivityConfig>) -> Self {
-        Self { config }
+        Self {
+            config,
+            events: Vec::new(),
+        }
     }
 }
 
@@ -278,6 +296,16 @@ impl DurableAgentWorkflow {
     ) -> WorkflowResult<DurableRunOutcome> {
         let config = ctx.state(|w| Arc::clone(&w.config));
         Ok(drive(&*ctx, config, input).await)
+    }
+
+    /// Return the next page of the event log. Read-only.
+    #[query]
+    pub(crate) fn live_events(
+        &self,
+        _ctx: &WorkflowContextView,
+        query: LiveEventsQuery,
+    ) -> LiveEventsPage {
+        live_events_page(&self.events, query.offset, LIVE_EVENTS_PAGE_MAX_BYTES)
     }
 }
 
@@ -352,7 +380,10 @@ async fn run_effects(
     driver: &mut DurableDriver,
 ) -> DurableRunOutcome {
     loop {
-        match driver.next_effect() {
+        let effect = driver.next_effect();
+        // Publish before the activity, so a query sees the events during it.
+        publish_events(ctx, driver.events());
+        match effect {
             DriverEffect::RenderInstructions => {
                 match ctx
                     .execute_activity(
@@ -398,6 +429,17 @@ async fn run_effects(
             }
             DriverEffect::Finished(outcome) => return outcome,
         }
+    }
+}
+
+/// Copy the new events of the driver into the workflow state.
+///
+/// The number of copied events comes from the state itself, so a replay builds
+/// the same state. This makes no workflow command.
+fn publish_events(ctx: &WorkflowContext<DurableAgentWorkflow>, events: &[AgentEvent]) {
+    let published = ctx.state(|w| w.events.len());
+    if let Some(new) = events.get(published..).filter(|new| !new.is_empty()) {
+        ctx.state_mut(|w| w.events.extend_from_slice(new));
     }
 }
 
@@ -506,7 +548,10 @@ fn unknown_agent_outcome(agent_name: &str) -> DurableRunOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paigasus_helikon_core::{ModelSettings, ToolDef};
     use std::time::Duration;
+    use temporalio_client::WorkflowHistory;
+    use temporalio_sdk::workflow_replayer::{WorkflowReplayer, WorkflowReplayerOptions};
 
     fn cfg(
         initial_interval: Option<Duration>,
@@ -679,6 +724,55 @@ mod tests {
             config.tool_activity_spec.to_options().heartbeat_timeout,
             None
         );
+    }
+
+    /// Replays a history that the code before SMA-459 recorded. The copy of the
+    /// events into the state must add no workflow command.
+    ///
+    /// Provenance of `tests/fixtures/history_tool_roundtrip.json`:
+    /// CAPTURED from a Temporal dev server (Server 1.33.0, CLI 1.11.0) with a
+    /// scripted model on 2026-12-29. The source is the live test
+    /// `happy_path_tool_roundtrip` before the change, with the fixed workflow
+    /// id `helikon-fixture-tool-roundtrip`.
+    ///
+    /// - Removed: nothing.
+    /// - Added: nothing.
+    /// - Changed: the worker identity (`<pid>@<host>`) is `test`, in the
+    ///   `identity` fields and in the sticky task queue names.
+    #[tokio::test]
+    async fn history_without_live_events_replays() {
+        let history = WorkflowHistory::from_json(include_bytes!(
+            "../tests/fixtures/history_tool_roundtrip.json"
+        ))
+        .expect("the fixture decodes");
+        let plan = AgentPlan {
+            tool_defs: vec![ToolDef::new(
+                "echo",
+                "returns instantly",
+                serde_json::json!({ "type": "object" }),
+            )],
+            model_settings: ModelSettings::new(),
+            output: None,
+        };
+        let config = Arc::new(build_activity_config(
+            HashMap::from([("happy".to_owned(), plan)]),
+            &RetryPolicyConfig::default(),
+            &RetryPolicyConfig::default(),
+            &ActivityTimeouts::default(),
+            None,
+        ));
+        let options = WorkflowReplayerOptions::new()
+            .register_workflow_with_factory::<DurableAgentWorkflow, _>(move || {
+                DurableAgentWorkflow::new(Arc::clone(&config))
+            })
+            .expect("the workflow registers")
+            .build();
+
+        WorkflowReplayer::new(options)
+            .expect("the replayer builds")
+            .replay_workflow(history)
+            .await
+            .expect("the history replays");
     }
 
     /// The retry names of the tool and the model policy, for a tool config.
