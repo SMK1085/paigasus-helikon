@@ -114,9 +114,11 @@ A client-side read timeout is a transport error, so the rule applies to it.
   ticket and its own evidence.
 - For the three providers in scope, this change replaces the SMA-531 rule that
   an error always wins over a buffered stop reason.
-- Non-goal: a change to `paigasus-helikon-core`. The contract forbids `Finish`
-  after a mid-stream error. A cut after a complete turn is not mid-stream, and
-  the stream gives no `Err`. A doc edit in core would release every crate.
+- Non-goal: a code change to `paigasus-helikon-core`. The contract forbids
+  `Finish` after a mid-stream error. A cut after a complete turn is not
+  mid-stream, and the stream gives no `Err`. The `Model::invoke` docs say this.
+  (Sven added the doc edit after the review. It releases core and its
+  dependents.)
 - Anti-goal: a cut response must not look complete.
 
 ## Accepted risks
@@ -215,8 +217,8 @@ server sends.
 
 Add one sentence to `docs/book/src/concepts/model-providers.md`, after "or after
 a mid-stream error": a transport error after a complete turn can be treated as
-the end of the stream, and the stream then gives `Finish` and no `Err`. The core
-doc comment does not change (see "Goals and non-goals").
+the end of the stream, and the stream then gives `Finish` and no `Err`. The
+`Model::invoke` doc comment in core has the same rule.
 
 ## Tests
 

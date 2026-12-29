@@ -70,6 +70,8 @@ These live in `paigasus_helikon::core` (re-exported from
   A provider can treat a transport error after a complete turn as the end of the
   stream. The stream then gives `Finish` and no `Err`. Gemini, OpenAI Chat and
   LiteLLM do this when a stop reason and usage arrived and no content followed.
+  Gemini and LiteLLM give the `Err` if they skipped a chunk that they could not
+  read.
   An `Err` item is also terminal: after an `Err`, implementations MUST NOT
   yield any item other than `Usage` snapshots for the same response.
   After the `CancellationToken` fires, the stream MUST NOT yield any item: no
@@ -79,9 +81,8 @@ These live in `paigasus_helikon::core` (re-exported from
   Implementations MUST end the stream when the token fires, also when the
   provider has no cancel operation. A stream that waits for the provider MUST
   wake and end, so a token check only before each yield is not sufficient.
-  Except for the note on transport errors after a complete turn, the `Finish`
-  and cancellation rules restate `Model::invoke`'s existing public contract
-  here, where third-party implementors will look for them.
+  The `Finish` and cancellation rules restate `Model::invoke`'s existing public
+  contract here, where third-party implementors will look for them.
   When the provider reports malformed output or a bad tool call, a custom
   `Model` emits `Finish` with `FinishReason::MalformedOutput(raw)`. The `raw`
   value is the stop reason string of the provider.
