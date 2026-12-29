@@ -155,7 +155,8 @@ impl AgUiInterrupts {
     /// Set the largest size of one stored run, as JSON text. The default is 4 MiB.
     ///
     /// A run holds its whole conversation. A run that is larger ends with an error, and
-    /// its tool calls do not run.
+    /// the tool calls that wait for an approval do not run. Tools that needed no approval
+    /// can have run before, and a new run can repeat their effects.
     pub fn max_run_bytes(mut self, max_run_bytes: usize) -> Self {
         self.max_run_bytes = max_run_bytes;
         self
@@ -440,7 +441,12 @@ impl Thread {
     /// The answered ids of the thread after an answer for `run`.
     fn answered_with(&self, run: &InterruptedRun) -> Vec<String> {
         let mut ids = self.answered.clone();
-        ids.extend(run.interrupts.iter().map(|i| i.id.clone()));
+        for interrupt in &run.interrupts {
+            // The handler and `claim` both add the ids of the run.
+            if !ids.contains(&interrupt.id) {
+                ids.push(interrupt.id.clone());
+            }
+        }
         let old = ids.len().saturating_sub(MAX_ANSWERED);
         ids.split_off(old)
     }
@@ -907,7 +913,8 @@ pub async fn assert_interrupt_store(store: Arc<dyn InterruptStore>) {
 /// - At the limit for one principal, the oldest run of that principal goes.
 /// - At a limit of the store, entries with no open interrupt go first. Then the caller that
 ///   uses the most loses its oldest run. All requests with no principal count as one
-///   caller here.
+///   caller here. If the caller of the new run uses the most and has no run in the store,
+///   the store refuses the new run and removes nothing.
 ///
 /// So one caller cannot remove the interrupts of a different caller that uses less. The
 /// store cannot stop a person who has many principals.
@@ -976,61 +983,70 @@ impl InMemoryInterruptStore {
         self.runs.lock().expect("interrupt store mutex poisoned")
     }
 
-    /// Remove old entries until `new` fits.
-    fn make_room(&self, runs: &mut HashMap<String, Entry>, new: &Entry, now: Timestamp) {
-        fn oldest(
-            runs: &HashMap<String, Entry>,
-            choose: impl Fn(&Entry) -> bool,
-        ) -> Option<String> {
-            runs.iter()
+    /// The keys of the entries that must go before `new` can take the place of `key`.
+    ///
+    /// `None` if `new` cannot be stored: its caller would then use more than each other
+    /// caller, and still take the place of an open run of one of them.
+    fn victims(
+        &self,
+        runs: &HashMap<String, Entry>,
+        key: &str,
+        new: &Entry,
+        now: Timestamp,
+    ) -> Option<Vec<String>> {
+        type Kept<'a> = HashMap<&'a str, &'a Entry>;
+        fn oldest<'a>(kept: &Kept<'a>, choose: impl Fn(&Entry) -> bool) -> Option<&'a str> {
+            kept.iter()
                 .filter(|(_, e)| choose(e))
                 .min_by_key(|(_, e)| e.expires_at)
-                .map(|(key, _)| key.clone())
+                .map(|(key, _)| *key)
         }
 
-        runs.retain(|_, e| e.delete_after > now);
-        let mut lost = 0;
+        let mut kept: Kept<'_> = runs
+            .iter()
+            .filter(|(k, e)| *k != key && e.delete_after > now)
+            .map(|(k, e)| (k.as_str(), e))
+            .collect();
         while new.principal.is_some()
-            && runs
+            && kept
                 .values()
                 .filter(|e| e.principal == new.principal)
                 .count()
                 >= self.max_runs_per_principal
         {
-            let Some(key) = oldest(runs, |e| e.principal == new.principal) else {
-                break;
-            };
-            lost += usize::from(runs.remove(&key).is_some_and(|e| e.is_open(now)));
+            let own = oldest(&kept, |e| e.principal == new.principal)?;
+            kept.remove(own);
         }
         loop {
-            let bytes: usize = runs.values().map(|e| e.json.len()).sum();
+            let bytes: usize = kept.values().map(|e| e.json.len()).sum();
             let too_large = bytes + new.json.len() > self.max_bytes;
-            if runs.len() < self.max_runs && !too_large {
+            if kept.len() < self.max_runs && !too_large {
                 break;
             }
-            let key = oldest(runs, |e| !e.is_open(now)).or_else(|| {
-                let mut used: HashMap<&Option<String>, usize> = HashMap::new();
-                for e in runs.values().chain([new]) {
-                    *used.entry(&e.principal).or_default() +=
-                        if too_large { e.json.len() } else { 1 };
-                }
-                // `new` counts, but it is not in the store: its caller can have no entry.
-                let (largest, _) = used
-                    .into_iter()
-                    .filter(|(p, _)| runs.values().any(|e| e.principal == **p))
-                    .max_by_key(|(_, used)| *used)?;
-                oldest(runs, |e| e.principal == *largest)
-            });
-            let Some(key) = key else { break };
-            lost += usize::from(runs.remove(&key).is_some_and(|e| e.is_open(now)));
+            if let Some(closed) = oldest(&kept, |e| !e.is_open(now)) {
+                kept.remove(closed);
+                continue;
+            }
+            let size = |e: &Entry| if too_large { e.json.len() } else { 1 };
+            let mut used: HashMap<&Option<String>, usize> = HashMap::new();
+            for e in kept.values() {
+                *used.entry(&e.principal).or_default() += size(e);
+            }
+            // The new run counts for its caller, also if it is the first one.
+            let own = used.get(&new.principal).copied().unwrap_or_default() + size(new);
+            let first = !used.contains_key(&new.principal);
+            if !first {
+                used.insert(&new.principal, own);
+            }
+            let (largest, most) = used.into_iter().max_by_key(|(_, used)| *used)?;
+            if first && own > most {
+                return None;
+            }
+            let oldest = oldest(&kept, |e| e.principal == *largest)?;
+            kept.remove(oldest);
         }
-        if lost > 0 {
-            tracing::warn!(
-                target: "paigasus::runtime_agentcore::agui",
-                lost,
-                "the interrupt store is full; open interrupts are lost"
-            );
-        }
+        let gone = runs.keys().filter(|k| !kept.contains_key(k.as_str()));
+        Some(gone.cloned().collect())
     }
 }
 
@@ -1059,8 +1075,23 @@ impl InterruptStore for InMemoryInterruptStore {
         if runs.get(key).is_some_and(|old| old.is_open(now)) {
             return Ok(false);
         }
-        runs.remove(key);
-        self.make_room(&mut runs, &new, now);
+        let Some(victims) = self.victims(&runs, key, &new, now) else {
+            return Err(AgentCoreError::Internal(
+                "the interrupt store is full, and the caller of the new run uses the most".into(),
+            ));
+        };
+        let lost = victims
+            .iter()
+            .filter_map(|key| runs.remove(key))
+            .filter(|e| e.is_open(now))
+            .count();
+        if lost > 0 {
+            tracing::warn!(
+                target: "paigasus::runtime_agentcore::agui",
+                lost,
+                "the interrupt store is full; open interrupts are lost"
+            );
+        }
         runs.insert(key.to_owned(), new);
         Ok(true)
     }
@@ -1239,6 +1270,43 @@ mod tests {
         };
         assert!(store.insert("c", too_large).await.is_err());
         assert!(has(&store, "b").await && has(&store, "a19").await);
+    }
+
+    /// The new run counts for its caller. If the caller then uses the most, the store
+    /// refuses the run and removes nothing.
+    #[tokio::test]
+    async fn a_large_new_run_does_not_remove_the_runs_of_a_caller_that_uses_less() {
+        let sized = |principal, id: &str, size| InterruptedRun {
+            answered: vec!["x".repeat(size)],
+            ..run_of(Some(principal), id, 60)
+        };
+        let store = InMemoryInterruptStore::new(100).max_bytes(20_000);
+        store.insert("a", sized("a", "a", 4_000)).await.unwrap();
+        store.insert("b", sized("b", "b", 4_000)).await.unwrap();
+        assert!(store.insert("a2", sized("a", "a2", 12_000)).await.unwrap());
+        assert!(!has(&store, "a").await && has(&store, "b").await);
+
+        let store = InMemoryInterruptStore::new(100).max_bytes(12_000);
+        for key in ["b1", "b2", "b3"] {
+            store.insert(key, sized("b", key, 3_000)).await.unwrap();
+        }
+        // To take one run of `b` is permitted, but it is not sufficient.
+        assert!(store.insert("a", sized("a", "a", 8_500)).await.is_err());
+        for key in ["b1", "b2", "b3"] {
+            assert!(has(&store, key).await, "{key}");
+        }
+        assert!(!has(&store, "a").await);
+        assert!(store.insert("a", sized("a", "a", 3_500)).await.unwrap());
+        assert_eq!(store.lock().len(), 3);
+    }
+
+    /// The handler and the claim both add the ids of the run.
+    #[test]
+    fn an_answered_interrupt_uses_one_place_in_the_history() {
+        let mut thread = thread(None, "t");
+        let run = run("a", 60);
+        thread.set_answered(&run);
+        assert_eq!(thread.answered_with(&run), ["i1", "i2"]);
     }
 
     #[test]

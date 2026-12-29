@@ -181,7 +181,7 @@ The server drops no field in silence. A warning in the log has the names of the 
 | Field | Result |
 | --- | --- |
 | `threadId`, `runId` | Necessary on `agui_route`. On `/invocations` and `/ws`, the server makes a missing one |
-| `messages` | Necessary, with at least one message that the agent can answer |
+| `messages` | Necessary, with at least one message that the agent can answer. With a [`resume`](#tool-approvals-agentcoreserverbuilderagui_interrupts), the list can be empty |
 | `parentRunId` | Comes back in `RUN_STARTED` |
 | `context` | Reaches the model as a user message, after the leading system messages |
 | `protocolVersion` | The server always answers with its own version. A version that is not 1.x gives a warning in the log |
@@ -269,7 +269,7 @@ AG-UI 1.0 recommends that a server ignores each entry that it does not know. Thi
 
 **An approval by a person needs a durable store.** `AgUiInterrupts::in_memory` is for tests and development: a restart loses the open interrupts, and replicas do not share them. For production, implement `InterruptStore` over a database. It must compare keys byte for byte, and its `claim` must be atomic for all replicas and compare the id. Otherwise a different caller can approve a call, or a tool can run two times. Call `assert_interrupt_store` in a test of your store. The store holds the raw conversation and the raw tool arguments, so protect it as you protect a session store.
 
-**Limits.** One stored run can have 4 MiB as JSON text (`AgUiInterrupts::max_run_bytes`). A larger run ends with `RUN_ERROR`, and its tool calls do not run. The in-memory store keeps 1024 runs and 64 MiB. One principal can have 256 runs, and at that limit it loses its own oldest run. When the store is full, the caller that uses the most loses its oldest run.
+**Limits.** One stored run can have 4 MiB as JSON text (`AgUiInterrupts::max_run_bytes`). A larger run ends with `RUN_ERROR`, and the tool calls that wait for an approval do not run. Tools that needed no approval can have run before, so a new run can repeat their effects. The in-memory store keeps 1024 runs and 64 MiB. One principal can have 256 runs, and at that limit it loses its own oldest run. When the store is full, the caller that uses the most loses its oldest run. If that is the caller of the new run and it has no other run, the new run ends with `RUN_ERROR`.
 
 **Who can approve.** Each client that can call the route can approve the calls of its own threads. Use interrupts only if that is correct for your tools.
 
