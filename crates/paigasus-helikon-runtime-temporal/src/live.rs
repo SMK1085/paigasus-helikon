@@ -113,12 +113,23 @@ pub(crate) async fn await_run<R: WorkflowRun + ?Sized>(
     // and does not start a request or a query again.
     let request_cancel = async {
         cancel.cancelled().await;
+        let mut warned = false;
         while let Err(error) = run.cancel().await {
-            tracing::warn!(
-                target: "paigasus::runtime_temporal::live",
-                %error,
-                "the cancel request failed; it is tried again"
-            );
+            // One warning is sufficient. A server outage can fail many tries.
+            if warned {
+                tracing::debug!(
+                    target: "paigasus::runtime_temporal::live",
+                    %error,
+                    "the cancel request failed again"
+                );
+            } else {
+                warned = true;
+                tracing::warn!(
+                    target: "paigasus::runtime_temporal::live",
+                    %error,
+                    "the cancel request failed; it is tried again"
+                );
+            }
             tokio::time::sleep(CANCEL_RETRY).await;
         }
         std::future::pending::<Infallible>().await
@@ -155,6 +166,8 @@ async fn poll_live<R: WorkflowRun + ?Sized>(run: &R, tail: &mut LiveTail) {
             Ok(page) if !page.events.is_empty() => {
                 for event in page.events {
                     // The offset counts this list, so each sent event gets an entry.
+                    // If the serialization fails, the entry is `Null`. The later
+                    // comparison with the outcome then reports a difference.
                     let copy = serde_json::to_value(&event).unwrap_or_default();
                     if tail.tx.send(event).is_err() {
                         return;
@@ -229,6 +242,8 @@ mod tests {
     enum Reply {
         Page(Vec<AgentEvent>, bool),
         Fail(QueryFailure),
+        /// A page that arrives after a delay.
+        Slow(Duration, Vec<AgentEvent>),
         Hang,
     }
 
@@ -324,6 +339,13 @@ mod tests {
             match reply.unwrap_or_else(|| self.fallback.clone()) {
                 Reply::Page(events, has_more) => Ok(LiveEventsPage { events, has_more }),
                 Reply::Fail(failure) => Err(failure),
+                Reply::Slow(delay, events) => {
+                    sleep(delay).await;
+                    Ok(LiveEventsPage {
+                        events,
+                        has_more: false,
+                    })
+                }
                 Reply::Hang => std::future::pending().await,
             }
         }
@@ -596,5 +618,23 @@ mod tests {
         wait_with(&run, &fired(), Some(&mut tail)).await;
         assert_eq!(run.cancel_times(), [0]);
         assert_eq!(run.query_times(), [250, 750]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancel_during_a_query_does_not_drop_the_query() {
+        let slow = Reply::Slow(Duration::from_millis(400), vec![event(1)]);
+        let run = Fake::new(1000).replies([slow]);
+        let (mut tail, mut rx) = tail();
+        let cancel = CancellationToken::new();
+        tokio::join!(wait_with(&run, &cancel, Some(&mut tail)), async {
+            sleep(Duration::from_millis(400)).await;
+            cancel.cancel();
+        });
+
+        assert_eq!(run.cancel_times(), [400]);
+        assert_eq!(turn_of(&rx.try_recv().expect("the page arrives")), 1);
+        // The query ends at 650. The next one starts 250 ms later.
+        assert_eq!(run.query_times(), [250, 900]);
+        assert_eq!(run.offsets(), [0, 1]);
     }
 }
