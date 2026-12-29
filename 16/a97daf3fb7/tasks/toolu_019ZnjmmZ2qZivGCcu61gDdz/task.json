@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_019ZnjmmZ2qZivGCcu61gDdz",
+  "agent_id": "ac676de7cfa3e7e8b",
+  "subagent_type": "Explore",
+  "task_description": "Inventory AWS identity errors",
+  "token_usage": {
+    "input_tokens": 32,
+    "cache_creation_tokens": 194763,
+    "cache_read_tokens": 1675133,
+    "output_tokens": 30031,
+    "api_call_count": 16
+  },
+  "started_at": "2026-12-29T22:48:42.926957+01:00",
+  "completed_at": "2026-12-29T22:51:58.394729+01:00"
+}
