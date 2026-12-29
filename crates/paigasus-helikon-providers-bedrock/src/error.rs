@@ -31,12 +31,19 @@
 //! refusal in a `DispatchFailure` and maps it to [`ModelError::Transport`]
 //! with a fixed text.
 //!
+//! A credential load can fail permanently. The classes `NonRecoverable`,
+//! `SourceExpired` and `InvalidConfiguration` of the SDK `CredentialsError`
+//! say so. `map_sdk_http_error` finds these classes in a `DispatchFailure` and
+//! maps them to [`ModelError::Refused`], so that `RetryingModel` does not retry
+//! them. Each other identity failure stays [`ModelError::Transport`].
+//!
 //! A stream frame that the SDK cannot decode into a modeled error arrives as
 //! a `ResponseError`. `map_stream_error` classifies an `error` frame and an
 //! `exception` frame from their headers when the code is a known one. When a
 //! `ServiceError` has no message, the message comes from the frame payload.
 
-use aws_smithy_runtime_api::client::result::SdkError;
+use aws_credential_types::provider::error::CredentialsError;
+use aws_smithy_runtime_api::client::result::{ConnectorError, SdkError};
 use aws_smithy_runtime_api::http::Headers;
 use aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use aws_smithy_types::event_stream::{Message, RawMessage};
@@ -339,6 +346,12 @@ fn normalize_code(code: &str) -> String {
 /// A `DispatchFailure` that holds a `RejectedCredentialsError` gives a
 /// `Transport` error with the text of that refusal.
 ///
+/// A `DispatchFailure` that holds a `CredentialsError` of the class
+/// `NonRecoverable`, `SourceExpired` or `InvalidConfiguration` gives a
+/// `Refused` error. Its reason contains the texts of the error chain.
+///
+/// Each other `DispatchFailure` gives a `Transport` error.
+///
 /// This is the preferred variant for the initial `fluent.send()` call on a
 /// Bedrock operation, where the SDK returns
 /// `SdkError<E, aws_smithy_runtime_api::client::orchestrator::HttpResponse>`.
@@ -375,8 +388,19 @@ where
             );
             ModelError::Transport(RejectedCredentialsError.to_string())
         }
-        SdkError::DispatchFailure(_)
-        | SdkError::TimeoutError(_)
+        SdkError::DispatchFailure(failure) => match failure.as_connector_error() {
+            Some(e) if is_permanent_identity_failure(e) => {
+                tracing::debug!(
+                    target: "paigasus::bedrock::credentials",
+                    "the credential load failed permanently"
+                );
+                ModelError::Refused {
+                    reason: identity_failure_reason(e),
+                }
+            }
+            _ => ModelError::Transport(format!("{err:?}")),
+        },
+        SdkError::TimeoutError(_)
         | SdkError::ConstructionFailure(_)
         | SdkError::ResponseError(_) => ModelError::Transport(format!("{err:?}")),
         // Non-exhaustive: treat any future variant as transport.
@@ -388,6 +412,41 @@ where
 /// rejected credential.
 fn is_refusal(error: &(dyn std::error::Error + 'static)) -> bool {
     std::iter::successors(Some(error), |e| e.source()).any(|e| e.is::<RejectedCredentialsError>())
+}
+
+/// Returns `true` when `error` or one of its sources is a credential error of a
+/// class that the provider treats as permanent.
+fn is_permanent_identity_failure(error: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |e| e.source()).any(|e| {
+        matches!(
+            e.downcast_ref::<CredentialsError>(),
+            Some(
+                CredentialsError::NonRecoverable(_)
+                    | CredentialsError::SourceExpired(_)
+                    | CredentialsError::InvalidConfiguration(_)
+            )
+        )
+    })
+}
+
+/// Make the reason text of a permanent identity failure.
+///
+/// The text has the prefix `bedrock credentials: ` and then the texts of the
+/// errors below `error`, joined with `: `. A text that is equal to the text
+/// before it appears one time only.
+fn identity_failure_reason(error: &ConnectorError) -> String {
+    // Use `cause()`, not `source()`. The SDK's `SsoTokenProviderError`
+    // implements only `cause()`. The default `cause()` calls `source()`.
+    #[allow(deprecated)]
+    fn below(error: &dyn std::error::Error) -> Option<&dyn std::error::Error> {
+        error.cause()
+    }
+
+    let mut texts: Vec<String> = std::iter::successors(below(error), |e| below(*e))
+        .map(|e| e.to_string())
+        .collect();
+    texts.dedup();
+    format!("bedrock credentials: {}", texts.join(": "))
 }
 
 /// Map a failed send to a [`SendFailure`].
@@ -417,7 +476,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aws_smithy_runtime_api::client::result::ConnectorError;
 
     // ── parse_retry_after_ms tests ────────────────────────────────────────────
 
@@ -759,12 +817,16 @@ mod tests {
     #[error("wrapper")]
     struct Wrapper(#[source] RejectedCredentialsError);
 
-    fn transport_text(source: Box<dyn std::error::Error + Send + Sync>) -> String {
+    fn dispatch_error(source: Box<dyn std::error::Error + Send + Sync>) -> ModelError {
         let err: SdkError<
             aws_smithy_types::error::ErrorMetadata,
             aws_smithy_runtime_api::http::Response,
         > = SdkError::dispatch_failure(ConnectorError::other(source, None));
-        match map_sdk_http_error(err, false) {
+        map_sdk_http_error(err, false)
+    }
+
+    fn transport_text(source: Box<dyn std::error::Error + Send + Sync>) -> String {
+        match dispatch_error(source) {
             ModelError::Transport(t) => t,
             other => panic!("expected Transport, got {other:?}"),
         }
@@ -785,6 +847,111 @@ mod tests {
         let other = transport_text("boom".into());
         assert!(other.contains("boom"), "{other}");
         assert!(!other.contains("was not sent"), "{other}");
+    }
+
+    // ── permanent identity failures (SMA-949) ────────────────────────────────
+
+    type BoxErr = Box<dyn std::error::Error + Send + Sync>;
+
+    fn refused_reason(source: BoxErr) -> String {
+        match dispatch_error(source) {
+            ModelError::Refused { reason } => reason,
+            other => panic!("expected Refused, got {other:?}"),
+        }
+    }
+
+    fn permanent() -> [CredentialsError; 3] {
+        [
+            CredentialsError::non_recoverable("the cause"),
+            CredentialsError::source_expired("the cause"),
+            CredentialsError::invalid_configuration("the cause"),
+        ]
+    }
+
+    #[test]
+    fn a_permanent_identity_failure_is_refused() {
+        for err in permanent() {
+            let reason = refused_reason(err.into());
+            assert!(reason.starts_with("bedrock credentials: "), "{reason}");
+            assert!(reason.ends_with(": the cause"), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_permanent_identity_failure_below_a_provider_error_is_refused() {
+        for err in permanent() {
+            let reason = refused_reason(CredentialsError::provider_error(err).into());
+            assert!(reason.ends_with(": the cause"), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_permanent_failure_of_the_source_credentials_of_a_role_is_refused() {
+        // An assume role call whose own credentials come from an expired SSO session.
+        let inner: SdkError<
+            aws_smithy_types::error::ErrorMetadata,
+            aws_smithy_runtime_api::http::Response,
+        > = SdkError::dispatch_failure(ConnectorError::other(
+            CredentialsError::source_expired("the cause").into(),
+            None,
+        ));
+        let reason = refused_reason(CredentialsError::provider_error(inner).into());
+        assert!(reason.ends_with(": the cause"), "{reason}");
+    }
+
+    #[test]
+    fn other_identity_failures_stay_transport() {
+        let errors: [BoxErr; 6] = [
+            CredentialsError::provider_error("boom").into(),
+            CredentialsError::unhandled("boom").into(),
+            CredentialsError::provider_timed_out(std::time::Duration::from_secs(5)).into(),
+            CredentialsError::not_loaded("boom").into(),
+            CredentialsError::not_loaded_no_source().into(),
+            "boom".into(),
+        ];
+        for err in errors {
+            let text = err.to_string();
+            assert!(
+                matches!(dispatch_error(err), ModelError::Transport(_)),
+                "{text}"
+            );
+        }
+    }
+
+    /// Implements only the deprecated `cause()`, as `SsoTokenProviderError` does.
+    #[derive(Debug)]
+    struct CauseOnly(std::io::Error);
+
+    impl std::fmt::Display for CauseOnly {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("outer")
+        }
+    }
+
+    impl std::error::Error for CauseOnly {
+        fn cause(&self) -> Option<&dyn std::error::Error> {
+            Some(&self.0)
+        }
+    }
+
+    #[test]
+    fn the_reason_contains_a_cause_that_source_does_not_give() {
+        let io = std::io::Error::other("/home/x/token.json is missing");
+        let reason = refused_reason(CredentialsError::non_recoverable(CauseOnly(io)).into());
+        assert!(
+            reason.ends_with("outer: /home/x/token.json is missing"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn the_reason_does_not_repeat_a_text() {
+        let inner = CredentialsError::non_recoverable("the cause");
+        let reason = refused_reason(CredentialsError::non_recoverable(inner).into());
+        assert_eq!(
+            reason,
+            "bedrock credentials: a non-recoverable error occurred while loading credentials: the cause"
+        );
     }
 
     // ── billing errors (SMA-915) ──────────────────────────────────────────────
