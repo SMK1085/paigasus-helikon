@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.14](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-mcp-v0.4.13...paigasus-helikon-mcp-v0.4.14) - 2026-12-29
+
+### Added
+
+- *(mcp)* SMA-1090 add a per-call meta function to the MCP client tools ([#552](https://github.com/SMK1085/paigasus-helikon/pull/552))
+
 ## [0.4.13](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-mcp-v0.4.12...paigasus-helikon-mcp-v0.4.13) - 2026-12-26
 
 ### Other

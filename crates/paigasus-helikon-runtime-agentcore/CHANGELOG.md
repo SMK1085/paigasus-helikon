@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-agentcore-v0.6.16...paigasus-helikon-runtime-agentcore-v0.7.0) - 2026-12-29
+
+### Added
+
+- *(facade)* SMA-1055 name the framework and its version with markers ([#558](https://github.com/SMK1085/paigasus-helikon/pull/558))
+- *(runtime-agentcore)* SMA-1067 add interrupts and resume for tool approvals ([#556](https://github.com/SMK1085/paigasus-helikon/pull/556))
+- *(runtime-agentcore)* [**breaking**] SMA-1066 speak AG-UI 1.0 and serve it outside AgentCore ([#554](https://github.com/SMK1085/paigasus-helikon/pull/554))
+
+### Fixed
+
+- *(runtime-agentcore)* [**breaking**] SMA-1068 wrap each a2a stream frame in a json-rpc response ([#551](https://github.com/SMK1085/paigasus-helikon/pull/551))
+
 ### Changed
 
 - **Breaking:** the AG-UI server speaks AG-UI 1.0. `AgentCoreServer::agui_route` serves it outside AgentCore, on a path of choice and with an `AuthLayer`.

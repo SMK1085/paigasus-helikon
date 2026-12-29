@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.9](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-tools-v0.6.8...paigasus-helikon-tools-v0.6.9) - 2026-12-29
+
+### Fixed
+
+- *(core)* SMA-1035 read the commands of a substitution at each position ([#549](https://github.com/SMK1085/paigasus-helikon/pull/549))
+
 ### Fixed
 
 - The `BashTool` deny list now reads the commands of `$(…)`, backticks, `<(…)` and `>(…)` at each position. So a deny entry for `rm` refuses `echo "$(rm x)"` and `X=$(rm x)`.

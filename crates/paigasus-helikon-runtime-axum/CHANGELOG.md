@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.14](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-axum-v0.5.13...paigasus-helikon-runtime-axum-v0.5.14) - 2026-12-29
+
+### Added
+
+- *(facade)* SMA-1055 name the framework and its version with markers ([#558](https://github.com/SMK1085/paigasus-helikon/pull/558))
+- *(runtime)* SMA-1046 add a ready bearer auth layer and a health route ([#553](https://github.com/SMK1085/paigasus-helikon/pull/553))
+
 ## [0.5.13](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-axum-v0.5.12...paigasus-helikon-runtime-axum-v0.5.13) - 2026-12-26
 
 ### Other

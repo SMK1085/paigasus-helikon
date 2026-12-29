@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.14](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.13...paigasus-helikon-core-v0.9.14) - 2026-12-29
+
+### Added
+
+- *(facade)* SMA-1055 name the framework and its version with markers ([#558](https://github.com/SMK1085/paigasus-helikon/pull/558))
+
+### Fixed
+
+- *(providers)* SMA-898 complete a turn when the body is cut after the last data chunk ([#557](https://github.com/SMK1085/paigasus-helikon/pull/557))
+- *(core)* SMA-1035 read the commands of a substitution at each position ([#549](https://github.com/SMK1085/paigasus-helikon/pull/549))
+
 ### Fixed
 
 - The deny rules, the destructive guards and the privilege guard now read the commands of `$(…)`, backticks, `<(…)` and `>(…)` at each position: in an argument, an assignment, double quotes and a here-document without a quoted delimiter. So a deny rule for `rm` matches `echo $(rm x)`, `X=$(rm x)`, `echo "$(rm x)"` and `cat <(rm x)`. Before, they read such a command only at the start of a command. A substitution in single quotes, in a comment or in the text of a quoted here-document is not read in this way. The allow check does not change.
