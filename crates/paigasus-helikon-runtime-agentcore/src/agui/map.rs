@@ -48,10 +48,10 @@
 //! the occurrence that the earlier unnamed delta started. There is no reset at
 //! `TurnStarted`: under `ParallelAgent` a sibling's `TurnStarted` can arrive between
 //! one call's deltas and its item. The first occurrence of `x` keeps the id `x`; a
-//! later one gets `x~n`, with the smallest `n` ≥ 2 that the run has not emitted yet,
+//! later one gets `x-n`, with the smallest `n` ≥ 2 that the run has not emitted yet,
 //! so an alias never equals a provider id of the run. Every frame of the call
 //! (`START`, `ARGS`, `END`, `RESULT`) uses that AG-UI id. A result for a provider id
-//! with no occurrence uses the provider id, or the next free `{id}~{n}` when the run
+//! with no occurrence uses the provider id, or the next free `{id}-{n}` when the run
 //! already emitted that id, and the run counts the id as used.
 //! A `HandoffItem` changes no occurrence and emits no tool-call frame. Core drops the
 //! non-transfer calls of a handoff response, so such a call never gets its item, and
@@ -75,7 +75,14 @@
 //! before the handoff, and the child can then reuse its id and send the first name. The
 //! mapper emits two spans with one id, as `main` does: a delta for a closed span opens
 //! the same id again. Events carry no branch or response tag to tell this apart.
-//! AG-UI ids are unique per run only: each request gets a new mapper.
+//! Each request gets a new mapper. The tool call ids of the request history count as
+//! used, so a call of a new run never takes the id of an earlier call of the thread.
+//!
+//! # Message ids
+//!
+//! AG-UI 1.0 makes a `messageId` unique in its thread, and the server keeps nothing
+//! between two runs. So each mapper puts a random UUID into its message ids. A text
+//! message, a reasoning message and a tool result each take one id.
 //!
 //! A `helikon.approval` frame carries two ids. `tool_call_id` is the AG-UI id of the
 //! current occurrence: it links the approval to the call's span. `call_id` is the
@@ -86,8 +93,15 @@ use std::collections::{HashMap, HashSet};
 
 use paigasus_helikon_core::{AgentEvent, ContentPart, Item};
 use serde_json::Value;
+use uuid::Uuid;
 
 use crate::agui::types::event;
+
+/// The text of `RUN_ERROR` for a failed run. The detail goes to the log.
+const PUBLIC_RUN_FAILED: &str = "the run failed";
+
+/// The text of `RUN_ERROR` for a run whose stream had no terminal event.
+const PUBLIC_RUN_NO_TERMINAL: &str = "the run ended before producing a terminal event";
 
 /// Which text-like pair is currently open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,7 +110,7 @@ enum OpenText {
     None,
     /// A `TEXT_MESSAGE_START` … `TEXT_MESSAGE_END` pair is open.
     Message,
-    /// A `THINKING_TEXT_MESSAGE_START` … `THINKING_TEXT_MESSAGE_END` pair is open.
+    /// A `REASONING_START` … `REASONING_END` pair is open.
     Thinking,
 }
 
@@ -107,14 +121,14 @@ enum OpenText {
 enum TextKind {
     /// Open a `TEXT_MESSAGE_START` … `TEXT_MESSAGE_END` pair.
     Message,
-    /// Open a `THINKING_TEXT_MESSAGE_START` … `THINKING_TEXT_MESSAGE_END` pair.
+    /// Open a `REASONING_START` … `REASONING_END` pair.
     Thinking,
 }
 
 /// One occurrence of a provider call id: one tool call of the run.
 #[derive(Debug, Clone)]
 struct Occurrence {
-    /// The AG-UI `toolCallId` of this occurrence: the provider id, or `{id}~{n}`.
+    /// The AG-UI `toolCallId` of this occurrence: the provider id, or `{id}-{n}`.
     agui_id: String,
     /// Whether a `ToolCallDelta` with `name: Some(..)` was seen for this occurrence.
     named: bool,
@@ -134,10 +148,16 @@ pub(crate) struct EventMapper {
     run_id: String,
     /// Which text-like pair (message or thinking) is currently open, if any.
     open_text: OpenText,
+    /// Client-supplied id of the run that started this one, for `RUN_STARTED`.
+    parent_run_id: Option<String>,
     /// Id of the currently-open text or thinking message.
     current_message: String,
-    /// Monotonic counter behind `msg-N` ids. Stream-local uniqueness is all AG-UI
-    /// requires, and deterministic ids let tests assert exact frame sequences.
+    /// Id of the last streamed text message of this turn, or empty. A tool call names it
+    /// as its parent. Never a reasoning message: a client puts the call into the parent.
+    parent_message: String,
+    /// The part of each message id that is unique for this run.
+    message_prefix: String,
+    /// Monotonic counter behind the message ids.
     next_message: u32,
     /// Whether the current turn's assistant text has already been streamed via
     /// `TokenDelta`. Distinct from `open_text == OpenText::Message`: a `ToolCallDelta`
@@ -149,7 +169,8 @@ pub(crate) struct EventMapper {
     /// (see the module doc), so every other per-call field is keyed on the
     /// occurrence's AG-UI id instead.
     current: HashMap<String, Occurrence>,
-    /// Every AG-UI id that this run already gave to an occurrence. An alias is never
+    /// Every AG-UI id that this run already gave to an occurrence, and each tool call id
+    /// of the request history. An alias is never
     /// one of these, so it never equals a provider id that the run emitted.
     used_ids: HashSet<String>,
     /// AG-UI id of the call currently being streamed — has an open `TOOL_CALL_START`
@@ -161,6 +182,9 @@ pub(crate) struct EventMapper {
     /// revisit), so the name has to be remembered rather than read off the delta at
     /// hand — otherwise those spans render as `"unknown"`.
     call_names: HashMap<String, String>,
+    /// AG-UI call id → the text message of its turn, recorded when the call starts. A
+    /// buffered call can open after a parallel branch began a new turn.
+    call_parents: HashMap<String, String>,
     /// Calls whose deltas arrived while a *different* call was open, or while the
     /// call waits for its name (see `awaiting_name`): `(AG-UI id, accumulated args)`.
     /// AG-UI permits only one active tool-call span at a time, while core's `ToolCallDelta`s for different ids may interleave freely
@@ -180,6 +204,8 @@ pub(crate) struct EventMapper {
     awaiting_name: HashSet<String>,
     /// Whether a `STEP_STARTED` is currently unmatched.
     step_open: bool,
+    /// Whether the run already ended with `RUN_FINISHED` or `RUN_ERROR`.
+    ended: bool,
     /// The number of `HandoffItem`s that the run has seen.
     handoffs_seen: u32,
     /// Held unnamed args chunks per provider id: `(provider id, chunks)`. The next
@@ -193,25 +219,42 @@ impl EventMapper {
     /// Create a mapper for one run.
     // Constructed by the AG-UI SSE endpoint (SMA-461 Task 6, src/agui/sse.rs) and the
     // AG-UI WebSocket endpoint (SMA-461 Task 7, src/agui/ws.rs), one per run in both.
-    pub(crate) fn new(thread_id: String, run_id: String) -> Self {
+    ///
+    /// `history_call_ids` are the tool call ids that the thread already used.
+    pub(crate) fn new(
+        thread_id: String,
+        run_id: String,
+        parent_run_id: Option<String>,
+        history_call_ids: HashSet<String>,
+    ) -> Self {
         Self {
             thread_id,
             run_id,
+            parent_run_id,
             open_text: OpenText::None,
             current_message: String::new(),
+            parent_message: String::new(),
+            message_prefix: Uuid::new_v4().to_string(),
             next_message: 0,
             streamed_text: false,
             current: HashMap::new(),
-            used_ids: HashSet::new(),
+            used_ids: history_call_ids,
             open_call: None,
             call_names: HashMap::new(),
+            call_parents: HashMap::new(),
             buffered_calls: Vec::new(),
             completed_calls: HashSet::new(),
             awaiting_name: HashSet::new(),
             step_open: false,
+            ended: false,
             handoffs_seen: 0,
             held_chunks: Vec::new(),
         }
+    }
+
+    /// The `RUN_STARTED` frame of this run.
+    pub(crate) fn run_started(&self) -> Value {
+        event::run_started(&self.thread_id, &self.run_id, self.parent_run_id.as_deref())
     }
 
     /// Map one event, emitting any bracketing frames it implies.
@@ -221,7 +264,7 @@ impl EventMapper {
         let mut out = Vec::new();
         match ev {
             AgentEvent::RunStarted { .. } => {
-                out.push(event::run_started(&self.thread_id, &self.run_id));
+                out.push(self.run_started());
             }
             AgentEvent::TurnStarted { .. } => {
                 self.close_text(&mut out);
@@ -230,6 +273,7 @@ impl EventMapper {
                 self.close_call(&mut out);
                 self.close_step(&mut out);
                 self.streamed_text = false;
+                self.parent_message.clear();
                 self.step_open = true;
                 out.push(event::step_started("turn"));
             }
@@ -245,7 +289,10 @@ impl EventMapper {
                 self.close_call(&mut out);
                 self.open_text(TextKind::Thinking, &mut out);
                 if !text.is_empty() {
-                    out.push(event::thinking_content(&self.current_message, text));
+                    out.push(event::reasoning_message_content(
+                        &self.current_message,
+                        text,
+                    ));
                 }
             }
             AgentEvent::ToolCallDelta {
@@ -339,7 +386,7 @@ impl EventMapper {
                     // The result belongs to the current occurrence of its provider id:
                     // in a sequential flow a result comes before the next call that
                     // could reuse the id. With no occurrence, the result uses the
-                    // provider id, or the next free `{id}~{n}` when the run already
+                    // provider id, or the next free `{id}-{n}` when the run already
                     // emitted that id (for example as the alias of another call). The
                     // run counts the id as used, so a later call with that provider
                     // id gets an alias.
@@ -358,7 +405,12 @@ impl EventMapper {
                         let name = self.name_of(&call_id).to_owned();
                         self.emit_span(&call_id, &name, &buffered, &mut out);
                     }
-                    out.push(event::tool_call_result(&call_id, &text_of(content)));
+                    let message_id = self.new_message_id();
+                    out.push(event::tool_call_result(
+                        &message_id,
+                        &call_id,
+                        &text_of(content),
+                    ));
                 } else {
                     out.push(self.custom("helikon.unknown", ev));
                 }
@@ -427,25 +479,37 @@ impl EventMapper {
             }
             AgentEvent::RunCompleted { .. } => {
                 self.close_all(&mut out);
+                self.ended = true;
                 self.streamed_text = false;
                 out.push(event::run_finished(&self.thread_id, &self.run_id));
             }
             AgentEvent::UserMessageInjected { .. } => {
                 out.push(self.custom("helikon.user_message_injected", ev));
             }
-            // AG-UI has no "stopped" run event. A stop is a controlled end, not a
-            // failure, so the stream ends with `RUN_FINISHED`; the CUSTOM frame before
-            // it carries the reason and usage.
+            // A stop is a controlled end, not a failure and not a success. AG-UI 1.0
+            // has the outcome `cancelled` for it. The CUSTOM frame before it carries
+            // the reason and usage.
             AgentEvent::RunStopped { .. } => {
                 self.close_all(&mut out);
+                self.ended = true;
                 self.streamed_text = false;
                 out.push(self.custom("helikon.run_stopped", ev));
-                out.push(event::run_finished(&self.thread_id, &self.run_id));
+                out.push(event::run_cancelled(&self.thread_id, &self.run_id));
             }
             AgentEvent::RunFailed { error } => {
                 self.close_all(&mut out);
                 self.streamed_text = false;
-                out.push(event::run_error("AGENT_ERROR", error));
+                self.ended = true;
+                // The text can name internal hosts or hold a vendor's answer, so the
+                // client gets a fixed text.
+                tracing::error!(
+                    target: "paigasus::runtime_agentcore::agui",
+                    thread_id = ?self.thread_id,
+                    run_id = ?self.run_id,
+                    ?error,
+                    "the run failed"
+                );
+                out.push(event::run_error("AGENT_ERROR", PUBLIC_RUN_FAILED));
             }
             // The usage of one model call is for the caller of `RunResult`. AG-UI has no
             // frame for it, and the run-end CUSTOM frames already carry the total usage.
@@ -457,8 +521,9 @@ impl EventMapper {
         out
     }
 
-    /// Close any pairs still open. Only needed when a stream ends without a terminal
-    /// event; the terminal arms already close every open pair themselves.
+    /// End a run whose stream had no terminal event: close each open pair and emit
+    /// `RUN_ERROR`, because AG-UI 1.0 demands a terminal event. A no-op after a terminal
+    /// event.
     // Called by both the AG-UI SSE endpoint (SMA-461 Task 6) and the AG-UI WebSocket
     // endpoint (SMA-461 Task 7) once their channel from the underlying `Agent` stream
     // closes, in case that stream ended without a terminal event (e.g. a misbehaving
@@ -466,6 +531,16 @@ impl EventMapper {
     pub(crate) fn finish(&mut self) -> Vec<Value> {
         let mut out = Vec::new();
         self.close_all(&mut out);
+        if !self.ended {
+            self.ended = true;
+            tracing::warn!(
+                target: "paigasus::runtime_agentcore::agui",
+                thread_id = ?self.thread_id,
+                run_id = ?self.run_id,
+                "the event stream of the agent ended with no terminal event"
+            );
+            out.push(event::run_error("AGENT_ERROR", PUBLIC_RUN_NO_TERMINAL));
+        }
         out
     }
 
@@ -474,9 +549,9 @@ impl EventMapper {
         event::custom(name, to_value(ev))
     }
 
-    /// Allocate the next deterministic `msg-N` id.
+    /// Allocate the next message id. It is unique in the thread (see the module doc).
     fn new_message_id(&mut self) -> String {
-        let id = format!("msg-{}", self.next_message);
+        let id = format!("msg-{}-{}", self.message_prefix, self.next_message);
         self.next_message += 1;
         id
     }
@@ -495,8 +570,16 @@ impl EventMapper {
         let id = self.new_message_id();
         self.current_message = id.clone();
         match kind {
-            TextKind::Message => out.push(event::text_message_start(&id)),
-            TextKind::Thinking => out.push(event::thinking_start(&id)),
+            TextKind::Message => {
+                out.push(event::text_message_start(&id));
+                self.parent_message = id;
+            }
+            // The span and its one message share the id. AG-UI 1.0 permits it: they are
+            // separate namespaces.
+            TextKind::Thinking => {
+                out.push(event::reasoning_start(&id));
+                out.push(event::reasoning_message_start(&id));
+            }
         }
         self.open_text = target;
     }
@@ -505,7 +588,10 @@ impl EventMapper {
     fn close_text(&mut self, out: &mut Vec<Value>) {
         match self.open_text {
             OpenText::Message => out.push(event::text_message_end(&self.current_message)),
-            OpenText::Thinking => out.push(event::thinking_end(&self.current_message)),
+            OpenText::Thinking => {
+                out.push(event::reasoning_message_end(&self.current_message));
+                out.push(event::reasoning_end(&self.current_message));
+            }
             OpenText::None => {}
         }
         self.open_text = OpenText::None;
@@ -567,11 +653,13 @@ impl EventMapper {
     }
 
     /// Start a new occurrence of provider id `call_id` and return its AG-UI id:
-    /// `call_id` itself when the run has not used it, else `{call_id}~{n}` with the
+    /// `call_id` itself when the run has not used it, else `{call_id}-{n}` with the
     /// smallest `n` ≥ 2 that the run has not used.
     fn new_occurrence(&mut self, call_id: &str) -> String {
         let agui_id = self.unused_id(call_id);
         self.used_ids.insert(agui_id.clone());
+        self.call_parents
+            .insert(agui_id.clone(), self.parent_message.clone());
         self.current.insert(
             call_id.to_owned(),
             Occurrence {
@@ -585,12 +673,12 @@ impl EventMapper {
     }
 
     /// The first AG-UI id for provider id `call_id` that the run has not used:
-    /// `call_id` itself, else `{call_id}~{n}` with the smallest `n` ≥ 2 that is not
+    /// `call_id` itself, else `{call_id}-{n}` with the smallest `n` ≥ 2 that is not
     /// used. It does not mark the id as used.
     fn unused_id(&self, call_id: &str) -> String {
         if self.used_ids.contains(call_id) {
             (2u64..)
-                .map(|n| format!("{call_id}~{n}"))
+                .map(|n| format!("{call_id}-{n}"))
                 .find(|alias| !self.used_ids.contains(alias))
                 .expect("an unbounded range always yields an unused alias")
         } else {
@@ -627,7 +715,7 @@ impl EventMapper {
             out.push(event::tool_call_start(
                 call_id,
                 self.name_of(call_id),
-                &self.current_message,
+                self.parent_of(call_id),
             ));
             if let Some(buffered) = buffered {
                 out.push(event::tool_call_args(call_id, &buffered));
@@ -684,7 +772,11 @@ impl EventMapper {
     /// Emit one complete, self-contained span for AG-UI id `call_id` and record it
     /// as closed.
     fn emit_span(&mut self, call_id: &str, name: &str, args: &str, out: &mut Vec<Value>) {
-        out.push(event::tool_call_start(call_id, name, &self.current_message));
+        out.push(event::tool_call_start(
+            call_id,
+            name,
+            self.parent_of(call_id),
+        ));
         out.push(event::tool_call_args(call_id, args));
         out.push(event::tool_call_end(call_id));
         self.completed_calls.insert(call_id.to_owned());
@@ -696,6 +788,11 @@ impl EventMapper {
         self.call_names
             .get(call_id)
             .map_or("unknown", String::as_str)
+    }
+
+    /// The parent message recorded for AG-UI id `call_id`, or an empty text.
+    fn parent_of(&self, call_id: &str) -> &str {
+        self.call_parents.get(call_id).map_or("", String::as_str)
     }
 
     /// Remove and return the args buffered for AG-UI id `call_id` while a different call
@@ -760,7 +857,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn mapper() -> EventMapper {
-        EventMapper::new("t1".to_owned(), "r1".to_owned())
+        EventMapper::new("t1".to_owned(), "r1".to_owned(), None, HashSet::new())
     }
 
     /// Collect the `type` of every frame produced for a sequence of events.
@@ -772,7 +869,10 @@ mod tests {
                 out.push(f["type"].as_str().unwrap().to_owned());
             }
         }
-        for f in m.finish() {
+        // Not `finish`: most of these sequences are a part of a run with no terminal.
+        let mut rest = Vec::new();
+        m.close_all(&mut rest);
+        for f in rest {
             out.push(f["type"].as_str().unwrap().to_owned());
         }
         out
@@ -786,7 +886,8 @@ mod tests {
         for e in events {
             out.extend(m.push(e));
         }
-        out.extend(m.finish());
+        // Not `finish`: most of these sequences are a part of a run with no terminal.
+        m.close_all(&mut out);
         out
     }
 
@@ -854,7 +955,7 @@ mod tests {
     /// with a `ToolCallDelta` followed by a `MessageOutput` that streamed no deltas.
     #[test]
     fn a_synthesized_message_does_not_nest_inside_an_open_tool_call() {
-        let mut m = EventMapper::new("t".to_owned(), "r".to_owned());
+        let mut m = mapper();
         let mut frames = Vec::new();
         frames.extend(m.push(&AgentEvent::ToolCallDelta {
             call_id: "tc1".to_owned(),
@@ -877,7 +978,7 @@ mod tests {
     /// `STEP_FINISHED`/`STEP_STARTED` boundary.
     #[test]
     fn a_tool_call_span_does_not_cross_a_turn_boundary() {
-        let mut m = EventMapper::new("t".to_owned(), "r".to_owned());
+        let mut m = mapper();
         let mut frames = Vec::new();
         frames.extend(m.push(&AgentEvent::TurnStarted { turn: 1 }));
         frames.extend(m.push(&AgentEvent::ToolCallDelta {
@@ -955,7 +1056,7 @@ mod tests {
     /// not from the mapper's rule: it cuts the events at each `TurnStarted`, and each
     /// provider id seen (as a delta or an item) in one cut is one occurrence. A
     /// `HandoffItem` is not a cut: in the fixtures, a handoff child's calls come after
-    /// its own `TurnStarted`, and a sibling branch's call can cross a handoff. Occurrence 1 of `x` is `x`, a later one is `x~n` with the
+    /// its own `TurnStarted`, and a sibling branch's call can cross a handoff. Occurrence 1 of `x` is `x`, a later one is `x-n` with the
     /// smallest `n` ≥ 2 that no earlier occurrence took. This holds for the
     /// sequential fixtures only: a `ParallelAgent` fixture, where a sibling's
     /// `TurnStarted` cuts one call in two, must use [`assert_tool_call_nesting`].
@@ -991,7 +1092,7 @@ mod tests {
             }
             let id = if taken.contains(call_id) {
                 (2..)
-                    .map(|n| format!("{call_id}~{n}"))
+                    .map(|n| format!("{call_id}-{n}"))
                     .find(|alias| !taken.contains(alias))
                     .unwrap()
             } else {
@@ -1029,12 +1130,12 @@ mod tests {
                     item: Item::ToolResult { call_id, .. },
                 } => {
                     // A result with no occurrence uses the provider id, or the next
-                    // free `{id}~{n}` when that id is already taken, and the mapper
+                    // free `{id}-{n}` when that id is already taken, and the mapper
                     // counts the id as used, as the oracle does here.
                     let id = latest.get(call_id).cloned().unwrap_or_else(|| {
                         let id = if taken.contains(call_id) {
                             (2..)
-                                .map(|n| format!("{call_id}~{n}"))
+                                .map(|n| format!("{call_id}-{n}"))
                                 .find(|alias| !taken.contains(alias))
                                 .unwrap()
                         } else {
@@ -1097,7 +1198,7 @@ mod tests {
 
     #[test]
     fn user_message_injected_maps_to_a_custom_frame() {
-        let mut m = EventMapper::new("t".to_owned(), "r".to_owned());
+        let mut m = mapper();
         let frames = m.push(&AgentEvent::UserMessageInjected {
             content: vec![ContentPart::Text {
                 text: "hi".to_owned(),
@@ -1120,7 +1221,7 @@ mod tests {
             },
         ]);
         assert_eq!(t, vec!["RUN_STARTED", "CUSTOM", "RUN_FINISHED"]);
-        let mut m = EventMapper::new("t".to_owned(), "r".to_owned());
+        let mut m = mapper();
         let frames = m.push(&AgentEvent::RunStopped {
             reason: "enough".to_owned(),
             usage: TokenUsage::default(),
@@ -1304,9 +1405,11 @@ mod tests {
                 "TEXT_MESSAGE_START",
                 "TEXT_MESSAGE_CONTENT",
                 "TEXT_MESSAGE_END",
-                "THINKING_TEXT_MESSAGE_START",
-                "THINKING_TEXT_MESSAGE_CONTENT",
-                "THINKING_TEXT_MESSAGE_END",
+                "REASONING_START",
+                "REASONING_MESSAGE_START",
+                "REASONING_MESSAGE_CONTENT",
+                "REASONING_MESSAGE_END",
+                "REASONING_END",
                 "STEP_FINISHED",
                 "RUN_ERROR",
             ]
@@ -1335,9 +1438,11 @@ mod tests {
                 "TEXT_MESSAGE_START",
                 "TEXT_MESSAGE_CONTENT",
                 "TEXT_MESSAGE_END",
-                "THINKING_TEXT_MESSAGE_START",
-                "THINKING_TEXT_MESSAGE_CONTENT",
-                "THINKING_TEXT_MESSAGE_END",
+                "REASONING_START",
+                "REASONING_MESSAGE_START",
+                "REASONING_MESSAGE_CONTENT",
+                "REASONING_MESSAGE_END",
+                "REASONING_END",
                 "TEXT_MESSAGE_START",
                 "TEXT_MESSAGE_CONTENT",
                 "TEXT_MESSAGE_END",
@@ -2205,10 +2310,10 @@ mod tests {
             assert_tool_calls_well_formed(&events, &frames);
             assert_eq!(
                 starts(&frames),
-                pairs(&[("fc_0", "a"), ("fc_0~2", "b")]),
+                pairs(&[("fc_0", "a"), ("fc_0-2", "b")]),
                 "the second use of fc_0 is a new call with its own id and name: {frames:?}"
             );
-            assert_eq!(result_ids(&frames), vec!["fc_0", "fc_0~2"], "{frames:?}");
+            assert_eq!(result_ids(&frames), vec!["fc_0", "fc_0-2"], "{frames:?}");
         }
     }
 
@@ -2265,15 +2370,15 @@ mod tests {
             pairs(&[
                 ("fc_1", "balance"),
                 ("fc_0", "search"),
-                ("fc_1~2", "transfer_to_billing"),
-                ("fc_0~2", "lookup"),
-                ("fc_1~3", "pay"),
+                ("fc_1-2", "transfer_to_billing"),
+                ("fc_0-2", "lookup"),
+                ("fc_1-3", "pay"),
             ]),
             "{frames:?}"
         );
         assert_eq!(
             result_ids(&frames),
-            vec!["fc_1", "fc_1~2", "fc_0~2", "fc_1~3"],
+            vec!["fc_1", "fc_1-2", "fc_0-2", "fc_1-3"],
             "{frames:?}"
         );
     }
@@ -2291,16 +2396,16 @@ mod tests {
             got,
             pairs(&[
                 ("fc_0", "search"),
-                ("fc_0~2", "lookup"),
+                ("fc_0-2", "lookup"),
                 ("fc_1", "balance"),
-                ("fc_1~2", "transfer_to_billing"),
-                ("fc_1~3", "pay"),
+                ("fc_1-2", "transfer_to_billing"),
+                ("fc_1-3", "pay"),
             ]),
             "{frames:?}"
         );
         assert_eq!(
             result_ids(&frames),
-            vec!["fc_1", "fc_1~2", "fc_0~2", "fc_1~3"],
+            vec!["fc_1", "fc_1-2", "fc_0-2", "fc_1-3"],
             "{frames:?}"
         );
     }
@@ -2347,7 +2452,12 @@ mod tests {
             let frames = frames_of(&events);
             assert_tool_call_nesting(&frames);
             let want: Vec<Value> = serde_json::from_str(pinned).unwrap();
-            assert_eq!(frames, want, "the frames must not change: {frames:?}");
+            // The pinned frames are older than the `messageId` of a result (SMA-1066).
+            let mut got = frames.clone();
+            for f in got.iter_mut().filter(|f| f["type"] == "TOOL_CALL_RESULT") {
+                f.as_object_mut().unwrap().remove("messageId").unwrap();
+            }
+            assert_eq!(got, want, "the frames must not change: {frames:?}");
             assert!(
                 starts(&frames)
                     .iter()
@@ -2369,14 +2479,14 @@ mod tests {
     }
 
     /// SMA-810 (G5): an alias never equals a provider id that the run already
-    /// emitted. The run uses `x~2` as a real provider id, then reuses `x`.
+    /// emitted. The run uses `x-2` as a real provider id, then reuses `x`.
     #[test]
     fn an_alias_skips_an_emitted_provider_id() {
         let events = vec![
             turn(1),
-            tc_delta("x~2", Some("real"), "{}"),
-            tc_item("x~2", "real"),
-            tc_result("x~2", "r0"),
+            tc_delta("x-2", Some("real"), "{}"),
+            tc_item("x-2", "real"),
+            tc_result("x-2", "r0"),
             turn(2),
             tc_delta("x", Some("first"), "{\"n\":1}"),
             tc_item("x", "first"),
@@ -2391,10 +2501,10 @@ mod tests {
         assert_tool_calls_well_formed(&events, &frames);
         assert_eq!(
             starts(&frames),
-            pairs(&[("x~2", "real"), ("x", "first"), ("x~3", "second")]),
+            pairs(&[("x-2", "real"), ("x", "first"), ("x-3", "second")]),
             "{frames:?}"
         );
-        assert_eq!(result_ids(&frames), vec!["x~2", "x", "x~3"], "{frames:?}");
+        assert_eq!(result_ids(&frames), vec!["x-2", "x", "x-3"], "{frames:?}");
     }
 
     /// SMA-810 (G5): a `helikon.approval` frame for a reused id carries the AG-UI id
@@ -2423,7 +2533,7 @@ mod tests {
             .iter()
             .find(|f| f["name"] == "helikon.approval")
             .unwrap();
-        assert_eq!(approval["value"]["tool_call_id"], "fc_0~2", "{frames:?}");
+        assert_eq!(approval["value"]["tool_call_id"], "fc_0-2", "{frames:?}");
         assert_eq!(approval["value"]["call_id"], "fc_0", "{frames:?}");
         assert_eq!(approval["value"]["tool"], "pay", "{frames:?}");
     }
@@ -2446,14 +2556,14 @@ mod tests {
         assert_tool_calls_well_formed(&events, &frames);
         assert_eq!(
             starts(&frames),
-            pairs(&[("fc_0~2", "lookup")]),
+            pairs(&[("fc_0-2", "lookup")]),
             "{frames:?}"
         );
-        assert_eq!(result_ids(&frames), vec!["fc_0", "fc_0~2"], "{frames:?}");
+        assert_eq!(result_ids(&frames), vec!["fc_0", "fc_0-2"], "{frames:?}");
     }
 
     /// SMA-810 (G5): a result with no occurrence whose provider id the run already
-    /// emitted (here as the alias `x~2` of another call) gets a new AG-UI id by the
+    /// emitted (here as the alias `x-2` of another call) gets a new AG-UI id by the
     /// same smallest-unused rule, so it does not attach to that other call.
     #[test]
     fn a_result_with_no_occurrence_never_reuses_an_emitted_id() {
@@ -2467,23 +2577,23 @@ mod tests {
             tc_item("x", "b"),
             tc_result("x", "rb"),
             turn(3),
-            tc_result("x~2", "orphan"),
+            tc_result("x-2", "orphan"),
             completed(),
         ];
         let frames = frames_of(&events);
         assert_tool_calls_well_formed(&events, &frames);
         assert_eq!(
             starts(&frames),
-            pairs(&[("x", "a"), ("x~2", "b")]),
+            pairs(&[("x", "a"), ("x-2", "b")]),
             "{frames:?}"
         );
-        assert_eq!(result_ids(&frames), vec!["x", "x~2", "x~2~2"], "{frames:?}");
+        assert_eq!(result_ids(&frames), vec!["x", "x-2", "x-2-2"], "{frames:?}");
     }
 
     /// SMA-810 (G5): core drops the non-transfer calls of a handoff response, so
     /// `search fc_0` never gets a `ToolCallItem`. The child's first delta for `fc_0`
     /// has no name, so the mapper holds it. The next delta carries the name `lookup`:
-    /// it starts a new occurrence `fc_0~2`, and the held chunk is its first args. The
+    /// it starts a new occurrence `fc_0-2`, and the held chunk is its first args. The
     /// `search` span keeps only its own args. The transfer result uses the
     /// transfer's id.
     #[test]
@@ -2515,7 +2625,7 @@ mod tests {
             pairs(&[
                 ("fc_0", "search"),
                 ("fc_1", "transfer_to_billing"),
-                ("fc_0~2", "lookup"),
+                ("fc_0-2", "lookup"),
             ]),
             "{frames:?}"
         );
@@ -2527,8 +2637,8 @@ mod tests {
                 .collect()
         };
         assert_eq!(args_of("fc_0"), "{\"q\":\"s\"}", "{frames:?}");
-        assert_eq!(args_of("fc_0~2"), "{\"id\":7}", "{frames:?}");
-        assert_eq!(result_ids(&frames), vec!["fc_1", "fc_0~2"], "{frames:?}");
+        assert_eq!(args_of("fc_0-2"), "{\"id\":7}", "{frames:?}");
+        assert_eq!(result_ids(&frames), vec!["fc_1", "fc_0-2"], "{frames:?}");
     }
 
     /// SMA-810 (G5): under `ParallelAgent`, branch B hands off while branch A's call
@@ -2536,7 +2646,7 @@ mod tests {
     /// `a`: A's unnamed chunk after the handoff is held, and A's item gives it to `a`.
     /// With unique provider ids the frames are exactly the frames of the mapper
     /// before SMA-810: one span `a` named `lookup` with all of its args, and the
-    /// result on `a`. No alias `a~2` appears.
+    /// result on `a`. No alias `a-2` appears.
     #[test]
     fn a_sibling_call_across_a_handoff_keeps_its_span_and_its_id() {
         let handoff = AgentEvent::HandoffItem {
@@ -2559,6 +2669,7 @@ mod tests {
         ];
         let frames = frames_of(&events);
         assert_tool_calls_well_formed(&events, &frames);
+        let ids = message_ids(&frames);
         assert_eq!(
             frames,
             vec![
@@ -2569,12 +2680,12 @@ mod tests {
                 event::tool_call_args("t", "{}"),
                 event::tool_call_end("t"),
                 event::custom("helikon.handoff", to_value(&handoff)),
-                event::tool_call_result("t", "transferred to billing"),
+                event::tool_call_result(&ids[0], "t", "transferred to billing"),
                 event::tool_call_start("a", "lookup", ""),
                 event::tool_call_args("a", "{\"q\":1,"),
                 event::tool_call_args("a", "\"r\":2}"),
                 event::tool_call_end("a"),
-                event::tool_call_result("a", "found"),
+                event::tool_call_result(&ids[1], "a", "found"),
                 event::step_finished("turn"),
                 event::run_finished("t1", "r1"),
             ],
@@ -2754,10 +2865,10 @@ mod tests {
         assert_tool_calls_well_formed(&events, &frames);
         assert_eq!(
             starts(&frames),
-            pairs(&[("x", "a"), ("x~2", "b")]),
+            pairs(&[("x", "a"), ("x-2", "b")]),
             "{frames:?}"
         );
-        assert_eq!(result_ids(&frames), vec!["x", "x~2"], "{frames:?}");
+        assert_eq!(result_ids(&frames), vec!["x", "x-2"], "{frames:?}");
     }
 
     /// A first-use call whose first delta has no name streams live, as before
@@ -2810,15 +2921,259 @@ mod tests {
         assert_tool_calls_well_formed(&events, &frames);
         assert_eq!(
             starts(&frames),
-            pairs(&[("x", "a"), ("x~2", "b")]),
+            pairs(&[("x", "a"), ("x-2", "b")]),
             "{frames:?}"
         );
         let args: String = frames
             .iter()
-            .filter(|f| f["type"] == "TOOL_CALL_ARGS" && f["toolCallId"] == "x~2")
+            .filter(|f| f["type"] == "TOOL_CALL_ARGS" && f["toolCallId"] == "x-2")
             .map(|f| f["delta"].as_str().unwrap())
             .collect();
         assert_eq!(args, "{\"q\":1}", "{frames:?}");
-        assert_eq!(result_ids(&frames), vec!["x", "x~2"], "{frames:?}");
+        assert_eq!(result_ids(&frames), vec!["x", "x-2"], "{frames:?}");
+    }
+
+    /// The ids of the frames that open a message or are one, in frame order.
+    fn message_ids(frames: &[Value]) -> Vec<String> {
+        frames
+            .iter()
+            .filter(|f| {
+                matches!(
+                    f["type"].as_str().unwrap(),
+                    "TEXT_MESSAGE_START" | "REASONING_MESSAGE_START" | "TOOL_CALL_RESULT"
+                )
+            })
+            .map(|f| f["messageId"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// One run with reasoning, text, a tool round and a second turn.
+    fn full_run() -> Vec<AgentEvent> {
+        vec![
+            turn(1),
+            AgentEvent::ReasoningDelta {
+                text: "hm".to_owned(),
+            },
+            AgentEvent::TokenDelta {
+                text: "I search".to_owned(),
+            },
+            tc_delta("fc_0", Some("search"), "{}"),
+            tc_item("fc_0", "search"),
+            tc_result("fc_0", "found"),
+            turn(2),
+            AgentEvent::ReasoningDelta {
+                text: "again".to_owned(),
+            },
+            tc_delta("c2", Some("search"), "{}"),
+            tc_item("c2", "search"),
+            tc_result("c2", "found"),
+            completed(),
+        ]
+    }
+
+    /// AG-UI 1.0: a `messageId` is unique within its thread, not only within a run.
+    #[test]
+    fn two_runs_of_one_thread_share_no_message_id() {
+        let mut ids = message_ids(&frames_of(&full_run()));
+        ids.extend(message_ids(&frames_of(&full_run())));
+        assert_eq!(ids.len(), 10);
+        let unique: HashSet<&String> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len(), "{ids:?}");
+    }
+
+    /// Gemini numbers its calls per response, so a later run of a thread can use an id
+    /// that the history already has.
+    #[test]
+    fn a_call_does_not_take_a_tool_call_id_of_the_history() {
+        let history = HashSet::from(["fc_0".to_owned()]);
+        let mut m = EventMapper::new("t1".to_owned(), "r2".to_owned(), None, history);
+        let frames: Vec<Value> = full_run().iter().flat_map(|e| m.push(e)).collect();
+        let ids: Vec<&str> = frames
+            .iter()
+            .filter(|f| f["type"] == "TOOL_CALL_START" || f["type"] == "TOOL_CALL_RESULT")
+            .map(|f| f["toolCallId"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["fc_0-2", "fc_0-2", "c2", "c2"]);
+    }
+
+    /// The client sends the id back in the history, and it then goes to the vendor of
+    /// the model. Anthropic accepts only `^[a-zA-Z0-9_-]+$`.
+    #[test]
+    fn an_alias_has_only_characters_that_each_vendor_accepts() {
+        let mut m = mapper();
+        m.used_ids.insert("fc_0".to_owned());
+        let alias = m.unused_id("fc_0");
+        assert_ne!(alias, "fc_0");
+        assert!(
+            alias
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'),
+            "{alias}"
+        );
+    }
+
+    /// A client puts a call into its parent message. So the parent is the text message
+    /// of the same turn, never a reasoning message and never a message of a turn before.
+    #[test]
+    fn the_parent_of_a_call_is_the_text_message_of_its_turn() {
+        let frames = frames_of(&full_run());
+        let text = frames
+            .iter()
+            .find(|f| f["type"] == "TEXT_MESSAGE_START")
+            .unwrap();
+        let parents: Vec<Option<&Value>> = frames
+            .iter()
+            .filter(|f| f["type"] == "TOOL_CALL_START")
+            .map(|f| f.get("parentMessageId"))
+            .collect();
+        assert_eq!(parents, [Some(&text["messageId"]), None]);
+    }
+
+    /// The call `b` is buffered while `a` is open. A parallel branch starts a turn before
+    /// `b` opens, and `b` keeps the parent of its own turn.
+    #[test]
+    fn a_buffered_call_keeps_its_parent_across_a_parallel_turn() {
+        let frames = frames_of(&[
+            turn(1),
+            AgentEvent::TokenDelta {
+                text: "I search".to_owned(),
+            },
+            tc_delta("a", Some("search"), "{}"),
+            tc_delta("b", Some("search"), "{}"),
+            turn(1),
+            tc_item("a", "search"),
+            tc_item("b", "search"),
+            completed(),
+        ]);
+        let text = &message_ids(&frames)[0];
+        let parents: Vec<&Value> = frames
+            .iter()
+            .filter(|f| f["type"] == "TOOL_CALL_START")
+            .map(|f| &f["parentMessageId"])
+            .collect();
+        assert_eq!(parents, [text, text]);
+    }
+
+    /// Each event that the mapper can emit is valid under the AG-UI 1.0 schema. The
+    /// schema refuses an unknown event type, a missing field and an unknown field.
+    ///
+    /// Provenance of `tests/fixtures/ag-ui-1.0-schema.json`: downloaded from
+    /// <https://docs.ag-ui.com/spec/1.0/schema.json> on 2026-12-28. Removed, added and
+    /// changed: nothing.
+    #[test]
+    fn each_event_is_valid_under_the_ag_ui_1_0_schema() {
+        let mut schema: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/ag-ui-1.0-schema.json"))
+                .unwrap();
+        schema["$ref"] = Value::String("#/$defs/Event".to_owned());
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        // The check itself works: the event that 1.0 retired is not valid.
+        assert!(!validator.is_valid(&serde_json::json!({
+            "type": "THINKING_TEXT_MESSAGE_START", "messageId": "m"
+        })));
+
+        let mut events = vec![AgentEvent::RunStarted {
+            agent: "a".to_owned(),
+        }];
+        events.extend(full_run());
+        let mut frames = frames_of(&events);
+        frames.extend(frames_of(&[
+            AgentEvent::MessageOutput {
+                item: assistant("all at once"),
+            },
+            AgentEvent::RunStopped {
+                reason: "host".to_owned(),
+                usage: TokenUsage::default(),
+            },
+        ]));
+        frames.extend(frames_of(&[AgentEvent::RunFailed {
+            error: "boom".to_owned(),
+        }]));
+        frames.push(event::run_started("t1", "r1", Some("r0")));
+        for frame in &frames {
+            assert!(
+                validator.is_valid(frame),
+                "{frame}: {:?}",
+                validator
+                    .iter_errors(frame)
+                    .map(|e| e.to_string())
+                    .collect::<Vec<_>>()
+            );
+        }
+
+        // A new event constructor must come into this list, and into the frames above.
+        let seen: std::collections::BTreeSet<&str> = kinds_of(&frames).into_iter().collect();
+        let all = [
+            "CUSTOM",
+            "REASONING_END",
+            "REASONING_MESSAGE_CONTENT",
+            "REASONING_MESSAGE_END",
+            "REASONING_MESSAGE_START",
+            "REASONING_START",
+            "RUN_ERROR",
+            "RUN_FINISHED",
+            "RUN_STARTED",
+            "STEP_FINISHED",
+            "STEP_STARTED",
+            "TEXT_MESSAGE_CONTENT",
+            "TEXT_MESSAGE_END",
+            "TEXT_MESSAGE_START",
+            "TOOL_CALL_ARGS",
+            "TOOL_CALL_END",
+            "TOOL_CALL_RESULT",
+            "TOOL_CALL_START",
+        ];
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), all);
+        let source = include_str!("types.rs");
+        let constructors = source
+            .split("pub(crate) mod event {")
+            .nth(1)
+            .unwrap()
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap()
+            .split("\"type\": \"")
+            .skip(1)
+            .map(|rest| rest.split('"').next().unwrap())
+            .filter(|name| *name != "cancelled")
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(constructors.into_iter().collect::<Vec<_>>(), all);
+    }
+
+    /// `finish` ends a run one time, and only if the run did not end by itself.
+    #[test]
+    fn finish_gives_a_terminal_event_only_when_one_is_missing() {
+        let mut m = mapper();
+        m.push(&AgentEvent::TokenDelta {
+            text: "x".to_owned(),
+        });
+        assert_eq!(kinds_of(&m.finish()), ["TEXT_MESSAGE_END", "RUN_ERROR"]);
+        assert!(m.finish().is_empty());
+
+        for terminal in [
+            completed(),
+            AgentEvent::RunStopped {
+                reason: "host".to_owned(),
+                usage: TokenUsage::default(),
+            },
+            AgentEvent::RunFailed {
+                error: "boom".to_owned(),
+            },
+        ] {
+            let mut m = mapper();
+            m.push(&terminal);
+            assert!(m.finish().is_empty(), "{terminal:?}");
+        }
+    }
+
+    /// A stopped run is not a success (AG-UI 1.0, "Cancelled runs").
+    #[test]
+    fn a_stopped_run_has_the_cancelled_outcome() {
+        let frames = frames_of(&[AgentEvent::RunStopped {
+            reason: "host".to_owned(),
+            usage: TokenUsage::default(),
+        }]);
+        assert_eq!(kinds_of(&frames), ["CUSTOM", "RUN_FINISHED"]);
+        assert_eq!(frames[1]["outcome"]["type"], "cancelled");
     }
 }

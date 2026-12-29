@@ -4409,6 +4409,7 @@ dependencies = [
  "axum",
  "futures-util",
  "jiff",
+ "jsonschema",
  "paigasus-helikon-core",
  "paigasus-helikon-mcp",
  "paigasus-helikon-providers-anthropic",

@@ -35,6 +35,9 @@ crates/paigasus-helikon-providers-gemini/tests/fixtures/*.sse text eol=lf
 # SMA-1005 command matcher baseline: one JSON record for each line, so pin LF.
 crates/paigasus-helikon-core/tests/fixtures/*.jsonl text eol=lf
 
+# AG-UI 1.0 schema (SMA-1066): an unchanged copy of the published file, so pin LF.
+crates/paigasus-helikon-runtime-agentcore/tests/fixtures/*.json text eol=lf
+
 # Markdown is linted and auto-fixed by markdownlint-cli2; a Windows --fix would
 # otherwise rewrite every file with CRLF and diverge from the ubuntu-only CI gate.
 # Listed BEFORE the bedrock `binary` rule below on purpose -- gitattributes is

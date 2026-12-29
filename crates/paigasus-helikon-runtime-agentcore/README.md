@@ -156,24 +156,71 @@ cargo run -p paigasus-helikon-runtime-agentcore --example a2a_server --features 
 
 ## AG-UI-protocol mode (feature `ag-ui`, default on; `AgentCoreServer::serve_agui`)
 
-AgentCore's **AG-UI runtime type**: AG-UI's event vocabulary over SSE and WebSocket.
+AgentCore's **AG-UI runtime type**: [AG-UI 1.0](https://docs.ag-ui.com/spec/1.0/) over SSE and WebSocket. To serve AG-UI outside AgentCore, see [below](#ag-ui-outside-agentcore-agentcoreserveragui_route).
 
 | | |
 | --- | --- |
 | Bind address | `0.0.0.0:8080` — the same port as the HTTP protocol, per AWS's contract |
 | Endpoints | `POST /invocations` (SSE), `GET /ws`, `GET /ping` |
-| Request body | AG-UI's `RunAgentInput`. Unknown fields (`tools`, `context`, `state`, `forwardedProps`) are accepted and ignored |
-| Response | AG-UI events: `RUN_STARTED`, `TEXT_MESSAGE_*`, `THINKING_TEXT_MESSAGE_*`, `TOOL_CALL_*`, `STEP_*`, `RUN_FINISHED`/`RUN_ERROR` |
+| Request body | AG-UI's `RunAgentInput`, see [the table](#ag-ui-request-fields) |
+| Response | AG-UI events: `RUN_STARTED` (with `protocolVersion` `1.0`), `TEXT_MESSAGE_*`, `REASONING_*`, `TOOL_CALL_*`, `STEP_*`, `CUSTOM`, `RUN_FINISHED`/`RUN_ERROR` |
+| Refused request | HTTP `400` or `422` with `{"error": "..."}` and no event stream. On `/ws`, a `RUN_ERROR` frame |
 
 AG-UI and the HTTP protocol are alternative `serverProtocol` settings for one container and share both port and path, so a deployment runs one or the other — and `agui_router()`/`router()` must never both be merged into one app.
 
 `/invocations` here is **SSE only**: it does not honour `Accept: application/json`, because the AG-UI contract defines no buffered form.
 
-**AG-UI mode is stateless per request and cannot use a persistent session backend in v0.** AG-UI clients resend the whole conversation each request while the runner seeds the model with `history ++ input.messages`, so pairing a persisted session with a full client history would double-count every prior turn. Each request therefore gets a fresh, unshared session, and `messages` is treated as the entire conversation. The session header is still validated and used only as a fallback source for `threadId`.
+**AG-UI mode is stateless per request and cannot use a persistent session backend in v0.** AG-UI clients resend the whole conversation each request while the runner seeds the model with `history ++ input.messages`, so pairing a persisted session with a full client history would double-count every prior turn. Each request therefore gets a fresh, unshared session, and `messages` is treated as the entire conversation. The AgentCore session header is still validated. If it is present, it replaces the `threadId` of the body.
 
 **Concurrent agents map imperfectly.** AG-UI's text and tool-call events assume one active span at a time, so an agent interleaving two tool calls has its spans serialized onto the wire rather than genuinely nested.
 
+### AG-UI request fields
+
+The server drops no field in silence. A warning in the log has the names of the keys or tools, and never a value.
+
+| Field | Result |
+| --- | --- |
+| `threadId`, `runId` | Necessary on `agui_route`. On `/invocations` and `/ws`, the server makes a missing one |
+| `messages` | Necessary, with at least one message that the agent can answer |
+| `parentRunId` | Comes back in `RUN_STARTED` |
+| `context` | Reaches the model as a user message, after the leading system messages |
+| `protocolVersion` | The server always answers with its own version. A version that is not 1.x gives a warning in the log |
+| `tools` | Ignored with a warning in the log. The model does not see the tools of the client, so it never calls them |
+| `state` | Ignored with a warning in the log. The server sends no state events, so the state of the client does not change |
+| `forwardedProps` | Ignored with a warning in the log. CopilotKit always sends a value here |
+| `resume` | An empty value is accepted. A value gives `422` |
+| Unknown fields | Ignored with a warning in the log, as AG-UI 1.0 demands |
+
+- `content` can be a text or a list of parts. `text`, `image` and `audio` parts reach the model. The server skips other parts with a warning in the log.
+- Tool calls and tool results in the history reach the model. The server never runs a call from the history. A call with no result gets a result text that says so. If a call has two results, the first one counts. A result with no call and a repeated call id give `422`.
+- `reasoning` and `activity` messages do not reach the model.
+- **The model sees the history as true.** The server is stateless, so it cannot check it. A client can write an answer or a tool result that never existed. Do not make a security decision from the history. Let the tools check the permissions of the caller.
+- A run that the host stops ends with `RUN_FINISHED` and the outcome `cancelled`.
+- A failed run ends with `RUN_ERROR` and a fixed text. The cause is in the log, target `paigasus::runtime_agentcore::agui`.
+
+### AG-UI outside AgentCore (`AgentCoreServer::agui_route`)
+
+`agui_route` gives an axum `Router` with AG-UI on a path of your choice. The AgentCore session header has no effect on it.
+
+```rust,ignore
+let server = AgentCoreServer::<()>::builder()
+    .agent(Arc::new(my_agent))
+    .with_default_context()
+    .build()?;
+
+let auth = BearerAuth::from_file("/run/secrets/agent-bearer")?;
+let app = Router::new()
+    .merge(server.agui_route("/ag-ui").auth(Arc::new(auth)).router());
+```
+
+- `auth` takes an `AuthLayer` of `paigasus-helikon-runtime-axum`. `BearerAuth` of that crate is a ready layer for one bearer value. A refused credential gives `401` with the `WWW-Authenticate` value of the layer. With no layer, all requests are admitted.
+- `GET /healthz` gives `200` with no credential. `without_health_route` removes it. Two routers with `/healthz` in one app panic at start, so keep this route on only one of them.
+- When the client closes the connection, the server cancels the run.
+
+The example `agui_server` is such a server, with one tool and an offline model. `examples/agui_client.mjs` runs it with the official AG-UI client:
+
 ```bash
+AGENT_BEARER="$(openssl rand -hex 32)"; export AGENT_BEARER
 cargo run -p paigasus-helikon-runtime-agentcore --example agui_server --features ag-ui
 ```
 
@@ -187,7 +234,7 @@ Both WebSocket endpoints pace and split outbound frames to stay inside AgentCore
 | --- | --- | --- |
 | `mcp` | ✅ | MCP-protocol mode (`serve_mcp`, port 8000) |
 | `a2a` | ✅ | A2A-protocol mode (`serve_a2a`, port 9000) + `TaskStore` |
-| `ag-ui` | ✅ | AG-UI-protocol mode (`serve_agui`, port 8080) |
+| `ag-ui` | ✅ | AG-UI-protocol mode (`serve_agui`, port 8080) and `agui_route` |
 | `ws` | ✅ | The optional `GET /ws` endpoint on the HTTP protocol |
 | `example-anthropic` | | Pulls the Anthropic provider in for `examples/agent_http.rs` only |
 
