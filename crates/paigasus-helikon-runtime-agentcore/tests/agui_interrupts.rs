@@ -634,7 +634,7 @@ async fn of_resumes_at_the_same_time_only_one_runs_the_tool() {
             answer.assert_success();
             succeeded += 1;
         } else {
-            answer.assert_refused(StatusCode::CONFLICT, "INTERRUPT_ALREADY_ANSWERED");
+            answer.assert_refused(StatusCode::CONFLICT, "INTERRUPT_NOT_OPEN");
         }
     }
     assert_eq!(succeeded, 1);
@@ -1302,6 +1302,80 @@ async fn a_disconnect_during_the_claim_does_not_lose_the_approval() {
     // The run stops after the approved call: nobody reads an answer of the model.
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(f.model_requests(), 1);
+}
+
+/// The first `insert` works. After the claim, the store hangs or has lost the run.
+struct FaultAfterCheck {
+    inner: InMemoryInterruptStore,
+    lose: bool,
+    claimed: std::sync::atomic::AtomicBool,
+}
+
+impl FaultAfterCheck {
+    fn fixture(lose: bool) -> Fixture {
+        let store = Self {
+            inner: InMemoryInterruptStore::new(8),
+            lose,
+            claimed: Default::default(),
+        };
+        Fixture::new(
+            Some(AgUiInterrupts::new(Arc::new(store))),
+            vec![calls(&[("c1", "original")])],
+        )
+    }
+}
+
+#[async_trait]
+impl InterruptStore for FaultAfterCheck {
+    async fn insert(&self, key: &str, run: InterruptedRun) -> Result<bool, AgentCoreError> {
+        if self.claimed.load(std::sync::atomic::Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        self.inner.insert(key, run).await
+    }
+    async fn get(&self, key: &str) -> Result<Option<InterruptedRun>, AgentCoreError> {
+        self.inner.get(key).await
+    }
+    async fn claim(&self, key: &str, id: &str) -> Result<bool, AgentCoreError> {
+        let claimed = self.inner.claim(key, id).await?;
+        self.claimed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(claimed && !self.lose)
+    }
+}
+
+/// The record of an answer is only for a better error text, so the run does not wait for
+/// it without end.
+#[tokio::test(start_paused = true)]
+async fn a_store_that_hangs_after_the_claim_does_not_block_the_approval() {
+    let f = FaultAfterCheck::fixture(false);
+    let first = f.send(question("t1")).await;
+    let body = resume("t1", json!([entry(first.interrupt_id(), true)]));
+    let answer = tokio::time::timeout(Duration::from_secs(60), f.send(body.clone()))
+        .await
+        .expect("the approved run starts");
+    answer.assert_success();
+    assert_eq!(f.effects(), ["original"]);
+    // There is no record, so the error is a different one. The tool runs one time.
+    f.send(body)
+        .await
+        .assert_refused(StatusCode::CONFLICT, "UNKNOWN_INTERRUPT_ID");
+    assert_eq!(f.effects(), ["original"]);
+}
+
+/// Between the check and the claim, the store can lose a run that nobody answered.
+#[tokio::test]
+async fn a_run_that_is_lost_before_the_claim_is_not_called_answered() {
+    let f = FaultAfterCheck::fixture(true);
+    let first = f.send(question("t1")).await;
+    let body = resume("t1", json!([entry(first.interrupt_id(), true)]));
+    let answer = f.send(body).await;
+    answer.assert_refused(StatusCode::CONFLICT, "INTERRUPT_NOT_OPEN");
+    assert!(f.effects().is_empty());
+    // An id that the caller does not know gives the same error as before.
+    f.send(resume("t1", json!([entry("other", true)])))
+        .await
+        .assert_refused(StatusCode::CONFLICT, "UNKNOWN_INTERRUPT_ID");
 }
 
 /// Waits in the middle of its work, until the test lets it go on.

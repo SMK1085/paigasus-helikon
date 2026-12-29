@@ -64,12 +64,16 @@ const DEFAULT_MAX_BYTES: usize = 64 * 1024 * 1024;
 /// How many answered interrupt ids a thread remembers.
 const MAX_ANSWERED: usize = 64;
 
+/// How long an accepted answer waits for the store to keep its record.
+const RECORD_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// The error codes. The Strands adapter for AG-UI uses the same texts, except for
-/// `EXPIRED` and `ANSWERED`, which it does not have.
+/// `EXPIRED`, `ANSWERED` and `NOT_OPEN`, which it does not have.
 mod code {
     pub(super) const PENDING: &str = "PENDING_INTERRUPTS";
     pub(super) const UNKNOWN: &str = "UNKNOWN_INTERRUPT_ID";
     pub(super) const ANSWERED: &str = "INTERRUPT_ALREADY_ANSWERED";
+    pub(super) const NOT_OPEN: &str = "INTERRUPT_NOT_OPEN";
     pub(super) const PARTIAL: &str = "PARTIAL_RESUME";
     pub(super) const PAYLOAD: &str = "INVALID_PAYLOAD";
     pub(super) const EXPIRED: &str = "INTERRUPT_EXPIRED";
@@ -263,7 +267,7 @@ impl AgUiInterrupts {
         }
         match self.store.claim(&thread.key, &resume.run.id).await {
             Ok(true) => {}
-            Ok(false) => return Err(answered()),
+            Ok(false) => return Err(gone()),
             Err(e) => return Err(store_failed(e)),
         }
         for (interrupt, (_, resolution)) in resume.run.interrupts.iter().zip(&resume.resolutions) {
@@ -278,6 +282,8 @@ impl AgUiInterrupts {
             );
         }
         // Only for a better error text. Without the record, a repeated answer is unknown.
+        // So the run does not wait long for it. If the store writes the record later, it
+        // cannot replace a new open interrupt: see `InterruptStore::insert`.
         let now = Timestamp::now();
         let record = InterruptedRun {
             expires_at: now,
@@ -288,13 +294,17 @@ impl AgUiInterrupts {
             events: Vec::new(),
             ..InterruptedRun::empty(thread)
         };
-        if let Err(error) = self.store.insert(&thread.key, record).await {
-            tracing::warn!(
-                target: "paigasus::runtime_agentcore::agui",
-                %error,
-                "the record of an answered interrupt was not stored"
-            );
-        }
+        let insert = self.store.insert(&thread.key, record);
+        let error = match tokio::time::timeout(RECORD_TIMEOUT, insert).await {
+            Ok(Ok(_)) => return Ok(()),
+            Ok(Err(error)) => error.to_string(),
+            Err(_) => "the store did not answer in time".to_owned(),
+        };
+        tracing::warn!(
+            target: "paigasus::runtime_agentcore::agui",
+            %error,
+            "the record of an answered interrupt was not stored"
+        );
         Ok(())
     }
 
@@ -468,6 +478,17 @@ fn answered() -> Refusal {
         code::ANSWERED,
         "the interrupt already has an answer, and this request changes nothing. The outcome \
          is not known here: after an approval, the tool ran, runs now, or stopped",
+    )
+}
+
+/// The interrupt was open when the request came, and then a different request or the store
+/// removed it. Only a caller that passed the check with the correct id gets this.
+fn gone() -> Refusal {
+    Refusal::with_code(
+        StatusCode::CONFLICT,
+        code::NOT_OPEN,
+        "the interrupt is not open any more, and this request changes nothing. A different \
+         answer was faster, or the server lost the interrupt. The outcome is not known here",
     )
 }
 

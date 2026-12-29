@@ -238,10 +238,11 @@ The answer is a run with the same `threadId`, a new `runId`, and one entry for *
 `{"approved": false}` and the status `cancelled` deny the call. The form is that of the AG-UI adapter for Strands.
 
 - The tool, the arguments and the conversation come from the server. The client cannot change them. The server checks only the form of `messages`, and ignores `context` with a warning in the log. A new user message in the same request gives `422`, because it would disappear: send it after the resumed run.
-- An approval runs the tool at most one time, also when two answers come at the same time. If the server stops after it accepted the answer, the tool can also run zero times.
+- An approval runs the tool at most one time, also when two answers come at the same time. If the server stops after it accepted the answer, the tool can also run zero times, or stop in the middle of its work. The server does not start it again. So make the work of such a tool safe to stop, or check its result.
 - When the client closes the connection of a resumed run, the server first finishes the answered calls. Then it stops the run. The approval is used up, so a stop would lose it or cut the tool in the middle. A tool that never ends needs a run timeout.
 - A refused answer runs nothing, and the interrupt stays open.
 - If output redaction changed the shown arguments or the message, `metadata` has `"helikon:redacted": true`. The tool gets the real arguments. Show this to the person who decides.
+- **Redaction does not change `TOOL_CALL_ARGS`.** The stream has the raw arguments, also when `helikon:redacted` is `true`. This is important if a program in front of the agent logs the stream, or if the person who approves must not see the arguments.
 - The log gets one line for each decision, with the principal, the interrupt id and the tool, and without the arguments.
 
 | `code` | Status | Cause |
@@ -249,6 +250,7 @@ The answer is a run with the same `threadId`, a new `runId`, and one entry for *
 | `PENDING_INTERRUPTS` | `409` | The thread has open interrupts, and the request has no `resume` and no `Principal` |
 | `UNKNOWN_INTERRUPT_ID` | `409` | The thread has no such interrupt: a wrong id, a wrong thread or caller, or a lost store |
 | `INTERRUPT_ALREADY_ANSWERED` | `409` | The interrupt has an answer. The outcome is not known: do not assume that the tool ran, or that it did not run |
+| `INTERRUPT_NOT_OPEN` | `409` | The interrupt was open when the request came, but then a different answer was faster or the store lost it. The outcome is not known |
 | `INTERRUPT_EXPIRED` | `409` | An approval after `expiresAt` |
 | `PARTIAL_RESUME` | `422` | An open interrupt has no answer |
 | `INVALID_PAYLOAD` | `422` | The payload is not exactly `{"approved": true}` or `{"approved": false}` |
@@ -259,7 +261,7 @@ A run that cannot store its interrupt ends with `RUN_ERROR` and one of these cod
 **After a lost connection.** A client can lose the answer to its request:
 
 - It lost `RUN_FINISHED` and does not know the interrupts. If the request has a `Principal`, a run with no `resume` gives the same open interrupts again and calls no model. With no `Principal`, it gives `PENDING_INTERRUPTS`, because the interrupt id is then the only secret. That client must use a new thread, or wait until the keep time ends.
-- It lost the result of its `resume`. The same answer again gives `INTERRUPT_ALREADY_ANSWERED`. To go on, send each interrupt with the status `cancelled`, together with the whole conversation. If the thread has no open interrupt and **all** entries are `cancelled`, the server ignores them with a warning in the log and starts a normal run.
+- It lost the result of its `resume`. The same answer again gives `INTERRUPT_ALREADY_ANSWERED`, or `INTERRUPT_NOT_OPEN` if the two requests come at the same time. If the store could not keep the record of the answer, it gives `UNKNOWN_INTERRUPT_ID`. To go on, send each interrupt with the status `cancelled`, together with the whole conversation. If the thread has no open interrupt and **all** entries are `cancelled`, the server ignores them with a warning in the log and starts a normal run.
 
 AG-UI 1.0 recommends that a server ignores each entry that it does not know. This server does that only for `cancelled`. An approval of an unknown interrupt gives an error, because the client believes that the tool runs.
 
@@ -274,6 +276,8 @@ AG-UI 1.0 recommends that a server ignores each entry that it does not know. Thi
 - If the `AuthLayer` sets a `Principal`, an interrupt belongs to that principal and its thread.
 - With no `Principal`, nobody owns a thread. Each caller that knows the thread id and the interrupt id can approve the call. The server logs one warning about this.
 - A bearer value that many people share is one caller. `BearerAuth` checks only such a value, so it sets no `Principal`, and the limit for each principal has no effect. The program in front of the agent must then control who approves.
+- **Do not set one common `Principal` for many people.** The server gives the open interrupts, with their ids, to each request with that principal and the thread id. So a second person needs only the thread id to approve. Set a different `Principal` for each person, or set none.
+- With no `Principal`, also with `BearerAuth`, one client can fill the in-memory store and so remove the open interrupts of all others. Their tools do not run, and their answers get `UNKNOWN_INTERRUPT_ID`. Limit the requests of each client in the program in front of the agent.
 
 The event `CUSTOM` with the name `helikon.approval` still comes before the interrupt, for clients that read it. New clients use the interrupt.
 
