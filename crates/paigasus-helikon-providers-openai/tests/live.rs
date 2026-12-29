@@ -2,7 +2,8 @@
 //!
 //! Skipped silently if `OPENAI_API_KEY` is unset. Annotated `#[ignore]`
 //! so `cargo test` doesn't run them by default; opt-in via
-//! `cargo test -p paigasus-helikon-providers-openai -- --ignored`.
+//! `cargo test -p paigasus-helikon-providers-openai -- --ignored --nocapture`.
+//! The `[live]` lines show only with `--nocapture`.
 //!
 //! Cost: a few cents per `cargo test --ignored` run, because the models use reasoning tokens.
 
@@ -362,6 +363,7 @@ async fn agent_with_output_type_finalizes() {
 #[ignore]
 async fn chat_tool_loop_with_reasoning_effort() {
     if !key_set() {
+        println!("[live] SMA-981 skipped: OPENAI_API_KEY is not set");
         return;
     }
     // (model, effort, a problem fails the test)
@@ -394,12 +396,12 @@ async fn chat_tool_loop_with_reasoning_effort() {
                 AgentInput::from_user_text("What is my checking account balance?"),
             )
             .await;
+        let mut tool_results = 0;
         let problem = match run {
             Err(e) => Some(format!("run did not start: {e}")),
             Ok(stream) => {
                 let events: Vec<AgentEvent> = stream.collect().await;
                 let mut run_error: Option<String> = None;
-                let mut tool_results = 0;
                 let mut last = String::new();
                 for ev in &events {
                     match ev {
@@ -431,7 +433,7 @@ async fn chat_tool_loop_with_reasoning_effort() {
             }
         };
         println!(
-            "[live] SMA-981 {model_id} effort={label}: {}",
+            "[live] SMA-981 {model_id} effort={label} tool_results={tool_results}: {}",
             problem.as_deref().unwrap_or("ok")
         );
         if let Some(p) = problem.filter(|_| required) {

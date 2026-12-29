@@ -22,7 +22,8 @@
 //! [`OpenAiModelBuilder::reasoning_effort`] sets how much the model reasons.
 //! Each model supports only some levels. The default sends no effort.
 //! On Chat Completions, `gpt-6-luna` and `gpt-6-sol` accept tools only with
-//! [`ReasoningEffort::None`].
+//! [`ReasoningEffort::None`]. The other GPT-6 models need the Responses API
+//! for tools.
 //!
 //! # Stored responses and reasoning (Responses API)
 //!

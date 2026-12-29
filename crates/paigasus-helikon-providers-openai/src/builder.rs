@@ -265,12 +265,13 @@ impl OpenAiModelBuilder {
     /// On Chat Completions, `gpt-6-luna` and `gpt-6-sol` accept tools only
     /// with [`ReasoningEffort::None`]. Only then does
     /// [`capabilities()`](paigasus_helikon_core::Model::capabilities) report
-    /// `tools`. The match is on the exact id. For another id of these models,
-    /// use [`Self::with_capabilities`].
+    /// `tools`. The adapter compares the full id. For another id of these
+    /// models, set this effort and also use [`Self::with_capabilities`].
     ///
     /// With a level other than [`ReasoningEffort::None`], OpenAI refuses
-    /// `temperature` and `top_p` on GPT-6 models. The adapter sends them if
-    /// the caller sets them.
+    /// `temperature` and `top_p` on GPT-6 models. This also applies if you set
+    /// no effort and the default of the model is not `none`. The adapter sends
+    /// them if the caller sets them.
     ///
     /// On the Responses API, a refused effort can cause a second request with
     /// no reasoning items, if the history has a reasoning item without
@@ -458,6 +459,17 @@ mod tests {
             .build()
             .unwrap();
         assert!(model.capabilities().tools);
+    }
+
+    #[test]
+    fn the_last_reasoning_effort_wins() {
+        let model = OpenAiModel::chat("gpt-6-luna")
+            .api_key("sk-test")
+            .reasoning_effort(ReasoningEffort::High)
+            .reasoning_effort(ReasoningEffort::None)
+            .build()
+            .unwrap();
+        assert_eq!(model.reasoning_effort, Some(ReasoningEffort::None));
     }
 
     #[test]

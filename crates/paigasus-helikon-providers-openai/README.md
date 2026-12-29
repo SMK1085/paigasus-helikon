@@ -49,9 +49,9 @@ The levels are `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`. Ch
 A model accepts only some levels. OpenAI refuses the others with HTTP 400.
 
 - An agent with the effort `none` runs without reasoning. For reasoning with tools, use the Responses API.
-- With a level other than `none`, GPT-6 models refuse `temperature` and `top_p`. The adapter does not remove them.
+- With a level other than `none`, GPT-6 models refuse `temperature` and `top_p`. This also applies if you set no effort and the default of the model is not `none`. The adapter does not remove them.
 - The effort applies to the model instance, not to one request. For two efforts, build two models.
-- On Chat Completions, `capabilities().tools` is `true` for `gpt-6-luna` and `gpt-6-sol` only with the effort `none`. The match is on the exact id. For another id of these models, use `with_capabilities`. The adapter also sends the tools if the flag is off.
+- On Chat Completions, `capabilities().tools` is `true` for `gpt-6-luna` and `gpt-6-sol` only with the effort `none`. The adapter compares the full id. For another id of these models, set the effort `none` and also use `with_capabilities`. The adapter sends the tools also if the flag is off. OpenAI then refuses a request that breaks the rule for the model.
 - To send `max_output_tokens` to a GPT-6 model on Chat Completions, set `OutputLimitField::MaxCompletionTokens`.
 
 ## Stored responses and reasoning
