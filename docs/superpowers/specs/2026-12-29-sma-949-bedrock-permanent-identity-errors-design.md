@@ -39,17 +39,30 @@ them. Paths are relative to each crate's `src/`.
    `sts/assume_role.rs:336-340`). SSO `UnauthorizedException` gives
    `NonRecoverable` (`sso/credentials.rs:345`). An expired SSO token gives
    `SourceExpired` (`sso/credentials.rs:298, 321`).
-3. **`InvalidConfiguration`** covers a bad profile file, a role loop, a bad ECS
-   URI and an IMDS `AssumeRoleUnauthorizedAccess`.
+3. **`InvalidConfiguration` has two groups.**
+   - The same client cannot recover: a bad profile or a role loop
+     (`profile/credentials.rs:190`), and a bad ECS URI (`ecs.rs:155`). The provider
+     keeps the result. The ECS case includes a failed DNS lookup of the URI.
+   - The same client can recover, because the SDK asks again on each call: the
+     IMDS code `AssumeRoleUnauthorizedAccess` (`imds/credentials.rs:286-293`), and
+     an ECS token file with invalid characters (`ecs.rs:107-127`).
 4. **The class can be deep in the chain.** The profile provider wraps the inner
    error in `ProviderError` (`profile/credentials.rs:553, 591`). The
    static-stability cache wraps a permanent error in the private
    `CachedNonRecoverableError`, whose `source()` is the original error
    (`aws-runtime` `static_stability.rs:657-670`). The SDK itself walks the whole
    chain (`static_stability.rs:678-703`).
-5. **The cache decides about `SourceExpired`.** While it has valid cached
-   credentials, it serves them and gives no error (`static_stability.rs:285-300`).
-   The provider therefore sees this class only when there is nothing to send.
+5. **The cache treats the three classes differently**
+   (`static_stability.rs:285-329`).
+   - `SourceExpired`: while the cache has valid credentials, it serves them. The
+     provider sees the error only when there is nothing valid to send.
+   - `NonRecoverable`: the cache raises it at once, **also when the cached
+     credentials are still valid**. This can occur from 5 to 60 minutes before
+     they expire. The cache keeps the error for 1 to 5 seconds and then asks the
+     source again.
+   - `InvalidConfiguration`: the cache treats it as temporary. It serves cached
+     refreshable credentials, also expired ones. The provider sees the error only
+     when no such credentials are cached.
 6. **The path to the provider.** An identity failure becomes
    `SdkError::DispatchFailure` with a `ConnectorError` of the kind "other". The
    chain below it keeps the `CredentialsError` type. The SDK does not retry an
@@ -65,12 +78,14 @@ All approaches walk the source chain of a `DispatchFailure` and look for
 
 - **A. `NonRecoverable` and `SourceExpired`.** The SDK's own rule. A broken
   configuration is still retried.
-- **B. A plus `InvalidConfiguration`.** The same client cannot recover from almost
-  all of these errors.
+- **B. A plus `InvalidConfiguration`.** A person must correct most of these errors.
+  The same client can recover from two of them (fact 3).
 - **C. B plus `CredentialsNotLoaded`.** A short IMDS outage at the start of an EC2
   instance becomes a hard failure (fact 7).
 
-**Sven chose B on 2026-12-29.**
+**Sven chose B on 2026-12-29.** He chose it before the challenge found the second
+group of fact 3. Gate 1 asks him to confirm it. A narrower rule needs a match on
+the error text, because the inner error is only a string.
 
 ## Design
 
@@ -89,6 +104,15 @@ All approaches walk the source chain of a `DispatchFailure` and look for
    `Display` texts of the chain below the `ConnectorError`, joined with `: `. A
    text that is the same as the one before it is left out. The text does not use
    `Debug` output.
+   - The text walk uses the deprecated `Error::cause()`, with
+     `#[allow(deprecated)]`. The SDK type `SsoTokenProviderError` implements only
+     `cause()` (`sso/token.rs:384-392`), so a `source()` walk loses the file path
+     and the I/O error. The default `cause()` calls `source()`, so one walk covers
+     both.
+   - The classification walk uses `source()`, because a downcast needs `'static`.
+   - For modeled errors, for example the SSO `UnauthorizedException`, the text has no
+     request ID and no HTTP status. The current `Debug` text has them. This loss is
+     accepted.
 5. **Log.** A `tracing::debug!` with the target `paigasus::bedrock::credentials`
    says that the failure is permanent. It contains no error text.
 6. **Module and function docs** in `error.rs` get the new rule.
@@ -98,48 +122,90 @@ starts.
 
 ## Limits
 
+Temporary failures that are now fatal. The provider cannot see the difference:
+
 - **SSO refresh during a network failure.** When the SSO session token is expired
   and its refresh fails because of the network, the SDK drops the network error
-  and reports `SourceExpired` (`sso/token.rs:142-148`). The result is now `Refused`,
-  although a retry could help. The provider cannot see the difference.
+  and reports `SourceExpired` (`sso/token.rs:142-148`). The SDK then waits 30 seconds
+  before the next refresh. The default `RetryPolicy` could not bridge this before.
+  The longer policy in the README could, and now it does not.
 - **SSO token cache errors.** A temporary file error in the session path is
-  `NonRecoverable` in the SDK (`sso/credentials.rs:300`).
-- **A broken profile, second call.** The SDK gives the real error once. Later calls
-  on the same client give `Unhandled` (`profile/credentials.rs:198`), so they stay
-  `Transport`. A match on the text would be a weak contract.
+  `NonRecoverable` (`sso/credentials.rs:300`).
+- **`InvalidIdentityToken` from STS** for web identity, for example on EKS, is
+  `NonRecoverable` (`sts/util.rs:73-106`). STS can possibly also give this code for a
+  short time. This is not verified.
 - **IAM propagation.** A role that was changed seconds ago can give `AccessDenied`
-  for a short time. The SDK also treats this as permanent.
-- **Permanent failures that the SDK does not mark** stay `Transport`: no
-  credentials at all, `credential_process` failures, HTTP credential endpoints with
-  401 or 403, and STS `InvalidClientTokenId`.
-- **A custom credentials provider** gets the new mapping when it returns one of the
-  three classes.
+  for a short time.
+- **The two recoverable `InvalidConfiguration` cases** in fact 3. One example is a
+  new EC2 instance whose role is not ready.
+- **`NonRecoverable` while cached credentials are still valid** (fact 5). The call
+  fails, as before. Before, a long `RetryPolicy` could bridge a short failure. Now
+  the caller must make a new call.
+
+Permanent failures that stay `Transport`:
+
+- **A broken profile, second call.** The SDK gives the real error once. Later calls
+  on the same client give `Unhandled` (`profile/credentials.rs:198`). A match on the
+  text would be a weak contract.
+- **Failures that the SDK does not mark:** no credentials at all,
+  `credential_process` failures, HTTP credential endpoints with 401 or 403, and STS
+  `InvalidClientTokenId`.
+- **`InvalidConfiguration` with cached expired credentials** (fact 5). The result is
+  the error of SMA-947 or SMA-948.
+- **Bearer tokens.** A token provider gives `TokenError`, not `CredentialsError`.
+
+A custom credentials provider gets the new mapping when it returns one of the three
+classes.
 
 ## Tests
 
-- **Unit, `error.rs`.** Each of the three classes gives `Refused`, directly and
-  below `ProviderError`. `ProviderError`, `Unhandled`, `ProviderTimedOut`,
-  `CredentialsNotLoaded` and an error without a `CredentialsError` give
-  `Transport`. The existing `RejectedCredentialsError` tests stay green. The reason
-  text contains the inner cause and does not repeat a text.
+- **Unit, `error.rs`.**
+  - Each of the three classes gives `Refused`, directly and below `ProviderError`.
+  - `ProviderError`, `Unhandled`, `ProviderTimedOut`, `CredentialsNotLoaded` and an
+    error without a `CredentialsError` give `Transport`.
+  - The existing `RejectedCredentialsError` tests stay green.
+  - The reason contains the inner cause and does not repeat a text. A test error
+    that implements only `cause()` shows its inner text.
 - **Offline, `credential_refresh.rs`,** through the real SDK client and its cache:
-  - A provider that returns `NonRecoverable`, `SourceExpired` or
-    `InvalidConfiguration` gives `Refused`. No Bedrock request is sent.
-  - The same with `RetryingModel`: one attempt only. The test counts the attempts
-    of the inner model, because the cache also limits the calls to the source.
-  - A provider that fails once with `ProviderError` and then gives keys: with
-    `RetryingModel`, the request succeeds.
-  - `SourceExpired` while the cache has valid credentials: the request is sent.
+  - **The ticket example, a denied role.** `aws_config::sts::AssumeRoleProvider`
+    with the test HTTP connector. The STS answer is a 403 `AccessDenied` in XML.
+    Assert `Refused`, the STS message in the reason, and no Bedrock request.
+  - **Each of the three classes** from a scripted provider gives `Refused` and no
+    Bedrock request. For `InvalidConfiguration`, which the cache does not keep,
+    assert one source call. This confirms that the SDK does not retry an identity
+    failure (fact 6).
+  - **`RetryingModel`** makes one attempt only. The test counts the attempts of the
+    inner model, because the cache also limits the source calls.
+  - **A temporary failure.** The provider fails once with `ProviderError` and then
+    gives keys. With `RetryingModel`, the request succeeds.
+  - **`NonRecoverable` with valid cached credentials.** A marked key expires at
+    T0+1h. The clock moves 50 minutes. Assert `Refused`, one sent key and two source
+    calls. The clock moves 6 more seconds and the source gives a new key. The next
+    call succeeds.
+  - **`SourceExpired` with valid cached credentials.** The same clock. Assert two
+    source calls and a sent request. This test pins SDK behavior. No mutation of
+    the provider code can make it fail.
+  - **After a rejection (SMA-948).** Bedrock rejects an expired marked key, then the
+    source gives `NonRecoverable`. Assert one Bedrock request and `Refused`, on this
+    call and on the next call.
+- **Test helpers.** `assert_refused` in `credential_refresh.rs` asserts `Transport`.
+  Rename it to `assert_not_sent`. `Scripted` can give only a timeout error. Extend
+  it so that a script item can make each `CredentialsError`.
 - **Mutation checks.** Without the new arm, the `Refused` tests fail. With a check
-  of only the outer error, the tests below `ProviderError` fail.
-- A live test is not possible without a denied role or an expired SSO session. The
-  PR body says this.
+  of only the outermost error of the chain, the tests below `ProviderError` and the
+  cached `NonRecoverable` tests fail. With a `source()` walk for the text, the `cause()` test fails.
+- A live test needs a denied role or an expired SSO session, so none is planned. No
+  offline test runs the SDK's SSO provider. The PR body says this.
 
 ## Docs and release
 
-- The Bedrock `README.md` ("Credentials and TLS") and
-  `docs/book/src/concepts/model-providers.md` (Bedrock) get the mapping, the SSO
-  limit and the statement that missing credentials stay `Transport`.
+- These places describe the mapping and must change:
+  - the Bedrock `README.md`, lines 286 and 310, and the same text in
+    `docs/book/src/concepts/model-providers.md`, lines 496 and 520-523;
+  - the `from_env` rustdoc in `builder.rs` (section "BehaviorVersion");
+  - the module docs of `error.rs`.
+- The README and the book name the three classes, the temporary failures that are
+  now fatal, and the fact that missing credentials stay `Transport`.
 - The Bedrock `CHANGELOG.md` gets a "Fixed" entry and an "Upgrade notes" entry: code
   that matches `Transport` for these failures must now match `Refused`.
 - No public item changes. No version changes by hand. release-plz makes a patch
@@ -149,6 +215,6 @@ starts.
 
 - A denied assume role and an expired SSO session give `ModelError::Refused` on the
   first attempt, and `RetryingModel` does not retry them.
-- A network error to the credential source gives `Transport`, except for the SSO
-  cases in "Limits".
+- A network error to the credential source gives `Transport`. The exceptions are the
+  SSO cases in "Limits" and a failed DNS lookup of the ECS URI (fact 3).
 - No new public item, and `Cargo.lock` does not change.
