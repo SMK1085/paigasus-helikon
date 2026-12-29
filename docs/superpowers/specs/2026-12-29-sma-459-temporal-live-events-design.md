@@ -1,6 +1,6 @@
 # SMA-459: live event streaming for `TemporalRunner` — design
 
-Status: revised after the adversarial review, waits for approval.
+Status: approved by Sven on 2026-12-29.
 
 ## Intent
 
@@ -179,7 +179,7 @@ when `run_streamed` returns" must use `without_live_events()` or drain the strea
 gave this guarantee, but the crate docs did. A `timeout` around the `run_streamed` call also no longer
 limits the run. Use `RunConfig::timeout`. No public type or signature changes in a breaking way.
 
-**Release class (proposal).** The change removes a documented guarantee, and it is on by default. The
+**Release class.** The change removes a documented guarantee, and it is on by default. The
 PR thus uses `feat(runtime-temporal)!:`, and the crate and the facade get a breaking bump (the
 cascade check needs both). Both CHANGELOGs get an `### Upgrade notes` entry with the three points:
 the return time, the write after a drop and the `timeout`.
@@ -236,7 +236,7 @@ design, so this test proves the SDK behavior before the other work starts.
 ## Follow-up (not in this change)
 
 `get_result` can fail on a long server outage while the workflow still runs. The runner then reports a
-failed run. This affects `run` and `run_streamed` today. It needs its own Linear issue.
+failed run. This affects `run` and `run_streamed` today. SMA-1125 tracks it.
 
 ## Left to the builder
 
