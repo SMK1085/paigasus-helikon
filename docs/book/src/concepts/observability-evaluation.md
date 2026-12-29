@@ -51,14 +51,13 @@ consuming builder — its `with_*` methods take and return `self`.
 Spans flow through `tracing`, so any `tracing-subscriber` layer collects them.
 The `langfuse_tracing` example
 (`crates/paigasus-helikon/examples/langfuse_tracing.rs`, run with the
-`runtime-tokio` feature) shows the full path: build an OTLP `SpanExporter`,
+`runtime-tokio` and `otel` features) shows the full path: build an OTLP `SpanExporter`,
 install it as a `tracing-opentelemetry` layer, then run the agent through
 `TokioRunner` so the run/turn/tool spans land in Langfuse.
 
 The wiring (subscriber setup, abridged from the example):
 
 ```rust
-use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_otlp::{WithExportConfig, WithHttpConfig};
 use opentelemetry_sdk::trace::{BatchSpanProcessor, SdkTracerProvider};
 use tracing_subscriber::prelude::*;
@@ -75,7 +74,8 @@ let otlp = opentelemetry_otlp::SpanExporter::builder()
 let provider = SdkTracerProvider::builder()
     .with_span_processor(BatchSpanProcessor::builder(otlp).build())
     .build();
-let tracer = provider.tracer("paigasus-helikon");
+// Feature `otel`: the scope `paigasus-helikon` with the facade version.
+let tracer = paigasus_helikon::otel::tracer(&provider);
 
 tracing_subscriber::registry()
     .with(tracing_opentelemetry::layer().with_tracer(tracer))
@@ -87,7 +87,8 @@ With the subscriber installed, the run produces the trace tree
 `chat` observation and the `session.id` / `user.id` / `tags` from the
 `TracerHandle` on the trace. The `opentelemetry*`, `tracing-opentelemetry`, and
 `tracing-subscriber` crates are the user's choice — they are not Helikon
-dependencies, which keeps `paigasus-helikon-core` `tracing`-only and lets you
+dependencies (the `otel` feature adds only the `opentelemetry` API crate to the
+facade), which keeps `paigasus-helikon-core` `tracing`-only and lets you
 swap in any exporter.
 
 The example's `runtime-tokio` feature pulls in `TokioRunner`, which installs the

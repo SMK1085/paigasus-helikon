@@ -424,9 +424,14 @@ fn non_empty_env(key: &str) -> Option<String> {
 /// never silently replayed elsewhere. No overall request timeout — a long
 /// generation is not a hang.
 fn default_http_client() -> reqwest::Client {
-    reqwest::Client::builder()
+    let mut client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(reqwest::redirect::Policy::none());
+    // The framework marker (see `paigasus_helikon_core::markers`).
+    if let Some(user_agent) = paigasus_helikon_core::markers::user_agent() {
+        client = client.user_agent(user_agent);
+    }
+    client
         .build()
         .expect("reqwest client with connect timeout and no redirects")
 }

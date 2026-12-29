@@ -212,7 +212,7 @@ impl GeminiModelBuilder {
             .caps_override
             .unwrap_or_else(|| crate::capabilities::lookup(&self.model_id).caps);
         Ok(Config {
-            http: self.http.unwrap_or_default(),
+            http: self.http.unwrap_or_else(default_http_client),
             base_url: self.base_url,
             model_id: self.model_id,
             transport: self.transport,
@@ -220,6 +220,17 @@ impl GeminiModelBuilder {
             capabilities,
         })
     }
+}
+
+/// The HTTP client that `build` makes when the caller passes none. It sends the framework
+/// marker as its `User-Agent` (see [`paigasus_helikon_core::markers`]).
+fn default_http_client() -> reqwest::Client {
+    let mut client = reqwest::Client::builder();
+    if let Some(user_agent) = paigasus_helikon_core::markers::user_agent() {
+        client = client.user_agent(user_agent);
+    }
+    // `Client::new` panics on the same failure.
+    client.build().expect("the default reqwest client")
 }
 
 #[cfg(test)]

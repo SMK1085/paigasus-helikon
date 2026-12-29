@@ -92,6 +92,17 @@ pub struct OpenAiModelBuilder {
     store: Option<bool>,
 }
 
+/// The HTTP client that `build` makes when the caller passes none. It sends the framework
+/// marker as its `User-Agent` (see [`paigasus_helikon_core::markers`]).
+fn default_http_client() -> reqwest::Client {
+    let mut client = reqwest::Client::builder();
+    if let Some(user_agent) = paigasus_helikon_core::markers::user_agent() {
+        client = client.user_agent(user_agent);
+    }
+    // `Client::new` panics on the same failure.
+    client.build().expect("the default reqwest client")
+}
+
 /// Construction-time errors. Runtime errors flow through
 /// [`paigasus_helikon_core::ModelError`].
 #[derive(Debug, thiserror::Error)]
@@ -167,7 +178,8 @@ impl OpenAiModelBuilder {
         self
     }
 
-    /// Use a caller-provided `reqwest::Client`.
+    /// Use a caller-provided `reqwest::Client`. It keeps its own `User-Agent`; the
+    /// provider adds no framework marker to it.
     pub fn http_client(mut self, client: reqwest::Client) -> Self {
         self.http_client = Some(client);
         self
@@ -235,7 +247,7 @@ impl OpenAiModelBuilder {
             )
         });
 
-        let http = self.http_client.unwrap_or_default();
+        let http = self.http_client.unwrap_or_else(default_http_client);
 
         Ok(OpenAiModel::new(
             self.model_id,

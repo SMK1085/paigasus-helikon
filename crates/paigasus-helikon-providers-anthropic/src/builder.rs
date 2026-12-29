@@ -54,11 +54,18 @@ fn default_http_client() -> Result<reqwest::Client, BuildError> {
     #[cfg(not(any(feature = "rustls-no-provider", feature = "rustls-aws-lc")))]
     return Err(BuildError::NoCryptoProvider);
     #[cfg(any(feature = "rustls-no-provider", feature = "rustls-aws-lc"))]
-    reqwest::Client::builder()
-        // Another crate can turn on `reqwest/native-tls`, and then the default backend is not rustls.
-        .tls_backend_rustls()
-        .build()
-        .map_err(|e| BuildError::HttpClient(e.to_string()))
+    {
+        let mut client = reqwest::Client::builder()
+            // Another crate can turn on `reqwest/native-tls`, and then the default backend is not rustls.
+            .tls_backend_rustls();
+        // The framework marker (see `paigasus_helikon_core::markers`).
+        if let Some(user_agent) = paigasus_helikon_core::markers::user_agent() {
+            client = client.user_agent(user_agent);
+        }
+        client
+            .build()
+            .map_err(|e| BuildError::HttpClient(e.to_string()))
+    }
 }
 
 #[derive(Clone)]

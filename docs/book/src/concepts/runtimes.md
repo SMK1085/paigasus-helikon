@@ -91,6 +91,46 @@ Only `TokioRunner` supports deferred tool calls. It validates a resume request, 
 
 `TemporalRunner`, `runtime-axum`, `runtime-actix` and the other modes of `runtime-agentcore` do not support deferral. Each of them clears the deferral flag on the run context and logs a warning. A `Defer` in these runtimes is a deny. `TemporalRunner` also rejects a resume: a run with resolutions, or a session with an open deferral, returns `RunError::InvalidResume` with the reason `ResumeUnsupported`.
 
+## Framework markers
+
+Helikon puts a few markers on the wire, so that a tool can see which framework an
+agent uses. These markers are **hints for tools, not proof**. Any server or client can
+send the same values, and an app can turn them off. Do not use a marker for a
+permission, a limit or a routing decision.
+
+| Where | Marker |
+| --- | --- |
+| Model calls of the OpenAI, Anthropic, Gemini and LiteLLM providers | `User-Agent: paigasus-helikon/<version>` |
+| AG-UI server (`runtime-agentcore`) | `GET /.well-known/paigasus-helikon.json` gives `{"framework":"helikon","version":"<version>"}` |
+| `GET /openapi.json` of the Axum and actix servers | `info.x-paigasus-helikon-version` and the title `Paigasus Helikon Agent Server` |
+| A2A agent card | `capabilities.extensions` with the URI `https://paigasus.io/extensions/helikon/v1` |
+| OpenTelemetry (feature `otel`) | `paigasus_helikon::otel::tracer` gives the scope `paigasus-helikon` |
+
+`<version>` is the version of `paigasus-helikon-core`, not of the facade crate. The
+OpenTelemetry scope is the exception: it has the version of the facade crate. No marker holds an agent name, a host name or data of the
+app. No answer has a marker header.
+
+One switch turns all of them off. Call it before you build models, servers and routers.
+A model reads it when you build the model, and the marker route when you build the
+router. The OpenAPI field and the A2A card read it at each request.
+
+```rust,ignore
+paigasus_helikon::core::markers::disable();
+```
+
+A provider adds the `User-Agent` only to the HTTP client that it builds. A client that
+you pass with `http_client` keeps its own value. To add your token before the Helikon
+token, build the client with `markers::user_agent()`. The Bedrock provider adds no
+marker, because the AWS SDK controls its `User-Agent`. An HTTP proxy also gets the
+`User-Agent`, on the `CONNECT` request. A custom A2A card has the entry
+only after `agent_card_helikon_extension()`.
+
+`serve_agui` serves the marker document by default. `agui_router` and `agui_route` do
+not, because an app can merge them and axum panics on two routes with one path. Use
+`marker_route(true)` for them. The marker document is outside the authentication of
+`AgUiRoute`. An authentication
+layer that you put around the whole app also covers it.
+
 ## Choosing between them
 
 - Need a network endpoint you host and operate yourself, with no crash-resume requirement? **`runtime-axum`** — or **`runtime-actix`** if you're embedding into an existing actix-web service; the two are API-identical apart from a handful of unavoidable framework deltas (see [Axum Server Runtime](./axum-server.md#actix-web-variant)).

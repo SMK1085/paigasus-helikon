@@ -13,19 +13,24 @@ use axum::{
 use paigasus_helikon_runtime_axum::{with_health_route, AuthLayer, ServerError};
 
 use crate::{
-    agui::{sse, types::Rules},
+    agui::{marker, sse, types::Rules},
     server::{AgentCoreServer, AppState},
 };
 
 /// Builds an axum [`Router`] that serves the agent over AG-UI 1.0 with none of the
 /// AgentCore rules.
 ///
-/// Get one with [`AgentCoreServer::agui_route`]. The router has two routes:
+/// Get one with [`AgentCoreServer::agui_route`]. The router has these routes:
 ///
 /// - `POST` on the path that you choose: a `RunAgentInput` body in, an SSE stream of
 ///   AG-UI events out. The [`AuthLayer`] protects it. AgentCore's session header has no
 ///   effect here, and `threadId` and `runId` are necessary, as AG-UI 1.0 demands.
 /// - `GET /healthz`: `200` with `{"status":"ok"}`. It is outside the authentication.
+/// - `GET /.well-known/paigasus-helikon.json`, only after
+///   [`marker_route(true)`](AgUiRoute::marker_route): the framework name and version
+///   (see [`paigasus_helikon_core::markers`]). It is outside the authentication. A tool
+///   can then see that this agent uses Helikon. The router does not have it by default,
+///   because your app can have the path already, for example from a second `AgUiRoute`.
 ///
 /// ```no_run
 /// # use std::sync::Arc;
@@ -39,7 +44,11 @@ use crate::{
 ///     .agent(agent)
 ///     .with_default_context()
 ///     .build()?;
-/// let app = server.agui_route("/ag-ui").auth(auth).router();
+/// let app = server
+///     .agui_route("/ag-ui")
+///     .auth(auth)
+///     .marker_route(true) // a tool can see that this agent uses Helikon
+///     .router();
 ///
 /// let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
 /// axum::serve(listener, app).await?;
@@ -52,6 +61,7 @@ pub struct AgUiRoute<Ctx> {
     path: String,
     auth: Option<Arc<dyn AuthLayer>>,
     health: bool,
+    marker: bool,
 }
 
 impl<Ctx: Send + Sync + 'static> AgentCoreServer<Ctx> {
@@ -62,6 +72,7 @@ impl<Ctx: Send + Sync + 'static> AgentCoreServer<Ctx> {
             path: path.into(),
             auth: None,
             health: true,
+            marker: self.state_for_agui().marker_route.unwrap_or(false),
         }
     }
 }
@@ -86,12 +97,21 @@ impl<Ctx: Send + Sync + 'static> AgUiRoute<Ctx> {
         self
     }
 
+    /// Add or leave out the marker document. The default is off, or the value of
+    /// [`AgentCoreServerBuilder::marker_route`](crate::AgentCoreServerBuilder::marker_route).
+    pub fn marker_route(mut self, enabled: bool) -> Self {
+        self.marker = enabled;
+        self
+    }
+
     /// Build the router. It spawns nothing, and you can merge it into a larger app.
     ///
     /// # Panics
     ///
     /// Panics if axum does not accept the path: it must start with `/`, and it must not
-    /// be `/healthz` while the health route is on.
+    /// be `/healthz` while the health route is on. With `marker_route(true)`, the path
+    /// must not be `/.well-known/paigasus-helikon.json`, and a merge with a second
+    /// router that has this path panics.
     pub fn router(self) -> Router {
         let mut run = post(run::<Ctx>);
         if let Some(auth) = self.auth {
@@ -101,6 +121,7 @@ impl<Ctx: Send + Sync + 'static> AgUiRoute<Ctx> {
         if self.health {
             router = with_health_route(router);
         }
+        router = marker::mount(router, self.marker);
         router.with_state(self.state)
     }
 }

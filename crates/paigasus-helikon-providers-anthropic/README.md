@@ -188,6 +188,22 @@ request.model_settings.cache = Some(CacheHint::new(breakpoints, CacheTtl::OneHou
 
 `input_tokens` includes cache reads and cache writes. Anthropic reports the uncached, cache-read and cache-write counts as three separate fields. The adapter adds them. `cached_input_tokens` is the cache-read part. `cache_creation_input_tokens` is the cache-write part. The uncached part is `input_tokens - cached_input_tokens - cache_creation_input_tokens`.
 
+## Framework marker
+
+The HTTP client that the provider builds sends `User-Agent: paigasus-helikon/<version>`.
+This is a hint for tools, not proof. The version is the version of
+`paigasus-helikon-core`. An HTTP proxy gets the header too, on the `CONNECT` request. A client that you pass with `http_client` keeps its
+own value.
+
+`markers::disable()` turns all markers off. Call it before you build the model. The function
+is in `paigasus-helikon-core`:
+
+- If your app depends only on this crate, run `cargo add paigasus-helikon-core`. Use a
+  version that is compatible with the version that this crate uses, so that Cargo builds one
+  copy of core. Then call `paigasus_helikon_core::markers::disable()`.
+- If your app uses the `paigasus-helikon` facade, call
+  `paigasus_helikon::core::markers::disable()`.
+
 ## Links
 
 - [API reference (docs.rs)](https://docs.rs/paigasus-helikon-providers-anthropic)

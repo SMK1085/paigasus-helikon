@@ -41,6 +41,7 @@ Feature names are kebab-case in `Cargo.toml`; the re-export module aliases are s
 | `sessions-postgres` | `paigasus_helikon::sessions_postgres` | PostgreSQL `Session` backend |
 | `sessions-redis` | `paigasus_helikon::sessions_redis` | Redis Streams `Session` backend |
 | `evals` | `paigasus_helikon::evals` | evaluation harness — datasets, evaluators, `MockModel`, SQLite/Parquet trace sinks |
+| `otel` | `paigasus_helikon::otel` | the OpenTelemetry scope helper, see [Runtimes](../concepts/runtimes.md) |
 
 In addition, `paigasus_helikon::schema::strict` re-exports the JSON-Schema strict-mode normalizer
 from `core`, regardless of features.

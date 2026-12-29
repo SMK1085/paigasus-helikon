@@ -204,6 +204,13 @@ component.
 | --------- | --------- | ------------- |
 | `openapi` | yes | Generates and serves an OpenAPI 3.1 spec at `GET /openapi.json` via [utoipa](https://crates.io/crates/utoipa) |
 
+## Framework marker
+
+`GET /openapi.json` has the field `info.x-paigasus-helikon-version`, with the version of
+`paigasus-helikon-core`. It is a hint for tools, not proof. The document reads the switch at each request.
+`paigasus_helikon_core::markers::disable()` removes the field, and the title becomes
+`Agent Server`.
+
 ## Links
 
 - [API reference (docs.rs)](https://docs.rs/paigasus-helikon-runtime-actix)

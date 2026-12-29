@@ -23,11 +23,17 @@
 //! worse than reporting a true-but-narrow fact. A deployment that needs to publish its
 //! own version supplies a complete card through `agent_card`.
 //!
+//! The derived card has one entry in `capabilities.extensions` that names Helikon (see
+//! [`paigasus_helikon_core::markers`]). An installed card has it only after a call of
+//! [`AgentCoreServerBuilder::agent_card_helikon_extension`](crate::AgentCoreServerBuilder::agent_card_helikon_extension).
+//!
 //! `url` is omitted rather than guessed. The server binds `0.0.0.0`, which is a bind
 //! address and not somewhere a client can connect, so publishing it on a *discovery*
 //! document would send callers to an unroutable address.
 
 use axum::{extract::State, Json};
+use paigasus_helikon_core::markers;
+use serde_json::Value;
 
 use crate::{
     a2a::types::{AgentCapabilities, AgentCard, AgentSkill},
@@ -46,9 +52,9 @@ const RUNTIME_URL_ENV: &str = "AGENTCORE_RUNTIME_URL";
 /// `GET /.well-known/agent-card.json` — see the [module docs](self) for the derivation.
 pub(crate) async fn agent_card<Ctx: Send + Sync + 'static>(
     State(state): State<AppState<Ctx>>,
-) -> Json<AgentCard> {
+) -> Json<Value> {
     if let Some(card) = state.card.clone() {
-        return Json(card);
+        return wire(card, state.card_extension);
     }
 
     let url = std::env::var(RUNTIME_URL_ENV)
@@ -59,7 +65,7 @@ pub(crate) async fn agent_card<Ctx: Send + Sync + 'static>(
     let name = state.agent.name().to_owned();
     let description = state.agent.description().to_owned();
 
-    Json(AgentCard {
+    let card = AgentCard {
         skills: vec![AgentSkill {
             id: name.clone(),
             name: name.clone(),
@@ -75,7 +81,20 @@ pub(crate) async fn agent_card<Ctx: Send + Sync + 'static>(
         capabilities: AgentCapabilities { streaming: true },
         default_input_modes: vec!["text".to_owned()],
         default_output_modes: vec!["text".to_owned()],
-    })
+    };
+    wire(card, true)
+}
+
+/// Make the answer. With `extension`, and with the markers on, `capabilities.extensions`
+/// names Helikon. [`AgentCapabilities`] has no field for it: a new public field breaks the
+/// code of a developer who makes that struct.
+fn wire(card: AgentCard, extension: bool) -> Json<Value> {
+    let mut card = serde_json::to_value(card).expect("an agent card always serializes");
+    if extension && markers::enabled() {
+        card["capabilities"]["extensions"] =
+            serde_json::json!([{"uri": markers::A2A_EXTENSION_URI}]);
+    }
+    Json(card)
 }
 
 #[cfg(test)]

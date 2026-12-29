@@ -4058,8 +4058,10 @@ checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
 name = "paigasus-helikon"
 version = "0.14.11"
 dependencies = [
+ "actix-web",
  "anyhow",
  "async-trait",
+ "axum",
  "base64 0.23.1",
  "cargo-husky",
  "futures-core",
@@ -4085,10 +4087,12 @@ dependencies = [
  "paigasus-helikon-sessions-redis",
  "paigasus-helikon-sessions-sqlite",
  "paigasus-helikon-tools",
+ "reqwest",
  "schemars",
  "serde",
  "serde_json",
  "tokio",
+ "tower",
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",

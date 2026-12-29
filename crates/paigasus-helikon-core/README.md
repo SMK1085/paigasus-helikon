@@ -31,6 +31,12 @@ When tools come from an async source (e.g. an MCP server handle), register them 
 
 See the [quickstart](https://smk1085.github.io/paigasus-helikon/getting-started/quickstart.html) for a complete, runnable agent that drives the tool-calling loop end-to-end.
 
+## Framework markers
+
+The module `markers` holds the values that name Helikon on the wire, and the one switch
+that turns them off. They are hints for tools, not proof. The version in a marker is the
+version of this crate.
+
 ## Links
 
 - [API reference (docs.rs)](https://docs.rs/paigasus-helikon-core)

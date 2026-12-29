@@ -78,6 +78,7 @@ Add the facade and turn on the features you need. Most features gate one sibling
 | `runtime-temporal` | `paigasus_helikon::runtime_temporal` | `paigasus-helikon-runtime-temporal` |
 | `runtime-agentcore` | `paigasus_helikon::runtime_agentcore` | `paigasus-helikon-runtime-agentcore` |
 | `evals` | `paigasus_helikon::evals` | `paigasus-helikon-evals` |
+| `otel` | `paigasus_helikon::otel` (scope helper for OpenTelemetry) | `opentelemetry` (API crate) |
 
 Feature names are kebab-case (`tools-web`, `runtime-tokio`); the re-export module aliases are snake-case (`runtime_tokio`, `sessions_sqlite`).
 
