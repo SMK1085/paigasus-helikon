@@ -107,7 +107,14 @@ impl WorkflowRun for SdkRun {
 }
 
 /// What a run has after the steps before the workflow start.
-struct PreparedRun {
+struct PreparedRun<Ctx>
+where
+    Ctx: Send + Sync + 'static,
+{
+    /// The context of the caller. Each run path holds it until the end of the
+    /// run. The user context can hold a guard, for example a `DropGuard` of
+    /// the cancel token.
+    context: RunContext<Ctx>,
     input: WorkflowInput,
     timeout: Option<Duration>,
     cancel: CancellationToken,
@@ -267,7 +274,7 @@ impl TemporalRunner {
         ctx: RunContext<Ctx>,
         input: AgentInput,
         config: RunConfig,
-    ) -> Result<PreparedRun, RunError>
+    ) -> Result<PreparedRun<Ctx>, RunError>
     where
         Ctx: Send + Sync + 'static,
     {
@@ -311,6 +318,7 @@ impl TemporalRunner {
         };
 
         Ok(PreparedRun {
+            context: ctx,
             input,
             timeout,
             cancel,
@@ -337,6 +345,7 @@ impl TemporalRunner {
         Ctx: Send + Sync + 'static,
     {
         let PreparedRun {
+            context: _context,
             input,
             timeout,
             cancel,
@@ -402,6 +411,7 @@ where
         };
 
         let PreparedRun {
+            context,
             input,
             timeout,
             cancel,
@@ -421,7 +431,13 @@ where
                 sent: Vec::new(),
             },
         };
-        let task = drive(self.start(input, timeout), run);
+        let drive_run = drive(self.start(input, timeout), run);
+        // The task owns the context. It thus lives until the end of the run,
+        // also when the consumer drops the stream.
+        let task = async move {
+            drive_run.await;
+            drop(context);
+        };
         tokio::spawn(task.instrument(tracing::Span::current()));
         Ok(RunResultStreaming::with_failure(
             guarded_stream(rx),

@@ -28,10 +28,10 @@ use async_trait::async_trait;
 use futures_core::stream::BoxStream;
 use futures_util::{stream, StreamExt};
 use paigasus_helikon_core::{
-    AgentEvent, AgentInput, CancellationToken, ContentPart, FinishReason, Item, LlmAgent,
-    MemorySession, Model, ModelCapabilities, ModelError, ModelEvent, ModelRequest, RunConfig,
-    RunContext, RunError, RunResult, RunResultStreaming, Runner, Session, Tool, ToolContext,
-    ToolError, ToolOutput,
+    AgentEvent, AgentInput, CancellationToken, ContentPart, ConversationSnapshot, FinishReason,
+    Item, LlmAgent, MemorySession, Model, ModelCapabilities, ModelError, ModelEvent, ModelRequest,
+    RunConfig, RunContext, RunError, RunResult, RunResultStreaming, Runner, SequenceId, Session,
+    SessionError, SessionEvent, Tool, ToolContext, ToolError, ToolOutput,
 };
 use paigasus_helikon_runtime_temporal::runner::{TemporalRunner, TemporalRunnerConfig};
 use paigasus_helikon_runtime_temporal::worker::{RetryPolicyConfig, TemporalAgentWorker};
@@ -146,6 +146,8 @@ struct ScriptedModel {
     requests: RequestLog,
     tool_name: Option<String>,
     final_text: String,
+    /// The final turn also reports its token usage.
+    reports_usage: bool,
 }
 
 /// Shared handle recording each model request's message list (one entry per
@@ -164,6 +166,7 @@ fn scripted_model(
         requests: Arc::clone(&requests),
         tool_name: tool_name.map(str::to_owned),
         final_text: final_text.to_owned(),
+        reports_usage: false,
     };
     (model, calls, requests)
 }
@@ -183,26 +186,39 @@ impl Model for ScriptedModel {
             .iter()
             .any(|m| matches!(m, Item::ToolResult { .. }));
 
-        let events: Vec<Result<ModelEvent, ModelError>> = match (&self.tool_name, has_tool_result) {
-            (Some(tool), false) => vec![
-                Ok(ModelEvent::ToolCallDelta {
-                    call_id: "c1".to_owned(),
-                    name: Some(tool.clone()),
-                    args_delta: "{}".to_owned(),
+        let mut events: Vec<Result<ModelEvent, ModelError>> =
+            match (&self.tool_name, has_tool_result) {
+                (Some(tool), false) => vec![
+                    Ok(ModelEvent::ToolCallDelta {
+                        call_id: "c1".to_owned(),
+                        name: Some(tool.clone()),
+                        args_delta: "{}".to_owned(),
+                    }),
+                    Ok(ModelEvent::Finish {
+                        reason: FinishReason::ToolCalls,
+                    }),
+                ],
+                _ => vec![
+                    Ok(ModelEvent::TokenDelta {
+                        text: self.final_text.clone(),
+                    }),
+                    Ok(ModelEvent::Finish {
+                        reason: FinishReason::Stop,
+                    }),
+                ],
+            };
+        if self.reports_usage && (has_tool_result || self.tool_name.is_none()) {
+            events.insert(
+                0,
+                Ok(ModelEvent::Usage {
+                    input_tokens: 11,
+                    output_tokens: 7,
+                    cached_input_tokens: None,
+                    cache_creation_input_tokens: None,
+                    reasoning_tokens: None,
                 }),
-                Ok(ModelEvent::Finish {
-                    reason: FinishReason::ToolCalls,
-                }),
-            ],
-            _ => vec![
-                Ok(ModelEvent::TokenDelta {
-                    text: self.final_text.clone(),
-                }),
-                Ok(ModelEvent::Finish {
-                    reason: FinishReason::Stop,
-                }),
-            ],
-        };
+            );
+        }
         Ok(Box::pin(stream::iter(events)))
     }
 
@@ -1435,45 +1451,46 @@ async fn streamed_model_failure_collects_the_typed_agent_error() {
         5,
     );
 
-    let session: Arc<dyn Session> = Arc::new(MemorySession::new());
-    let runner = TemporalRunner::new(
-        connect(&addr).await,
-        TemporalRunnerConfig::new(queue.clone()),
-    );
-    let collected = tokio::time::timeout(Duration::from_secs(60), async {
-        runner
-            .run_streamed(
-                agent.as_ref(),
-                RunContext::ephemeral(()).with_session(Arc::clone(&session)),
-                AgentInput::from_user_text("go"),
-                RunConfig::default(),
-            )
-            .await
-            .expect("only a session read failure is an outer Err")
-            .collect()
-            .await
-    })
-    .await
-    .expect("streamed model-failure run resolves within 60s");
+    let live = TemporalRunnerConfig::new(queue.clone());
+    let buffered = TemporalRunnerConfig::new(queue).without_live_events();
+    for (path, config) in [("live", live), ("buffered", buffered)] {
+        let session: Arc<dyn Session> = Arc::new(MemorySession::new());
+        let runner = TemporalRunner::new(connect(&addr).await, config);
+        let collected = tokio::time::timeout(Duration::from_secs(60), async {
+            runner
+                .run_streamed(
+                    agent.as_ref(),
+                    RunContext::ephemeral(()).with_session(Arc::clone(&session)),
+                    AgentInput::from_user_text("go"),
+                    RunConfig::default(),
+                )
+                .await
+                .expect("only a session read failure is an outer Err")
+                .collect()
+                .await
+        })
+        .await
+        .expect("streamed model-failure run resolves within 60s");
+
+        match collected {
+            Err(RunError::Agent(agent_err)) => {
+                let message = agent_err.to_string();
+                assert!(
+                    message.contains("connection lost"),
+                    "{path}: the model error message must survive into the typed error: {message:?}"
+                );
+                assert!(
+                    !message.contains("\"Model\""),
+                    "{path}: the ErrorKindPayload JSON must be parsed, not leaked as a raw string \
+                     (a mis-targeted activity_failure_message would leak it): {message:?}"
+                );
+            }
+            Err(other) => panic!("{path}: expected the typed RunError::Agent, got {other:?}"),
+            Ok(_) => panic!("{path}: a failed run must never collect as Ok"),
+        }
+    }
 
     worker.stop().await;
-
-    match collected {
-        Err(RunError::Agent(agent_err)) => {
-            let message = agent_err.to_string();
-            assert!(
-                message.contains("connection lost"),
-                "the model error message must survive into the typed error: {message:?}"
-            );
-            assert!(
-                !message.contains("\"Model\""),
-                "the ErrorKindPayload JSON must be parsed, not leaked as a raw string \
-                 (a mis-targeted activity_failure_message would leak it): {message:?}"
-            );
-        }
-        Err(other) => panic!("expected the typed RunError::Agent, got {other:?}"),
-        Ok(_) => panic!("a failed run must never collect as Ok"),
-    }
 }
 
 /// Checklist item 4: a tool-activity INFRA failure (a tool that blocks forever,
@@ -2160,7 +2177,8 @@ async fn streamed_run_delivers_events_while_a_tool_blocks() {
 }
 
 /// The live run gets events during the tool block. The buffered run does not
-/// block, because the flag file then exists. The events are still the same.
+/// block, because the flag file then exists. The events are still the same. The
+/// buffered run also stores its session before `run_streamed` returns.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_and_buffered_streams_are_equal() {
     let Some(addr) = gate() else {
@@ -2169,7 +2187,15 @@ async fn live_and_buffered_streams_are_equal() {
     let queue = format!("helikon-equal-{}", uuid::Uuid::new_v4());
     let flag_path = fresh_temp_path("helikon-equal-blockonce");
     let (tool, _invocations) = block_once_tool(flag_path.clone());
-    let agent = tool_agent("equal", tool, "equal-done");
+    let (mut model, _calls, _requests) = scripted_model(Some(tool.name()), "equal-done");
+    model.reports_usage = true;
+    let agent = Arc::new(
+        LlmAgent::builder::<()>()
+            .name("equal")
+            .model(model)
+            .tool(tool)
+            .build(),
+    );
     let worker = stream_worker(&addr, &queue, &agent, Duration::from_secs(5));
     let live = TemporalRunner::new(
         connect(&addr).await,
@@ -2181,8 +2207,21 @@ async fn live_and_buffered_streams_are_equal() {
     );
 
     let mut results = Vec::new();
-    for runner in [&live, &buffered] {
-        let stream = start_stream(runner, &agent, RunContext::ephemeral(()), "go").await;
+    for (runner, is_buffered) in [(&live, false), (&buffered, true)] {
+        let session: Arc<dyn Session> = Arc::new(MemorySession::new());
+        let stream = start_stream(runner, &agent, in_session(&session), "go").await;
+        if is_buffered {
+            // Nothing read the stream yet.
+            let messages = session.snapshot().await.expect("session snapshot").messages;
+            assert!(
+                matches!(
+                    messages.last(),
+                    Some(Item::AssistantMessage { content, .. })
+                        if text_of(content) == "equal-done"
+                ),
+                "{messages:?}"
+            );
+        }
         let result = tokio::time::timeout(Duration::from_secs(120), stream.collect())
             .await
             .expect("collect ends in time")
@@ -2197,6 +2236,8 @@ async fn live_and_buffered_streams_are_equal() {
     let _ = std::fs::remove_file(&flag_path);
 
     assert_eq!(results[0].1, "equal-done");
+    assert_eq!(results[0].2["input_tokens"], 11, "{}", results[0].2);
+    assert_eq!(results[0].2["output_tokens"], 7, "{}", results[0].2);
     assert_eq!(results[0], results[1]);
 }
 
@@ -2378,13 +2419,14 @@ async fn stream_started_before_the_worker_is_live() {
     let flag_path = fresh_temp_path("helikon-noworker-blockonce");
     let (tool, invocations) = block_once_tool(flag_path.clone());
     let agent = tool_agent("latecomer", tool, "late-done");
-    let runner = TemporalRunner::new(
-        connect(&addr).await,
-        TemporalRunnerConfig::new(queue.clone()),
-    );
+    let config = TemporalRunnerConfig::new(queue.clone())
+        .with_live_poll_interval(Duration::from_millis(50), Duration::from_millis(250));
+    let runner = TemporalRunner::new(connect(&addr).await, config);
 
     let mut stream = start_stream(&runner, &agent, RunContext::ephemeral(()), "go").await;
-    // There is no signal for a poll. Three seconds hold more than three polls.
+    // No worker runs, so the server holds the first query. The client sends no
+    // second query before the first one ends. The short interval gives many
+    // polls after the worker starts, during the tool block.
     tokio::time::sleep(Duration::from_secs(3)).await;
     let worker = stream_worker(&addr, &queue, &agent, Duration::from_secs(15));
     wait_for_file(&flag_path, Duration::from_secs(60)).await;
@@ -2398,6 +2440,167 @@ async fn stream_started_before_the_worker_is_live() {
         matches!(rest.last(), Some(AgentEvent::RunCompleted { .. })),
         "{rest:?}"
     );
+}
+
+/// A user context that fires its token when it drops, as a `DropGuard` does.
+struct CancelOnDrop(CancellationToken);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+/// How a test consumes a run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Consume {
+    Run,
+    BufferedStream,
+    LiveStream,
+    DroppedLiveStream,
+}
+
+/// The runner must hold the run context until the end of the run. The context
+/// here cancels the run when it drops.
+async fn assert_context_lives_until_the_end(consume: Consume) {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let queue = format!("helikon-context-{}", uuid::Uuid::new_v4());
+    let flag_path = fresh_temp_path("helikon-context-blockonce");
+    let (tool, _invocations) = block_once_tool(flag_path.clone());
+    let worker_agent = tool_agent("guarded", tool, "kept-done");
+    let worker = stream_worker(&addr, &queue, &worker_agent, Duration::from_secs(5));
+    let mut config = TemporalRunnerConfig::new(queue);
+    if consume == Consume::BufferedStream {
+        config = config.without_live_events();
+    }
+    let runner = TemporalRunner::new(connect(&addr).await, config);
+    // The client only needs the name of the agent. Its model never runs.
+    let agent = LlmAgent::builder::<CancelOnDrop>()
+        .name("guarded")
+        .model(scripted_model(None, "unused").0)
+        .build();
+    let session: Arc<dyn Session> = Arc::new(MemorySession::new());
+    let cancel = CancellationToken::new();
+    let ctx = RunContext::ephemeral(CancelOnDrop(cancel.clone()))
+        .with_cancel(cancel.clone())
+        .with_session(Arc::clone(&session));
+
+    let run = tokio::spawn(async move {
+        let input = AgentInput::from_user_text("go");
+        let config = RunConfig::default();
+        if consume == Consume::Run {
+            return Some(runner.run(&agent, ctx, input, config).await);
+        }
+        let mut stream = runner
+            .run_streamed(&agent, ctx, input, config)
+            .await
+            .expect("run_streamed is Ok");
+        if consume == Consume::DroppedLiveStream {
+            read_until(&mut stream, is_tool_call).await;
+            return None;
+        }
+        Some(stream.collect().await)
+    });
+
+    wait_for_file(&flag_path, Duration::from_secs(60)).await;
+    assert!(!cancel.is_cancelled(), "the context dropped during the run");
+    let result = tokio::time::timeout(Duration::from_secs(120), run)
+        .await
+        .expect("the run ends in time")
+        .expect("the run task does not panic");
+    match result {
+        Some(result) => assert_eq!(result.expect("the run is Ok").final_output, "kept-done"),
+        None => assert!(
+            !cancel.is_cancelled(),
+            "the context dropped with the stream"
+        ),
+    }
+
+    let messages = wait_for_reply(&session).await;
+    // The runner drops the context after the run.
+    tokio::time::timeout(STREAM_STEP, cancel.cancelled())
+        .await
+        .expect("the runner drops the context");
+    worker.stop().await;
+    let _ = std::fs::remove_file(&flag_path);
+    assert!(
+        matches!(
+            messages.last(),
+            Some(Item::AssistantMessage { content, .. }) if text_of(content) == "kept-done"
+        ),
+        "{messages:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn run_keeps_the_context_until_the_end() {
+    assert_context_lives_until_the_end(Consume::Run).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn buffered_stream_keeps_the_context_until_the_end() {
+    assert_context_lives_until_the_end(Consume::BufferedStream).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_stream_keeps_the_context_until_the_end() {
+    assert_context_lives_until_the_end(Consume::LiveStream).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dropped_stream_keeps_the_context_until_the_end() {
+    assert_context_lives_until_the_end(Consume::DroppedLiveStream).await;
+}
+
+/// A session that cannot be read or written.
+struct UnreadableSession;
+
+#[async_trait]
+impl Session for UnreadableSession {
+    async fn append(&self, _events: &[SessionEvent]) -> Result<(), SessionError> {
+        Err(SessionError::Unavailable)
+    }
+    async fn events(&self, _since: Option<SequenceId>) -> Result<Vec<SessionEvent>, SessionError> {
+        Err(SessionError::Unavailable)
+    }
+    async fn snapshot(&self) -> Result<ConversationSnapshot, SessionError> {
+        Err(SessionError::Unavailable)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn streamed_session_read_failure_is_an_outer_error() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let queue = format!("helikon-unreadable-{}", uuid::Uuid::new_v4());
+    let agent = LlmAgent::builder::<()>()
+        .name("unreadable")
+        .model(scripted_model(None, "unused").0)
+        .build();
+    let runner = TemporalRunner::new(connect(&addr).await, TemporalRunnerConfig::new(queue));
+
+    let result = tokio::time::timeout(
+        STREAM_STEP,
+        runner.run_streamed(
+            &agent,
+            RunContext::ephemeral(()).with_session(Arc::new(UnreadableSession)),
+            AgentInput::from_user_text("go"),
+            RunConfig::default(),
+        ),
+    )
+    .await
+    .expect("run_streamed returns in time");
+
+    match result {
+        Err(RunError::Other(error)) => {
+            assert!(error.to_string().contains("session"), "{error}");
+        }
+        Err(other) => panic!("expected RunError::Other, got {other:?}"),
+        Ok(_) => panic!("a session read failure must be an outer Err"),
+    }
 }
 
 /// The first user text of a request.
