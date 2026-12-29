@@ -11,7 +11,7 @@ use paigasus_helikon_core::{
     CancellationToken, Model, ModelCapabilities, ModelError, ModelEvent, ModelRequest,
 };
 
-use crate::builder::{redact_userinfo, OpenAiModelBuilder, OutputLimitField};
+use crate::builder::{redact_userinfo, OpenAiModelBuilder, OutputLimitField, ReasoningEffort};
 use crate::capabilities::Backend;
 
 /// OpenAI provider — supports both Chat Completions and the Responses API.
@@ -26,6 +26,7 @@ pub struct OpenAiModel {
     pub(crate) output_limit_field: OutputLimitField,
     provider_name: String,
     pub(crate) store: Option<bool>,
+    pub(crate) reasoning_effort: Option<ReasoningEffort>,
 }
 
 /// Never writes the userinfo of the base URL. `OpenAIConfig` hides the key,
@@ -42,6 +43,7 @@ impl fmt::Debug for OpenAiModel {
             .field("capabilities", &self.capabilities)
             .field("output_limit_field", &self.output_limit_field)
             .field("store", &self.store)
+            .field("reasoning_effort", &self.reasoning_effort)
             .finish()
     }
 }
@@ -58,6 +60,7 @@ impl OpenAiModel {
             self.output_limit_field,
             self.provider_name.clone(),
             self.store,
+            self.reasoning_effort,
         )
     }
 
@@ -82,6 +85,7 @@ impl OpenAiModel {
         output_limit_field: OutputLimitField,
         provider_name: String,
         store: Option<bool>,
+        reasoning_effort: Option<ReasoningEffort>,
     ) -> Self {
         Self {
             model_id,
@@ -92,6 +96,7 @@ impl OpenAiModel {
             output_limit_field,
             provider_name,
             store,
+            reasoning_effort,
         }
     }
 }

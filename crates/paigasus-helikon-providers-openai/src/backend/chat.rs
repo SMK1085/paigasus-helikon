@@ -206,6 +206,10 @@ fn build_request(
         builder.store(store);
     }
 
+    if let Some(effort) = model.reasoning_effort {
+        builder.reasoning_effort(effort.to_wire());
+    }
+
     // Tools: async-openai 0.41 uses `ChatCompletionTools::Function(ChatCompletionTool)`
     // as the wrapper enum; `ChatCompletionTool` holds just `function: FunctionObject`.
     if !request.tools.is_empty() {
@@ -2465,5 +2469,43 @@ mod tests {
             assert_eq!(body["store"], store);
             assert!(body.get("include").is_none(), "{body}");
         }
+    }
+
+    // ---- SMA-981: the reasoning effort option ---------------------------
+
+    #[test]
+    fn reasoning_effort_reaches_the_chat_body() {
+        use crate::ReasoningEffort as E;
+        let body = limit_body(OpenAiModel::chat("gpt-6-luna"));
+        assert!(body.get("reasoning_effort").is_none(), "{body}");
+        for (effort, wire) in [
+            (E::None, "none"),
+            (E::Minimal, "minimal"),
+            (E::Low, "low"),
+            (E::Medium, "medium"),
+            (E::High, "high"),
+            (E::XHigh, "xhigh"),
+            (E::Max, "max"),
+        ] {
+            let body = limit_body(OpenAiModel::chat("gpt-6-luna").reasoning_effort(effort));
+            assert_eq!(body["reasoning_effort"], wire);
+            assert!(body.get("reasoning").is_none(), "{body}");
+        }
+    }
+
+    #[test]
+    fn an_effort_keeps_the_temperature() {
+        let model = OpenAiModel::chat("gpt-6-luna")
+            .api_key("sk-test")
+            .reasoning_effort(crate::ReasoningEffort::High)
+            .build()
+            .unwrap();
+        let mut req = ModelRequest::new();
+        req.model_settings.temperature = Some(0.5);
+        req.model_settings.top_p = Some(0.5);
+        let body = serde_json::to_value(build_request(&model, &req, true).unwrap()).unwrap();
+        assert_eq!(body["reasoning_effort"], "high");
+        assert_eq!(body["temperature"], 0.5);
+        assert_eq!(body["top_p"], 0.5);
     }
 }

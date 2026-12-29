@@ -68,6 +68,6 @@ mod sse_body;
 mod test_tracing;
 mod translate;
 
-pub use builder::{BuildError, OpenAiModelBuilder, OutputLimitField};
+pub use builder::{BuildError, OpenAiModelBuilder, OutputLimitField, ReasoningEffort};
 pub use model::OpenAiModel;
 pub use translate::layout::PROVIDER_DATA_KEY;

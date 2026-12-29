@@ -11,9 +11,9 @@ use std::collections::{HashMap, HashSet};
 use async_openai::traits::EventType as _;
 use async_openai::types::responses::{
     CreateResponse, FunctionTool, IncludeEnum, InputItem, InputParam, Item as VendorItem,
-    OutputItem, OutputStatus, ResponseFormatJsonSchema, ResponseStreamEvent, ResponseTextParam,
-    ResponseUsage, Status, TextResponseFormatConfiguration, Tool, ToolChoiceOptions,
-    ToolChoiceParam,
+    OutputItem, OutputStatus, Reasoning, ResponseFormatJsonSchema, ResponseStreamEvent,
+    ResponseTextParam, ResponseUsage, Status, TextResponseFormatConfiguration, Tool,
+    ToolChoiceOptions, ToolChoiceParam,
 };
 use async_stream::stream;
 use futures_core::stream::BoxStream;
@@ -314,6 +314,10 @@ fn build_request(
         // The own SSE transport does not set the flag.
         stream: Some(true),
         store: model.store,
+        reasoning: model.reasoning_effort.map(|effort| Reasoning {
+            effort: Some(effort.to_wire()),
+            ..Default::default()
+        }),
         ..Default::default()
     };
 
@@ -5106,6 +5110,45 @@ mod tests {
         let body = store_body(OpenAiModel::responses("gpt-5").store(true));
         assert_eq!(body["store"], true);
         assert!(body.get("include").is_none(), "{body}");
+    }
+
+    // ---- SMA-981: the reasoning effort option ---------------------------
+
+    #[test]
+    fn reasoning_effort_reaches_the_responses_body() {
+        use crate::ReasoningEffort as E;
+        let body = store_body(OpenAiModel::responses("gpt-6-luna"));
+        assert!(body.get("reasoning").is_none(), "{body}");
+        assert!(body.get("reasoning_effort").is_none(), "{body}");
+        for (effort, wire) in [
+            (E::None, "none"),
+            (E::Minimal, "minimal"),
+            (E::Low, "low"),
+            (E::Medium, "medium"),
+            (E::High, "high"),
+            (E::XHigh, "xhigh"),
+            (E::Max, "max"),
+        ] {
+            let body = store_body(OpenAiModel::responses("gpt-6-luna").reasoning_effort(effort));
+            assert_eq!(body["reasoning"], serde_json::json!({"effort": wire}));
+            assert!(body.get("reasoning_effort").is_none(), "{body}");
+        }
+    }
+
+    #[test]
+    fn an_effort_keeps_the_temperature() {
+        let model = OpenAiModel::responses("gpt-6-luna")
+            .api_key("sk-test")
+            .reasoning_effort(crate::ReasoningEffort::High)
+            .build()
+            .unwrap();
+        let mut req = ModelRequest::new();
+        req.model_settings.temperature = Some(0.5);
+        req.model_settings.top_p = Some(0.5);
+        let body = serde_json::to_value(build_request(&model, &req, true).unwrap()).unwrap();
+        assert_eq!(body["reasoning"], serde_json::json!({"effort": "high"}));
+        assert_eq!(body["temperature"], 0.5);
+        assert_eq!(body["top_p"], 0.5);
     }
 
     // ---- SMA-980: the layout of a response ------------------------------
