@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.19](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.18...paigasus-helikon-providers-openai-v0.6.19) - 2026-12-29
+
+### Added
+
+- *(facade)* SMA-1055 name the framework and its version with markers ([#558](https://github.com/SMK1085/paigasus-helikon/pull/558))
+
+### Fixed
+
+- *(providers)* SMA-1115 do not panic on a byte order mark at the start of a stream ([#560](https://github.com/SMK1085/paigasus-helikon/pull/560))
+- *(providers)* SMA-898 complete a turn when the body is cut after the last data chunk ([#557](https://github.com/SMK1085/paigasus-helikon/pull/557))
+
 ## [0.6.18](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.17...paigasus-helikon-providers-openai-v0.6.18) - 2026-12-28
 
 ### Fixed
