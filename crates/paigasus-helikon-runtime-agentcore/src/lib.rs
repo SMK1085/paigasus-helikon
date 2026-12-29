@@ -38,7 +38,7 @@
 //! # Session keys carry no principal in this runtime
 //!
 //! The [`SessionKey`](paigasus_helikon_runtime_axum::SessionKey) handed to the
-//! configured provider always has `principal: None`. This runtime exposes no
+//! configured provider always has `principal: None`. The AgentCore routes have no
 //! `AuthLayer` seam, and AgentCore's execution model already isolates each session in
 //! its own microVM instance, so the validated session id is the whole identity here.
 //!
@@ -49,6 +49,9 @@
 //! which reduces to a stable per-id key when the principal is absent. That is the
 //! intended behaviour here, not an oversight; the separation the axum and actix
 //! runtimes get from a `Principal` is provided by the microVM boundary instead.
+//!
+//! `AgentCoreServer::agui_route` is different: it has an `AuthLayer`, it does not use the
+//! `SessionProvider`, and it binds tool approvals to the `Principal` of the request.
 //!
 //! # MCP-protocol mode (feature `mcp`, default on)
 //!
@@ -121,9 +124,14 @@
 //! use `AgentCoreServer::agui_route`.
 //!
 //! A request that the server cannot run gets an HTTP `400` or `422` and no event stream.
-//! A value in `resume` is such a request. A value in `tools`, `state` or
+//! A value in `resume` is such a request when interrupts are off. A value in `tools`, `state` or
 //! `forwardedProps` is ignored with a warning in the log. The README of this crate lists
 //! what happens to each request field.
+//!
+//! **Tool approvals.** `AgentCoreServerBuilder::agui_interrupts` turns on the interrupts of
+//! AG-UI 1.0 for the SSE routes. A tool call that needs an approval then ends the run, and
+//! a request with `resume` continues it. An approval by a person needs a durable
+//! `InterruptStore`. Without this setting, and always on `/ws`, such a call is denied.
 //!
 //! **Concurrent agents map imperfectly.** AG-UI's text and tool-call events assume one
 //! active span at a time, so an agent interleaving two tool calls has its spans
@@ -178,6 +186,12 @@ pub use a2a::types::{
 
 #[cfg(feature = "ag-ui")]
 mod agui;
+/// AG-UI interrupts for tool approvals. Implement [`InterruptStore`] over a database to
+/// let an open approval survive a restart.
+#[cfg(feature = "ag-ui")]
+pub use agui::interrupt::{
+    assert_interrupt_store, AgUiInterrupts, InMemoryInterruptStore, InterruptStore, InterruptedRun,
+};
 #[cfg(feature = "ag-ui")]
 pub use agui::route::AgUiRoute;
 

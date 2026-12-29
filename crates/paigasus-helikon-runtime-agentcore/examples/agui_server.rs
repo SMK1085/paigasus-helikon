@@ -1,5 +1,5 @@
 //! An agent that speaks **AG-UI 1.0** outside AgentCore, on a path of your choice. The
-//! agent has one tool and an offline model, so it needs no key and no network.
+//! agent has two tools and an offline model, so it needs no key and no network.
 //!
 //! ```text
 //! AGENT_BEARER="$(openssl rand -hex 32)"; export AGENT_BEARER
@@ -16,7 +16,25 @@
 //! }'
 //! ```
 //!
-//! `agui_client.mjs` in this directory runs one turn with the official AG-UI client.
+//! `agui_client.mjs` in this directory runs turns with the official AG-UI client.
+//!
+//! # Approvals
+//!
+//! A message with the word `reset` calls the tool `reset`, which needs an approval. The
+//! run then ends with an interrupt. Send its id back to continue:
+//!
+//! ```text
+//! curl -N -X POST localhost:8080/ag-ui -H "Authorization: Bearer $AGENT_BEARER" \
+//!   -H 'content-type: application/json' -d '{
+//!   "threadId": "thread-123",
+//!   "runId": "run-457",
+//!   "messages": [],
+//!   "resume": [{"interruptId": "ID", "status": "resolved", "payload": {"approved": true}}]
+//! }'
+//! ```
+//!
+//! This example keeps open interrupts in memory, so a restart loses them. An approval by
+//! a person needs an `InterruptStore` over a database.
 //!
 //! # Register the agent
 //!
@@ -40,14 +58,15 @@ use async_trait::async_trait;
 use futures_util::stream::{self, BoxStream, StreamExt as _};
 use paigasus_helikon_core::{
     CancellationToken, ContentPart, FinishReason, Item, LlmAgent, Model, ModelCapabilities,
-    ModelError, ModelEvent, ModelRequest, Tool, ToolContext, ToolEffect, ToolError, ToolOutput,
+    ModelError, ModelEvent, ModelRequest, PermissionDecision, PermissionPolicy, RunContext,
+    Session, Tool, ToolContext, ToolEffect, ToolError, ToolOutput,
 };
-use paigasus_helikon_runtime_agentcore::AgentCoreServer;
-use paigasus_helikon_runtime_axum::BearerAuth;
+use paigasus_helikon_runtime_agentcore::{AgUiInterrupts, AgentCoreServer};
+use paigasus_helikon_runtime_axum::{BearerAuth, ContextProvider, ServerError};
 use serde_json::{json, Value};
 
-/// Takes the place of a real model: it calls `add` with the numbers in the last user
-/// message, and then it says the result.
+/// Takes the place of a real model: it calls `reset`, or `add` with the numbers in the
+/// last user message, and then it says the result.
 struct OfflineModel;
 
 #[async_trait]
@@ -60,7 +79,7 @@ impl Model for OfflineModel {
         let events = match request.messages.last() {
             Some(Item::ToolResult { content, .. }) => vec![
                 ModelEvent::TokenDelta {
-                    text: "The sum is ".to_owned(),
+                    text: "The result is ".to_owned(),
                 },
                 ModelEvent::TokenDelta {
                     text: format!("{}.", text_of(content)),
@@ -74,6 +93,17 @@ impl Model for OfflineModel {
                     Some(Item::UserMessage { content }) => text_of(content),
                     _ => String::new(),
                 };
+                if question.contains("reset") {
+                    let call = ModelEvent::ToolCallDelta {
+                        call_id: "call_0".to_owned(),
+                        name: Some("reset".to_owned()),
+                        args_delta: "{}".to_owned(),
+                    };
+                    let finish = ModelEvent::Finish {
+                        reason: FinishReason::ToolCalls,
+                    };
+                    return Ok(stream::iter([Ok(call), Ok(finish)]).boxed());
+                }
                 let numbers: Vec<i64> = question
                     .split(|c: char| !c.is_ascii_digit())
                     .filter_map(|n| n.parse().ok())
@@ -146,6 +176,64 @@ impl Tool<()> for Add {
     }
 }
 
+/// Resets the calculator. It needs an approval.
+struct Reset {
+    schema: Value,
+}
+
+#[async_trait]
+impl Tool<()> for Reset {
+    fn name(&self) -> &str {
+        "reset"
+    }
+
+    fn description(&self) -> &str {
+        "Resets the calculator."
+    }
+
+    fn schema(&self) -> &Value {
+        &self.schema
+    }
+
+    async fn invoke(&self, _ctx: &ToolContext<()>, _args: Value) -> Result<ToolOutput, ToolError> {
+        tracing::info!("the tool `reset` runs");
+        Ok(ToolOutput::new(json!(0)))
+    }
+}
+
+/// Asks for an approval before each call of `reset`.
+struct AskBeforeReset;
+
+#[async_trait]
+impl PermissionPolicy<()> for AskBeforeReset {
+    async fn check(&self, _: &RunContext<()>, tool: &str, _: &Value) -> PermissionDecision {
+        match tool {
+            "reset" => PermissionDecision::AskUser {
+                prompt: "Reset the calculator?".to_owned(),
+            },
+            _ => PermissionDecision::Allow,
+        }
+    }
+}
+
+/// Gives each run the permission policy.
+struct Contexts;
+
+#[async_trait]
+impl ContextProvider<()> for Contexts {
+    async fn build(
+        &self,
+        _parts: &axum::http::request::Parts,
+        session: Arc<dyn Session>,
+        cancel: CancellationToken,
+    ) -> Result<RunContext<()>, ServerError> {
+        Ok(RunContext::ephemeral(())
+            .with_session(session)
+            .with_cancel(cancel)
+            .with_permission_policy(Arc::new(AskBeforeReset)))
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
@@ -171,12 +259,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let agent = LlmAgent::builder::<()>()
         .name("calculator")
         .description("Adds whole numbers.")
+        .shared_tool(Arc::new(Reset {
+            schema: json!({"type": "object"}),
+        }) as Arc<dyn Tool<()>>)
         .shared_model(Arc::new(OfflineModel))
         .shared_tool(Arc::new(add) as Arc<dyn Tool<()>>)
         .build();
     let server = AgentCoreServer::<()>::builder()
         .agent(Arc::new(agent))
-        .with_default_context()
+        .context_provider(Arc::new(Contexts))
+        .agui_interrupts(AgUiInterrupts::in_memory())
         .build()?;
 
     let address = std::env::args()

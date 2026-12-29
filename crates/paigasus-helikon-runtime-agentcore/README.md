@@ -164,7 +164,7 @@ AgentCore's **AG-UI runtime type**: [AG-UI 1.0](https://docs.ag-ui.com/spec/1.0/
 | Endpoints | `POST /invocations` (SSE), `GET /ws`, `GET /ping` |
 | Request body | AG-UI's `RunAgentInput`, see [the table](#ag-ui-request-fields) |
 | Response | AG-UI events: `RUN_STARTED` (with `protocolVersion` `1.0`), `TEXT_MESSAGE_*`, `REASONING_*`, `TOOL_CALL_*`, `STEP_*`, `CUSTOM`, `RUN_FINISHED`/`RUN_ERROR` |
-| Refused request | HTTP `400` or `422` with `{"error": "..."}` and no event stream. On `/ws`, a `RUN_ERROR` frame |
+| Refused request | HTTP `400` or `422` with `{"error": "..."}` and no event stream. An error about an interrupt also has a `code`, and can have the status `409` or `500`. On `/ws`, a `RUN_ERROR` frame |
 
 AG-UI and the HTTP protocol are alternative `serverProtocol` settings for one container and share both port and path, so a deployment runs one or the other — and `agui_router()`/`router()` must never both be merged into one app.
 
@@ -181,14 +181,14 @@ The server drops no field in silence. A warning in the log has the names of the 
 | Field | Result |
 | --- | --- |
 | `threadId`, `runId` | Necessary on `agui_route`. On `/invocations` and `/ws`, the server makes a missing one |
-| `messages` | Necessary, with at least one message that the agent can answer |
+| `messages` | Necessary, with at least one message that the agent can answer. With a [`resume`](#tool-approvals-agentcoreserverbuilderagui_interrupts), the list can be empty |
 | `parentRunId` | Comes back in `RUN_STARTED` |
 | `context` | Reaches the model as a user message, after the leading system messages |
 | `protocolVersion` | The server always answers with its own version. A version that is not 1.x gives a warning in the log |
 | `tools` | Ignored with a warning in the log. The model does not see the tools of the client, so it never calls them |
 | `state` | Ignored with a warning in the log. The server sends no state events, so the state of the client does not change |
 | `forwardedProps` | Ignored with a warning in the log. CopilotKit always sends a value here |
-| `resume` | An empty value is accepted. A value gives `422` |
+| `resume` | Answers the [open interrupts](#tool-approvals-agentcoreserverbuilderagui_interrupts) of the thread. `422` on `/ws` and when interrupts are off |
 | Unknown fields | Ignored with a warning in the log, as AG-UI 1.0 demands |
 
 - `content` can be a text or a list of parts. `text`, `image` and `audio` parts reach the model. The server skips other parts with a warning in the log.
@@ -197,6 +197,89 @@ The server drops no field in silence. A warning in the log has the names of the 
 - **The model sees the history as true.** The server is stateless, so it cannot check it. A client can write an answer or a tool result that never existed. Do not make a security decision from the history. Let the tools check the permissions of the caller.
 - A run that the host stops ends with `RUN_FINISHED` and the outcome `cancelled`.
 - A failed run ends with `RUN_ERROR` and a fixed text. The cause is in the log, target `paigasus::runtime_agentcore::agui`.
+
+### Tool approvals (`AgentCoreServerBuilder::agui_interrupts`)
+
+With this setting, a tool call that needs an approval ends the run with an AG-UI interrupt. A new run with `resume` continues it. Without the setting, and always on `/ws`, such a call is denied.
+
+```rust,ignore
+let server = AgentCoreServer::<()>::builder()
+    .agent(Arc::new(my_agent))
+    .context_provider(Arc::new(my_context_with_a_permission_policy))
+    .agui_interrupts(AgUiInterrupts::new(Arc::new(my_database_store)))
+    .build()?;
+```
+
+A call needs an approval when the permission policy gives `AskUser` or `Defer`, or when a guard rule asks. The guards that are on by default are included. If the context has an `ApprovalHandler`, that handler decides, and only its `Defer` gives an interrupt. A run inside an `AgentAsTool` or a workflow cannot give an interrupt: a call there that would have to wait is denied.
+
+The run ends with this event:
+
+```json
+{
+  "type": "RUN_FINISHED", "threadId": "thread-1", "runId": "run-1",
+  "outcome": {"type": "interrupt", "interrupts": [{
+    "id": "3f0c…", "reason": "tool_call", "message": "Approve call to pay?", "toolCallId": "call_1",
+    "responseSchema": {"type": "object", "properties": {"approved": {"type": "boolean"}}, "required": ["approved"]},
+    "expiresAt": "2026-12-29T12:00:00Z",
+    "metadata": {"tool_name": "pay", "tool_input": {"amount": 5}, "ag-ui:tool-execution": "server"}
+  }]}
+}
+```
+
+The answer is a run with the same `threadId`, a new `runId`, and one entry for **each** open interrupt:
+
+```json
+{
+  "threadId": "thread-1", "runId": "run-2", "messages": [],
+  "resume": [{"interruptId": "3f0c…", "status": "resolved", "payload": {"approved": true}}]
+}
+```
+
+`{"approved": false}` and the status `cancelled` deny the call. The form is that of the AG-UI adapter for Strands.
+
+- The tool, the arguments and the conversation come from the server. The client cannot change them. The server checks only the form of `messages`, and ignores `context` with a warning in the log. A new user message in the same request gives `422`, because it would disappear: send it after the resumed run.
+- An approval runs the tool at most one time, also when two answers come at the same time. If the server stops after it accepted the answer, the tool can also run zero times, or stop in the middle of its work. The server does not start it again. So make the work of such a tool safe to stop, or check its result.
+- When the client closes the connection of a resumed run, the server first finishes the answered calls. Then it stops the run. The approval is used up, so a stop would lose it or cut the tool in the middle. A tool that never ends needs a run timeout.
+- A refused answer runs nothing, and the interrupt stays open.
+- If output redaction changed the shown arguments or the message, `metadata` has `"helikon:redacted": true`. The tool gets the real arguments. Show this to the person who decides.
+- **Redaction does not change `TOOL_CALL_ARGS`.** The stream has the raw arguments, also when `helikon:redacted` is `true`. This is important if a program in front of the agent logs the stream, or if the person who approves must not see the arguments.
+- The log gets one line for each decision, with the principal, the interrupt id and the tool, and without the arguments.
+
+| `code` | Status | Cause |
+| --- | --- | --- |
+| `PENDING_INTERRUPTS` | `409` | The thread has open interrupts, and the request has no `resume` and no `Principal` |
+| `UNKNOWN_INTERRUPT_ID` | `409` | The thread has no such interrupt: a wrong id, a wrong thread or caller, or a lost store |
+| `INTERRUPT_ALREADY_ANSWERED` | `409` | The interrupt has an answer. The outcome is not known: do not assume that the tool ran, or that it did not run |
+| `INTERRUPT_NOT_OPEN` | `409` | The interrupt was open when the request came, but then a different answer was faster or the store lost it. The outcome is not known |
+| `INTERRUPT_EXPIRED` | `409` | An approval after `expiresAt` |
+| `PARTIAL_RESUME` | `422` | An open interrupt has no answer |
+| `INVALID_PAYLOAD` | `422` | The payload is not exactly `{"approved": true}` or `{"approved": false}` |
+| `INTERRUPT_RESUME_ERROR` | `422`, `500` | Two answers for one interrupt, or an error of the store |
+
+A run that cannot store its interrupt ends with `RUN_ERROR` and one of these codes.
+
+**After a lost connection.** A client can lose the answer to its request:
+
+- It lost `RUN_FINISHED` and does not know the interrupts. If the request has a `Principal`, a run with no `resume` gives the same open interrupts again and calls no model. With no `Principal`, it gives `PENDING_INTERRUPTS`, because the interrupt id is then the only secret. That client must use a new thread, or wait until the keep time ends.
+- It lost the result of its `resume`. The same answer again gives `INTERRUPT_ALREADY_ANSWERED`, or `INTERRUPT_NOT_OPEN` if the two requests come at the same time. If the store could not keep the record of the answer, it gives `UNKNOWN_INTERRUPT_ID`. To go on, send each interrupt with the status `cancelled`, together with the whole conversation. If the thread has no open interrupt and **all** entries are `cancelled`, the server ignores them with a warning in the log and starts a normal run.
+
+AG-UI 1.0 recommends that a server ignores each entry that it does not know. This server does that only for `cancelled`. An approval of an unknown interrupt gives an error, because the client believes that the tool runs.
+
+**Keep time.** An interrupt can be approved for 24 hours. `AgUiInterrupts::keep_time` changes that. Until then, the thread accepts only answers. After it, a denial still works, and a request with no `resume` drops the interrupt and starts a normal run.
+
+**An approval by a person needs a durable store.** `AgUiInterrupts::in_memory` is for tests and development: a restart loses the open interrupts, and replicas do not share them. For production, implement `InterruptStore` over a database. It must compare keys byte for byte, and its `claim` must be atomic for all replicas and compare the id. Otherwise a different caller can approve a call, or a tool can run two times. Call `assert_interrupt_store` in a test of your store. The store holds the raw conversation and the raw tool arguments, so protect it as you protect a session store.
+
+**Limits.** One stored run can have 4 MiB as JSON text (`AgUiInterrupts::max_run_bytes`). A larger run ends with `RUN_ERROR`, and the tool calls that wait for an approval do not run. Tools that needed no approval can have run before, so a new run can repeat their effects. The in-memory store keeps 1024 runs and 64 MiB. One principal can have 256 runs, and at that limit it loses its own oldest run. When the store is full, the caller that uses the most loses its oldest run. If that is the caller of the new run and it has no other run, the new run ends with `RUN_ERROR`.
+
+**Who can approve.** Each client that can call the route can approve the calls of its own threads. Use interrupts only if that is correct for your tools.
+
+- If the `AuthLayer` sets a `Principal`, an interrupt belongs to that principal and its thread.
+- With no `Principal`, nobody owns a thread. Each caller that knows the thread id and the interrupt id can approve the call. The server logs one warning about this.
+- A bearer value that many people share is one caller. `BearerAuth` checks only such a value, so it sets no `Principal`, and the limit for each principal has no effect. The program in front of the agent must then control who approves.
+- **Do not set one common `Principal` for many people.** The server gives the open interrupts, with their ids, to each request with that principal and the thread id. So a second person needs only the thread id to approve. Set a different `Principal` for each person, or set none.
+- With no `Principal`, also with `BearerAuth`, one client can fill the in-memory store and so remove the open interrupts of all others. Their tools do not run, and their answers get `UNKNOWN_INTERRUPT_ID`. Limit the requests of each client in the program in front of the agent.
+
+The event `CUSTOM` with the name `helikon.approval` still comes before the interrupt, for clients that read it. New clients use the interrupt.
 
 ### AG-UI outside AgentCore (`AgentCoreServer::agui_route`)
 
@@ -215,9 +298,9 @@ let app = Router::new()
 
 - `auth` takes an `AuthLayer` of `paigasus-helikon-runtime-axum`. `BearerAuth` of that crate is a ready layer for one bearer value. A refused credential gives `401` with the `WWW-Authenticate` value of the layer. With no layer, all requests are admitted.
 - `GET /healthz` gives `200` with no credential. `without_health_route` removes it. Two routers with `/healthz` in one app panic at start, so keep this route on only one of them.
-- When the client closes the connection, the server cancels the run.
+- When the client closes the connection, the server cancels the run. A resumed run first finishes the [answered calls](#tool-approvals-agentcoreserverbuilderagui_interrupts).
 
-The example `agui_server` is such a server, with one tool and an offline model. `examples/agui_client.mjs` runs it with the official AG-UI client:
+The example `agui_server` is such a server, with an offline model and a tool that needs an approval. `examples/agui_client.mjs` runs it with the official AG-UI client:
 
 ```bash
 AGENT_BEARER="$(openssl rand -hex 32)"; export AGENT_BEARER
@@ -328,22 +411,24 @@ runtime.addEndpoint('production', {
 
 ## Abrupt termination and session persistence
 
-AgentCore gives no documented `SIGTERM` contract — termination (idle timeout, max lifetime, or scale-down) can be abrupt. **In HTTP-protocol mode**, durable conversation state belongs in the configured `Session` backend (e.g. `paigasus-helikon-sessions-sqlite`/`-postgres`/`-redis` via a custom `SessionProvider`), never in container memory — the default `InMemorySessionProvider` loses everything on termination, same as any in-process cache. **In A2A-protocol mode**, the same applies twice over: conversation state belongs in the `Session` backend, and A2A *tasks* belong in a durable `TaskStore` (`AgentCoreServerBuilder::task_store`) if clients rely on `tasks/get`/`tasks/resubscribe` surviving a restart — the default `InMemoryTaskStore` loses every task with the microVM. **In AG-UI-protocol mode**, persistence is unavailable in v0: every request gets a fresh, unshared session (see that section above). **In MCP-protocol mode**, this guidance likewise does not apply: `AgentCoreServer::mcp_router`/`serve_mcp` always give the wrapped `McpAgentServer` a fresh, unshared in-memory session per call (mirroring `paigasus-helikon-mcp`'s own per-call-context design) and do not consult this server's configured session/context providers at all — MCP mode cannot use a persistent session backend in v0.
+AgentCore gives no documented `SIGTERM` contract — termination (idle timeout, max lifetime, or scale-down) can be abrupt. **In HTTP-protocol mode**, durable conversation state belongs in the configured `Session` backend (e.g. `paigasus-helikon-sessions-sqlite`/`-postgres`/`-redis` via a custom `SessionProvider`), never in container memory — the default `InMemorySessionProvider` loses everything on termination, same as any in-process cache. **In A2A-protocol mode**, the same applies twice over: conversation state belongs in the `Session` backend, and A2A *tasks* belong in a durable `TaskStore` (`AgentCoreServerBuilder::task_store`) if clients rely on `tasks/get`/`tasks/resubscribe` surviving a restart — the default `InMemoryTaskStore` loses every task with the microVM. **In AG-UI-protocol mode**, persistence is unavailable in v0: every request gets a fresh, unshared session (see that section above). The exception is an open tool approval: it belongs in a durable `InterruptStore`, because the in-memory one loses it with the microVM. **In MCP-protocol mode**, this guidance likewise does not apply: `AgentCoreServer::mcp_router`/`serve_mcp` always give the wrapped `McpAgentServer` a fresh, unshared in-memory session per call (mirroring `paigasus-helikon-mcp`'s own per-call-context design) and do not consult this server's configured session/context providers at all — MCP mode cannot use a persistent session backend in v0.
 
 ## Session keys carry no principal in this runtime
 
 This crate reuses `paigasus-helikon-runtime-axum`'s `SessionProvider` trait, whose
 `session` method now takes a `SessionKey<'_>` (principal + caller-supplied id)
 instead of a bare `Option<&str>` — see that crate's README for the full
-migration story. In *this* runtime the key's `principal` is always `None`:
-AgentCore exposes no `AuthLayer` seam, and each session already runs in its own
+migration story. In *this* runtime a `SessionProvider` always gets a key with the
+`principal` `None`: the AgentCore routes have no `AuthLayer` seam, and each session already runs in its own
 microVM instance, so the validated session id is the whole identity here. A
 custom `SessionProvider` supplied via `AgentCoreServerBuilder::session_provider`
 must not expect principal-based separation — including via
 `SessionKey::storage_key`, which reduces to a stable per-id key when the
 principal is absent. That is the intended behaviour, not an oversight; see the
 crate docs (§ "Session keys carry no principal in this runtime") for the full
-rationale.
+rationale. This is only about the `SessionProvider`. `agui_route` has an
+`AuthLayer`, does not use the `SessionProvider`, and binds tool approvals to the
+`Principal` of the request.
 
 ## Links
 

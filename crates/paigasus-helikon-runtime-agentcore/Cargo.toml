@@ -48,7 +48,7 @@ mcp               = ["dep:paigasus-helikon-mcp", "dep:rmcp", "dep:async-trait"]
 # AgentCore's A2A runtime type: JSON-RPC 2.0 on port 9000 with agent-card discovery.
 a2a               = ["dep:async-trait", "dep:uuid", "dep:jiff"]
 # AgentCore's AG-UI runtime type: SSE + WebSocket event streams on port 8080.
-ag-ui             = ["axum/ws", "dep:uuid"]
+ag-ui             = ["axum/ws", "dep:async-trait", "dep:jiff", "dep:uuid"]
 # The optional `GET /ws` endpoint on the HTTP-protocol contract.
 ws                = ["axum/ws"]
 # Pulls in the Anthropic provider for `examples/agent_http.rs` only; there is

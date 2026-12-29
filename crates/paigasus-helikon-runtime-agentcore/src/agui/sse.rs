@@ -26,6 +26,9 @@
 //!
 //! [`Runner::run_streamed`]: paigasus_helikon_core::Runner::run_streamed
 //!
+//! A run with `resume` is the exception: it gets the stored log of the interrupted run,
+//! and nothing from `messages`. See [`crate::agui::interrupt`].
+//!
 //! # Every run emits exactly one `RUN_STARTED`
 //!
 //! AG-UI's contract opens every run with `RUN_STARTED`, but nothing in
@@ -53,8 +56,12 @@
 //! always runs, with a [`CancellationToken`] drop-guard on the response so a departed
 //! client stops the run. Unlike A2A, the guard *does* apply here — AG-UI has no
 //! resubscribe, so nothing is waiting to reattach.
+//!
+//! A resumed run is different. Its approval is used up when the run starts, so a stop
+//! would lose a decision of a person, or cut the tool in the middle. The guard therefore
+//! stops such a run only after each decided call has its result.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::convert::Infallible;
 use std::sync::Arc;
 
@@ -65,16 +72,19 @@ use axum::{
         IntoResponse, Response, Sse,
     },
 };
-use futures_util::stream::{self, StreamExt as _};
-use paigasus_helikon_core::{AgentEvent, CancellationToken, Session};
-use paigasus_helikon_runtime_axum::{InMemorySessionProvider, SessionKey, SessionProvider as _};
+use futures_util::stream::{self, Stream, StreamExt as _};
+use paigasus_helikon_core::{AgentEvent, AgentInput, CancellationToken, Item, Session};
+use paigasus_helikon_runtime_axum::{
+    InMemorySessionProvider, Principal, ServerError, SessionKey, SessionProvider as _,
+};
 use serde_json::Value;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::DropGuard;
 use uuid::Uuid;
 
 use crate::{
     agui::{
+        interrupt::{AgUiInterrupts, Checked, Thread},
         map::EventMapper,
         types::{Refusal, Rules, RunRequest},
     },
@@ -119,15 +129,59 @@ pub(crate) async fn run<Ctx: Send + Sync + 'static>(
             .into_response();
         }
     };
-    let request = match RunRequest::parse(&bytes, rules) {
+    let request = match RunRequest::parse(&bytes, rules, state.interrupts.is_some()) {
         Ok(r) => r,
         Err(refusal) => return refusal.into_response(),
     };
 
     let thread_id = thread_id
-        .or(request.thread_id)
+        .or(request.thread_id.clone())
         .unwrap_or_else(|| Uuid::new_v4().to_string());
-    let run_id = request.run_id.unwrap_or_else(|| Uuid::new_v4().to_string());
+    let run_id = request
+        .run_id
+        .clone()
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+
+    let mut mapper = EventMapper::new(
+        thread_id.clone(),
+        run_id,
+        request.parent_run_id.clone(),
+        request.tool_call_ids.clone(),
+    );
+    let mut interrupts = state.interrupts.clone().map(|interrupts| {
+        let principal = parts.extensions.get::<Principal>().map(|p| p.0.as_str());
+        let thread = interrupts.thread(principal, &thread_id);
+        (interrupts, thread)
+    });
+    let checked = match &mut interrupts {
+        Some((interrupts, thread)) => interrupts.check(thread, &request.resume).await,
+        None => Ok(Checked::Run),
+    };
+    let resume = match checked {
+        Ok(Checked::Run) => match request.check_run() {
+            Ok(()) => None,
+            Err(refusal) => return refusal.into_response(),
+        },
+        Ok(Checked::Resume(resume)) => {
+            let calls = resume.run.interrupts();
+            if let Err(refusal) =
+                request.check_resume(calls.iter().map(|i| i.tool_call_id.as_str()))
+            {
+                return refusal.into_response();
+            }
+            Some(resume)
+        }
+        Ok(Checked::StillOpen(open)) => {
+            let mut frames = vec![mapper.run_started()];
+            frames.extend(mapper.interrupted(open));
+            return sse(stream::iter(frames));
+        }
+        Err(refusal) => return refusal.into_response(),
+    };
+    let mut agent_input = match &resume {
+        Some(_) => AgentInput::new(),
+        None => request.input,
+    };
 
     // Fresh, unshared session: see the module docs. `InMemorySessionProvider::session`
     // never actually errs when `key.id` is `None` (an anonymous request always gets a
@@ -143,27 +197,72 @@ pub(crate) async fn run<Ctx: Send + Sync + 'static>(
         Err(e) => return e.into_response(),
     };
 
+    if let Some(resume) = &resume {
+        if let Err(e) = session.append(resume.run.events()).await {
+            return ServerError::Internal(e.to_string()).into_response();
+        }
+    }
+
     let cancel = CancellationToken::new();
     // Retained for the response stream's drop-guard; see the module docs.
     let cancel_for_run = cancel.clone();
-    let ctx = match state.context.build(&parts, session, cancel).await {
+    let ctx = match state
+        .context
+        .build(&parts, Arc::clone(&session), cancel)
+        .await
+    {
         Ok(c) => c,
         // The status and the public text are those of `ServerError`, so an internal
         // detail goes to the log and not to the client.
         Err(e) => return e.into_response(),
     };
-    let ctx = crate::invoke::restrict_unsupported_run_features(ctx);
+    let ctx = if interrupts.is_some() {
+        // The flag is off for this call only, so that it logs no wrong warning. The
+        // session must be the one that this handler reads after the run.
+        let ctx =
+            crate::invoke::restrict_unsupported_run_features(ctx.with_deferred_tool_calls(false));
+        AgUiInterrupts::enable(ctx).with_session(Arc::clone(&session))
+    } else {
+        crate::invoke::restrict_unsupported_run_features(ctx)
+    };
 
-    let agent_input = request.input;
+    // The approved and denied calls that still have no result.
+    let mut undecided = HashSet::new();
+    // A disconnect stops a normal run at once. A resumed run first finishes the calls that
+    // the person decided: the approval is used up, so a stop would lose it.
+    let mut gone = cancel_for_run.clone();
+    if let (Some(resume), Some((_, thread))) = (&resume, &mut interrupts) {
+        thread.set_answered(&resume.run);
+        mapper.resume(&resume.run);
+        gone = CancellationToken::new();
+        undecided.extend(resume.run.interrupts().iter().map(|i| i.call_id.clone()));
+        for (id, resolution) in &resume.resolutions {
+            agent_input = agent_input.with_resolution(id, resolution.clone());
+        }
+    }
+    let disconnect = gone.clone().drop_guard();
+
     let (tx, rx) = mpsc::channel::<AgentEvent>(64);
+    let (start_tx, start_rx) = oneshot::channel::<Result<(), Refusal>>();
     let runner = Arc::clone(&state.runner);
     let agent = Arc::clone(&state.agent);
     let run_config = state.run_config.clone();
+    let claim = interrupts.clone().zip(resume);
 
     // Detached driver: its lifetime is independent of the response body's, so the
     // runner's finalize step always runs even if the client disconnects — mirroring
-    // `crate::invoke::run_sse` exactly.
+    // `crate::invoke::run_sse` exactly. The claim is in the same task, so that a
+    // disconnect cannot come between the claim and the run.
     tokio::spawn(async move {
+        if let Some(((interrupts, thread), resume)) = claim {
+            // The last step that can refuse the request. After it, no other request can
+            // run these calls.
+            if let Err(refusal) = interrupts.claim(&thread, &resume).await {
+                let _ = start_tx.send(Err(refusal));
+                return;
+            }
+        }
+        let _ = start_tx.send(Ok(()));
         let mut events = match runner
             .run_streamed(agent.as_ref(), ctx, agent_input, run_config)
             .await
@@ -174,37 +273,63 @@ pub(crate) async fn run<Ctx: Send + Sync + 'static>(
             }])
             .boxed(),
         };
-        while let Some(ev) = events.next().await {
+        loop {
+            let ev = tokio::select! {
+                // In this order, so that a run with no reader does not start one more
+                // model call.
+                biased;
+                () = gone.cancelled(),
+                    if undecided.is_empty() && !cancel_for_run.is_cancelled() =>
+                {
+                    cancel_for_run.cancel();
+                    continue;
+                }
+                ev = events.next() => ev,
+            };
+            let Some(ev) = ev else { break };
+            if let AgentEvent::ToolOutputItem {
+                item: Item::ToolResult { call_id, .. },
+            } = &ev
+            {
+                undecided.remove(call_id);
+            }
             // Ignore send failures: a closed channel means the client disconnected,
             // but the driver must keep draining to the runner stream's terminal
             // regardless so finalize/persistence still runs.
             let _ = tx.send(ev).await;
         }
     });
+    match start_rx.await {
+        Ok(Ok(())) => {}
+        Ok(Err(refusal)) => return refusal.into_response(),
+        // The store panicked. The run did not start.
+        Err(_) => {
+            return ServerError::Internal("the interrupt store panicked".to_owned()).into_response()
+        }
+    }
 
-    let mapper = EventMapper::new(
-        thread_id,
-        run_id,
-        request.parent_run_id,
-        request.tool_call_ids,
-    );
     // The transport-level `RUN_STARTED` (see the module docs); queued ahead of anything
     // the agent's own stream produces.
     let start_frame = mapper.run_started();
 
-    let frames = stream::unfold(
+    sse(stream::unfold(
         FrameGen {
             rx,
             mapper,
             pending: VecDeque::from([start_frame]),
             finished: false,
-            disconnect: cancel_for_run.drop_guard(),
+            interrupts: interrupts.map(|(interrupts, thread)| (interrupts, thread, session)),
+            disconnect,
         },
         next_frame,
-    )
-    .map(|value| Ok::<Event, Infallible>(Event::default().data(value.to_string())));
+    ))
+}
 
-    Sse::new(frames)
+/// Send each frame as one SSE event.
+fn sse(frames: impl Stream<Item = Value> + Send + 'static) -> Response {
+    let events =
+        frames.map(|value| Ok::<Event, Infallible>(Event::default().data(value.to_string())));
+    Sse::new(events)
         .keep_alive(KeepAlive::default())
         .into_response()
 }
@@ -227,6 +352,9 @@ struct FrameGen {
     /// `close_all`) forever once `pending` drained empty, since `close_all` on an
     /// already-fully-closed mapper is a legal, silent no-op rather than an error.
     finished: bool,
+    /// Where a run that waits for an approval goes: the store, its thread, and the session
+    /// that the runner writes. `None` when interrupts are off.
+    interrupts: Option<(AgUiInterrupts, Thread, Arc<dyn Session>)>,
     /// Held only for its `Drop` side effect: firing [`CancellationToken::cancel`] when
     /// this state — and with it, the SSE response — is dropped (a client disconnect).
     /// Never read directly.
@@ -247,6 +375,19 @@ async fn next_frame(mut state: FrameGen) -> Option<(Value, FrameGen)> {
         }
         match state.rx.recv().await {
             Some(ev) => {
+                // Here and not in the driver: if the client is gone, nobody knows the
+                // interrupt, and a stored one would block the thread.
+                if let (
+                    AgentEvent::RunDeferred { calls, .. },
+                    Some((interrupts, thread, session)),
+                ) = (&ev, &state.interrupts)
+                {
+                    let frames = interrupts
+                        .save(thread, session.as_ref(), calls, &mut state.mapper)
+                        .await;
+                    state.pending.extend(frames);
+                    continue;
+                }
                 // The transport already emitted its own `RUN_STARTED` up front (see the
                 // module docs) — never forward the agent's own copy, or a well-behaved
                 // agent that follows the `AgentEvent::RunStarted` convention would

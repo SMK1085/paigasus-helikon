@@ -33,6 +33,19 @@ The example `agui_server` of that crate is a complete server. It reads the same 
 
 Only one router in an app can have `GET /healthz`: axum panics at start if two routers that you merge have it. To merge a second AG-UI router, call `.without_health_route()` on it.
 
+## Tool approvals
+
+The AG-UI server can stop a run and wait for an approval; see [Runtimes](./runtimes.md). Behind the gateway, all requests come from one caller, so the agent cannot check who approves:
+
+- Each caller that knows the thread id and the interrupt id can approve the call.
+- A client that lost the end of the run cannot get the interrupt id again. It gets `409` with the code `PENDING_INTERRUPTS`, until the interrupt expires or the client uses a new thread.
+- One client can fill the in-memory store and so remove the open interrupts of all others. Their tools do not run. Limit the requests of each client in front of the agent.
+- The event `TOOL_CALL_ARGS` has the raw arguments, also when `metadata` has `"helikon:redacted": true`. Think of this before you log the stream.
+
+Do not write an `AuthLayer` that sets one common `Principal` for all requests of the gateway. A second person then needs only the thread id to get the interrupt id and to approve.
+
+Decide in the gateway who can call the agent, and use approvals only if each of these callers can approve.
+
 ## Make the bearer value
 
 Use a long random value, and use a different value for each agent:

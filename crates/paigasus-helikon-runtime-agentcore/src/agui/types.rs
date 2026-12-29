@@ -14,13 +14,20 @@
 //! | `messages` | The conversation. Necessary |
 //! | `context` | Reaches the model as a user message, after the leading system messages |
 //! | `tools`, `state`, `forwardedProps` | A value is ignored with a warning in the log |
-//! | `resume` | An empty value is accepted. A value is refused |
+//! | `resume` | Answers the open interrupts of the thread, see [`crate::agui::interrupt`]. Refused on `/ws` and when interrupts are off |
 //! | An unknown field | Ignored with a warning in the log, as AG-UI 1.0 demands |
+//!
+//! A run with `resume` continues the stored conversation. The server checks the form of
+//! `messages`, and uses neither `messages` nor `context`. A new user message after the
+//! interrupt is refused, so that it does not get lost.
 //!
 //! `context` is client data, so it does not become a system message. A gateway that
 //! refuses system messages of a client can thus pass `context`.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+};
 
 use axum::{
     http::StatusCode,
@@ -28,10 +35,11 @@ use axum::{
     Json,
 };
 use paigasus_helikon_core::{AgentInput, ContentPart, Item, MediaSource};
-use serde::Deserialize;
-use serde_json::{Map, Value};
-
-use crate::error::ErrorBody;
+use serde::{
+    de::{IgnoredAny, MapAccess, Visitor},
+    Deserialize, Deserializer,
+};
+use serde_json::{json, Map, Value};
 
 /// The AG-UI protocol version that this server speaks.
 pub(crate) const PROTOCOL_VERSION: &str = "1.0";
@@ -58,14 +66,30 @@ pub(crate) struct Refusal {
     pub(crate) status: StatusCode,
     /// What is wrong, for the developer of the client.
     pub(crate) message: String,
+    /// The class of the error, for the program of the client. Only for interrupts.
+    pub(crate) code: Option<&'static str>,
 }
 
 impl Refusal {
+    /// An error about an interrupt.
+    pub(crate) fn with_code(
+        status: StatusCode,
+        code: &'static str,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            status,
+            message: message.into(),
+            code: Some(code),
+        }
+    }
+
     /// The body does not follow the schema.
     pub(crate) fn malformed(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
             message: message.into(),
+            code: None,
         }
     }
 
@@ -74,15 +98,23 @@ impl Refusal {
         Self {
             status: StatusCode::UNPROCESSABLE_ENTITY,
             message: message.into(),
+            code: None,
         }
+    }
+}
+
+impl Refusal {
+    fn no_conversation() -> Self {
+        Self::unsupported("`messages` holds no message that the agent can answer")
     }
 }
 
 impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
-        let body = ErrorBody {
-            error: self.message,
-        };
+        let mut body = json!({"error": self.message});
+        if let Some(code) = self.code {
+            body["code"] = code.into();
+        }
         (self.status, Json(body)).into_response()
     }
 }
@@ -114,10 +146,86 @@ pub(crate) struct RunAgentInput {
     #[serde(default)]
     forwarded_props: Option<Value>,
     #[serde(default)]
-    resume: Option<Vec<Value>>,
+    resume: Option<Vec<ResumeEntry>>,
     /// Fields that AG-UI 1.0 does not define.
     #[serde(flatten)]
     unknown: Map<String, Value>,
+}
+
+/// One entry of `RunAgentInput.resume`: the answer for one interrupt.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ResumeEntry {
+    pub(crate) interrupt_id: String,
+    pub(crate) status: ResumeStatus,
+    #[serde(default)]
+    pub(crate) payload: Option<Payload>,
+}
+
+/// The payload of an answer.
+///
+/// It is not a [`Value`], because a map keeps only the last of two equal keys. A proxy
+/// that reads the first one would then see a different decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Payload {
+    /// Exactly `{"approved": true}` or `{"approved": false}`.
+    Approved(bool),
+    /// All other values. They are no answer.
+    Other,
+}
+
+impl<'de> Deserialize<'de> for Payload {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        /// The entries of an object in their order, with equal keys. Not a map.
+        struct Entries(Vec<(String, Value)>);
+
+        impl<'de> Visitor<'de> for Entries {
+            type Value = Entries;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<Entries, A::Error> {
+                while let Some(entry) = map.next_entry()? {
+                    self.0.push(entry);
+                }
+                Ok(self)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Entries {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                deserializer.deserialize_map(Entries(Vec::new()))
+            }
+        }
+
+        /// `untagged` keeps the entries as they are on the wire until a variant fits.
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Wire {
+            Object(Entries),
+            Other(IgnoredAny),
+        }
+
+        Ok(match Wire::deserialize(deserializer)? {
+            Wire::Object(Entries(entries)) => match &entries[..] {
+                [(key, Value::Bool(approved))] if key == "approved" => Payload::Approved(*approved),
+                _ => Payload::Other,
+            },
+            Wire::Other(_) => Payload::Other,
+        })
+    }
+}
+
+/// Whether the person answered an interrupt or left it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ResumeStatus {
+    /// The payload has the decision.
+    Resolved,
+    /// A denial, whatever the payload says.
+    Cancelled,
 }
 
 /// One entry of `RunAgentInput.context`.
@@ -175,16 +283,103 @@ pub(crate) struct RunRequest {
     /// Each tool call id of the history. An event of the new run must not use one of
     /// them for a different call.
     pub(crate) tool_call_ids: HashSet<String>,
-    /// The conversation for the agent.
+    /// The conversation for the agent. A resumed run does not use it.
     pub(crate) input: AgentInput,
+    /// Whether `input` has something to answer. It can be `false` only with a `resume`.
+    has_conversation: bool,
+    /// The answers for the open interrupts of the thread.
+    pub(crate) resume: Vec<ResumeEntry>,
+    /// What the body says about the end of the conversation.
+    history: History,
+}
+
+/// The facts about `messages` that show a new user message next to a `resume`.
+#[derive(Debug, Default)]
+struct History {
+    /// The last message of the conversation is a user message.
+    ends_with_user: bool,
+    /// The tool calls with a user message after them.
+    calls_before_user: HashSet<String>,
+    /// There is a user message.
+    has_user: bool,
+    /// `context` has entries.
+    has_context: bool,
+}
+
+impl History {
+    fn of(messages: &[AgUiMessage], context: Option<&[ContextEntry]>) -> Self {
+        let mut history = Self {
+            has_context: context.is_some_and(|c| !c.is_empty()),
+            ..Self::default()
+        };
+        let mut calls = HashSet::new();
+        for message in messages {
+            match message.role.as_str() {
+                "user" => {
+                    history.has_user = true;
+                    history.ends_with_user = true;
+                    history.calls_before_user.clone_from(&calls);
+                }
+                "assistant" | "tool" => {
+                    history.ends_with_user = false;
+                    let ids = message.tool_calls.iter().flatten().map(|c| c.id.clone());
+                    calls.extend(ids);
+                }
+                // The other roles do not answer a user message.
+                _ => {}
+            }
+        }
+        history
+    }
 }
 
 impl RunRequest {
-    /// Parse and check a request body.
-    pub(crate) fn parse(body: &[u8], rules: Rules) -> Result<Self, Refusal> {
+    /// Parse and check a request body. `interrupts` says if the route can resume a run.
+    pub(crate) fn parse(body: &[u8], rules: Rules, interrupts: bool) -> Result<Self, Refusal> {
         let input: RunAgentInput = serde_json::from_slice(body)
             .map_err(|e| Refusal::malformed(format!("invalid RunAgentInput body: {e}")))?;
-        input.into_request(rules)
+        input.into_request(rules, interrupts)
+    }
+
+    /// Check a request whose `resume` answers nothing: it starts a normal run.
+    pub(crate) fn check_run(&self) -> Result<(), Refusal> {
+        if self.has_conversation {
+            Ok(())
+        } else {
+            Err(Refusal::no_conversation())
+        }
+    }
+
+    /// Check the rest of a request that continues the calls `interrupted`.
+    ///
+    /// The run uses the stored conversation. A new user message would disappear, so the
+    /// request is refused: nothing ran, and the client can send the message later.
+    pub(crate) fn check_resume<'a>(
+        &self,
+        interrupted: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), Refusal> {
+        let history = &self.history;
+        let mut known = false;
+        let mut new_message = history.ends_with_user;
+        for id in interrupted {
+            known |= self.tool_call_ids.contains(id);
+            new_message |= history.calls_before_user.contains(id);
+        }
+        if new_message {
+            return Err(Refusal::unsupported(
+                "a request with `resume` cannot have a new user message: send the message \
+                 after the resumed run",
+            ));
+        }
+        if history.has_context || (history.has_user && !known) {
+            tracing::warn!(
+                target: "paigasus::runtime_agentcore::agui",
+                has_context = history.has_context,
+                "a resumed run uses the stored conversation; `messages` and `context` of the \
+                 request are ignored"
+            );
+        }
+        Ok(())
     }
 }
 
@@ -193,7 +388,7 @@ impl RunAgentInput {
     ///
     /// AG-UI mode is stateless per request (the client owns thread state), so *every*
     /// message becomes part of the input rather than only the newest turn.
-    fn into_request(self, rules: Rules) -> Result<RunRequest, Refusal> {
+    fn into_request(self, rules: Rules, interrupts: bool) -> Result<RunRequest, Refusal> {
         if rules == Rules::Protocol {
             for (name, value) in [("threadId", &self.thread_id), ("runId", &self.run_id)] {
                 if value.is_none() {
@@ -205,11 +400,13 @@ impl RunAgentInput {
             .messages
             .ok_or_else(|| Refusal::malformed("`messages` is missing"))?;
 
-        if self.resume.is_some_and(|r| !r.is_empty()) {
+        let resume = self.resume.unwrap_or_default();
+        if !resume.is_empty() && !interrupts {
             return Err(Refusal::unsupported(
                 "`resume` is not supported: this agent has no interrupts",
             ));
         }
+        let history = History::of(&messages, self.context.as_deref());
         // Normal clients fill these fields, so a value must not stop the run.
         for (field, value) in [
             ("tools", self.tools.map(Value::Array)),
@@ -246,10 +443,9 @@ impl RunAgentInput {
         let (mut items, tool_call_ids) = convert_messages(messages, rules)?;
         // Without this check the result depends on the model: one vendor refuses a
         // request with no conversation, and a different one runs it.
-        if !items.iter().any(is_conversation) {
-            return Err(Refusal::unsupported(
-                "`messages` holds no message that the agent can answer",
-            ));
+        let has_conversation = items.iter().any(is_conversation);
+        if !has_conversation && resume.is_empty() {
+            return Err(Refusal::no_conversation());
         }
         let context: Vec<ContentPart> = self
             .context
@@ -279,6 +475,9 @@ impl RunAgentInput {
             parent_run_id: self.parent_run_id,
             tool_call_ids,
             input,
+            has_conversation,
+            resume,
+            history,
         })
     }
 }
@@ -570,6 +769,7 @@ fn warn_skipped(at: &str, what: &str) {
 /// Frames are `serde_json::Value` because they flow straight into the frame budget,
 /// which works on `Value`; a typed enum would be converted right back.
 pub(crate) mod event {
+    use paigasus_helikon_core::PendingToolCall;
     use paigasus_helikon_runtime_axum::ServerError;
     use serde_json::{json, Value};
 
@@ -605,6 +805,53 @@ pub(crate) mod event {
             "runId": run_id,
             "outcome": {"type": "cancelled"},
         })
+    }
+
+    /// `RUN_FINISHED` of a run that waits for approvals.
+    pub(crate) fn run_interrupted(thread_id: &str, run_id: &str, interrupts: Vec<Value>) -> Value {
+        let mut frame = run_finished(thread_id, run_id);
+        frame["outcome"] = json!({"type": "interrupt", "interrupts": interrupts});
+        frame
+    }
+
+    /// One entry of `outcome.interrupts`, in the form of the Strands adapter 1.2.0.
+    ///
+    /// `ag-ui:tool-execution` tells the client that the server runs the tool, so the
+    /// client must not make a tool result from the decision.
+    ///
+    /// `redacted` says that `call` does not show the real arguments or the real prompt.
+    pub(crate) fn tool_approval(
+        call: &PendingToolCall,
+        tool_call_id: &str,
+        redacted: bool,
+        expires_at: &str,
+    ) -> Value {
+        let tool = call.tool();
+        let message = match call.prompt().trim() {
+            "" => format!("Approve call to {tool}?"),
+            _ => call.prompt().to_owned(),
+        };
+        let mut interrupt = json!({
+            "id": call.deferral_id(),
+            "reason": "tool_call",
+            "message": message,
+            "toolCallId": tool_call_id,
+            "responseSchema": {
+                "type": "object",
+                "properties": {"approved": {"type": "boolean"}},
+                "required": ["approved"],
+            },
+            "expiresAt": expires_at,
+            "metadata": {
+                "tool_name": tool,
+                "tool_input": call.args(),
+                "ag-ui:tool-execution": "server",
+            },
+        });
+        if redacted {
+            interrupt["metadata"]["helikon:redacted"] = true.into();
+        }
+        interrupt
     }
 
     /// `RUN_ERROR`.
@@ -750,7 +997,7 @@ mod tests {
     use serde_json::json;
 
     fn parse(rules: Rules, body: Value) -> Result<RunRequest, Refusal> {
-        RunRequest::parse(body.to_string().as_bytes(), rules)
+        RunRequest::parse(body.to_string().as_bytes(), rules, false)
     }
 
     /// A valid 1.0 body with one more field.
@@ -858,7 +1105,7 @@ mod tests {
     #[test]
     fn the_body_of_copilotkit_runs() {
         let body = br#"{"threadId":"t-1","runId":"00000000-0000-4000-8000-000000000001","protocolVersion":"1.0","state":{},"messages":[{"id":"00000000-0000-4000-8000-000000000002","role":"user","content":"What is 2 + 3?"}],"tools":[],"context":[],"forwardedProps":{"__copilotkitRequestId":"00000000-0000-4000-8000-000000000003"}}"#;
-        let request = RunRequest::parse(body, Rules::Protocol).unwrap();
+        let request = RunRequest::parse(body, Rules::Protocol, false).unwrap();
         assert_eq!(request.input.messages.len(), 1);
     }
 
@@ -967,7 +1214,7 @@ mod tests {
     #[test]
     fn a_repeated_field_is_malformed() {
         let body = br#"{"threadId":"a","threadId":"b","runId":"r","messages":[]}"#;
-        let refusal = RunRequest::parse(body, Rules::Protocol).unwrap_err();
+        let refusal = RunRequest::parse(body, Rules::Protocol, false).unwrap_err();
         assert!(refusal.message.contains("duplicate field"), "{refusal:?}");
     }
 
