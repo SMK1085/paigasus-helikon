@@ -44,11 +44,61 @@ use paigasus_helikon_core::{
     RunResultStreaming, Runner, Session, SessionEvent, SessionRecorder,
 };
 use temporalio_client::{
-    Client, WorkflowCancelOptions, WorkflowGetResultOptions, WorkflowStartOptions,
+    Client, QueryRejectCondition, RetryOptions, RpcOptions, WorkflowCancelOptions,
+    WorkflowGetResultOptions, WorkflowHandle, WorkflowQueryOptions, WorkflowStartOptions,
 };
+use temporalio_common::HasWorkflowDefinition;
 
 use crate::error::outcome_to_run_result;
-use crate::payloads::{DriverConfig, DurableRunOutcome, WorkflowInput};
+use crate::live::{await_run, classify, QueryFailure, WorkflowRun};
+use crate::payloads::{
+    DriverConfig, DurableRunOutcome, LiveEventsPage, LiveEventsQuery, WorkflowInput,
+};
+use crate::workflow::DurableAgentWorkflow;
+
+/// The timeout of one `live_events` query RPC.
+const LIVE_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The workflow handle of one started run.
+struct SdkRun {
+    handle: WorkflowHandle<Client, <DurableAgentWorkflow as HasWorkflowDefinition>::Run>,
+}
+
+#[async_trait]
+impl WorkflowRun for SdkRun {
+    async fn result(&self) -> Result<DurableRunOutcome, RunError> {
+        self.handle
+            .get_result(WorkflowGetResultOptions::default())
+            .await
+            .map_err(|e| RunError::Other(anyhow::anyhow!("temporal workflow failed: {e}")))
+    }
+
+    async fn cancel(&self) -> Result<(), String> {
+        self.handle
+            .cancel(WorkflowCancelOptions::default())
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn live_events(&self, offset: u64) -> Result<LiveEventsPage, QueryFailure> {
+        let rpc_options = RpcOptions::builder()
+            .timeout(LIVE_QUERY_TIMEOUT)
+            .retry_options(RetryOptions::no_retries())
+            .build();
+        let options = WorkflowQueryOptions::builder()
+            .reject_condition(QueryRejectCondition::NotOpen)
+            .rpc_options(rpc_options)
+            .build();
+        self.handle
+            .query(
+                DurableAgentWorkflow::live_events,
+                LiveEventsQuery { offset },
+                options,
+            )
+            .await
+            .map_err(|e| classify(&e))
+    }
+}
 
 /// Configuration for a [`TemporalRunner`].
 ///
@@ -124,16 +174,25 @@ impl TemporalRunner {
         Self { client, config }
     }
 
-    /// Run the durable workflow to completion, racing the client's cancel
-    /// token against the awaited result: a fired token requests cooperative
-    /// workflow cancellation, after which the workflow still returns a total
-    /// (`Cancelled`) outcome.
+    /// Run the durable workflow to completion. A fired cancel token requests
+    /// cooperative workflow cancellation, after which the workflow still
+    /// returns a total (`Cancelled`) outcome.
     async fn run_workflow(
         &self,
         input: WorkflowInput,
         timeout: Option<Duration>,
         cancel: CancellationToken,
     ) -> Result<DurableRunOutcome, RunError> {
+        let run = self.start(input, timeout).await?;
+        await_run(&run, &cancel, None).await
+    }
+
+    /// Start the durable workflow of one run.
+    async fn start(
+        &self,
+        input: WorkflowInput,
+        timeout: Option<Duration>,
+    ) -> Result<SdkRun, RunError> {
         // Workflow id is minted client-side (never inside the workflow, which
         // must stay deterministic).
         let workflow_id = self
@@ -150,33 +209,12 @@ impl TemporalRunner {
 
         let handle = self
             .client
-            .start_workflow(
-                crate::workflow::DurableAgentWorkflow::run,
-                input,
-                start_opts,
-            )
+            .start_workflow(DurableAgentWorkflow::run, input, start_opts)
             .await
             .map_err(|e| {
                 RunError::Other(anyhow::anyhow!("failed to start temporal workflow: {e}"))
             })?;
-
-        let get_result = handle.get_result(WorkflowGetResultOptions::default());
-        tokio::pin!(get_result);
-        let mut requested_cancel = false;
-        let outcome = loop {
-            tokio::select! {
-                result = &mut get_result => break result,
-                // Once the run's cancel token fires, request cooperative
-                // workflow cancellation once, then keep awaiting the (now
-                // `Cancelled`) total outcome.
-                () = cancel.cancelled(), if !requested_cancel => {
-                    requested_cancel = true;
-                    let _ = handle.cancel(WorkflowCancelOptions::default()).await;
-                }
-            }
-        };
-
-        outcome.map_err(|e| RunError::Other(anyhow::anyhow!("temporal workflow failed: {e}")))
+        Ok(SdkRun { handle })
     }
 
     /// Shared run path for both [`Runner::run`] and [`Runner::run_streamed`].

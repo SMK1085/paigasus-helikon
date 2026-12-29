@@ -542,6 +542,8 @@ mod activity_input;
 pub mod driver;
 /// Error types for the Temporal-backed durable runtime.
 pub mod error;
+/// The client-side wait for a run: result, cancel request and live polls.
+mod live;
 /// Wire-format payload types exchanged between the Temporal workflow and its
 /// activities.
 pub mod payloads;
