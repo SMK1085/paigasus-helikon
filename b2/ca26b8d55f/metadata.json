@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "b2ca26b8d55f",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-981-openai-chat-backend-sends-no",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-29-sma-981-openai-reasoning-effort-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/b2/ca26b8d55f/0/metadata.json",
+      "transcript": "/b2/ca26b8d55f/0/full.jsonl",
+      "compact_transcript": "/b2/ca26b8d55f/0/transcript.jsonl",
+      "content_hash": "/b2/ca26b8d55f/0/content_hash.txt",
+      "prompt": "/b2/ca26b8d55f/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 28758,
+    "cache_read_tokens": 1068500,
+    "output_tokens": 7649,
+    "api_call_count": 6,
+    "subagent_tokens": {
+      "input_tokens": 30,
+      "cache_creation_tokens": 450124,
+      "cache_read_tokens": 2278747,
+      "output_tokens": 34298,
+      "api_call_count": 15
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 20,
+    "layers": {
+      "betterleaks": 5,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 3,
+      "credentialed_uri": 5,
+      "entropy": 12,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
