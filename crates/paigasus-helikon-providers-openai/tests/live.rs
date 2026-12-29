@@ -15,7 +15,7 @@ use paigasus_helikon_core::{
     Model, ModelEvent, ModelRequest, ModelSettings, ResponseFormat, RunConfig, RunContext, Runner,
     Session, Tool, ToolChoice, ToolContext, ToolDef, ToolError, ToolOutput,
 };
-use paigasus_helikon_providers_openai::{OpenAiModel, OpenAiModelBuilder};
+use paigasus_helikon_providers_openai::{OpenAiModel, OpenAiModelBuilder, ReasoningEffort};
 use paigasus_helikon_runtime_tokio::TokioRunner;
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
@@ -349,6 +349,93 @@ async fn agent_with_output_type_finalizes() {
             if let Some(p) = problem {
                 failures.push(format!("{backend} wants_tool={wants_tool}: {p}"));
             }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// SMA-981: a chat tool loop with a reasoning effort. `gpt-6-luna` and
+/// `gpt-6-sol` accept function tools on Chat Completions only with the effort
+/// `none`. The case `gpt-5.6-terra` with no effort is a probe: we do not know
+/// its result, so it only prints.
+#[tokio::test]
+#[ignore]
+async fn chat_tool_loop_with_reasoning_effort() {
+    if !key_set() {
+        return;
+    }
+    // (model, effort, a problem fails the test)
+    let cases = [
+        ("gpt-6-luna", Some(ReasoningEffort::None), true),
+        ("gpt-6-sol", Some(ReasoningEffort::None), true),
+        ("gpt-5.6-terra", Some(ReasoningEffort::None), true),
+        ("gpt-5.6-terra", None, false),
+    ];
+    let mut failures: Vec<String> = Vec::new();
+    for (model_id, effort, required) in cases {
+        let (label, builder) = match effort {
+            Some(effort) => (
+                format!("{effort:?}").to_lowercase(),
+                OpenAiModel::chat(model_id).reasoning_effort(effort),
+            ),
+            None => ("not set".to_owned(), OpenAiModel::chat(model_id)),
+        };
+        let agent = LlmAgent::builder::<()>()
+            .name("balance")
+            .model(builder.build().unwrap())
+            .instructions("You answer questions about a bank account.")
+            .tool(BalanceTool {
+                schema: serde_json::json!({"type": "object", "properties": {}}),
+            })
+            .build();
+        let run = agent
+            .run(
+                RunContext::ephemeral(()),
+                AgentInput::from_user_text("What is my checking account balance?"),
+            )
+            .await;
+        let problem = match run {
+            Err(e) => Some(format!("run did not start: {e}")),
+            Ok(stream) => {
+                let events: Vec<AgentEvent> = stream.collect().await;
+                let mut run_error: Option<String> = None;
+                let mut tool_results = 0;
+                let mut last = String::new();
+                for ev in &events {
+                    match ev {
+                        AgentEvent::RunFailed { error } => run_error = Some(error.clone()),
+                        AgentEvent::ToolOutputItem { .. } => tool_results += 1,
+                        AgentEvent::MessageOutput {
+                            item: Item::AssistantMessage { content, .. },
+                        } => {
+                            last = content
+                                .iter()
+                                .filter_map(|p| match p {
+                                    ContentPart::Text { text } => Some(text.as_str()),
+                                    _ => None,
+                                })
+                                .collect();
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(error) = run_error {
+                    Some(format!("run failed: {error}"))
+                } else if tool_results == 0 {
+                    Some(format!("no tool result, text={last:?}"))
+                } else if !last.replace(',', "").contains("1234.56") {
+                    Some(format!("text does not contain 1234.56: {last:?}"))
+                } else {
+                    None
+                }
+            }
+        };
+        println!(
+            "[live] SMA-981 {model_id} effort={label}: {}",
+            problem.as_deref().unwrap_or("ok")
+        );
+        if let Some(p) = problem.filter(|_| required) {
+            failures.push(format!("{model_id} effort={label}: {p}"));
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
