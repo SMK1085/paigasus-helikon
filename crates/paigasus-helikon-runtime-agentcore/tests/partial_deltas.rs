@@ -328,6 +328,15 @@ struct A2aRun {
     state: String,
 }
 
+/// The text of an artifact that must have exactly one part.
+fn only_text(artifact: &Value) -> &str {
+    let parts = artifact["parts"]
+        .as_array()
+        .expect("the artifact has parts");
+    assert_eq!(parts.len(), 1, "{artifact}");
+    parts[0]["text"].as_str().expect("the part is a text")
+}
+
 async fn a2a(server: &AgentCoreServer<()>) -> A2aRun {
     let body = post(
         server.a2a_router(),
@@ -346,7 +355,7 @@ async fn a2a(server: &AgentCoreServer<()>) -> A2aRun {
     let streamed = frames
         .iter()
         .filter(|frame| frame["kind"] == "artifact-update")
-        .map(|frame| frame["artifact"]["parts"][0]["text"].as_str().unwrap())
+        .map(|frame| only_text(&frame["artifact"]))
         .collect();
     let last = frames.last().expect("the stream has frames");
     assert_eq!(last["final"], true, "body: {body}");
@@ -358,12 +367,13 @@ async fn a2a(server: &AgentCoreServer<()>) -> A2aRun {
     )
     .await;
     let task: Value = serde_json::from_str(&task).unwrap();
+    let artifacts = task["result"]["artifacts"]
+        .as_array()
+        .expect("stored artifacts");
+    assert_eq!(artifacts.len(), 1, "{task}");
     A2aRun {
         streamed,
-        stored: task["result"]["artifacts"][0]["parts"][0]["text"]
-            .as_str()
-            .expect("a stored artifact")
-            .to_owned(),
+        stored: only_text(&artifacts[0]).to_owned(),
         state: last["status"]["state"].as_str().unwrap().to_owned(),
     }
 }
@@ -376,14 +386,24 @@ struct Call {
     result: Option<String>,
 }
 
+/// The message or the call that is open.
+#[derive(Debug, PartialEq)]
+enum Span {
+    Message(String),
+    Call(String),
+}
+
 /// The state that an AG-UI client builds from the frames. A second start of an id
-/// continues the message or the call that has this id.
+/// continues the message or the call that has this id. It panics for content outside
+/// its span, and for a span that starts before the end of another one.
 #[derive(Debug, Default)]
 struct Client {
     /// The id and the text of each message, in the order of the first start.
     messages: Vec<(String, String)>,
     /// The tool calls, in the order of the first start.
     calls: Vec<Call>,
+    /// The span that is open. AG-UI permits one at a time.
+    open: Option<Span>,
     /// The type of the last frame.
     last: String,
 }
@@ -403,18 +423,34 @@ impl Client {
             .unwrap_or_else(|| panic!("no call {id}"))
     }
 
+    fn start(&mut self, span: Span) {
+        assert_eq!(self.open, None, "{span:?} starts in an open span");
+        self.open = Some(span);
+    }
+
+    fn end(&mut self, span: Span) {
+        assert_eq!(self.open, Some(span), "the end of a span that is not open");
+        self.open = None;
+    }
+
+    fn check_open(&self, span: Span) {
+        assert_eq!(self.open, Some(span), "content outside its span");
+    }
+
     fn apply(&mut self, frame: &Value) {
         let field = |name: &str| frame[name].as_str().unwrap_or_default().to_owned();
         self.last = field("type");
         match self.last.as_str() {
             "TEXT_MESSAGE_START" => {
                 let id = field("messageId");
+                self.start(Span::Message(id.clone()));
                 if !self.messages.iter().any(|(known, _)| *known == id) {
                     self.messages.push((id, String::new()));
                 }
             }
             "TEXT_MESSAGE_CONTENT" => {
                 let id = field("messageId");
+                self.check_open(Span::Message(id.clone()));
                 let (_, text) = self
                     .messages
                     .iter_mut()
@@ -422,8 +458,10 @@ impl Client {
                     .unwrap_or_else(|| panic!("content before the start of {id}"));
                 text.push_str(&field("delta"));
             }
+            "TEXT_MESSAGE_END" => self.end(Span::Message(field("messageId"))),
             "TOOL_CALL_START" => {
                 let id = field("toolCallId");
+                self.start(Span::Call(id.clone()));
                 if !self.calls.iter().any(|call| call.id == id) {
                     self.calls.push(Call {
                         id,
@@ -434,8 +472,10 @@ impl Client {
             }
             "TOOL_CALL_ARGS" => {
                 let delta = field("delta");
+                self.check_open(Span::Call(field("toolCallId")));
                 self.call(&field("toolCallId")).args.push_str(&delta);
             }
+            "TOOL_CALL_END" => self.end(Span::Call(field("toolCallId"))),
             "TOOL_CALL_RESULT" => {
                 let content = field("content");
                 self.call(&field("toolCallId")).result = Some(content);
@@ -457,6 +497,7 @@ async fn agui(server: &AgentCoreServer<()>) -> Client {
     for frame in sse_data(&body) {
         client.apply(&frame);
     }
+    assert_eq!(client.open, None, "a span stays open");
     client
 }
 
@@ -509,11 +550,21 @@ async fn check_agui_cut(flow: Flow, cut: Cut) {
     let mut client = run_cut(cut, &probe, agui(&server)).await;
     assert_eq!(client.last, "RUN_ERROR", "the run must not complete");
     assert_eq!(client.texts(), CUT_MESSAGES, "{client:?}");
+    let ids: Vec<&str> = client.calls.iter().map(|call| call.id.as_str()).collect();
+    assert_eq!(ids, ["b_1", "a_1"], "{client:?}");
     let call = client.call("b_1");
     let args: Value = serde_json::from_str(&call.args)
         .unwrap_or_else(|e| panic!("the arguments of b_1 do not parse ({e}): {}", call.args));
     assert_eq!(args, json!({"q": "abc"}));
-    assert!(call.result.is_some(), "b_1 must have a result");
+    let result = call.result.as_deref().expect("b_1 must have a result");
+    assert!(result.contains("entries"), "{result}");
+    // The tool of a_1 never returns, so the flush gives its result.
+    let call = client.call("a_1");
+    assert_eq!(call.args, "{}");
+    assert_eq!(
+        call.result.as_deref(),
+        Some("tool call did not complete (run cancelled/timed out)")
+    );
 }
 
 #[tokio::test]

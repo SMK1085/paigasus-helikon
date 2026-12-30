@@ -772,7 +772,7 @@ mod tests {
         assert_eq!(ledger.finish("Hello world", Some("a")), rest(6, None));
     }
 
-    /// Case N7. A changed end does not go out after the old end.
+    /// A changed end does not go out after the old end.
     #[test]
     fn a_corrected_end_stays_out() {
         let mut ledger = whole_with(&["Total ", "41"]);
@@ -785,7 +785,6 @@ mod tests {
         assert_eq!(ledger.finish("Total 42.", Some("a")), rest(6, None));
     }
 
-    /// Case N4.
     #[test]
     fn a_streamed_object_with_an_empty_text_is_no_summary() {
         let mut ledger = whole_with(&["{\"error\":", "\"\"}"]);
@@ -795,7 +794,7 @@ mod tests {
         );
     }
 
-    /// Case N5. The delta of a sibling at the end hides the text from the trim rule.
+    /// The delta of a sibling at the end hides the text from the trim rule.
     #[test]
     fn a_streamed_object_with_a_finished_text_is_no_summary() {
         for sibling in [&[][..], &["x"][..]] {
@@ -814,7 +813,7 @@ mod tests {
         }
     }
 
-    /// Case N6. The short message of a wrapper agent must not take the deltas of its
+    /// The short message of a wrapper agent must not take the deltas of its
     /// sibling. The end of the short message stays missing.
     #[test]
     fn a_wrapper_message_leaves_the_deltas_of_a_sibling() {
@@ -826,7 +825,6 @@ mod tests {
         assert_eq!(ledger.finish("See the log", Some("a")), Finished::Complete);
     }
 
-    /// Case P1.
     #[test]
     fn a_silent_custom_message_leaves_the_deltas_of_a_sibling() {
         let mut ledger = whole_with(&["See", " the log"]);
@@ -860,7 +858,7 @@ mod tests {
         assert_eq!(ledger.finish("a in , a , in", None), Finished::Complete);
     }
 
-    /// The documented limit (cases N2 and N3): old deltas that no message claimed hide
+    /// The documented limit: old deltas that no message claimed hide
     /// that the message of a wrapper agent has no deltas.
     #[test]
     fn old_deltas_hide_a_wrapper_message() {

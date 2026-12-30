@@ -29,16 +29,15 @@
 //! different ids may interleave freely (`paigasus-helikon-core/src/model.rs:56`) and
 //! its `ToolCallItem`s carry no ordering guarantee. Reconciling the two is what
 //! [`EventMapper`]'s tool-call state exists for, and it owes an AG-UI client three
-//! things: spans never overlap, one call id maps to one span (see the exceptions
-//! below), and an id's
-//! args reach the client in receipt order inside that span (a client concatenating
+//! things: spans never overlap, one call id maps to one span, and an id's args reach
+//! the client in receipt order inside that span (a client concatenating
 //! `TOOL_CALL_ARGS` deltas would otherwise rebuild malformed JSON). Deltas for an id
 //! that arrive while another call holds the span are therefore buffered, not
 //! interleaved, and replayed when that id takes the span or is flushed.
 //!
-//! One id can get a second span, and AG-UI 1.0 then appends its args to the first
-//! ones. A delta for a closed span opens the id again. An item after a cut does so to
-//! complete the args.
+//! The rule "one call id maps to one span" has two exceptions. A delta for a closed
+//! span opens the id again. After a cut, an item opens it again to complete the args.
+//! In AG-UI 1.0, the args of the second span append to those of the first one.
 //!
 //! # Call occurrences
 //!
@@ -121,13 +120,16 @@
 //! of the same provider id was replaced before its item came. Else the item adds
 //! nothing to a call that has deltas, as in a run with no cut. A second span for a
 //! closed call uses the same `toolCallId`, so a client must not read it as a new call.
+//! If no delta of a cut call went out yet, the call gets the args of the item.
 //!
 //! Limits of this:
 //!
-//! - A sibling branch can give an item with the same provider id and name while the
-//!   call of another branch has no item yet, with no delta of its own. The mapper then
-//!   takes it for the item of that other call.
-//! - Args that contradict the item stay as they are. The mapper writes a debug log.
+//! - Two branches A and B can use one provider id and one tool name. The call of A has
+//!   deltas and no item yet. The call of B has an item and no deltas. The mapper can
+//!   then complete the call of A with the args of B. The later item of A becomes a new
+//!   call with its own id.
+//! - Args that went out and contradict the item stay as they are. The mapper writes a
+//!   debug log.
 //! - Reasoning text that a cut stopped stays cut.
 
 use std::collections::{HashMap, HashSet};
@@ -969,13 +971,10 @@ impl EventMapper {
             // the whole thing now as one complete, self-contained span. Nothing
             // guarantees `ToolCallItem`s arrive in the order their calls opened, so
             // close whatever is still open first — a complete span emitted inside
-            // another one would overlap. Nothing of the call went out, so cut args
-            // give way to the args of the item.
-            let text = if tail.is_some() {
-                args.to_string()
-            } else {
-                buffered
-            };
+            // another one would overlap. Nothing of the call went out, so the args of
+            // the item replace cut args. This needs no tail.
+            let is_cut = may_complete && serde_json::from_str::<Value>(&buffered).is_err();
+            let text = if is_cut { args.to_string() } else { buffered };
             self.close_call(out);
             self.emit_span(call_id, name, &[&text], out);
         } else {
@@ -990,11 +989,12 @@ impl EventMapper {
     }
 
     /// The text that completes `sent` to `args`, or nothing. It writes a debug log when
-    /// args are missing and no text can safely complete them.
+    /// cut args went out and no text can safely complete them.
     fn completion(&self, call_id: &str, sent: &str, args: &Value) -> Option<String> {
         let tail = json_tail(sent, args);
         let no_arguments = args.as_object().is_some_and(Map::is_empty);
         if tail.is_none()
+            && self.sent_args.contains_key(call_id)
             && serde_json::from_str::<Value>(sent).is_err()
             && !(no_arguments && sent.trim().is_empty())
         {
@@ -3728,6 +3728,54 @@ mod tests {
         assert_eq!(*parent, message_starts(&frames)[0], "{frames:?}");
     }
 
+    /// The parent of a call is a message that the deltas opened, or its continuation.
+    #[test]
+    fn a_new_message_for_the_rest_is_not_the_parent_of_the_next_call() {
+        let events = [d("Hel"), u(), m("World", None), lookup_item("b_1", &abc())];
+        let frames = run_mapper(cut_mapper(), &events);
+        let messages = message_starts(&frames);
+        assert_eq!(messages.len(), 2, "{frames:?}");
+        let (_, starts) = call_of(&frames, "b_1");
+        assert_eq!(starts[0]["parentMessageId"], messages[0], "{frames:?}");
+    }
+
+    /// The usual form of a cut model turn: a text and a call, both with a missing end.
+    #[test]
+    fn a_cut_turn_with_a_text_and_a_call_is_completed() {
+        let events = [
+            d("Wor"),
+            cut_delta(),
+            u(),
+            m("World", None),
+            lookup_item("b_1", &abc()),
+        ];
+        let frames = run_mapper(cut_mapper(), &events);
+        assert_eq!(texts(&frames), ["World"]);
+        assert_eq!(client_state(&frames).1.len(), 1, "{frames:?}");
+        let (args, starts) = call_of(&frames, "b_1");
+        assert_eq!(args, abc());
+        assert_eq!(
+            kinds_of(&frames),
+            [
+                "TEXT_MESSAGE_START",
+                "TEXT_MESSAGE_CONTENT",
+                "TEXT_MESSAGE_END",
+                "TOOL_CALL_START",
+                "TOOL_CALL_ARGS",
+                "TOOL_CALL_END",
+                "TEXT_MESSAGE_START",
+                "TEXT_MESSAGE_CONTENT",
+                "TEXT_MESSAGE_END",
+                "TOOL_CALL_START",
+                "TOOL_CALL_ARGS",
+                "TOOL_CALL_END",
+            ]
+        );
+        for start in starts {
+            assert_eq!(start["parentMessageId"], message_starts(&frames)[0]);
+        }
+    }
+
     /// The count of a tag is the length of its message. No frame can show this count,
     /// because no delta can reach a continued message after its end.
     #[test]
@@ -3807,6 +3855,36 @@ mod tests {
         let (args, starts) = call_of(&frames, "b_1");
         assert_eq!(args, abc());
         assert_eq!(starts.len(), 1);
+    }
+
+    /// The args of the call `b_1` that waits behind the open call `c`.
+    fn buffered_args(mapper: EventMapper, sent: &str, item: &Value) -> String {
+        let events = [
+            tc_delta("c", Some("other"), "{}"),
+            tc_delta("b_1", Some("lookup"), sent),
+            lookup_item("b_1", item),
+        ];
+        let frames = run_mapper(mapper, &events);
+        assert_tool_call_nesting(&frames);
+        let calls = client_state(&frames).1;
+        assert_eq!(calls.len(), 2, "{frames:?}");
+        calls[1].2.clone()
+    }
+
+    /// The cut number `1e` has no tail that gives `1000.0`. Nothing of the call went
+    /// out, so the item can replace the args.
+    #[test]
+    fn a_buffered_call_with_no_tail_uses_the_item() {
+        let item = serde_json::json!({"n": 1000.0});
+        let sent = r#"{"n":1e"#;
+        assert_eq!(buffered_args(cut_mapper(), sent, &item), r#"{"n":1000.0}"#);
+        assert_eq!(buffered_args(mapper(), sent, &item), sent, "no cut");
+    }
+
+    #[test]
+    fn a_buffered_call_with_complete_args_keeps_them() {
+        let sent = r#"{"q": "other"}"#;
+        assert_eq!(buffered_args(cut_mapper(), sent, &abc()), sent);
     }
 
     #[test]

@@ -708,9 +708,9 @@ pub(crate) mod tests {
         assert_eq!(body.matches("RUN_ERROR").count(), 1, "{body}");
     }
 
-    /// Streams a part of its answer, waits for its token, then gives the full message.
+    /// Streams these deltas, waits for its token, then gives the full message `World`.
     /// This is what a workflow agent does after a cut.
-    pub(crate) struct CutAgent;
+    pub(crate) struct CutAgent(pub(crate) &'static [&'static str]);
 
     #[async_trait]
     impl Agent<()> for CutAgent {
@@ -726,9 +726,9 @@ pub(crate) mod tests {
             _input: AgentInput,
         ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
             let cancel = ctx.cancel().clone();
-            let head = stream::iter(vec![AgentEvent::TokenDelta {
-                text: "Wor".to_owned(),
-            }]);
+            let head = stream::iter(self.0.iter().map(|text| AgentEvent::TokenDelta {
+                text: (*text).to_owned(),
+            }));
             let tail = stream::once(async move {
                 cancel.cancelled().await;
                 stream::iter(vec![
@@ -753,7 +753,7 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_timeout_completes_the_message() {
         let server = AgentCoreServer::<()>::builder()
-            .agent(Arc::new(CutAgent))
+            .agent(Arc::new(CutAgent(&["Wor"])))
             .with_default_context()
             .run_config(RunConfig::default().with_timeout(Duration::from_secs(5)))
             .build()

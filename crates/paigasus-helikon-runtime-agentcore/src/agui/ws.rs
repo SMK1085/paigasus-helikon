@@ -422,7 +422,7 @@ mod tests {
         SinkExt as _,
     };
     use paigasus_helikon_core::{
-        Agent, AgentError, AgentEvent, AgentInput, RunContext, TokenUsage,
+        Agent, AgentError, AgentEvent, AgentInput, RunConfig, RunContext, TokenUsage,
     };
     use tokio_tungstenite::tungstenite::Message;
 
@@ -840,11 +840,16 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn an_interrupt_completes_the_message_of_the_old_run() {
+    /// Connect to a server with a [`CutAgent`] that streams `deltas`.
+    async fn connect_cut(
+        deltas: &'static [&'static str],
+        config: RunConfig,
+    ) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>
+    {
         let server = AgentCoreServer::<()>::builder()
-            .agent(Arc::new(CutAgent))
+            .agent(Arc::new(CutAgent(deltas)))
             .with_default_context()
+            .run_config(config)
             .build()
             .unwrap();
         let router = server.agui_router();
@@ -854,12 +859,46 @@ mod tests {
             let _ = axum::serve(listener, router).await;
         });
         let url = format!("ws://{addr}/ws");
-        let (mut sock, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        tokio_tungstenite::connect_async(&url).await.unwrap().0
+    }
+
+    /// The deltas are longer than the message, so only the run timeout tells the mapper
+    /// that text is missing.
+    #[tokio::test]
+    async fn a_timeout_completes_the_message() {
+        let config = RunConfig::default().with_timeout(Duration::from_millis(200));
+        let mut sock = connect_cut(&["Hello", "Wor"], config).await;
+        sock.send(Message::text(
+            r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+        ))
+        .await
+        .unwrap();
+
+        let text = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut text = String::new();
+            while let Some(Ok(Message::Text(t))) = sock.next().await {
+                let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+                if v["type"] == "TEXT_MESSAGE_CONTENT" {
+                    text.push_str(v["delta"].as_str().unwrap());
+                } else if v["type"] == "RUN_ERROR" {
+                    break;
+                }
+            }
+            text
+        })
+        .await
+        .expect("the timeout must end the run");
+        assert_eq!(text, "HelloWorld");
+    }
+
+    /// The text of the first run after a second request interrupts it.
+    async fn interrupted_text(deltas: &'static [&'static str]) -> String {
+        let mut sock = connect_cut(deltas, RunConfig::default()).await;
         let body = r#"{"messages":[{"role":"user","content":"hi"}]}"#;
         sock.send(Message::text(body)).await.unwrap();
 
         // The text of the frames up to the next RUN_STARTED after the delta.
-        let text = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(5), async {
             let mut text = String::new();
             let mut interrupted = false;
             while let Some(Ok(Message::Text(t))) = sock.next().await {
@@ -877,7 +916,20 @@ mod tests {
             text
         })
         .await
-        .expect("the second request must end the first run");
+        .expect("the second request must end the first run")
+    }
+
+    #[tokio::test]
+    async fn an_interrupt_completes_the_message_of_the_old_run() {
+        let text = interrupted_text(&["Wor"]).await;
         assert_eq!(text, "World");
+    }
+
+    /// The first delta is as long as the message, so only the token of the old run tells
+    /// the mapper that text is missing.
+    #[tokio::test]
+    async fn an_interrupt_completes_a_message_after_long_deltas() {
+        let text = interrupted_text(&["Hello", "Wor"]).await;
+        assert_eq!(text, "HelloWorld");
     }
 }

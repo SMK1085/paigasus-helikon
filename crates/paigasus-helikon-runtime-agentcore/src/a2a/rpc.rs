@@ -1840,6 +1840,14 @@ mod tests {
         assert_texts(events, Some(1), "HelWorld").await;
     }
 
+    /// The deltas are longer than the message, so only the token tells the driver that
+    /// text is missing.
+    #[tokio::test]
+    async fn a_cut_message_after_long_deltas_comes_out_in_full() {
+        let events = vec![delta("Hello"), delta("Wor"), usage(), message("World", "a")];
+        assert_texts(events, Some(2), "HelloWorld").await;
+    }
+
     #[tokio::test]
     async fn interleaved_deltas_do_not_repeat() {
         let events = vec![
@@ -2107,8 +2115,8 @@ mod tests {
         }
     }
 
-    /// Yields one delta and waits for the cancel. Then it finishes the message.
-    struct CutAgent;
+    /// Yields these deltas and waits for the cancel. Then it finishes the message.
+    struct CutAgent(&'static [&'static str]);
 
     #[async_trait]
     impl Agent<()> for CutAgent {
@@ -2129,8 +2137,31 @@ mod tests {
                 stream::iter([usage(), message("World", "a")])
             })
             .flatten();
-            Ok(stream::iter([delta("Wor")]).chain(after_cancel).boxed())
+            let deltas = stream::iter(self.0.iter().map(|text| delta(text)));
+            Ok(deltas.chain(after_cancel).boxed())
         }
+    }
+
+    /// The deltas are longer than the message, so only the run timeout tells the driver
+    /// that text is missing.
+    #[tokio::test(start_paused = true)]
+    async fn a_timeout_completes_a_message_after_long_deltas() {
+        let s = AgentCoreServer::builder()
+            .agent(Arc::new(CutAgent(&["Hello", "Wor"])))
+            .with_default_context()
+            .run_config(RunConfig::default().with_timeout(Duration::from_secs(5)))
+            .build()
+            .expect("server builds");
+        let body = post_sse(
+            &s,
+            r#"{"jsonrpc":"2.0","id":1,"method":"message/stream",
+            "params":{"message":{"role":"user","parts":[{"kind":"text","text":"hi"}],
+            "messageId":"m1"}}}"#,
+        )
+        .await;
+        let events = frame_results(&body, serde_json::json!(1));
+        assert_eq!(artifact_text(&events), "HelloWorld", "events: {events:?}");
+        assert_final(&events, "failed");
     }
 
     /// A runner whose event stream never ends, also after a cancel.
@@ -2262,7 +2293,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_cancelled_stream_ends_with_the_last_status_frame() {
-        let (s, store) = slow_server(Arc::new(CutAgent)).await;
+        let (s, store) = slow_server(Arc::new(CutAgent(&["Wor"]))).await;
         let body = stream_live(&s).await;
         first_artifact_frame(store.as_ref()).await;
         cancel_live(&s).await;
@@ -2275,7 +2306,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_resubscribe_during_the_cancel_gets_the_last_frame() {
-        let (s, store) = slow_server(Arc::new(CutAgent)).await;
+        let (s, store) = slow_server(Arc::new(CutAgent(&["Wor"]))).await;
         let _first = stream_live(&s).await;
         first_artifact_frame(store.as_ref()).await;
         cancel_live(&s).await;
@@ -2313,7 +2344,7 @@ mod tests {
         let store = Arc::new(SnapshotStore::default());
         seed(store.as_ref(), "live", crate::TaskState::Working).await;
         let s = AgentCoreServer::builder()
-            .agent(Arc::new(CutAgent))
+            .agent(Arc::new(CutAgent(&["Wor"])))
             .with_default_context()
             .task_store(Arc::clone(&store) as Arc<dyn crate::TaskStore>)
             .build()
@@ -2333,7 +2364,7 @@ mod tests {
     /// does not end the stream of the second run.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_old_final_frame_does_not_end_the_wait_for_the_driver() {
-        let (s, store) = slow_server(Arc::new(CutAgent)).await;
+        let (s, store) = slow_server(Arc::new(CutAgent(&["Wor"]))).await;
         store
             .0
             .append_event(
@@ -2403,6 +2434,11 @@ mod tests {
         assert_eq!(start.elapsed(), Duration::ZERO);
         let events = frame_results(&body, serde_json::json!(1));
         assert_eq!(artifact_text(&events), "Wor", "events: {events:?}");
+        // A driver that ends with no panic writes a final frame.
+        assert!(
+            events.iter().all(|event| event["final"] != true),
+            "events: {events:?}"
+        );
         assert!(
             s.state_for_a2a().cancels.ended("live").is_none(),
             "the entry of the run is gone"
