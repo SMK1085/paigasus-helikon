@@ -38,10 +38,10 @@
 //! A [`TaskStore`](crate::TaskStore) ends a subscription when the task is terminal and
 //! has no new event. The driver writes the last events after that: `tasks/cancel` sets
 //! `canceled` at once, and a finished run sets its state before its final status frame.
-//! So when a subscription ends and its last event is not a final frame, the stream
-//! waits for the driver to end, and then subscribes again. It waits at most 10 seconds,
-//! and it does this one time. This applies only to a driver that runs in this container.
-//! The stream cannot wait for a driver in a different container.
+//! So when a subscription ends and its last event is not a final frame with a terminal
+//! state, the stream waits for the driver to end, and then subscribes again. It waits
+//! at most 10 seconds, and it does this one time. This applies only to a driver that
+//! runs in this container. The stream cannot wait for a driver in a different container.
 //!
 //! # A run that panics
 //!
@@ -368,8 +368,9 @@ struct Tail {
     events: BoxStream<'static, crate::TaskEvent>,
     /// The sequence number for a second subscription.
     next_seq: u64,
-    /// `true` when the last event has `final: true`. A log can hold the final frame
-    /// of an earlier run, so only the last event counts.
+    /// `true` when the last event is a final frame with a terminal state. A log can
+    /// hold the final frame of an earlier run, so only the last event counts. The
+    /// final frame of an earlier run can also come last, but its state is then open.
     last_is_final: bool,
     /// The signal of the live driver. The stream takes it for the second subscription.
     ended: Option<CancellationToken>,
@@ -382,7 +383,7 @@ impl Tail {
             loop {
                 if let Some(event) = tail.events.next().await {
                     tail.next_seq = event.seq + 1;
-                    tail.last_is_final = event.payload["final"] == true;
+                    tail.last_is_final = ends_task(&event.payload);
                     return Some((event, tail));
                 }
                 if tail.last_is_final {
@@ -415,6 +416,13 @@ impl Tail {
         })
         .boxed()
     }
+}
+
+/// `true` for a final status frame with a terminal state.
+fn ends_task(payload: &Value) -> bool {
+    payload["final"] == true
+        && <TaskState as serde::Deserialize>::deserialize(&payload["status"]["state"])
+            .is_ok_and(TaskState::is_terminal)
 }
 
 /// `tasks/get` — look up a task by id.
@@ -2449,6 +2457,42 @@ mod tests {
         assert_final(&events, "canceled");
     }
 
+    /// Two runs can use one `input-required` task. The final frame of the older run can
+    /// then be the last event before the cancel. It does not end the stream.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_final_frame_with_an_open_state_does_not_end_the_stream() {
+        let store = Arc::new(SlowStore(crate::InMemoryTaskStore::new(8)));
+        seed(store.as_ref(), "live", crate::TaskState::InputRequired).await;
+        let s = server_on(
+            Arc::new(CutAgent(&["Wor"])),
+            Arc::clone(&store) as Arc<dyn crate::TaskStore>,
+        );
+        let body = stream_live(&s).await;
+        first_artifact_frame(store.as_ref()).await;
+        store
+            .0
+            .append_event(
+                "live",
+                crate::TaskEvent {
+                    seq: 0,
+                    payload: super::status_update(
+                        "live",
+                        "ctx",
+                        crate::TaskState::InputRequired,
+                        true,
+                    ),
+                },
+            )
+            .await
+            .unwrap();
+        cancel_live(&s).await;
+
+        let body = tokio::time::timeout(BOUND, body).await.unwrap().unwrap();
+        let events = frame_results(&body, serde_json::json!(1));
+        assert_eq!(artifact_text(&events), "World", "events: {events:?}");
+        assert_final(&events, "canceled");
+    }
+
     /// Yields one delta and panics, after the cancel if `after_cancel` is `true`.
     struct PanicAgent {
         after_cancel: bool,
@@ -2940,7 +2984,7 @@ mod tests {
                 "old",
                 crate::TaskEvent {
                     seq: 0,
-                    payload: serde_json::json!({"kind": "status-update", "final": true}),
+                    payload: super::status_update("old", "ctx", crate::TaskState::Completed, true),
                 },
             )
             .await

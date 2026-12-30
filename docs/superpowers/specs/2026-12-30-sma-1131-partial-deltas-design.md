@@ -212,8 +212,10 @@ ends. `sse_for_task` takes this signal before it subscribes. The last event of t
 first subscription can have no `final: true`. If the task then has a live driver,
 the stream waits for the signal, at most 10 seconds. Then it subscribes again, one
 time, from the next sequence number and passes the rest on. Only the last event
-counts, because a log can hold the final frame of an earlier run. `tasks/cancel`
-itself answers at once, as today.
+counts, because a log can hold the final frame of an earlier run. That frame must
+also have a terminal state. With two runs on an `input-required` task, the final
+frame of the older run can come last. `tasks/cancel` itself answers at once, as
+today.
 
 **A run that panics.** The driver task catches the panic. Each state of the task
 that is not terminal becomes `failed`, also `submitted` and `input-required`. A
