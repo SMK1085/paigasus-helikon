@@ -344,7 +344,8 @@ fn sse_data(body: &str) -> Vec<Value> {
         .collect()
 }
 
-/// The output of one A2A task.
+/// The output of one A2A task. The texts are those of the artifact `agent_response`, which
+/// has the answer of the run. They are empty if the run has no answer.
 struct A2aRun {
     /// The joined text of the `artifact-update` frames.
     streamed: String,
@@ -381,6 +382,7 @@ async fn a2a(server: &AgentCoreServer<()>) -> A2aRun {
     let streamed = frames
         .iter()
         .filter(|frame| frame["kind"] == "artifact-update")
+        .filter(|frame| frame["artifact"]["artifactId"] == "agent_response")
         .map(|frame| only_text(&frame["artifact"]))
         .collect();
     let last = frames.last().expect("the stream has frames");
@@ -396,10 +398,14 @@ async fn a2a(server: &AgentCoreServer<()>) -> A2aRun {
     let artifacts = task["result"]["artifacts"]
         .as_array()
         .expect("stored artifacts");
-    assert_eq!(artifacts.len(), 1, "{task}");
+    let stored = artifacts
+        .iter()
+        .filter(|artifact| artifact["artifactId"] == "agent_response")
+        .map(only_text)
+        .collect();
     A2aRun {
         streamed,
-        stored: only_text(&artifacts[0]).to_owned(),
+        stored,
         state: last["status"]["state"].as_str().unwrap().to_owned(),
     }
 }

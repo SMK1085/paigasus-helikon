@@ -195,12 +195,14 @@ pub use agui::interrupt::{
 #[cfg(feature = "ag-ui")]
 pub use agui::route::AgUiRoute;
 
-// The mappers do not use the module yet.
+// The AG-UI mapper does not use the module yet, and A2A does not need all of it.
 #[cfg(any(feature = "a2a", feature = "ag-ui"))]
 #[allow(dead_code)]
 mod branch_ledger;
 
-#[cfg(any(feature = "a2a", feature = "ag-ui"))]
+// Only the tests use all of it.
+#[cfg(feature = "ag-ui")]
+#[allow(dead_code)]
 mod delta_ledger;
 
 #[cfg(any(feature = "ws", feature = "ag-ui"))]
