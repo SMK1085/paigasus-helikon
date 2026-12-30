@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "6fcd82f862a0",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1135-core-tag-live-events-with-their-branch-so-a",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "crates/paigasus-helikon-runtime-tokio/src/lib.rs",
+    "crates/paigasus-helikon-runtime-tokio/tests/deadline_drain.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/6f/cd82f862a0/0/metadata.json",
+      "transcript": "/6f/cd82f862a0/0/full.jsonl",
+      "compact_transcript": "/6f/cd82f862a0/0/transcript.jsonl",
+      "content_hash": "/6f/cd82f862a0/0/content_hash.txt",
+      "prompt": "/6f/cd82f862a0/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 2,
+    "cache_creation_tokens": 1810,
+    "cache_read_tokens": 240438,
+    "output_tokens": 85,
+    "api_call_count": 1,
+    "subagent_tokens": {
+      "input_tokens": 16,
+      "cache_creation_tokens": 100375,
+      "cache_read_tokens": 687253,
+      "output_tokens": 6894,
+      "api_call_count": 8
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 245,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 245,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
