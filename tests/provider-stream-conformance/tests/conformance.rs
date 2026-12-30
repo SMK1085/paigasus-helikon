@@ -126,11 +126,12 @@ fn captured_json(frame: &[u8]) -> Option<serde_json::Value> {
 ///
 /// # Fixture provenance
 ///
-/// Label: the `ZeroArgToolCallCleanStop`, `ParallelToolCallCleanStop` and
-/// `ReasoningCleanStop` scenarios are CAPTURED. `CancelOnItem` sends the
-/// zero-argument capture with a gate. Every other served scenario is still
-/// HAND-AUTHORED, from the vendored `aws-sdk-bedrockruntime` types and the
-/// translator's match arms. Three captured streams serve scenarios:
+/// Label: the `ZeroArgToolCallCleanStop`, `ParallelToolCallCleanStop`,
+/// `ThinkingToolCallCleanStop` and `ReasoningCleanStop` scenarios are CAPTURED.
+/// `CancelOnItem` sends the zero-argument capture with a gate. Every other
+/// served scenario is still HAND-AUTHORED, from the vendored
+/// `aws-sdk-bedrockruntime` types and the translator's match arms. Three
+/// captured streams serve scenarios:
 /// `fixtures/bedrock/zero_arg_tool_call.raw` (see [`ZERO_ARG_EVENTS`]),
 /// `fixtures/bedrock/parallel_tool_calls.raw` (see [`PARALLEL_RAW`]) and
 /// `fixtures/bedrock/reasoning_text_tool_call.raw` (see [`REASONING_RAW`]). No
@@ -270,9 +271,10 @@ mod bedrock {
         )
     }
 
-    /// `contentBlockStop`, which closes a content block. Ignored by the
-    /// translator (`ConverseStreamOutput::ContentBlockStop(_) => {}`), included
-    /// so that the script closes each block it opens. The zero-argument,
+    /// `contentBlockStop`, which closes a content block. For the Claude family,
+    /// the translator sends the `ProviderData` records here. The hand-authored
+    /// scripts have no reasoning block, so they give no record. The event is
+    /// here so that the script closes each block it opens. The zero-argument,
     /// parallel and reasoning captures confirm that a real stream closes its
     /// blocks. Key: `contentBlockIndex` (`shape_content_block_stop_event.rs`).
     fn content_block_stop() -> Vec<u8> {
@@ -416,7 +418,8 @@ mod bedrock {
     const PARALLEL_RAW: &[u8] = include_bytes!("../fixtures/bedrock/parallel_tool_calls.raw");
 
     /// The whole reasoning capture, to serve and to check the script
-    /// against. See `reasoning_script_is_the_capture` for the provenance.
+    /// against. `ThinkingToolCallCleanStop` and `ReasoningCleanStop` send it.
+    /// See `reasoning_script_is_the_capture` for the provenance.
     const REASONING_RAW: &[u8] = include_bytes!("../fixtures/bedrock/reasoning_text_tool_call.raw");
 
     /// The whole Nova Pro capture file, to check the table against.
@@ -506,9 +509,10 @@ mod bedrock {
     /// Each hand-authored script is the same Converse stream cut at a
     /// different point, so those scenarios differ only in what the client gets
     /// to observe — which is exactly the distinction the suite is checking.
-    /// `ZeroArgToolCallCleanStop`, `ParallelToolCallCleanStop` and
-    /// `ReasoningCleanStop` are the exceptions. Each is a different, captured
-    /// stream. `CancelOnItem` sends the zero-argument capture too.
+    /// `ZeroArgToolCallCleanStop`, `ParallelToolCallCleanStop`,
+    /// `ThinkingToolCallCleanStop` and `ReasoningCleanStop` are the exceptions.
+    /// Each sends a captured stream, and the last two send the same one.
+    /// `CancelOnItem` sends the zero-argument capture too.
     ///
     /// Returning an `Option` rather than panicking on the declined scenarios is
     /// what lets [`Bedrock::encodes_stop_reason`] call this for *every*
@@ -601,15 +605,12 @@ mod bedrock {
             ),
             // Declined — see the reasons in `Bedrock::stream`.
             Scenario::CancelAfterStopReason | Scenario::FragmentedToolName => return None,
-            // Declined — the scenario serves an anthropic thinking block. The
-            // Bedrock reasoning stream is the `ReasoningCleanStop` scenario.
-            // The stream and replay tests of the provider crate cover the
-            // signature round trip.
-            Scenario::ThinkingToolCallCleanStop => return None,
             // `fixtures/bedrock/reasoning_text_tool_call.raw`, CAPTURED, with
             // the original headers and CRCs. See
             // `reasoning_script_is_the_capture` for the provenance.
-            Scenario::ReasoningCleanStop => (split_frames(REASONING_RAW), None, Ending::Clean),
+            Scenario::ThinkingToolCallCleanStop | Scenario::ReasoningCleanStop => {
+                (split_frames(REASONING_RAW), None, Ending::Clean)
+            }
             // `fixtures/bedrock/parallel_tool_calls.raw`, CAPTURED, with the
             // original headers and CRCs. See
             // `parallel_script_is_the_capture` for the provenance.
@@ -710,7 +711,10 @@ mod bedrock {
                 }),
             )];
         }
-        if scenario == Scenario::ReasoningCleanStop {
+        if matches!(
+            scenario,
+            Scenario::ThinkingToolCallCleanStop | Scenario::ReasoningCleanStop
+        ) {
             // The message and the tool of the reasoning capture. The request
             // does not set the reasoning options. The script is fixed, and the
             // suite does not read the request body.
@@ -863,6 +867,7 @@ mod bedrock {
                 Scenario::ToolCallCleanStop
                 | Scenario::ZeroArgToolCallCleanStop
                 | Scenario::ParallelToolCallCleanStop
+                | Scenario::ThinkingToolCallCleanStop
                 | Scenario::ReasoningCleanStop => Some(FinishReason::ToolCalls),
                 // Truncated, errored and cancelled streams must withhold
                 // `Finish` entirely.
@@ -873,8 +878,7 @@ mod bedrock {
                 // Declined; never reached.
                 Scenario::ErrorBeforeEndSentinel
                 | Scenario::CancelAfterStopReason
-                | Scenario::FragmentedToolName
-                | Scenario::ThinkingToolCallCleanStop => None,
+                | Scenario::FragmentedToolName => None,
             }
         }
 
@@ -928,9 +932,6 @@ mod bedrock {
                     return Outcome::Declined(
                         "no observable event between MessageStop and Metadata",
                     )
-                }
-                Scenario::ThinkingToolCallCleanStop => {
-                    return Outcome::Declined("the scenario serves an anthropic thinking block")
                 }
                 _ => {}
             }
@@ -1216,8 +1217,8 @@ mod bedrock {
         assert_calls_in_sequence(&indexes);
     }
 
-    /// The script is the capture: the same frames, with the original headers
-    /// and CRCs.
+    /// The scripts of `ThinkingToolCallCleanStop` and `ReasoningCleanStop` are
+    /// the capture: the same frames, with the original headers and CRCs.
     ///
     /// Provenance: CAPTURED from the Bedrock Runtime endpoint
     /// `https://bedrock-runtime.eu-central-1.amazonaws.com/model/eu.anthropic.claude-haiku-5-5/converse-stream`.
@@ -1253,17 +1254,27 @@ mod bedrock {
     /// `ReasoningCleanStop` accepts an empty `ReasoningDelta`, so the floor
     /// alone does not show that the capture has reasoning text.
     ///
+    /// The test also checks that the capture has one signature delta that is not
+    /// blank. `ThinkingToolCallCleanStop` needs it. Without a signature, the
+    /// translator sends no call-scoped `ProviderData`.
+    ///
     /// Removed: nothing. Added: nothing. Changed: nothing.
     #[test]
     fn reasoning_script_is_the_capture() {
         assert_eq!(REASONING_RAW.len(), 12608);
-        let script = script(Scenario::ReasoningCleanStop).expect("served");
-        assert_eq!(script.ending, Ending::Clean);
-        assert_eq!(script.gate_after, None);
-        assert_eq!(script.chunks.len(), 49);
-        assert_eq!(script.chunks.concat(), REASONING_RAW);
+        for scenario in [
+            Scenario::ThinkingToolCallCleanStop,
+            Scenario::ReasoningCleanStop,
+        ] {
+            let script = script(scenario).expect("served");
+            assert_eq!(script.ending, Ending::Clean, "{scenario:?}");
+            assert_eq!(script.gate_after, None, "{scenario:?}");
+            assert_eq!(script.chunks.len(), 49, "{scenario:?}");
+            assert_eq!(script.chunks.concat(), REASONING_RAW, "{scenario:?}");
+        }
 
-        let types = event_types(&script.chunks);
+        let chunks = split_frames(REASONING_RAW);
+        let types = event_types(&chunks);
         assert_eq!(
             runs(types.iter().map(String::as_str)),
             [
@@ -1280,8 +1291,7 @@ mod bedrock {
                 ("metadata", 1),
             ]
         );
-        let stops = script
-            .chunks
+        let stops = chunks
             .iter()
             .filter(|c| contains(c, MESSAGE_STOP_EVENT_TYPE.as_bytes()))
             .count();
@@ -1304,6 +1314,13 @@ mod bedrock {
             .collect();
         assert_eq!(reasoning.len(), 29);
         assert!(!reasoning.concat().trim().is_empty());
+
+        let signatures: Vec<&str> = payloads
+            .iter()
+            .filter_map(|p| p["delta"]["reasoningContent"]["signature"].as_str())
+            .collect();
+        assert_eq!(signatures.len(), 1);
+        assert!(!signatures[0].trim().is_empty());
     }
 
     /// The table is the capture: the same events, with the same payload bytes.
@@ -2374,9 +2391,8 @@ mod openai_chat {
 
     /// The scripted response for one scenario.
     ///
-    /// Returns `None` for `ThinkingToolCallCleanStop`, which this subject
-    /// declines, like `bedrock::script`, and for `CancelOnItem` and
-    /// `ReasoningCleanStop`, which it also declines.
+    /// Returns `None` for `ThinkingToolCallCleanStop`, `CancelOnItem` and
+    /// `ReasoningCleanStop`, which this subject declines.
     fn script(scenario: Scenario) -> Option<Script> {
         // The two-delta opening every text scenario shares. The content is
         // arbitrary (as in `bedrock::opening`); the envelope is what is
@@ -2485,10 +2501,8 @@ mod openai_chat {
             // `fixtures/openai_chat/single_tool_call.raw`, CAPTURED. See
             // `single_tool_call_script_is_the_capture` for the provenance.
             Scenario::ToolCallCleanStop => (captured_frames(SINGLE_RAW), None, Ending::Clean),
-            // Declined — the scenario serves an anthropic thinking block.
-            Scenario::ThinkingToolCallCleanStop => return None,
-            // Not served — see the reason in `stream`.
-            Scenario::ReasoningCleanStop => return None,
+            // Declined — see the reason in `stream`.
+            Scenario::ThinkingToolCallCleanStop | Scenario::ReasoningCleanStop => return None,
             // `fixtures/openai_chat/parallel_tool_calls.raw`, CAPTURED. See
             // `parallel_script_is_the_capture` for the provenance.
             Scenario::ParallelToolCallCleanStop => {
@@ -2672,11 +2686,11 @@ mod openai_chat {
                     "the API sends one delta field per chunk and usage in its own chunk",
                 );
             }
-            if scenario == Scenario::ThinkingToolCallCleanStop {
-                return Outcome::Declined("the scenario serves an anthropic thinking block");
-            }
             // Chat Completions has no field that carries reasoning text.
-            if scenario == Scenario::ReasoningCleanStop {
+            if matches!(
+                scenario,
+                Scenario::ThinkingToolCallCleanStop | Scenario::ReasoningCleanStop
+            ) {
                 return Outcome::Declined("the Chat Completions wire carries no reasoning text");
             }
 
@@ -3349,7 +3363,7 @@ mod litellm {
                 ];
                 (chunks, None, Ending::Clean)
             }
-            // Declined — the scenario serves an anthropic thinking block.
+            // Declined — see the reason in `stream`.
             Scenario::ThinkingToolCallCleanStop => return None,
             // The same capture, sent whole. It has 133 reasoning chunks, then
             // the two calls (SMA-858). No chunk has text.
@@ -3556,7 +3570,7 @@ mod litellm {
 
         async fn stream(&self, scenario: Scenario, cancel: CancellationToken) -> Outcome {
             if scenario == Scenario::ThinkingToolCallCleanStop {
-                return Outcome::Declined("the scenario serves an anthropic thinking block");
+                return Outcome::Declined("the translator sends no call-scoped `ProviderData`");
             }
 
             let script =
@@ -5798,10 +5812,8 @@ mod gemini {
                 None,
                 Ending::Clean,
             ),
-            // Declined — the scenario serves an anthropic thinking block.
-            Scenario::ThinkingToolCallCleanStop => return None,
-            // Not served — see the reason in `stream`.
-            Scenario::ReasoningCleanStop => return None,
+            // Declined — see the reason in `stream`.
+            Scenario::ThinkingToolCallCleanStop | Scenario::ReasoningCleanStop => return None,
             // Three parallel calls, then the stop reason: all of
             // `parallel_signed.sse`, which is "Capture 1" of the SMA-827
             // design (`docs/superpowers/specs/2026-11-20-sma-827-gemini-
@@ -6055,12 +6067,12 @@ mod gemini {
                     "stop reason and usage are on the same chunk, which completes the turn",
                 );
             }
-            if scenario == Scenario::ThinkingToolCallCleanStop {
-                return Outcome::Declined("the scenario serves an anthropic thinking block");
-            }
             // `request` never sets a thinking configuration, so no thought
             // parts arrive on the wire.
-            if scenario == Scenario::ReasoningCleanStop {
+            if matches!(
+                scenario,
+                Scenario::ThinkingToolCallCleanStop | Scenario::ReasoningCleanStop
+            ) {
                 return Outcome::Declined(
                     "the request never enables thought parts, so none arrive on the wire",
                 );
@@ -6225,8 +6237,8 @@ mod gemini {
 /// reason every other subject with a whole-name tool-call shape declines it:
 /// `response.output_item.added` carries the complete function `name` in one
 /// event, so there is no second event a name fragment could split across.
-/// `ThinkingToolCallCleanStop` is declined because the scenario serves an
-/// anthropic thinking block.
+/// `ThinkingToolCallCleanStop` is declined because the translator sends no
+/// call-scoped `ProviderData`.
 /// `ErrorBeforeEndSentinel` is declined too: no data event follows the
 /// terminal event (SMA-898).
 ///
@@ -6698,7 +6710,7 @@ mod openai_responses {
                 ];
                 (chunks, None, Ending::Clean)
             }
-            // Declined — the scenario serves an anthropic thinking block.
+            // Declined — see the reason in `stream`.
             Scenario::ThinkingToolCallCleanStop => return None,
             // `fixtures/openai_responses/reasoning_tool_call.raw`, CAPTURED.
             // See `reasoning_script_is_the_capture` for the provenance.
@@ -6953,7 +6965,7 @@ mod openai_responses {
                     return Outcome::Declined("name arrives whole in output_item.added")
                 }
                 Scenario::ThinkingToolCallCleanStop => {
-                    return Outcome::Declined("the scenario serves an anthropic thinking block")
+                    return Outcome::Declined("the translator sends no call-scoped `ProviderData`")
                 }
                 _ => {}
             }
