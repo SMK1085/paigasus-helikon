@@ -193,8 +193,13 @@ is the join of `deltas[mark..]`. An event at P removes the states below P.
 
 The first rule that applies gives the answer:
 
-1. **Answer of a workflow agent.** Condition: a path below P has a state, and the text
-   is a finished text or a JSON object of finished texts. Result: `Answer`.
+1. **Answer of a workflow agent.** Condition: a path below P has a state. Result:
+   `Answer`. The first case that applies says if it is a repeat:
+   - The last message of a path below P has the same text: a repeat.
+   - The text is a JSON object of finished texts: no repeat. A loop can thus give two
+     equal answers, and both go out.
+   - The text is a finished text: a repeat.
+   If no case applies, the next rules apply.
 2. **Repeat with no markers.** Condition: not `after_usage`; the message names an agent;
    the previous message has the same text and another agent (or none); no `AgentUpdated`
    came between them. Result: `Complete`.
