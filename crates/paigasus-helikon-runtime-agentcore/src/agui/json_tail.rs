@@ -160,16 +160,15 @@ impl Cursor<'_> {
 
             let walk = self.value(items.get(read)?)?;
             read += 1;
-            let rest: String = items[read..]
-                .iter()
-                .map(|item| format!(",{item}"))
-                .collect();
+            // Build the rest only to return. A build for each item makes the
+            // cost quadratic.
             if let Walk::Ended(tail) = walk {
+                let rest = following_items(&items[read..]);
                 return Some(Walk::Ended(format!("{tail}{rest}]")));
             }
             self.skip_space();
             match self.next() {
-                None => return Some(Walk::Ended(rest + "]")),
+                None => return Some(Walk::Ended(following_items(&items[read..]) + "]")),
                 Some(',') => {}
                 Some(']') if read == items.len() => return Some(Walk::Complete),
                 Some(_) => return None,
@@ -231,8 +230,10 @@ impl Cursor<'_> {
         for (index, want) in escape.char_indices().skip(1) {
             match self.next() {
                 None => return Some(Walk::Ended(escape[index..].to_owned())),
-                // The case of a hex digit is free.
-                Some(found) if found.eq_ignore_ascii_case(&want) => {}
+                // Only the case of a hex digit is free. `\U` is not an escape.
+                Some(found)
+                    if found == want
+                        || (want.is_ascii_hexdigit() && found.eq_ignore_ascii_case(&want)) => {}
                 Some(_) => return None,
             }
         }
@@ -291,6 +292,11 @@ fn following(map: &Map<String, Value>, seen: &BTreeSet<&str>) -> String {
     } else {
         format!(",{members}")
     }
+}
+
+/// The items in compact form, as they follow an earlier item.
+fn following_items(items: &[Value]) -> String {
+    items.iter().map(|item| format!(",{item}")).collect()
 }
 
 /// The items in compact form.
@@ -401,6 +407,10 @@ mod tests {
             let parsed: Value = serde_json::from_str(&format!("{sent}{tail}")).unwrap();
             assert_eq!(parsed, args);
         }
+
+        // A parser keeps the last value of a key, so `,"b":2}` would pass the
+        // final comparison. Only the walk can reject the second key.
+        assert_eq!(json_tail(r#"{"a":1,"a":1"#, &json!({"a": 1, "b": 2})), None);
     }
 
     #[test]
