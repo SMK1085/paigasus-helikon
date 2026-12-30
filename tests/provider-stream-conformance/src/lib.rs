@@ -39,6 +39,9 @@
 //! `docs/superpowers/specs/2026-12-30-sma-858-reasoning-captures-design.md`,
 //! records the captures that serve `ReasoningCleanStop` for `bedrock` and
 //! `openai/responses`.
+//! The SMA-1139 design,
+//! `docs/superpowers/specs/2026-12-30-sma-1139-bedrock-thinking-tool-call-design.md`,
+//! records the capture that serves `ThinkingToolCallCleanStop` for `bedrock`.
 #![forbid(unsafe_code)]
 
 mod check;
@@ -95,8 +98,10 @@ pub enum Scenario {
     FragmentedToolName,
     /// One complete tool call followed by a tool-use stop reason.
     ToolCallCleanStop,
-    /// A signed thinking block, then one complete tool call, then a tool-use
-    /// stop reason.
+    /// A signed reasoning block, then optional text, then one complete tool call,
+    /// then a tool-use stop reason. The translator must send a `ProviderData` that
+    /// is scoped to the call. The floor checks that event. It does not check that
+    /// the script has a signed block: each subject shows that for its own script.
     ThinkingToolCallCleanStop,
     /// Reasoning, then optional text, then one or more complete tool calls,
     /// then a stop reason. The stop reason can be a natural stop.
@@ -354,8 +359,10 @@ pub enum Outcome {
         /// Present only for the cancellation scenarios.
         gate: Option<GateHandle>,
     },
-    /// The wire shape cannot physically occur for this provider. The reason is
-    /// printed in the report and must match the pinned decline set.
+    /// The wire shape cannot physically occur for this provider, or the
+    /// translator does not send the required event of the scenario by design.
+    /// The reason is printed in the report and must match the pinned decline
+    /// set.
     Declined(&'static str),
     /// The wire shape can occur for this provider, and a capture alone would
     /// let the subject serve it, but no fixture that meets the provenance rule
@@ -1726,7 +1733,8 @@ fn pinned_problems(
             None => problems.push(match kind {
                 PinnedKind::Declined => format!(
                     "  unexpected decline of {scenario:?} ({reason:?}). Declining is for a \
-                     wire shape that cannot physically occur — if that is the case here, add \
+                     wire shape that cannot physically occur, or for a required event that \
+                     the translator does not send by design — if that is the case here, add \
                      a reviewed row to DECLINED; otherwise serve the scenario."
                 ),
                 PinnedKind::Uncaptured => format!(
@@ -2075,11 +2083,10 @@ mod tests {
         .boxed()
     }
 
-    /// The pinned decline every subject but `anthropic` has for the thinking
-    /// scenario.
+    /// The pinned decline `openai/chat` has for the thinking scenario.
     const THINKING_DECLINE: (Scenario, &str) = (
         Scenario::ThinkingToolCallCleanStop,
-        "the scenario serves an anthropic thinking block",
+        "the Chat Completions wire carries no reasoning text",
     );
 
     /// The pinned decline `openai/chat` has for the reasoning scenario.
@@ -2102,7 +2109,6 @@ mod tests {
             Scenario::ErrorBeforeEndSentinel,
             "the wire has no end sentinel after `metadata`",
         ),
-        THINKING_DECLINE,
     ];
 
     /// The pinned decline `openai/chat` has for `CancelOnItem`.
@@ -2640,13 +2646,10 @@ mod tests {
     #[should_panic(expected = "CancelAfterStopReason is pinned as declined")]
     async fn a_pinned_decline_that_stopped_happening_fails() {
         let subject = Subject {
-            declines: &[
-                (
-                    Scenario::FragmentedToolName,
-                    "name arrives whole in toolUse start",
-                ),
-                THINKING_DECLINE,
-            ],
+            declines: &[(
+                Scenario::FragmentedToolName,
+                "name arrives whole in toolUse start",
+            )],
             ..Subject::conforming("bedrock")
         };
         assert_conforms(&subject).await;
@@ -2664,7 +2667,6 @@ mod tests {
                     Scenario::CancelAfterStopReason,
                     "no observable event between MessageStop and Metadata",
                 ),
-                THINKING_DECLINE,
             ],
             ..Subject::conforming("bedrock")
         };
@@ -2730,10 +2732,7 @@ mod tests {
     async fn an_uncaptured_outcome_for_a_declined_pair_fails() {
         let subject = Subject {
             declines: &[CHAT_REASONING_DECLINE, ON_ITEM_CHAT_DECLINE],
-            uncaptured: &[(
-                Scenario::ThinkingToolCallCleanStop,
-                "the scenario serves an anthropic thinking block",
-            )],
+            uncaptured: &[THINKING_DECLINE],
             ..Subject::conforming("openai/chat")
         };
         assert_conforms(&subject).await;
@@ -3490,7 +3489,6 @@ mod tests {
                     Scenario::CancelAfterStopReason,
                     "no observable event between MessageStop and Metadata",
                 ),
-                THINKING_DECLINE,
                 (
                     Scenario::ErrorBeforeEndSentinel,
                     "the wire has no end sentinel after `metadata`",

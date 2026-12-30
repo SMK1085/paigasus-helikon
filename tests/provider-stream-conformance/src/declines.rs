@@ -5,7 +5,9 @@
 use crate::{Scenario, Violation};
 
 /// Every (subject, scenario) pair that is expected to be declined, with its
-/// reason. Mirrors the table in the design spec, §6.2.
+/// reason. Mirrors the table in the design spec, §6.2. A decline is for a wire
+/// shape that cannot occur, or for a scenario whose required event the
+/// translator does not send by design.
 ///
 /// The suite fails when the observed decline set differs from this in either
 /// direction. Adding or removing a row is therefore a reviewed diff to a table,
@@ -87,32 +89,30 @@ pub const DECLINED: &[(&str, Scenario, &str)] = &[
         Scenario::CancelAfterStopReason,
         "stop reason and Finish are the same event",
     ),
-    // The scenario serves the Anthropic Messages wire shape of a thinking
-    // block, which no other subject has.
+    // The scenario needs a signed reasoning block and a `ProviderData` that is
+    // scoped to the tool call. Gemini signs the `functionCall` part, and its
+    // request enables no thought parts. Chat Completions has no reasoning text. The
+    // `litellm` translator sends no `ProviderData`. The Responses translator sends
+    // one for the whole response.
     (
         "gemini",
         Scenario::ThinkingToolCallCleanStop,
-        "the scenario serves an anthropic thinking block",
-    ),
-    (
-        "bedrock",
-        Scenario::ThinkingToolCallCleanStop,
-        "the scenario serves an anthropic thinking block",
+        "the request never enables thought parts, so none arrive on the wire",
     ),
     (
         "litellm",
         Scenario::ThinkingToolCallCleanStop,
-        "the scenario serves an anthropic thinking block",
+        "the translator sends no call-scoped `ProviderData`",
     ),
     (
         "openai/chat",
         Scenario::ThinkingToolCallCleanStop,
-        "the scenario serves an anthropic thinking block",
+        "the Chat Completions wire carries no reasoning text",
     ),
     (
         "openai/responses",
         Scenario::ThinkingToolCallCleanStop,
-        "the scenario serves an anthropic thinking block",
+        "the translator sends no call-scoped `ProviderData`",
     ),
     // The request never turns thinking on, so the wire carries no thought
     // parts.
