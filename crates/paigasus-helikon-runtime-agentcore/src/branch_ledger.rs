@@ -18,8 +18,11 @@
 //! - An agent that merges streams and sends no markers has one path. Two of its streams
 //!   can have equal deltas. The match can then take the wrong one, and a text comes again.
 //!   The match also keeps only [`MAX_OFFSETS`] offsets of a long text.
-//! - After a cut, a message of such a merge can come again in full. A delta of a sibling
-//!   can also count as the start of a message.
+//! - A message of such a merge can come again in full, because a delta of a sibling can
+//!   count as the start of a message. Example: the deltas `The` and ` cat` are from agent
+//!   `a`, and the message `The end` of agent `w` comes between them. It claims `The`, so
+//!   the message `The cat` of `a` comes again in full. This occurs also in a run with no
+//!   cut, but after a cut it is more frequent.
 //! - An agent can change the text that it streamed. White space at the ends does not
 //!   count as a change. If the agent sends no `ModelUsage`, and the message starts with
 //!   the first delta, the changed part does not go out. Else the full message comes after
@@ -34,6 +37,9 @@
 //!   comes two times.
 //! - A wrapper agent of a workflow agent can send an own text that is equal to a finished
 //!   text. It then counts as the answer of a workflow agent.
+//! - An agent with no `ModelUsage` can send an own message that is a JSON object of
+//!   finished texts. It then counts as a summary, and A2A does not send it in a run that
+//!   streamed text.
 //! - Two agents of one path can send equal texts with no `ModelUsage`, one directly after
 //!   the other. The second text does not go out.
 //! - A delta that no message claims stays in memory until its branch ends.
@@ -1290,6 +1296,9 @@ mod tests {
     }
 
     /// Equal deltas of siblings can make a text come again. They must not hide a text.
+    ///
+    /// `lost` compares the character counts of the full run, so a repeat can hide a loss
+    /// here. `random_merges_with_distinct_texts_repeat_nothing` has the strong check.
     #[test]
     fn random_merges_with_equal_texts_lose_nothing() {
         let mut rng = Lcg(1135);
