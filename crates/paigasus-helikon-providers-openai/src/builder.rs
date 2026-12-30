@@ -76,6 +76,45 @@ pub enum OutputLimitField {
     MaxCompletionTokens,
 }
 
+/// How much the model reasons before it answers.
+///
+/// Set this with [`OpenAiModelBuilder::reasoning_effort`]. Each model
+/// supports only some of these levels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReasoningEffort {
+    /// `none`.
+    None,
+    /// `minimal`.
+    Minimal,
+    /// `low`.
+    Low,
+    /// `medium`.
+    Medium,
+    /// `high`.
+    High,
+    /// `xhigh`.
+    XHigh,
+    /// `max`.
+    Max,
+}
+
+impl ReasoningEffort {
+    /// The vendor value. The chat and the responses types are the same type.
+    pub(crate) fn to_wire(self) -> async_openai::types::chat::ReasoningEffort {
+        use async_openai::types::chat::ReasoningEffort as Wire;
+        match self {
+            Self::None => Wire::None,
+            Self::Minimal => Wire::Minimal,
+            Self::Low => Wire::Low,
+            Self::Medium => Wire::Medium,
+            Self::High => Wire::High,
+            Self::XHigh => Wire::Xhigh,
+            Self::Max => Wire::Max,
+        }
+    }
+}
+
 /// Fluent builder for [`OpenAiModel`].
 #[derive(Debug, Clone)]
 pub struct OpenAiModelBuilder {
@@ -90,6 +129,7 @@ pub struct OpenAiModelBuilder {
     output_limit_field: OutputLimitField,
     provider_name: String,
     store: Option<bool>,
+    reasoning_effort: Option<ReasoningEffort>,
 }
 
 /// The HTTP client that `build` makes when the caller passes none. It sends the framework
@@ -131,6 +171,7 @@ impl OpenAiModelBuilder {
             output_limit_field: OutputLimitField::default(),
             provider_name: "openai".to_owned(),
             store: None,
+            reasoning_effort: None,
         }
     }
 
@@ -215,6 +256,31 @@ impl OpenAiModelBuilder {
         self
     }
 
+    /// Set the reasoning effort. Both backends send the value. The default
+    /// sends no effort, and the model uses its own default.
+    ///
+    /// Each model supports only some levels. OpenAI refuses the others with
+    /// HTTP 400.
+    ///
+    /// On Chat Completions, `gpt-6-luna`, `gpt-6-sol` and the `gpt-5.6` models
+    /// accept tools only with [`ReasoningEffort::None`]. Only then does
+    /// [`capabilities()`](paigasus_helikon_core::Model::capabilities) report
+    /// `tools`. The adapter compares the full id. For another id of these
+    /// models, set this effort and also use [`Self::with_capabilities`].
+    ///
+    /// With a level other than [`ReasoningEffort::None`], OpenAI refuses
+    /// `temperature` and `top_p` on GPT-6 models. This also applies if you set
+    /// no effort and the default of the model is not `none`. The adapter sends
+    /// them if the caller sets them.
+    ///
+    /// On the Responses API, a refused effort can cause a second request with
+    /// no reasoning items, if the history has a reasoning item without
+    /// encrypted content.
+    pub fn reasoning_effort(mut self, effort: ReasoningEffort) -> Self {
+        self.reasoning_effort = Some(effort);
+        self
+    }
+
     /// Resolve auth, validate base URL, look up capabilities, produce [`OpenAiModel`].
     pub fn build(self) -> Result<OpenAiModel, BuildError> {
         let api_key = match &self.auth {
@@ -244,6 +310,7 @@ impl OpenAiModelBuilder {
                 capabilities::lookup(&self.model_id),
                 self.backend,
                 &self.model_id,
+                self.reasoning_effort,
             )
         });
 
@@ -258,6 +325,7 @@ impl OpenAiModelBuilder {
             self.output_limit_field,
             self.provider_name,
             self.store,
+            self.reasoning_effort,
         ))
     }
 }
@@ -384,6 +452,38 @@ mod tests {
     }
 
     #[test]
+    fn effort_none_gives_gpt6_luna_tools_on_chat() {
+        let model = OpenAiModel::chat("gpt-6-luna")
+            .api_key("sk-test")
+            .reasoning_effort(ReasoningEffort::None)
+            .build()
+            .unwrap();
+        assert!(model.capabilities().tools);
+    }
+
+    #[test]
+    fn the_last_reasoning_effort_wins() {
+        let model = OpenAiModel::chat("gpt-6-luna")
+            .api_key("sk-test")
+            .reasoning_effort(ReasoningEffort::High)
+            .reasoning_effort(ReasoningEffort::None)
+            .build()
+            .unwrap();
+        assert_eq!(model.reasoning_effort, Some(ReasoningEffort::None));
+    }
+
+    #[test]
+    fn with_capabilities_wins_over_the_effort() {
+        let model = OpenAiModel::chat("gpt-6-luna")
+            .api_key("sk-test")
+            .with_capabilities(ModelCapabilities::empty())
+            .reasoning_effort(ReasoningEffort::None)
+            .build()
+            .unwrap();
+        assert!(!model.capabilities().tools);
+    }
+
+    #[test]
     fn builder_debug_redacts_the_key_and_the_bearer() {
         for (builder, secret) in [
             (
@@ -493,6 +593,17 @@ mod tests {
             .unwrap();
         let out = format!("{model:?}");
         assert!(out.contains("store: Some(false)"), "{out}");
+    }
+
+    #[test]
+    fn model_debug_has_the_reasoning_effort() {
+        let model = OpenAiModel::responses("m")
+            .api_key("sk-test")
+            .reasoning_effort(ReasoningEffort::High)
+            .build()
+            .unwrap();
+        let out = format!("{model:?}");
+        assert!(out.contains("reasoning_effort: Some(High)"), "{out}");
     }
 
     #[test]

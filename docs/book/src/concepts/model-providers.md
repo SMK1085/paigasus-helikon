@@ -140,7 +140,7 @@ let model = OpenAiModel::responses("gpt-6-luna").build()?;
 `OpenAiModelBuilder`. The `build()` method yields a
 `Result<OpenAiModel, BuildError>`.
 
-- With this adapter, GPT-6 models need the Responses API for tool calls.
+- GPT-6 models need the Responses API for tool calls. The exceptions are `gpt-6-luna` and `gpt-6-sol`: they accept tools on Chat Completions with the reasoning effort `none`. The `gpt-5.6` models also need the effort `none` for tools there. See [Reasoning effort](#reasoning-effort).
 - Use `chat(id)` with `base_url` for an OpenAI-compatible server. Such a server often serves only Chat Completions.
 - `provider()` returns `"openai"`, and traces record it as `gen_ai.provider.name`. For another server, set `.provider_name("openai_compatible")` on the builder. The name is a part of the origin of stored reasoning and `phase`: it decides if they go back to the model. Keep it the same for a stored history.
 - The Responses API stores responses by default. To turn this off, call `store(false)` on the builder. See [Stored responses and reasoning](#stored-responses-and-reasoning).
@@ -168,6 +168,28 @@ Their `Other` text starts with `openai stream error`. The exception is a `respon
 
 OpenAI does not use provider tool types. It sends the generic schema for every tool. See [Provider tool types](./tools.md#provider-tool-types).
 
+#### Reasoning effort
+
+`reasoning_effort` on the builder sets how much the model reasons before it answers:
+
+```rust
+use paigasus_helikon::openai::{OpenAiModel, ReasoningEffort};
+
+let model = OpenAiModel::chat("gpt-6-luna")
+    .reasoning_effort(ReasoningEffort::None)
+    .build()?;
+```
+
+The levels are `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`. Chat Completions gets the level in the `reasoning_effort` field. The Responses API gets it in the `reasoning.effort` field. By default, the adapter sends no effort field.
+
+A model accepts only some levels. OpenAI refuses the others with HTTP 400.
+
+- An agent with the effort `none` runs without reasoning. For reasoning with tools, use the Responses API.
+- With a level other than `none`, GPT-6 models refuse `temperature` and `top_p`. This also applies if you set no effort and the default of the model is not `none`. The adapter does not remove them.
+- The effort applies to the model instance, not to one request. For two efforts, build two models.
+- On Chat Completions, `capabilities().tools` is `true` for `gpt-6-luna`, `gpt-6-sol`, `gpt-5.6`, `gpt-5.6-sol`, `gpt-5.6-terra` and `gpt-5.6-luna` only with the effort `none`. The adapter compares the full id. For another id of these models, set the effort `none` and also use `with_capabilities`. The adapter sends the tools also if the flag is off. OpenAI then refuses a request that breaks the rule for the model.
+- To send `max_output_tokens` to a GPT-6 model on Chat Completions, set `OutputLimitField::MaxCompletionTokens`.
+
 #### Stored responses and reasoning
 
 The Responses API stores each response by default. The adapter sends no `store` field if you do not set one. `store(false)` on the builder sends `store: false`. On the Responses backend, it also asks for the encrypted reasoning (`include: ["reasoning.encrypted_content"]`). `store(true)` sends `store: true` and no `include`. On Chat Completions, the value goes into the `store` field of that API.
@@ -187,7 +209,7 @@ The histories of OpenAI Responses models now hold `provider_data` parts. A reade
 The adapter sends one request a second time, with no reasoning items, in two cases:
 
 - The answer is HTTP 400 with the code `invalid_encrypted_content`, and the request had a reasoning item.
-- The answer is HTTP 400, 404 or 422 with any code, and the request had a reasoning item without `encrypted_content`. A server that is not OpenAI can return such an item and then refuse it. A 404 is also the expected answer if OpenAI deleted the stored response. An answer with these statuses for a different reason also gives a second request.
+- The answer is HTTP 400, 404 or 422 with any code, and the request had a reasoning item without `encrypted_content`. A server that is not OpenAI can return such an item and then refuse it. A 404 is also the expected answer if OpenAI deleted the stored response. An answer with these statuses for a different reason also gives a second request. For example, a refused reasoning effort can cause it.
 
 The adapter writes one WARN line with no vendor text. If the second request also fails, you get its error. There is no third request. The refused item stays in your history, so each later request of that history with the same model and settings is also sent two times, and the model does not get the earlier reasoning. To stop this, remove every part with `provider == PROVIDER_DATA_KEY` from the stored history.
 

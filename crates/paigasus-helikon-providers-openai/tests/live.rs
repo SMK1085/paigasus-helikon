@@ -2,7 +2,8 @@
 //!
 //! Skipped silently if `OPENAI_API_KEY` is unset. Annotated `#[ignore]`
 //! so `cargo test` doesn't run them by default; opt-in via
-//! `cargo test -p paigasus-helikon-providers-openai -- --ignored`.
+//! `cargo test -p paigasus-helikon-providers-openai -- --ignored --nocapture`.
+//! The `[live]` lines show only with `--nocapture`.
 //!
 //! Cost: a few cents per `cargo test --ignored` run, because the models use reasoning tokens.
 
@@ -15,7 +16,7 @@ use paigasus_helikon_core::{
     Model, ModelEvent, ModelRequest, ModelSettings, ResponseFormat, RunConfig, RunContext, Runner,
     Session, Tool, ToolChoice, ToolContext, ToolDef, ToolError, ToolOutput,
 };
-use paigasus_helikon_providers_openai::{OpenAiModel, OpenAiModelBuilder};
+use paigasus_helikon_providers_openai::{OpenAiModel, OpenAiModelBuilder, ReasoningEffort};
 use paigasus_helikon_runtime_tokio::TokioRunner;
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
@@ -349,6 +350,109 @@ async fn agent_with_output_type_finalizes() {
             if let Some(p) = problem {
                 failures.push(format!("{backend} wants_tool={wants_tool}: {p}"));
             }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// SMA-981: a chat tool loop with a reasoning effort. `gpt-6-luna`,
+/// `gpt-6-sol` and `gpt-5.6-terra` accept function tools on Chat Completions
+/// with the effort `none`. OpenAI refuses the tools for `gpt-5.6-terra` with
+/// no effort. That case passes only if the run fails and the error text
+/// contains `reasoning_effort`.
+#[tokio::test]
+#[ignore]
+async fn chat_tool_loop_with_reasoning_effort() {
+    if !key_set() {
+        println!("[live] SMA-981 skipped: OPENAI_API_KEY is not set");
+        return;
+    }
+    // (model, effort, OpenAI refuses the request)
+    let cases = [
+        ("gpt-6-luna", Some(ReasoningEffort::None), false),
+        ("gpt-6-sol", Some(ReasoningEffort::None), false),
+        ("gpt-5.6-terra", Some(ReasoningEffort::None), false),
+        ("gpt-5.6-terra", None, true),
+    ];
+    let mut failures: Vec<String> = Vec::new();
+    for (model_id, effort, expect_refusal) in cases {
+        let (label, builder) = match effort {
+            Some(effort) => (
+                format!("{effort:?}").to_lowercase(),
+                OpenAiModel::chat(model_id).reasoning_effort(effort),
+            ),
+            None => ("not set".to_owned(), OpenAiModel::chat(model_id)),
+        };
+        let agent = LlmAgent::builder::<()>()
+            .name("balance")
+            .model(builder.build().unwrap())
+            .instructions("You answer questions about a bank account.")
+            .tool(BalanceTool {
+                schema: serde_json::json!({"type": "object", "properties": {}}),
+            })
+            .build();
+        let run = agent
+            .run(
+                RunContext::ephemeral(()),
+                AgentInput::from_user_text("What is my checking account balance?"),
+            )
+            .await;
+        let mut tool_results = 0;
+        let mut run_error: Option<String> = None;
+        let problem = match run {
+            Err(e) => {
+                run_error = Some(e.to_string());
+                Some(format!("run did not start: {e}"))
+            }
+            Ok(stream) => {
+                let events: Vec<AgentEvent> = stream.collect().await;
+                let mut last = String::new();
+                for ev in &events {
+                    match ev {
+                        AgentEvent::RunFailed { error } => run_error = Some(error.clone()),
+                        AgentEvent::ToolOutputItem { .. } => tool_results += 1,
+                        AgentEvent::MessageOutput {
+                            item: Item::AssistantMessage { content, .. },
+                        } => {
+                            last = content
+                                .iter()
+                                .filter_map(|p| match p {
+                                    ContentPart::Text { text } => Some(text.as_str()),
+                                    _ => None,
+                                })
+                                .collect();
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(error) = &run_error {
+                    Some(format!("run failed: {error}"))
+                } else if tool_results == 0 {
+                    Some(format!("no tool result, text={last:?}"))
+                } else if !last.replace(',', "").contains("1234.56") {
+                    Some(format!("text does not contain 1234.56: {last:?}"))
+                } else {
+                    None
+                }
+            }
+        };
+        let refused = run_error
+            .as_deref()
+            .is_some_and(|e| e.contains("reasoning_effort"));
+        let (problem, verdict) = match (expect_refusal, problem) {
+            (false, problem) => (problem, "ok"),
+            (true, _) if refused => (None, "ok (refused as expected)"),
+            (true, problem) => (
+                Some(problem.unwrap_or_else(|| "OpenAI did not refuse the request".to_owned())),
+                "ok",
+            ),
+        };
+        println!(
+            "[live] SMA-981 {model_id} effort={label} tool_results={tool_results}: {}",
+            problem.as_deref().unwrap_or(verdict)
+        );
+        if let Some(p) = problem {
+            failures.push(format!("{model_id} effort={label}: {p}"));
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");

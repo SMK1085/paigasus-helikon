@@ -13,7 +13,7 @@ use paigasus_helikon_core::{
     AgentInput, CancellationToken, ContentPart, Item, LlmAgent, Model, ModelError, ModelEvent,
     ModelRequest, RunConfig, RunContext, Runner, Tool, ToolContext, ToolError, ToolOutput,
 };
-use paigasus_helikon_providers_openai::{OpenAiModel, PROVIDER_DATA_KEY};
+use paigasus_helikon_providers_openai::{OpenAiModel, ReasoningEffort, PROVIDER_DATA_KEY};
 use paigasus_helikon_runtime_tokio::TokioRunner;
 use serde_json::{json, Value};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
@@ -350,6 +350,26 @@ async fn a_refused_reasoning_item_gives_one_more_request() {
     let items = run(&server, history(true), CancellationToken::new()).await;
     assert!(completed(&items), "{items:?}");
     assert_second_lacks_reasoning(&bodies(&server).await);
+}
+
+#[tokio::test]
+async fn the_second_request_has_the_same_effort() {
+    let server = serve(vec![refused()]).await;
+    let items: Vec<_> = OpenAiModel::responses("gpt-5")
+        .api_key("sk-test")
+        .base_url(server.uri())
+        .reasoning_effort(ReasoningEffort::High)
+        .build()
+        .unwrap()
+        .invoke(history(true), CancellationToken::new())
+        .await
+        .expect("the request starts")
+        .collect()
+        .await;
+    assert!(completed(&items), "{items:?}");
+    let bodies = bodies(&server).await;
+    assert_second_lacks_reasoning(&bodies);
+    assert_eq!(bodies[1]["reasoning"], json!({"effort": "high"}));
 }
 
 #[tokio::test]
