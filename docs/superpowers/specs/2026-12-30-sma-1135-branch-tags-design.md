@@ -22,8 +22,8 @@ drop it at the `yield` (`workflow.rs` and `graph.rs`, `for (_, e) in out.drain(.
   `GraphAgent` gives the same events as today.
 - G3. AG-UI: each branch has its own messages, calls and steps, with
   `subagentRunId`. No text of two branches is in one message.
-- G4. A2A: each branch has its own artifact. No text of two branches is in one
-  artifact.
+- G4. A2A: each branch has its own artifact. The texts of two branches that run at the
+  same time are never in one artifact.
 - G5. After a cut, A2A and AG-UI complete each finished message of the two core
   agents exactly: no missing text and no repeated text.
 - G6. The markers do not remove other events from the flush after a cancel.
@@ -305,7 +305,7 @@ The main ones are here.
 
 - Two streams that a custom agent merges with no markers can have equal deltas. The match
   can then take the wrong one, and a text comes again, also in a normal run. In random
-  merges with a very small vocabulary this was 1.8 % of the messages. With distinct texts
+  merges with a very small vocabulary this was 0.6 % to 1.8 % of the messages. With distinct texts
   it was 0.
 - A custom agent that merges streams and sends no markers has one path. A delta of one
   stream can count as the start of a message of another. The rest of that message can
@@ -327,6 +327,12 @@ The main ones are here.
 - A custom agent that breaks point 4 of the contract can get a repeated message and a
   new `subagentRunId`.
 - A bounded HTTP log counts the markers as events.
+- On `/ws` of the AgentCore HTTP protocol, each marker uses the frame budget. With
+  branches that alternate, there can be up to two times as many frames, and the limit then
+  slows the run. AG-UI sends no frame for a marker.
+- Two parallel agents of a sequence can have an equal branch key. Their branches then
+  share one A2A artifact, with the texts one after the other. Unique keys prevent this.
+  AG-UI gives each invocation its own `subagentRunId`.
 - An unfinished response has no message. Its missing text stays lost, as today.
 
 ## Documents
