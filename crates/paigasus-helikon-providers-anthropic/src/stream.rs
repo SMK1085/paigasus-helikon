@@ -1251,11 +1251,13 @@ mod tests {
         }
     }
 
-    /// HAND-AUTHORED: the stop reason is invented. No Messages API version
-    /// documents it. It has mixed case to show that the string is not changed.
+    /// An invented stop reason. No Messages API version documents it. It has
+    /// mixed case to show that the string is not changed.
     const UNKNOWN_STOP_REASON: &str = "Reason_From_A_Later_API_Version";
 
-    /// HAND-AUTHORED: an invented stop reason on the `message_stop` path.
+    /// HAND-AUTHORED: no capture shows an unknown stop reason. Derived from
+    /// tests/provider-stream-conformance/fixtures/anthropic/zero_arg_tool_call.raw
+    /// (SMA-860) with the tool block removed and the stop reason replaced.
     #[test]
     fn unknown_stop_reason_maps_to_other_verbatim() {
         let mut t = MessageTranslator::new(false);
@@ -1275,8 +1277,9 @@ mod tests {
         }
     }
 
-    /// HAND-AUTHORED: an invented stop reason with no `message_stop`, so the
-    /// clean-EOF flush sends the terminal event.
+    /// HAND-AUTHORED: the stream of `unknown_stop_reason_maps_to_other_verbatim`
+    /// with `message_stop` removed, so the clean-EOF flush sends the terminal
+    /// event.
     #[test]
     fn finish_flushes_unknown_stop_reason_as_other() {
         let mut t = MessageTranslator::new(false);
