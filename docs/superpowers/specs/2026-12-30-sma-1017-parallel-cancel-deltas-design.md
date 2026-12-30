@@ -1,6 +1,6 @@
 # SMA-1017: ParallelAgent yields no deltas after a cancel
 
-Date: 2026-12-30. Status: draft for review.
+Date: 2026-12-30. Status: approved.
 
 ## Problem
 
@@ -128,8 +128,8 @@ in each case. `GraphAgent` causes the same effects on `main` since SMA-997.
   its argument deltas keeps the partial arguments.
 
 The stored session is correct in all these cases. The correction of the two
-consumers is a separate issue for both agents, because it changes a different
-crate and also applies to `GraphAgent`. The upgrade notes name both effects.
+consumers is SMA-1131 for both agents, because it changes a different crate and
+also applies to `GraphAgent`. The upgrade notes name both effects.
 
 ### Documentation
 
@@ -199,4 +199,4 @@ A review by a second agent gave "approve with changes" with no blocker.
   nested test, the limits of G2 and of the drain, the `RunCompleted` case, the
   other texts that state the old behaviour, the test helpers, and approach D.
 - Not folded in: a correction of the A2A and AG-UI consumers in this change. It
-  is a separate issue.
+  is SMA-1131.
