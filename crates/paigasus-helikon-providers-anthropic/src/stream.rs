@@ -1251,6 +1251,48 @@ mod tests {
         }
     }
 
+    /// An invented stop reason. No Messages API version documents it. It has
+    /// mixed case to show that the string is not changed.
+    const UNKNOWN_STOP_REASON: &str = "Reason_From_A_Later_API_Version";
+
+    /// HAND-AUTHORED: no capture shows an unknown stop reason. Derived from
+    /// tests/provider-stream-conformance/fixtures/anthropic/zero_arg_tool_call.raw
+    /// (SMA-860) with the tool block removed and the stop reason replaced.
+    #[test]
+    fn unknown_stop_reason_maps_to_other_verbatim() {
+        let mut t = MessageTranslator::new(false);
+        let events = run(
+            &mut t,
+            vec![
+                message_start(5, None, None),
+                message_delta(UNKNOWN_STOP_REASON),
+                AnthropicEvent::MessageStop,
+            ],
+        );
+        match events.last() {
+            Some(ModelEvent::Finish { reason }) => {
+                assert_eq!(*reason, FinishReason::Other(UNKNOWN_STOP_REASON.to_owned()))
+            }
+            other => panic!("expected Finish::Other, got {other:?}"),
+        }
+    }
+
+    /// HAND-AUTHORED: the stream of `unknown_stop_reason_maps_to_other_verbatim`
+    /// with `message_stop` removed, so the clean-EOF flush sends the terminal
+    /// event.
+    #[test]
+    fn finish_flushes_unknown_stop_reason_as_other() {
+        let mut t = MessageTranslator::new(false);
+        let _ = t.consume(message_start(5, None, None)).unwrap();
+        let _ = t.consume(message_delta(UNKNOWN_STOP_REASON)).unwrap();
+        match single(t.finish()) {
+            Ok(ModelEvent::Finish { reason }) => {
+                assert_eq!(reason, FinishReason::Other(UNKNOWN_STOP_REASON.to_owned()))
+            }
+            other => panic!("expected Ok(Finish::Other), got {other:?}"),
+        }
+    }
+
     // --- SMA-891: terminal gate for stream errors ---
 
     fn gate_delta(reason: &str) -> AnthropicEvent {
@@ -1947,6 +1989,34 @@ mod tests {
             events.last(),
             Some(ModelEvent::Finish {
                 reason: FinishReason::Length
+            })
+        ));
+    }
+
+    /// HAND-AUTHORED: no capture shows this wire shape. Derived from
+    /// tests/provider-stream-conformance/fixtures/anthropic/zero_arg_tool_call.raw
+    /// (SMA-860) with the one empty input delta removed and the stop reason
+    /// changed to `stop_sequence`. Outside synthesis, `stop_sequence` stays
+    /// `Stop` after a real tool block.
+    #[test]
+    fn stop_sequence_after_tool_block_stays_stop() {
+        let mut t = MessageTranslator::new(false);
+        let events = run(
+            &mut t,
+            vec![
+                message_start(5, None, None),
+                start(0, tool_head("tu_1", "get_current_time")),
+                stop(0),
+                message_delta("stop_sequence"),
+                AnthropicEvent::MessageStop,
+            ],
+        );
+        assert_eq!(call_deltas(&events).len(), 1);
+        assert!(call_deltas(&events)[0].1.is_some());
+        assert!(matches!(
+            events.last(),
+            Some(ModelEvent::Finish {
+                reason: FinishReason::Stop
             })
         ));
     }
