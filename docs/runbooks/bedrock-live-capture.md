@@ -93,7 +93,10 @@ SMA-859 (2026-12-28) captured `parallel_tool_calls.raw` in the same way.
 
 ## Before you commit a capture
 
-1. Search the body and every header file for account data. No hit is allowed.
+1. Search the body and every header file for account data. No hit is allowed,
+   with one exception. In a binary capture, a hit in the binary length or
+   checksum fields of a frame is allowed. A search of the decoded headers,
+   payloads and joined deltas must then have no hit.
    The `-l` option prints only the names of the files with a hit, never the
    matching text, so no account data goes into the terminal:
 
@@ -103,6 +106,60 @@ SMA-859 (2026-12-28) captured `parallel_tool_calls.raw` in the same way.
 
    Open each named file in a private editor to find the hit. Do not print it
    in a shared terminal or an agent session.
+
+   For binary Bedrock captures only, also search the decoded headers and
+   payloads of each frame. The wire splits text and tool arguments across
+   frames, so the command also joins the deltas of each block and searches the
+   result. It also decodes a reasoning signature and redacted reasoning. There
+   it does not search for `@`, because one byte of binary data can have that
+   value. It prints no matched text:
+
+   ```bash
+   python3 -I - <files> <<'EOF'
+   import base64, json, re, struct, sys, zlib
+   pat = re.compile(rb"arn:|[0-9]{12}|@|AKIA|ASIA|x-amzn-requestid", re.I)
+   binary = re.compile(rb"arn:|[0-9]{12}|AKIA|ASIA|x-amzn-requestid", re.I)
+   def leaves(value, key=""):
+       if isinstance(value, dict):
+           for name, item in value.items():
+               yield from leaves(item, f"{key}.{name}")
+       elif isinstance(value, list):
+           for item in value:
+               yield from leaves(item, key)
+       elif isinstance(value, str):
+           yield key, value
+   for path in sys.argv[1:]:
+       raw, at, n, joined = open(path, "rb").read(), 0, 0, {}
+       while at < len(raw):
+           if len(raw) - at < 16:
+               sys.exit(f"{path}: frame {n}: not a complete eventstream frame")
+           total, head, crc = struct.unpack(">III", raw[at:at + 12])
+           if zlib.crc32(raw[at:at + 8]) != crc or total < 16 or at + total > len(raw):
+               sys.exit(f"{path}: frame {n}: not a complete eventstream frame")
+           if pat.search(raw[at + 12:at + total - 4]):
+               print(f"{path}: frame {n}: hit in the headers or the payload")
+           event = json.loads(raw[at + 12 + head:at + total - 4])
+           for key, text in leaves(event.get("delta", {})):
+               key = (event.get("contentBlockIndex"), key)
+               joined.setdefault(key, []).append(text)
+           at, n = at + total, n + 1
+       for (block, key), parts in joined.items():
+           text, data = "".join(parts), b""
+           if pat.search(text.encode()):
+               print(f"{path}: block {block}: hit in the joined {key} deltas")
+           if key.endswith("signature"):
+               data = base64.b64decode(text)
+           elif key.endswith("redactedContent"):
+               data = b"".join(map(base64.b64decode, parts))
+           if binary.search(data):
+               print(f"{path}: block {block}: hit in the decoded {key}")
+       print(f"{path}: {n} frames read")
+   EOF
+   ```
+
+   Each file must show a count of one or more frames, and no "hit" line. The
+   command stops at a file that is not a complete eventstream. Such a file is
+   not a capture, and the exception does not apply to it.
 
 2. Never paste a 403 body or a header dump into the repo, into Linear or into
    a transcript.
@@ -180,3 +237,12 @@ of each.
 - **SMA-859 (2026-12-28)** captured `parallel_tool_calls.raw` with
   `curl --aws-sigv4` for a model ID with no colon. The script is
   `docs/superpowers/probes/2026-12-28-sma-859-parallel-tool-call-probes/capture.sh`.
+- **SMA-858 (2026-12-30)** captured `reasoning_text_tool_call.raw` with the
+  script, on `eu.anthropic.claude-haiku-5-5`. The record is in
+  [the probe folder](../superpowers/probes/2026-12-30-sma-858-reasoning-captures/).
+  - `thinking.type: enabled` gave HTTP 400.
+  - Adaptive thinking with `display: summarized`, no effort and a simple prompt
+    gave no reasoning (2 of 2).
+  - Adaptive thinking with `display: summarized`, effort `max` and a puzzle
+    prompt gave reasoning (2 of 2).
+  - The effort and the prompt changed together. No run separates them.

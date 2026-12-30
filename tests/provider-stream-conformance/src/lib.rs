@@ -35,6 +35,10 @@
 //! records the captures that serve `ParallelToolCallCleanStop` for
 //! `anthropic`, `bedrock`, `openai/chat` and `openai/responses`, and
 //! `ToolCallCleanStop` for `anthropic` and `openai/chat`.
+//! The SMA-858 design,
+//! `docs/superpowers/specs/2026-12-30-sma-858-reasoning-captures-design.md`,
+//! records the captures that serve `ReasoningCleanStop` for `bedrock` and
+//! `openai/responses`.
 #![forbid(unsafe_code)]
 
 mod check;
@@ -2101,10 +2105,6 @@ mod tests {
         THINKING_DECLINE,
     ];
 
-    /// The uncaptured pairs `bedrock` has in the pinned table.
-    const BEDROCK_UNCAPTURED: &[(Scenario, &str)] =
-        &[(Scenario::ReasoningCleanStop, "no captured reasoning stream")];
-
     /// The pinned decline `openai/chat` has for `CancelOnItem`.
     const ON_ITEM_CHAT_DECLINE: (Scenario, &str) = (
         Scenario::CancelOnItem,
@@ -2116,45 +2116,36 @@ mod tests {
 
     impl Subject {
         /// A subject that conforms on every scenario it serves, and declines
-        /// or reports uncaptured exactly the pairs that the pinned tables
-        /// give for `name`. Only the names the tests use are known.
+        /// exactly the pairs that the pinned table gives for `name`. Only the
+        /// names the tests use are known.
         fn conforming(name: &'static str) -> Self {
-            let (declines, uncaptured): (Pinned, Pinned) = match name {
-                "openai/chat" => (
-                    &[
-                        THINKING_DECLINE,
-                        CHAT_REASONING_DECLINE,
-                        ON_ITEM_CHAT_DECLINE,
-                    ],
-                    &[],
-                ),
-                "anthropic" => (
-                    &[
-                        (
-                            Scenario::FragmentedToolName,
-                            "name arrives whole in content_block_start",
-                        ),
-                        (
-                            Scenario::ErrorBeforeEndSentinel,
-                            "a cut before `message_stop` is `ErrorAfterStopReason`",
-                        ),
-                    ],
-                    &[],
-                ),
-                "bedrock" => (BEDROCK_DECLINES, BEDROCK_UNCAPTURED),
+            let declines: Pinned = match name {
+                "openai/chat" => &[
+                    THINKING_DECLINE,
+                    CHAT_REASONING_DECLINE,
+                    ON_ITEM_CHAT_DECLINE,
+                ],
+                "anthropic" => &[
+                    (
+                        Scenario::FragmentedToolName,
+                        "name arrives whole in content_block_start",
+                    ),
+                    (
+                        Scenario::ErrorBeforeEndSentinel,
+                        "a cut before `message_stop` is `ErrorAfterStopReason`",
+                    ),
+                ],
+                "bedrock" => BEDROCK_DECLINES,
                 other => panic!("the mock subject has no pinned rows for {other:?}"),
             };
             // Only the subjects that serve `CancelOnItem` declare a trigger:
-            // one that declines or reports it uncaptured does not.
-            let unserved = declines
-                .iter()
-                .chain(uncaptured.iter())
-                .any(|(s, _)| *s == Scenario::CancelOnItem);
+            // one that declines it does not.
+            let unserved = declines.iter().any(|(s, _)| *s == Scenario::CancelOnItem);
             let trigger = (!unserved).then_some(CancelTrigger::FirstUsage);
             Self {
                 name,
                 declines,
-                uncaptured,
+                uncaptured: &[],
                 pinned_uncaptured: &[],
                 gate: Gate::Parked,
                 holds_open: true,
@@ -3500,12 +3491,17 @@ mod tests {
                     "no observable event between MessageStop and Metadata",
                 ),
                 THINKING_DECLINE,
+                (
+                    Scenario::ErrorBeforeEndSentinel,
+                    "the wire has no end sentinel after `metadata`",
+                ),
                 (Scenario::ReasoningCleanStop, "no captured reasoning stream"),
             ],
             uncaptured: &[],
+            pinned_uncaptured: &[(Scenario::ReasoningCleanStop, "no captured reasoning stream")],
             ..Subject::conforming("bedrock")
         };
-        let joined = tokio::spawn(async move { assert_conforms(&subject).await }).await;
+        let joined = tokio::spawn(async move { conforms_with_pinned(&subject).await }).await;
         let panic = joined
             .expect_err("a declined outcome for an uncaptured pair must panic")
             .into_panic();
