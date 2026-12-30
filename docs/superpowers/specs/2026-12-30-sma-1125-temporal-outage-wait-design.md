@@ -1,6 +1,6 @@
 # SMA-1125: the Temporal runner waits again after a server outage
 
-Date: 2026-12-30. Status: draft.
+Date: 2026-12-30. Status: approved.
 
 ## Problem
 
@@ -32,7 +32,8 @@ start of the RPC. A long poll that is older than 10 s gets no retry.
 - To continue a run after the limit. SMA-1145 does this.
 - An RPC error of `start_workflow`. The server can have started the workflow in that case too. The
   behavior there does not change.
-- Changes in `paigasus-helikon-core`.
+- A typed `Cancelled` or `Timeout` error from `collect` on a stream. The new slot in core permits it, but
+  it changes existing behavior.
 
 ## Approaches
 
@@ -111,18 +112,25 @@ A new public type in `error.rs`:
 | Call | Error |
 | --- | --- |
 | `run` | `RunError::Other`, downcast to the type |
-| `run_streamed`, then `collect` | `RunError::Agent(AgentError::Other)`, downcast to the type |
+| `run_streamed`, then `collect` | `RunError::Other`, downcast to the type |
 | `run_streamed`, then `collect_typed` | `AgentError::Other`, downcast to the type |
 | the raw stream | one `RunFailed` with the text |
 
-The streamed cases use the `FailureSlot`, which holds only an `AgentError`. Thus `seal_events` puts this
-type in the slot. Other infrastructure errors still leave the slot empty, and the tests that pin this
-stay.
+### The error slot in core
 
-**A known disadvantage.** The text of the `collect` error is `agent failed: the outcome of the temporal run
-is unknown; …`, and its variant is `Agent`. Today it is `Other`. A caller that starts a new run for each
-`Agent` error can run the tools twice. The documentation must tell the caller to call `from_run_error`
-before a match on the variant. Core must change to prevent this, and that is a non-goal.
+`FailureSlot` holds only an `AgentError`, so `collect` would report an unknown outcome as "agent failed".
+`paigasus-helikon-core` thus gets a second optional slot, like `SessionWriteSlot`:
+
+- `RunErrorSlot` with `new()` and `set(RunError)`.
+- `RunResultStreaming::with_run_error(self, RunErrorSlot) -> Self`.
+- `collect` returns the recorded error unchanged. `collect_typed` returns it as an `AgentError`: the inner
+  error of `Agent`, `SessionWrite` and `Other`, and `AgentError::Other` with the `RunError` for the rest.
+- The slot is read only after a `RunFailed` event. The order is: lost session write, run error, agent
+  failure, text of the event.
+
+`seal_events` puts each `RunError::Other` in this slot. The variant and the text of `collect` for the
+existing infrastructure errors do not change. Cancel and timeout set no slot, as today. The change in core
+only adds API.
 
 ### What the session gets
 
