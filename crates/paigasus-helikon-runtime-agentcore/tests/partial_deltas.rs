@@ -1,5 +1,8 @@
 //! Real `ParallelAgent` and `GraphAgent` runs behind A2A and AG-UI (SMA-1131).
 //!
+//! Each branch has its own A2A artifact and its own AG-UI items. The tests compare the
+//! complete output of each branch, so a text in the wrong branch makes them fail.
+//!
 //! After a cancel or a timeout, the workflow agents yield no more deltas, but they
 //! still yield finished messages and tool calls. Each test of a cut run proves that
 //! the client gets the full output.
@@ -36,15 +39,6 @@ use tower::ServiceExt as _;
 const LIMIT: Duration = Duration::from_secs(30);
 /// The run timeout of the timeout tests.
 const DEADLINE: Duration = Duration::from_millis(200);
-
-/// The A2A text of a cut run.
-const CUT_ARTIFACT: &str = "The accounta-head has five entries.The balance is 42.";
-/// The AG-UI messages of a cut run.
-const CUT_MESSAGES: [&str; 3] = [
-    "The account has five entries.",
-    "a-head",
-    "The balance is 42.",
-];
 
 // ── Script model and tools ────────────────────────────────────────────────────
 
@@ -236,9 +230,12 @@ enum Flow {
     Graph,
 }
 
-/// The two branches of a cut run in one workflow agent.
-fn cut_agent(flow: Flow) -> Arc<dyn Agent<()>> {
-    let (a, b) = cut_branches();
+/// The branches `a` and `b` in one workflow agent.
+fn flow_of(
+    flow: Flow,
+    a: LlmAgent<(), ScriptModel>,
+    b: LlmAgent<(), ScriptModel>,
+) -> Arc<dyn Agent<()>> {
     match flow {
         Flow::Parallel => Arc::new(ParallelAgent::new("flow", "").branch("a", a).branch("b", b)),
         Flow::Graph => Arc::new(
@@ -344,15 +341,50 @@ fn sse_data(body: &str) -> Vec<Value> {
         .collect()
 }
 
-/// The output of one A2A task. The texts are those of the artifact `agent_response`, which
-/// has the answer of the run. They are empty if the run has no answer.
+/// One artifact of a task.
+#[derive(Debug, Clone, PartialEq)]
+struct Artifact {
+    id: String,
+    name: String,
+    text: String,
+}
+
+/// The expected artifacts, from their ids and texts. The name is equal to the id.
+fn artifacts(expected: &[(&str, &str)]) -> Vec<Artifact> {
+    expected
+        .iter()
+        .map(|(id, text)| Artifact {
+            id: (*id).to_owned(),
+            name: (*id).to_owned(),
+            text: (*text).to_owned(),
+        })
+        .collect()
+}
+
+/// The output of one A2A task.
 struct A2aRun {
-    /// The joined text of the `artifact-update` frames.
-    streamed: String,
-    /// The text of the stored artifact.
-    stored: String,
+    /// The artifact id and the text of each `artifact-update` frame.
+    updates: Vec<(String, String)>,
+    /// The artifacts that a client builds from the frames.
+    live: Vec<Artifact>,
+    /// The artifacts of the stored task.
+    stored: Vec<Artifact>,
     /// The state in the final status frame.
     state: String,
+}
+
+impl A2aRun {
+    /// Compare all artifacts, in the frames and in the store. `expected` has the ids and
+    /// the texts in the order of the store.
+    fn check(&self, state: &str, expected: &[(&str, &str)]) {
+        assert_eq!(self.state, state);
+        assert_eq!(self.stored, artifacts(expected), "the stored artifacts");
+        // The store puts the artifact of the run first. The frames have the order in which
+        // the texts came.
+        let mut live = self.live.clone();
+        live.sort_by_key(|artifact| artifact.id != "agent_response");
+        assert_eq!(live, self.stored, "the artifacts of the frames");
+    }
 }
 
 /// The text of an artifact that must have exactly one part.
@@ -362,6 +394,38 @@ fn only_text(artifact: &Value) -> &str {
         .expect("the artifact has parts");
     assert_eq!(parts.len(), 1, "{artifact}");
     parts[0]["text"].as_str().expect("the part is a text")
+}
+
+fn artifact_of(value: &Value) -> Artifact {
+    let field = |name: &str| value[name].as_str().expect("a text field").to_owned();
+    Artifact {
+        id: field("artifactId"),
+        name: field("name"),
+        text: only_text(value).to_owned(),
+    }
+}
+
+/// Build the artifacts as an A2A client does. `append: true` for an artifact that the
+/// client does not have is a failure. In one run, `append: false` must come only one
+/// time for each artifact, because it removes the text before it.
+fn fold_updates(frames: &[Value]) -> Vec<Artifact> {
+    let mut artifacts: Vec<Artifact> = Vec::new();
+    for frame in frames {
+        let new = artifact_of(&frame["artifact"]);
+        let append = frame["append"].as_bool().expect("append is a boolean");
+        match artifacts.iter_mut().find(|old| old.id == new.id) {
+            Some(old) => {
+                assert!(append, "a frame replaces the text of its run: {frame}");
+                assert_eq!(old.name, new.name, "{frame}");
+                old.text.push_str(&new.text);
+            }
+            None => {
+                assert!(!append, "append for an unknown artifact: {frame}");
+                artifacts.push(new);
+            }
+        }
+    }
+    artifacts
 }
 
 async fn a2a(server: &AgentCoreServer<()>) -> A2aRun {
@@ -379,11 +443,10 @@ async fn a2a(server: &AgentCoreServer<()>) -> A2aRun {
         .into_iter()
         .map(|mut response| response["result"].take())
         .collect();
-    let streamed = frames
+    let updates: Vec<Value> = frames
         .iter()
         .filter(|frame| frame["kind"] == "artifact-update")
-        .filter(|frame| frame["artifact"]["artifactId"] == "agent_response")
-        .map(|frame| only_text(&frame["artifact"]))
+        .cloned()
         .collect();
     let last = frames.last().expect("the stream has frames");
     assert_eq!(last["final"], true, "body: {body}");
@@ -395,16 +458,19 @@ async fn a2a(server: &AgentCoreServer<()>) -> A2aRun {
     )
     .await;
     let task: Value = serde_json::from_str(&task).unwrap();
-    let artifacts = task["result"]["artifacts"]
+    let stored = task["result"]["artifacts"]
         .as_array()
-        .expect("stored artifacts");
-    let stored = artifacts
+        .expect("stored artifacts")
         .iter()
-        .filter(|artifact| artifact["artifactId"] == "agent_response")
-        .map(only_text)
+        .map(artifact_of)
         .collect();
     A2aRun {
-        streamed,
+        live: fold_updates(&updates),
+        updates: updates
+            .iter()
+            .map(|frame| artifact_of(&frame["artifact"]))
+            .map(|artifact| (artifact.id, artifact.text))
+            .collect(),
         stored,
         state: last["status"]["state"].as_str().unwrap().to_owned(),
     }
@@ -425,34 +491,32 @@ enum Span {
     Call(String),
 }
 
-/// The state that an AG-UI client builds from the frames. A second start of an id
-/// continues the message or the call that has this id. It panics for content outside
-/// its span, and for a span that starts before the end of another one.
+/// The items of one owner. The owner is the run itself or one invocation of a branch.
 #[derive(Debug, Default)]
-struct Client {
+struct Owner {
+    /// The `subagentRunId`. `None` is the run itself.
+    tag: Option<String>,
+    /// The agents that `helikon.agent_updated` names.
+    agents: Vec<String>,
     /// The id and the text of each message, in the order of the first start.
     messages: Vec<(String, String)>,
     /// The tool calls, in the order of the first start.
     calls: Vec<Call>,
-    /// The span that is open. AG-UI permits one at a time.
+    /// The span that is open. An owner has one at a time.
     open: Option<Span>,
-    /// The type of the last frame.
-    last: String,
 }
 
-impl Client {
-    fn texts(&self) -> Vec<&str> {
-        self.messages
-            .iter()
-            .map(|(_, text)| text.as_str())
-            .collect()
+impl Owner {
+    fn has(&self, id: &str) -> bool {
+        self.messages.iter().any(|(known, _)| known == id)
+            || self.calls.iter().any(|call| call.id == id)
     }
 
     fn call(&mut self, id: &str) -> &mut Call {
         self.calls
             .iter_mut()
             .find(|call| call.id == id)
-            .unwrap_or_else(|| panic!("no call {id}"))
+            .unwrap_or_else(|| panic!("the owner has no call {id}"))
     }
 
     fn start(&mut self, span: Span) {
@@ -469,33 +533,140 @@ impl Client {
         assert_eq!(self.open, Some(span), "content outside its span");
     }
 
+    fn output(&self) -> Output {
+        Output {
+            agents: self.agents.clone(),
+            messages: self.messages.iter().map(|(_, text)| text.clone()).collect(),
+            calls: self
+                .calls
+                .iter()
+                .map(|call| (call.id.clone(), call.args.clone(), call.result.clone()))
+                .collect(),
+        }
+    }
+}
+
+/// What one owner gives a client.
+#[derive(Debug, Default, PartialEq)]
+struct Output {
+    agents: Vec<String>,
+    messages: Vec<String>,
+    /// The id, the arguments and the result of each call.
+    calls: Vec<(String, String, Option<String>)>,
+}
+
+/// The expected output of one owner. Each call has its id, its arguments and its result.
+fn output(agents: &[&str], messages: &[&str], calls: &[[&str; 3]]) -> Output {
+    let owned = |texts: &[&str]| texts.iter().map(|text| (*text).to_owned()).collect();
+    Output {
+        agents: owned(agents),
+        messages: owned(messages),
+        calls: calls
+            .iter()
+            .map(|[id, args, result]| {
+                (
+                    (*id).to_owned(),
+                    (*args).to_owned(),
+                    Some((*result).to_owned()),
+                )
+            })
+            .collect(),
+    }
+}
+
+/// The state that an AG-UI client builds from the frames. A second start of an id
+/// continues the message or the call that has this id. It panics for content outside
+/// its span, for a span that starts before the end of another one of its owner, and for
+/// an id that has two owners.
+#[derive(Debug, Default)]
+struct Client {
+    /// The owners, in the order of their first frame.
+    owners: Vec<Owner>,
+    /// Each text delta, in the order of the frames.
+    deltas: Vec<String>,
+    /// The type of the last frame.
+    last: String,
+}
+
+impl Client {
+    /// The output of the run itself.
+    fn run(&self) -> Output {
+        self.owners
+            .iter()
+            .find(|owner| owner.tag.is_none())
+            .map(Owner::output)
+            .unwrap_or_default()
+    }
+
+    /// The output of each branch, in the order of the first frame.
+    fn branches(&self) -> Vec<Output> {
+        self.owners
+            .iter()
+            .filter(|owner| owner.tag.is_some())
+            .map(Owner::output)
+            .collect()
+    }
+
+    /// The owner of `frame`. A new item id must not be an id of another owner.
+    fn owner(&mut self, frame: &Value) -> &mut Owner {
+        let tag = frame
+            .get("subagentRunId")
+            .map(|tag| tag.as_str().expect("the tag is a text").to_owned());
+        for id in [&frame["messageId"], &frame["toolCallId"]] {
+            let Some(id) = id.as_str() else { continue };
+            assert!(
+                !self.owners.iter().any(|o| o.tag != tag && o.has(id)),
+                "{id} has another owner: {frame}"
+            );
+        }
+        let at = match self.owners.iter().position(|owner| owner.tag == tag) {
+            Some(at) => at,
+            None => {
+                self.owners.push(Owner {
+                    tag,
+                    ..Owner::default()
+                });
+                self.owners.len() - 1
+            }
+        };
+        &mut self.owners[at]
+    }
+
     fn apply(&mut self, frame: &Value) {
         let field = |name: &str| frame[name].as_str().unwrap_or_default().to_owned();
         self.last = field("type");
-        match self.last.as_str() {
+        if self.last.starts_with("RUN_") {
+            assert!(frame.get("subagentRunId").is_none(), "{frame}");
+            return;
+        }
+        if self.last == "TEXT_MESSAGE_CONTENT" {
+            self.deltas.push(field("delta"));
+        }
+        let owner = self.owner(frame);
+        match field("type").as_str() {
             "TEXT_MESSAGE_START" => {
                 let id = field("messageId");
-                self.start(Span::Message(id.clone()));
-                if !self.messages.iter().any(|(known, _)| *known == id) {
-                    self.messages.push((id, String::new()));
+                owner.start(Span::Message(id.clone()));
+                if !owner.has(&id) {
+                    owner.messages.push((id, String::new()));
                 }
             }
             "TEXT_MESSAGE_CONTENT" => {
                 let id = field("messageId");
-                self.check_open(Span::Message(id.clone()));
-                let (_, text) = self
+                owner.check_open(Span::Message(id.clone()));
+                let (_, text) = owner
                     .messages
                     .iter_mut()
                     .find(|(known, _)| *known == id)
                     .unwrap_or_else(|| panic!("content before the start of {id}"));
                 text.push_str(&field("delta"));
             }
-            "TEXT_MESSAGE_END" => self.end(Span::Message(field("messageId"))),
+            "TEXT_MESSAGE_END" => owner.end(Span::Message(field("messageId"))),
             "TOOL_CALL_START" => {
                 let id = field("toolCallId");
-                self.start(Span::Call(id.clone()));
-                if !self.calls.iter().any(|call| call.id == id) {
-                    self.calls.push(Call {
+                owner.start(Span::Call(id.clone()));
+                if !owner.has(&id) {
+                    owner.calls.push(Call {
                         id,
                         args: String::new(),
                         result: None,
@@ -504,13 +675,19 @@ impl Client {
             }
             "TOOL_CALL_ARGS" => {
                 let delta = field("delta");
-                self.check_open(Span::Call(field("toolCallId")));
-                self.call(&field("toolCallId")).args.push_str(&delta);
+                owner.check_open(Span::Call(field("toolCallId")));
+                owner.call(&field("toolCallId")).args.push_str(&delta);
             }
-            "TOOL_CALL_END" => self.end(Span::Call(field("toolCallId"))),
+            "TOOL_CALL_END" => owner.end(Span::Call(field("toolCallId"))),
             "TOOL_CALL_RESULT" => {
                 let content = field("content");
-                self.call(&field("toolCallId")).result = Some(content);
+                let call = owner.call(&field("toolCallId"));
+                assert_eq!(call.result, None, "a second result: {frame}");
+                call.result = Some(content);
+            }
+            "CUSTOM" if frame["name"] == "helikon.agent_updated" => {
+                let agent = frame["value"]["agent"].as_str().expect("an agent name");
+                owner.agents.push(agent.to_owned());
             }
             _ => {}
         }
@@ -529,7 +706,9 @@ async fn agui(server: &AgentCoreServer<()>) -> Client {
     for frame in sse_data(&body) {
         client.apply(&frame);
     }
-    assert_eq!(client.open, None, "a span stays open");
+    for owner in &client.owners {
+        assert_eq!(owner.open, None, "a span stays open: {owner:?}");
+    }
     client
 }
 
@@ -546,7 +725,8 @@ fn cut_server(flow: Flow, cut: Cut) -> (AgentCoreServer<()>, Arc<Probe>) {
         Cut::Cancel => RunConfig::default(),
         Cut::Timeout => RunConfig::default().with_timeout(DEADLINE),
     };
-    server(cut_agent(flow), config)
+    let (a, b) = cut_branches();
+    server(flow_of(flow, a, b), config)
 }
 
 /// Wait for `request`. For a cancel, fire the token of the run after `b` ended.
@@ -572,30 +752,36 @@ async fn run_cut<T>(cut: Cut, probe: &Probe, request: impl std::future::Future<O
 async fn check_a2a_cut(flow: Flow, cut: Cut) {
     let (server, probe) = cut_server(flow, cut);
     let run = run_cut(cut, &probe, a2a(&server)).await;
-    assert_eq!(run.state, "failed", "the run must not complete");
-    assert_eq!(run.streamed, CUT_ARTIFACT, "the artifact-update frames");
-    assert_eq!(run.stored, CUT_ARTIFACT, "the stored artifact");
+    // The run has no answer, so there is no artifact of the run itself.
+    run.check(
+        "failed",
+        &[
+            (
+                "agent_response/b",
+                "The account has five entries.The balance is 42.",
+            ),
+            ("agent_response/a", "a-head"),
+        ],
+    );
 }
 
 async fn check_agui_cut(flow: Flow, cut: Cut) {
     let (server, probe) = cut_server(flow, cut);
-    let mut client = run_cut(cut, &probe, agui(&server)).await;
+    let client = run_cut(cut, &probe, agui(&server)).await;
     assert_eq!(client.last, "RUN_ERROR", "the run must not complete");
-    assert_eq!(client.texts(), CUT_MESSAGES, "{client:?}");
-    let ids: Vec<&str> = client.calls.iter().map(|call| call.id.as_str()).collect();
-    assert_eq!(ids, ["b_1", "a_1"], "{client:?}");
-    let call = client.call("b_1");
-    let args: Value = serde_json::from_str(&call.args)
-        .unwrap_or_else(|e| panic!("the arguments of b_1 do not parse ({e}): {}", call.args));
-    assert_eq!(args, json!({"q": "abc"}));
-    let result = call.result.as_deref().expect("b_1 must have a result");
-    assert!(result.contains("entries"), "{result}");
+    assert_eq!(client.run(), output(&[], &[], &[]));
     // The tool of a_1 never returns, so the flush gives its result.
-    let call = client.call("a_1");
-    assert_eq!(call.args, "{}");
+    let cut_result = "tool call did not complete (run cancelled/timed out)";
     assert_eq!(
-        call.result.as_deref(),
-        Some("tool call did not complete (run cancelled/timed out)")
+        client.branches(),
+        [
+            output(&["a"], &["a-head"], &[["a_1", "{}", cut_result]]),
+            output(
+                &["b"],
+                &["The account has five entries.", "The balance is 42."],
+                &[["b_1", r#"{"q":"abc"}"#, r#"{"entries":5}"#]],
+            ),
+        ]
     );
 }
 
@@ -676,6 +862,32 @@ fn two_streaming_branches() -> Arc<dyn Agent<()>> {
     Arc::new(ParallelAgent::new("flow", "").branch("a", a).branch("b", b))
 }
 
+/// Two branches in `flow` that stream by turns: `Rent is `, `Food is `, `900.`, `300.`.
+fn interleaved_branches(flow: Flow) -> Arc<dyn Agent<()>> {
+    let [g1, g2, g3] = [(); 3].map(|()| Arc::new(Notify::new()));
+    let a = vec![
+        text("Rent is "),
+        Step::Notify(g1.clone()),
+        Step::Wait(g2.clone()),
+        text("900."),
+        Step::Notify(g3.clone()),
+        finish(FinishReason::Stop),
+    ];
+    let b = vec![
+        Step::Wait(g1),
+        text("Food is "),
+        Step::Notify(g2),
+        Step::Wait(g3),
+        text("300."),
+        finish(FinishReason::Stop),
+    ];
+    flow_of(
+        flow,
+        llm_agent("a", vec![a], Vec::new()),
+        llm_agent("b", vec![b], Vec::new()),
+    )
+}
+
 /// Run `request` to its normal end.
 async fn run_to_end<T>(probe: &Probe, request: impl std::future::Future<Output = T>) -> T {
     let output = tokio::time::timeout(LIMIT, request)
@@ -685,13 +897,19 @@ async fn run_to_end<T>(probe: &Probe, request: impl std::future::Future<Output =
     output
 }
 
+const SUMMARY: &str = r#"{"a":"Rent is 900.","b":"Food is 300."}"#;
+
 #[tokio::test]
-async fn one_node_graph_gives_its_text_once_in_a2a() {
+async fn one_node_graph_gives_its_answer_in_the_first_a2a_artifact() {
     let (server, probe) = server(one_node_graph(), RunConfig::default());
     let run = run_to_end(&probe, a2a(&server)).await;
-    assert_eq!(run.state, "completed");
-    assert_eq!(run.streamed, "The balance is 42.");
-    assert_eq!(run.stored, "The balance is 42.");
+    run.check(
+        "completed",
+        &[
+            ("agent_response", "The balance is 42."),
+            ("agent_response/b", "The balance is 42."),
+        ],
+    );
 }
 
 #[tokio::test]
@@ -699,32 +917,91 @@ async fn one_node_graph_gives_its_text_once_in_agui() {
     let (server, probe) = server(one_node_graph(), RunConfig::default());
     let client = run_to_end(&probe, agui(&server)).await;
     assert_eq!(client.last, "RUN_FINISHED");
-    assert_eq!(client.texts(), ["The balance is 42."], "{client:?}");
+    assert_eq!(client.run(), output(&[], &[], &[]));
+    assert_eq!(
+        client.branches(),
+        [output(&["b"], &["The balance is 42."], &[])]
+    );
 }
 
 #[tokio::test]
-async fn parallel_summary_stays_out_of_the_a2a_artifact() {
+async fn parallel_answer_is_in_the_first_a2a_artifact() {
     let (server, probe) = server(two_streaming_branches(), RunConfig::default());
     let run = run_to_end(&probe, a2a(&server)).await;
-    assert_eq!(run.state, "completed");
-    assert_eq!(run.streamed, "Rent is 900.Food is 300.");
-    assert_eq!(run.stored, "Rent is 900.Food is 300.");
+    run.check(
+        "completed",
+        &[
+            ("agent_response", SUMMARY),
+            ("agent_response/a", "Rent is 900."),
+            ("agent_response/b", "Food is 300."),
+        ],
+    );
 }
 
 #[tokio::test]
 async fn parallel_summary_is_an_agui_message() {
     let (server, probe) = server(two_streaming_branches(), RunConfig::default());
     let client = run_to_end(&probe, agui(&server)).await;
+    check_agui_summary(&client);
+}
+
+/// The run gives the summary, and each branch gives its own text.
+fn check_agui_summary(client: &Client) {
     assert_eq!(client.last, "RUN_FINISHED");
+    assert_eq!(client.run(), output(&[], &[SUMMARY], &[]));
     assert_eq!(
-        client.texts(),
+        client.branches(),
         [
-            "Rent is 900.",
-            "Food is 300.",
-            r#"{"a":"Rent is 900.","b":"Food is 300."}"#,
-        ],
-        "{client:?}"
+            output(&["a"], &["Rent is 900."], &[]),
+            output(&["b"], &["Food is 300."], &[]),
+        ]
     );
+}
+
+async fn check_interleaved_branches(flow: Flow) {
+    let (a2a_server, probe) = server(interleaved_branches(flow), RunConfig::default());
+    let run = run_to_end(&probe, a2a(&a2a_server)).await;
+    let updates: Vec<(&str, &str)> = run
+        .updates
+        .iter()
+        .map(|(id, text)| (id.as_str(), text.as_str()))
+        .collect();
+    assert_eq!(
+        updates,
+        [
+            ("agent_response/a", "Rent is "),
+            ("agent_response/b", "Food is "),
+            ("agent_response/a", "900."),
+            ("agent_response/b", "300."),
+            ("agent_response", SUMMARY),
+        ]
+    );
+    run.check(
+        "completed",
+        &[
+            ("agent_response", SUMMARY),
+            ("agent_response/a", "Rent is 900."),
+            ("agent_response/b", "Food is 300."),
+        ],
+    );
+
+    let (agui_server, probe) = server(interleaved_branches(flow), RunConfig::default());
+    let client = run_to_end(&probe, agui(&agui_server)).await;
+    assert_eq!(
+        client.deltas,
+        ["Rent is ", "Food is ", "900.", "300.", SUMMARY]
+    );
+    check_agui_summary(&client);
+}
+
+#[tokio::test]
+async fn interleaved_parallel_branches_keep_their_own_text() {
+    check_interleaved_branches(Flow::Parallel).await;
+}
+
+#[tokio::test]
+async fn interleaved_graph_nodes_keep_their_own_text() {
+    check_interleaved_branches(Flow::Graph).await;
 }
 
 // ── Empty model responses ─────────────────────────────────────────────────────
@@ -809,46 +1086,78 @@ fn parallel_of_two_agents() -> Arc<dyn Agent<()>> {
     )
 }
 
-/// Check the answer of `agent` in both protocols. The run must complete.
-async fn check_answer(agent: impl Fn() -> Arc<dyn Agent<()>>, artifact: &str, messages: &[&str]) {
+/// Check the full output of `agent` in both protocols. The run must complete. `branches`
+/// has the AG-UI output of each branch, and `own` has the messages of the run itself.
+async fn check_answer(
+    agent: impl Fn() -> Arc<dyn Agent<()>>,
+    artifacts: &[(&str, &str)],
+    own: &[&str],
+    branches: &[Output],
+) {
     let (a2a_server, _) = server(agent(), RunConfig::default());
     let run = tokio::time::timeout(LIMIT, a2a(&a2a_server)).await.unwrap();
-    assert_eq!(run.state, "completed");
-    assert_eq!(run.streamed, artifact, "the artifact-update frames");
-    assert_eq!(run.stored, artifact, "the stored artifact");
+    run.check("completed", artifacts);
 
     let (agui_server, _) = server(agent(), RunConfig::default());
     let client = tokio::time::timeout(LIMIT, agui(&agui_server))
         .await
         .unwrap();
     assert_eq!(client.last, "RUN_FINISHED");
-    assert_eq!(client.texts(), messages, "{client:?}");
+    assert_eq!(client.run(), output(&[], own, &[]));
+    assert_eq!(client.branches(), branches);
 }
+
+/// The artifacts of a graph with the one node `node` that answers [`ANSWER`].
+const NODE_ARTIFACTS: [(&str, &str); 2] =
+    [("agent_response", ANSWER), ("agent_response/node", ANSWER)];
 
 #[tokio::test]
 async fn a_graph_gives_its_answer_once_after_an_empty_response() {
-    check_answer(graph_of_one_agent, ANSWER, &[ANSWER]).await;
+    let node = output(&["a"], &[ANSWER], &[["a_1", "{}", r#"{"entries":5}"#]]);
+    check_answer(graph_of_one_agent, &NODE_ARTIFACTS, &[], &[node]).await;
 }
 
 #[tokio::test]
 async fn a_graph_of_a_loop_gives_its_answer_once_after_an_empty_response() {
-    check_answer(graph_of_a_loop, ANSWER, &[ANSWER]).await;
+    let node = output(
+        &["loop", "writer", "checker"],
+        &[ANSWER],
+        &[["checker_1", "{}", "accepted"]],
+    );
+    check_answer(graph_of_a_loop, &NODE_ARTIFACTS, &[], &[node]).await;
 }
 
 #[tokio::test]
 async fn a_graph_of_a_sequence_gives_its_answer_once_after_an_empty_response() {
-    check_answer(graph_of_a_sequence, ANSWER, &[ANSWER]).await;
+    let node = output(
+        &["seq", "writer", "saver"],
+        &[ANSWER],
+        &[["saver_1", "{}", r#"{"entries":5}"#]],
+    );
+    check_answer(graph_of_a_sequence, &NODE_ARTIFACTS, &[], &[node]).await;
 }
 
 #[tokio::test]
-async fn a_parallel_summary_after_empty_responses_stays_out_of_the_a2a_artifact() {
+async fn a_parallel_summary_after_empty_responses_is_in_the_first_a2a_artifact() {
     check_answer(
         parallel_of_two_agents,
-        "Rent is 900.Food is 300.",
         &[
-            "Rent is 900.",
-            "Food is 300.",
-            r#"{"a":"Rent is 900.","b":"Food is 300."}"#,
+            ("agent_response", SUMMARY),
+            ("agent_response/a", "Rent is 900."),
+            ("agent_response/b", "Food is 300."),
+        ],
+        &[SUMMARY],
+        &[
+            output(
+                &["a"],
+                &["Rent is 900."],
+                &[["a_1", "{}", r#"{"entries":5}"#]],
+            ),
+            output(
+                &["b"],
+                &["Food is 300."],
+                &[["b_1", "{}", r#"{"entries":5}"#]],
+            ),
         ],
     )
     .await;
