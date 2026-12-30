@@ -262,7 +262,10 @@ client tracks one call is out of date and changes.
 - **The first frame of an artifact in a run has `append: false`**, and the others have
   `append: true`. Today each frame has `append: true`. The Python A2A SDK ignores such a
   frame for an unknown artifact (0.3.0) or raises an error (1.4.1). In a second run of
-  the task, `append: false` replaces the artifact, as `set_artifacts` does in the store.
+  the task, `append: false` replaces the artifact with the same id. The store does the
+  same: it replaces the artifacts with an id of the new run and keeps the others. So the
+  live frames and the stored task agree. After a cut second run, `agent_response` can
+  thus still hold the answer of the first run.
 - **An `Answer` goes out in full to the artifact of the workflow agent**, whether the
   run streamed or not. So `agent_response` always holds the final answer of the run: the
   text of the sink for a graph with one sink, and the JSON object for a parallel agent.
