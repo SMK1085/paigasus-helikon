@@ -195,6 +195,11 @@ pub use agui::interrupt::{
 #[cfg(feature = "ag-ui")]
 pub use agui::route::AgUiRoute;
 
+// The mappers do not use the module yet.
+#[cfg(any(feature = "a2a", feature = "ag-ui"))]
+#[allow(dead_code)]
+mod branch_ledger;
+
 #[cfg(any(feature = "a2a", feature = "ag-ui"))]
 mod delta_ledger;
 
