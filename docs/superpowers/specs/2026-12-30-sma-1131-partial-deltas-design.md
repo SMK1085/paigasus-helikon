@@ -1,6 +1,6 @@
 # SMA-1131: A2A and AG-UI complete a finished item from partial deltas
 
-Date: 2026-12-30. Status: draft.
+Date: 2026-12-30. Status: approved.
 
 ## Problem
 
