@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "633b49f4c628",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1131-runtime-agentcore-a2a-and-ag-ui-lose-or",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-runtime-agentcore/tests/partial_deltas.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/63/3b49f4c628/0/metadata.json",
+      "transcript": "/63/3b49f4c628/0/full.jsonl",
+      "compact_transcript": "/63/3b49f4c628/0/transcript.jsonl",
+      "content_hash": "/63/3b49f4c628/0/content_hash.txt",
+      "prompt": "/63/3b49f4c628/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 14121,
+    "cache_read_tokens": 1066334,
+    "output_tokens": 5719,
+    "api_call_count": 4,
+    "subagent_tokens": {
+      "input_tokens": 40,
+      "cache_creation_tokens": 327297,
+      "cache_read_tokens": 2598967,
+      "output_tokens": 36533,
+      "api_call_count": 20
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 57,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 2,
+      "credentialed_uri": 0,
+      "entropy": 55,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
