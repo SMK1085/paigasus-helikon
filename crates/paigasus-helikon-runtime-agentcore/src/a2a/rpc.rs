@@ -1790,4 +1790,28 @@ mod tests {
         let events = vec![message("Hello", "a"), message(r#"{"a":"Hello"}"#, "par")];
         assert_texts(events, None, r#"Hello{"a":"Hello"}"#).await;
     }
+
+    #[tokio::test]
+    async fn equal_texts_of_a_sequence_both_come_out() {
+        let events = vec![message("hi", "a"), updated("b"), message("hi", "b")];
+        assert_texts(events, None, "hihi").await;
+    }
+
+    /// The match for `see` takes the last delta, which is from the sibling. The deltas
+    /// that stay cannot give `I see`. Only the `ModelUsage` directly before the second
+    /// message shows that nothing is missing.
+    #[tokio::test]
+    async fn a_model_message_repeats_no_sibling_text() {
+        let events = vec![
+            delta("se"),
+            delta("e"),
+            delta("I "),
+            delta("see"),
+            usage(),
+            message("see", "a"),
+            usage(),
+            message("I see", "b"),
+        ];
+        assert_texts(events, None, "seeI see").await;
+    }
 }
