@@ -444,12 +444,13 @@ pub enum AgentEvent {
     ///
     /// # Example: a custom merge that follows point 7
     ///
-    /// ```ignore
+    /// ```no_run
     /// use futures_util::stream::{self, BoxStream, StreamExt};
-    /// use paigasus_helikon_core::{AgentEvent, BranchTracker};
+    /// use paigasus_helikon_core::{AgentEvent, BranchTracker, TokenUsage};
     ///
-    /// /// Merge the streams of other agents. Each stream has a key. The agent
-    /// /// that calls this sends its own start and end events.
+    /// /// Merge the streams of other agents. Each stream has a unique key. Start
+    /// /// each branch with `ctx.subagent_child()`. The agent that calls this
+    /// /// sends only its own `RunStarted`: the merge sends the end of the run.
     /// fn merge(
     ///     branches: Vec<(String, BoxStream<'static, AgentEvent>)>,
     /// ) -> BoxStream<'static, AgentEvent> {
@@ -463,19 +464,36 @@ pub enum AgentEvent {
     ///     );
     ///     async_stream::stream! {
     ///         let mut sent: Vec<String> = Vec::new();
+    ///         let mut total = TokenUsage::default();
+    ///         let mut failures: Vec<String> = Vec::new();
     ///         while let Some((i, event)) = all.next().await {
     ///             // A marker of a branch changes only the inner path of that branch.
     ///             if inner[i].observe(&event) {
     ///                 continue;
     ///             }
     ///             // The start and the end of a branch are not those of the run.
-    ///             if matches!(
-    ///                 event,
-    ///                 AgentEvent::RunStarted { .. }
-    ///                     | AgentEvent::RunCompleted { .. }
-    ///                     | AgentEvent::RunFailed { .. }
-    ///             ) {
-    ///                 continue;
+    ///             match event {
+    ///                 AgentEvent::RunStarted { .. } => continue,
+    ///                 AgentEvent::RunCompleted { usage } => {
+    ///                     total.add(usage);
+    ///                     continue;
+    ///                 }
+    ///                 AgentEvent::RunFailed { error } => {
+    ///                     failures.push(format!("{}: {error}", keys[i]));
+    ///                     continue;
+    ///                 }
+    ///                 // This merge cannot resume a branch, so these are failures.
+    ///                 AgentEvent::RunDeferred { usage, .. } => {
+    ///                     total.add(usage);
+    ///                     failures.push(format!("{}: deferred a tool call", keys[i]));
+    ///                     continue;
+    ///                 }
+    ///                 AgentEvent::RunStopped { reason, usage } => {
+    ///                     total.add(usage);
+    ///                     failures.push(format!("{}: {reason}", keys[i]));
+    ///                     continue;
+    ///                 }
+    ///                 _ => {}
     ///             }
     ///             let mut path = vec![keys[i].clone()];
     ///             path.extend_from_slice(inner[i].path());
@@ -489,6 +507,11 @@ pub enum AgentEvent {
     ///         if !sent.is_empty() {
     ///             yield AgentEvent::BranchChanged { path: Vec::new() };
     ///         }
+    ///         yield if failures.is_empty() {
+    ///             AgentEvent::RunCompleted { usage: total }
+    ///         } else {
+    ///             AgentEvent::RunFailed { error: failures.join("; ") }
+    ///         };
     ///     }
     ///     .boxed()
     /// }
