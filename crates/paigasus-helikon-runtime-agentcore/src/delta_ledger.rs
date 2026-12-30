@@ -52,6 +52,7 @@ impl CutSignal {
     }
 
     /// A signal for a run that nothing can cut.
+    #[cfg_attr(not(feature = "ag-ui"), allow(dead_code))]
     pub(crate) fn never() -> Self {
         Self {
             cancel: None,
@@ -158,6 +159,7 @@ impl DeltaLedger {
     }
 
     /// True after the first `push` with text.
+    #[cfg_attr(not(feature = "a2a"), allow(dead_code))]
     pub(crate) fn streamed(&self) -> bool {
         self.streamed
     }
@@ -181,6 +183,12 @@ impl DeltaLedger {
     /// this for text that it takes from a finished item.
     pub(crate) fn appended(&mut self, tag: u32, len: usize) {
         *self.tag_bytes.entry(tag).or_default() += len;
+    }
+
+    /// The number of text bytes of message `tag`.
+    #[cfg(all(test, feature = "ag-ui"))]
+    pub(crate) fn tag_bytes(&self, tag: u32) -> usize {
+        self.tag_bytes.get(&tag).copied().unwrap_or_default()
     }
 
     /// Match a finished message with text. The caller skips messages with no text.

@@ -20,17 +20,24 @@
 //! then START opens the span with that name and the buffered args follow. If no delta
 //! carries the name, the item, the result or the run end flushes the span.
 //!
+//! After a cut, the item can add to a call whose arguments the deltas did not finish
+//! (see "Partial deltas").
+//!
 //! # One active tool-call span
 //!
 //! AG-UI permits a single active tool call at a time, but core's `ToolCallDelta`s for
 //! different ids may interleave freely (`paigasus-helikon-core/src/model.rs:56`) and
 //! its `ToolCallItem`s carry no ordering guarantee. Reconciling the two is what
 //! [`EventMapper`]'s tool-call state exists for, and it owes an AG-UI client three
-//! things: spans never overlap, one call id maps to exactly one span, and an id's
+//! things: spans never overlap, one call id maps to one span, and an id's
 //! args reach the client in receipt order inside that span (a client concatenating
 //! `TOOL_CALL_ARGS` deltas would otherwise rebuild malformed JSON). Deltas for an id
 //! that arrive while another call holds the span are therefore buffered, not
 //! interleaved, and replayed when that id takes the span or is flushed.
+//!
+//! One id can get a second span, and AG-UI 1.0 then appends its args to the first
+//! ones. A delta for a closed span opens the id again. An item after a cut does so to
+//! complete the args.
 //!
 //! # Call occurrences
 //!
@@ -82,7 +89,8 @@
 //!
 //! AG-UI 1.0 makes a `messageId` unique in its thread, and the server keeps nothing
 //! between two runs. So each mapper puts a random UUID into its message ids. A text
-//! message, a reasoning message and a tool result each take one id.
+//! message, a reasoning message and a tool result each take one id. A text message
+//! that a finished item continues keeps its id (see "Partial deltas").
 //!
 //! A `helikon.approval` frame carries two ids. `tool_call_id` is the AG-UI id of the
 //! current occurrence: it links the approval to the call's span. `call_id` is the
@@ -94,14 +102,43 @@
 //!
 //! The result of an approved call goes to the span of the interrupted run. So
 //! [`EventMapper::resume`] gives the mapper the ids of that run.
+//!
+//! # Partial deltas
+//!
+//! After a cancel or a timeout, the workflow agents yield no deltas. They continue to
+//! yield finished messages and call items with the full content. The mapper then sends
+//! only the missing part.
+//!
+//! For a message, a [`DeltaLedger`] compares the deltas with the finished text. When
+//! one message holds only the start of that text, the mapper sends the rest under the
+//! same id. AG-UI 1.0 permits a second `TEXT_MESSAGE_START` for an id, and the content
+//! appends. In other cases the rest is a new message. The `delta_ledger` module gives
+//! the limits of this match.
+//!
+//! For a call, the id connects the deltas to the item. The mapper adds to the args
+//! only when the run can be cut, the item has the name of the call, and no other call
+//! of the same provider id was replaced before its item came. Else the item adds
+//! nothing to a call that has deltas, as in a run with no cut. A second span for a
+//! closed call uses the same `toolCallId`, so a client must not read it as a new call.
+//!
+//! Limits of this:
+//!
+//! - A sibling branch can give an item with the same provider id and name while the
+//!   call of another branch has no item yet, with no delta of its own. The mapper then
+//!   takes it for the item of that other call.
+//! - Args that contradict the item stay as they are. The mapper writes a debug log.
+//! - Reasoning text that a cut stopped stays cut.
 
 use std::collections::{HashMap, HashSet};
 
 use paigasus_helikon_core::{AgentEvent, ContentPart, Item};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use crate::agui::{interrupt::InterruptedRun, types::event};
+use crate::{
+    agui::{interrupt::InterruptedRun, json_tail::json_tail, types::event},
+    delta_ledger::{CutSignal, DeltaLedger, Finished},
+};
 
 /// The text of `RUN_ERROR` for a failed run. The detail goes to the log.
 const PUBLIC_RUN_FAILED: &str = "the run failed";
@@ -158,19 +195,27 @@ pub(crate) struct EventMapper {
     parent_run_id: Option<String>,
     /// Id of the currently-open text or thinking message.
     current_message: String,
-    /// Id of the last streamed text message of this turn, or empty. A tool call names it
-    /// as its parent. Never a reasoning message: a client puts the call into the parent.
+    /// Id of the last streamed or continued text message of this turn, or empty. A tool
+    /// call names it as its parent. Never a reasoning message: a client puts the call
+    /// into the parent.
     parent_message: String,
     /// The part of each message id that is unique for this run.
     message_prefix: String,
     /// Monotonic counter behind the message ids.
     next_message: u32,
-    /// Whether the current turn's assistant text has already been streamed via
-    /// `TokenDelta`. Distinct from `open_text == OpenText::Message`: a `ToolCallDelta`
-    /// closes the text block (via `close_text`) well before the matching
-    /// `MessageOutput` arrives, so checking "is a message open right now" would miss
-    /// that this text was already streamed and re-emit it.
-    streamed_text: bool,
+    /// The text deltas that no finished message has claimed, and the cut signal. It
+    /// stays for the run: under `ParallelAgent`, a sibling's turn can start between the
+    /// deltas of a message and that message.
+    ledger: DeltaLedger,
+    /// The number of the last text message. It is the ledger tag of its deltas.
+    message_no: u32,
+    /// Text message number → message id.
+    message_ids: HashMap<u32, String>,
+    /// The args that went out for each AG-UI id that has no item yet.
+    sent_args: HashMap<String, String>,
+    /// The provider ids for which an occurrence was replaced before its item came.
+    /// Two branches can use one provider id, so a later item can belong to either.
+    replaced_ids: HashSet<String>,
     /// Provider call id → its latest occurrence. A provider id can repeat in one run
     /// (see the module doc), so every other per-call field is keyed on the
     /// occurrence's AG-UI id instead.
@@ -242,7 +287,11 @@ impl EventMapper {
             parent_message: String::new(),
             message_prefix: Uuid::new_v4().to_string(),
             next_message: 0,
-            streamed_text: false,
+            ledger: DeltaLedger::new(CutSignal::never()),
+            message_no: 0,
+            message_ids: HashMap::new(),
+            sent_args: HashMap::new(),
+            replaced_ids: HashSet::new(),
             current: HashMap::new(),
             used_ids: history_call_ids,
             open_call: None,
@@ -256,6 +305,13 @@ impl EventMapper {
             handoffs_seen: 0,
             held_chunks: Vec::new(),
         }
+    }
+
+    /// Tell the mapper when the run can have skipped deltas. Call this before the first
+    /// event.
+    pub(crate) fn with_cut_signal(mut self, cut: CutSignal) -> Self {
+        self.ledger = DeltaLedger::new(cut);
+        self
     }
 
     /// The `RUN_STARTED` frame of this run.
@@ -313,6 +369,13 @@ impl EventMapper {
     // Called per event by both the AG-UI SSE endpoint (SMA-461 Task 6) and the AG-UI
     // WebSocket endpoint (SMA-461 Task 7) as each drains an `Agent` run.
     pub(crate) fn push(&mut self, ev: &AgentEvent) -> Vec<Value> {
+        let frames = self.map_event(ev);
+        self.ledger.note(ev);
+        frames
+    }
+
+    /// The frames of one event.
+    fn map_event(&mut self, ev: &AgentEvent) -> Vec<Value> {
         let mut out = Vec::new();
         match ev {
             AgentEvent::RunStarted { .. } => {
@@ -324,7 +387,6 @@ impl EventMapper {
                 // boundary below — it would close inside the *next* step.
                 self.close_call(&mut out);
                 self.close_step(&mut out);
-                self.streamed_text = false;
                 self.parent_message.clear();
                 self.step_open = true;
                 out.push(event::step_started("turn"));
@@ -333,7 +395,7 @@ impl EventMapper {
                 self.close_call(&mut out);
                 self.open_text(TextKind::Message, &mut out);
                 if !text.is_empty() {
-                    self.streamed_text = true;
+                    self.ledger.push(text, self.message_no);
                     out.push(event::text_message_content(&self.current_message, text));
                 }
             }
@@ -397,33 +459,7 @@ impl EventMapper {
                     // Held chunks for this id belong to the current occurrence: the
                     // item comes after all deltas of its call.
                     self.release_held(call_id, &mut out);
-                    let call_id = &self.occurrence_for_item(call_id);
-                    if self.open_call.as_deref() == Some(call_id.as_str()) {
-                        // The call this item describes is the one currently open.
-                        self.close_call(&mut out);
-                    } else if let Some(buffered) = self.take_buffered(call_id) {
-                        // Deltas for this call were buffered while another call was
-                        // open: flush the whole thing now as one complete,
-                        // self-contained span. Nothing guarantees `ToolCallItem`s
-                        // arrive in the order their calls opened, so close whatever
-                        // is still open first — a complete span emitted inside
-                        // another one would overlap.
-                        self.close_call(&mut out);
-                        self.emit_span(call_id, name, &buffered, &mut out);
-                    } else if self.completed_calls.contains(call_id) {
-                        // This call's span is already emitted and closed — by its own
-                        // deltas above, or by a foreign event (a `TokenDelta`, another
-                        // call's item) that had to close it to take the single active
-                        // span. Synthesizing here would emit a second complete span
-                        // for one call id.
-                    } else {
-                        // No deltas were streamed for this call (non-streaming
-                        // provider): synthesize the whole triple from the item's own
-                        // args so the client still sees a complete call — again, not
-                        // nested inside whatever call is currently open.
-                        self.close_call(&mut out);
-                        self.emit_span(call_id, name, &args.to_string(), &mut out);
-                    }
+                    self.finish_call(call_id, name, args, &mut out);
                 } else {
                     out.push(self.custom("helikon.unknown", ev));
                 }
@@ -455,7 +491,7 @@ impl EventMapper {
                         // buffered. Flush it first, with its name, so its result never
                         // precedes its own span.
                         let name = self.name_of(&call_id).to_owned();
-                        self.emit_span(&call_id, &name, &buffered, &mut out);
+                        self.emit_span(&call_id, &name, &[&buffered], &mut out);
                     }
                     let message_id = self.new_message_id();
                     out.push(event::tool_call_result(
@@ -478,27 +514,7 @@ impl EventMapper {
                 // text triple nested inside an open `TOOL_CALL_START` would break
                 // AG-UI's one-active-span rule.
                 self.close_call(&mut out);
-                if self.streamed_text {
-                    // Deltas already streamed this text; only close it.
-                    self.close_text(&mut out);
-                } else {
-                    // No deltas were emitted (non-streaming provider, workflow agent):
-                    // synthesize the full triple, or the client renders nothing at all.
-                    // Also closes any dangling thinking block if only `ReasoningDelta`s
-                    // preceded this `MessageOutput` with no `TokenDelta` at all.
-                    self.close_text(&mut out);
-                    let content = match item {
-                        Item::AssistantMessage { content, .. } => text_of(content),
-                        _ => String::new(),
-                    };
-                    if !content.is_empty() {
-                        let id = self.new_message_id();
-                        out.push(event::text_message_start(&id));
-                        out.push(event::text_message_content(&id, &content));
-                        out.push(event::text_message_end(&id));
-                    }
-                }
-                self.streamed_text = false;
+                self.finish_message(item, &mut out);
             }
             AgentEvent::HandoffItem { .. } => {
                 // Only a marker: the next unnamed delta for an unfinished call is held
@@ -532,7 +548,6 @@ impl EventMapper {
             AgentEvent::RunCompleted { .. } => {
                 self.close_all(&mut out);
                 self.ended = true;
-                self.streamed_text = false;
                 out.push(event::run_finished(&self.thread_id, &self.run_id));
             }
             AgentEvent::UserMessageInjected { .. } => {
@@ -544,13 +559,11 @@ impl EventMapper {
             AgentEvent::RunStopped { .. } => {
                 self.close_all(&mut out);
                 self.ended = true;
-                self.streamed_text = false;
                 out.push(self.custom("helikon.run_stopped", ev));
                 out.push(event::run_cancelled(&self.thread_id, &self.run_id));
             }
             AgentEvent::RunFailed { error } => {
                 self.close_all(&mut out);
-                self.streamed_text = false;
                 self.ended = true;
                 // The text can name internal hosts or hold a vendor's answer, so the
                 // client gets a fixed text.
@@ -570,7 +583,6 @@ impl EventMapper {
                     "AGENT_ERROR",
                     "a tool call waits for an approval, and this route has no interrupts",
                 ));
-                self.streamed_text = false;
             }
             // The usage of one model call is for the caller of `RunResult`. AG-UI has no
             // frame for it, and the run-end CUSTOM frames already carry the total usage.
@@ -617,6 +629,62 @@ impl EventMapper {
         id
     }
 
+    /// Allocate the next text message: its number and its id.
+    fn new_text_message(&mut self) -> String {
+        let id = self.new_message_id();
+        self.message_no += 1;
+        self.message_ids.insert(self.message_no, id.clone());
+        id
+    }
+
+    /// Close the text of a finished message. Send the part of its text that no delta
+    /// carried.
+    fn finish_message(&mut self, item: &Item, out: &mut Vec<Value>) {
+        let (text, agent) = match item {
+            Item::AssistantMessage { content, agent } => (text_of(content), agent.as_deref()),
+            _ => (String::new(), None),
+        };
+        let (from, tag) = if text.is_empty() {
+            (0, None)
+        } else {
+            match self.ledger.finish(&text, agent) {
+                Finished::Complete => (text.len(), None),
+                Finished::Summary => (0, None),
+                Finished::Rest { from, tag } => (from, tag),
+            }
+        };
+        let rest = &text[from..];
+        if rest.is_empty() {
+            self.close_text(out);
+        } else if let Some((tag, id)) =
+            tag.and_then(|tag| self.message_ids.get(&tag).cloned().map(|id| (tag, id)))
+        {
+            self.continue_message(tag, id, rest, out);
+        } else {
+            // Also closes a thinking block that only `ReasoningDelta`s opened.
+            self.close_text(out);
+            let id = self.new_text_message();
+            out.push(event::text_message_start(&id));
+            out.push(event::text_message_content(&id, rest));
+            out.push(event::text_message_end(&id));
+        }
+    }
+
+    /// Append `rest` to text message number `tag`, and open it again if it is closed.
+    /// The message is then the parent of the next calls.
+    fn continue_message(&mut self, tag: u32, id: String, rest: &str, out: &mut Vec<Value>) {
+        if !(self.open_text == OpenText::Message && self.current_message == id) {
+            self.close_text(out);
+            out.push(event::text_message_start(&id));
+            self.current_message = id.clone();
+            self.open_text = OpenText::Message;
+        }
+        out.push(event::text_message_content(&id, rest));
+        self.close_text(out);
+        self.ledger.appended(tag, rest.len());
+        self.parent_message = id;
+    }
+
     /// Ensure a text-like pair of kind `kind` is open, closing any different kind
     /// that is currently open first. A no-op if `kind` is already open.
     fn open_text(&mut self, kind: TextKind, out: &mut Vec<Value>) {
@@ -628,7 +696,10 @@ impl EventMapper {
             return;
         }
         self.close_text(out);
-        let id = self.new_message_id();
+        let id = match kind {
+            TextKind::Message => self.new_text_message(),
+            TextKind::Thinking => self.new_message_id(),
+        };
         self.current_message = id.clone();
         match kind {
             TextKind::Message => {
@@ -717,6 +788,9 @@ impl EventMapper {
     /// `call_id` itself when the run has not used it, else `{call_id}-{n}` with the
     /// smallest `n` ≥ 2 that the run has not used.
     fn new_occurrence(&mut self, call_id: &str) -> String {
+        if self.current.get(call_id).is_some_and(|occ| !occ.item_seen) {
+            self.replaced_ids.insert(call_id.to_owned());
+        }
         let agui_id = self.unused_id(call_id);
         self.used_ids.insert(agui_id.clone());
         self.call_parents
@@ -764,7 +838,7 @@ impl EventMapper {
         }
         if self.open_call.as_deref() == Some(call_id) {
             // A continuation of the currently-open call.
-            out.push(event::tool_call_args(call_id, args_delta));
+            self.send_args(call_id, args_delta, out);
         } else if self.open_call.is_none() && !self.awaiting_name.contains(call_id) {
             // Nothing else is streaming and the call does not wait for its
             // name: open this call now. If chunks for it were buffered while
@@ -779,9 +853,9 @@ impl EventMapper {
                 self.parent_of(call_id),
             ));
             if let Some(buffered) = buffered {
-                out.push(event::tool_call_args(call_id, &buffered));
+                self.send_args(call_id, &buffered, out);
             }
-            out.push(event::tool_call_args(call_id, args_delta));
+            self.send_args(call_id, args_delta, out);
             self.open_call = Some(call_id.to_owned());
         } else {
             // A different call is streaming (AG-UI permits only one active
@@ -830,17 +904,108 @@ impl EventMapper {
             .map_or_else(|| call_id.to_owned(), |occ| occ.agui_id.clone())
     }
 
-    /// Emit one complete, self-contained span for AG-UI id `call_id` and record it
-    /// as closed.
-    fn emit_span(&mut self, call_id: &str, name: &str, args: &str, out: &mut Vec<Value>) {
+    /// Emit `TOOL_CALL_ARGS` for AG-UI id `call_id`, and record the text.
+    fn send_args(&mut self, call_id: &str, delta: &str, out: &mut Vec<Value>) {
+        out.push(event::tool_call_args(call_id, delta));
+        self.sent_args
+            .entry(call_id.to_owned())
+            .or_default()
+            .push_str(delta);
+    }
+
+    /// Emit one complete, self-contained span for AG-UI id `call_id`, with one
+    /// `TOOL_CALL_ARGS` for each of `args`, and record it as closed.
+    fn emit_span(&mut self, call_id: &str, name: &str, args: &[&str], out: &mut Vec<Value>) {
         out.push(event::tool_call_start(
             call_id,
             name,
             self.parent_of(call_id),
         ));
-        out.push(event::tool_call_args(call_id, args));
+        for delta in args {
+            self.send_args(call_id, delta, out);
+        }
         out.push(event::tool_call_end(call_id));
         self.completed_calls.insert(call_id.to_owned());
+    }
+
+    /// Render the `ToolCallItem` of provider id `provider_id`: end its open span, send
+    /// its buffered args, or make the whole call. After a cut, also send the args that
+    /// no delta carried (see "Partial deltas" in the module docs).
+    fn finish_call(&mut self, provider_id: &str, name: &str, args: &Value, out: &mut Vec<Value>) {
+        let call_id = &self.occurrence_for_item(provider_id);
+        let buffered = self.take_buffered(call_id);
+        let may_complete = self.ledger.may_be_cut()
+            && !self.replaced_ids.contains(provider_id)
+            && self
+                .call_names
+                .get(call_id)
+                .is_some_and(|known| known == name);
+        let tail = if may_complete {
+            let mut sent = self.sent_args.get(call_id).cloned().unwrap_or_default();
+            sent.push_str(buffered.as_deref().unwrap_or_default());
+            self.completion(call_id, &sent, args)
+        } else {
+            None
+        };
+        if self.open_call.as_deref() == Some(call_id.as_str()) {
+            // The call this item describes is the one currently open.
+            if let Some(tail) = tail {
+                self.send_args(call_id, &tail, out);
+            }
+            self.close_call(out);
+        } else if self.completed_calls.contains(call_id) {
+            // This call's span is already emitted and closed — by its own deltas, or
+            // by a foreign event (a `TokenDelta`, another call's item) that had to
+            // close it to take the single active span. A second span is only for text
+            // that the client does not have: buffered args, or the completion.
+            let parts: Vec<&str> = buffered.iter().chain(&tail).map(String::as_str).collect();
+            if !parts.is_empty() {
+                self.close_call(out);
+                self.emit_span(call_id, name, &parts, out);
+            }
+        } else if let Some(buffered) = buffered {
+            // Deltas for this call were buffered while another call was open: flush
+            // the whole thing now as one complete, self-contained span. Nothing
+            // guarantees `ToolCallItem`s arrive in the order their calls opened, so
+            // close whatever is still open first — a complete span emitted inside
+            // another one would overlap. Nothing of the call went out, so cut args
+            // give way to the args of the item.
+            let text = if tail.is_some() {
+                args.to_string()
+            } else {
+                buffered
+            };
+            self.close_call(out);
+            self.emit_span(call_id, name, &[&text], out);
+        } else {
+            // No deltas were streamed for this call (non-streaming provider):
+            // synthesize the whole triple from the item's own args so the client still
+            // sees a complete call — again, not nested inside whatever call is
+            // currently open.
+            self.close_call(out);
+            self.emit_span(call_id, name, &[&args.to_string()], out);
+        }
+        self.sent_args.remove(call_id);
+    }
+
+    /// The text that completes `sent` to `args`, or nothing. It writes a debug log when
+    /// args are missing and no text can safely complete them.
+    fn completion(&self, call_id: &str, sent: &str, args: &Value) -> Option<String> {
+        let tail = json_tail(sent, args);
+        let no_arguments = args.as_object().is_some_and(Map::is_empty);
+        if tail.is_none()
+            && serde_json::from_str::<Value>(sent).is_err()
+            && !(no_arguments && sent.trim().is_empty())
+        {
+            tracing::debug!(
+                target: "paigasus::runtime_agentcore::agui",
+                thread_id = ?self.thread_id,
+                run_id = ?self.run_id,
+                tool_call_id = ?call_id,
+                "cannot complete the cut arguments of a tool call"
+            );
+        }
+        tail
     }
 
     /// The tool name recorded for AG-UI id `call_id`, falling back to `"unknown"` only
@@ -888,7 +1053,7 @@ impl EventMapper {
         self.close_call(out);
         for (id, args) in std::mem::take(&mut self.buffered_calls) {
             let name = self.name_of(&id).to_owned();
-            self.emit_span(&id, &name, &args, out);
+            self.emit_span(&id, &name, &[&args], out);
         }
         self.close_step(out);
     }
@@ -914,7 +1079,7 @@ fn text_of(content: &[ContentPart]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use paigasus_helikon_core::{ContentPart, GuardrailKind, Item, TokenUsage};
+    use paigasus_helikon_core::{CancellationToken, ContentPart, GuardrailKind, Item, TokenUsage};
     use std::collections::BTreeMap;
 
     fn mapper() -> EventMapper {
@@ -3275,5 +3440,399 @@ mod tests {
         }]);
         assert_eq!(kinds_of(&frames), ["CUSTOM", "RUN_FINISHED"]);
         assert_eq!(frames[1]["outcome"]["type"], "cancelled");
+    }
+
+    // Partial deltas (SMA-1131).
+
+    fn cut_mapper() -> EventMapper {
+        let token = CancellationToken::new();
+        token.cancel();
+        mapper().with_cut_signal(CutSignal::new(token, None))
+    }
+
+    fn run_mapper(mut mapper: EventMapper, events: &[AgentEvent]) -> Vec<Value> {
+        let mut out = Vec::new();
+        for e in events {
+            out.extend(mapper.push(e));
+        }
+        mapper.close_all(&mut out);
+        out
+    }
+
+    fn d(text: &str) -> AgentEvent {
+        AgentEvent::TokenDelta {
+            text: text.to_owned(),
+        }
+    }
+
+    fn u() -> AgentEvent {
+        AgentEvent::ModelUsage {
+            usage: TokenUsage::default(),
+        }
+    }
+
+    fn m(text: &str, agent: Option<&str>) -> AgentEvent {
+        AgentEvent::MessageOutput {
+            item: Item::AssistantMessage {
+                content: vec![ContentPart::Text {
+                    text: text.to_owned(),
+                }],
+                agent: agent.map(str::to_owned),
+            },
+        }
+    }
+
+    fn updated(agent: &str) -> AgentEvent {
+        AgentEvent::AgentUpdated {
+            agent: agent.to_owned(),
+        }
+    }
+
+    /// The messages as `(id, content)` and the calls as `(id, name, arguments)`.
+    type ClientState = (Vec<(String, String)>, Vec<(String, String, String)>);
+
+    /// Does what `@ag-ui/client` 1.0.9 does: it keeps messages and calls by id, in the
+    /// order of their first START, and a second START of an id appends.
+    fn client_state(frames: &[Value]) -> ClientState {
+        let mut messages: Vec<(String, String)> = Vec::new();
+        let mut calls: Vec<(String, String, String)> = Vec::new();
+        let mut open: HashSet<String> = HashSet::new();
+        let mut open_calls: HashSet<String> = HashSet::new();
+        for f in frames {
+            let text = |key: &str| f[key].as_str().unwrap().to_owned();
+            match f["type"].as_str().unwrap() {
+                "TEXT_MESSAGE_START" => {
+                    let id = text("messageId");
+                    assert!(open.insert(id.clone()), "START of an open message {id}");
+                    if !messages.iter().any(|(known, _)| *known == id) {
+                        messages.push((id, String::new()));
+                    }
+                }
+                "TEXT_MESSAGE_CONTENT" => {
+                    let id = text("messageId");
+                    assert!(open.contains(&id), "content for a closed message {id}");
+                    let entry = messages.iter_mut().find(|(known, _)| *known == id);
+                    entry.unwrap().1.push_str(&text("delta"));
+                }
+                "TEXT_MESSAGE_END" => assert!(open.remove(&text("messageId"))),
+                "TOOL_CALL_START" => {
+                    let id = text("toolCallId");
+                    assert!(open_calls.insert(id.clone()), "START of an open call {id}");
+                    if !calls.iter().any(|call| call.0 == id) {
+                        calls.push((id, text("toolCallName"), String::new()));
+                    }
+                }
+                "TOOL_CALL_ARGS" => {
+                    let id = text("toolCallId");
+                    assert!(open_calls.contains(&id), "args for a closed call {id}");
+                    let entry = calls.iter_mut().find(|call| call.0 == id);
+                    entry.unwrap().2.push_str(&text("delta"));
+                }
+                "TOOL_CALL_END" => assert!(open_calls.remove(&text("toolCallId"))),
+                _ => {}
+            }
+        }
+        (messages, calls)
+    }
+
+    fn texts(frames: &[Value]) -> Vec<String> {
+        client_state(frames)
+            .0
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect()
+    }
+
+    fn start_ids(frames: &[Value], kind: &str, key: &str) -> Vec<String> {
+        frames
+            .iter()
+            .filter(|f| f["type"] == kind)
+            .map(|f| f[key].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn message_starts(frames: &[Value]) -> Vec<String> {
+        start_ids(frames, "TEXT_MESSAGE_START", "messageId")
+    }
+
+    fn cut_message_events() -> Vec<AgentEvent> {
+        vec![d("Wor"), turn(2), u(), m("World", None)]
+    }
+
+    #[test]
+    fn a_cut_message_continues_its_message() {
+        let frames = run_mapper(cut_mapper(), &cut_message_events());
+        assert_eq!(texts(&frames), ["World"]);
+        let starts = message_starts(&frames);
+        assert_eq!(starts.len(), 2, "{frames:?}");
+        assert_eq!(starts[0], starts[1]);
+    }
+
+    #[test]
+    fn an_open_message_continues_with_no_second_start() {
+        let frames = run_mapper(cut_mapper(), &[d("Wor"), u(), m("World", None)]);
+        assert_eq!(texts(&frames), ["World"]);
+        assert_eq!(message_starts(&frames).len(), 1, "{frames:?}");
+    }
+
+    #[test]
+    fn a_mixed_message_gets_a_new_message_for_the_rest() {
+        let frames = run_mapper(cut_mapper(), &[d("Hel"), d("Wor"), u(), m("World", None)]);
+        assert_eq!(texts(&frames), ["HelWor", "ld"]);
+    }
+
+    #[test]
+    fn a_message_with_no_deltas_after_sibling_deltas() {
+        let frames = run_mapper(cut_mapper(), &[d("Hel"), u(), m("World", None)]);
+        assert_eq!(texts(&frames), ["Hel", "World"]);
+    }
+
+    #[test]
+    fn interleaved_deltas_do_not_repeat() {
+        let frames = run_mapper(
+            mapper(),
+            &[
+                d("Hel"),
+                d("Wor"),
+                d("lo"),
+                d("ld"),
+                u(),
+                m("Hello", None),
+                u(),
+                m("World", None),
+            ],
+        );
+        assert_eq!(texts(&frames), ["HelWorlold"]);
+    }
+
+    #[test]
+    fn a_graph_answer_comes_once() {
+        let frames = run_mapper(
+            mapper(),
+            &[d("hi"), u(), m("hi", Some("sink")), m("hi", Some("graph"))],
+        );
+        assert_eq!(texts(&frames), ["hi"]);
+    }
+
+    #[test]
+    fn a_summary_comes_out_as_before() {
+        let frames = run_mapper(
+            mapper(),
+            &[
+                d("hi"),
+                u(),
+                m("hi", Some("a")),
+                m(r#"{"a":"hi"}"#, Some("par")),
+            ],
+        );
+        assert_eq!(texts(&frames), ["hi", r#"{"a":"hi"}"#]);
+    }
+
+    #[test]
+    fn equal_texts_of_a_sequence_both_come_out() {
+        let frames = run_mapper(
+            mapper(),
+            &[m("hi", Some("a")), updated("b"), m("hi", Some("b"))],
+        );
+        assert_eq!(texts(&frames), ["hi", "hi"]);
+    }
+
+    #[test]
+    fn a_continued_message_is_the_parent_of_the_next_call() {
+        let mut events = cut_message_events();
+        events.push(tc_item("b_1", "lookup"));
+        let frames = run_mapper(cut_mapper(), &events);
+        let parent = &frames
+            .iter()
+            .find(|f| f["type"] == "TOOL_CALL_START")
+            .unwrap()["parentMessageId"];
+        assert_eq!(*parent, message_starts(&frames)[0], "{frames:?}");
+    }
+
+    /// The count of a tag is the length of its message. No frame can show this count,
+    /// because no delta can reach a continued message after its end.
+    #[test]
+    fn a_continued_message_counts_the_appended_text() {
+        let mut mapper = cut_mapper();
+        for e in &cut_message_events() {
+            mapper.push(e);
+        }
+        assert_eq!(mapper.ledger.tag_bytes(mapper.message_no), "World".len());
+    }
+
+    // Partial tool calls.
+
+    fn lookup_item(call_id: &str, args: &Value) -> AgentEvent {
+        AgentEvent::ToolCallItem {
+            item: Item::ToolCall {
+                call_id: call_id.to_owned(),
+                name: "lookup".to_owned(),
+                args: args.clone(),
+            },
+        }
+    }
+
+    fn abc() -> Value {
+        serde_json::json!({"q": "abc"})
+    }
+
+    fn cut_delta() -> AgentEvent {
+        tc_delta("b_1", Some("lookup"), r#"{"q": "ab"#)
+    }
+
+    /// The parsed arguments of the call `id` in the client, and its START frames.
+    fn call_of<'a>(frames: &'a [Value], id: &str) -> (Value, Vec<&'a Value>) {
+        assert_tool_call_nesting(frames);
+        let calls = client_state(frames).1;
+        let call = calls.iter().find(|call| call.0 == id).unwrap();
+        let args = serde_json::from_str(&call.2)
+            .unwrap_or_else(|e| panic!("{e}: {:?} in {frames:?}", call.2));
+        let starts = frames
+            .iter()
+            .filter(|f| f["type"] == "TOOL_CALL_START" && f["toolCallId"] == id)
+            .collect();
+        (args, starts)
+    }
+
+    #[test]
+    fn an_open_cut_call_is_completed() {
+        let frames = run_mapper(cut_mapper(), &[cut_delta(), lookup_item("b_1", &abc())]);
+        let (args, starts) = call_of(&frames, "b_1");
+        assert_eq!(args, abc());
+        assert_eq!(starts.len(), 1);
+    }
+
+    #[test]
+    fn a_closed_cut_call_is_completed() {
+        let frames = run_mapper(
+            cut_mapper(),
+            &[d("go"), cut_delta(), d("hi"), lookup_item("b_1", &abc())],
+        );
+        let (args, starts) = call_of(&frames, "b_1");
+        assert_eq!(args, abc());
+        assert_eq!(starts.len(), 2, "{frames:?}");
+        assert_eq!(starts[0], starts[1], "same id, name and parent");
+        assert_eq!(starts[0]["parentMessageId"], message_starts(&frames)[0]);
+    }
+
+    #[test]
+    fn a_buffered_cut_call_uses_the_item() {
+        let frames = run_mapper(
+            cut_mapper(),
+            &[
+                tc_delta("c", Some("other"), "{"),
+                cut_delta(),
+                lookup_item("b_1", &abc()),
+            ],
+        );
+        let (args, starts) = call_of(&frames, "b_1");
+        assert_eq!(args, abc());
+        assert_eq!(starts.len(), 1);
+    }
+
+    #[test]
+    fn a_closed_call_with_a_buffered_part_is_completed() {
+        let frames = run_mapper(
+            cut_mapper(),
+            &[
+                tc_delta("b_1", Some("lookup"), r#"{"q":"#),
+                d("x"),
+                tc_delta("c", Some("other"), "{"),
+                tc_delta("b_1", None, r#" "ab"#),
+                lookup_item("b_1", &abc()),
+            ],
+        );
+        let (args, starts) = call_of(&frames, "b_1");
+        assert_eq!(args, abc());
+        assert_eq!(starts.len(), 2, "{frames:?}");
+    }
+
+    #[test]
+    fn a_cut_call_with_an_alias_is_completed() {
+        let frames = run_mapper(
+            cut_mapper(),
+            &[
+                tc_delta("b_1", Some("lookup"), r#"{"q":"abc"}"#),
+                lookup_item("b_1", &abc()),
+                cut_delta(),
+                lookup_item("b_1", &abc()),
+            ],
+        );
+        assert_eq!(call_of(&frames, "b_1").0, abc());
+        assert_eq!(call_of(&frames, "b_1-2").0, abc());
+    }
+
+    #[test]
+    fn a_cut_escape_is_completed() {
+        let args = serde_json::json!({"q": "a😀"});
+        let frames = run_mapper(
+            cut_mapper(),
+            &[
+                tc_delta("b_1", Some("lookup"), r#"{"q":"a\ud83d"#),
+                lookup_item("b_1", &args),
+            ],
+        );
+        assert_eq!(call_of(&frames, "b_1").0, args);
+    }
+
+    /// Two branches use the id `call_0`. The frames of a cut run must equal those of a
+    /// run that was not cut.
+    fn assert_no_completion(events: &[AgentEvent]) {
+        let mut cut = cut_mapper();
+        let mut whole = mapper();
+        // The same prefix, so that the message ids are equal.
+        cut.message_prefix = "p".to_owned();
+        whole.message_prefix = "p".to_owned();
+        assert_eq!(run_mapper(cut, events), run_mapper(whole, events));
+    }
+
+    fn two_branches(second_name: &str) -> Vec<AgentEvent> {
+        vec![
+            tc_delta("call_0", Some("search"), r#"{"q":"x"}"#),
+            d("hi"),
+            tc_delta("call_0", Some(second_name), ""),
+            AgentEvent::ToolCallItem {
+                item: Item::ToolCall {
+                    call_id: "call_0".to_owned(),
+                    name: "search".to_owned(),
+                    args: serde_json::json!({"q": "x"}),
+                },
+            },
+        ]
+    }
+
+    #[test]
+    fn one_id_in_two_branches_gets_no_completion() {
+        assert_no_completion(&two_branches("pay"));
+    }
+
+    /// Only the replaced occurrence tells these two branches apart.
+    #[test]
+    fn one_name_and_id_in_two_branches_gets_no_completion() {
+        assert_no_completion(&two_branches("search"));
+    }
+
+    #[test]
+    fn a_different_name_gets_no_completion() {
+        assert_no_completion(&[
+            cut_delta(),
+            AgentEvent::ToolCallItem {
+                item: Item::ToolCall {
+                    call_id: "b_1".to_owned(),
+                    name: "other".to_owned(),
+                    args: abc(),
+                },
+            },
+        ]);
+    }
+
+    #[test]
+    fn no_cut_gives_no_completion() {
+        let frames = run_mapper(mapper(), &[cut_delta(), lookup_item("b_1", &abc())]);
+        assert_eq!(
+            kinds_of(&frames),
+            ["TOOL_CALL_START", "TOOL_CALL_ARGS", "TOOL_CALL_END"]
+        );
+        assert_eq!(frames[1]["delta"], r#"{"q": "ab"#);
     }
 }

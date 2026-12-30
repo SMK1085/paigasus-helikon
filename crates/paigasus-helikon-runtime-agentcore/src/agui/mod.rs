@@ -9,8 +9,6 @@
 //! [`route::AgUiRoute`] serves the same runs outside AgentCore.
 
 pub(crate) mod interrupt;
-// Task 5 of SMA-1131 removes this.
-#[allow(dead_code)]
 pub(crate) mod json_tail;
 pub(crate) mod map;
 pub(crate) mod marker;
