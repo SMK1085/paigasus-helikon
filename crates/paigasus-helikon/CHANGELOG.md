@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Upgrade notes
 
 - **Breaking** (`runtime-temporal`): `run_streamed` returns before the run ends, and the stream gives the events while the workflow runs. Read the stream to its end before you use the result or the session.
-- **Breaking** (`runtime-temporal`): the run continues after you drop the stream, and it can write the session after the drop. Cancel the token of the `RunContext` to stop the run. Your process must stay alive until the run ends, or the session gets no write.
+- **Breaking** (`runtime-temporal`): the run continues after you drop the stream, and it can write the session after the drop. Cancel the token of the `RunContext` to stop the run. Your process must stay alive until the run ends, or the session gets no write. As before, a failed session write is only logged.
 - **Breaking** (`runtime-temporal`): a `timeout` around the `run_streamed` call no longer limits the run. Use `RunConfig::timeout`.
 - By default, each `run_streamed` call of the `runtime-temporal` runner now sends queries to the Temporal server during the run. The first query goes after 250 ms. The interval doubles while no new events arrive, up to 2 s. New events set it back to 250 ms, and a full page causes the next query at once. `TemporalRunnerConfig::with_live_poll_interval` with longer intervals reduces the queries. `TemporalRunnerConfig::without_live_events` stops them.
 - `TemporalRunnerConfig::without_live_events()` restores the earlier behavior of the `runtime-temporal` runner.

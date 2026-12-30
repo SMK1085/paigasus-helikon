@@ -315,8 +315,8 @@ where
 
 /// Start, wait, finalize, then send the rest.
 ///
-/// The session gets only the events of the outcome, and it is written before the
-/// consumer can see the terminal event. A dropped stream does not stop the run.
+/// The session gets only the events of the outcome. The write attempt ends before
+/// the consumer can see the terminal event; a failed write is only logged. A dropped stream does not stop the run.
 async fn deliver<R, F, C>(start: F, run: StreamedRun<C>)
 where
     C: Send,

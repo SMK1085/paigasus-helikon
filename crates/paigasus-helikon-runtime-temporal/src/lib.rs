@@ -146,8 +146,9 @@
 //! It reads the session and returns. The stream then gives you the events while the workflow runs.
 //! The events and their order are the same as in a buffered run. The exception is a fleet with workers
 //! of different versions (see
-//! [Upgrade Discipline and Determinism](#upgrade-discipline-and-determinism)). The runner writes the
-//! session before the stream shows the terminal event.
+//! [Upgrade Discipline and Determinism](#upgrade-discipline-and-determinism)). The runner tries to
+//! write the session before the stream shows the terminal event. It logs a failed write and does not
+//! return the error.
 //!
 //! ## What you see
 //!
@@ -194,12 +195,12 @@
 //! | new | new | live |
 //! | new | old | buffered; one warning after three failed queries, none in a shorter run |
 //! | old | new | buffered |
-//! | new | mixed | live, or buffered after three failed queries in sequence |
+//! | new | mixed | live, or buffered after three failed queries in sequence; a gap or a duplicate is possible if the workers record different events |
 //!
 //! ## A dropped stream does not stop the run
 //!
 //! If you drop the stream, the run continues. The runner stops the polls, waits for the result and
-//! writes the session. To stop the run, cancel the token of the
+//! tries to write the session. To stop the run, cancel the token of the
 //! [`RunContext`](paigasus_helikon_core::RunContext). Set
 //! [`RunConfig::timeout`](paigasus_helikon_core::RunConfig::timeout) to limit the time of a run. A
 //! timeout around the `run_streamed` call does not limit it.
@@ -210,7 +211,7 @@
 //! - Your process and its Tokio runtime must stay alive until the run ends. If they stop, the workflow
 //!   continues, but the session gets no write.
 //! - The run can write the session after the drop. A session still permits only one writer at a time.
-//!   Only a read to the end of the stream tells you that the write is done.
+//!   Only a read to the end of the stream tells you that the write attempt is done.
 //!
 //! The runner keeps your `RunContext` until the end of the run. A guard in your user context, for
 //! example a `DropGuard` of the cancel token, thus drops after the run and not with the stream.

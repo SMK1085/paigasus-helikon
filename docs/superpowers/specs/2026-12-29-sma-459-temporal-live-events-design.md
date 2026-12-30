@@ -12,7 +12,7 @@ semantic events while the workflow runs.
 
 - `run_streamed` returns a stream that yields semantic events during the run.
 - The stream has the same events, in the same order, as the buffered stream. There are no gaps and no
-  duplicates.
+  duplicates. The exception is a mixed fleet whose workers record different events (see "Key fact").
 - These semantics stay: the buffered fallback, the `RunResultStreaming::with_failure` wiring, the
   canonical interrupt text and the terminal-wins rule.
 - A failure of live delivery never fails a run and never delays its result.
@@ -196,7 +196,7 @@ the return time, the write after a drop and the `timeout`.
 | new | new | live |
 | new | old | buffered; one warning after 3 failed queries, none in a shorter run |
 | old | new | buffered, as today |
-| new | mixed | live, or buffered after 3 failed queries in sequence |
+| new | mixed | live, or buffered after 3 failed queries in sequence; a gap or a duplicate is possible if the workers record different events |
 
 ## Tests
 
