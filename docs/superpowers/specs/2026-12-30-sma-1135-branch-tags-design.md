@@ -175,53 +175,44 @@ get the same change and the same tests.
 
 ### Text: `DeltaLedger` becomes one small state for each path
 
-The subsequence match, the marks, the tags and `CutSignal` go away. In one path the
-deltas are in order. For a core agent, the text of a message starts with the join of its
-deltas, also after a cut.
+The tags, the partial matches and `CutSignal` go away. In one path the deltas are in
+order. For a core agent, the text of a message starts with the join of its deltas, also
+after a cut. So a core agent uses only the rules 1, 3, 5 and 8.
 
-The state of the run has the finished texts, and "a delta with text came". The rules
-below are the built ones. For a core agent, only the rules 1, 3 and 7 apply.
+The other rules are for custom agents that send no markers. A first version counted
+bytes for them. It lost and repeated text in normal runs, so the exact match of whole
+deltas from the present ledger stays. A text that the deltas do not explain goes out in
+full.
 
-State of a path: `open`, `first delta` (its length; 0 after a removal), `debt`,
-`removed` (a removal took bytes of `open`; ends when `open` starts anew with no debt),
-`draft`, `after_usage` (the last event at this path was a `ModelUsage`), `waiting`
-(model responses with no message yet), `previous`.
+The state of the run has the finished texts, and "a delta with text came".
 
-- `waiting`: `ModelUsage` +1, `MessageOutput` -1 and not below 0, `AgentUpdated` 0,
-  other events no change.
-- **From below:** a path below P has a state. An event at P removes the states below P.
-- **From a model:** `after_usage`, or `waiting` > 0 and (`removed`, or `open` holds the
-  characters of the text in the same order).
+State of a path P: `deltas` that no message claimed; `mark`, the index where the present
+message starts (the end of `deltas` after each `MessageOutput` and each `AgentUpdated`);
+`after_usage`, the last event at P was a `ModelUsage`; `previous`, the last message. P1
+is the join of `deltas[mark..]`. An event at P removes the states below P.
 
 The first rule that applies gives the answer:
 
-1. **Answer of a workflow agent.** Condition: from below, and the text is a finished
-   text or a JSON object of finished texts. Result: `Answer`.
+1. **Answer of a workflow agent.** Condition: a path below P has a state, and the text
+   is a finished text or a JSON object of finished texts. Result: `Answer`.
 2. **Repeat with no markers.** Condition: not `after_usage`; the message names an agent;
-   the previous message of the path has the same text and another agent (or none); no
-   `AgentUpdated` came between them. Result: `Complete`.
-3. **Continue the deltas.** Condition: `open` is not empty, and the text starts with it.
-   `open` becomes empty. Result: `Complete` if nothing is left, or if the message is
-   from a model and `debt` covers the rest (`debt` becomes smaller by the rest). Else
-   `Rest` from the end of `open`.
-4. **Changed custom text.** Condition: `open` is not empty, and the message is not from
-   a model.
-   - The text is not blank and is equal to `open` apart from white space at the ends:
-     `Complete`, and `open` becomes empty.
-   - The text starts with the first delta, and `first delta` is not 0: `Complete`.
-     `open` becomes the `draft`.
-5. **Mixed streams with no markers.**
-   - Condition: the message is from a model, and `open` plus `debt` has at least as many
-     bytes as the text. Result: `Complete`. If `removed`, or if `open` holds the
-     characters of the text in the same order, `text.len()` bytes less the `debt` go
-     away, up to the next character boundary; the surplus goes to `debt`. Else nothing
-     goes away.
-   - Condition: `waiting` > 0, `draft` is not empty, and the text is equal to `draft`
-     plus `open`. Result: `Complete`, and both become empty. An `AgentUpdated` removes
-     the `draft`.
-6. **JSON object with no markers.** Condition: not `after_usage`, and the text is a JSON
+   the previous message has the same text and another agent (or none); no `AgentUpdated`
+   came between them. Result: `Complete`.
+3. **Present deltas.** Condition: P1 is not empty and is equal to the text. Result:
+   `Complete`; the present deltas go away.
+4. **Exact match.** Condition: whole deltas of `deltas`, in order, join to exactly the
+   text. Other deltas can be between them. Result: `Complete`; these deltas go away. Of
+   more than one match, the one that ends first counts.
+5. **Cut message.** Condition: P1 is not empty, and the text starts with it. Result:
+   `Rest` from the end of P1; the present deltas go away.
+6. **Changed custom text.** Condition: P1 is not empty.
+   - The text is not blank and is equal to P1 apart from white space at the ends:
+     `Complete`; the present deltas go away.
+   - Not `after_usage`, and the text starts with the first present delta: `Complete`;
+     the deltas stay.
+7. **JSON object with no markers.** Condition: not `after_usage`, and the text is a JSON
    object of finished texts. Result: `Summary`.
-7. **Else:** `Rest` from 0. `open` does not change.
+8. **Else:** `Rest` from 0; the deltas stay.
 
 The rules do not read the cut signal, so a late consumer gives the same output.
 
@@ -304,10 +295,10 @@ shows the agent names. The rustdoc says so.
 The module doc of `branch_ledger.rs` has the full list for custom agents with no markers.
 The main ones are here.
 
-- An `AgentUpdated` of one merged stream between a `ModelUsage` and the message of
-  another can make text come again, also in a normal run.
-- After a model response with no message, a changed text can stay missing if the deltas
-  hold all its characters in the same order.
+- Two streams that a custom agent merges with no markers can have equal deltas. The match
+  can then take the wrong one, and a text comes again, also in a normal run. In random
+  merges with a very small vocabulary this was 1.8 % of the messages. With distinct texts
+  it was 0.
 - A custom agent that merges streams and sends no markers has one path. After a cut,
   the rest of a message can then be missing or come again. In a normal run, its text
   goes out as today, mixed.
