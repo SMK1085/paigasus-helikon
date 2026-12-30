@@ -95,8 +95,8 @@ SMA-859 (2026-12-28) captured `parallel_tool_calls.raw` in the same way.
 
 1. Search the body and every header file for account data. No hit is allowed,
    with one exception. In a binary capture, a hit in the binary length or
-   checksum fields of a frame is allowed. A search of the decoded headers and
-   payloads must then have no hit.
+   checksum fields of a frame is allowed. A search of the decoded headers,
+   payloads and joined deltas must then have no hit.
    The `-l` option prints only the names of the files with a hit, never the
    matching text, so no account data goes into the terminal:
 
@@ -108,14 +108,22 @@ SMA-859 (2026-12-28) captured `parallel_tool_calls.raw` in the same way.
    in a shared terminal or an agent session.
 
    For binary Bedrock captures only, also search the decoded headers and
-   payloads of each frame. This command prints no matched text:
+   payloads of each frame. The wire splits text and tool arguments across
+   frames, so the command also joins the deltas of each block and searches the
+   result. It prints no matched text:
 
    ```bash
    python3 -I - <files> <<'EOF'
-   import re, struct, sys, zlib
+   import json, re, struct, sys, zlib
    pat = re.compile(rb"arn:|[0-9]{12}|@|AKIA|ASIA|x-amzn-requestid", re.I)
+   def leaves(value, key=""):
+       if isinstance(value, dict):
+           for name, item in value.items():
+               yield from leaves(item, f"{key}.{name}")
+       elif isinstance(value, str):
+           yield key, value
    for path in sys.argv[1:]:
-       raw, at, n = open(path, "rb").read(), 0, 0
+       raw, at, n, joined = open(path, "rb").read(), 0, 0, {}
        while at < len(raw):
            if len(raw) - at < 16:
                sys.exit(f"{path}: frame {n}: not a complete eventstream frame")
@@ -124,7 +132,14 @@ SMA-859 (2026-12-28) captured `parallel_tool_calls.raw` in the same way.
                sys.exit(f"{path}: frame {n}: not a complete eventstream frame")
            if pat.search(raw[at + 12:at + total - 4]):
                print(f"{path}: frame {n}: hit in the headers or the payload")
+           event = json.loads(raw[at + 12 + head:at + total - 4])
+           for key, text in leaves(event.get("delta", {})):
+               key = (event.get("contentBlockIndex"), key)
+               joined[key] = joined.get(key, "") + text
            at, n = at + total, n + 1
+       for (block, key), text in joined.items():
+           if pat.search(text.encode()):
+               print(f"{path}: block {block}: hit in the joined {key} deltas")
        print(f"{path}: {n} frames read")
    EOF
    ```
