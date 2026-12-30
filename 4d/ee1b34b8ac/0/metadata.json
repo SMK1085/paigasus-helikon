@@ -41,9 +41,9 @@
     "subagent_tokens_complete": true
   },
   "redaction": {
-    "replacements": 121,
+    "replacements": 124,
     "layers": {
-      "betterleaks": 0,
+      "betterleaks": 3,
       "connection_string": 0,
       "credential_key": 0,
       "credential_value": 0,
