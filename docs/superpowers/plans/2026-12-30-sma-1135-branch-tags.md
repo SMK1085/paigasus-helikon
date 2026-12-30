@@ -99,7 +99,7 @@ fn a_marker_of_a_waiting_branch_keeps_its_place() {
 
 - [ ] **Step 2: Run them and see them fail**
 
-Run: `cargo test -p paigasus-helikon-core branch_changed a_marker a_tracker 2>&1 | tail -20` (one filter for each run)
+Run: `cargo test -p paigasus-helikon-core -- branch_changed a_marker a_tracker 2>&1 | tail -20`
 Expected: compile error, no variant `BranchChanged`.
 
 - [ ] **Step 3: Implement**
