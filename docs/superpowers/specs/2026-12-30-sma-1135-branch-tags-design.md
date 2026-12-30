@@ -318,7 +318,12 @@ The main ones are here.
   now sends that text again.
 - A wrapper that runs one parallel agent two times and swallows its answers gives both
   invocations one `subagentRunId`.
-- Two live runs on one A2A task id replace the artifacts of each other.
+- Two live runs on one A2A task id replace the artifacts of each other. A frame of one
+  run can also add its text to the artifact of the other run.
+- The in-memory A2A store keeps the last 512 events of a task. So a `tasks/resubscribe`
+  or a slow reader can miss the `append: false` frame of an artifact. The client must
+  then read the task with `tasks/get`.
+- An A2A run that panics stores no artifacts, but its frames went out before.
 - A custom agent that breaks point 4 of the contract can get a repeated message and a
   new `subagentRunId`.
 - A bounded HTTP log counts the markers as events.
@@ -327,7 +332,7 @@ The main ones are here.
 ## Documents
 
 - Rustdoc: the variant, `BranchTracker`, `ParallelAgent`, `GraphAgent`, `RunResult`,
-  the module docs of `map.rs`, `rpc.rs` and `delta_ledger.rs`.
+  the module docs of `map.rs`, `rpc.rs` and `branch_ledger.rs`.
 - Book: `agent-loop.md` (event list, and an example with `BranchTracker`),
   `multi-agent-patterns.md` (event order), `runtimes.md` (HTTP, A2A, AG-UI).
 - README of `runtime-axum`, `runtime-actix` and `runtime-agentcore`, also the paragraph
