@@ -20,6 +20,18 @@
 //! resubscription is meant to survive, so a resubscribing client could only ever find a
 //! cancelled task. The detached driver runs to its terminal regardless of who is
 //! listening; only `tasks/cancel` produces `canceled`.
+//!
+//! # The text of the artifact
+//!
+//! Each text delta goes out as one `artifact-update` frame. A finished message can
+//! hold text that no delta carried: after a cancel or a timeout, the workflow agents
+//! yield no deltas, and a custom agent can yield none at all. The driver sends only
+//! that missing text. The joined frames and the stored artifact hold the same text.
+//!
+//! A parallel or graph agent can repeat the finished texts as one JSON object. That
+//! object goes out only when the run streamed no text.
+//!
+//! The `delta_ledger` module gives the limits of this match.
 
 use std::sync::Arc;
 
@@ -42,6 +54,7 @@ use crate::{
         now_rfc3339, rpc_error, Artifact, JsonRpcRequest, JsonRpcResponse, MessageSendParams, Part,
         Task, TaskIdParams, TaskKind, TaskState, TaskStatus,
     },
+    delta_ledger::{CutSignal, DeltaLedger, Finished},
     server::AppState,
     session::extract_session_id,
 };
@@ -569,6 +582,9 @@ async fn drive<Ctx: Send + Sync + 'static>(
     )
     .await;
 
+    // Take the signal before the run starts, so that its deadline is not after the
+    // deadline of the runner.
+    let cut = CutSignal::new(ctx.cancel().clone(), run_config.timeout);
     let mut events = match runner
         .run_streamed(agent.as_ref(), ctx, input, run_config)
         .await
@@ -581,15 +597,14 @@ async fn drive<Ctx: Send + Sync + 'static>(
     };
 
     let mut accumulated = String::new();
-    // Mirrors the AG-UI mapper's `streamed_text`: once deltas have carried the text, a
-    // trailing `MessageOutput` repeats it and must not be counted twice.
-    let mut streamed_text = false;
+    let mut ledger = DeltaLedger::new(cut);
     let mut outcome = TaskState::Completed;
 
     while let Some(ev) = events.next().await {
         match &ev {
             AgentEvent::TokenDelta { text } if !text.is_empty() => {
-                streamed_text = true;
+                // A2A has one artifact, so all deltas have the same tag.
+                ledger.push(text, 0);
                 accumulated.push_str(text);
                 append(
                     &tasks,
@@ -599,19 +614,16 @@ async fn drive<Ctx: Send + Sync + 'static>(
                 .await;
             }
             AgentEvent::MessageOutput { item } => {
-                if !streamed_text {
-                    // Non-streaming provider: the whole message arrives at once, so
-                    // synthesize the artifact from it or the client sees nothing.
-                    let text = assistant_text(item);
-                    if !text.is_empty() {
-                        accumulated.push_str(&text);
-                        append(
-                            &tasks,
-                            &task_id,
-                            artifact_update(&task_id, &context_id, &text, false),
-                        )
-                        .await;
-                    }
+                let text = assistant_text(item);
+                let missing = missing_text(&mut ledger, item, &text);
+                if !missing.is_empty() {
+                    accumulated.push_str(missing);
+                    append(
+                        &tasks,
+                        &task_id,
+                        artifact_update(&task_id, &context_id, missing, false),
+                    )
+                    .await;
                 }
             }
             AgentEvent::RunFailed { error } => {
@@ -625,6 +637,7 @@ async fn drive<Ctx: Send + Sync + 'static>(
             }
             _ => {}
         }
+        ledger.note(&ev);
     }
 
     if !accumulated.is_empty() {
@@ -696,6 +709,27 @@ fn assistant_text(item: &Item) -> String {
     }
 }
 
+/// The part of a finished message that the client does not have. `text` is the
+/// assistant text of `item`.
+///
+/// A message with no text, for example one with only provider data, does not go to
+/// the ledger.
+fn missing_text<'a>(ledger: &mut DeltaLedger, item: &Item, text: &'a str) -> &'a str {
+    let Item::AssistantMessage { agent, .. } = item else {
+        return "";
+    };
+    if text.is_empty() {
+        return "";
+    }
+    match ledger.finish(text, agent.as_deref()) {
+        Finished::Complete => "",
+        Finished::Rest { from, .. } => &text[from..],
+        // The artifact has the repeated texts already, if the run streamed them.
+        Finished::Summary if ledger.streamed() => "",
+        Finished::Summary => text,
+    }
+}
+
 /// An A2A `status-update` streaming event.
 fn status_update(task_id: &str, context_id: &str, state: TaskState, final_frame: bool) -> Value {
     json!({
@@ -752,7 +786,7 @@ fn rpc_err(id: Value, code: i32, message: impl Into<String>) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::{Arc, OnceLock};
 
     use async_trait::async_trait;
     use axum::{
@@ -761,8 +795,10 @@ mod tests {
     };
     use futures_util::stream::{self, BoxStream, StreamExt as _};
     use paigasus_helikon_core::{
-        Agent, AgentError, AgentEvent, AgentInput, ContentPart, Item, RunContext, TokenUsage,
+        Agent, AgentError, AgentEvent, AgentInput, CancellationToken, ContentPart, Item,
+        RunContext, Session, TokenUsage,
     };
+    use paigasus_helikon_runtime_axum::{ContextProvider, DefaultContextProvider, ServerError};
     use tower::ServiceExt as _;
 
     use crate::{AgentCoreServer, TaskStore as _};
@@ -1582,5 +1618,208 @@ mod tests {
             v["result"]["contextId"], session,
             "the platform header is authoritative over a client-supplied contextId"
         );
+    }
+
+    // ── Text that the deltas did not carry ────────────────────────────────────
+
+    /// The caller token of the run. [`KeepToken`] stores it for [`ScriptAgent`].
+    type CallerToken = Arc<OnceLock<CancellationToken>>;
+
+    /// Builds the default context and keeps a clone of the caller token.
+    struct KeepToken(CallerToken);
+
+    #[async_trait]
+    impl ContextProvider<()> for KeepToken {
+        async fn build(
+            &self,
+            parts: &axum::http::request::Parts,
+            session: Arc<dyn Session>,
+            cancel: CancellationToken,
+        ) -> Result<RunContext<()>, ServerError> {
+            self.0.set(cancel.clone()).expect("one run per server");
+            DefaultContextProvider.build(parts, session, cancel).await
+        }
+    }
+
+    /// Yields fixed events. It fires the caller token before the event `cancel_at`.
+    struct ScriptAgent {
+        events: Vec<AgentEvent>,
+        cancel_at: Option<usize>,
+        token: CallerToken,
+    }
+
+    impl ScriptAgent {
+        fn new(events: Vec<AgentEvent>, cancel_at: Option<usize>) -> Self {
+            Self {
+                events,
+                cancel_at,
+                token: CallerToken::default(),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl Agent<()> for ScriptAgent {
+        fn name(&self) -> &str {
+            "script"
+        }
+        fn description(&self) -> &str {
+            "test-only agent that yields a script"
+        }
+        async fn run(
+            &self,
+            _ctx: RunContext<()>,
+            _input: AgentInput,
+        ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
+            let cancel_at = self.cancel_at;
+            let token = Arc::clone(&self.token);
+            Ok(stream::iter(self.events.clone().into_iter().enumerate())
+                .map(move |(i, ev)| {
+                    if cancel_at == Some(i) {
+                        token.get().expect("the context is built").cancel();
+                    }
+                    ev
+                })
+                .boxed())
+        }
+    }
+
+    fn delta(text: &str) -> AgentEvent {
+        AgentEvent::TokenDelta {
+            text: text.to_owned(),
+        }
+    }
+
+    fn usage() -> AgentEvent {
+        AgentEvent::ModelUsage {
+            usage: TokenUsage::default(),
+        }
+    }
+
+    fn message(text: &str, agent: &str) -> AgentEvent {
+        AgentEvent::MessageOutput {
+            item: Item::AssistantMessage {
+                content: vec![ContentPart::Text {
+                    text: text.to_owned(),
+                }],
+                agent: Some(agent.to_owned()),
+            },
+        }
+    }
+
+    fn updated(agent: &str) -> AgentEvent {
+        AgentEvent::AgentUpdated {
+            agent: agent.to_owned(),
+        }
+    }
+
+    /// Run the agent with `message/stream`. Return the joined text of the
+    /// `artifact-update` frames and the text of the stored artifact.
+    async fn stream_and_artifact(agent: ScriptAgent) -> (String, String) {
+        let s = AgentCoreServer::builder()
+            .context_provider(Arc::new(KeepToken(Arc::clone(&agent.token))))
+            .agent(Arc::new(agent))
+            .build()
+            .expect("server builds");
+        let body = post_sse(
+            &s,
+            r#"{"jsonrpc":"2.0","id":1,"method":"message/stream",
+            "params":{"message":{"role":"user","parts":[{"kind":"text","text":"hi"}],
+            "messageId":"m1"}}}"#,
+        )
+        .await;
+        let events = frame_results(&body, serde_json::json!(1));
+        let streamed = events
+            .iter()
+            .filter(|e| e["kind"] == "artifact-update")
+            .map(|e| e["artifact"]["parts"][0]["text"].as_str().unwrap())
+            .collect();
+        let task_id = events[0]["taskId"].as_str().expect("a task id");
+        let task = post_rpc(
+            &s,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":2,"method":"tasks/get","params":{{"id":"{task_id}"}}}}"#
+            ),
+        )
+        .await;
+        let stored = task["result"]["artifacts"][0]["parts"][0]["text"]
+            .as_str()
+            .expect("a stored artifact")
+            .to_owned();
+        (streamed, stored)
+    }
+
+    /// Check that the frames and the stored artifact both hold `expected`.
+    async fn assert_texts(events: Vec<AgentEvent>, cancel_at: Option<usize>, expected: &str) {
+        let (streamed, stored) = stream_and_artifact(ScriptAgent::new(events, cancel_at)).await;
+        assert_eq!(streamed, expected, "the artifact-update frames");
+        assert_eq!(stored, expected, "the stored artifact");
+    }
+
+    #[tokio::test]
+    async fn a_cut_message_comes_out_in_full() {
+        let events = vec![delta("Wor"), usage(), message("World", "a")];
+        assert_texts(events, Some(1), "World").await;
+    }
+
+    #[tokio::test]
+    async fn a_waiting_message_comes_out_after_sibling_deltas() {
+        let events = vec![delta("Hel"), usage(), message("World", "a")];
+        assert_texts(events, Some(1), "HelWorld").await;
+    }
+
+    #[tokio::test]
+    async fn interleaved_deltas_do_not_repeat() {
+        let events = vec![
+            delta("Hel"),
+            delta("Wor"),
+            delta("lo"),
+            delta("ld"),
+            usage(),
+            message("Hello", "a"),
+            usage(),
+            message("World", "b"),
+        ];
+        assert_texts(events, None, "HelWorlold").await;
+    }
+
+    #[tokio::test]
+    async fn a_custom_agent_after_a_streaming_agent_is_not_lost() {
+        let events = vec![
+            delta("Hello"),
+            usage(),
+            message("Hello", "a"),
+            updated("b"),
+            message("World", "b"),
+        ];
+        assert_texts(events, None, "HelloWorld").await;
+    }
+
+    #[tokio::test]
+    async fn a_graph_answer_comes_once() {
+        let events = vec![
+            delta("Hello"),
+            usage(),
+            message("Hello", "sink"),
+            message("Hello", "graph"),
+        ];
+        assert_texts(events, None, "Hello").await;
+    }
+
+    #[tokio::test]
+    async fn a_summary_stays_out_of_a_streamed_artifact() {
+        let events = vec![
+            delta("Hello"),
+            usage(),
+            message("Hello", "a"),
+            message(r#"{"a":"Hello"}"#, "par"),
+        ];
+        assert_texts(events, None, "Hello").await;
+    }
+
+    #[tokio::test]
+    async fn a_summary_with_no_deltas_comes_out_as_before() {
+        let events = vec![message("Hello", "a"), message(r#"{"a":"Hello"}"#, "par")];
+        assert_texts(events, None, r#"Hello{"a":"Hello"}"#).await;
     }
 }
