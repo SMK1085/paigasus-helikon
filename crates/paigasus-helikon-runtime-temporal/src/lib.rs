@@ -182,6 +182,11 @@
 //! also stops after three failures of the worker in sequence. It then logs a warning, and the other
 //! events arrive at the end of the run.
 //!
+//! The workflow can also fail, for example when an operator terminates it. The stream then ends with
+//! one `RunFailed`, and the session gets only the user message. You can thus see events that the
+//! session does not hold. The same occurs if the wait for the result fails while the workflow still
+//! runs.
+//!
 //! In this table, "new" is a version of this crate with live events. "Old" is an earlier version.
 //!
 //! | Client | Worker | Stream |

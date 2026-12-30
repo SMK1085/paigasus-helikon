@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- All paths below are relative to the worktree `/Users/smaschek/dev/paigasus/paigasus-helikon/.claude/worktrees/sma-459`. `C` = `crates/paigasus-helikon-runtime-temporal`.
+- All paths below are relative to the root of the feature worktree. `C` = `crates/paigasus-helikon-runtime-temporal`.
 - Poll interval: 250 ms minimum, 2 s maximum, floor 50 ms. Query RPC: 5 s timeout, `RetryOptions::no_retries()`, `QueryRejectCondition::NotOpen`. Page limit: 1 MiB (1_048_576 bytes) of serialized events. Cancel retry: 1 s. Handler failures before a stop: 3 in sequence.
 - The session gets only `outcome.events`. Streamed events never go into the recorder.
 - A query page never holds a terminal event.
