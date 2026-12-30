@@ -1,6 +1,6 @@
 # SMA-1135: live events name their branch
 
-Date: 2026-12-30. Status: draft, waits for approval.
+Date: 2026-12-30. Status: approved.
 
 ## Problem
 
