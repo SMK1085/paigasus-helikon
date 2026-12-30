@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Upgrade notes
 
 - The new event is `{"type":"branch_changed","path":["research","web"]}` on the wire. A Rust client with an earlier version of this crate cannot parse it. Update the client before the server. A JSON client must ignore a type that it does not know.
+- Update the runtime crates together with this crate. An earlier `paigasus-helikon-runtime-agentcore` sends an AG-UI `CUSTOM` frame `helikon.unknown` for each marker. An earlier `paigasus-helikon-runtime-tokio` counts each marker in its drain after a cancel, so it can lose more events. The event logs of an earlier `paigasus-helikon-runtime-axum` and `paigasus-helikon-runtime-actix` do not restore a removed marker.
 - Code that counts the events of a `ParallelAgent` or a `GraphAgent`, or compares the full sequence, now sees the markers. `RunResult.events` also has them. A stored session does not.
 - A custom agent that merges a `ParallelAgent` or a `GraphAgent` with other agents must add its own path element to the markers. Without that, the events of the other agents get the path of an inner branch. The rustdoc of `AgentEvent::BranchChanged` has the contract and an example. A custom agent that merges only plain agents needs no change.
 - The markers make the branch keys and the node names visible to each client that gets the events.
@@ -27,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An AG-UI client of such a version can get a partial, repeated or missing message, or partial tool arguments.
 - An AG-UI client can miss reasoning text after a cancel or a timeout. This applies to all versions, also with the SMA-1131 correction.
 - The missing deltas do not affect the stored session, because it holds no deltas.
-- `TokioRunner` can still lose events when a flush holds more than 4096 events that are not deltas. The branch markers do not reduce this number.
+- `TokioRunner` can still lose events when a flush holds more than 4096 events that are not deltas. A branch marker does not count, but a marker directly after a marker does.
 
 ## [0.9.14](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.13...paigasus-helikon-core-v0.9.14) - 2026-12-29
 

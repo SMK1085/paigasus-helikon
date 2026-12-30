@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A2A gives each branch of a `ParallelAgent` and each node of a `GraphAgent` its own artifact, for example `agent_response/research`. Before, the texts of all branches were mixed in one artifact.
 - AG-UI gives each branch its own messages, tool calls and steps. Each frame of a branch has a `subagentRunId`. Before, the texts of two branches could be mixed in one message.
-- `/invocations` and `/ws` of the HTTP protocol give the new event `branch_changed` to the client.
+- The SSE stream of `/invocations` and the `/ws` endpoint of the HTTP protocol give the new event `branch_changed` to the client.
 
 ### Fixed
 
@@ -29,10 +29,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A2A: a run with a `ParallelAgent` or a `GraphAgent` has more than one artifact. The first one, `agent_response`, has the answer of the run. For a parallel agent, this is the JSON object of the branch outputs. A client that joins all artifacts gets some text two times. After a cancel or a timeout there can be no answer, so the first artifact is then one of a branch.
 - A2A: the `artifactId` and the `name` of the stored artifact are now `agent_response`, as in the live frames. Before, the stored id was a random UUID. An id is unique only in its task. A `TaskStore` that uses it as a key over all tasks must use the task id too.
-- A2A: the first frame of an artifact in a run has `append: false`, and the others have `append: true`. A client must then create or replace the artifact. A second run of a task replaces only the artifacts with the same id. So after a cut of the second run, `agent_response` can hold the answer of the first run.
+- A2A: the first frame of an artifact in a run has `append: false`, and the others have `append: true`. A client must then create or replace the artifact. A second run of a task replaces the artifacts with the same id. If it has text, it also removes each stored artifact whose id is not `agent_response` or below it, for example the random id of an earlier release. The other artifacts stay. So after a cut of the second run, `agent_response` can hold the answer of the first run.
+- A2A: two parallel agents that run one after the other in a sequence can have an equal branch key. These two branches then share one artifact, which has their texts one after the other. Use unique keys to prevent this.
 - A2A: the in-memory store keeps the last 512 events of a task. A slow reader or a `tasks/resubscribe` can miss the frame with `append: false`. The client must then read the task with `tasks/get`.
 - AG-UI: items of two branches can be open at the same time. A client must connect a frame to its item by the id, and not by the order. A client that does not know `subagentRunId` shows all messages in one thread.
+- AG-UI: for a `GraphAgent` with one sink, the answer comes only in the frames of the sink node, with its `subagentRunId`. The run itself has no message for it. So a client that hides the output of subagents can show no final answer.
 - HTTP protocol: a Rust client that parses the events with an earlier version of `paigasus-helikon-core` fails on `branch_changed`. Update the client before the server. On `/ws`, use a new `BranchTracker` for each run.
+- HTTP protocol: on `/ws`, each marker is one frame and uses the frame budget of the connection. If the deltas of two branches alternate, there can be up to two times as many frames, and the limit then slows the run. AG-UI sends no frame for a marker.
 - After `tasks/cancel`, a live A2A stream stays open until the run ends, for at most 10 seconds. This applies only to a run in the same container. `tasks/cancel` answers immediately, as before.
 - In AG-UI, a message id or a tool call id can start again after its end. The new content appends to the old content. A client must not treat the second `TEXT_MESSAGE_START` or `TOOL_CALL_START` as a new item.
 - The markers make the branch keys and the node names visible to the clients, also in the A2A artifact ids.

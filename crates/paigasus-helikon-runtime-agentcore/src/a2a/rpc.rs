@@ -24,9 +24,11 @@
 //! # The artifacts
 //!
 //! Each branch of a parallel or graph agent has its own artifact, so the texts of two
-//! branches never mix. [`artifact_id`] makes the id from the branch path. The path holds
-//! branch keys and node names, so a client can see them. The run itself has the artifact
-//! `agent_response`. The id is the same for each invocation of a branch.
+//! branches that run at the same time never mix. [`artifact_id`] makes the id from the
+//! branch path. The path holds branch keys and node names, so a client can see them. The
+//! run itself has the artifact `agent_response`. The id is the same for each invocation of
+//! a branch. Two parallel agents of a sequence can also have an equal key. Their branches
+//! then share one artifact, which has the texts one after the other.
 //!
 //! Each text delta goes out as one `artifact-update` frame. A finished message can
 //! hold text that no delta carried: after a cancel or a timeout, the workflow agents
@@ -49,7 +51,8 @@
 //! The stored task holds what a client builds from the frames, with `agent_response`
 //! first. In a second run of a task, a new artifact replaces the one with the same id,
 //! and the others stay. So after a cut of the second run, `agent_response` can hold the
-//! answer of the first run.
+//! answer of the first run. A second run with text also removes each stored artifact whose
+//! id is not `agent_response` or below it, for example a random id of an earlier release.
 //!
 //! Limits of the live frames:
 //!
