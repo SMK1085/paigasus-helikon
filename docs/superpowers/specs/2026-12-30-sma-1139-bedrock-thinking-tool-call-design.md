@@ -44,13 +44,18 @@ A temporary change served the capture for this scenario. It is removed again.
 | M1: `keep_reasoning(false)` in `model.rs` | Fails: `no call-scoped ProviderData`. |
 | M2: no position record at the block stop | Passes. The end-of-turn path in `stream.rs` sends the record before `Finish`. |
 | M3: both position records have no `call_id` | Fails: `no call-scoped ProviderData`. |
+| M4: the signature delta is dropped | Fails: `no call-scoped ProviderData`. |
 
 M2 is not a gap for this issue. The event still goes out, only later. The core
 contract does not set its position.
 
-SMA-567 rejected this scenario for `bedrock`, `litellm` and `openai/responses`,
-because their streams never sent a call-scoped `ProviderData`. That is no longer
-true for `bedrock`.
+M4 fails because a position record waits until a valid reasoning block goes out, and
+a reasoning block is valid only with a signature. So the scenario also detects a
+lost signature.
+
+This design reverses decision D4 of SMA-567 for `bedrock`. D4 had two grounds. The
+stream never sent a call-scoped `ProviderData`, and the script had no text block.
+The first is no longer true. The words "optional text" in §5.1 answer the second.
 
 ## 4. Approaches
 
@@ -61,17 +66,23 @@ true for `bedrock`.
 - **B. Keep the scenario specific to the Anthropic Messages wire.** Only the
   `bedrock` reason changes. It is the smallest change, but the gap in §1 stays.
 - **C. Add an optional `ProviderData` floor to `ReasoningCleanStop`.** This needs a
-  new method on `StreamUnderTest` that all six subjects must implement. It gives the
-  same check as A for more code.
+  new method on `StreamUnderTest`. It repeats a floor that exists, and
+  `ReasoningCleanStop` is then not provider-neutral.
 
 ## 5. Design
 
 ### 5.1 Scenario doc (`src/lib.rs`)
 
-The new meaning of `ThinkingToolCallCleanStop`: a signed reasoning block, then
-optional text, then one complete tool call, then a tool-use stop reason. The
-translator must send a `ProviderData` that is scoped to the call. The floor and
-`expects_stop_reason` do not change.
+The new text:
+
+```text
+/// A signed reasoning block, then optional text, then one complete tool call,
+/// then a tool-use stop reason. The translator must send a `ProviderData` that
+/// is scoped to the call. The floor checks that event. It does not check that
+/// the script has a signed block: each subject shows that for its own script.
+```
+
+The floor and `expects_stop_reason` do not change.
 
 ### 5.2 The `bedrock` subject (`tests/conformance.rs`)
 
@@ -83,25 +94,59 @@ translator must send a `ProviderData` that is scoped to the call. The floor and
 - `fixture_calls` and `fixture_channel_order`: no change. `ReasoningCleanStop`
   compares the calls and the order for the same bytes.
 - `reasoning_script_is_the_capture`: also assert that the reasoning block has one
-  signature delta that is not blank. Without it, "signed" has no evidence.
+  signature delta that is not blank. M4 shows that the scenario needs the
+  signature. The assertion gives a direct diagnosis.
+- The same test checks the scripts of both scenarios, so a later split of the shared
+  arm cannot pass without a check.
 - Correct the comments that name the scenarios of the capture: the module doc, the
   docs of `script`, `REASONING_RAW` and `reasoning_script_is_the_capture`.
 
 ### 5.3 `DECLINED` (`src/declines.rs`)
 
-Remove the `bedrock` row. Replace the comment and the four remaining reasons:
+Remove the `bedrock` row. The new comment above the four remaining rows:
 
-| Subject | New reason | Evidence |
-| --- | --- | --- |
-| `gemini` | ``the wire signs the `functionCall` part, not a reasoning block`` | `thoughtSignature` is a sibling of `functionCall` in the captures. |
-| `litellm`, `openai/chat`, `openai/responses` | ``the translator sends no call-scoped `ProviderData` `` (without the last space) | LiteLLM and Chat send no `ProviderData`. Responses sends one per response, with `call_id: None`. |
+```text
+// The scenario needs a signed reasoning block and a `ProviderData` that is
+// scoped to the tool call. Gemini signs the `functionCall` part, and its
+// request enables no thought parts. Chat Completions has no reasoning text. The
+// `litellm` translator sends no `ProviderData`. The Responses translator sends
+// one for the whole response.
+```
 
-`gemini` does send a call-scoped `ProviderData` for each tool call. Its
-`ToolCallCleanStop` run already gives assertion 8 an event to check.
+The new reasons, as Rust literals:
 
-The reasons are copied by hand in `tests/conformance.rs` and in the harness tests of
-`src/lib.rs` (`THINKING_DECLINE`, `BEDROCK_DECLINES`,
-`an_uncaptured_outcome_for_a_declined_pair_fails`). Change them in the same commit.
+```rust
+// gemini (the text of its `ReasoningCleanStop` row)
+"the request never enables thought parts, so none arrive on the wire"
+// openai/chat (the text of its `ReasoningCleanStop` row)
+"the Chat Completions wire carries no reasoning text"
+// litellm
+"the translator sends no call-scoped `ProviderData`"
+// openai/responses
+"the translator sends no call-scoped `ProviderData`"
+```
+
+The reasons of `gemini` and `openai/chat` are facts about the wire. The reason of
+`litellm` and `openai/responses` is a fact about the translator. Today
+`Outcome::Declined` permits only "the wire shape cannot physically occur". So widen
+that doc, the panic text for an unexpected decline, and the doc of `DECLINED`: a
+decline is for a wire shape that cannot occur, or for a scenario whose required
+event the translator does not send by design. This is a change to decision D1 of
+SMA-567. `UNCAPTURED` is not correct for the two rows, because a capture alone does
+not let these subjects serve the scenario.
+
+**Sites to change in the same commit.** No test fails for most of them.
+
+- `src/lib.rs`: `THINKING_DECLINE` and its doc, `BEDROCK_DECLINES`, and
+  `an_uncaptured_outcome_for_a_declined_pair_fails`. Remove `THINKING_DECLINE` from
+  each harness test that uses it for a `bedrock` mock, for example
+  `a_pinned_decline_that_stopped_happening_fails`,
+  `a_drifted_decline_reason_fails` and
+  `a_declined_outcome_for_an_uncaptured_pair_fails`. These tests check only a part
+  of the panic text, so an extra "unexpected decline" line does not fail them.
+- `tests/conformance.rs`: the `Declined` arm and the `script` comment of `gemini`,
+  `litellm`, `openai/chat` and `openai/responses`, and the module doc of
+  `openai_responses`.
 
 ### 5.4 Docs
 
@@ -112,15 +157,18 @@ The reasons are copied by hand in `tests/conformance.rs` and in the harness test
 ## 6. Tests
 
 1. `cargo test -p paigasus-helikon-provider-stream-conformance` passes.
-2. Repeat M1 and M3 on the final code. Each must fail in
+2. Repeat M1, M3 and M4 on the final code. Each must fail in
    `bedrock / ThinkingToolCallCleanStop`. Remove each mutation. Write the results in
    the PR body.
-3. `cargo fmt`, clippy and the docs gate pass.
+3. A search for `anthropic thinking block` and for `serves an$` in
+   `tests/provider-stream-conformance` gives no result.
+4. `cargo fmt`, clippy and the docs gate pass.
 
 ## 7. Delivery
 
 PR #566 is open. All its checks are green, and it needs an approval. This branch
 starts at its head. After #566 merges as a squash, rebase only the commits of this
-issue onto `main` (`git rebase --onto origin/main 1a0506fd`). Do not merge `main` into
+issue onto `main`: `git rebase --onto origin/main <last #566 commit in this branch>`
+(`1a0506fd` today). Do not merge `main` into
 the branch. Open the PR against `main` after that, so that its diff has only this
 work. Commit type: `test(providers)`.
