@@ -133,9 +133,10 @@
 //! a request with `resume` continues it. An approval by a person needs a durable
 //! `InterruptStore`. Without this setting, and always on `/ws`, such a call is denied.
 //!
-//! **Concurrent agents map imperfectly.** AG-UI's text and tool-call events assume one
-//! active span at a time, so an agent interleaving two tool calls has its spans
-//! serialized onto the wire rather than genuinely nested.
+//! **Concurrent agents.** Each branch of a `ParallelAgent` or a `GraphAgent` has its own
+//! messages, calls and steps, and its frames have a `subagentRunId`. Items of two
+//! branches can be open at the same time. In one branch, one text or one tool call is
+//! open at a time, so interleaved calls of one agent come one after the other.
 //!
 //! # WebSocket frame quotas
 //!
@@ -195,15 +196,8 @@ pub use agui::interrupt::{
 #[cfg(feature = "ag-ui")]
 pub use agui::route::AgUiRoute;
 
-// The AG-UI mapper does not use the module yet, and A2A does not need all of it.
 #[cfg(any(feature = "a2a", feature = "ag-ui"))]
-#[allow(dead_code)]
 mod branch_ledger;
-
-// Only the tests use all of it.
-#[cfg(feature = "ag-ui")]
-#[allow(dead_code)]
-mod delta_ledger;
 
 #[cfg(any(feature = "ws", feature = "ag-ui"))]
 mod frame;

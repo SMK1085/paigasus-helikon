@@ -188,8 +188,6 @@ pub(crate) struct BranchLedger {
     paths: HashMap<Vec<String>, PathState>,
     /// The texts of all finished messages of the run.
     finished: HashSet<String>,
-    /// True after the first delta with text.
-    streamed: bool,
 }
 
 impl BranchLedger {
@@ -198,13 +196,7 @@ impl BranchLedger {
         Self {
             paths: HashMap::new(),
             finished: HashSet::new(),
-            streamed: false,
         }
-    }
-
-    /// True after the first `push` with text.
-    pub(crate) fn streamed(&self) -> bool {
-        self.streamed
     }
 
     /// Record a `TokenDelta` that went out. An empty text has no effect.
@@ -212,7 +204,6 @@ impl BranchLedger {
         if text.is_empty() {
             return;
         }
-        self.streamed = true;
         let state = self.paths.entry(path.to_vec()).or_default();
         state.deltas.push(text.to_owned());
     }
@@ -645,7 +636,6 @@ mod tests {
     fn a_runner_with_no_deltas_gives_the_full_text() {
         let mut run = Run::new();
         run.u("");
-        assert!(!run.0.streamed());
         assert_eq!(run.m("", "hi", None), rest(0));
     }
 
@@ -653,9 +643,7 @@ mod tests {
     fn an_empty_delta_is_ignored() {
         let mut run = Run::new();
         run.d("a", "");
-        assert!(!run.0.streamed());
-        run.d("a", "hi");
-        assert!(run.0.streamed());
+        assert!(run.0.paths[&path("a")].deltas.is_empty());
     }
 
     #[test]

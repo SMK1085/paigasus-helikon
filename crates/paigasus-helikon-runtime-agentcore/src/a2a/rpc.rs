@@ -751,6 +751,8 @@ async fn drive<Ctx: Send + Sync + 'static>(
     // A cut run can end at the path of a branch, so each run has its own tracker.
     let mut tracker = BranchTracker::new();
     let mut ledger = BranchLedger::new();
+    // True after the first delta with text.
+    let mut streamed = false;
     let mut texts = ArtifactTexts::default();
     let mut outcome = TaskState::Completed;
 
@@ -763,11 +765,12 @@ async fn drive<Ctx: Send + Sync + 'static>(
         let text = match &ev {
             AgentEvent::TokenDelta { text } => {
                 ledger.push(path, text);
+                streamed |= !text.is_empty();
                 text.as_str()
             }
             AgentEvent::MessageOutput { item } => {
                 message = assistant_text(item);
-                missing_text(&mut ledger, path, item, &message)
+                missing_text(&mut ledger, streamed, path, item, &message)
             }
             AgentEvent::RunFailed { error } => {
                 outcome = TaskState::Failed;
@@ -900,12 +903,13 @@ fn assistant_text(item: &Item) -> String {
 }
 
 /// The part of a finished message that the client does not have. `text` is the
-/// assistant text of `item`.
+/// assistant text of `item`. `streamed` is true if the run gave a delta with text.
 ///
 /// A message with no text, for example one with only provider data, does not go to
 /// the ledger.
 fn missing_text<'a>(
     ledger: &mut BranchLedger,
+    streamed: bool,
     path: &[String],
     item: &Item,
     text: &'a str,
@@ -922,7 +926,7 @@ fn missing_text<'a>(
         // The texts that it repeats are in the artifacts of the branches.
         Finished::Answer { .. } => text,
         // The artifact has the repeated texts already, if the run streamed them.
-        Finished::Summary if ledger.streamed() => "",
+        Finished::Summary if streamed => "",
         Finished::Summary => text,
     }
 }
@@ -2450,6 +2454,17 @@ mod tests {
     #[tokio::test]
     async fn a_summary_with_no_deltas_comes_out_as_before() {
         let events = vec![message("Hello", "a"), message(r#"{"a":"Hello"}"#, "par")];
+        assert_texts(events, None, r#"Hello{"a":"Hello"}"#).await;
+    }
+
+    /// An empty delta gives the client no text, so the summary does not repeat one.
+    #[tokio::test]
+    async fn a_summary_after_an_empty_delta_comes_out() {
+        let events = vec![
+            delta(""),
+            message("Hello", "a"),
+            message(r#"{"a":"Hello"}"#, "par"),
+        ];
         assert_texts(events, None, r#"Hello{"a":"Hello"}"#).await;
     }
 

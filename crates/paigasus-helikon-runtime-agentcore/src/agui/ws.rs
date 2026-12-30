@@ -74,7 +74,6 @@ use crate::{
         map::EventMapper,
         types::{event, Rules, RunRequest},
     },
-    delta_ledger::CutSignal,
     error::AgentCoreError,
     frame::{FrameBudget, SplitStrategy},
     server::AppState,
@@ -280,9 +279,6 @@ async fn connection<Ctx: Send + Sync + 'static>(
                 let agent = Arc::clone(&state.agent);
                 let run_config = state.run_config.clone();
                 let agent_input = request.input;
-                // Take the signal before the run starts, so that its deadline is not
-                // after the deadline of the runner.
-                let cut = CutSignal::new(cancel.clone(), run_config.timeout);
 
                 // Detached driver, exactly as `crate::ws`'s does: the runner's
                 // finalize step only runs when its stream is driven to termination,
@@ -319,8 +315,7 @@ async fn connection<Ctx: Send + Sync + 'static>(
                     run_id,
                     request.parent_run_id,
                     request.tool_call_ids,
-                )
-                .with_cut_signal(cut);
+                );
                 send_frames(&mut sink, &mut budget, vec![mapper.run_started()]).await;
                 in_flight = Some(InFlight { cancel, handle, rx, mapper });
             }
@@ -862,8 +857,7 @@ mod tests {
         tokio_tungstenite::connect_async(&url).await.unwrap().0
     }
 
-    /// The deltas are longer than the message, so only the run timeout tells the mapper
-    /// that text is missing.
+    /// The first delta is from a sibling, and the cut run ends in a branch.
     #[tokio::test]
     async fn a_timeout_completes_the_message() {
         let config = RunConfig::default().with_timeout(Duration::from_millis(200));
@@ -925,10 +919,9 @@ mod tests {
         assert_eq!(text, "World");
     }
 
-    /// The first delta is as long as the message, so only the token of the old run tells
-    /// the mapper that text is missing.
+    /// The first delta is from a sibling.
     #[tokio::test]
-    async fn an_interrupt_completes_a_message_after_long_deltas() {
+    async fn an_interrupt_completes_the_message_of_a_branch() {
         let text = interrupted_text(&["Hello", "Wor"]).await;
         assert_eq!(text, "HelloWorld");
     }
