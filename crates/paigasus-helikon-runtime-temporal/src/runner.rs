@@ -397,9 +397,9 @@ where
     /// of the context. The crate documentation, section "Live Events", gives the
     /// limits and the cost.
     ///
-    /// An outer `Err` is a session read failure or an input that resumes
-    /// deferred tool calls. A failed start of the workflow ends the stream with
-    /// `RunFailed`.
+    /// An outer `Err` is a session read failure, an input that resumes deferred
+    /// tool calls, or a session with open deferrals. A failed start of the
+    /// workflow ends the stream with `RunFailed`.
     ///
     /// On a failed run a terminal `RunFailed` event is present whenever the
     /// durable log did not already end in a terminal. An agent failure is also

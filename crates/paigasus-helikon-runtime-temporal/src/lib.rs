@@ -144,8 +144,10 @@
 //!
 //! [`Runner::run_streamed`](paigasus_helikon_core::Runner::run_streamed) does not wait for the run.
 //! It reads the session and returns. The stream then gives you the events while the workflow runs.
-//! The events and their order are the same as in a buffered run. The runner writes the session before
-//! the stream shows the terminal event.
+//! The events and their order are the same as in a buffered run. The exception is a fleet with workers
+//! of different versions (see
+//! [Upgrade Discipline and Determinism](#upgrade-discipline-and-determinism)). The runner writes the
+//! session before the stream shows the terminal event.
 //!
 //! ## What you see
 //!
@@ -185,7 +187,7 @@
 //! | Client | Worker | Stream |
 //! |---|---|---|
 //! | new | new | live |
-//! | new | old | buffered, with one warning |
+//! | new | old | buffered; one warning after three failed queries, none in a shorter run |
 //! | old | new | buffered |
 //! | new | mixed | live, or buffered after three failed queries in sequence |
 //!

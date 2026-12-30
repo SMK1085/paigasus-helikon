@@ -187,7 +187,7 @@ the return time, the write after a drop and the `timeout`.
 | Client | Worker | Result |
 |---|---|---|
 | new | new | live |
-| new | old | buffered, with one warning |
+| new | old | buffered; one warning after 3 failed queries, none in a shorter run |
 | old | new | buffered, as today |
 | new | mixed | live, or buffered after 3 failed queries in sequence |
 

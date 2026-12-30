@@ -7,16 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- `run_streamed` delivers the semantic events while the run is in progress. `TemporalRunnerConfig::with_live_poll_interval` sets the poll interval.
-
-### Changed
-
-- **Breaking:** `run_streamed` returns before the run ends. `TemporalRunnerConfig::without_live_events` gives the earlier behavior.
-
 ### Upgrade notes
 
+- `run_streamed` delivers the semantic events while the run is in progress. `TemporalRunnerConfig::with_live_poll_interval` sets the poll interval.
 - **Breaking:** `run_streamed` returns before the run ends and before the session write. Read the stream to its end before you use the result or the session.
 - **Breaking:** the run continues after you drop the stream, and it can write the session after the drop. Cancel the token of the `RunContext` to stop the run. Your process must stay alive until the run ends, or the session gets no write.
 - **Breaking:** a `timeout` around the `run_streamed` call no longer limits the run. Use `RunConfig::timeout`.
