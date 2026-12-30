@@ -12,6 +12,7 @@ use futures_util::StreamExt as _;
 use tracing::Instrument as _;
 
 use crate::branch_floor::BranchFloor;
+use crate::branch_tags::BranchTags;
 use crate::workflow::{
     assistant_text, drain_ready, fire_stop_hooks, fire_stop_hooks_from, max_depth, may_yield,
     workflow_run_span, YieldOnce, MAX_QUIET_EVENTS,
@@ -166,6 +167,16 @@ where
 /// still interleave. The agent does not promise one block of events for each
 /// node. The events of a node that come out keep the order of that node.
 ///
+/// **Source of an event.** Each event of a node has a path that starts with the
+/// name of the node, its `AgentUpdated` included. The agent yields
+/// [`AgentEvent::BranchChanged`] directly before an event whose path differs
+/// from the path of the event before it. A [`crate::BranchTracker`] folds these
+/// markers into the path of each event. A node that is itself a `ParallelAgent`
+/// or a `GraphAgent` adds its own path elements after the name. The synthesized
+/// message, `RunCompleted` and `RunFailed` are from the graph itself and have
+/// the empty path. A run that a cancel cuts can end at the path of a node. The
+/// markers make the node names visible to each consumer of the stream.
+///
 /// **Bookkeeping on arrival.** The agent writes `state[<node name>]`, calls the
 /// `OnSubagentStop` hook and starts successors when the events of a node arrive.
 /// It does not wait until the consumer gets those events. For a node that waits
@@ -200,8 +211,9 @@ where
 /// node that ends just after the cancel does not give the graph a terminal
 /// event. A direct `run` caller, a workflow parent and `AgentAsTool` see this.
 /// The agent takes the events that are ready at once, at most 4096 from the
-/// node streams. Then it yields the queued events and closes each open round
-/// with synthetic results.
+/// node streams. A marker of a nested agent counts only if it comes directly
+/// after another marker of the same node. Then the agent yields the queued
+/// events and closes each open round with synthetic results.
 ///
 /// After a cancel, the stream holds no `TokenDelta`, `ReasoningDelta` or
 /// `ToolCallDelta`, also not for the node that holds the floor. A finished
@@ -342,6 +354,7 @@ where
             // output. The bookkeeping happens on arrival; the floor only
             // decides when an event is yielded.
             let mut floor = BranchFloor::new(n);
+            let mut tags = BranchTags::new(nodes.iter().map(|(name, _)| name.clone()).collect());
             let mut out: Vec<(usize, AgentEvent)> = Vec::new();
             // The events in a row that gave no output.
             let mut quiet = 0usize;
@@ -379,10 +392,19 @@ where
                         AgentEvent::AgentUpdated { agent: nodes[i].1.name().to_owned() },
                         &mut out,
                     );
-                    for (_, e) in out.drain(..) {
-                        if may_yield(ctx.cancel(), &e) {
-                            yield e;
+                    for (i, e) in out.drain(..) {
+                        let Some(e) = tags.take(i, e) else { continue };
+                        if !may_yield(ctx.cancel(), &e) {
+                            continue;
                         }
+                        if let Some(marker) = tags.mark(Some(i)) {
+                            yield marker;
+                            // The same second check as in the merge loop.
+                            if !may_yield(ctx.cancel(), &e) {
+                                continue;
+                            }
+                        }
+                        yield e;
                     }
                     if ctx.cancel().is_cancelled() {
                         cut = true;
@@ -439,10 +461,19 @@ where
                             }
                             book.fail(i, &succs);
                             floor.end(i, &mut out);
-                            for (_, e) in out.drain(..) {
-                                if may_yield(ctx.cancel(), &e) {
-                                    yield e;
+                            for (i, e) in out.drain(..) {
+                                let Some(e) = tags.take(i, e) else { continue };
+                                if !may_yield(ctx.cancel(), &e) {
+                                    continue;
                                 }
+                                if let Some(marker) = tags.mark(Some(i)) {
+                                    yield marker;
+                                    // The same second check as in the merge loop.
+                                    if !may_yield(ctx.cancel(), &e) {
+                                        continue;
+                                    }
+                                }
+                                yield e;
                             }
                         }
                     }
@@ -494,12 +525,23 @@ where
                     break true;
                 }
                 // A skipped delta gives no output, so it does not reset `quiet`.
+                // Neither does a marker with no event after it.
                 quiet += 1;
-                for (_, e) in out.drain(..) {
-                    if may_yield(ctx.cancel(), &e) {
-                        quiet = 0;
-                        yield e;
+                for (i, e) in out.drain(..) {
+                    let Some(e) = tags.take(i, e) else { continue };
+                    if !may_yield(ctx.cancel(), &e) {
+                        continue;
                     }
+                    if let Some(marker) = tags.mark(Some(i)) {
+                        yield marker;
+                        // The consumer can fire the token while it gets the
+                        // marker, and no delta comes after a cancel.
+                        if !may_yield(ctx.cancel(), &e) {
+                            continue;
+                        }
+                    }
+                    quiet = 0;
+                    yield e;
                 }
                 if quiet >= MAX_QUIET_EVENTS {
                     // A node that stays ready can fill the queue with no
@@ -538,10 +580,17 @@ where
                 // stream. But a runner takes a bounded number of events.
                 // `may_yield` skips the deltas, so that they do not take the
                 // place of finished rounds.
-                for (_, e) in out.drain(..) {
-                    if may_yield(ctx.cancel(), &e) {
-                        yield e;
+                for (i, e) in out.drain(..) {
+                    let Some(e) = tags.take(i, e) else { continue };
+                    if !may_yield(ctx.cancel(), &e) {
+                        continue;
                     }
+                    if let Some(marker) = tags.mark(Some(i)) {
+                        // The token already fired, so the merge loop's
+                        // second check is not necessary here.
+                        yield marker;
+                    }
+                    yield e;
                 }
                 // Best-effort: a runner can drop the stream while a hook waits.
                 for &(i, from) in &pending_stops {
@@ -578,6 +627,9 @@ where
                 );
                 parent_failure.set(first_err);
                 span.record("otel.status_code", "ERROR");
+                if let Some(marker) = tags.mark(None) {
+                    yield marker;
+                }
                 yield AgentEvent::RunFailed { error: msg };
                 return;
             }
@@ -594,6 +646,10 @@ where
             } else {
                 serde_json::to_string(&sink_outputs).unwrap_or_else(|_| "{}".to_owned())
             };
+            if let Some(marker) = tags.mark(None) {
+                yield marker;
+            }
+            // `RunCompleted` follows with the same path, so it needs no marker.
             yield AgentEvent::MessageOutput {
                 item: Item::AssistantMessage {
                     content: vec![ContentPart::Text { text: final_text }],

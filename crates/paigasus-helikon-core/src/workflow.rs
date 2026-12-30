@@ -853,11 +853,9 @@ where
                         continue;
                     }
                     if let Some(marker) = tags.mark(Some(i)) {
+                        // The token already fired, so the merge loop's
+                        // second check is not necessary here.
                         yield marker;
-                        // The same second check as in the merge loop.
-                        if !may_yield(ctx.cancel(), &e) {
-                            continue;
-                        }
                     }
                     yield e;
                 }

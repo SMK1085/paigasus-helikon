@@ -5,19 +5,21 @@
 mod common;
 
 use common::{
-    assert_no_delta_and_the_round_of_b, assert_per_branch_order, assert_rounds_contiguous,
-    assistant_msg, closing_a, collect_within_5s, four_messages, hanging, is_delta, label, label_at,
-    labels, long_round, marker_count, msg_and_complete, open_round, owner_seq_events,
-    owner_seq_items, projected_items, result_ev, run_all, short_round, token_delta, usage_total,
-    with_paths, AlwaysReady, CancelThenPauseOnce, CancelWhenParked, HangAfter, Kind, MockAgent,
-    MockModel, MockTool, ParkedAgent, PendingStopHook, Script, SelfWakeTimes, Step, StopCounter,
-    DRAIN_BOUND, QUIET_BOUND, READY_ITEMS,
+    agent_with_a_tool_round, as_a_branch, assert_cut_rounds_have_their_paths,
+    assert_no_delta_after_a_cancel_on_a_marker, assert_no_delta_and_the_round_of_b,
+    assert_per_branch_order, assert_rounds_contiguous, assert_texts_start_with_their_path,
+    assistant_msg, at_path, call_turn, closing_a, collect_within_5s, four_messages, hanging,
+    is_delta, label, label_at, labels, long_round, marker_count, msg_and_complete, open_round,
+    owner_seq_events, owner_seq_items, projected_items, result_ev, run_all, short_round,
+    text_agent, token_delta, twenty_deltas, two_cut_rounds, usage_total, with_paths, AlwaysReady,
+    CancelThenPauseOnce, CancelWhenParked, HangAfter, Kind, MockAgent, MockModel, ParkedAgent,
+    PendingStopHook, Script, SelfWakeTimes, Step, StopCounter, DRAIN_BOUND, QUIET_BOUND,
+    READY_ITEMS,
 };
 use futures_util::StreamExt as _;
 use paigasus_helikon_core::{
-    Agent, AgentError, AgentEvent, AgentInput, ContentPart, FinishReason, Item, LlmAgent,
-    LoopAgent, ModelEvent, ParallelAgent, RunContext, RunError, RunResultStreaming,
-    SequentialAgent, SwarmAgent, Tool,
+    Agent, AgentError, AgentEvent, AgentInput, ContentPart, Item, LlmAgent, LoopAgent,
+    ParallelAgent, RunContext, RunError, RunResultStreaming, SequentialAgent, SwarmAgent,
 };
 use serde_json::json;
 
@@ -956,122 +958,6 @@ async fn flush_drops_the_deltas_of_the_floor_holder() {
 
 // --- SMA-1135: each event names its branch ---
 
-/// The text of a delta or of a message.
-fn text_of(ev: &AgentEvent) -> Option<String> {
-    match ev {
-        AgentEvent::TokenDelta { text } | AgentEvent::ReasoningDelta { text } => Some(text.clone()),
-        AgentEvent::MessageOutput {
-            item: Item::AssistantMessage { content, .. },
-        } => Some(
-            content
-                .iter()
-                .filter_map(|p| match p {
-                    ContentPart::Text { text } => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect(),
-        ),
-        _ => None,
-    }
-}
-
-/// Each delta and each message of a branch starts with the path of its source.
-/// The JSON answer of a parallel agent names no branch, so it is left out.
-fn assert_texts_start_with_their_path(events: &[AgentEvent]) {
-    let mut checked = 0;
-    for (path, ev) in with_paths(events) {
-        let Some(text) = text_of(&ev).filter(|t| !t.starts_with('{')) else {
-            continue;
-        };
-        checked += 1;
-        assert!(!path.is_empty(), "{text:?} has the empty path");
-        assert!(text.starts_with(&path), "{text:?} has the path {path:?}");
-    }
-    assert!(checked > 0, "no text: {events:#?}");
-}
-
-/// The events with the path `path`, in a form that a test can compare.
-fn at_path(events: &[AgentEvent], path: &str) -> Vec<String> {
-    with_paths(events)
-        .iter()
-        .filter(|(p, _)| p == path)
-        .map(|(_, e)| format!("{e:?}"))
-        .collect()
-}
-
-/// The events of `agent` when it runs with no parallel agent, as a branch
-/// gives them: `AgentUpdated` first, no `RunStarted` and no `RunCompleted`.
-async fn as_a_branch(agent: &dyn Agent<()>) -> Vec<String> {
-    let first = AgentEvent::AgentUpdated {
-        agent: agent.name().to_owned(),
-    };
-    let events = run_all(agent, ctx()).await;
-    assert!(matches!(events[0], AgentEvent::RunStarted { .. }));
-    assert_ends_with_completed(&events);
-    std::iter::once(&first)
-        .chain(&events[1..events.len() - 1])
-        .map(|e| format!("{e:?}"))
-        .collect()
-}
-
-fn stream_text(chunks: &[String]) -> Vec<ModelEvent> {
-    chunks
-        .iter()
-        .map(|text| ModelEvent::TokenDelta { text: text.clone() })
-        .collect()
-}
-
-fn usage_then_finish(reason: FinishReason) -> [ModelEvent; 2] {
-    [
-        ModelEvent::Usage {
-            input_tokens: 1,
-            output_tokens: 0,
-            cached_input_tokens: None,
-            cache_creation_input_tokens: None,
-            reasoning_tokens: None,
-        },
-        ModelEvent::Finish { reason },
-    ]
-}
-
-/// A model turn that streams `<owner> one` and `<owner> two`.
-fn text_turn(owner: &str) -> Vec<ModelEvent> {
-    let mut turn = stream_text(&[format!("{owner} one"), format!("{owner} two")]);
-    turn.extend(usage_then_finish(FinishReason::Stop));
-    turn
-}
-
-/// A model turn that streams text and a call of `tool`.
-fn call_turn(owner: &str, tool: &str) -> Vec<ModelEvent> {
-    let mut turn = stream_text(&[format!("{owner} let me"), format!("{owner} look")]);
-    turn.push(ModelEvent::ToolCallDelta {
-        call_id: "call-1".to_owned(),
-        name: Some(tool.to_owned()),
-        args_delta: "{}".to_owned(),
-    });
-    turn.extend(usage_then_finish(FinishReason::ToolCalls));
-    turn
-}
-
-/// An agent with one tool round and then a text. Each text starts with `name`.
-fn agent_with_a_tool_round(name: &str) -> LlmAgent<(), MockModel> {
-    LlmAgent::builder::<()>()
-        .name(name)
-        .shared_model(MockModel::with_scripts(vec![
-            call_turn(name, "look"),
-            text_turn(name),
-        ]))
-        .shared_tool(MockTool::new("look", json!({"ok": true})) as std::sync::Arc<dyn Tool<()>>)
-        .build()
-}
-
-fn text_agent(name: &str, turns: usize) -> LlmAgent<(), MockModel> {
-    LlmAgent::builder::<()>()
-        .name(name)
-        .shared_model(MockModel::with_scripts(vec![text_turn(name); turns]))
-        .build()
-}
-
 /// The last two events are the answer of the agent `par` and `RunCompleted`,
 /// both with the empty path.
 fn assert_ends_with_the_answer_of_par(events: &[AgentEvent]) {
@@ -1304,52 +1190,24 @@ async fn a_run_with_no_parallel_agent_has_no_marker() {
 
 #[tokio::test]
 async fn no_delta_after_a_cancel_on_a_marker() {
-    let streaming = |name: &'static str| {
-        Script::new(
-            name,
-            vec![Step::Emit(vec![
-                AgentEvent::TokenDelta {
-                    text: format!("{name} x"),
-                };
-                20
-            ])],
-        )
-    };
     let par = ParallelAgent::new("par", "")
-        .add(streaming("a"))
-        .add(streaming("b"));
-    let token = paigasus_helikon_core::CancellationToken::new();
-    let mut stream = par
-        .run(
-            ctx().with_cancel(token.clone()),
-            AgentInput::from_user_text("go"),
-        )
-        .await
-        .unwrap();
+        .add(twenty_deltas("a"))
+        .add(twenty_deltas("b"));
 
-    // Markers 1 and 2 come before an `AgentUpdated`. The others come before a
-    // delta, because the branches give only deltas.
-    let mut events = Vec::new();
-    while let Some(ev) = stream.next().await {
-        events.push(ev);
-        if marker_count(&events) == 6 {
-            token.cancel();
-        }
-    }
+    assert_no_delta_after_a_cancel_on_a_marker(&par).await;
+}
 
-    let cancel_at = events
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| matches!(e, AgentEvent::BranchChanged { .. }))
-        .nth(5)
-        .map(|(i, _)| i)
-        .expect("six markers");
-    assert!(events[..cancel_at].iter().any(is_delta), "{events:#?}");
-    assert!(
-        !events[cancel_at..].iter().any(is_delta),
-        "a delta comes after the cancel: {:#?}",
-        &events[cancel_at..]
-    );
+#[tokio::test]
+async fn a_round_that_a_cancel_closes_keeps_its_nested_path() {
+    let [s, o] = two_cut_rounds();
+    let par = ParallelAgent::new("par", "")
+        .branch("o", ParallelAgent::new("inner", "").branch("a", o))
+        .add(s);
+
+    let events = collect_within_5s(&par, ctx()).await;
+
+    assert_cut_rounds_have_their_paths(&events);
+    assert_no_terminal(&events);
 }
 
 /// `n` events that are not deltas, each after a marker with a new path. The

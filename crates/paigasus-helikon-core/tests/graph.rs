@@ -6,12 +6,14 @@ mod common;
 use std::sync::Arc;
 
 use common::{
-    assert_no_delta_and_the_round_of_b, assert_per_branch_order, assert_rounds_contiguous, call_ev,
-    closing_a, collect_within_5s, four_messages, hanging, is_delta, label, label_at, labels,
-    long_round, msg_and_complete, open_round, owner_seq_items, owner_seq_with_updates,
-    projected_items, result_ev, short_round, token_delta, usage_total, AlwaysReady,
-    CancelThenPauseOnce, CancelWhenParked, Kind, MockAgent, ParkedAgent, PendingStopHook, Script,
-    Step, StopCounter, DRAIN_BOUND, QUIET_BOUND,
+    agent_with_a_tool_round, as_a_branch, assert_cut_rounds_have_their_paths,
+    assert_no_delta_after_a_cancel_on_a_marker, assert_no_delta_and_the_round_of_b,
+    assert_per_branch_order, assert_rounds_contiguous, assistant_msg, at_path, call_ev, closing_a,
+    collect_within_5s, four_messages, hanging, is_delta, label, label_at, labels, long_round,
+    msg_and_complete, open_round, owner_seq_items, owner_seq_with_updates, projected_items,
+    result_ev, short_round, token_delta, twenty_deltas, two_cut_rounds, usage_total, with_paths,
+    AlwaysReady, CancelThenPauseOnce, CancelWhenParked, Kind, MockAgent, ParkedAgent,
+    PendingStopHook, Script, Step, StopCounter, DRAIN_BOUND, QUIET_BOUND,
 };
 use futures_util::StreamExt as _;
 use paigasus_helikon_core::{
@@ -1600,5 +1602,195 @@ async fn graph_drain_polls_a_node_that_has_no_wake() {
         ["msg:n:late"],
         "the finished message of the parked node is in the stream"
     );
+    assert_no_terminal(&events);
+}
+
+// --- SMA-1135: each event names its node ---
+
+#[tokio::test]
+async fn each_graph_event_has_the_path_of_its_node() {
+    let nodes = ["a", "b", "c", "d"];
+    let mut builder = GraphAgent::builder().name("diamond");
+    for name in nodes {
+        builder = builder.node(name, agent_with_a_tool_round(name));
+    }
+    let graph = builder
+        .edge("a", "b")
+        .edge("a", "c")
+        .edge("b", "d")
+        .edge("c", "d")
+        .build()
+        .unwrap();
+
+    let events = collect_within_5s(&graph, RunContext::ephemeral(())).await;
+
+    for name in nodes {
+        // The node has all its events: deltas, `ModelUsage` and items.
+        assert_eq!(
+            at_path(&events, name),
+            as_a_branch(&agent_with_a_tool_round(name)).await,
+            "the events with the path {name}"
+        );
+    }
+    let own: Vec<_> = with_paths(&events)
+        .into_iter()
+        .filter(|(path, _)| path.is_empty())
+        .map(|(_, ev)| ev)
+        .collect();
+    let [AgentEvent::RunStarted { .. }, answer, AgentEvent::RunCompleted { .. }] = own.as_slice()
+    else {
+        panic!("not only the events of the graph itself: {own:#?}");
+    };
+    assert_eq!(label(answer).as_deref(), Some("msg:diamond:d oned two"));
+}
+
+/// `x` gives its text after `open`, and `y` gives its text after `x`. Then `y`
+/// sends `gate`. So `closing_a` holds the outer floor, and the events of both
+/// wait in one queue of the outer agent.
+fn x_then_y(outer: &str, open: &Arc<Notify>, gate: &Arc<Notify>) -> [Script; 2] {
+    let next = Arc::new(Notify::new());
+    let text = |key: &str| msg_and_complete(key, &format!("{outer}/{key} done"), 0);
+    [
+        Script::new(
+            "x",
+            vec![
+                Step::Wait(open.clone()),
+                Step::Emit(text("x")),
+                Step::Signal(next.clone()),
+            ],
+        ),
+        Script::new(
+            "y",
+            vec![
+                Step::Wait(next),
+                Step::Emit(text("y")),
+                Step::Signal(gate.clone()),
+            ],
+        ),
+    ]
+}
+
+/// The messages with their paths, without the answer of the outer agent.
+fn messages_with_paths(events: &[AgentEvent]) -> Vec<(String, String)> {
+    let mut all: Vec<_> = with_paths(events)
+        .into_iter()
+        .filter_map(|(path, ev)| Some((path, label(&ev).filter(|l| l.starts_with("msg:"))?)))
+        .collect();
+    let (path, _) = all.pop().expect("the answer of the outer agent");
+    assert_eq!(path, "");
+    all
+}
+
+#[tokio::test]
+async fn a_parallel_agent_in_a_node_gives_nested_paths() {
+    let (open, gate) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let [x, y] = x_then_y("n", &open, &gate);
+    let graph = GraphAgent::builder()
+        .name("g")
+        .node("a", closing_a(&open, &gate))
+        .node("n", ParallelAgent::new("inner", "").add(x).add(y))
+        .build()
+        .unwrap();
+
+    let events = collect_within_5s(&graph, RunContext::ephemeral(())).await;
+
+    assert_eq!(
+        messages_with_paths(&events),
+        [
+            ("a", "msg:a:a head"),
+            ("n/x", "msg:x:n/x done"),
+            ("n/y", "msg:y:n/y done"),
+            ("n", r#"msg:inner:{"x":"n/x done","y":"n/y done"}"#),
+        ]
+        .map(|(path, label)| (path.to_owned(), label.to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn a_graph_in_a_branch_gives_nested_paths() {
+    let (open, gate) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let [x, y] = x_then_y("n", &open, &gate);
+    let inner = GraphAgent::builder()
+        .name("inner")
+        .node("x", x)
+        .node("y", y)
+        .edge("x", "y")
+        .build()
+        .unwrap();
+    let par = ParallelAgent::new("par", "")
+        .add(closing_a(&open, &gate))
+        .branch("n", inner);
+
+    let events = collect_within_5s(&par, RunContext::ephemeral(())).await;
+
+    assert_eq!(
+        messages_with_paths(&events),
+        [
+            ("a", "msg:a:a head"),
+            ("n/x", "msg:x:n/x done"),
+            ("n/y", "msg:y:n/y done"),
+            ("n", "msg:inner:n/y done"),
+        ]
+        .map(|(path, label)| (path.to_owned(), label.to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn a_failed_node_ends_with_the_empty_path() {
+    let bad = MockAgent::new("bad", |_| {
+        vec![
+            assistant_msg("bad", "bad text"),
+            AgentEvent::RunFailed {
+                error: "nope".to_owned(),
+            },
+        ]
+    });
+    let graph = GraphAgent::builder()
+        .name("g")
+        .node("bad", bad)
+        .build()
+        .unwrap();
+
+    let events = collect_within_5s(&graph, RunContext::ephemeral(())).await;
+
+    let all = with_paths(&events);
+    let [.., (text_path, text), (end_path, end)] = all.as_slice() else {
+        panic!("too few events: {all:#?}");
+    };
+    assert_eq!(label(text).as_deref(), Some("msg:bad:bad text"));
+    assert!(matches!(end, AgentEvent::RunFailed { .. }), "{end:?}");
+    assert_eq!((text_path.as_str(), end_path.as_str()), ("bad", ""));
+}
+
+#[tokio::test]
+async fn graph_no_delta_after_a_cancel_on_a_marker() {
+    let graph = GraphAgent::builder()
+        .name("g")
+        .node("a", twenty_deltas("a"))
+        .node("b", twenty_deltas("b"))
+        .build()
+        .unwrap();
+
+    assert_no_delta_after_a_cancel_on_a_marker(&graph).await;
+}
+
+#[tokio::test]
+async fn graph_round_that_a_cancel_closes_keeps_its_nested_path() {
+    let [s, o] = two_cut_rounds();
+    let inner = GraphAgent::builder()
+        .name("inner")
+        .node("a", o)
+        .build()
+        .unwrap();
+    let graph = GraphAgent::builder()
+        .name("g")
+        .node("o", inner)
+        .node("s", s)
+        .build()
+        .unwrap();
+
+    let events = collect_within_5s(&graph, RunContext::ephemeral(())).await;
+
+    assert_cut_rounds_have_their_paths(&events);
     assert_no_terminal(&events);
 }

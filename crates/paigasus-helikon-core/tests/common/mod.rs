@@ -14,10 +14,10 @@ use futures_util::{stream, StreamExt as _};
 
 use paigasus_helikon_core::{
     project, Agent, AgentError, AgentEvent, AgentInput, BranchTracker, CancellationToken,
-    ContentPart, ConversationSnapshot, Item, Model, ModelCapabilities, ModelError, ModelEvent,
-    ModelRequest, PermissionDecision, PermissionPolicy, RunContext, SequenceId, Session,
-    SessionError, SessionEvent, SessionRecorder, TokenUsage, Tool, ToolContext, ToolError,
-    ToolOutput,
+    ContentPart, ConversationSnapshot, FinishReason, Item, LlmAgent, Model, ModelCapabilities,
+    ModelError, ModelEvent, ModelRequest, PermissionDecision, PermissionPolicy, RunContext,
+    SequenceId, Session, SessionError, SessionEvent, SessionRecorder, TokenUsage, Tool,
+    ToolContext, ToolError, ToolOutput,
 };
 use serde_json::json;
 use tokio::sync::Notify;
@@ -1227,4 +1227,222 @@ pub fn marker_count(events: &[AgentEvent]) -> usize {
         .iter()
         .filter(|e| matches!(e, AgentEvent::BranchChanged { .. }))
         .count()
+}
+
+/// The text of a delta or of a message.
+pub fn text_of(ev: &AgentEvent) -> Option<String> {
+    match ev {
+        AgentEvent::TokenDelta { text } | AgentEvent::ReasoningDelta { text } => Some(text.clone()),
+        AgentEvent::MessageOutput {
+            item: Item::AssistantMessage { content, .. },
+        } => Some(
+            content
+                .iter()
+                .filter_map(|p| match p {
+                    ContentPart::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+/// Each delta and each message of a branch starts with the path of its source.
+/// The JSON answer of a workflow agent names no branch, so it is left out.
+pub fn assert_texts_start_with_their_path(events: &[AgentEvent]) {
+    let mut checked = 0;
+    for (path, ev) in with_paths(events) {
+        let Some(text) = text_of(&ev).filter(|t| !t.starts_with('{')) else {
+            continue;
+        };
+        checked += 1;
+        assert!(!path.is_empty(), "{text:?} has the empty path");
+        assert!(text.starts_with(&path), "{text:?} has the path {path:?}");
+    }
+    assert!(checked > 0, "no text: {events:#?}");
+}
+
+/// The events with the path `path`, in a form that a test can compare.
+pub fn at_path(events: &[AgentEvent], path: &str) -> Vec<String> {
+    with_paths(events)
+        .iter()
+        .filter(|(p, _)| p == path)
+        .map(|(_, e)| format!("{e:?}"))
+        .collect()
+}
+
+/// The events of `agent` when it runs alone, as a branch or a node
+/// gives them: `AgentUpdated` first, no `RunStarted` and no `RunCompleted`.
+pub async fn as_a_branch(agent: &dyn Agent<()>) -> Vec<String> {
+    let first = AgentEvent::AgentUpdated {
+        agent: agent.name().to_owned(),
+    };
+    let events = run_all(agent, RunContext::ephemeral(())).await;
+    assert!(matches!(events[0], AgentEvent::RunStarted { .. }));
+    assert!(matches!(
+        events.last(),
+        Some(AgentEvent::RunCompleted { .. })
+    ));
+    std::iter::once(&first)
+        .chain(&events[1..events.len() - 1])
+        .map(|e| format!("{e:?}"))
+        .collect()
+}
+
+pub fn stream_text(chunks: &[String]) -> Vec<ModelEvent> {
+    chunks
+        .iter()
+        .map(|text| ModelEvent::TokenDelta { text: text.clone() })
+        .collect()
+}
+
+pub fn usage_then_finish(reason: FinishReason) -> [ModelEvent; 2] {
+    [
+        ModelEvent::Usage {
+            input_tokens: 1,
+            output_tokens: 0,
+            cached_input_tokens: None,
+            cache_creation_input_tokens: None,
+            reasoning_tokens: None,
+        },
+        ModelEvent::Finish { reason },
+    ]
+}
+
+/// A model turn that streams `<owner> one` and `<owner> two`.
+pub fn text_turn(owner: &str) -> Vec<ModelEvent> {
+    let mut turn = stream_text(&[format!("{owner} one"), format!("{owner} two")]);
+    turn.extend(usage_then_finish(FinishReason::Stop));
+    turn
+}
+
+/// A model turn that streams text and a call of `tool`.
+pub fn call_turn(owner: &str, tool: &str) -> Vec<ModelEvent> {
+    let mut turn = stream_text(&[format!("{owner} let me"), format!("{owner} look")]);
+    turn.push(ModelEvent::ToolCallDelta {
+        call_id: "call-1".to_owned(),
+        name: Some(tool.to_owned()),
+        args_delta: "{}".to_owned(),
+    });
+    turn.extend(usage_then_finish(FinishReason::ToolCalls));
+    turn
+}
+
+/// An agent with one tool round and then a text. Each text starts with `name`.
+pub fn agent_with_a_tool_round(name: &str) -> LlmAgent<(), MockModel> {
+    LlmAgent::builder::<()>()
+        .name(name)
+        .shared_model(MockModel::with_scripts(vec![
+            call_turn(name, "look"),
+            text_turn(name),
+        ]))
+        .shared_tool(MockTool::new("look", json!({"ok": true})) as Arc<dyn Tool<()>>)
+        .build()
+}
+
+pub fn text_agent(name: &str, turns: usize) -> LlmAgent<(), MockModel> {
+    LlmAgent::builder::<()>()
+        .name(name)
+        .shared_model(MockModel::with_scripts(vec![text_turn(name); turns]))
+        .build()
+}
+
+/// A branch that gives 20 deltas and no terminal event.
+pub fn twenty_deltas(name: &'static str) -> Script {
+    let delta = AgentEvent::TokenDelta {
+        text: format!("{name} x"),
+    };
+    Script::new(name, vec![Step::Emit(vec![delta; 20])])
+}
+
+/// The consumer fires the token when it gets marker 6. `agent` runs two
+/// `twenty_deltas` branches: markers 1 and 2 come before an `AgentUpdated`,
+/// and the others come before a delta.
+pub async fn assert_no_delta_after_a_cancel_on_a_marker(agent: &dyn Agent<()>) {
+    let token = CancellationToken::new();
+    let mut stream = agent
+        .run(
+            RunContext::ephemeral(()).with_cancel(token.clone()),
+            AgentInput::from_user_text("go"),
+        )
+        .await
+        .unwrap();
+
+    let mut events = Vec::new();
+    while let Some(ev) = stream.next().await {
+        events.push(ev);
+        if marker_count(&events) == 6 {
+            token.cancel();
+        }
+    }
+
+    let cancel_at = events
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| matches!(e, AgentEvent::BranchChanged { .. }))
+        .nth(5)
+        .map(|(i, _)| i)
+        .expect("six markers");
+    assert!(events[..cancel_at].iter().any(is_delta), "{events:#?}");
+    assert!(
+        !events[cancel_at..].iter().any(is_delta),
+        "a delta comes after the cancel: {:#?}",
+        &events[cancel_at..]
+    );
+}
+
+/// Two agents with an open round when the cancel comes. `s` acts as a nested
+/// agent: it opens a round at its inner path `a` and never closes it, so the
+/// agent that merges `s` must do it. `o` is for the branch `a` of a real nested
+/// agent. Its round waits in the queue, because `s` holds the outer floor. So
+/// both rounds end in the flush.
+pub fn two_cut_rounds() -> [Script; 2] {
+    let (open, gate) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let mut events = vec![AgentEvent::BranchChanged {
+        path: vec!["a".to_owned()],
+    }];
+    events.extend(open_round("s"));
+    let s = Script::new(
+        "s",
+        vec![
+            Step::Emit(events),
+            Step::Signal(open.clone()),
+            Step::Wait(gate.clone()),
+            Step::Cancel,
+            Step::Hang,
+        ],
+    );
+    let o = Script::new(
+        "o",
+        vec![
+            Step::Wait(open),
+            Step::Emit(open_round("o")),
+            Step::Signal(gate),
+            Step::Hang,
+        ],
+    );
+    [s, o]
+}
+
+/// Each event of `two_cut_rounds` has its path, the synthetic results too.
+pub fn assert_cut_rounds_have_their_paths(events: &[AgentEvent]) {
+    let got: Vec<(String, String)> = with_paths(events)
+        .into_iter()
+        .filter_map(|(path, ev)| Some((path, labels(&[ev]).pop()?)))
+        .collect();
+    let want = [
+        ("s/a", "msg:s:s head"),
+        ("s/a", "call:s_1"),
+        ("s/a", "call:s_2"),
+        ("s/a", "cancelled:s_1"),
+        ("s/a", "cancelled:s_2"),
+        ("o/a", "msg:o:o head"),
+        ("o/a", "call:o_1"),
+        ("o/a", "call:o_2"),
+        ("o/a", "cancelled:o_1"),
+        ("o/a", "cancelled:o_2"),
+    ]
+    .map(|(path, label)| (path.to_owned(), label.to_owned()));
+    assert_eq!(got, want);
 }
