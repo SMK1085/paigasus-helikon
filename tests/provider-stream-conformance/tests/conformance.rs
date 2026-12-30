@@ -94,6 +94,18 @@ fn assert_calls_in_sequence(indexes: &[u64]) {
     assert_eq!(runs, [0, 1], "call index of each frame: {indexes:?}");
 }
 
+/// Each run of equal neighbours, and its length.
+fn runs<T: PartialEq>(items: impl IntoIterator<Item = T>) -> Vec<(T, usize)> {
+    let mut runs: Vec<(T, usize)> = Vec::new();
+    for item in items {
+        match runs.last_mut() {
+            Some((last, count)) if *last == item => *count += 1,
+            _ => runs.push((item, 1)),
+        }
+    }
+    runs
+}
+
 /// The JSON of the `data:` line of a captured SSE frame, or `None` for
 /// `[DONE]`. Panics if the frame has no `data:` line, or if the line holds
 /// other text that is not JSON.
@@ -114,13 +126,14 @@ fn captured_json(frame: &[u8]) -> Option<serde_json::Value> {
 ///
 /// # Fixture provenance
 ///
-/// Label: the `ZeroArgToolCallCleanStop` and `ParallelToolCallCleanStop`
-/// scenarios are CAPTURED. `CancelOnItem` sends the zero-argument capture with
-/// a gate. Every other served scenario is still HAND-AUTHORED, from the
-/// vendored `aws-sdk-bedrockruntime` types and the translator's match arms.
-/// Two captured streams serve scenarios:
-/// `fixtures/bedrock/zero_arg_tool_call.raw` (see [`ZERO_ARG_EVENTS`]) and
-/// `fixtures/bedrock/parallel_tool_calls.raw` (see [`PARALLEL_RAW`]). No
+/// Label: the `ZeroArgToolCallCleanStop`, `ParallelToolCallCleanStop` and
+/// `ReasoningCleanStop` scenarios are CAPTURED. `CancelOnItem` sends the
+/// zero-argument capture with a gate. Every other served scenario is still
+/// HAND-AUTHORED, from the vendored `aws-sdk-bedrockruntime` types and the
+/// translator's match arms. Three captured streams serve scenarios:
+/// `fixtures/bedrock/zero_arg_tool_call.raw` (see [`ZERO_ARG_EVENTS`]),
+/// `fixtures/bedrock/parallel_tool_calls.raw` (see [`PARALLEL_RAW`]) and
+/// `fixtures/bedrock/reasoning_text_tool_call.raw` (see [`REASONING_RAW`]). No
 /// helper function below is a capture. The method for a live Bedrock capture
 /// is in `docs/runbooks/bedrock-live-capture.md`.
 ///
@@ -145,18 +158,21 @@ fn captured_json(frame: &[u8]) -> Option<serde_json::Value> {
 /// Nothing here is transcribed from vendor documentation. Each shape of the
 /// hand-authored scenarios comes from those two sources. The shapes of the
 /// captured scenarios come from the wire. They have keys that no hand-authored
-/// helper uses: `p`, `toolUse.type` and `usage.serverToolUsage`. For the
+/// helper uses: `p`, `toolUse.type`, `usage.serverToolUsage`,
+/// `delta.reasoningContent.text` and `delta.reasoningContent.signature`. For the
 /// hand-authored scenarios: a frame the SDK's decoder does not recognise is
 /// dropped silently by the translator's forward-compat catch-all rather than
 /// rejected, so a shape from outside them would present as a translator bug
 /// and not as a bad fixture.
 ///
 /// The two sources give the keys and the event names. They do not give the
-/// event order or the values. The two scenario captures record the order of the
-/// events for a zero-argument tool call and for two tool calls: in both,
-/// `metadata` comes after `messageStop`. The parallel capture also records that
-/// the first tool block stops before the second one starts. The numeric values
-/// in `metadata()` are arbitrary.
+/// event order or the values. The three scenario captures record the order of
+/// the events for a zero-argument tool call, for two tool calls, and for a turn
+/// with reasoning, text and a tool call. In all three, `metadata` comes after
+/// `messageStop`. The parallel capture also records that the first tool block
+/// stops before the second one starts. The reasoning capture records that the
+/// reasoning block comes first, then the text block, then the tool block. The
+/// numeric values in `metadata()` are arbitrary.
 ///
 /// # Why the hand-authored scripts have no `.bin` fixture files
 ///
@@ -170,14 +186,15 @@ fn captured_json(frame: &[u8]) -> Option<serde_json::Value> {
 /// bytes. For the zero-argument capture, the script encodes
 /// [`ZERO_ARG_EVENTS`] with `eventstream::frame_raw`, and the guard test
 /// `zero_arg_events_are_the_capture_frames` decodes the file and compares the
-/// payload bytes. For the parallel capture, the script sends the frames of the
-/// file, cut with `eventstream::split_frames`. Its guard test is
-/// `parallel_script_is_the_capture`.
+/// payload bytes. For the parallel capture and the reasoning capture, the
+/// script sends the frames of the file, cut with `eventstream::split_frames`.
+/// The guard tests are `parallel_script_is_the_capture` and
+/// `reasoning_script_is_the_capture`.
 mod bedrock {
     use super::*;
 
-    /// The tool name of the hand-built tool fixtures and of the parallel
-    /// capture.
+    /// The tool name of the hand-built tool fixtures, of the parallel capture
+    /// and of the reasoning capture.
     const TOOL_NAME: &str = "get_weather";
 
     /// `toolUseId` for the single tool call in the hand-built tool fixtures.
@@ -387,9 +404,20 @@ mod bedrock {
         },
     ];
 
+    /// The one call of [`REASONING_RAW`]. The model writes the arguments with a
+    /// space after the colon.
+    const REASONING_CALLS: &[ExpectedCall] = &[ExpectedCall {
+        name: TOOL_NAME,
+        args: r#"{"city": "Berlin"}"#,
+    }];
+
     /// The whole parallel tool-call capture, to serve and to check the script
     /// against. See `parallel_script_is_the_capture` for the provenance.
     const PARALLEL_RAW: &[u8] = include_bytes!("../fixtures/bedrock/parallel_tool_calls.raw");
+
+    /// The whole reasoning capture, to serve and to check the script
+    /// against. See `reasoning_script_is_the_capture` for the provenance.
+    const REASONING_RAW: &[u8] = include_bytes!("../fixtures/bedrock/reasoning_text_tool_call.raw");
 
     /// The whole Nova Pro capture file, to check the table against.
     const NOVA_PRO_SO_RAW: &[u8] =
@@ -473,17 +501,17 @@ mod bedrock {
         include_str!("../fixtures/bedrock/nova_pro_double_underscore_tool.request.json");
 
     /// The scripted response for one scenario, or `None` for a scenario this
-    /// subject declines or has no capture for (an uncaptured scenario).
+    /// subject declines.
     ///
     /// Each hand-authored script is the same Converse stream cut at a
     /// different point, so those scenarios differ only in what the client gets
     /// to observe — which is exactly the distinction the suite is checking.
-    /// `ZeroArgToolCallCleanStop` and `ParallelToolCallCleanStop` are the
-    /// exceptions. Each is a different, captured stream. `CancelOnItem` sends
-    /// the zero-argument capture too.
+    /// `ZeroArgToolCallCleanStop`, `ParallelToolCallCleanStop` and
+    /// `ReasoningCleanStop` are the exceptions. Each is a different, captured
+    /// stream. `CancelOnItem` sends the zero-argument capture too.
     ///
-    /// Returning an `Option` rather than panicking on the declined or uncaptured
-    /// scenarios is what lets [`Bedrock::encodes_stop_reason`] call this for *every*
+    /// Returning an `Option` rather than panicking on the declined scenarios is
+    /// what lets [`Bedrock::encodes_stop_reason`] call this for *every*
     /// scenario and measure the bytes.
     fn script(scenario: Scenario) -> Option<Script> {
         // The prefix every text script shares: the opening event and two
@@ -573,12 +601,13 @@ mod bedrock {
             ),
             // Declined — see the reasons in `Bedrock::stream`.
             Scenario::CancelAfterStopReason | Scenario::FragmentedToolName => return None,
-            // Declined — the scenario serves an anthropic thinking block. Bedrock
-            // reasoning blocks are covered by the crate's stream and replay tests;
-            // the repo holds no captured Bedrock reasoning stream.
+            // Declined — the scenario serves an anthropic thinking block. The
+            // Bedrock reasoning stream is the `ReasoningCleanStop` scenario.
             Scenario::ThinkingToolCallCleanStop => return None,
-            // Not served — see the reason in `stream`.
-            Scenario::ReasoningCleanStop => return None,
+            // `fixtures/bedrock/reasoning_text_tool_call.raw`, CAPTURED, with
+            // the original headers and CRCs. See
+            // `reasoning_script_is_the_capture` for the provenance.
+            Scenario::ReasoningCleanStop => (split_frames(REASONING_RAW), None, Ending::Clean),
             // `fixtures/bedrock/parallel_tool_calls.raw`, CAPTURED, with the
             // original headers and CRCs. See
             // `parallel_script_is_the_capture` for the provenance.
@@ -679,6 +708,30 @@ mod bedrock {
                 }),
             )];
         }
+        if scenario == Scenario::ReasoningCleanStop {
+            // The message and the tool of the reasoning capture. The request
+            // does not set the reasoning options. The script is fixed, and the
+            // suite does not read the request body.
+            req.messages = vec![Item::UserMessage {
+                content: vec![ContentPart::Text {
+                    text: "Three friends live in Berlin, Paris and Rome, one in each \
+                           city. Anna does not live in Paris. Ben does not live in \
+                           Rome or Berlin. Carla lives in Rome. Work out in which city \
+                           Anna lives. Tell me the answer in one sentence, and then \
+                           get the weather in that city."
+                        .into(),
+                }],
+            }];
+            req.tools = vec![ToolDef::new(
+                TOOL_NAME,
+                "Get the current weather for a city.",
+                json!({
+                    "type": "object",
+                    "properties": { "city": { "type": "string" } },
+                    "required": ["city"]
+                }),
+            )];
+        }
         req
     }
 
@@ -764,8 +817,9 @@ mod bedrock {
             // name this subject emits contains it (`messageStart` and
             // `contentBlockStop` are the near misses, and neither does), and no
             // payload above contains the text. `scan_finds_only_the_stop_event`
-            // is the test that keeps that true. For the parallel capture,
-            // `parallel_script_is_the_capture` checks that exactly one frame
+            // is the test that keeps that true. For the parallel capture and the
+            // reasoning capture, `parallel_script_is_the_capture` and
+            // `reasoning_script_is_the_capture` check that exactly one frame
             // has the marker.
             script(scenario)
                 .map(|script| {
@@ -802,11 +856,12 @@ mod bedrock {
                 // `"tool_use"` maps to `StopReason::ToolUse` and then to
                 // `FinishReason::ToolCalls`, since this request is not a
                 // structured-output synthesis.
-                // The `messageStop` of the zero-argument capture and of the
-                // parallel capture carries `"tool_use"`.
+                // The `messageStop` of each of the three scenario captures carries
+                // `"tool_use"`.
                 Scenario::ToolCallCleanStop
                 | Scenario::ZeroArgToolCallCleanStop
-                | Scenario::ParallelToolCallCleanStop => Some(FinishReason::ToolCalls),
+                | Scenario::ParallelToolCallCleanStop
+                | Scenario::ReasoningCleanStop => Some(FinishReason::ToolCalls),
                 // Truncated, errored and cancelled streams must withhold
                 // `Finish` entirely.
                 Scenario::TruncatedMidGeneration
@@ -817,15 +872,20 @@ mod bedrock {
                 Scenario::ErrorBeforeEndSentinel
                 | Scenario::CancelAfterStopReason
                 | Scenario::FragmentedToolName
-                | Scenario::ThinkingToolCallCleanStop
-                | Scenario::ReasoningCleanStop => None,
+                | Scenario::ThinkingToolCallCleanStop => None,
             }
         }
 
-        fn fixture_channel_order(&self, _scenario: Scenario) -> Option<&'static [Channel]> {
-            // This subject serves no scenario whose channel order the harness
-            // checks, so it makes no claim.
-            None
+        fn fixture_channel_order(&self, scenario: Scenario) -> Option<&'static [Channel]> {
+            match scenario {
+                // The block order of the reasoning capture.
+                Scenario::ReasoningCleanStop => {
+                    Some(&[Channel::Reasoning, Channel::Text, Channel::Tool])
+                }
+                // The harness checks no channel order for the other scenarios
+                // that this subject serves.
+                _ => None,
+            }
         }
 
         fn fixture_calls(&self, scenario: Scenario) -> &'static [ExpectedCall] {
@@ -834,6 +894,8 @@ mod bedrock {
                 Scenario::ZeroArgToolCallCleanStop => ZERO_ARG_CALLS,
                 // The two calls of the parallel capture.
                 Scenario::ParallelToolCallCleanStop => PARALLEL_CALLS,
+                // The one call of the reasoning capture.
+                Scenario::ReasoningCleanStop => REASONING_CALLS,
                 // No other scenario this subject serves declares calls.
                 _ => &[],
             }
@@ -867,11 +929,6 @@ mod bedrock {
                 }
                 Scenario::ThinkingToolCallCleanStop => {
                     return Outcome::Declined("the scenario serves an anthropic thinking block")
-                }
-                // A reasoning stream can occur on this wire, but no capture
-                // of one exists (SMA-858).
-                Scenario::ReasoningCleanStop => {
-                    return Outcome::Uncaptured("no captured reasoning stream")
                 }
                 _ => {}
             }
@@ -969,8 +1026,9 @@ mod bedrock {
     /// The soundness claim behind [`Bedrock::encodes_stop_reason`]'s substring
     /// scan: `messageStop` occurs in the hand-built `messageStop` frame and in
     /// no other hand-built frame. The zero-argument frames that this test lists
-    /// do not have it. `parallel_script_is_the_capture` checks that the
-    /// captured parallel body has exactly one such frame.
+    /// do not have it. `parallel_script_is_the_capture` and
+    /// `reasoning_script_is_the_capture` check that each of these two captured
+    /// bodies has exactly one such frame.
     ///
     /// Without this, a future helper whose event name or payload happened to
     /// contain the marker would turn `encodes_stop_reason` into a function that
@@ -1154,6 +1212,96 @@ mod bedrock {
             })
             .collect();
         assert_calls_in_sequence(&indexes);
+    }
+
+    /// The script is the capture: the same frames, with the original headers
+    /// and CRCs.
+    ///
+    /// Provenance: CAPTURED from the Bedrock Runtime endpoint
+    /// `https://bedrock-runtime.eu-central-1.amazonaws.com/model/eu.anthropic.claude-haiku-5-5/converse-stream`.
+    /// The botocore script
+    /// `docs/superpowers/probes/2026-12-15-sma-944-bedrock-stream-capture.py`
+    /// signed and sent the request. The model is the inference profile
+    /// `eu.anthropic.claude-haiku-5-5` (in the URL). The capture ran on
+    /// 2026-12-30 at 11:05:13 UTC. The request is
+    /// `tests/provider-stream-conformance/fixtures/bedrock/reasoning_text_tool_call.request.json`.
+    /// The file is `fixtures/bedrock/reasoning_text_tool_call.raw`. It is
+    /// 12608 bytes. Its SHA-256 is
+    /// `a65e730d2f837437790a061edc3b16e063acba1469df98128d6978f48d1d62d0`.
+    /// No test checks the SHA-256. The file has no header, as in the SMA-860
+    /// `.raw` convention (see `.gitattributes`).
+    ///
+    /// Finding:
+    ///
+    /// 1. Block 0 has 29 reasoning text deltas, then one signature delta, then
+    ///    a stop. It has no `contentBlockStart`.
+    /// 2. Block 1 has 8 text deltas and a stop. It has no `contentBlockStart`.
+    /// 3. Block 2 is the tool call: a start, one empty input delta, three
+    ///    fragments and a stop. Then come `messageStop` and `metadata`.
+    /// 4. The request sets adaptive thinking with `display: summarized`, effort
+    ///    `max` and a puzzle prompt. With no effort and a simple prompt, the
+    ///    model did not reason (2 of 2). The effort and the prompt changed
+    ///    together, so no run separates them.
+    ///
+    /// The script reads the file, so the comparison of the joined chunks with
+    /// the file cannot fail today. It protects against a later change of the
+    /// script source.
+    ///
+    /// The test also checks that the reasoning text is not blank. The floor of
+    /// `ReasoningCleanStop` accepts an empty `ReasoningDelta`, so the floor
+    /// alone does not show that the capture has reasoning text.
+    ///
+    /// Removed: nothing. Added: nothing. Changed: nothing.
+    #[test]
+    fn reasoning_script_is_the_capture() {
+        assert_eq!(REASONING_RAW.len(), 12608);
+        let script = script(Scenario::ReasoningCleanStop).expect("served");
+        assert_eq!(script.ending, Ending::Clean);
+        assert_eq!(script.gate_after, None);
+        assert_eq!(script.chunks.len(), 49);
+        assert_eq!(script.chunks.concat(), REASONING_RAW);
+
+        let types = event_types(&script.chunks);
+        assert_eq!(
+            runs(types.iter().map(String::as_str)),
+            [
+                ("messageStart", 1),
+                // 29 reasoning text deltas and one signature delta.
+                ("contentBlockDelta", 30),
+                ("contentBlockStop", 1),
+                ("contentBlockDelta", 8),
+                ("contentBlockStop", 1),
+                ("contentBlockStart", 1),
+                ("contentBlockDelta", 4),
+                ("contentBlockStop", 1),
+                ("messageStop", 1),
+                ("metadata", 1),
+            ]
+        );
+        let stops = script
+            .chunks
+            .iter()
+            .filter(|c| contains(c, MESSAGE_STOP_EVENT_TYPE.as_bytes()))
+            .count();
+        assert_eq!(stops, 1);
+
+        let payloads: Vec<serde_json::Value> = decode_frames(REASONING_RAW)
+            .iter()
+            .map(|(_, p)| serde_json::from_slice(p).expect("each payload is JSON"))
+            .collect();
+        let mut blocks: Vec<u64> = payloads
+            .iter()
+            .filter_map(|p| p["contentBlockIndex"].as_u64())
+            .collect();
+        blocks.dedup();
+        assert_eq!(blocks, [0, 1, 2]);
+
+        let reasoning: Vec<&str> = payloads
+            .iter()
+            .filter_map(|p| p["delta"]["reasoningContent"]["text"].as_str())
+            .collect();
+        assert_eq!(reasoning.len(), 29);
+        assert!(!reasoning.concat().trim().is_empty());
     }
 
     /// The table is the capture: the same events, with the same payload bytes.

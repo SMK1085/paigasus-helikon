@@ -147,14 +147,8 @@ pub const DECLINED: &[(&str, Scenario, &str)] = &[
 /// Like [`DECLINED`], the suite checks it in both directions. A row closes only
 /// when a capture removes it or a reviewed edit moves it to [`DECLINED`].
 pub const UNCAPTURED: &[(&str, Scenario, &str, &str)] = &[
-    // A reasoning stream can occur for each of these subjects, but no
-    // capture of one exists yet.
-    (
-        "bedrock",
-        Scenario::ReasoningCleanStop,
-        "no captured reasoning stream",
-        "SMA-858",
-    ),
+    // A reasoning stream can occur for this subject, but no capture of one
+    // exists yet.
     (
         "openai/responses",
         Scenario::ReasoningCleanStop,
