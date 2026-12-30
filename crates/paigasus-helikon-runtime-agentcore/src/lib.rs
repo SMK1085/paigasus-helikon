@@ -195,6 +195,11 @@ pub use agui::interrupt::{
 #[cfg(feature = "ag-ui")]
 pub use agui::route::AgUiRoute;
 
+// Task 5 of SMA-1131 removes this.
+#[allow(dead_code)]
+#[cfg(any(feature = "a2a", feature = "ag-ui"))]
+mod delta_ledger;
+
 #[cfg(any(feature = "ws", feature = "ag-ui"))]
 mod frame;
 
