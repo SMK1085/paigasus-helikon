@@ -49,7 +49,16 @@
 //! The stored task holds what a client builds from the frames, with `agent_response`
 //! first. In a second run of a task, a new artifact replaces the one with the same id,
 //! and the others stay. So after a cut of the second run, `agent_response` can hold the
-//! answer of the first run. Two live runs on one task replace the artifacts of each other.
+//! answer of the first run.
+//!
+//! Limits of the live frames:
+//!
+//! - The in-memory store keeps the last 512 events of a task. So a slow reader, or a
+//!   `tasks/resubscribe` that starts at the first event, can miss the `append: false`
+//!   frame of an artifact. The client must then read the task with `tasks/get`.
+//! - A run that panics stores no artifacts, but its frames went out before.
+//! - Two live runs on one task replace the artifacts of each other. A frame of one run can
+//!   also add its text to the artifact of the other run.
 //!
 //! # The end of a live stream
 //!
@@ -800,12 +809,14 @@ async fn drive<Ctx: Send + Sync + 'static>(
     if !texts.0.is_empty() {
         let stored = match tasks.get(&task_id).await {
             Ok(task) => task.map(|task| task.artifacts).unwrap_or_default(),
+            // The artifacts of an earlier run are lost here. But with no write, the task would
+            // miss the answer of this run, which the client asked for.
             Err(e) => {
                 tracing::debug!(
                     target: "paigasus::runtime_agentcore::a2a",
                     task_id = %task_id,
                     error = %e,
-                    "could not read the artifacts of an earlier run"
+                    "could not read the task, so the artifacts of an earlier run are lost"
                 );
                 Vec::new()
             }
@@ -2096,6 +2107,8 @@ mod tests {
         assert_eq!(artifact_id(&branch(&["a", "b"])), "agent_response/a/b");
         assert_eq!(artifact_id(&branch(&["a/b"])), "agent_response/a%2Fb");
         assert_eq!(artifact_id(&branch(&["a%2Fb"])), "agent_response/a%252Fb");
+        // An empty key is not the run itself.
+        assert_eq!(artifact_id(&branch(&[""])), "agent_response/");
     }
 
     /// The events of two parallel branches with mixed deltas, and the answer.

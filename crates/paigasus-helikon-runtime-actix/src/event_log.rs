@@ -20,7 +20,8 @@ struct EventLogInner {
     events: VecDeque<AgentEvent>,
     /// Sequence number of the first retained event. Increases monotonically as events are evicted.
     first_seq: u64,
-    /// The path after the last evicted event, which is the path of the first retained one.
+    /// The path after the last evicted event. It applies to the first retained event if that
+    /// event is not a marker.
     removed_path: BranchTracker,
     /// Set to `true` once a branch marker was evicted.
     marker_removed: bool,
