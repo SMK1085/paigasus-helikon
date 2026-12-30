@@ -3638,6 +3638,84 @@ mod tests {
         assert_eq!(texts(&frames), ["hi", "hi"]);
     }
 
+    /// The messages of a run with no cut.
+    fn whole_texts(events: &[AgentEvent]) -> Vec<String> {
+        texts(&run_mapper(mapper(), events))
+    }
+
+    #[test]
+    fn a_wrapper_message_after_a_streaming_agent_comes_out() {
+        let events = [
+            d("Draft."),
+            u(),
+            m("Draft.", Some("a")),
+            updated("b"),
+            u(),
+            m("Safe answer.", Some("b")),
+        ];
+        assert_eq!(whole_texts(&events), ["Draft.", "Safe answer."]);
+    }
+
+    #[test]
+    fn a_graph_repeats_no_unnamed_message() {
+        let events = [
+            d("Balance 42."),
+            m("Balance 42.", None),
+            m("Balance 42.", Some("graph")),
+        ];
+        assert_eq!(whole_texts(&events), ["Balance 42."]);
+    }
+
+    /// Each finished message closes the open one, so the deltas give two messages. This
+    /// split has not changed.
+    #[test]
+    fn a_summary_of_unnamed_messages_comes_out_once() {
+        let summary = r#"{"a":"Rent.","b":"Food."}"#;
+        let events = [
+            d("Rent."),
+            m("Rent.", None),
+            d("Food."),
+            m("Food.", None),
+            m(summary, Some("par")),
+        ];
+        assert_eq!(whole_texts(&events), ["Rent.", "Food.", summary]);
+    }
+
+    #[test]
+    fn a_trimmed_message_of_a_custom_agent_does_not_repeat() {
+        let events = [d("Hello "), d("world\n"), m("Hello world", Some("a"))];
+        assert_eq!(whole_texts(&events), ["Hello world\n"]);
+    }
+
+    #[test]
+    fn a_wrapper_message_after_a_trimmed_message_comes_out() {
+        let events = [
+            d("Hello "),
+            d("world\n"),
+            m("Hello world", Some("a")),
+            updated("b"),
+            u(),
+            m("Safe answer", Some("b")),
+        ];
+        assert_eq!(whole_texts(&events), ["Hello world\n", "Safe answer"]);
+    }
+
+    #[test]
+    fn a_streamed_json_object_does_not_repeat() {
+        let events = [
+            d(r#"{"error":"#),
+            d(r#"""}"#),
+            m(r#"{"error":""}"#, Some("a")),
+        ];
+        assert_eq!(whole_texts(&events), [r#"{"error":""}"#]);
+    }
+
+    #[test]
+    fn a_corrected_end_of_a_custom_agent_stays_out() {
+        let events = [d("Total "), d("41"), m("Total 42.", Some("a"))];
+        assert_eq!(whole_texts(&events), ["Total 41"]);
+    }
+
     #[test]
     fn a_continued_message_is_the_parent_of_the_next_call() {
         let mut events = cut_message_events();

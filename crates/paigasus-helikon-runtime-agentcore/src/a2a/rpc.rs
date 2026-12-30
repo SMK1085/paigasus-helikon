@@ -1767,6 +1767,18 @@ mod tests {
         }
     }
 
+    /// A message that names no agent.
+    fn unnamed(text: &str) -> AgentEvent {
+        AgentEvent::MessageOutput {
+            item: Item::AssistantMessage {
+                content: vec![ContentPart::Text {
+                    text: text.to_owned(),
+                }],
+                agent: None,
+            },
+        }
+    }
+
     fn updated(agent: &str) -> AgentEvent {
         AgentEvent::AgentUpdated {
             agent: agent.to_owned(),
@@ -1887,6 +1899,80 @@ mod tests {
     async fn equal_texts_of_a_sequence_both_come_out() {
         let events = vec![message("hi", "a"), updated("b"), message("hi", "b")];
         assert_texts(events, None, "hihi").await;
+    }
+
+    #[tokio::test]
+    async fn a_wrapper_message_after_a_streaming_agent_comes_out() {
+        let events = vec![
+            delta("Draft."),
+            usage(),
+            message("Draft.", "a"),
+            updated("b"),
+            usage(),
+            message("Safe answer.", "b"),
+        ];
+        assert_texts(events, None, "Draft.Safe answer.").await;
+    }
+
+    #[tokio::test]
+    async fn a_graph_repeats_no_unnamed_message() {
+        let events = vec![
+            delta("Balance 42."),
+            unnamed("Balance 42."),
+            message("Balance 42.", "graph"),
+        ];
+        assert_texts(events, None, "Balance 42.").await;
+    }
+
+    #[tokio::test]
+    async fn a_summary_of_unnamed_messages_stays_out() {
+        let events = vec![
+            delta("Rent."),
+            unnamed("Rent."),
+            delta("Food."),
+            unnamed("Food."),
+            message(r#"{"a":"Rent.","b":"Food."}"#, "par"),
+        ];
+        assert_texts(events, None, "Rent.Food.").await;
+    }
+
+    #[tokio::test]
+    async fn a_trimmed_message_of_a_custom_agent_does_not_repeat() {
+        let events = vec![
+            delta("Hello "),
+            delta("world\n"),
+            message("Hello world", "a"),
+        ];
+        assert_texts(events, None, "Hello world\n").await;
+    }
+
+    #[tokio::test]
+    async fn a_wrapper_message_after_a_trimmed_message_comes_out() {
+        let events = vec![
+            delta("Hello "),
+            delta("world\n"),
+            message("Hello world", "a"),
+            updated("b"),
+            usage(),
+            message("Safe answer", "b"),
+        ];
+        assert_texts(events, None, "Hello world\nSafe answer").await;
+    }
+
+    #[tokio::test]
+    async fn a_streamed_json_object_does_not_repeat() {
+        let events = vec![
+            delta(r#"{"error":"#),
+            delta(r#"""}"#),
+            message(r#"{"error":""}"#, "a"),
+        ];
+        assert_texts(events, None, r#"{"error":""}"#).await;
+    }
+
+    #[tokio::test]
+    async fn a_corrected_end_of_a_custom_agent_stays_out() {
+        let events = vec![delta("Total "), delta("41"), message("Total 42.", "a")];
+        assert_texts(events, None, "Total 41").await;
     }
 
     /// The match for `see` takes the last delta, which is from the sibling. The deltas

@@ -10,8 +10,18 @@
 //!   message. If the delta of that message did not come out, these words count as sent.
 //! - After a cut, two branches that streamed equal deltas in a mixed order can get a
 //!   part of a text again.
-//! - A custom agent that sends no `ModelUsage` and changes its text after it streamed
-//!   gets the full message after the deltas.
+//! - A custom agent that sends no `ModelUsage` can change the start of its text after it
+//!   streamed. The full message then comes after the deltas, also in a normal run. White
+//!   space at the ends does not count as a change.
+//! - In a normal run, the changed part of a custom message can stay missing. An example
+//!   is the text `Total 42.` after the deltas `Total ` and `41`.
+//! - A custom agent can leave deltas that no message claims. A wrapper agent can then
+//!   forward a `ModelUsage` and a message with no deltas. That message can stay missing,
+//!   also in a normal run.
+//! - A custom message can be equal to a delta of a sibling. The message of the sibling
+//!   can then come out again after its deltas.
+//! - A `GraphAgent` and its sink agent can have the same name. The answer then comes two
+//!   times.
 //! - Two custom branches of a `ParallelAgent` can send equal texts with no
 //!   `ModelUsage`, one directly after the other. The second text does not go out.
 //! - A delta that no message claims stays in memory until the run ends.
@@ -128,7 +138,8 @@ pub(crate) struct DeltaLedger {
     /// True after the first delta with text.
     streamed: bool,
     /// True when the last event was a `ModelUsage`. Core sends it directly before each
-    /// message of a model. Workflow agents and custom agents do not.
+    /// message of a model. Workflow agents do not send it before their own messages. A
+    /// custom agent can forward it with the message of an inner model.
     after_usage: bool,
     /// True when an `AgentUpdated` came since the previous message.
     agent_updated: bool,
@@ -193,16 +204,10 @@ impl DeltaLedger {
 
     /// Match a finished message with text. The caller skips messages with no text.
     pub(crate) fn finish(&mut self, text: &str, agent: Option<&str>) -> Finished {
-        // With no cut, the text of a model message is the join of its deltas. The
-        // `streamed` condition is for a runner that yields no deltas.
-        let finished = if self.after_usage && self.streamed && !self.may_be_cut() {
-            let (_, path) = self.match_deltas(text);
-            self.remove(&path);
-            Finished::Complete
-        } else if let Some(repeat) = self.repeat_of_finished(text, agent) {
-            repeat
+        let finished = if self.after_usage {
+            self.finish_model(text)
         } else {
-            self.claim(text)
+            self.finish_other(text, agent)
         };
         self.agent_updated = false;
         self.previous = Some(Message {
@@ -213,36 +218,96 @@ impl DeltaLedger {
         finished
     }
 
+    /// The answer for a message directly after a `ModelUsage`. With no cut, the text of
+    /// a model message is the join of its deltas. So the ledger then holds at least as
+    /// many bytes as the text has. If it holds fewer, the message had no deltas: a
+    /// runner can yield none, and a wrapper agent can forward only the usage and the
+    /// message.
+    fn finish_model(&mut self, text: &str) -> Finished {
+        let covered = !self.may_be_cut() && self.unclaimed() >= text.len();
+        let finished = self.claim(text);
+        if covered {
+            // The match can be partial, because a sibling can take an equal delta.
+            Finished::Complete
+        } else {
+            finished
+        }
+    }
+
+    /// The answer for a message of a workflow agent or a custom agent.
+    fn finish_other(&mut self, text: &str, agent: Option<&str>) -> Finished {
+        // This comes before each match, because an equal delta can be from a sibling.
+        if self.repeats_previous(text, agent) {
+            return Finished::Complete;
+        }
+        let whole = !self.may_be_cut();
+        if whole && self.is_trimmed_stream(text) {
+            self.deltas.clear();
+            return Finished::Complete;
+        }
+        if self.is_summary(text) && self.match_deltas(text).0 < text.len() {
+            return Finished::Summary;
+        }
+        let unclaimed = self.unclaimed();
+        match self.claim(text) {
+            // The agent changed the text that it streamed. The rest would come after the
+            // old text, so it stays out.
+            Finished::Rest { from, .. } if whole && 0 < from && from < unclaimed => {
+                Finished::Complete
+            }
+            finished => finished,
+        }
+    }
+
     /// Call this after each event of the run, also after a `MessageOutput`.
     pub(crate) fn note(&mut self, ev: &AgentEvent) {
         self.after_usage = matches!(ev, AgentEvent::ModelUsage { .. });
         self.agent_updated |= matches!(ev, AgentEvent::AgentUpdated { .. });
     }
 
-    /// The answer for a message with which a workflow agent repeats earlier messages.
-    /// Such a message does not come from a model, names a different agent than the
-    /// previous message, and comes with no `AgentUpdated` between them. A sequence
-    /// sends `AgentUpdated`, so equal texts of its agents both go out.
-    fn repeat_of_finished(&self, text: &str, agent: Option<&str>) -> Option<Finished> {
-        if self.after_usage || self.agent_updated {
-            return None;
+    /// True when a `GraphAgent` with one sink repeats the message of the sink. The
+    /// message names an agent that the previous message does not name, and no
+    /// `AgentUpdated` came between them. A sequence sends `AgentUpdated`, so equal texts
+    /// of its agents both go out.
+    fn repeats_previous(&self, text: &str, agent: Option<&str>) -> bool {
+        !self.agent_updated
+            && agent.is_some()
+            && self
+                .previous
+                .as_ref()
+                .is_some_and(|previous| previous.text == text && previous.agent.as_deref() != agent)
+    }
+
+    /// True when `text` is a JSON object of finished texts. An agent with no text has an
+    /// empty value.
+    fn is_summary(&self, text: &str) -> bool {
+        serde_json::from_str::<Map<String, Value>>(text).is_ok_and(|object| {
+            !object.is_empty()
+                && object.values().all(|value| {
+                    value
+                        .as_str()
+                        .is_some_and(|value| value.is_empty() || self.finished.contains(value))
+                })
+        })
+    }
+
+    /// True when `text` is the join of all deltas, apart from white space at the ends.
+    fn is_trimmed_stream(&self, text: &str) -> bool {
+        let text = text.trim();
+        if text.is_empty() || self.unclaimed() < text.len() {
+            return false;
         }
-        let previous = self.previous.as_ref()?;
-        if previous.agent.as_deref()? == agent? {
-            return None;
-        }
-        if previous.text == text {
-            // A `GraphAgent` with one sink.
-            return Some(Finished::Complete);
-        }
-        let object: Map<String, Value> = serde_json::from_str(text).ok()?;
-        let repeats = !object.is_empty()
-            && object.values().all(|value| {
-                value
-                    .as_str()
-                    .is_some_and(|value| value.is_empty() || self.finished.contains(value))
-            });
-        repeats.then_some(Finished::Summary)
+        let all: String = self
+            .deltas
+            .iter()
+            .map(|delta| delta.text.as_str())
+            .collect();
+        all.trim() == text
+    }
+
+    /// The number of bytes of all deltas in the ledger, marked or not.
+    fn unclaimed(&self) -> usize {
+        self.deltas.iter().map(|delta| delta.text.len()).sum()
     }
 
     /// Compare `text` with the deltas. A full match removes its deltas. A partial match
@@ -268,6 +333,14 @@ impl DeltaLedger {
     /// The match of `text`: its length, and the indices of its deltas. Marked deltas
     /// count only when they help to give the full text.
     fn match_deltas(&self, text: &str) -> (usize, Vec<usize>) {
+        // The usual case of one agent. It needs no memory for the paths.
+        let left = self
+            .deltas
+            .iter()
+            .try_fold(text, |left, delta| left.strip_prefix(delta.text.as_str()));
+        if left == Some("") {
+            return (text.len(), (0..self.deltas.len()).collect());
+        }
         if self.deltas.iter().any(|delta| delta.marked) {
             let all = self.longest_prefix(text, true);
             if all.0 == text.len() {
@@ -346,6 +419,16 @@ mod tests {
     fn usage(ledger: &mut DeltaLedger) {
         ledger.note(&AgentEvent::ModelUsage {
             usage: TokenUsage::default(),
+        });
+    }
+
+    /// The consumer calls this after each finished message.
+    fn output(ledger: &mut DeltaLedger) {
+        ledger.note(&AgentEvent::MessageOutput {
+            item: paigasus_helikon_core::Item::AssistantMessage {
+                content: Vec::new(),
+                agent: None,
+            },
         });
     }
 
@@ -569,11 +652,19 @@ mod tests {
     }
 
     #[test]
-    fn equal_texts_with_an_unnamed_agent_both_come_out() {
+    fn a_named_message_repeats_an_unnamed_one() {
         let mut ledger = DeltaLedger::new(never());
         assert_eq!(ledger.finish("hi", None), rest(0, None));
-        assert_eq!(ledger.finish("hi", Some("b")), rest(0, None));
-        assert_eq!(ledger.finish("hi", None), rest(0, None));
+        assert_eq!(ledger.finish("hi", Some("b")), Finished::Complete);
+    }
+
+    #[test]
+    fn an_unnamed_message_repeats_nothing() {
+        for previous in [Some("a"), None] {
+            let mut ledger = DeltaLedger::new(never());
+            assert_eq!(ledger.finish("hi", previous), rest(0, None));
+            assert_eq!(ledger.finish("hi", None), rest(0, None), "{previous:?}");
+        }
     }
 
     #[test]
@@ -594,6 +685,205 @@ mod tests {
         );
         assert_ne!(after_two("{\"a\":\"Hello\",\"b\":1}"), Finished::Summary);
         assert_ne!(after_two("{}"), Finished::Summary);
+    }
+
+    #[test]
+    fn a_summary_can_come_after_an_agent_update() {
+        let mut ledger = DeltaLedger::new(never());
+        ledger.finish("Hello", Some("a"));
+        agent_updated(&mut ledger);
+        assert_eq!(
+            ledger.finish("{\"a\":\"Hello\"}", Some("par")),
+            Finished::Summary
+        );
+    }
+
+    #[test]
+    fn a_summary_can_come_after_an_unnamed_message() {
+        let mut ledger = DeltaLedger::new(never());
+        ledger.finish("Hello", None);
+        assert_eq!(
+            ledger.finish("{\"a\":\"Hello\"}", Some("par")),
+            Finished::Summary
+        );
+    }
+
+    /// The model streams an object that looks like a summary.
+    #[test]
+    fn a_model_message_is_no_summary() {
+        let mut ledger = cut_with(&["{\"a\":"]);
+        usage(&mut ledger);
+        assert_eq!(ledger.finish("{\"a\":\"\"}", Some("a")), rest(5, Some(0)));
+    }
+
+    // Runs with no cut and a custom agent.
+
+    /// A ledger with no cut that got `deltas`, all in message 0.
+    fn whole_with(deltas: &[&str]) -> DeltaLedger {
+        let mut ledger = DeltaLedger::new(never());
+        for delta in deltas {
+            ledger.push(delta, 0);
+        }
+        ledger
+    }
+
+    /// A wrapper agent can forward the usage and the message of an inner model with no
+    /// deltas.
+    #[test]
+    fn a_wrapper_message_with_no_deltas_comes_out() {
+        let mut ledger = whole_with(&["Draft."]);
+        usage(&mut ledger);
+        assert_eq!(ledger.finish("Draft.", Some("a")), Finished::Complete);
+        agent_updated(&mut ledger);
+        usage(&mut ledger);
+        assert_eq!(ledger.finish("Safe answer.", Some("b")), rest(0, None));
+    }
+
+    #[test]
+    fn an_added_footer_comes_out() {
+        let mut ledger = whole_with(&["Hello"]);
+        assert_eq!(
+            ledger.finish("Hello. Source: x", Some("a")),
+            rest(5, Some(0))
+        );
+    }
+
+    #[test]
+    fn a_trimmed_text_is_complete_and_leaves_no_deltas() {
+        for deltas in [["Hello ", "world\n"], ["\nHello", " world"]] {
+            let mut ledger = whole_with(&deltas);
+            assert_eq!(ledger.finish("Hello world", Some("a")), Finished::Complete);
+            agent_updated(&mut ledger);
+            usage(&mut ledger);
+            assert_eq!(ledger.finish("Safe answer", Some("b")), rest(0, None));
+        }
+    }
+
+    #[test]
+    fn a_blank_message_does_not_count_as_trimmed() {
+        let mut ledger = DeltaLedger::new(never());
+        assert_eq!(ledger.finish("\n", Some("a")), rest(0, None));
+    }
+
+    /// After a cut, a delta with white space can be from a sibling.
+    #[test]
+    fn a_trimmed_text_after_a_cut_gives_the_rest() {
+        let mut ledger = cut_with(&["Hello ", "world\n"]);
+        assert_eq!(ledger.finish("Hello world", Some("a")), rest(6, None));
+    }
+
+    /// Case N7. A changed end does not go out after the old end.
+    #[test]
+    fn a_corrected_end_stays_out() {
+        let mut ledger = whole_with(&["Total ", "41"]);
+        assert_eq!(ledger.finish("Total 42.", Some("a")), Finished::Complete);
+    }
+
+    #[test]
+    fn a_corrected_end_after_a_cut_gives_the_rest() {
+        let mut ledger = cut_with(&["Total ", "41"]);
+        assert_eq!(ledger.finish("Total 42.", Some("a")), rest(6, None));
+    }
+
+    /// Case N4.
+    #[test]
+    fn a_streamed_object_with_an_empty_text_is_no_summary() {
+        let mut ledger = whole_with(&["{\"error\":", "\"\"}"]);
+        assert_eq!(
+            ledger.finish("{\"error\":\"\"}", Some("a")),
+            Finished::Complete
+        );
+    }
+
+    /// Case N5. The delta of a sibling at the end hides the text from the trim rule.
+    #[test]
+    fn a_streamed_object_with_a_finished_text_is_no_summary() {
+        for sibling in [&[][..], &["x"][..]] {
+            let mut ledger = whole_with(&["ok"]);
+            usage(&mut ledger);
+            assert_eq!(ledger.finish("ok", Some("a")), Finished::Complete);
+            agent_updated(&mut ledger);
+            for delta in ["{\"status\":", "\"ok\"}"].iter().chain(sibling) {
+                ledger.push(delta, 0);
+            }
+            assert_eq!(
+                ledger.finish("{\"status\":\"ok\"}", Some("b")),
+                Finished::Complete,
+                "{sibling:?}"
+            );
+        }
+    }
+
+    /// Case N6. The short message of a wrapper agent must not take the deltas of its
+    /// sibling. The end of the short message stays missing.
+    #[test]
+    fn a_wrapper_message_leaves_the_deltas_of_a_sibling() {
+        let mut ledger = whole_with(&["See", " the log"]);
+        usage(&mut ledger);
+        assert_eq!(ledger.finish("See x", Some("w")), Finished::Complete);
+        assert_eq!(ledger.unclaimed(), "See the log".len());
+        usage(&mut ledger);
+        assert_eq!(ledger.finish("See the log", Some("a")), Finished::Complete);
+    }
+
+    /// Case P1.
+    #[test]
+    fn a_silent_custom_message_leaves_the_deltas_of_a_sibling() {
+        let mut ledger = whole_with(&["See", " the log"]);
+        assert_eq!(ledger.finish("See x", Some("w")), Finished::Complete);
+        usage(&mut ledger);
+        assert_eq!(ledger.finish("See the log", Some("a")), Finished::Complete);
+    }
+
+    /// A parallel agent has a graph with one sink and a model branch with an equal
+    /// text. The repeat of the graph must not take the deltas of the model branch.
+    #[test]
+    fn a_graph_repeat_leaves_the_deltas_of_a_sibling() {
+        let mut ledger = whole_with(&["hi", "hi"]);
+        usage(&mut ledger);
+        assert_eq!(ledger.finish("hi", Some("sink")), Finished::Complete);
+        output(&mut ledger);
+        assert_eq!(ledger.finish("hi", Some("graph")), Finished::Complete);
+        usage(&mut ledger);
+        assert_eq!(ledger.finish("hi", Some("b")), Finished::Complete);
+    }
+
+    /// The message `a ,` takes the first delta of the other model message. So a match
+    /// of length 0 does not prove that a model message has no deltas.
+    #[test]
+    fn a_model_message_is_complete_with_no_match() {
+        let mut ledger = whole_with(&["a ,", "a", " in , a", " ", ",", " in"]);
+        usage(&mut ledger);
+        assert_eq!(ledger.finish("a ,", None), Finished::Complete);
+        assert_eq!(ledger.match_deltas("a in , a , in").0, 0);
+        usage(&mut ledger);
+        assert_eq!(ledger.finish("a in , a , in", None), Finished::Complete);
+    }
+
+    /// The documented limit (cases N2 and N3): old deltas that no message claimed hide
+    /// that the message of a wrapper agent has no deltas.
+    #[test]
+    fn old_deltas_hide_a_wrapper_message() {
+        let mut ledger = whole_with(&["Checking the balance..."]);
+        agent_updated(&mut ledger);
+        usage(&mut ledger);
+        assert_eq!(ledger.finish("Safe answer.", Some("b")), Finished::Complete);
+
+        let mut ledger = whole_with(&["A long draft answer"]);
+        assert_eq!(ledger.finish("Final.", Some("a")), rest(0, None));
+        agent_updated(&mut ledger);
+        usage(&mut ledger);
+        assert_eq!(ledger.finish("Safe answer.", Some("b")), Finished::Complete);
+    }
+
+    /// The documented limit: the names do not show that the graph repeats its sink.
+    #[test]
+    fn a_graph_with_the_name_of_its_sink_repeats() {
+        let mut ledger = whole_with(&["hi"]);
+        usage(&mut ledger);
+        assert_eq!(ledger.finish("hi", Some("bot")), Finished::Complete);
+        output(&mut ledger);
+        assert_eq!(ledger.finish("hi", Some("bot")), rest(0, None));
     }
 
     #[test]
@@ -714,6 +1004,7 @@ mod tests {
             let mut ledger = DeltaLedger::new(never());
             random_merge(&mut rng, &mut ledger, streams, |ledger, i| {
                 usage(ledger);
+                assert!(ledger.unclaimed() >= texts[i].len(), "texts: {texts:?}");
                 let finished = ledger.finish(&texts[i], None);
                 assert_eq!(finished, Finished::Complete, "texts: {texts:?}");
             });
