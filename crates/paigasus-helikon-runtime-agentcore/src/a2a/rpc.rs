@@ -786,7 +786,7 @@ fn rpc_err(id: Value, code: i32, message: impl Into<String>) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, OnceLock};
+    use std::sync::Arc;
 
     use async_trait::async_trait;
     use axum::{
@@ -795,10 +795,8 @@ mod tests {
     };
     use futures_util::stream::{self, BoxStream, StreamExt as _};
     use paigasus_helikon_core::{
-        Agent, AgentError, AgentEvent, AgentInput, CancellationToken, ContentPart, Item,
-        RunContext, Session, TokenUsage,
+        Agent, AgentError, AgentEvent, AgentInput, ContentPart, Item, RunContext, TokenUsage,
     };
-    use paigasus_helikon_runtime_axum::{ContextProvider, DefaultContextProvider, ServerError};
     use tower::ServiceExt as _;
 
     use crate::{AgentCoreServer, TaskStore as _};
@@ -1622,40 +1620,10 @@ mod tests {
 
     // ── Text that the deltas did not carry ────────────────────────────────────
 
-    /// The caller token of the run. [`KeepToken`] stores it for [`ScriptAgent`].
-    type CallerToken = Arc<OnceLock<CancellationToken>>;
-
-    /// Builds the default context and keeps a clone of the caller token.
-    struct KeepToken(CallerToken);
-
-    #[async_trait]
-    impl ContextProvider<()> for KeepToken {
-        async fn build(
-            &self,
-            parts: &axum::http::request::Parts,
-            session: Arc<dyn Session>,
-            cancel: CancellationToken,
-        ) -> Result<RunContext<()>, ServerError> {
-            self.0.set(cancel.clone()).expect("one run per server");
-            DefaultContextProvider.build(parts, session, cancel).await
-        }
-    }
-
-    /// Yields fixed events. It fires the caller token before the event `cancel_at`.
+    /// Yields fixed events. It cancels the run before the event `cancel_at`.
     struct ScriptAgent {
         events: Vec<AgentEvent>,
         cancel_at: Option<usize>,
-        token: CallerToken,
-    }
-
-    impl ScriptAgent {
-        fn new(events: Vec<AgentEvent>, cancel_at: Option<usize>) -> Self {
-            Self {
-                events,
-                cancel_at,
-                token: CallerToken::default(),
-            }
-        }
     }
 
     #[async_trait]
@@ -1668,15 +1636,15 @@ mod tests {
         }
         async fn run(
             &self,
-            _ctx: RunContext<()>,
+            ctx: RunContext<()>,
             _input: AgentInput,
         ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
             let cancel_at = self.cancel_at;
-            let token = Arc::clone(&self.token);
+            let token = ctx.cancel().clone();
             Ok(stream::iter(self.events.clone().into_iter().enumerate())
                 .map(move |(i, ev)| {
                     if cancel_at == Some(i) {
-                        token.get().expect("the context is built").cancel();
+                        token.cancel();
                     }
                     ev
                 })
@@ -1717,8 +1685,8 @@ mod tests {
     /// `artifact-update` frames and the text of the stored artifact.
     async fn stream_and_artifact(agent: ScriptAgent) -> (String, String) {
         let s = AgentCoreServer::builder()
-            .context_provider(Arc::new(KeepToken(Arc::clone(&agent.token))))
             .agent(Arc::new(agent))
+            .with_default_context()
             .build()
             .expect("server builds");
         let body = post_sse(
@@ -1751,7 +1719,7 @@ mod tests {
 
     /// Check that the frames and the stored artifact both hold `expected`.
     async fn assert_texts(events: Vec<AgentEvent>, cancel_at: Option<usize>, expected: &str) {
-        let (streamed, stored) = stream_and_artifact(ScriptAgent::new(events, cancel_at)).await;
+        let (streamed, stored) = stream_and_artifact(ScriptAgent { events, cancel_at }).await;
         assert_eq!(streamed, expected, "the artifact-update frames");
         assert_eq!(stored, expected, "the stored artifact");
     }
