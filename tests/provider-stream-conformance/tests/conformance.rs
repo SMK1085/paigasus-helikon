@@ -271,9 +271,10 @@ mod bedrock {
         )
     }
 
-    /// `contentBlockStop`, which closes a content block. Ignored by the
-    /// translator (`ConverseStreamOutput::ContentBlockStop(_) => {}`), included
-    /// so that the script closes each block it opens. The zero-argument,
+    /// `contentBlockStop`, which closes a content block. For the Claude family,
+    /// the translator sends the `ProviderData` records here. The hand-authored
+    /// scripts have no reasoning block, so they give no record. The event is
+    /// here so that the script closes each block it opens. The zero-argument,
     /// parallel and reasoning captures confirm that a real stream closes its
     /// blocks. Key: `contentBlockIndex` (`shape_content_block_stop_event.rs`).
     fn content_block_stop() -> Vec<u8> {
@@ -1271,9 +1272,9 @@ mod bedrock {
             assert_eq!(script.chunks.len(), 49, "{scenario:?}");
             assert_eq!(script.chunks.concat(), REASONING_RAW, "{scenario:?}");
         }
-        let script = script(Scenario::ReasoningCleanStop).expect("served");
 
-        let types = event_types(&script.chunks);
+        let chunks = split_frames(REASONING_RAW);
+        let types = event_types(&chunks);
         assert_eq!(
             runs(types.iter().map(String::as_str)),
             [
@@ -1290,8 +1291,7 @@ mod bedrock {
                 ("metadata", 1),
             ]
         );
-        let stops = script
-            .chunks
+        let stops = chunks
             .iter()
             .filter(|c| contains(c, MESSAGE_STOP_EVENT_TYPE.as_bytes()))
             .count();

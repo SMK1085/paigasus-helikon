@@ -101,7 +101,7 @@ pub enum Scenario {
     /// A signed reasoning block, then optional text, then one complete tool call,
     /// then a tool-use stop reason. The translator must send a `ProviderData` that
     /// is scoped to the call. The floor checks that event. It does not check that
-    /// the script has a signed block: each subject shows that for its own script.
+    /// the script has a signed block: each subject must make sure of that.
     ThinkingToolCallCleanStop,
     /// Reasoning, then optional text, then one or more complete tool calls,
     /// then a stop reason. The stop reason can be a natural stop.
@@ -360,9 +360,8 @@ pub enum Outcome {
         gate: Option<GateHandle>,
     },
     /// The wire shape cannot physically occur for this provider, or the
-    /// translator does not send the required event of the scenario by design.
-    /// The reason is printed in the report and must match the pinned decline
-    /// set.
+    /// translator does not send the required event of the scenario. The reason
+    /// is printed in the report and must match the pinned decline set.
     Declined(&'static str),
     /// The wire shape can occur for this provider, and a capture alone would
     /// let the subject serve it, but no fixture that meets the provenance rule
@@ -1734,7 +1733,7 @@ fn pinned_problems(
                 PinnedKind::Declined => format!(
                     "  unexpected decline of {scenario:?} ({reason:?}). Declining is for a \
                      wire shape that cannot physically occur, or for a required event that \
-                     the translator does not send by design — if that is the case here, add \
+                     the translator does not send — if that is the case here, add \
                      a reviewed row to DECLINED; otherwise serve the scenario."
                 ),
                 PinnedKind::Uncaptured => format!(

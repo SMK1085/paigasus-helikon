@@ -7,7 +7,7 @@ use crate::{Scenario, Violation};
 /// Every (subject, scenario) pair that is expected to be declined, with its
 /// reason. Mirrors the table in the design spec, §6.2. A decline is for a wire
 /// shape that cannot occur, or for a scenario whose required event the
-/// translator does not send by design.
+/// translator does not send.
 ///
 /// The suite fails when the observed decline set differs from this in either
 /// direction. Adding or removing a row is therefore a reviewed diff to a table,
@@ -91,9 +91,9 @@ pub const DECLINED: &[(&str, Scenario, &str)] = &[
     ),
     // The scenario needs a signed reasoning block and a `ProviderData` that is
     // scoped to the tool call. Gemini signs the `functionCall` part, and its
-    // request enables no thought parts. Chat Completions has no reasoning text. The
-    // `litellm` translator sends no `ProviderData`. The Responses translator sends
-    // one for the whole response.
+    // request enables no thought parts. Chat Completions has no reasoning text.
+    // The `litellm` translator sends no `ProviderData`. The Responses translator
+    // sends one for the whole response.
     (
         "gemini",
         Scenario::ThinkingToolCallCleanStop,

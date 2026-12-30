@@ -79,7 +79,7 @@ The new text:
 /// A signed reasoning block, then optional text, then one complete tool call,
 /// then a tool-use stop reason. The translator must send a `ProviderData` that
 /// is scoped to the call. The floor checks that event. It does not check that
-/// the script has a signed block: each subject shows that for its own script.
+/// the script has a signed block: each subject must make sure of that.
 ```
 
 The floor and `expects_stop_reason` do not change.
@@ -131,7 +131,7 @@ The reasons of `gemini` and `openai/chat` are facts about the wire. The reason o
 `Outcome::Declined` permits only "the wire shape cannot physically occur". So widen
 that doc, the panic text for an unexpected decline, and the doc of `DECLINED`: a
 decline is for a wire shape that cannot occur, or for a scenario whose required
-event the translator does not send by design. This is a change to decision D1 of
+event the translator does not send. This is a change to decision D1 of
 SMA-567. `UNCAPTURED` is not correct for the two rows, because a capture alone does
 not let these subjects serve the scenario.
 
