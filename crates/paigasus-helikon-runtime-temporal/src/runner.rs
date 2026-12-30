@@ -208,6 +208,8 @@ pub struct TemporalRunnerConfig {
     ctx_seed: Option<serde_json::Value>,
     /// The poll limits of live events. `None` turns live delivery off.
     live_poll: Option<LivePoll>,
+    /// The time limit of one server outage. Zero turns the recovery off.
+    outage_limit: Duration,
 }
 
 impl TemporalRunnerConfig {
@@ -220,6 +222,7 @@ impl TemporalRunnerConfig {
             execution_timeout_margin: Duration::from_secs(60),
             ctx_seed: None,
             live_poll: Some(LivePoll::default()),
+            outage_limit: DEFAULT_OUTAGE_LIMIT,
         }
     }
 
@@ -240,6 +243,23 @@ impl TemporalRunnerConfig {
     /// [`Self::without_live_events`].
     pub fn with_live_poll_interval(mut self, min: Duration, max: Duration) -> Self {
         self.live_poll = Some(LivePoll::new(min, max));
+        self
+    }
+
+    /// Set the time limit of one server outage. The default is 5 minutes.
+    ///
+    /// When the wait for the result fails with an error, the runner probes the
+    /// server and waits again. The limit applies to one outage, not to the sum
+    /// of all outages. It starts at the first error. At the limit, the run ends
+    /// with [`RunOutcomeUnknown`](crate::error::RunOutcomeUnknown).
+    ///
+    /// Zero turns this loop off. The runner then waits one time, with the retry
+    /// options of the connection.
+    ///
+    /// [`Runner::run`] can thus return later than [`RunConfig::timeout`],
+    /// because that timeout is a timer in the workflow.
+    pub fn with_outage_limit(mut self, limit: Duration) -> Self {
+        self.outage_limit = limit;
         self
     }
 
@@ -285,7 +305,7 @@ impl TemporalRunner {
         cancel: CancellationToken,
     ) -> Result<DurableRunOutcome, RunError> {
         let run = self.start(input, timeout).await?;
-        let outage = OutagePolicy::new(DEFAULT_OUTAGE_LIMIT);
+        let outage = OutagePolicy::new(self.config.outage_limit);
         await_run(&run, &cancel, outage, None).await
     }
 
@@ -497,7 +517,7 @@ where
             cancel,
             failure: failure.clone(),
             run_error: run_error.clone(),
-            outage: OutagePolicy::new(DEFAULT_OUTAGE_LIMIT),
+            outage: OutagePolicy::new(self.config.outage_limit),
             tail: LiveTail {
                 poll,
                 tx,
@@ -796,6 +816,16 @@ mod tests {
     fn with_poll(min_ms: u64, max_ms: u64) -> TemporalRunnerConfig {
         TemporalRunnerConfig::new("q")
             .with_live_poll_interval(Duration::from_millis(min_ms), Duration::from_millis(max_ms))
+    }
+
+    #[test]
+    fn the_outage_limit_has_a_default_and_is_stored() {
+        assert_eq!(
+            TemporalRunnerConfig::new("q").outage_limit,
+            Duration::from_secs(300)
+        );
+        let config = TemporalRunnerConfig::new("q").with_outage_limit(Duration::from_secs(7));
+        assert_eq!(config.outage_limit, Duration::from_secs(7));
     }
 
     #[test]
@@ -1232,5 +1262,242 @@ mod tests {
             .messages
             .iter()
             .any(|m| user_text(m) == Some("Continue.")));
+    }
+
+    /// Tests with a real SDK client. A callback is the server.
+    mod sdk {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use futures_util::stream::BoxStream;
+        use prost::Message;
+        use temporalio_client::callback_based::{CallbackBasedGrpcService, GrpcSuccessResponse};
+        use temporalio_client::tonic::Status;
+        use temporalio_client::{ClientOptions, Connection, ConnectionOptions};
+        use temporalio_common::protos::temporal::api::common::v1::{Payload, Payloads};
+        use temporalio_common::protos::temporal::api::enums::v1::HistoryEventFilterType as Filter;
+        use temporalio_common::protos::temporal::api::history::v1::{
+            history_event::Attributes, History, HistoryEvent,
+            WorkflowExecutionCompletedEventAttributes,
+        };
+        use temporalio_common::protos::temporal::api::workflowservice::v1::{
+            GetWorkflowExecutionHistoryRequest, GetWorkflowExecutionHistoryResponse,
+            StartWorkflowExecutionResponse,
+        };
+
+        use super::*;
+        use crate::payloads::{FinalOutputPayload, RunStatusPayload};
+
+        /// The reply to one history request.
+        type Reply = Result<Vec<u8>, Status>;
+
+        /// A client whose server starts each workflow with the run id `run-1`
+        /// and answers each history request with `history`.
+        async fn client(
+            history: impl Fn(GetWorkflowExecutionHistoryRequest) -> Reply + Send + Sync + 'static,
+        ) -> Client {
+            let service = CallbackBasedGrpcService {
+                callback: Arc::new(move |request| {
+                    let reply = match request.rpc.as_str() {
+                        // An empty body is a valid default response.
+                        "GetSystemInfo" => Ok(Vec::new()),
+                        "StartWorkflowExecution" => Ok(StartWorkflowExecutionResponse {
+                            run_id: "run-1".to_owned(),
+                            ..Default::default()
+                        }
+                        .encode_to_vec()),
+                        "GetWorkflowExecutionHistory" => history(
+                            GetWorkflowExecutionHistoryRequest::decode(request.proto)
+                                .expect("a history request"),
+                        ),
+                        _ => Err(Status::unavailable("no such call")),
+                    };
+                    Box::pin(async move {
+                        reply.map(|proto| GrpcSuccessResponse {
+                            headers: Default::default(),
+                            proto,
+                        })
+                    })
+                }),
+            };
+            let url = url::Url::parse("http://localhost:7233").unwrap();
+            let options = ConnectionOptions::new(url)
+                .service_override(service)
+                .dns_load_balancing(None)
+                .build();
+            let connection = Connection::connect(options).await.unwrap();
+            Client::new(connection, ClientOptions::new("ns").build()).unwrap()
+        }
+
+        /// The close event of a completed run with the output `done`.
+        fn completed() -> Vec<u8> {
+            let outcome = DurableRunOutcome {
+                status: RunStatusPayload::Completed(FinalOutputPayload {
+                    content: vec![ContentPart::Text {
+                        text: "done".into(),
+                    }],
+                    usage: TokenUsage::default(),
+                }),
+                events: Vec::new(),
+                usage: TokenUsage::default(),
+            };
+            let payload = Payload {
+                metadata: [("encoding".to_owned(), b"json/plain".to_vec())].into(),
+                data: serde_json::to_vec(&outcome).unwrap(),
+                ..Default::default()
+            };
+            let attributes = WorkflowExecutionCompletedEventAttributes {
+                result: Some(Payloads {
+                    payloads: vec![payload],
+                }),
+                ..Default::default()
+            };
+            let event = HistoryEvent {
+                attributes: Some(Attributes::WorkflowExecutionCompletedEventAttributes(
+                    attributes,
+                )),
+                ..Default::default()
+            };
+            GetWorkflowExecutionHistoryResponse {
+                history: Some(History {
+                    events: vec![event],
+                }),
+                ..Default::default()
+            }
+            .encode_to_vec()
+        }
+
+        /// Only the name of the agent is used, because no worker runs.
+        struct Named;
+
+        #[async_trait]
+        impl Agent<()> for Named {
+            fn name(&self) -> &str {
+                "a"
+            }
+
+            fn description(&self) -> &str {
+                ""
+            }
+
+            async fn run(
+                &self,
+                _ctx: RunContext<()>,
+                _input: AgentInput,
+            ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
+                unreachable!("the runner does not run the agent")
+            }
+        }
+
+        async fn run(runner: &TemporalRunner) -> Result<RunResult, RunError> {
+            let input = AgentInput::from_user_text("q");
+            runner
+                .run(&Named, test_ctx(), input, RunConfig::default())
+                .await
+        }
+
+        async fn collect_stream(runner: &TemporalRunner) -> Result<RunResult, RunError> {
+            let input = AgentInput::from_user_text("q");
+            runner
+                .run_streamed(&Named, test_ctx(), input, RunConfig::default())
+                .await?
+                .collect()
+                .await
+        }
+
+        fn assert_limit_reached(result: Result<RunResult, RunError>) {
+            let error = result.expect_err("the outcome is unknown");
+            let unknown = RunOutcomeUnknown::from_run_error(&error).expect("the typed error");
+            assert_eq!(unknown.reason(), OutcomeUnknownReason::LimitReached);
+            assert_eq!(unknown.run_id(), Some("run-1"));
+        }
+
+        #[tokio::test]
+        async fn the_probe_reads_the_close_event_without_a_wait() {
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let seen = requests.clone();
+            let client = client(move |request| {
+                seen.lock().unwrap().push(request);
+                Ok(Vec::new())
+            })
+            .await;
+            let runner = TemporalRunner::new(client, TemporalRunnerConfig::new("q"));
+            let input = AgentInput::from_user_text("q");
+            let prepared = runner
+                .prepare(&Named, test_ctx(), input, RunConfig::default())
+                .await
+                .unwrap();
+            let run = runner.start(prepared.input, None).await.unwrap();
+
+            run.probe().await.expect("the probe succeeds");
+
+            let requests = requests.lock().unwrap();
+            let [request] = requests.as_slice() else {
+                panic!("one history request: {requests:?}");
+            };
+            let execution = request.execution.as_ref().expect("an execution");
+            assert_eq!(execution.run_id, "run-1");
+            assert!(!request.wait_new_event);
+            assert_eq!(request.history_event_filter_type, Filter::CloseEvent as i32);
+            assert!(request.skip_archival);
+        }
+
+        /// The SDK pauses are long for `ResourceExhausted`. With its default
+        /// retries, one wait is so long that it closes the outage.
+        #[tokio::test]
+        async fn refused_long_polls_reach_the_limit() {
+            let client = client(|request| {
+                if request.wait_new_event {
+                    Err(Status::resource_exhausted("no long polls"))
+                } else {
+                    Ok(Vec::new())
+                }
+            })
+            .await;
+            let config = TemporalRunnerConfig::new("q").with_outage_limit(Duration::from_secs(2));
+            let runner = TemporalRunner::new(client, config);
+
+            let result = tokio::time::timeout(Duration::from_secs(10), run(&runner))
+                .await
+                .expect("the limit ends the run");
+
+            assert_limit_reached(result);
+        }
+
+        #[tokio::test]
+        async fn limit_zero_keeps_the_sdk_retries() {
+            let polls = Arc::new(AtomicUsize::new(0));
+            let count = polls.clone();
+            let client = client(move |_| match count.fetch_add(1, Ordering::SeqCst) {
+                0 => Err(Status::unavailable("try again")),
+                _ => Ok(completed()),
+            })
+            .await;
+            let config = TemporalRunnerConfig::new("q").with_outage_limit(Duration::ZERO);
+            let runner = TemporalRunner::new(client, config);
+
+            let result = run(&runner).await.expect("the run is Ok");
+
+            assert_eq!(result.final_output, "done");
+            assert_eq!(polls.load(Ordering::SeqCst), 2);
+        }
+
+        #[tokio::test]
+        async fn the_limit_is_used_by_each_run_path() {
+            let client = client(|_| Err(Status::unavailable("down"))).await;
+            let config = TemporalRunnerConfig::new("q").with_outage_limit(Duration::from_secs(1));
+            let live = TemporalRunner::new(client.clone(), config.clone());
+            let buffered = TemporalRunner::new(client, config.without_live_events());
+            let limit = Duration::from_secs(6);
+
+            let (run, streamed, buffered) = tokio::join!(
+                tokio::time::timeout(limit, run(&live)),
+                tokio::time::timeout(limit, collect_stream(&live)),
+                tokio::time::timeout(limit, collect_stream(&buffered)),
+            );
+
+            assert_limit_reached(run.expect("`run` uses the limit"));
+            assert_limit_reached(streamed.expect("`run_streamed` uses the limit"));
+            assert_limit_reached(buffered.expect("a buffered stream uses the limit"));
+        }
     }
 }

@@ -62,6 +62,7 @@ opentelemetry         = "0.33"
 parquet               = { version = "60", default-features = false, features = ["arrow", "snap"] }
 proc-macro-crate      = "3"
 proc-macro2           = "1"
+prost                 = "0.14"
 quote                 = "1"
 reqwest               = { version = "0.13", default-features = false }
 rhai                  = { version = "1", features = ["sync", "serde"] }
