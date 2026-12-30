@@ -1,0 +1,47 @@
+{
+ "messages": [
+  {
+   "role": "user",
+   "content": [
+    {
+     "text": "Three friends live in Berlin, Paris and Rome, one in each city. Anna does not live in Paris. Ben does not live in Rome or Berlin. Carla lives in Rome. Work out in which city Anna lives. Tell me the answer in one sentence, and then get the weather in that city."
+    }
+   ]
+  }
+ ],
+ "toolConfig": {
+  "tools": [
+   {
+    "toolSpec": {
+     "name": "get_weather",
+     "description": "Get the current weather for a city.",
+     "inputSchema": {
+      "json": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    }
+   }
+  ]
+ },
+ "inferenceConfig": {
+  "maxTokens": 4096
+ },
+ "additionalModelRequestFields": {
+  "thinking": {
+   "type": "adaptive",
+   "display": "summarized"
+  },
+  "output_config": {
+   "effort": "max"
+  }
+ }
+}
