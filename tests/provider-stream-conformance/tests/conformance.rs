@@ -216,8 +216,8 @@ mod bedrock {
     ///
     /// The translator ignores it (`ConverseStreamOutput::MessageStart(_) => {}`);
     /// it is here because the script models a Converse stream that opens with
-    /// `messageStart`. The zero-argument and parallel captures confirm that a
-    /// real stream sends it first.
+    /// `messageStart`. The zero-argument, parallel and reasoning captures
+    /// confirm that a real stream sends it first.
     /// Key: `role` (`shape_message_start_event.rs`), value from
     /// `ConversationRole` (`_conversation_role.rs`: `"assistant"`).
     fn message_start() -> Vec<u8> {
@@ -272,9 +272,9 @@ mod bedrock {
 
     /// `contentBlockStop`, which closes a content block. Ignored by the
     /// translator (`ConverseStreamOutput::ContentBlockStop(_) => {}`), included
-    /// so that the script closes each block it opens. The zero-argument and
-    /// parallel captures confirm that a real stream closes its block. Key:
-    /// `contentBlockIndex` (`shape_content_block_stop_event.rs`).
+    /// so that the script closes each block it opens. The zero-argument,
+    /// parallel and reasoning captures confirm that a real stream closes its
+    /// blocks. Key: `contentBlockIndex` (`shape_content_block_stop_event.rs`).
     fn content_block_stop() -> Vec<u8> {
         frame("contentBlockStop", &json!({ "contentBlockIndex": 0 }))
     }
@@ -292,8 +292,8 @@ mod bedrock {
     /// `metadata`, the only event carrying usage. The scripts send it **after**
     /// `messageStop`. The translator buffers the stop reason instead of
     /// emitting `Finish` on the spot so that it can handle this order. The
-    /// zero-argument and parallel captures record that a real Bedrock stream
-    /// sends `metadata` after `messageStop`.
+    /// zero-argument, parallel and reasoning captures record that a real
+    /// Bedrock stream sends `metadata` after `messageStop`.
     ///
     /// **This ordering is not self-enforced by the translator.**
     /// `assert_message_stop_before_metadata` enforces it for every script.
@@ -603,6 +603,8 @@ mod bedrock {
             Scenario::CancelAfterStopReason | Scenario::FragmentedToolName => return None,
             // Declined — the scenario serves an anthropic thinking block. The
             // Bedrock reasoning stream is the `ReasoningCleanStop` scenario.
+            // The stream and replay tests of the provider crate cover the
+            // signature round trip.
             Scenario::ThinkingToolCallCleanStop => return None,
             // `fixtures/bedrock/reasoning_text_tool_call.raw`, CAPTURED, with
             // the original headers and CRCs. See

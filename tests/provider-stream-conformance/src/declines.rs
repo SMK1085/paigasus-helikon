@@ -87,8 +87,8 @@ pub const DECLINED: &[(&str, Scenario, &str)] = &[
         Scenario::CancelAfterStopReason,
         "stop reason and Finish are the same event",
     ),
-    // The scenario serves an Anthropic thinking block, which no other
-    // subject has.
+    // The scenario serves the Anthropic Messages wire shape of a thinking
+    // block, which no other subject has.
     (
         "gemini",
         Scenario::ThinkingToolCallCleanStop,
