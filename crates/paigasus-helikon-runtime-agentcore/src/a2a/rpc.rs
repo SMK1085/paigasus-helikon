@@ -32,8 +32,16 @@
 //! object goes out only when the run streamed no text.
 //!
 //! The `delta_ledger` module gives the limits of this match.
+//!
+//! # The end of a live stream
+//!
+//! A [`TaskStore`](crate::TaskStore) ends a subscription when the task is terminal and
+//! has no new event. The driver writes the last events after that: `tasks/cancel` sets
+//! `canceled` at once, and a finished run sets its state before its final status frame.
+//! So a stream that ends with no final frame waits for the driver to end, and then
+//! subscribes again. It waits at most 10 seconds, and it does this one time.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     extract::{Request, State},
@@ -43,7 +51,10 @@ use axum::{
     },
     Json,
 };
-use futures_util::StreamExt as _;
+use futures_util::{
+    stream::{self, BoxStream},
+    StreamExt as _,
+};
 use paigasus_helikon_core::{AgentEvent, AgentInput, CancellationToken, ContentPart, Item};
 use paigasus_helikon_runtime_axum::SessionKey;
 use serde_json::{json, Value};
@@ -61,6 +72,10 @@ use crate::{
 
 /// Upper bound on the buffered request body (2 MiB), matching `/invocations`.
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+
+/// The longest time that a stream waits for the driver to write its last events. A
+/// driver that hangs must not hold the connection open.
+const DRIVER_END_WAIT: Duration = Duration::from_secs(10);
 
 // ── Method names ──────────────────────────────────────────────────────────────
 //
@@ -296,23 +311,96 @@ async fn resubscribe<Ctx: Send + Sync + 'static>(
 /// A2A 0.3 (section 3.3.1) requires that each SSE `data` field is a complete JSON-RPC
 /// response. The stored log holds the bare events, so each frame is wrapped here, with
 /// the id of *this* request: a resubscribe gets its own id.
+///
+/// The stream also has the events that the driver writes after the task is terminal.
+/// See the [module docs](self).
 async fn sse_for_task<Ctx: Send + Sync + 'static>(
     state: &AppState<Ctx>,
     id: Value,
     task_id: &str,
 ) -> Response {
+    // Take the signal before the subscription. A driver that ends between the two
+    // calls has no entry, and the subscription can be too old to hold its last events.
+    let ended = state.cancels.ended(task_id);
     match state.tasks.subscribe(task_id, 0).await {
-        Ok(events) => Sse::new(events.map(move |ev| {
-            Event::default().json_data(JsonRpcResponse::result(id.clone(), ev.payload))
-        }))
-        .keep_alive(KeepAlive::default())
-        .into_response(),
+        Ok(events) => {
+            let events = Tail {
+                tasks: Arc::clone(&state.tasks),
+                task_id: task_id.to_owned(),
+                events,
+                next_seq: 0,
+                final_seen: false,
+                ended,
+            }
+            .into_stream();
+            Sse::new(events.map(move |ev| {
+                Event::default().json_data(JsonRpcResponse::result(id.clone(), ev.payload))
+            }))
+            .keep_alive(KeepAlive::default())
+            .into_response()
+        }
         Err(crate::AgentCoreError::NotFound(_)) => rpc_err(
             id,
             rpc_error::TASK_NOT_FOUND,
             format!("task not found: {task_id}"),
         ),
         Err(e) => rpc_err(id, rpc_error::INTERNAL_ERROR, e.to_string()),
+    }
+}
+
+/// The state of one live stream over a task log.
+struct Tail {
+    tasks: Arc<dyn crate::TaskStore>,
+    task_id: String,
+    /// The current subscription.
+    events: BoxStream<'static, crate::TaskEvent>,
+    /// The sequence number for a second subscription.
+    next_seq: u64,
+    /// `true` after an event with `final: true`.
+    final_seen: bool,
+    /// The signal of the live driver. The stream takes it for the second subscription.
+    ended: Option<CancellationToken>,
+}
+
+impl Tail {
+    /// The events of the task, up to the last event of its driver.
+    fn into_stream(self) -> BoxStream<'static, crate::TaskEvent> {
+        stream::unfold(self, |mut tail| async move {
+            loop {
+                if let Some(event) = tail.events.next().await {
+                    tail.next_seq = event.seq + 1;
+                    tail.final_seen |= event.payload["final"] == true;
+                    return Some((event, tail));
+                }
+                if tail.final_seen {
+                    return None;
+                }
+                let ended = tail.ended.take()?;
+                if tokio::time::timeout(DRIVER_END_WAIT, ended.cancelled())
+                    .await
+                    .is_err()
+                {
+                    tracing::debug!(
+                        target: "paigasus::runtime_agentcore::a2a",
+                        task_id = %tail.task_id,
+                        "the driver did not end in time"
+                    );
+                }
+                tail.events = match tail.tasks.subscribe(&tail.task_id, tail.next_seq).await {
+                    Ok(events) => events,
+                    Err(e) => {
+                        tracing::debug!(
+                            target: "paigasus::runtime_agentcore::a2a",
+                            task_id = %tail.task_id,
+                            error = %e,
+                            "could not read the last task events"
+                        );
+                        return None;
+                    }
+                };
+            }
+        })
+        .boxed()
     }
 }
 
@@ -786,7 +874,7 @@ fn rpc_err(id: Value, code: i32, message: impl Into<String>) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::{sync::Arc, time::Duration};
 
     use async_trait::async_trait;
     use axum::{
@@ -795,7 +883,8 @@ mod tests {
     };
     use futures_util::stream::{self, BoxStream, StreamExt as _};
     use paigasus_helikon_core::{
-        Agent, AgentError, AgentEvent, AgentInput, ContentPart, Item, RunContext, TokenUsage,
+        Agent, AgentError, AgentEvent, AgentInput, ContentPart, Item, RunConfig, RunContext,
+        RunError, RunResult, RunResultStreaming, Runner, TokenUsage,
     };
     use tower::ServiceExt as _;
 
@@ -1813,5 +1902,434 @@ mod tests {
             message("I see", "b"),
         ];
         assert_texts(events, None, "seeI see").await;
+    }
+
+    // ── The end of a live stream ──────────────────────────────────────────────
+
+    /// The longest wait for a condition. It is more than the wait for the driver.
+    const BOUND: Duration = Duration::from_secs(60);
+
+    /// The delay of one append in [`SlowStore`].
+    const APPEND_DELAY: Duration = Duration::from_millis(20);
+
+    /// An [`InMemoryTaskStore`](crate::InMemoryTaskStore) with a slow append. The
+    /// driver is then late with each frame after the task becomes terminal.
+    struct SlowStore(crate::InMemoryTaskStore);
+
+    #[async_trait]
+    impl crate::TaskStore for SlowStore {
+        async fn create(&self, task: crate::Task) -> Result<(), crate::AgentCoreError> {
+            self.0.create(task).await
+        }
+        async fn get(&self, id: &str) -> Result<Option<crate::Task>, crate::AgentCoreError> {
+            self.0.get(id).await
+        }
+        async fn update_state(
+            &self,
+            id: &str,
+            expected: crate::TaskState,
+            next: crate::TaskState,
+        ) -> Result<bool, crate::AgentCoreError> {
+            self.0.update_state(id, expected, next).await
+        }
+        async fn set_artifacts(
+            &self,
+            id: &str,
+            artifacts: Vec<crate::Artifact>,
+        ) -> Result<(), crate::AgentCoreError> {
+            self.0.set_artifacts(id, artifacts).await
+        }
+        async fn append_event(
+            &self,
+            id: &str,
+            event: crate::TaskEvent,
+        ) -> Result<u64, crate::AgentCoreError> {
+            tokio::time::sleep(APPEND_DELAY).await;
+            self.0.append_event(id, event).await
+        }
+        async fn subscribe(
+            &self,
+            id: &str,
+            from: u64,
+        ) -> Result<BoxStream<'static, crate::TaskEvent>, crate::AgentCoreError> {
+            self.0.subscribe(id, from).await
+        }
+    }
+
+    /// A store that reads the log at the call of `subscribe`. Before the first call
+    /// returns, it cancels the run and waits for the driver to end.
+    #[derive(Default)]
+    struct SnapshotStore {
+        inner: crate::InMemoryTaskStore,
+        /// The registry of the server, for the first call of `subscribe`.
+        cancels: std::sync::Mutex<Option<Arc<crate::a2a::cancel::CancelRegistry>>>,
+    }
+
+    #[async_trait]
+    impl crate::TaskStore for SnapshotStore {
+        async fn create(&self, task: crate::Task) -> Result<(), crate::AgentCoreError> {
+            self.inner.create(task).await
+        }
+        async fn get(&self, id: &str) -> Result<Option<crate::Task>, crate::AgentCoreError> {
+            self.inner.get(id).await
+        }
+        async fn update_state(
+            &self,
+            id: &str,
+            expected: crate::TaskState,
+            next: crate::TaskState,
+        ) -> Result<bool, crate::AgentCoreError> {
+            self.inner.update_state(id, expected, next).await
+        }
+        async fn set_artifacts(
+            &self,
+            id: &str,
+            artifacts: Vec<crate::Artifact>,
+        ) -> Result<(), crate::AgentCoreError> {
+            self.inner.set_artifacts(id, artifacts).await
+        }
+        async fn append_event(
+            &self,
+            id: &str,
+            event: crate::TaskEvent,
+        ) -> Result<u64, crate::AgentCoreError> {
+            self.inner.append_event(id, event).await
+        }
+        async fn subscribe(
+            &self,
+            id: &str,
+            from: u64,
+        ) -> Result<BoxStream<'static, crate::TaskEvent>, crate::AgentCoreError> {
+            let cancels = self.cancels.lock().unwrap().take();
+            let Some(cancels) = cancels else {
+                return self.inner.subscribe(id, from).await;
+            };
+            // The task is terminal, so the snapshot ends.
+            self.inner
+                .update_state(id, crate::TaskState::Working, crate::TaskState::Canceled)
+                .await?;
+            let snapshot: Vec<_> = self.inner.subscribe(id, from).await?.collect().await;
+            let ended = cancels.ended(id).expect("the driver is live");
+            assert!(cancels.cancel(id));
+            tokio::time::timeout(BOUND, ended.cancelled())
+                .await
+                .expect("the driver ends in time");
+            Ok(stream::iter(snapshot).boxed())
+        }
+    }
+
+    /// Yields one delta and waits for the cancel. Then it finishes the message.
+    struct CutAgent;
+
+    #[async_trait]
+    impl Agent<()> for CutAgent {
+        fn name(&self) -> &str {
+            "cut"
+        }
+        fn description(&self) -> &str {
+            "test-only agent that waits for a cancel"
+        }
+        async fn run(
+            &self,
+            ctx: RunContext<()>,
+            _input: AgentInput,
+        ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
+            let token = ctx.cancel().clone();
+            let after_cancel = stream::once(async move {
+                token.cancelled().await;
+                stream::iter([usage(), message("World", "a")])
+            })
+            .flatten();
+            Ok(stream::iter([delta("Wor")]).chain(after_cancel).boxed())
+        }
+    }
+
+    /// A runner whose event stream never ends, also after a cancel.
+    struct HangingRunner;
+
+    #[async_trait]
+    impl Runner<()> for HangingRunner {
+        async fn run(
+            &self,
+            _agent: &(dyn Agent<()> + '_),
+            _ctx: RunContext<()>,
+            _input: AgentInput,
+            _config: RunConfig,
+        ) -> Result<RunResult, RunError> {
+            unimplemented!("A2A uses the streamed run only")
+        }
+        async fn run_streamed(
+            &self,
+            _agent: &(dyn Agent<()> + '_),
+            _ctx: RunContext<()>,
+            _input: AgentInput,
+            _config: RunConfig,
+        ) -> Result<RunResultStreaming, RunError> {
+            Ok(RunResultStreaming::new(
+                stream::iter([delta("Wor")])
+                    .chain(stream::pending())
+                    .boxed(),
+            ))
+        }
+    }
+
+    /// Add a task in `state` to the store.
+    async fn seed(store: &dyn crate::TaskStore, task_id: &str, state: crate::TaskState) {
+        store
+            .create(crate::Task {
+                id: task_id.to_owned(),
+                context_id: "ctx".to_owned(),
+                status: crate::TaskStatus {
+                    state,
+                    timestamp: "2026-08-08T00:00:00Z".to_owned(),
+                },
+                artifacts: vec![],
+                kind: crate::TaskKind::Task,
+            })
+            .await
+            .unwrap();
+    }
+
+    /// A server for `agent` with a [`SlowStore`] that has the working task `live`.
+    async fn slow_server(agent: Arc<dyn Agent<()>>) -> (AgentCoreServer<()>, Arc<SlowStore>) {
+        let store = Arc::new(SlowStore(crate::InMemoryTaskStore::new(8)));
+        seed(store.as_ref(), "live", crate::TaskState::Working).await;
+        let server = AgentCoreServer::builder()
+            .agent(agent)
+            .with_default_context()
+            .task_store(Arc::clone(&store) as Arc<dyn crate::TaskStore>)
+            .build()
+            .expect("server builds");
+        (server, store)
+    }
+
+    /// Start `message/stream` on the task `live` and read the body in a task.
+    async fn stream_live(server: &AgentCoreServer<()>) -> tokio::task::JoinHandle<String> {
+        let resp = server
+            .a2a_router()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"jsonrpc":"2.0","id":1,"method":"message/stream",
+                        "params":{"message":{"role":"user",
+                        "parts":[{"kind":"text","text":"hi"}],
+                        "messageId":"m","taskId":"live"}}}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        tokio::spawn(async move {
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            String::from_utf8(bytes.to_vec()).unwrap()
+        })
+    }
+
+    /// Wait until the store has the first artifact frame of the task `live`.
+    async fn first_artifact_frame(store: &dyn crate::TaskStore) {
+        let mut events = store.subscribe("live", 0).await.unwrap();
+        tokio::time::timeout(BOUND, async {
+            while let Some(ev) = events.next().await {
+                if ev.payload["kind"] == "artifact-update" {
+                    return;
+                }
+            }
+            panic!("the task ended with no artifact frame");
+        })
+        .await
+        .expect("an artifact frame in time");
+    }
+
+    async fn cancel_live(server: &AgentCoreServer<()>) {
+        let v = post_rpc(
+            server,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tasks/cancel","params":{"id":"live"}}"#,
+        )
+        .await;
+        assert_eq!(v["result"]["status"]["state"], "canceled", "{v}");
+    }
+
+    /// The joined text of the `artifact-update` events.
+    fn artifact_text(events: &[serde_json::Value]) -> String {
+        events
+            .iter()
+            .filter(|e| e["kind"] == "artifact-update")
+            .map(|e| e["artifact"]["parts"][0]["text"].as_str().unwrap())
+            .collect()
+    }
+
+    /// Check that the last event is the final status with `state`.
+    fn assert_final(events: &[serde_json::Value], state: &str) {
+        let last = events.last().expect("at least one event");
+        assert_eq!(last["kind"], "status-update", "events: {events:?}");
+        assert_eq!(last["status"]["state"], state, "events: {events:?}");
+        assert_eq!(last["final"], true, "events: {events:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cancelled_stream_ends_with_the_last_status_frame() {
+        let (s, store) = slow_server(Arc::new(CutAgent)).await;
+        let body = stream_live(&s).await;
+        first_artifact_frame(store.as_ref()).await;
+        cancel_live(&s).await;
+
+        let body = tokio::time::timeout(BOUND, body).await.unwrap().unwrap();
+        let events = frame_results(&body, serde_json::json!(1));
+        assert_eq!(artifact_text(&events), "World", "events: {events:?}");
+        assert_final(&events, "canceled");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_resubscribe_during_the_cancel_gets_the_last_frame() {
+        let (s, store) = slow_server(Arc::new(CutAgent)).await;
+        let _first = stream_live(&s).await;
+        first_artifact_frame(store.as_ref()).await;
+        cancel_live(&s).await;
+
+        let body = tokio::time::timeout(
+            BOUND,
+            post_sse(
+                &s,
+                r#"{"jsonrpc":"2.0","id":3,"method":"tasks/resubscribe","params":{"id":"live"}}"#,
+            ),
+        )
+        .await
+        .unwrap();
+        let events = frame_results(&body, serde_json::json!(3));
+        assert_eq!(artifact_text(&events), "World", "events: {events:?}");
+        assert_final(&events, "canceled");
+    }
+
+    #[tokio::test]
+    async fn a_completed_stream_ends_with_the_last_status_frame() {
+        let (s, _store) = slow_server(Arc::new(EchoAgent)).await;
+        let body = tokio::time::timeout(BOUND, stream_live(&s).await)
+            .await
+            .unwrap()
+            .unwrap();
+        let events = frame_results(&body, serde_json::json!(1));
+        assert_eq!(artifact_text(&events), "hi", "events: {events:?}");
+        assert_final(&events, "completed");
+    }
+
+    /// A store can read the log at the call of `subscribe`. The driver can end right
+    /// after that read, so the stream must take the signal of the driver before it.
+    #[tokio::test]
+    async fn a_driver_that_ends_during_the_subscription_loses_no_frame() {
+        let store = Arc::new(SnapshotStore::default());
+        seed(store.as_ref(), "live", crate::TaskState::Working).await;
+        let s = AgentCoreServer::builder()
+            .agent(Arc::new(CutAgent))
+            .with_default_context()
+            .task_store(Arc::clone(&store) as Arc<dyn crate::TaskStore>)
+            .build()
+            .expect("server builds");
+        *store.cancels.lock().unwrap() = Some(Arc::clone(&s.state_for_a2a().cancels));
+
+        let body = tokio::time::timeout(BOUND, stream_live(&s).await)
+            .await
+            .unwrap()
+            .unwrap();
+        let events = frame_results(&body, serde_json::json!(1));
+        assert_eq!(artifact_text(&events), "World", "events: {events:?}");
+        assert_final(&events, "canceled");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hanging_driver_does_not_hold_the_stream() {
+        let store = Arc::new(crate::InMemoryTaskStore::new(8));
+        seed(store.as_ref(), "live", crate::TaskState::Working).await;
+        let s = AgentCoreServer::builder()
+            .agent(Arc::new(EchoAgent))
+            .runner(Arc::new(HangingRunner))
+            .with_default_context()
+            .task_store(Arc::clone(&store) as Arc<dyn crate::TaskStore>)
+            .build()
+            .expect("server builds");
+        let body = stream_live(&s).await;
+        first_artifact_frame(store.as_ref()).await;
+        let start = tokio::time::Instant::now();
+        cancel_live(&s).await;
+
+        let body = tokio::time::timeout(BOUND, body).await.unwrap().unwrap();
+        let waited = start.elapsed();
+        assert!(
+            waited >= Duration::from_secs(10) && waited < Duration::from_secs(11),
+            "waited {waited:?}"
+        );
+        let events = frame_results(&body, serde_json::json!(1));
+        assert_eq!(artifact_text(&events), "Wor", "events: {events:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_with_the_final_frame_does_not_wait_for_the_driver() {
+        let store = Arc::new(crate::InMemoryTaskStore::new(8));
+        seed(store.as_ref(), "old", crate::TaskState::Completed).await;
+        store
+            .append_event(
+                "old",
+                crate::TaskEvent {
+                    seq: 0,
+                    payload: serde_json::json!({"kind": "status-update", "final": true}),
+                },
+            )
+            .await
+            .unwrap();
+        let s = AgentCoreServer::builder()
+            .agent(Arc::new(EchoAgent))
+            .with_default_context()
+            .task_store(store)
+            .build()
+            .expect("server builds");
+        // The driver has written its final frame and has not removed its entry yet.
+        s.state_for_a2a().cancels.register(
+            "old".to_owned(),
+            paigasus_helikon_core::CancellationToken::new(),
+        );
+
+        let start = tokio::time::Instant::now();
+        let body = post_sse(
+            &s,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tasks/resubscribe","params":{"id":"old"}}"#,
+        )
+        .await;
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert_eq!(frame_results(&body, serde_json::json!(1)).len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_finished_task_with_no_driver_ends_at_once() {
+        let store = Arc::new(crate::InMemoryTaskStore::new(8));
+        seed(store.as_ref(), "old", crate::TaskState::Completed).await;
+        store
+            .append_event(
+                "old",
+                crate::TaskEvent {
+                    seq: 0,
+                    payload: serde_json::json!({"kind": "status-update", "final": false}),
+                },
+            )
+            .await
+            .unwrap();
+        let s = AgentCoreServer::builder()
+            .agent(Arc::new(EchoAgent))
+            .with_default_context()
+            .task_store(store)
+            .build()
+            .expect("server builds");
+
+        let start = tokio::time::Instant::now();
+        let body = post_sse(
+            &s,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tasks/resubscribe","params":{"id":"old"}}"#,
+        )
+        .await;
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert_eq!(frame_results(&body, serde_json::json!(1)).len(), 1);
     }
 }

@@ -1,8 +1,11 @@
-//! [`CancelRegistry`] — maps a live A2A task id to the `CancellationToken` driving it.
+//! [`CancelRegistry`] — maps a live A2A task id to the run that drives it.
 //!
-//! `tasks/cancel` needs a way to reach an in-flight run from a task id. Tokens are
-//! registered when a run is spawned and removed by the same detached task that owns the
-//! run's lifetime, so the map cannot outlive its runs.
+//! `tasks/cancel` needs a way to reach an in-flight run from a task id. A live stream
+//! needs to know when that run ends. An entry is registered when a run is spawned. The
+//! same detached task that owns the run removes it, so the map cannot outlive its runs.
+//!
+//! A cancel keeps the entry. The run is still active then: it writes the last events of
+//! the task, and a client can call `tasks/resubscribe` before the run ends.
 //!
 //! A task present in the store but absent here has no live run in *this* container —
 //! with a durable [`TaskStore`](crate::TaskStore) that means another microVM ran it, and
@@ -12,43 +15,75 @@ use std::{collections::HashMap, sync::Mutex};
 
 use paigasus_helikon_core::CancellationToken;
 
-/// Live-run cancellation tokens, keyed by A2A task id.
+/// The live runs, keyed by A2A task id.
 #[derive(Default)]
 pub(crate) struct CancelRegistry {
-    inner: Mutex<HashMap<String, CancellationToken>>,
+    inner: Mutex<HashMap<String, Run>>,
+}
+
+/// One live run.
+struct Run {
+    /// Cancels the run.
+    token: CancellationToken,
+    /// Fires when the driver of the run ends.
+    ended: CancellationToken,
+    /// `true` after the first cancel.
+    cancelled: bool,
 }
 
 impl CancelRegistry {
     /// Record the token driving `task_id`'s run.
+    ///
+    /// A second run for the same id replaces the first one. The first run can no
+    /// longer be reached, so its `ended` token fires.
     pub(crate) fn register(&self, task_id: String, token: CancellationToken) {
-        self.lock().insert(task_id, token);
+        let run = Run {
+            token,
+            ended: CancellationToken::new(),
+            cancelled: false,
+        };
+        let replaced = self.lock().insert(task_id, run);
+        if let Some(replaced) = replaced {
+            replaced.ended.cancel();
+        }
     }
 
-    /// Fire the token for `task_id`, returning whether one was registered.
+    /// Fire the token for `task_id`. Return `true` for the first cancel of a live run.
     ///
     /// `false` means there is no live run here to cancel — the caller must report that
-    /// rather than claiming a cancellation that never happened.
+    /// rather than claiming a cancellation that never happened. A run that already has
+    /// a cancel gives `false` too.
     pub(crate) fn cancel(&self, task_id: &str) -> bool {
-        let token = self.lock().remove(task_id);
-        match token {
-            Some(token) => {
-                token.cancel();
-                true
+        let token = match self.lock().get_mut(task_id) {
+            Some(run) if !run.cancelled => {
+                run.cancelled = true;
+                run.token.clone()
             }
-            None => false,
-        }
+            _ => return false,
+        };
+        token.cancel();
+        true
+    }
+
+    /// A token that fires when the driver of `task_id` ends. `None` when no driver of
+    /// this task is live here.
+    pub(crate) fn ended(&self, task_id: &str) -> Option<CancellationToken> {
+        self.lock().get(task_id).map(|run| run.ended.clone())
     }
 
     /// Drop `task_id`'s entry, called by a run's owning task once it finishes.
     pub(crate) fn remove(&self, task_id: &str) {
-        self.lock().remove(task_id);
+        let run = self.lock().remove(task_id);
+        if let Some(run) = run {
+            run.ended.cancel();
+        }
     }
 
     /// Lock the map, recovering from poisoning.
     ///
     /// A panicking run must not wedge every later cancel: the map is a plain lookup with
     /// no invariant spanning entries, so the data behind a poisoned lock is still sound.
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, CancellationToken>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Run>> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -81,5 +116,46 @@ mod tests {
         reg.register("t1".to_owned(), CancellationToken::new());
         reg.remove("t1");
         assert!(!reg.cancel("t1"));
+    }
+
+    #[test]
+    fn ended_fires_on_remove() {
+        let reg = CancelRegistry::default();
+        assert!(reg.ended("t1").is_none(), "no run, no token");
+        reg.register("t1".to_owned(), CancellationToken::new());
+        let ended = reg.ended("t1").expect("a live run");
+        assert!(!ended.is_cancelled());
+        reg.remove("t1");
+        assert!(ended.is_cancelled());
+        assert!(reg.ended("t1").is_none());
+    }
+
+    #[test]
+    fn ended_is_there_after_a_cancel() {
+        let reg = CancelRegistry::default();
+        reg.register("t1".to_owned(), CancellationToken::new());
+        assert!(reg.cancel("t1"));
+        let ended = reg.ended("t1").expect("the driver is still live");
+        assert!(!ended.is_cancelled(), "a cancel does not end the driver");
+        reg.remove("t1");
+        assert!(ended.is_cancelled());
+    }
+
+    #[test]
+    fn a_second_cancel_reports_false() {
+        let reg = CancelRegistry::default();
+        reg.register("t1".to_owned(), CancellationToken::new());
+        assert!(reg.cancel("t1"));
+        assert!(!reg.cancel("t1"));
+    }
+
+    #[test]
+    fn a_new_register_for_one_id_fires_the_old_ended() {
+        let reg = CancelRegistry::default();
+        reg.register("t1".to_owned(), CancellationToken::new());
+        let old = reg.ended("t1").expect("a live run");
+        reg.register("t1".to_owned(), CancellationToken::new());
+        assert!(old.is_cancelled());
+        assert!(!reg.ended("t1").expect("a live run").is_cancelled());
     }
 }
