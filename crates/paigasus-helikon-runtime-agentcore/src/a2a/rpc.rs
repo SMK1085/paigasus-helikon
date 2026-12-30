@@ -802,7 +802,7 @@ async fn drive<Ctx: Send + Sync + 'static>(
             append(
                 &tasks,
                 &task_id,
-                artifact_update(&task_id, &context_id, &id, text, known, false),
+                artifact_update(&task_id, &context_id, &id, text, known),
             )
             .await;
         }
@@ -1023,7 +1023,6 @@ fn artifact_update(
     artifact_id: &str,
     text: &str,
     append: bool,
-    last_chunk: bool,
 ) -> Value {
     json!({
         "taskId": task_id,
@@ -1035,7 +1034,7 @@ fn artifact_update(
             "parts": [{"kind": "text", "text": text}],
         },
         "append": append,
-        "lastChunk": last_chunk,
+        "lastChunk": false,
     })
 }
 

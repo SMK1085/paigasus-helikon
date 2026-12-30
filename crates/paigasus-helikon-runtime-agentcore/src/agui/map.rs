@@ -45,10 +45,10 @@
 //!
 //! # One open tool-call span in a branch
 //!
-//! AG-UI 1.0 permits interleaved calls, but the mapper keeps one open call in a branch,
-//! as it did before the branches had a state. Core's `ToolCallDelta`s for
-//! different ids may interleave freely (`paigasus-helikon-core/src/model.rs:56`) and
-//! its `ToolCallItem`s carry no ordering guarantee. Reconciling the two is what
+//! AG-UI 1.0 permits interleaved calls, but the mapper keeps one open call in a branch.
+//! Core's `ToolCallDelta`s for different ids may interleave freely
+//! (`paigasus-helikon-core/src/model.rs:56`) and its `ToolCallItem`s carry no ordering
+//! guarantee. Reconciling the two is what
 //! the tool-call state of [`BranchState`] exists for, and it owes an AG-UI client three
 //! things: spans of a branch never overlap, one call id maps to one span, and an id's
 //! args reach the client in receipt order inside that span (a client concatenating
@@ -387,6 +387,11 @@ impl EventMapper {
     /// The AG-UI id of the current occurrence of provider id `call_id`. The present
     /// branch has priority, then the branch that came first. With no occurrence, this
     /// is `call_id` itself.
+    ///
+    /// The transport asks for the ids of a `RunDeferred`. The contract of
+    /// `AgentEvent::BranchChanged` forbids that event in a branch, so the calls are in
+    /// the present branch. The search in the other branches is a tolerance for a custom
+    /// agent that breaks this rule.
     pub(crate) fn agui_id_of(&self, call_id: &str) -> String {
         let present = self.tracker.path();
         let (first, others): (Vec<_>, Vec<_>) =
@@ -4745,7 +4750,7 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_frame_is_as_before() {
+    fn only_an_answer_that_repeats_no_branch_gives_a_message() {
         let sink = [d("hi"), u(), m("hi", Some("sink"))];
         let mut mapper_ = mapper();
         mapper_.push(&at("sink"));

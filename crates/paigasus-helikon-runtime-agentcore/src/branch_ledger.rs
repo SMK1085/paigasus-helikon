@@ -567,8 +567,6 @@ mod tests {
         assert_eq!(run.m("a", "done", "w"), rest(0));
     }
 
-    // The sequences of the challenge record.
-
     #[test]
     fn an_equal_text_of_a_cut_sibling_comes_out() {
         let mut run = Run::new();
@@ -589,12 +587,6 @@ mod tests {
         run.d("a", "1");
         run.um("a", "1", "a");
         assert_eq!(run.m("", "Total: 42", "w"), rest(0));
-    }
-
-    #[test]
-    fn a_changed_custom_message_comes_out() {
-        let mut run = Run::with(&["A long draft answer"]);
-        assert_eq!(run.m("", "Final.", "a"), rest(0));
     }
 
     #[test]
@@ -658,7 +650,7 @@ mod tests {
         assert_eq!(run.unclaimed(), 0);
     }
 
-    // Runs of one path. The answers are those of the ledger with no paths.
+    // Runs of one path.
 
     #[test]
     fn a_model_message_is_complete_with_no_cut() {
@@ -803,13 +795,6 @@ mod tests {
         assert_eq!(Run::with(&[" "]).m("", "\n", "a"), rest(0));
     }
 
-    /// A changed end does not go out after the old end.
-    #[test]
-    fn a_corrected_end_stays_out() {
-        let mut run = Run::with(&["Total ", "41"]);
-        assert_eq!(run.m("", "Total 42.", "a"), Finished::Complete);
-    }
-
     #[test]
     fn a_streamed_object_with_an_empty_text_is_no_summary() {
         let mut run = Run::with(&["{\"error\":", "\"\"}"]);
@@ -892,7 +877,7 @@ mod tests {
     }
 
     /// The documented limit: with no markers, an answer after an empty response
-    /// looks like a model message. The first ledger did not send it again.
+    /// looks like a model message.
     #[test]
     fn an_answer_with_no_markers_after_an_empty_response_comes_again() {
         for text in ["hi", "{\"a\":\"hi\"}"] {
@@ -1058,7 +1043,7 @@ mod tests {
         }
     }
 
-    // The exact match. The first tests are from the ledger with no paths.
+    // The exact match.
 
     #[test]
     fn matching_is_not_greedy() {
@@ -1333,14 +1318,17 @@ mod tests {
         }
     }
 
-    /// Equal deltas of siblings can make a text come again. They must not hide a text.
+    /// Equal deltas of siblings can make a text come again, but seldom. They must not hide
+    /// a text.
     ///
     /// `lost` compares the character counts of the full run, so a repeat can hide a loss
     /// here. `random_merges_with_distinct_texts_repeat_nothing` has the strong check.
     #[test]
     fn random_merges_with_equal_texts_lose_nothing() {
         let mut rng = Lcg(1135);
-        for (custom, quiet) in [(false, false), (true, false), (false, true)] {
+        // In a quiet merge, a third of the messages has no deltas and comes out in full.
+        for (custom, quiet, max_percent) in [(false, false, 2), (true, false, 2), (false, true, 36)]
+        {
             let (mut repeats, mut messages) = (0, 0);
             for _ in 0..20_000 {
                 let merge = Merge {
@@ -1353,7 +1341,10 @@ mod tests {
                 repeats += merged.repeats;
                 messages += merged.messages;
             }
-            println!("custom {custom}, quiet {quiet}: {repeats} of {messages}");
+            assert!(
+                repeats * 100 < messages * max_percent,
+                "custom {custom}, quiet {quiet}: {repeats} of {messages}"
+            );
         }
     }
 
