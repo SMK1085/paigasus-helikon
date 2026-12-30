@@ -110,16 +110,22 @@ SMA-859 (2026-12-28) captured `parallel_tool_calls.raw` in the same way.
    For binary Bedrock captures only, also search the decoded headers and
    payloads of each frame. The wire splits text and tool arguments across
    frames, so the command also joins the deltas of each block and searches the
-   result. It prints no matched text:
+   result. It also decodes a reasoning signature and redacted reasoning. There
+   it does not search for `@`, because one byte of binary data can have that
+   value. It prints no matched text:
 
    ```bash
    python3 -I - <files> <<'EOF'
-   import json, re, struct, sys, zlib
+   import base64, json, re, struct, sys, zlib
    pat = re.compile(rb"arn:|[0-9]{12}|@|AKIA|ASIA|x-amzn-requestid", re.I)
+   binary = re.compile(rb"arn:|[0-9]{12}|AKIA|ASIA|x-amzn-requestid", re.I)
    def leaves(value, key=""):
        if isinstance(value, dict):
            for name, item in value.items():
                yield from leaves(item, f"{key}.{name}")
+       elif isinstance(value, list):
+           for item in value:
+               yield from leaves(item, key)
        elif isinstance(value, str):
            yield key, value
    for path in sys.argv[1:]:
@@ -140,6 +146,9 @@ SMA-859 (2026-12-28) captured `parallel_tool_calls.raw` in the same way.
        for (block, key), text in joined.items():
            if pat.search(text.encode()):
                print(f"{path}: block {block}: hit in the joined {key} deltas")
+           if key.endswith(("signature", "redactedContent")):
+               if binary.search(base64.b64decode(text)):
+                   print(f"{path}: block {block}: hit in the decoded {key}")
        print(f"{path}: {n} frames read")
    EOF
    ```
