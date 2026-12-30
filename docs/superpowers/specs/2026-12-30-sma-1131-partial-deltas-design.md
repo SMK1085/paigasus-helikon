@@ -322,8 +322,9 @@ next ARGS append (read in `dist/index.mjs`). It makes no second entry.
   `main`. Example: `Total 42.` after the deltas `Total ` and `41`.
 - A custom agent can leave deltas that no message claims. If a wrapper agent then
   forwards a `ModelUsage` and a message with no deltas, that message can stay missing.
-  Examples: `d(Checking.) AgentUpdated u m(Safe.)`, and `d(A draft) m(Final.)
-  AgentUpdated u m(Safe.)`. On `main`, AG-UI gives the last message.
+  Examples: `d(Checking.) AgentUpdated TurnStarted u m(Safe.)`, and
+  `d(A draft) m(Final.) AgentUpdated u m(Safe.)`. On `main`, AG-UI gives the last
+  message. In the first example, this is because of the `TurnStarted`.
 - In a normal run, a wrapper agent that sends no deltas can forward a `ModelUsage` and
   a text equal to an earlier finished text. If the run streamed text, AG-UI then gives
   no second message.

@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In a parallel agent, the message of a custom agent can be equal to a delta of a different branch. A part of the message of that branch, or all of it, can then come two times. In rare cases, the answer of a nested workflow agent has the same effect after a model response with no text and no call.
 - A custom agent can forward a `ModelUsage` and a message with no deltas. If an earlier agent streamed text that is not in its final message, an AG-UI client can miss the forwarded message.
 - If the run streamed text, and the text of such a forwarded message is equal to an earlier finished text, an AG-UI client gets no second message.
+- In a parallel agent, two custom agents can send equal texts with no `ModelUsage`, one directly after the other. The second text does not go out. Before, AG-UI gave both.
 - A custom runner can stop a run with no cancel of the `RunContext` token and no `RunConfig::timeout`. The server then cannot know that text is missing.
 
 ## [0.7.0](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-agentcore-v0.6.16...paigasus-helikon-runtime-agentcore-v0.7.0) - 2026-12-29

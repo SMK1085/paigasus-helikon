@@ -216,7 +216,11 @@ fn cut_branches() -> (LlmAgent<(), ScriptModel>, LlmAgent<(), ScriptModel>) {
                 Step::Notify(g1),
                 Step::Wait(g2),
                 text(" has five entries."),
-                call("b_1", "lookup", r#"c"}"#),
+                Step::Emit(ModelEvent::ToolCallDelta {
+                    call_id: "b_1".into(),
+                    name: None,
+                    args_delta: r#"c"}"#.into(),
+                }),
                 finish(FinishReason::ToolCalls),
             ],
             vec![text("The balance is 42."), finish(FinishReason::Stop)],
