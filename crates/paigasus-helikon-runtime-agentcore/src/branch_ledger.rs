@@ -12,19 +12,22 @@
 //!
 //! - A custom agent that merges streams and sends no markers has one path. After a cut,
 //!   the rest of a message can then be missing or come again.
-//! - Such an agent can also put a `ToolCallItem` or an `AgentUpdated` of one stream
-//!   between a `ModelUsage` and the message of another. The text of that message can
-//!   then come again, also in a normal run.
+//! - Such an agent can also put an `AgentUpdated` of one stream between a `ModelUsage`
+//!   and the message of another. The text of that message can then come again, also in a
+//!   normal run.
 //! - A custom agent can change the text that it streamed. If the message starts with the
 //!   first delta, the changed part does not go out. Else the full message comes after the
 //!   deltas.
+//! - A model response with no message can come before a custom message with a changed
+//!   text, for example a response with only a call. If no `AgentUpdated` comes between
+//!   them, the message can stay missing or come again after its deltas, also in a normal
+//!   run.
 //! - A custom agent can leave deltas that no message claims. A wrapper agent can then
 //!   forward a `ModelUsage` and send a message with no deltas. That message can stay
 //!   missing.
 //! - A wrapper agent with no markers can forward a `ModelUsage` and a text that is equal
 //!   to an older text. That text goes out again. The answer of a workflow agent with no
-//!   markers does the same after a model response with no message and no call, if no
-//!   `AgentUpdated` comes between them.
+//!   markers does the same directly after a model response with no message.
 //! - A graph with no markers and its sink agent can have the same name. The answer then
 //!   comes two times.
 //! - A wrapper agent of a workflow agent can send an own text that is equal to a finished
@@ -86,10 +89,14 @@ struct PathState {
     /// The deltas that a changed custom message claimed. They can belong to a sibling
     /// that has no marker.
     draft: String,
-    /// The model responses that have no message yet. Core sends a `ModelUsage` directly
-    /// before each message of a model. A custom agent that merges streams can put events
-    /// of a sibling between the two.
-    responses: usize,
+    /// True when the last event was a `ModelUsage`. Core sends it directly before each
+    /// message of a model. It shows if a message can be the answer of a workflow agent.
+    after_usage: bool,
+    /// The model responses that have no message yet. A custom agent that merges streams
+    /// can put events of a sibling between a `ModelUsage` and its message. The count shows
+    /// if a message can be from a model, although it is not directly after a usage. A
+    /// response with only a call stays in the count.
+    waiting: usize,
     /// The previous finished message.
     previous: Option<Message>,
 }
@@ -106,12 +113,12 @@ impl PathState {
 
     /// Compare a finished message with the deltas. `None` if they do not explain it.
     fn claim(&mut self, text: &str, agent: Option<&str>) -> Option<Finished> {
-        let from_model = self.responses > 0;
         // This comes before each comparison, because an equal delta can be from a
         // sibling with no marker.
-        if !from_model && self.repeats_previous(text, agent) {
+        if !self.after_usage && self.repeats_previous(text, agent) {
             return Some(Finished::Complete);
         }
+        let from_model = self.waiting > 0;
         if !self.open.is_empty() && text.starts_with(self.open.as_str()) {
             let from = self.open.len();
             let missing = text.len() - from;
@@ -243,7 +250,7 @@ impl BranchLedger {
             Finished::Answer { repeat: false }
         } else if let Some(finished) = state.claim(text, agent) {
             finished
-        } else if state.responses == 0 && is_summary(&self.finished, text) {
+        } else if !state.after_usage && is_summary(&self.finished, text) {
             Finished::Summary
         } else {
             Finished::Rest { from: 0 }
@@ -261,15 +268,12 @@ impl BranchLedger {
     pub(crate) fn note(&mut self, path: &[String], event: &AgentEvent) {
         self.paths.retain(|other, _| !is_below(other, path));
         let state = self.paths.entry(path.to_vec()).or_default();
+        state.after_usage = matches!(event, AgentEvent::ModelUsage { .. });
         match event {
-            AgentEvent::ModelUsage { .. } => state.responses += 1,
-            AgentEvent::MessageOutput { .. } => {
-                state.responses = state.responses.saturating_sub(1);
-            }
-            // A text message of the same response comes before the call.
-            AgentEvent::ToolCallItem { .. } => state.responses = 0,
+            AgentEvent::ModelUsage { .. } => state.waiting += 1,
+            AgentEvent::MessageOutput { .. } => state.waiting = state.waiting.saturating_sub(1),
             AgentEvent::AgentUpdated { .. } => {
-                state.responses = 0;
+                state.waiting = 0;
                 // The next agent can stream the same text as the draft of this one.
                 state.draft.clear();
                 if let Some(previous) = &mut state.previous {
@@ -927,27 +931,44 @@ mod tests {
         assert_eq!(run.unclaimed(), 0);
     }
 
-    /// The documented limit: the call of a sibling comes between a usage and its message.
+    /// The call of a sibling can come between a usage and its message.
     #[test]
-    fn a_merge_with_a_call_before_a_message_repeats() {
+    fn a_merge_with_a_call_before_a_message_is_complete() {
         let mut run = Run::with(&["an", "a"]);
         run.u("");
         run.u("");
         assert_eq!(run.m("", "a", "b"), Finished::Complete);
         run.call("");
-        assert_eq!(run.m("", "an", "a"), rest(0));
+        assert_eq!(run.m("", "an", "a"), Finished::Complete);
+        assert_eq!(run.unclaimed(), 0);
     }
 
-    /// A response can hold only a call. It must not hide that a graph with no markers
-    /// repeats its sink.
+    /// A response can hold only a call. It must not hide the answer of a workflow agent
+    /// with no markers.
     #[test]
-    fn a_response_with_only_a_call_waits_for_no_message() {
+    fn an_answer_with_no_markers_after_a_tool_round_comes_once() {
+        for (answer, expected) in [
+            ("hi", Finished::Complete),
+            ("{\"a\":\"hi\"}", Finished::Summary),
+        ] {
+            let mut run = Run::new();
+            run.u("");
+            run.call("");
+            run.d("", "hi");
+            assert_eq!(run.um("", "hi", "a"), Finished::Complete);
+            assert_eq!(run.m("", answer, "flow"), expected);
+        }
+    }
+
+    /// The documented limit: the count of a response with only a call stays. A changed
+    /// text of a custom agent can then stay missing.
+    #[test]
+    fn a_changed_text_after_a_tool_round_stays_missing() {
         let mut run = Run::new();
         run.u("");
         run.call("");
-        run.d("", "hi");
-        assert_eq!(run.um("", "hi", "sink"), Finished::Complete);
-        assert_eq!(run.m("", "hi", "graph"), Finished::Complete);
+        run.d("", "A long draft answer");
+        assert_eq!(run.m("", "Final.", "a"), Finished::Complete);
     }
 
     /// A linear congruential generator. A fixed seed makes each run the same.
@@ -1028,6 +1049,7 @@ mod tests {
         Delta(String),
         Usage,
         Message,
+        ToolCall,
     }
 
     /// The events of `messages` responses of a plain model agent.
@@ -1043,6 +1065,16 @@ mod tests {
                     .map(|chunk| Step::Delta(chunk.to_owned())),
             );
             steps.extend([Step::Usage, Step::Message]);
+            if rng.below(3) == 0 {
+                steps.push_back(Step::ToolCall);
+            }
+            // A response with only one or two calls.
+            if rng.below(4) == 0 {
+                steps.extend([Step::Usage, Step::ToolCall]);
+                if rng.below(2) == 0 {
+                    steps.push_back(Step::ToolCall);
+                }
+            }
             texts.push(text);
         }
         (texts, steps)
@@ -1084,6 +1116,10 @@ mod tests {
                     if finished != Finished::Complete {
                         return Err(format!("{} gives {finished:?}", log.join(" ")));
                     }
+                }
+                Some(Step::ToolCall) => {
+                    log.push(format!("call{i}"));
+                    run.call("");
                 }
                 None => unreachable!("the agent is live"),
             }
@@ -1164,6 +1200,7 @@ mod tests {
                         branch.got.push_str(&chunk);
                     }
                     Some(Step::Usage) => run.u(branch.at),
+                    Some(Step::ToolCall) => unreachable!("the branches call no tool"),
                     Some(Step::Message) => {
                         match run.m(branch.at, &branch.text, "model") {
                             Finished::Complete => {}
