@@ -1,0 +1,120 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "72a40d3256f3",
+  "session_id": "700cd4d6-4002-4939-9bed-ec0b49806aaa",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-30T21:43:06.94467Z",
+  "branch": "feature/sma-548-anthropic-finish_or_error-three-stop-reason",
+  "checkpoints_count": 1,
+  "save_step_count": 1,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-30-sma-548-anthropic-stop-reason-fallback-design.md"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-fable-5-2",
+  "turn_id": "b26fbad09514",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 30,
+    "cache_creation_tokens": 127784,
+    "cache_read_tokens": 1691084,
+    "output_tokens": 12858,
+    "api_call_count": 14,
+    "subagent_tokens": {
+      "input_tokens": 14,
+      "cache_creation_tokens": 132868,
+      "cache_read_tokens": 502291,
+      "output_tokens": 13356,
+      "api_call_count": 7
+    },
+    "subagent_tokens_complete": true
+  },
+  "session_token_usage": {
+    "input_tokens": 30,
+    "cache_creation_tokens": 127784,
+    "cache_read_tokens": 1691084,
+    "output_tokens": 12858,
+    "api_call_count": 14,
+    "subagent_tokens": {
+      "input_tokens": 14,
+      "cache_creation_tokens": 132868,
+      "cache_read_tokens": 502291,
+      "output_tokens": 13356,
+      "api_call_count": 7
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 5,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 5,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "prompt-skill-claude-code-feature-pipeline-2026-12-30T21:39:12.697822Z",
+      "event_type": "prompt_invocation",
+      "skill": {
+        "name": "feature-pipeline"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "prompt_slash_command",
+        "confidence": "explicit"
+      },
+      "turn_id": "e67a47f23a6b",
+      "timestamp": "2026-12-30T21:39:12.697822Z",
+      "native": {
+        "command": "/feature-pipeline"
+      },
+      "collapse": {
+        "target": "user_message",
+        "label": "/feature-pipeline",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_015f8r2ZkfvGEXeaHMVfH2YZ",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:brainstorming"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "b26fbad09514",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 130,
+        "end": 131,
+        "entry_ids": [
+          "b0bbcd99-8eab-4835-8a4c-7b506435204c"
+        ],
+        "tool_use_id": "toolu_015f8r2ZkfvGEXeaHMVfH2YZ"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_015f8r2ZkfvGEXeaHMVfH2YZ"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:brainstorming",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 1
+  }
+}
