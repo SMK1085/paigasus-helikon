@@ -323,6 +323,7 @@ impl DeltaLedger {
 mod tests {
     use super::*;
     use paigasus_helikon_core::TokenUsage;
+    use std::collections::VecDeque;
 
     fn cut() -> CutSignal {
         let token = CancellationToken::new();
@@ -459,6 +460,48 @@ mod tests {
         assert_eq!(ledger.finish("See the log", None), Finished::Complete);
         usage(&mut ledger);
         assert_eq!(ledger.finish("In the end", None), Finished::Complete);
+    }
+
+    #[test]
+    fn a_cut_model_message_gives_the_rest() {
+        let mut ledger = cut_with(&["Wor"]);
+        usage(&mut ledger);
+        assert_eq!(ledger.finish("World", None), rest(3, Some(0)));
+    }
+
+    #[test]
+    fn a_complete_model_message_removes_its_deltas() {
+        let token = CancellationToken::new();
+        let mut ledger = DeltaLedger::new(CutSignal::new(token.clone(), None));
+        ledger.push("hi", 0);
+        usage(&mut ledger);
+        assert_eq!(ledger.finish("hi", None), Finished::Complete);
+        token.cancel();
+        usage(&mut ledger);
+        assert_eq!(ledger.finish("hi", None), rest(0, None));
+    }
+
+    #[test]
+    fn a_model_message_does_not_repeat_the_previous_one() {
+        let mut ledger = DeltaLedger::new(cut());
+        assert_eq!(ledger.finish("hi", Some("a")), rest(0, None));
+        usage(&mut ledger);
+        assert_eq!(ledger.finish("hi", Some("b")), rest(0, None));
+    }
+
+    #[test]
+    fn an_agent_update_counts_for_one_message_only() {
+        let mut ledger = DeltaLedger::new(never());
+        agent_updated(&mut ledger);
+        assert_eq!(ledger.finish("hi", Some("a")), rest(0, None));
+        assert_eq!(ledger.finish("hi", Some("b")), Finished::Complete);
+    }
+
+    /// The text has more reachable offsets than the matching keeps.
+    #[test]
+    fn a_long_message_keeps_the_furthest_offsets() {
+        let mut ledger = cut_with(&["a"; 100]);
+        assert_eq!(ledger.finish(&"a".repeat(100), None), Finished::Complete);
     }
 
     #[test]
@@ -608,40 +651,29 @@ mod tests {
         }
     }
 
-    /// One round: interleaved deltas, and each message after its last delta.
-    /// `ledger_cut` drops some deltas from the end of each text.
-    fn random_round(rng: &mut Lcg, ledger_cut: bool) {
-        const WORDS: [&str; 6] = ["the", "a", "an", ",", "log", "in"];
-        let texts: Vec<String> = (0..2 + rng.below(3))
-            .map(|_| {
-                (0..1 + rng.below(12))
-                    .map(|_| WORDS[rng.below(WORDS.len())])
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .collect();
-        let mut streams: Vec<std::collections::VecDeque<&str>> = texts
-            .iter()
-            .map(|text| {
-                let mut chunks = std::collections::VecDeque::new();
-                let mut start = 0;
-                for (end, _) in text.char_indices().skip(1) {
-                    if rng.below(3) == 0 {
-                        chunks.push_back(&text[start..end]);
-                        start = end;
-                    }
-                }
-                chunks.push_back(&text[start..]);
-                if ledger_cut {
-                    let kept = chunks.len() - rng.below(chunks.len() + 1);
-                    chunks.truncate(kept);
-                }
-                chunks
-            })
-            .collect();
+    /// Split `text` into deltas at random character boundaries.
+    fn random_chunks<'a>(rng: &mut Lcg, text: &'a str) -> VecDeque<&'a str> {
+        let mut chunks = VecDeque::new();
+        let mut start = 0;
+        for (end, _) in text.char_indices().skip(1) {
+            if rng.below(3) == 0 {
+                chunks.push_back(&text[start..end]);
+                start = end;
+            }
+        }
+        chunks.push_back(&text[start..]);
+        chunks
+    }
 
-        let mut ledger = DeltaLedger::new(if ledger_cut { cut() } else { never() });
-        let mut open: Vec<usize> = (0..texts.len()).collect();
+    /// Merge the streams in a random order. `finish` gets the index of each stream at a
+    /// random point after its last delta.
+    fn random_merge(
+        rng: &mut Lcg,
+        ledger: &mut DeltaLedger,
+        mut streams: Vec<VecDeque<&str>>,
+        mut finish: impl FnMut(&mut DeltaLedger, usize),
+    ) {
+        let mut open: Vec<usize> = (0..streams.len()).collect();
         while !open.is_empty() {
             let pick = rng.below(open.len());
             let i = open[pick];
@@ -650,29 +682,82 @@ mod tests {
                 continue;
             }
             open.swap_remove(pick);
-            usage(&mut ledger);
-            let finished = ledger.finish(&texts[i], None);
-            if !ledger_cut {
-                assert_eq!(finished, Finished::Complete, "texts: {texts:?}");
-            } else if let Finished::Rest { from, .. } = finished {
-                assert!(texts[i].is_char_boundary(from), "texts: {texts:?}");
-            }
+            finish(ledger, i);
         }
     }
 
     #[test]
     fn random_streams_with_no_cut_are_complete() {
+        const WORDS: [&str; 6] = ["the", "a", "an", ",", "log", "in"];
         let mut rng = Lcg(1131);
         for _ in 0..2000 {
-            random_round(&mut rng, false);
+            let texts: Vec<String> = (0..2 + rng.below(3))
+                .map(|_| {
+                    (0..1 + rng.below(12))
+                        .map(|_| WORDS[rng.below(WORDS.len())])
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect();
+            let streams = texts
+                .iter()
+                .map(|text| random_chunks(&mut rng, text))
+                .collect();
+            let mut ledger = DeltaLedger::new(never());
+            random_merge(&mut rng, &mut ledger, streams, |ledger, i| {
+                usage(ledger);
+                let finished = ledger.finish(&texts[i], None);
+                assert_eq!(finished, Finished::Complete, "texts: {texts:?}");
+            });
         }
     }
 
+    /// Each stream has its own characters, so a sibling delta cannot match. The result
+    /// of each message is then exact, also after a cut.
     #[test]
-    fn random_streams_with_a_cut_give_a_valid_offset() {
+    fn random_streams_with_a_cut_give_the_exact_rest() {
+        const ALPHABETS: [[char; 3]; 4] = [
+            ['a', 'b', 'ä'],
+            ['c', 'd', 'é'],
+            ['e', 'f', '€'],
+            ['g', 'h', '𝄞'],
+        ];
         let mut rng = Lcg(1131);
         for _ in 0..2000 {
-            random_round(&mut rng, true);
+            let texts: Vec<String> = ALPHABETS[..2 + rng.below(3)]
+                .iter()
+                .map(|alphabet| {
+                    (0..1 + rng.below(30))
+                        .map(|_| alphabet[rng.below(alphabet.len())])
+                        .collect()
+                })
+                .collect();
+            let mut dropped = Vec::new();
+            let mut kept_len = Vec::new();
+            let streams: Vec<_> = texts
+                .iter()
+                .map(|text| {
+                    let mut chunks = random_chunks(&mut rng, text);
+                    let drop = rng.below(chunks.len() + 1);
+                    chunks.truncate(chunks.len() - drop);
+                    dropped.push(drop);
+                    kept_len.push(chunks.iter().map(|chunk| chunk.len()).sum::<usize>());
+                    chunks
+                })
+                .collect();
+            let mut ledger = DeltaLedger::new(cut());
+            random_merge(&mut rng, &mut ledger, streams, |ledger, i| {
+                let finished = ledger.finish(&texts[i], None);
+                if dropped[i] == 0 {
+                    assert_eq!(finished, Finished::Complete, "texts: {texts:?}");
+                } else {
+                    assert!(
+                        matches!(finished, Finished::Rest { from, .. } if from == kept_len[i]),
+                        "{finished:?}, kept {}, texts: {texts:?}",
+                        kept_len[i]
+                    );
+                }
+            });
         }
     }
 }
