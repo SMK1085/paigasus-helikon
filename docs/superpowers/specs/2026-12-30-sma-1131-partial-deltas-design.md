@@ -29,18 +29,29 @@ A call with the deltas `{"q": "ab` and an item with `{"q":"abc"}` keeps the
 arguments `{"q": "ab`. This occurs for a closed span and for a buffered call.
 
 The A2A fault also occurs with no cancel (by code reading): when one agent
-streams and a later agent gives only a `MessageOutput`, that text is lost.
+streams and a later custom agent gives only a `MessageOutput`, that text is lost.
+
+**The live A2A stream ends too early.** `tasks_cancel` fires the token and at once
+sets the state to `canceled`. `subscribe` ends when the state is terminal and no
+event waits. `drive` writes the events of the flush later. So a client of
+`message/stream` usually gets neither these events nor the last status frame.
+Without a correction, the new text reaches only the stored artifact.
 
 ## Goals
 
-- G1. The text of each finished message reaches the client in full.
-- G2. Text that already went out does not come again, except for the limits below.
+- G1. The text of each finished message reaches the client in full. The limits
+  below name the exceptions after a cut.
+- G2. Text that already went out does not come again. The limits below name the
+  exceptions.
 - G3. After its `ToolCallItem`, a call with cut arguments has arguments that
-  parse to the arguments of the item.
-- G4. G1 and G2 also apply with no cancel.
-- G5. A run of one `LlmAgent`, and a sequence of streaming `LlmAgent`s, give the
-  same frames as today.
+  parse to the arguments of the item. "Completion" names the exceptions.
+- G4. With no cancel and no timeout, G1 and G2 are exact for each message of an
+  `LlmAgent`, also inside each workflow agent.
+- G5. A run of one `LlmAgent`, and a sequence of `LlmAgent`s, give the same
+  frames as today when nothing cuts the run.
 - G6. A2A and AG-UI use the same matching code.
+- G7. A live A2A stream gets all frames of a cancelled task, with the last status
+  frame.
 
 ## Non-goals
 
@@ -65,66 +76,103 @@ streams and a later agent gives only a `MessageOutput`, that text is lost.
 
 ## Design
 
+### Was the run cut?
+
+The workflow agents skip deltas only after the token of the agent fired. So
+before that, no delta is missing. The consumer can know this:
+
+- `TokioRunner` fires the caller token before it yields the next event, when the
+  agent token fired for a reason that is not the deadline.
+- Only the deadline leaves the caller token unfired. The consumer takes a start
+  time before it calls `run_streamed`. The runner starts its timer later. So the
+  deadline of the consumer never comes after the deadline of the runner.
+
+`CutSignal` holds the caller token and the optional deadline
+(`RunConfig::timeout`, with `tokio::time::Instant`). `may_be_cut()` is true when
+the token fired or the deadline passed. It can be true too early, and it is never
+true too late for `TokioRunner`. A2A and both AG-UI transports make one for each
+run.
+
 ### `DeltaLedger` (new file `src/delta_ledger.rs`, `a2a` or `ag-ui`)
 
 A crate-private state machine with no I/O. It keeps the text deltas that no
 finished message has claimed, in arrival order. Each delta has a `u32` tag, the
-number of the message that carried it. A2A always uses 0.
+number of the message that carried it. A2A always uses 0. It sees each event of
+the run, and gives an answer for each `MessageOutput`:
 
-- `push(text, tag)`: record a non-empty `TokenDelta`.
-- `usage()`: record that a `ModelUsage` arrived.
-- `finish(text, agent) -> Missing`: match a finished message. The result has the
-  byte offset `from` where the missing part starts, and `tag: Option<u32>`.
+- `Complete`: nothing is missing.
+- `Rest { from, tag }`: the text from byte `from` is missing.
+- `Summary`: a workflow agent repeats finished texts as a JSON object.
+
+**A message comes from a model** when the event directly before it is a
+`ModelUsage`. Core always gives this pair (`loop_state.rs`, `transition`), and the
+branch floor keeps it together. Workflow agents and custom agents do not send
+`ModelUsage` before their own messages.
+
+**Rules, in this order:**
+
+1. The message comes from a model, the run gave a `TokenDelta` with text, and the
+   run is not cut: `Complete`. The text of an `LlmAgent` message is always the
+   join of its deltas (`model.rs`, `ModelTurnAccumulator`). The ledger removes the
+   deltas that match. The second condition is for a runner that yields no deltas.
+2. The message does not come from a model, no `AgentUpdated` came since the
+   previous message with text, and both name an agent, with different names:
+   - Its text is equal to the previous message with text: `Complete`. This is a
+     `GraphAgent` with one sink.
+   - Its text is a JSON object with at least one key, each value is a string, and
+     each value is empty or the text of a finished message: `Summary`.
+3. Else the result of the matching below.
 
 **Matching.** The deltas of a response, joined, are a prefix of its message. The
 ledger holds them as a subsequence, because other branches can come between. So
-`finish` finds the subsequence of deltas whose joined text is the longest prefix
-of the message.
+the ledger finds the subsequence of deltas whose joined text is the longest
+prefix of the message.
 
-- It walks the deltas once and keeps the reachable offsets. A delta that matches
-  at a reachable offset makes a new one. When two deltas reach the same offset,
-  the later delta wins. This leaves the earlier delta for the sibling, which
-  still needs it before its next deltas.
+- It walks the deltas once and keeps the reachable offsets. For each delta it
+  reads the offsets of the step before, so one delta cannot match two times.
+- When two deltas reach the same offset, the later delta wins. Each path is
+  immutable: a later delta makes a new path node and does not change an old one.
 - A greedy walk is not sufficient. A sibling delta `" a"` can fit where the own
   delta `" an"` must fit.
-- It keeps at most 64 reachable offsets, the furthest ones. So the cost is linear
-  in the number of deltas.
-
-**Result.**
+- It keeps offset 0 and at most the 64 furthest offsets. So the cost is linear in
+  the number of deltas.
 
 | Match | Result | Deltas |
 | --- | --- | --- |
-| Full | nothing is missing | the matched deltas are removed |
-| Partial | the rest is missing | they stay |
-| None | the full text is missing | they stay |
+| Full | `Complete` | the matched deltas are removed |
+| Partial | `Rest` from the end of the match | the matched deltas stay, marked |
+| None | `Rest` from 0 | they stay |
 
-The matched deltas of a partial match stay, because they can belong to a sibling
-that only starts with the same words. When they stay, the sibling still gets its
-full match.
+The matched deltas of a partial match can belong to a sibling that only starts
+with the same words, so they stay. A marked delta serves only a full match. So
+the next message of the same branch, which can start with the same word, does not
+lose that word.
 
 `tag` is set only for a partial match where all matched deltas have one tag and
 that message carried no other text. The ledger counts the bytes of each tag for
-this. Text that a consumer appends from an item counts too (`appended(tag, len)`).
-
-**Message of a workflow agent.** `GraphAgent` with one sink ends with a
-`MessageOutput` that repeats the text of the sink. No delta carries it. Core
-yields a `ModelUsage` before each message of a model response, and workflow
-agents do not. So `finish` gives "nothing is missing" when all of these are true:
-
-- no `ModelUsage` came after the previous message,
-- the text is equal to the text of the previous message,
-- both messages name an agent, and the names are different.
-
-AG-UI sends this text twice today, so this also corrects AG-UI. A `ParallelAgent`
-and a `GraphAgent` with more sinks end with a JSON object of all outputs. That
-text did not go out before, so it goes out. See "Behaviour changes".
+this. Text that a consumer appends from an item counts too.
 
 ### A2A
 
 `drive` replaces `streamed_text` with a ledger. A `TokenDelta` goes out as today.
-A `MessageOutput` that is not provider data only gives its missing part as one
-`artifact-update` frame, and `drive` appends the same part to the stored
-artifact. The artifact and the joined frames stay equal.
+For a `MessageOutput` that is not provider data only:
+
+- `Rest`: the missing part goes out as one `artifact-update` frame, and `drive`
+  appends it to the stored artifact. The artifact and the joined frames stay
+  equal.
+- `Summary`: nothing goes out if the run gave a `TokenDelta` with text. Else the
+  full text goes out. Both are the behaviour of today.
+- `Complete`: nothing goes out.
+
+**End of the live stream.** The `TaskStore` trait says that a subscription ends at
+a terminal state, and hosts implement it. So the trait does not change. The
+`CancelRegistry` entry of a task gets a "driver ended" signal, which `remove`
+fires. Today `cancel` removes the entry. It must keep the signal until `remove`,
+because a client can call `tasks/resubscribe` between the two. `sse_for_task` takes this signal before it subscribes. When the
+subscription ends with no frame that has `final: true`, and the task has a live
+driver, it waits for the signal, at most 10 seconds. Then it subscribes again
+from the next sequence number and passes the rest on. `tasks/cancel` itself
+answers at once, as today.
 
 ### AG-UI text
 
@@ -132,40 +180,59 @@ artifact. The artifact and the joined frames stay equal.
 the text message. At a `MessageOutput` the mapper closes the open call, as today,
 and then:
 
-- Nothing missing, or no text: close the open text pair, as today.
-- Something missing with a `tag`: continue that message. If it is still open,
-  append to it. Else close the open pair and send `TEXT_MESSAGE_START` with the
+- `Complete`, or no text: close the open text pair, as today.
+- `Summary`: a new message with the full text, as today.
+- `Rest` with a `tag`: continue that message. If it is still open, append to it.
+  Else close the open pair and send `TEXT_MESSAGE_START` with the
   same id. Then send the content and `TEXT_MESSAGE_END`.
-- Something missing with no `tag`: a new message with the missing part.
+- `Rest` with no `tag`: a new message with the missing part.
+
+A continued message becomes the parent of the next calls. A new message from an
+item does not, as today.
 
 AG-UI 1.0 permits this: "a producer MAY reopen the same `messageId` with a new
 `TEXT_MESSAGE_START`, and the message continues, its further content appending to
 what was already there" (`/spec/1.0/events/text-messages`). `@ag-ui/client`
-1.0.9 appends too. The role of all these messages is the same.
+1.0.9 appends too: its code finds the message by id and keeps the content. The
+role of all these messages is the same.
 
 `TurnStarted` does not reset the ledger. Under `ParallelAgent`, a turn of a
 sibling can start between the deltas and the message.
 
 ### AG-UI tool calls
 
-The call id identifies the call, so no matching is necessary. The mapper records
-the argument text that went out for each AG-UI id until the item arrives. At a
-`ToolCallItem` it knows the text `sent`, which includes a buffered part.
+The call id connects the deltas to the item. The mapper records the argument text
+that went out for each AG-UI id until the item arrives. The completion below
+applies only when all of these are true. In all other cases the frames are the
+frames of today.
 
-- The call has no span yet, and its buffered text is cut: send the span with the
-  arguments of the item.
+- `may_be_cut()` is true.
+- The name of the item is the recorded name of the occurrence.
+- No other occurrence of the same provider id was replaced before its item came.
+  Two branches can use the same provider id, and the item then can belong to the
+  other call.
+
+At a `ToolCallItem`, `sent` is the text that went out, plus the buffered text:
+
+- No span yet, and the buffered text is cut: send the span with the arguments of
+  the item.
 - The span is open: append the completion, then close it.
-- The span is closed: if a completion exists, close the other open call, send
-  `TOOL_CALL_START` with the same id, name and parent, then the completion and
-  `TOOL_CALL_END`. The specification permits it: "A closed call [...] MAY be
-  reopened by a new `TOOL_CALL_START` with the same `toolCallId`, and further
-  arguments append". The name is the name of the first START.
-- In all other cases, as today.
+- The span is closed: close the other open call, send `TOOL_CALL_START` with the
+  same id, name and parent, then the buffered text (if any), the completion and
+  `TOOL_CALL_END`. With no buffered text and no completion, send nothing.
+
+The specification permits the second START: "A closed call [...] MAY be reopened
+by a new `TOOL_CALL_START` with the same `toolCallId`, and further arguments
+append" (`/spec/1.0/events/tool-calls`). In `@ag-ui/client` 1.0.9, a START for a
+call that already started in this run keeps the entry and its arguments, and the
+next ARGS append (read in `dist/index.mjs`). It makes no second entry.
 
 **Completion** (new file `src/agui/json_tail.rs`):
 `json_tail(sent: &str, args: &Value) -> Option<String>` gives the text that makes
 `sent` a JSON text equal to `args`.
 
+- `args` is not an object or an array: `None`. `1` can be a cut `12`, and a model
+  gives an object.
 - `sent` is blank: the compact JSON of `args`. For `{}` it gives `None`, so the
   frames of a call with no arguments do not change.
 - `sent` parses as JSON: `None`. It is complete, also when it differs from
@@ -175,28 +242,38 @@ the argument text that went out for each AG-UI id until the item arrives. At a
   Then it adds the missing array items and object keys, and closes each level.
 - At the end it parses `sent` plus the tail and compares with `args`. If they
   differ, or if the walk finds a contradiction, the result is `None`. The mapper
-  then behaves as today and writes a debug log with no argument text.
+  then behaves as today and writes a debug log with no argument text. Known
+  cases: a duplicate key, and a number that is cut in a form that differs from the
+  compact form, for example `1e` for `1000.0`.
 
 ### Limits to document in the rustdoc
 
-- Matching uses text only. If a sibling streamed the same first words and the
-  own deltas did not come out, these words count as sent.
-- Text that an agent changes after streaming does not match. The client then gets
-  the full message after the deltas. A repeat is better than a loss.
+- After a cut, matching uses text only. If a sibling delta is equal to the next
+  words of a message whose own delta did not come out, these words count as sent.
+  Example: `d_B(See) d_B( in) d_C( the)`, then the message `See in the log` gives
+  only ` log`.
+- After a cut, two branches that streamed equal deltas in a mixed order can get a
+  part of a text again.
+- A custom agent that sends no `ModelUsage` and changes its text after streaming
+  gets the full message after the deltas. A repeat is better than a loss.
+- Two custom branches of a `ParallelAgent` that send equal texts with no
+  `ModelUsage`, one directly after the other: the second text does not go out.
 - Deltas that no message claims stay in memory until the run ends.
 
 ## Behaviour changes to document
 
-- A cancelled or timed-out A2A task has the full text of each finished message.
-- A2A: a `MessageOutput` that no delta carried now goes out after other text was
-  streamed. This includes the final JSON object of a streaming `ParallelAgent`,
-  and of a `GraphAgent` with more than one sink. AG-UI, and A2A with a provider
-  that does not stream, already send it.
+- A cancelled or timed-out A2A task has the text of each finished message.
+- After `tasks/cancel`, the live A2A stream ends after the last status frame.
+- A2A: a message of a custom agent that streams nothing now goes out after other
+  text was streamed.
 - AG-UI: a message id or a tool call id can start again after its end, and the
   content then appends. A client must not treat the second START as a new item.
 - AG-UI: the text of a one-sink `GraphAgent` comes once.
+- No change: the JSON object of a `ParallelAgent`, or of a `GraphAgent` with more
+  sinks, goes to an AG-UI client, and not into the A2A artifact of a streamed run.
 
-Documents: the module docs of `map.rs` and `rpc.rs`; the README of the crate and
+Documents: the module docs of `map.rs` (also the rule "one call id maps to exactly
+one span") and `rpc.rs`; the README of the crate and
 `docs/book/src/concepts/runtimes.md` (A2A and AG-UI sections); the
 `[Unreleased]` section of the crate CHANGELOG. In
 `crates/paigasus-helikon-core/CHANGELOG.md`, the SMA-1017 notes name the two
@@ -212,25 +289,58 @@ describe a released version.
 
 Write each behaviour test first and see it fail.
 
-1. **Ledger unit tests.** The four rows of the table; the `" a"`/`" an"` case;
-   three branches; equal texts of two branches; a partial match that leaves the
-   deltas for a sibling; multi-byte text; the 64 limit; the workflow message
-   rule and each of its three conditions; the `tag` rule.
-2. **`json_tail` unit tests.** For a set of values (nested objects, arrays,
+1. **Ledger unit tests.** The rows of the table with a cut; the `" a"`/`" an"`
+   case; one delta `a` for the text `aa` gives `from` = 1; three branches; a
+   partial match that leaves the deltas for a sibling; a marked delta that does
+   not serve a second partial match (`d(The)`, `The account…`, `The balance…`); a
+   JSON object after a cut with a marked `{"`; multi-byte text; 70 sibling deltas
+   before an own delta that needs offset 0; each condition of rules 1 and 2; the
+   `tag` rule. The first limit is a test with its present result.
+2. **Randomized test of G4** with a fixed seed and no new dependency: 2 to 4
+   texts from a small vocabulary, random chunks, random interleaving and finish
+   order, no cut. Each message is `Complete`. With a cut, the same input never
+   panics, and `from` is a character boundary.
+3. **`CutSignal` tests** in paused time: a cancel, a deadline, neither.
+4. **`json_tail` unit tests.** For a set of objects and arrays (nested values,
    escapes, surrogate pairs, negative and decimal numbers, `null`, `true`), in
    compact, spaced and reversed key order: cut the text at each character
    boundary and check that `sent + tail` parses to the value. Also a
-   contradiction, a blank text and a complete text.
-3. **Mapper tests.** Each table row; a message that is reopened, still open, or
-   mixed; a cut call with an open, closed and buffered span; an alias id. The
-   existing helpers check that spans do not overlap.
-4. **A2A tests.** Partial deltas then the item: the frames and the stored
-   artifact are equal and complete. A streaming agent, then a non-streaming one.
-5. **Runs with real workflow agents**, each with `ParallelAgent` and with
-   `GraphAgent`, through `TokioRunner`, for A2A and for the mapper. Branch A
-   holds the floor in a tool that waits. Branch B gives a part of its deltas
-   before that, and then finishes a message and a tool round. Signals fix the
-   order. One form cancels, one form times out in paused time. Also the normal
-   end of a one-sink `GraphAgent` (the text comes once) and of a `ParallelAgent`.
-6. **G5.** The existing tests of the crate stay green with no change to their
+   contradiction, a duplicate key, a cut exponent, a blank text, a complete text
+   and a scalar.
+5. **Mapper tests.** Each table row; a message that is reopened, still open, or
+   mixed; a cut call with an open, closed and buffered span, and closed with a
+   buffered part; an alias id; one provider id in two branches (no completion);
+   two custom agents with equal text in a sequence (both come out). The existing
+   helpers check that spans do not overlap.
+6. **A2A tests.** Partial deltas, then the item: the frames and the stored
+   artifact are equal and complete. A streaming agent, then a custom one. HTTP
+   `tasks/cancel` with an open `message/stream` body on a multi-thread runtime,
+   with a store that delays `append_event`: the body holds the repaired text and
+   the last status frame. The same for a `tasks/resubscribe` between the cancel
+   and the end of the driver.
+7. **Runs with real workflow agents**, each with `ParallelAgent` and with
+   `GraphAgent`, through `TokioRunner`, for A2A and for the mapper. Branch A holds
+   the floor in a tool that waits. Branch B gives a part of its deltas before
+   that. Then it finishes a message, a tool round and an answer that starts with
+   the same word. Signals fix the order. One form cancels, one form times out in
+   paused time. Also the normal end of a one-sink `GraphAgent` and of a
+   `ParallelAgent`, with the exact A2A artifact.
+8. **G5.** The existing tests of the crate stay green with no change to their
    assertions. If one asserts a fault from this document, the plan names it.
+
+## Challenge record
+
+A review by a second agent gave "needs rework", with two blockers. Both were
+correct.
+
+- Folded in: the exact rule for a run with no cut, the marked deltas, the
+  `AgentUpdated` condition, no JSON summary in the A2A artifact, the end of the
+  live A2A stream, the closed span with a buffered part, one provider id in two
+  branches, the exact limits, the scalar and offset-0 cases, the parent of a call
+  and the stronger tests.
+- Done in a different way: the review proposed a wrapper agent that stores the run
+  token. The start time of the consumer gives the same knowledge with less code.
+- Not folded in: an exchange of claimed deltas between messages. After the exact
+  rule, it helps only after a cut, and there a repeat of some words is accepted.
+- No longer necessary: a change of `parallel_tool_calls_do_not_overlap`. The
+  completion applies only after a cut.
