@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The drain after a cancel or a timeout still takes at most 4096 events, but the new branch markers of `ParallelAgent` and `GraphAgent` do not reduce this number. A marker counts only if the event directly before it was also a marker.
+
 ## [0.4.14](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-tokio-v0.4.13...paigasus-helikon-runtime-tokio-v0.4.14) - 2026-12-29
 
 ### Other

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- All transports give the new event `branch_changed` of a `ParallelAgent` or a `GraphAgent` to the client. The SSE event name is `branch_changed`. If the event log of a run removed a marker, a reader with a gap first gets a marker with the path of the next event.
+
+### Upgrade notes
+
+- A Rust client that parses the events with an earlier version of `paigasus-helikon-core` fails on `branch_changed`. Update the client before the server. A JSON client must ignore a type that it does not know.
+- A marker counts as an event in the log of a run. So a long run with parallel branches keeps fewer other events.
+
 ## [0.5.14](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-actix-v0.5.13...paigasus-helikon-runtime-actix-v0.5.14) - 2026-12-29
 
 ### Added

@@ -7,19 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `ParallelAgent` and `GraphAgent` now send the event `AgentEvent::BranchChanged { path }`. It names the branch or the node that sends the events after it. The new type `BranchTracker` gives the path of each event. A run without these two agents has no such event.
+
 ### Fixed
 
 - On a cancel or a timeout of a `ParallelAgent`, queued deltas no longer take the place of finished tool rounds. Before, a run with many queued deltas could lose these rounds. It could also store "tool call did not complete" for a call that did complete.
 
 ### Upgrade notes
 
+- The new event is `{"type":"branch_changed","path":["research","web"]}` on the wire. A Rust client with an earlier version of this crate cannot parse it. Update the client before the server. A JSON client must ignore a type that it does not know.
+- Code that counts the events of a `ParallelAgent` or a `GraphAgent`, or compares the full sequence, now sees the markers. `RunResult.events` also has them. A stored session does not.
+- A custom agent that merges a `ParallelAgent` or a `GraphAgent` with other agents must add its own path element to the markers. Without that, the events of the other agents get the path of an inner branch. The rustdoc of `AgentEvent::BranchChanged` has the contract and an example. A custom agent that merges only plain agents needs no change.
+- The markers make the branch keys and the node names visible to each client that gets the events.
 - After each cancel or timeout, `ParallelAgent` yields no `TokenDelta`, `ReasoningDelta` or `ToolCallDelta`. This also applies to a small queue and to the branch that holds the floor.
 - A consumer that needs the full content must take the text from `MessageOutput` and the arguments from `ToolCallItem`. If a response did not finish, a live consumer loses its text that did not come out before the cancel.
 - In a version of `paigasus-helikon-runtime-agentcore` without the SMA-1131 correction, the artifact of a cancelled or timed-out A2A task can miss the text of waiting branches.
 - An AG-UI client of such a version can get a partial, repeated or missing message, or partial tool arguments.
 - An AG-UI client can miss reasoning text after a cancel or a timeout. This applies to all versions, also with the SMA-1131 correction.
 - The missing deltas do not affect the stored session, because it holds no deltas.
-- `TokioRunner` can still lose events when a flush holds more than 4096 events that are not deltas.
+- `TokioRunner` can still lose events when a flush holds more than 4096 events that are not deltas. The branch markers do not reduce this number.
 
 ## [0.9.14](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.13...paigasus-helikon-core-v0.9.14) - 2026-12-29
 

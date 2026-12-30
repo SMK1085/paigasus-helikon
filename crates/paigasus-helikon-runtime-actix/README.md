@@ -87,6 +87,8 @@ See the [`actix_embed`](https://github.com/SMK1085/paigasus-helikon/blob/main/cr
 
 On a start error — or any run that ends without a terminal event — the streaming transports (SSE and WebSocket) emit a final synthetic `run_failed` event before closing, so a streaming client always sees a terminal frame. One-shot runs instead return `500` on a start error, or `200` with a partial result when a started run ends without a terminal event.
 
+**Parallel branches.** A `branch_changed` event names the branch of a `ParallelAgent` or the node of a `GraphAgent` that sends the events after it: `{"type":"branch_changed","path":["research"]}`. `BranchTracker` of `paigasus-helikon-core` gives the path of each event. Use a new tracker for each run. A run keeps its last 10 000 events, and a marker counts as an event. If a marker was removed, a subscriber with a gap first gets a marker with the path of the next event.
+
 ## Differences from `paigasus-helikon-runtime-axum`
 
 This crate is a port, not a reimplementation — the wire format, DTOs, and behavior are identical, guarded by a shared conformance suite that runs both servers side by side. Only these deltas are forced by the actix-web framework itself:

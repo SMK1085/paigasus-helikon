@@ -86,6 +86,7 @@ A structured-output finalizing turn goes to the repair turn instead, if its tool
 `AgentEvent` is a single, serializable enum spanning lifecycle, raw deltas, post-aggregation semantic items, transitions, control signals, and terminal outcomes. The variants:
 
 - Lifecycle: `RunStarted { agent }`, `TurnStarted { turn }`.
+- Source: `BranchChanged { path }`. It names the branch of a `ParallelAgent` or the node of a `GraphAgent` that sends the events after it. A run without these agents has no such event. See [Events of parallel branches](#events-of-parallel-branches).
 - Usage: `ModelUsage { usage }`. The loop emits it once for each model response. It comes after the raw deltas of that response and before its semantic items (`MessageOutput`, `ToolCallItem`, ...) and its terminal event. `usage` is the usage of that one call. The AG-UI endpoints send no frame for it.
 - Raw deltas (for low-latency UIs): `TokenDelta { text }`, `ReasoningDelta { text }`, `ToolCallDelta { call_id, name, args_delta }`.
   A provider whose wire format splits a tool name across several deltas buffers
@@ -153,6 +154,34 @@ while let Some(event) = stream.next().await {
 ```
 
 You can drain the stream yourself and still build a `RunResult` later, or mix the two — `RunResultStreaming::collect` is just one consumer of the same `AgentEvent` stream.
+
+### Events of parallel branches
+
+A `ParallelAgent` and a `GraphAgent` run branches at the same time, so the deltas of two branches can alternate in the stream. The marker `BranchChanged { path }` names the source of all events after it, until the next marker. A path element is the branch key or the node name, for example `["research", "web"]` for a parallel agent in a branch. The empty path is the run itself. On the wire, the marker is `{"type":"branch_changed","path":["research","web"]}`.
+
+`BranchTracker` folds the markers into the path of each event. This example prints each delta with its branch:
+
+```rust
+use futures_util::StreamExt;
+use paigasus_helikon::core::{AgentEvent, BranchTracker};
+
+let mut stream = agent.run(ctx, input).await?;
+let mut branch = BranchTracker::new();
+while let Some(event) = stream.next().await {
+    if branch.observe(&event) {
+        continue; // a marker, and not an event of a branch
+    }
+    if let AgentEvent::TokenDelta { text } = event {
+        println!("[{}] {text}", branch.path().join("/"));
+    }
+}
+```
+
+- Use a new `BranchTracker` for each run, because a cancelled run can end at the path of a branch. This applies also to a WebSocket that carries many runs.
+- An event at a path means that all branches below that path ended. The same branch can start again later, for example in a `LoopAgent`.
+- The branch keys and the node names are visible to each client that gets the events.
+- A custom agent that merges a `ParallelAgent` or a `GraphAgent` with other agents must add its own path element to the markers. The rustdoc of `AgentEvent::BranchChanged` has the full contract and an example.
+- A Rust client with an earlier version of the crate cannot parse a `branch_changed` event. Update the client before the server.
 
 ## Tuning the loop
 

@@ -102,6 +102,13 @@
 //! *this* container cannot be cancelled from here, and `tasks/cancel` answers `-32002`
 //! rather than pretending otherwise.
 //!
+//! **Parallel branches.** The artifact `agent_response` has the answer of the run. Each
+//! branch of a `ParallelAgent` and each node of a `GraphAgent` has its own artifact, for
+//! example `agent_response/research`. The first frame of an artifact in a run has
+//! `append: false`, and the others have `append: true`. A second run of a task replaces
+//! the artifacts with the same id. An id is unique only in its task, so a [`TaskStore`]
+//! must not use it as a key over all tasks.
+//!
 //! A client disconnect does **not** cancel an A2A task — the opposite of
 //! `/invocations`' behaviour, and deliberately so: resubscription exists precisely to
 //! survive a dropped stream. Only `tasks/cancel` produces `canceled`.
