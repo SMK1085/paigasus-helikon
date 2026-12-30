@@ -94,8 +94,9 @@ SMA-859 (2026-12-28) captured `parallel_tool_calls.raw` in the same way.
 ## Before you commit a capture
 
 1. Search the body and every header file for account data. No hit is allowed,
-   with one exception. In a binary capture, a hit in a frame checksum is allowed
-   if a search of the decoded payloads has no hit.
+   with one exception. In a binary capture, a hit in the binary length or
+   checksum fields of a frame is allowed. A search of the decoded headers and
+   payloads must then have no hit.
    The `-l` option prints only the names of the files with a hit, never the
    matching text, so no account data goes into the terminal:
 
@@ -105,6 +106,26 @@ SMA-859 (2026-12-28) captured `parallel_tool_calls.raw` in the same way.
 
    Open each named file in a private editor to find the hit. Do not print it
    in a shared terminal or an agent session.
+
+   For binary Bedrock captures only, also search the decoded headers and
+   payloads of each frame. This command prints no matched text:
+
+   ```bash
+   python3 -I - <files> <<'EOF'
+   import re, struct, sys
+   pat = re.compile(rb"arn:|[0-9]{12}|@|AKIA|ASIA|x-amzn-requestid", re.I)
+   for path in sys.argv[1:]:
+       raw, at, n = open(path, "rb").read(), 0, 0
+       while at < len(raw):
+           total, head = struct.unpack(">II", raw[at:at + 8])
+           if pat.search(raw[at + 12:at + total - 4]):
+               print(f"{path}: frame {n}: hit in the headers or the payload")
+           at, n = at + total, n + 1
+       print(f"{path}: {n} frames read")
+   EOF
+   ```
+
+   Each file must show its frame count and no "hit" line.
 
 2. Never paste a 403 body or a header dump into the repo, into Linear or into
    a transcript.
@@ -186,7 +207,8 @@ of each.
   script, on `eu.anthropic.claude-haiku-5-5`. The record is in
   [the probe folder](../superpowers/probes/2026-12-30-sma-858-reasoning-captures/).
   - `thinking.type: enabled` gave HTTP 400.
-  - Adaptive thinking with a simple prompt gave no reasoning (2 of 2).
+  - Adaptive thinking with `display: summarized`, no effort and a simple prompt
+    gave no reasoning (2 of 2).
   - Adaptive thinking with `display: summarized`, effort `max` and a puzzle
     prompt gave reasoning (2 of 2).
   - The effort and the prompt changed together. No run separates them.
