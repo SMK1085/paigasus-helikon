@@ -112,12 +112,16 @@ SMA-859 (2026-12-28) captured `parallel_tool_calls.raw` in the same way.
 
    ```bash
    python3 -I - <files> <<'EOF'
-   import re, struct, sys
+   import re, struct, sys, zlib
    pat = re.compile(rb"arn:|[0-9]{12}|@|AKIA|ASIA|x-amzn-requestid", re.I)
    for path in sys.argv[1:]:
        raw, at, n = open(path, "rb").read(), 0, 0
        while at < len(raw):
-           total, head = struct.unpack(">II", raw[at:at + 8])
+           if len(raw) - at < 16:
+               sys.exit(f"{path}: frame {n}: not a complete eventstream frame")
+           total, head, crc = struct.unpack(">III", raw[at:at + 12])
+           if zlib.crc32(raw[at:at + 8]) != crc or total < 16 or at + total > len(raw):
+               sys.exit(f"{path}: frame {n}: not a complete eventstream frame")
            if pat.search(raw[at + 12:at + total - 4]):
                print(f"{path}: frame {n}: hit in the headers or the payload")
            at, n = at + total, n + 1
@@ -125,7 +129,9 @@ SMA-859 (2026-12-28) captured `parallel_tool_calls.raw` in the same way.
    EOF
    ```
 
-   Each file must show its frame count and no "hit" line.
+   Each file must show a count of one or more frames, and no "hit" line. The
+   command stops at a file that is not a complete eventstream. Such a file is
+   not a capture, and the exception does not apply to it.
 
 2. Never paste a 403 body or a header dump into the repo, into Linear or into
    a transcript.
