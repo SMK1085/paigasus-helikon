@@ -1,0 +1,43 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "4dee1b34b8ac",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-459-runtime-temporal-live-event-streaming-from",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "crates/paigasus-helikon-runtime-temporal/CHANGELOG.md",
+    "crates/paigasus-helikon-runtime-temporal/README.md",
+    "crates/paigasus-helikon/CHANGELOG.md",
+    "docs/book/src/concepts/runtimes.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/4d/ee1b34b8ac/0/metadata.json",
+      "transcript": "/4d/ee1b34b8ac/0/full.jsonl",
+      "compact_transcript": "/4d/ee1b34b8ac/0/transcript.jsonl",
+      "content_hash": "/4d/ee1b34b8ac/0/content_hash.txt",
+      "prompt": "/4d/ee1b34b8ac/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 19597,
+    "cache_read_tokens": 1572628,
+    "output_tokens": 6510,
+    "api_call_count": 8
+  },
+  "redaction": {
+    "replacements": 121,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 121,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
