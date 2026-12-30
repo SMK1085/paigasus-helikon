@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** a `timeout` around the `run_streamed` call no longer limits the run. Use `RunConfig::timeout`.
 - By default, each `run_streamed` call now sends queries to the Temporal server during the run. The first query goes after 250 ms. The interval doubles while no new events arrive, up to 2 s. New events set it back to 250 ms, and a full page causes the next query at once. `TemporalRunnerConfig::with_live_poll_interval` with longer intervals reduces the queries. `TemporalRunnerConfig::without_live_events` stops them.
 - `TemporalRunnerConfig::without_live_events()` restores the earlier behavior.
-- Upgrade the workers to get live events. With a worker of an earlier version, the events arrive at the end of the run.
+- Upgrade the workers to get live events. With a worker of an earlier version, the events arrive at the end of the run. While workers of different versions run together, a stream can have a gap or a duplicate if the workers record different events. The session still agrees with the workflow outcome. Use `TemporalRunnerConfig::without_live_events` during the upgrade if you need the buffered stream.
 
 ## [0.8.14](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-temporal-v0.8.13...paigasus-helikon-runtime-temporal-v0.8.14) - 2026-12-29
 

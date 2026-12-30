@@ -107,6 +107,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 - A timeout around the `run_streamed` call does not limit the run. Use `RunConfig::timeout`.
 - The runner polls the workflow with a query. `TemporalRunnerConfig::with_live_poll_interval` sets the interval (250 ms to 2 s by default).
 - `TemporalRunnerConfig::without_live_events` gives the buffered stream. You also get a buffered stream if the worker has an earlier version of this crate.
+- While workers of different versions run together, a stream can have a gap or a duplicate if the workers record different events. The session still agrees with the workflow outcome. Use `TemporalRunnerConfig::without_live_events` during the upgrade if you need the buffered stream.
 
 See the [crate docs](https://docs.rs/paigasus-helikon-runtime-temporal) (§ "Live Events") for the full contract.
 

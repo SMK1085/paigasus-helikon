@@ -26,7 +26,7 @@ The client-side `TemporalRunner::run()` starts an internal agent-loop workflow o
 
 A dropped stream does not stop the run. The runner still tries to write the session, if your process stays alive. It logs a failed write and does not return the error. To stop the run, cancel the token of the `RunContext`. If the server permanently refuses the cancel request, the run continues, and the runner logs a warning. To limit its time, set `RunConfig::timeout`, because a timeout around the `run_streamed` call does not limit the run.
 
-The runner polls the workflow with a query, and a worker must answer each poll. `TemporalRunnerConfig::with_live_poll_interval` sets the interval. `TemporalRunnerConfig::without_live_events` gives the buffered stream, which arrives after the run. A worker with an earlier version of the crate also gives a buffered stream. See the [crate docs](https://docs.rs/paigasus-helikon-runtime-temporal) (§ "Live Events").
+The runner polls the workflow with a query, and a worker must answer each poll. `TemporalRunnerConfig::with_live_poll_interval` sets the interval. `TemporalRunnerConfig::without_live_events` gives the buffered stream, which arrives after the run. A worker with an earlier version of the crate also gives a buffered stream. While workers of different versions run together, a stream can have a gap or a duplicate if the workers record different events. The session still agrees with the workflow outcome. Use `without_live_events` during the upgrade if you need the buffered stream. See the [crate docs](https://docs.rs/paigasus-helikon-runtime-temporal) (§ "Live Events").
 
 ### v0 constraint set (rejected at registration, fail-fast)
 
