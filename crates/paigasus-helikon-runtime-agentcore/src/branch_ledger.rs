@@ -8,37 +8,44 @@
 //! The rules do not read if the run was cut, so a consumer that maps the events late
 //! gives the same output.
 //!
+//! A text that the deltas do not explain goes out in full. So a text can come again, but
+//! it does not stay missing. The limits name the exceptions.
+//!
 //! # Limits
 //!
-//! - A custom agent that merges streams and sends no markers has one path. After a cut,
-//!   the rest of a message can then be missing or come again.
-//! - Such an agent can also put an `AgentUpdated` of one stream between a `ModelUsage`
-//!   and the message of another. The text of that message can then come again, also in a
-//!   normal run.
-//! - A custom agent can change the text that it streamed. If the message starts with the
-//!   first delta, the changed part does not go out. Else the full message comes after the
-//!   deltas.
-//! - After a model response with no message, a changed text can stay missing if the
-//!   deltas hold all its characters in the same order. An example is the text `No.` after
-//!   the delta `Not now.`.
-//! - A custom agent can leave deltas that no message claims. A wrapper agent can then
-//!   forward a `ModelUsage` and send a message with no deltas. That message can stay
-//!   missing.
-//! - A wrapper agent with no markers can forward a `ModelUsage` and a text that is equal
-//!   to an older text. That text goes out again. The answer of a workflow agent with no
-//!   markers does the same directly after a model response with no message.
+//! All of them are for custom agents.
+//!
+//! - An agent that merges streams and sends no markers has one path. Two of its streams
+//!   can have equal deltas. The match can then take the wrong one, and a text comes again.
+//!   The match also keeps only [`MAX_OFFSETS`] offsets of a long text.
+//! - After a cut, a message of such a merge can come again in full. A delta of a sibling
+//!   can also count as the start of a message.
+//! - An agent can change the text that it streamed. If it sends no `ModelUsage`, and the
+//!   message starts with the first delta, the changed part does not go out. Else the full
+//!   message comes after the deltas. The first delta can also be from a sibling, so the
+//!   end of a message with no deltas can stay missing.
+//! - Deltas that no message claimed stay. A later message with exactly their text does not
+//!   go out again.
+//! - A wrapper agent can forward a `ModelUsage` and a text that is equal to an older text.
+//!   That text goes out again. The answer of a workflow agent with no markers does the
+//!   same directly after a model response with no message.
 //! - A graph with no markers and its sink agent can have the same name. The answer then
 //!   comes two times.
 //! - A wrapper agent of a workflow agent can send an own text that is equal to a finished
 //!   text. It then counts as the answer of a workflow agent.
-//! - Two custom agents of one path can send equal texts with no `ModelUsage`, one
-//!   directly after the other. The second text does not go out.
+//! - Two agents of one path can send equal texts with no `ModelUsage`, one directly after
+//!   the other. The second text does not go out.
 //! - A delta that no message claims stays in memory until its branch ends.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use paigasus_helikon_core::AgentEvent;
 use serde_json::{Map, Value};
+
+/// The number of offsets, after offset 0, that the exact match keeps. The limit makes the
+/// cost linear in the number of deltas.
+const MAX_OFFSETS: usize = 64;
 
 /// The part of a finished message that did not go out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,45 +78,30 @@ struct Message {
     agent_updated: bool,
 }
 
+/// One step of a path through the deltas. A node never changes, so a later delta cannot
+/// change a path that exists.
+struct Node {
+    /// The index of the delta of this step.
+    delta: usize,
+    /// The node before this step.
+    prev: Option<usize>,
+}
+
 /// The text of one branch path.
 #[derive(Default)]
 struct PathState {
-    /// The join of the deltas that no message has claimed.
-    open: String,
-    /// The length of the first delta of `open`. It is 0 if a removal took a part of
-    /// `open`, because the start of `open` is then not the start of a message.
-    first_delta: usize,
-    /// The bytes that [`Self::remove`] removed too many. They belong to messages that
-    /// did not finish.
-    debt: usize,
-    /// True when `open` lost bytes that can belong to a message that did not finish.
-    /// It is false again when `open` starts anew with no debt.
-    removed: bool,
-    /// The deltas that a changed custom message claimed. They can belong to a sibling
-    /// that has no marker.
-    draft: String,
+    /// The deltas that no message has claimed, in arrival order.
+    deltas: Vec<String>,
+    /// The index in `deltas` where the present message starts.
+    mark: usize,
     /// True when the last event was a `ModelUsage`. Core sends it directly before each
-    /// message of a model. It shows if a message can be the answer of a workflow agent.
+    /// message of a model.
     after_usage: bool,
-    /// The model responses that have no message yet. A custom agent that merges streams
-    /// can put events of a sibling between a `ModelUsage` and its message. The count shows
-    /// if a message can be from a model, although it is not directly after a usage. A
-    /// response with only a call stays in the count.
-    waiting: usize,
     /// The previous finished message.
     previous: Option<Message>,
 }
 
 impl PathState {
-    /// Add a delta that is not empty.
-    fn push(&mut self, text: &str) {
-        if self.open.is_empty() {
-            self.first_delta = text.len();
-            self.removed = self.debt > 0;
-        }
-        self.open.push_str(text);
-    }
-
     /// Compare a finished message with the deltas. `None` if they do not explain it.
     fn claim(&mut self, text: &str, agent: Option<&str>) -> Option<Finished> {
         // This comes before each comparison, because an equal delta can be from a
@@ -117,73 +109,50 @@ impl PathState {
         if !self.after_usage && self.repeats_previous(text, agent) {
             return Some(Finished::Complete);
         }
-        // With no earlier removal, `open` holds all characters of a text that streamed. A
-        // text that is not there is from a custom agent, also if a response still waits.
-        let from_model = self.after_usage
-            || (self.waiting > 0 && (self.removed || is_subsequence(text, &self.open)));
-        if !self.open.is_empty() && text.starts_with(self.open.as_str()) {
-            let from = self.open.len();
-            let missing = text.len() - from;
-            self.open.clear();
-            if from_model && missing <= self.debt {
-                // The text went out, but an earlier message took a part of it.
-                self.debt -= missing;
-                return Some(Finished::Complete);
-            }
-            return Some(if missing == 0 {
-                Finished::Complete
-            } else {
-                Finished::Rest { from }
+        let present = self.deltas[self.mark..].concat();
+        if !present.is_empty() && present == text {
+            self.deltas.truncate(self.mark);
+            return Some(Finished::Complete);
+        }
+        // This comes before the prefix, because the present deltas can be those of a
+        // sibling that starts with the same words.
+        if let Some(path) = exact_match(&self.deltas, text) {
+            self.remove(&path);
+            return Some(Finished::Complete);
+        }
+        if present.is_empty() {
+            return None;
+        }
+        if text.starts_with(&present) {
+            self.deltas.truncate(self.mark);
+            return Some(Finished::Rest {
+                from: present.len(),
             });
         }
-        if !from_model && !self.open.is_empty() {
-            let trimmed = text.trim();
-            if !trimmed.is_empty() && self.open.trim() == trimmed {
-                self.open.clear();
-                return Some(Finished::Complete);
-            }
-            // The agent changed the text that it streamed. The rest would come after the
-            // old text, so it stays out.
-            if self.first_delta > 0 && text.starts_with(&self.open[..self.first_delta]) {
-                self.draft = std::mem::take(&mut self.open);
-                return Some(Finished::Complete);
-            }
+        if self.after_usage {
+            return None;
         }
-        if from_model && self.open.len() + self.debt >= text.len() {
-            // If the characters are not there, the deltas belong to a sibling.
-            if self.removed || is_subsequence(text, &self.open) {
-                self.remove(text.len());
-            }
+        let trimmed = text.trim();
+        if !trimmed.is_empty() && present.trim() == trimmed {
+            self.deltas.truncate(self.mark);
             return Some(Finished::Complete);
         }
-        if self.waiting > 0
-            && !self.draft.is_empty()
-            && text.strip_prefix(self.draft.as_str()) == Some(self.open.as_str())
-        {
-            self.draft.clear();
-            self.open.clear();
-            return Some(Finished::Complete);
-        }
-        None
+        // The agent changed the text that it streamed. The rest would come after the old
+        // text, so it stays out. The deltas stay, because a sibling can own them.
+        text.starts_with(&self.deltas[self.mark])
+            .then_some(Finished::Complete)
     }
 
-    /// Remove `len` bytes of `open`, less the debt. The deltas of siblings can be mixed,
-    /// so only the number of bytes is exact. The caller checks that there are sufficient
-    /// bytes.
-    fn remove(&mut self, len: usize) {
-        let from_debt = self.debt.min(len);
-        self.debt -= from_debt;
-        let wanted = len - from_debt;
-        let mut end = wanted;
-        while !self.open.is_char_boundary(end) {
-            end += 1;
-        }
-        self.debt += end - wanted;
-        self.open.drain(..end);
-        if end > 0 {
-            self.first_delta = 0;
-            self.removed = true;
-        }
+    /// Remove the deltas at the indices of `path`.
+    fn remove(&mut self, path: &[usize]) {
+        let claimed: HashSet<usize> = path.iter().copied().collect();
+        let mut index = 0;
+        self.deltas.retain(|_| {
+            let keep = !claimed.contains(&index);
+            index += 1;
+            keep
+        });
+        self.mark = self.deltas.len();
     }
 
     /// True when a `GraphAgent` with one sink repeats the message of the sink, and an
@@ -237,7 +206,8 @@ impl BranchLedger {
             return;
         }
         self.streamed = true;
-        self.paths.entry(path.to_vec()).or_default().push(text);
+        let state = self.paths.entry(path.to_vec()).or_default();
+        state.deltas.push(text.to_owned());
     }
 
     /// Compare a finished message with the deltas of its path. The caller skips messages
@@ -271,12 +241,9 @@ impl BranchLedger {
         let state = self.paths.entry(path.to_vec()).or_default();
         state.after_usage = matches!(event, AgentEvent::ModelUsage { .. });
         match event {
-            AgentEvent::ModelUsage { .. } => state.waiting += 1,
-            AgentEvent::MessageOutput { .. } => state.waiting = state.waiting.saturating_sub(1),
+            AgentEvent::MessageOutput { .. } => state.mark = state.deltas.len(),
             AgentEvent::AgentUpdated { .. } => {
-                state.waiting = 0;
-                // The next agent can stream the same text as the draft of this one.
-                state.draft.clear();
+                state.mark = state.deltas.len();
                 if let Some(previous) = &mut state.previous {
                     previous.agent_updated = true;
                 }
@@ -304,11 +271,46 @@ fn is_summary(finished: &HashSet<String>, text: &str) -> bool {
     })
 }
 
-/// True when `all` holds the characters of `text` in the same order. Other characters
-/// can be between them.
-fn is_subsequence(text: &str, all: &str) -> bool {
-    let mut all = all.chars();
-    text.chars().all(|wanted| all.any(|have| have == wanted))
+/// The indices of deltas that join to exactly `text`. Other deltas can be between them,
+/// because the streams of siblings with no markers are mixed. A greedy walk is not
+/// sufficient, because a delta of a sibling can fit where an own delta must.
+///
+/// Of more than one match, this gives the one that ends first.
+fn exact_match(deltas: &[String], text: &str) -> Option<Vec<usize>> {
+    let mut nodes: Vec<Node> = Vec::new();
+    // Offset to its first node. Offset 0 has none.
+    let mut reach: BTreeMap<usize, Option<usize>> = BTreeMap::from([(0, None)]);
+    for (i, delta) in deltas.iter().enumerate() {
+        // Read all offsets before the first write, so one delta matches once.
+        let steps: Vec<(usize, Option<usize>)> = reach
+            .iter()
+            .filter(|(at, _)| text[**at..].starts_with(delta.as_str()))
+            .map(|(at, node)| (at + delta.len(), *node))
+            .collect();
+        for (to, prev) in steps {
+            if let Entry::Vacant(entry) = reach.entry(to) {
+                nodes.push(Node { delta: i, prev });
+                entry.insert(Some(nodes.len() - 1));
+            }
+        }
+        if let Some(&end) = reach.get(&text.len()) {
+            let mut path = Vec::new();
+            let mut node = end;
+            while let Some(at) = node {
+                path.push(nodes[at].delta);
+                node = nodes[at].prev;
+            }
+            return Some(path);
+        }
+        // Keep offset 0 and the furthest offsets.
+        while reach.len() > MAX_OFFSETS + 1 {
+            let Some(&nearest) = reach.keys().nth(1) else {
+                break;
+            };
+            reach.remove(&nearest);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -420,7 +422,7 @@ mod tests {
             self.0
                 .paths
                 .get(&path(""))
-                .map_or(0, |state| state.open.len() + state.debt)
+                .map_or(0, |state| state.deltas.concat().len())
         }
     }
 
@@ -479,25 +481,24 @@ mod tests {
     }
 
     #[test]
-    fn rule_3_gives_the_text_after_the_deltas() {
+    fn rule_5_gives_the_text_after_the_deltas() {
         let mut run = Run::with(&["Grö", "ße"]);
         assert_eq!(run.um("", "Größe 5", "a"), rest("Größe".len()));
         assert_eq!(run.um("", "Größe 5", "a"), rest(0));
     }
 
     #[test]
-    fn rule_4_a_custom_agent_can_change_its_text() {
+    fn rule_6_a_custom_agent_can_change_its_text() {
         let mut run = Run::with(&["Hello ", "world\n"]);
         assert_eq!(run.m("", "Hello world", "a"), Finished::Complete);
         run.d("", "Total ");
         run.d("", "41");
         assert_eq!(run.m("", "Total 42.", "a"), Finished::Complete);
-        assert_eq!(run.unclaimed(), 0);
         assert_eq!(run.um("", "Hi", "a"), rest(0));
     }
 
     #[test]
-    fn rule_5_a_mixed_stream_is_complete() {
+    fn rule_4_a_mixed_stream_is_complete() {
         let mut run = Run::with(&["Hel", "Wor", "lo", "ld"]);
         assert_eq!(run.um("", "Hello", "a"), Finished::Complete);
         assert_eq!(run.um("", "World", "b"), Finished::Complete);
@@ -505,14 +506,14 @@ mod tests {
     }
 
     #[test]
-    fn rule_6_an_object_of_finished_texts_is_a_summary() {
+    fn rule_7_an_object_of_finished_texts_is_a_summary() {
         let mut run = Run::new();
         assert_eq!(run.um("a", "ok", "a"), rest(0));
         assert_eq!(run.m("b", "{\"a\":\"ok\"}", "par"), Finished::Summary);
     }
 
     #[test]
-    fn rule_7_a_text_with_no_deltas_comes_out() {
+    fn rule_8_a_text_with_no_deltas_comes_out() {
         let mut run = Run::new();
         assert_eq!(run.um("a", "ok", "a"), rest(0));
         assert_eq!(run.m("a", "done", "w"), rest(0));
@@ -583,7 +584,7 @@ mod tests {
     }
 
     #[test]
-    fn surplus_bytes_are_subtracted() {
+    fn mixed_multi_byte_texts_are_complete() {
         let mut run = Run::with(&["€", "é", "a"]);
         for text in ["a", "€", "é"] {
             assert_eq!(run.um("", text, None), Finished::Complete, "{text}");
@@ -599,33 +600,14 @@ mod tests {
         assert_eq!(run.um("a", "leftover", "a"), rest(0));
     }
 
-    // Cases that the rules of the byte count alone do not cover.
-
-    /// The message `€` takes the first `b` and leaves a surplus of one byte. The text
-    /// `bb` starts with the `b` that is left, but all of it went out.
+    /// The text `bb` starts with the delta that the message `€` did not claim, but all of it
+    /// went out.
     #[test]
-    fn a_surplus_byte_is_no_missing_text() {
+    fn a_mixed_text_with_equal_deltas_is_complete() {
         let mut run = Run::with(&["b", "€", "b"]);
         assert_eq!(run.um("", "€", "a"), Finished::Complete);
         assert_eq!(run.um("", "bb", "b"), Finished::Complete);
         assert_eq!(run.unclaimed(), 0);
-    }
-
-    /// The remembered draft must not hide a message of the next agent.
-    #[test]
-    fn a_changed_draft_is_forgotten_after_an_agent_update() {
-        let mut run = Run::with(&["See", " the log"]);
-        assert_eq!(run.m("", "See x", "w"), Finished::Complete);
-        run.updated("");
-        assert_eq!(run.um("", "See the log", "a"), rest(0));
-    }
-
-    /// After a removal, the start of the unclaimed text is no longer a full delta.
-    #[test]
-    fn a_partly_removed_delta_is_no_start_of_a_message() {
-        let mut run = Run::with(&["xxa", "b"]);
-        assert_eq!(run.um("", "xb", "a"), Finished::Complete);
-        assert_eq!(run.m("", "any text", "w"), rest(0));
     }
 
     // Runs of one path. The answers are those of the ledger with no paths.
@@ -793,12 +775,11 @@ mod tests {
         }
     }
 
-    /// The short message of a wrapper agent must not take the deltas of its
-    /// sibling. The end of the short message stays missing.
+    /// The short message of a wrapper agent must not take the deltas of its sibling.
     #[test]
     fn a_wrapper_message_leaves_the_deltas_of_a_sibling() {
         let mut run = Run::with(&["See", " the log"]);
-        assert_eq!(run.um("", "See x", "w"), Finished::Complete);
+        assert_eq!(run.um("", "See x", "w"), rest(0));
         assert_eq!(run.unclaimed(), "See the log".len());
         assert_eq!(run.um("", "See the log", "a"), Finished::Complete);
     }
@@ -812,10 +793,10 @@ mod tests {
         assert_eq!(run.um("", "See the log", "a"), rest(0));
     }
 
-    /// The draft also counts if an event of a sibling comes between the usage and the
+    /// The old deltas also count if an event of a sibling comes between the usage and the
     /// message.
     #[test]
-    fn a_draft_counts_for_a_waiting_response() {
+    fn old_deltas_count_after_a_call() {
         let mut run = Run::with(&["See", " the log"]);
         assert_eq!(run.m("", "See x", "w"), Finished::Complete);
         run.u("");
@@ -897,18 +878,17 @@ mod tests {
         assert_eq!(run.um("", "a in , a , in", None), Finished::Complete);
     }
 
-    /// The documented limit: old deltas that no message claimed hide that the message of
-    /// a wrapper agent has no deltas.
+    /// Old deltas that no message claimed do not hide the message of a wrapper agent.
     #[test]
-    fn old_deltas_hide_a_wrapper_message() {
+    fn old_deltas_do_not_hide_a_wrapper_message() {
         let mut run = Run::with(&["Checking the balance..."]);
         run.updated("");
-        assert_eq!(run.um("", "Safe answer.", "b"), Finished::Complete);
+        assert_eq!(run.um("", "Safe answer.", "b"), rest(0));
 
         let mut run = Run::with(&["A long draft answer"]);
         assert_eq!(run.m("", "Final.", "a"), rest(0));
         run.updated("");
-        assert_eq!(run.um("", "Safe answer.", "b"), Finished::Complete);
+        assert_eq!(run.um("", "Safe answer.", "b"), rest(0));
     }
 
     /// The documented limit: the names do not show that the graph repeats its sink.
@@ -972,12 +952,39 @@ mod tests {
         }
     }
 
-    /// A response with only a call has no message. The rules for a changed text must also
-    /// apply after it.
+    /// The draft of a changed message must not hide or repeat the messages after it.
     #[test]
-    fn a_changed_text_after_a_tool_round_is_no_model_text() {
+    fn a_draft_does_not_change_the_next_messages() {
+        let mut run = Run::with(&["A long ", "draft"]);
+        assert_eq!(run.m("", "Final.", "a"), rest(0));
+        for (deltas, text, agent) in [(["Hel", "lo"], "Hello", "b"), (["Wor", "ld"], "World", "c")]
+        {
+            run.updated("");
+            for delta in deltas {
+                run.d("", delta);
+            }
+            assert_eq!(run.m("", text, agent), Finished::Complete);
+        }
+    }
+
+    #[test]
+    fn a_merge_with_no_usage_is_complete() {
+        let mut run = Run::with(&["Hel", "Wor", "lo"]);
+        assert_eq!(run.m("", "Hello", "a"), Finished::Complete);
+        run.d("", "ld");
+        assert_eq!(run.m("", "World", "b"), Finished::Complete);
+        assert_eq!(run.unclaimed(), 0);
+    }
+
+    /// A response with only a call has no message. The next message can be from a custom
+    /// agent that changed its text.
+    #[test]
+    fn a_changed_text_after_a_tool_round_is_not_lost() {
         for (deltas, text, expected) in [
             (&["A long draft answer"][..], "Final.", rest(0)),
+            (&["{\"answer\":", "\"Paris\"}"][..], "Paris", rest(0)),
+            (&["Not now."][..], "No.", rest(0)),
+            (&["Hello\n\n\n"][..], "Hello", Finished::Complete),
             (&["Total ", "41"][..], "Total 42.", Finished::Complete),
         ] {
             let mut run = Run::new();
@@ -987,7 +994,88 @@ mod tests {
                 run.d("", delta);
             }
             assert_eq!(run.m("", text, "a"), expected, "{text}");
+            run.updated("");
+            assert_eq!(run.um("", "Bye", "b"), rest(0), "after {text}");
         }
+    }
+
+    // The exact match. The first tests are from the ledger with no paths.
+
+    #[test]
+    fn matching_is_not_greedy() {
+        let mut run = Run::with(&[" a", " an", " apple"]);
+        assert_eq!(run.um("", " an apple", None), Finished::Complete);
+    }
+
+    #[test]
+    fn three_branches() {
+        let mut run = Run::with(&["Rent ", "Food ", "Fuel ", "is paid", "is due", "is low"]);
+        for text in ["Rent is paid", "Food is due", "Fuel is low"] {
+            assert_eq!(run.um("", text, None), Finished::Complete, "{text}");
+        }
+    }
+
+    #[test]
+    fn offset_zero_stays_reachable() {
+        let mut run = Run::with(&["-"; 70]);
+        let text = format!("{}x", "-".repeat(70));
+        run.d("", &text);
+        assert_eq!(run.um("", &text, None), Finished::Complete);
+    }
+
+    /// The text has more reachable offsets than the matching keeps.
+    #[test]
+    fn a_long_message_keeps_the_furthest_offsets() {
+        let mut run = Run::with(&["b"]);
+        for _ in 0..100 {
+            run.d("", "a");
+        }
+        assert_eq!(run.um("", &"a".repeat(100), None), Finished::Complete);
+        assert_eq!(run.unclaimed(), 1);
+    }
+
+    /// The present deltas come before an equal older delta.
+    #[test]
+    fn the_present_deltas_come_first() {
+        let mut run = Run::with(&["a", "b"]);
+        run.updated("");
+        run.d("", "a");
+        assert_eq!(run.um("", "a", None), Finished::Complete);
+        assert_eq!(run.um("", "ab", None), Finished::Complete);
+    }
+
+    /// The deltas of a changed message stay, but the next message starts after them.
+    #[test]
+    fn each_message_has_its_own_first_delta() {
+        let mut run = Run::with(&["Total ", "41"]);
+        assert_eq!(run.m("", "Total 42.", "a"), Finished::Complete);
+        run.d("", "Next ");
+        run.d("", "5");
+        assert_eq!(run.m("", "Next 6.", "a"), Finished::Complete);
+    }
+
+    #[test]
+    fn the_match_ends_first() {
+        let mut run = Run::with(&["a", "b", "a"]);
+        assert_eq!(run.um("", "a", None), Finished::Complete);
+        assert_eq!(run.um("", "ba", None), Finished::Complete);
+    }
+
+    /// The documented limit: the match takes the first `ok`, which is from a sibling.
+    #[test]
+    fn an_equal_delta_of_a_sibling_can_give_a_repeat() {
+        let mut run = Run::with(&["ok", " x", "ok"]);
+        assert_eq!(run.um("", "ok", None), Finished::Complete);
+        assert_eq!(run.um("", "ok x", None), rest(0));
+    }
+
+    /// The documented limit: a sibling streams, and a custom agent sends a message with no
+    /// deltas and no usage. The end of that message stays missing.
+    #[test]
+    fn a_first_delta_of_a_sibling_hides_a_custom_message() {
+        let mut run = Run::with(&["The", " cat"]);
+        assert_eq!(run.m("", "The end", "w"), Finished::Complete);
+        assert_eq!(run.um("", "The cat", "a"), Finished::Complete);
     }
 
     /// A linear congruential generator. A fixed seed makes each run the same.
@@ -1027,222 +1115,300 @@ mod tests {
             .join(" ")
     }
 
-    /// Agents with no markers stream at the same time. With no cut, no text is missing
-    /// and none comes again. The multi-byte words leave a surplus at a removal. An empty
-    /// model response can come before each message.
-    #[test]
-    fn random_mixed_streams_with_no_cut_are_complete() {
-        const WORDS: [&str; 8] = ["the", "a", "an", ",", "log", "in", "€", "é"];
-        let mut rng = Lcg(1131);
-        for _ in 0..20_000 {
-            let texts: Vec<String> = (0..2 + rng.below(3))
-                .map(|_| random_text(&mut rng, &WORDS, 12))
-                .collect();
-            let mut streams: Vec<_> = texts
-                .iter()
-                .map(|text| random_chunks(&mut rng, text))
-                .collect();
-            let mut run = Run::new();
-            let mut live: Vec<usize> = (0..streams.len()).collect();
-            while !live.is_empty() {
-                let pick = rng.below(live.len());
-                let i = live[pick];
-                if let Some(chunk) = streams[i].pop_front() {
-                    run.d("", chunk);
-                    continue;
-                }
-                live.swap_remove(pick);
-                if rng.below(2) == 0 {
-                    run.u("");
-                    run.turn("");
-                }
-                let finished = run.um("", &texts[i], None);
-                assert_eq!(finished, Finished::Complete, "texts: {texts:?}");
-            }
-            assert_eq!(run.unclaimed(), 0, "texts: {texts:?}");
-        }
-    }
-
-    /// The next event of a branch.
+    /// The next event of a stream.
+    #[derive(Debug)]
     enum Step {
         Delta(String),
         Usage,
-        Message,
+        Message(String),
         ToolCall,
+        Turn,
     }
 
-    /// The events of `messages` responses of a plain model agent.
-    fn random_agent(rng: &mut Lcg, messages: usize) -> (Vec<String>, VecDeque<Step>) {
-        const WORDS: [&str; 6] = ["the", "a", "an", "log", "€", "é"];
-        let mut texts = Vec::new();
+    /// The agents of a merge with no markers.
+    #[derive(Clone, Copy, Debug)]
+    struct Merge {
+        /// Each agent has its own characters, so no delta fits in the text of a sibling.
+        distinct: bool,
+        /// Some agents send no `ModelUsage`.
+        custom: bool,
+        /// Some messages have no deltas. The `ModelUsage` then comes directly before each
+        /// message, because the first delta of a sibling can hide a custom message.
+        quiet: bool,
+    }
+
+    /// The events of one agent.
+    fn random_agent(rng: &mut Lcg, merge: Merge, agent: usize) -> VecDeque<Step> {
+        const SHARED: [&str; 6] = ["the", "a", "an", "log", "€", "é"];
+        const DISTINCT: [[char; 3]; 3] = [['a', 'b', 'ä'], ['c', 'd', 'é'], ['e', 'f', '€']];
+        let has_usage = !merge.custom || rng.below(2) == 0;
         let mut steps = VecDeque::new();
-        for _ in 0..messages {
-            let text = random_text(rng, &WORDS, 5);
-            steps.extend(
-                random_chunks(rng, &text)
-                    .into_iter()
-                    .map(|chunk| Step::Delta(chunk.to_owned())),
-            );
-            steps.extend([Step::Usage, Step::Message]);
+        for _ in 0..1 + rng.below(3) {
+            let text = if merge.distinct {
+                (0..1 + rng.below(12))
+                    .map(|_| DISTINCT[agent][rng.below(3)])
+                    .collect()
+            } else {
+                random_text(rng, &SHARED, 5)
+            };
+            if !merge.quiet || rng.below(3) != 0 {
+                steps.extend(
+                    random_chunks(rng, &text)
+                        .into_iter()
+                        .map(|chunk| Step::Delta(chunk.to_owned())),
+                );
+            }
+            if has_usage {
+                steps.push_back(Step::Usage);
+            }
+            steps.push_back(Step::Message(text));
             if rng.below(3) == 0 {
                 steps.push_back(Step::ToolCall);
             }
             // A response with only one or two calls.
-            if rng.below(4) == 0 {
+            if has_usage && rng.below(4) == 0 {
                 steps.extend([Step::Usage, Step::ToolCall]);
                 if rng.below(2) == 0 {
                     steps.push_back(Step::ToolCall);
                 }
             }
-            texts.push(text);
         }
-        (texts, steps)
+        steps
     }
 
-    /// Merge 2 or 3 plain model agents with no markers. Gives the first message that is
-    /// not complete, with all events before it.
-    fn random_merge(rng: &mut Lcg) -> Result<(), String> {
+    /// The result of a random merge.
+    struct Merged {
+        /// Messages of which a part came again.
+        repeats: usize,
+        messages: usize,
+        /// The characters of the messages that did not go out.
+        lost: String,
+        log: String,
+    }
+
+    fn random_merge(rng: &mut Lcg, merge: Merge) -> Merged {
         let mut agents: Vec<_> = (0..2 + rng.below(2))
-            .map(|_| {
-                let messages = 1 + rng.below(3);
-                random_agent(rng, messages)
-            })
+            .map(|agent| random_agent(rng, merge, agent))
             .collect();
         let mut run = Run::new();
         let mut log = Vec::new();
+        let (mut repeats, mut messages) = (0, 0);
+        let (mut said, mut sent) = (String::new(), String::new());
         loop {
             let live: Vec<usize> = (0..agents.len())
-                .filter(|&i| !agents[i].1.is_empty())
+                .filter(|&i| !agents[i].is_empty())
                 .collect();
             if live.is_empty() {
-                return Ok(());
+                break;
             }
             let i = live[rng.below(live.len())];
-            let (texts, steps) = &mut agents[i];
-            match steps.pop_front() {
-                Some(Step::Delta(chunk)) => {
-                    log.push(format!("d({chunk})"));
-                    run.d("", &chunk);
-                }
-                Some(Step::Usage) => {
-                    log.push(format!("u{i}"));
-                    run.u("");
-                }
-                Some(Step::Message) => {
-                    let text = texts.remove(0);
-                    log.push(format!("m{i}({text})"));
-                    let finished = run.m("", &text, ["a", "b", "c"][i]);
-                    if finished != Finished::Complete {
-                        return Err(format!("{} gives {finished:?}", log.join(" ")));
+            loop {
+                let step = agents[i].pop_front();
+                log.push(format!("{i}:{step:?}"));
+                match step {
+                    Some(Step::Delta(chunk)) => {
+                        run.d("", &chunk);
+                        sent.push_str(&chunk);
                     }
+                    Some(Step::Usage) => {
+                        run.u("");
+                        if merge.quiet {
+                            continue;
+                        }
+                    }
+                    Some(Step::Message(text)) => {
+                        messages += 1;
+                        said.push_str(&text);
+                        match run.m("", &text, ["a", "b", "c"][i]) {
+                            Finished::Complete => {}
+                            Finished::Rest { from } => {
+                                repeats += 1;
+                                sent.push_str(&text[from..]);
+                            }
+                            other => panic!("{other:?} for {text:?}"),
+                        }
+                    }
+                    Some(Step::ToolCall) => run.call(""),
+                    Some(Step::Turn) => run.turn(""),
+                    None => {}
                 }
-                Some(Step::ToolCall) => {
-                    log.push(format!("call{i}"));
-                    run.call("");
-                }
-                None => unreachable!("the agent is live"),
+                break;
             }
+        }
+        let mut sent_chars: HashMap<char, usize> = HashMap::new();
+        for sent in sent.chars() {
+            *sent_chars.entry(sent).or_default() += 1;
+        }
+        let lost = said
+            .chars()
+            .filter(|said| match sent_chars.get_mut(said) {
+                Some(left) if *left > 0 => {
+                    *left -= 1;
+                    false
+                }
+                _ => true,
+            })
+            .collect();
+        Merged {
+            repeats,
+            messages,
+            lost,
+            log: log.join(" "),
         }
     }
 
     #[test]
-    fn random_merges_of_model_agents_are_complete() {
+    fn random_merges_with_distinct_texts_repeat_nothing() {
         let mut rng = Lcg(1135);
-        for _ in 0..20_000 {
-            random_merge(&mut rng).unwrap();
+        for custom in [false, true] {
+            for _ in 0..20_000 {
+                let merge = Merge {
+                    distinct: true,
+                    custom,
+                    quiet: false,
+                };
+                let merged = random_merge(&mut rng, merge);
+                assert_eq!(merged.repeats, 0, "{}", merged.log);
+                assert_eq!(merged.lost, "", "{}", merged.log);
+            }
         }
     }
 
-    /// A branch of the randomized test.
+    /// Equal deltas of siblings can make a text come again. They must not hide a text.
+    #[test]
+    fn random_merges_with_equal_texts_lose_nothing() {
+        let mut rng = Lcg(1135);
+        for (custom, quiet) in [(false, false), (true, false), (false, true)] {
+            let (mut repeats, mut messages) = (0, 0);
+            for _ in 0..20_000 {
+                let merge = Merge {
+                    distinct: false,
+                    custom,
+                    quiet,
+                };
+                let merged = random_merge(&mut rng, merge);
+                assert_eq!(merged.lost, "", "{}", merged.log);
+                repeats += merged.repeats;
+                messages += merged.messages;
+            }
+            println!("custom {custom}, quiet {quiet}: {repeats} of {messages}");
+        }
+    }
+
+    /// A branch of the cut test.
     struct Branch {
         at: &'static str,
-        /// The messages that the branch did not start.
+        /// The responses that the branch did not start.
         left: usize,
-        /// The rest of the events of the present message.
+        /// The rest of the events of the present response.
         steps: VecDeque<Step>,
-        /// The present message.
-        text: String,
-        /// The join of the finished messages.
-        expected: String,
-        /// The text that a client got.
-        got: String,
+        /// The text of the present response that a client got.
+        sent: String,
+    }
+
+    /// The events of one model response. `last` permits a response that fails before its
+    /// message.
+    fn random_response(rng: &mut Lcg, finished: &[String], last: bool) -> VecDeque<Step> {
+        const WORDS: [&str; 5] = ["the", "a", "ä", "€", "ok"];
+        match rng.below(8) {
+            0 => return [Step::Usage, Step::ToolCall].into(),
+            1 => return [Step::Usage, Step::Turn].into(),
+            _ => {}
+        }
+        let text = if !finished.is_empty() && rng.below(3) == 0 {
+            let value = &finished[rng.below(finished.len())];
+            serde_json::json!({ "k": value }).to_string()
+        } else {
+            random_text(rng, &WORDS, 3)
+        };
+        let mut steps = VecDeque::new();
+        for chunk in random_chunks(rng, &text) {
+            if rng.below(6) == 0 {
+                steps.push_back(Step::Delta(String::new()));
+            }
+            steps.push_back(Step::Delta(chunk.to_owned()));
+        }
+        if last && rng.below(4) == 0 {
+            return steps;
+        }
+        steps.extend([Step::Usage, Step::Message(text)]);
+        if rng.below(3) == 0 {
+            steps.push_back(Step::ToolCall);
+        }
+        steps
     }
 
     /// Model agents run in branches, and a cut removes all later deltas. A client must
-    /// get exactly the finished texts of each branch.
+    /// get exactly the text of each message. The branches run two times, as in a loop.
     #[test]
     fn random_branches_with_a_cut_give_the_exact_text() {
         const PATHS: [&str; 4] = ["g/a", "g/b", "c", "d"];
-        const WORDS: [&str; 5] = ["the", "a", "ä", "€", "ok"];
         let mut rng = Lcg(1135);
         for round in 0..20_000 {
             let mut run = Run::new();
             let mut finished: Vec<String> = Vec::new();
-            let mut events_to_cut = rng.below(60);
-            let mut branches: Vec<Branch> = PATHS[..2 + rng.below(3)]
-                .iter()
-                .map(|at| Branch {
-                    at,
-                    left: 1 + rng.below(3),
-                    steps: VecDeque::new(),
-                    text: String::new(),
-                    expected: String::new(),
-                    got: String::new(),
-                })
-                .collect();
-            loop {
-                let live: Vec<usize> = (0..branches.len())
-                    .filter(|&i| branches[i].left > 0 || !branches[i].steps.is_empty())
+            let mut events_to_cut = rng.below(120);
+            for _ in 0..2 {
+                let mut branches: Vec<Branch> = PATHS[..2 + rng.below(3)]
+                    .iter()
+                    .map(|at| Branch {
+                        at,
+                        left: 1 + rng.below(3),
+                        steps: VecDeque::new(),
+                        sent: String::new(),
+                    })
                     .collect();
-                if live.is_empty() {
-                    break;
+                for branch in &branches {
+                    run.updated(branch.at);
                 }
-                let branch = &mut branches[live[rng.below(live.len())]];
-                if branch.steps.is_empty() {
-                    branch.left -= 1;
-                    branch.text = if !finished.is_empty() && rng.below(3) == 0 {
-                        let value = &finished[rng.below(finished.len())];
-                        serde_json::json!({ "k": value }).to_string()
-                    } else {
-                        random_text(&mut rng, &WORDS, 3)
-                    };
-                    branch.steps = random_chunks(&mut rng, &branch.text)
-                        .into_iter()
-                        .map(|chunk| Step::Delta(chunk.to_owned()))
-                        .chain([Step::Usage, Step::Message])
+                loop {
+                    let live: Vec<usize> = (0..branches.len())
+                        .filter(|&i| branches[i].left > 0 || !branches[i].steps.is_empty())
                         .collect();
-                }
-                match branch.steps.pop_front() {
-                    Some(Step::Delta(_)) if events_to_cut == 0 => {}
-                    Some(Step::Delta(chunk)) => {
-                        run.d(branch.at, &chunk);
-                        branch.got.push_str(&chunk);
+                    if live.is_empty() {
+                        break;
                     }
-                    Some(Step::Usage) => run.u(branch.at),
-                    Some(Step::ToolCall) => unreachable!("the branches call no tool"),
-                    Some(Step::Message) => {
-                        match run.m(branch.at, &branch.text, "model") {
-                            Finished::Complete => {}
-                            Finished::Rest { from } => branch.got.push_str(&branch.text[from..]),
-                            other => panic!("round {round}: {other:?} for {:?}", branch.text),
+                    let branch = &mut branches[live[rng.below(live.len())]];
+                    if branch.steps.is_empty() {
+                        branch.left -= 1;
+                        branch.steps = random_response(&mut rng, &finished, branch.left == 0);
+                        branch.sent.clear();
+                    }
+                    match branch.steps.pop_front() {
+                        Some(Step::Delta(_)) if events_to_cut == 0 => {}
+                        Some(Step::Delta(chunk)) => {
+                            run.d(branch.at, &chunk);
+                            branch.sent.push_str(&chunk);
                         }
-                        branch.expected.push_str(&branch.text);
-                        assert_eq!(branch.got, branch.expected, "round {round}");
-                        finished.push(branch.text.clone());
+                        Some(Step::Usage) => run.u(branch.at),
+                        Some(Step::ToolCall) => run.call(branch.at),
+                        Some(Step::Turn) => run.turn(branch.at),
+                        Some(Step::Message(text)) => {
+                            match run.m(branch.at, &text, "model") {
+                                Finished::Complete => {}
+                                Finished::Rest { from } => branch.sent.push_str(&text[from..]),
+                                other => panic!("round {round}: {other:?} for {text:?}"),
+                            }
+                            assert_eq!(branch.sent, text, "round {round}");
+                            finished.push(text);
+                        }
+                        None => unreachable!("a response has steps"),
                     }
-                    None => unreachable!("a message has steps"),
+                    events_to_cut = events_to_cut.saturating_sub(1);
                 }
-                events_to_cut = events_to_cut.saturating_sub(1);
+                // The answers of a nested and of the outer parallel agent, then an object
+                // from an agent with no markers.
+                let answer = |key: &str| {
+                    let text = finished.last().map_or("", String::as_str);
+                    serde_json::json!({ key: text }).to_string()
+                };
+                for (at, key) in [("g", "a"), ("", "g")] {
+                    let answer = run.m(at, &answer(key), "par");
+                    assert!(matches!(answer, Finished::Answer { .. }), "{answer:?}");
+                }
+                run.updated("");
+                assert_eq!(run.m("", &answer("w"), "w"), Finished::Summary);
             }
-            // The answer of the parallel agent, then an object from an agent with no
-            // markers.
-            let answer = |key: &str| serde_json::json!({ key: finished[0] }).to_string();
-            assert_eq!(
-                run.m("", &answer("par"), "par"),
-                Finished::Answer { repeat: false }
-            );
-            run.updated("");
-            assert_eq!(run.m("", &answer("w"), "w"), Finished::Summary);
         }
     }
 }
