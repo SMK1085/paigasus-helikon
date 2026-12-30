@@ -1,0 +1,37 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "1369f89c3059",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1135-core-tag-live-events-with-their-branch-so-a",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "crates/paigasus-helikon-runtime-agentcore/README.md",
+    "crates/paigasus-helikon-runtime-agentcore/src/a2a/rpc.rs",
+    "crates/paigasus-helikon-runtime-agentcore/src/agui/map.rs",
+    "crates/paigasus-helikon-runtime-agentcore/src/branch_ledger.rs",
+    "docs/superpowers/specs/2026-12-30-sma-1135-branch-tags-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/13/69f89c3059/0/metadata.json",
+      "transcript": "/13/69f89c3059/0/full.jsonl",
+      "compact_transcript": "/13/69f89c3059/0/transcript.jsonl",
+      "content_hash": "/13/69f89c3059/0/content_hash.txt",
+      "prompt": "/13/69f89c3059/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 708,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 708,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
