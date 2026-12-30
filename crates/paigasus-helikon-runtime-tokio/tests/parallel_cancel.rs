@@ -14,8 +14,9 @@ use paigasus_helikon_core::{ParallelAgent, RunError, RunInterrupt};
 use tokio::sync::Notify;
 
 use common::{
-    gated_agent, hanging_agent, interrupt_text, last_failure, run_with_cancel, run_with_timeout,
-    streamed_with_cancel, streamed_with_timeout, Fixture,
+    gated_agent, gated_hanging_agent, gated_round_agent, hanging_agent, interrupt_text,
+    last_failure, run_with_cancel, run_with_timeout, streamed_with_cancel, streamed_with_timeout,
+    Fixture,
 };
 
 /// The labels stored for spec 16 and 17.
@@ -144,4 +145,102 @@ async fn nested_parallel_timeout_keeps_every_round_together() {
         !fx.caller.is_cancelled(),
         "a timeout must not fire the caller token"
     );
+}
+
+// --- SMA-1017: queued deltas do not take the place of a finished round ---
+
+/// The deltas that `b` gives before its round. The runner and the drain of an
+/// outer agent take at most 4096 events after a cancel.
+const MANY_DELTAS: usize = 5000;
+
+/// The labels of `a` and `b`: the closed round of `a`, then the full round and
+/// the answer of `b`.
+const LARGE_QUEUE: [&str; 9] = [
+    "msg:a:a-head",
+    "call:a_1",
+    "call:a_2",
+    "res:a_1:cancel",
+    "res:a_2:cancel",
+    "msg:b:b-head",
+    "call:b_1",
+    "res:b_1",
+    "msg:b:b-text",
+];
+
+/// The closed round of `s`, the outer sibling of the nested tests.
+const S_ROUND: [&str; 5] = [
+    "msg:s:s-head",
+    "call:s_1",
+    "call:s_2",
+    "res:s_1:cancel",
+    "res:s_2:cancel",
+];
+
+/// `a` hangs in its tool round. `b` queues many deltas, a finished round and
+/// its answer.
+fn flat_with_a_large_queue() -> ParallelAgent<()> {
+    let gate = Arc::new(Notify::new());
+    ParallelAgent::new("par", "")
+        .branch("a", hanging_agent("a", "a-head", ["a_1", "a_2"], &gate))
+        .branch("b", gated_round_agent(&gate, MANY_DELTAS))
+}
+
+/// The inner agent holds `a` and `b` as in `flat_with_a_large_queue`. The
+/// signals fix the order: `s` opens its round and holds the outer floor, then
+/// `a` opens its round, then `b` runs.
+fn nested_with_a_large_queue() -> ParallelAgent<()> {
+    let g1 = Arc::new(Notify::new());
+    let g2 = Arc::new(Notify::new());
+    let inner = ParallelAgent::new("inner", "")
+        .branch(
+            "a",
+            gated_hanging_agent("a", "a-head", ["a_1", "a_2"], &g1, &g2),
+        )
+        .branch("b", gated_round_agent(&g2, MANY_DELTAS));
+    ParallelAgent::new("par", "")
+        .branch("s", hanging_agent("s", "s-head", ["s_1", "s_2"], &g1))
+        .branch("inner", inner)
+}
+
+fn nested_large_queue_labels() -> Vec<&'static str> {
+    [&S_ROUND[..], &LARGE_QUEUE[..]].concat()
+}
+
+#[tokio::test(start_paused = true)]
+async fn timeout_keeps_a_round_behind_many_deltas() {
+    let fx = Fixture::new(&["b"]);
+    let res = run_with_timeout(&flat_with_a_large_queue(), &fx).await;
+    assert!(matches!(res, Err(RunError::Timeout)), "got {res:?}");
+    assert!(fx.seen("b"), "b must stop before the deadline");
+    assert_eq!(fx.labels().await, LARGE_QUEUE);
+}
+
+#[tokio::test(start_paused = true)]
+async fn timeout_keeps_a_round_behind_many_deltas_streamed() {
+    let fx = Fixture::new(&["b"]);
+    let events = streamed_with_timeout(&flat_with_a_large_queue(), &fx).await;
+    assert_eq!(
+        last_failure(&events),
+        interrupt_text(RunInterrupt::TimedOut)
+    );
+    assert!(fx.seen("b"), "b must stop before the deadline");
+    assert_eq!(fx.labels().await, LARGE_QUEUE);
+}
+
+#[tokio::test(start_paused = true)]
+async fn nested_cancel_keeps_a_round_behind_many_deltas() {
+    let fx = Fixture::new(&["b"]);
+    let res = run_with_cancel(&nested_with_a_large_queue(), &fx).await;
+    assert!(matches!(res, Err(RunError::Cancelled)), "got {res:?}");
+    assert!(fx.seen("b"), "b must stop before the cancel");
+    assert_eq!(fx.labels().await, nested_large_queue_labels());
+}
+
+#[tokio::test(start_paused = true)]
+async fn nested_timeout_keeps_a_round_behind_many_deltas() {
+    let fx = Fixture::new(&["b"]);
+    let res = run_with_timeout(&nested_with_a_large_queue(), &fx).await;
+    assert!(matches!(res, Err(RunError::Timeout)), "got {res:?}");
+    assert!(fx.seen("b"), "b must stop before the deadline");
+    assert_eq!(fx.labels().await, nested_large_queue_labels());
 }

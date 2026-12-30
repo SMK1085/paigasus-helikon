@@ -21,8 +21,8 @@ use tracing::Instrument as _;
 use crate::branch_floor::BranchFloor;
 use crate::ready_now::{poll_ready_now, ReadyNow};
 use crate::{
-    Agent, AgentError, AgentEvent, AgentInput, ContentPart, Item, RunConfig, RunContext,
-    TokenUsage, TracerHandle,
+    Agent, AgentError, AgentEvent, AgentInput, CancellationToken, ContentPart, Item, RunConfig,
+    RunContext, TokenUsage, TracerHandle,
 };
 
 /// Whether `input` carries resume data (resolutions or a resume plan).
@@ -292,7 +292,8 @@ where
 /// the floor until the last result of the tool calls of that response. The
 /// events of the other branches wait in a queue, token deltas included. They
 /// come out when the floor is free. So the live output of a branch can wait
-/// while another branch holds the floor.
+/// while another branch holds the floor. After a cancel, the waiting deltas do
+/// not come out.
 ///
 /// A nested `ParallelAgent` can hold the floor of the outer agent for longer.
 /// It swallows the `RunCompleted` of an inner branch that ends with text only.
@@ -327,9 +328,9 @@ where
 ///
 /// **Stream polling.** All branches run in the one task that polls the stream
 /// of the `ParallelAgent`. A host must not make the progress of a tool wait
-/// for a stream event of a sibling branch. After 64 queued events in a row
-/// with no output, the agent gives control back to the executor once. Then
-/// it checks the cancel token.
+/// for a stream event of a sibling branch. After 64 events in a row with no
+/// output, the agent gives control back to the executor once. Then it checks
+/// the cancel token.
 ///
 /// **Cancel.** A cancel during the start of the branches stops the next branch
 /// from starting. There is nothing to flush then. A cancel while the agent
@@ -341,6 +342,13 @@ where
 /// then ends the agent with no terminal event. A failed branch gives the
 /// aggregate `RunFailed`. Else the agent yields the aggregate output and
 /// `RunCompleted`.
+///
+/// After a cancel, the stream holds no `TokenDelta`, `ReasoningDelta` or
+/// `ToolCallDelta`, also not for the branch that holds the floor. A finished
+/// message holds the same text. If a response did not finish, its text that did
+/// not come out before the cancel is lost. `TokioRunner` can lose the events of
+/// this flush after the first 4096. A run that ends with `RunCompleted` after a
+/// cancel can also miss deltas.
 ///
 /// A cancel can skip `OnSubagentStop`. The hook that the cancel interrupts is
 /// not called again. A hook that had not started fires after the flush, if the
@@ -518,6 +526,23 @@ where
             ReadyNow::NotReady => return false,
         }
     }
+}
+
+/// `false` for a delta after a cancel. Check this for each event, because the
+/// token can fire while an agent yields a large queue. `ParallelAgent` and
+/// `GraphAgent` use this rule.
+///
+/// A runner and an outer agent take a bounded number of events after a cancel.
+/// The log does not store deltas, so they must not take the place of the
+/// finished rounds.
+pub(crate) fn may_yield(cancel: &CancellationToken, ev: &AgentEvent) -> bool {
+    let is_delta = matches!(
+        ev,
+        AgentEvent::TokenDelta { .. }
+            | AgentEvent::ReasoningDelta { .. }
+            | AgentEvent::ToolCallDelta { .. }
+    );
+    !(is_delta && cancel.is_cancelled())
 }
 
 /// The bookkeeping of the `ParallelAgent` merge loop. It happens when an event
@@ -729,11 +754,11 @@ where
                         floor.offer(i, ev, &mut out);
                     }
                 }
-                if out.is_empty() {
-                    quiet += 1;
-                } else {
-                    quiet = 0;
-                    for (_, e) in out.drain(..) {
+                // A skipped delta gives no output, so it does not reset `quiet`.
+                quiet += 1;
+                for (_, e) in out.drain(..) {
+                    if may_yield(ctx.cancel(), &e) {
+                        quiet = 0;
                         yield e;
                     }
                 }
@@ -767,13 +792,18 @@ where
                 });
                 if !ended {
                     // Close the open rounds with synthetic results and release
-                    // the queue. The events are yielded with no wait between
-                    // them, so a runner that polls this stream first gets all
-                    // of them before it drops the stream.
+                    // the queue.
                     floor.cancel(&mut out);
                 }
+                // The events are yielded with no wait between them, so a runner
+                // that polls this stream first gets them before it drops the
+                // stream. But a runner takes a bounded number of events.
+                // `may_yield` skips the deltas, so that they do not take the
+                // place of finished rounds.
                 for (_, e) in out.drain(..) {
-                    yield e;
+                    if may_yield(ctx.cancel(), &e) {
+                        yield e;
+                    }
                 }
                 // Best-effort: a runner can drop the stream while a hook waits.
                 for (b, from) in std::mem::take(&mut pending_stops) {

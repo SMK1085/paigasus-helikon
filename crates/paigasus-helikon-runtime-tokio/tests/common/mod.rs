@@ -512,6 +512,37 @@ impl Fixture {
     }
 }
 
+/// The script of a model that starts a round of two `hang` calls.
+fn hanging_round(head: &str, ids: [&str; 2]) -> Vec<Vec<ModelEvent>> {
+    let call = |id: &str| ModelEvent::ToolCallDelta {
+        call_id: id.into(),
+        name: Some("hang".into()),
+        args_delta: "{}".into(),
+    };
+    vec![vec![
+        ModelEvent::TokenDelta { text: head.into() },
+        call(ids[0]),
+        call(ids[1]),
+        ModelEvent::Finish {
+            reason: FinishReason::ToolCalls,
+        },
+    ]]
+}
+
+/// The agent `name` with `model` and the `hang` tool.
+fn with_hang_tool<M: Model + 'static>(
+    name: &str,
+    model: Arc<M>,
+    started: &Arc<Notify>,
+) -> LlmAgent<(), M> {
+    let mut agent = text_agent(
+        model,
+        vec![SignalThenHang::new(started.clone()) as Arc<dyn Tool<()>>],
+    );
+    agent.name = name.into();
+    agent
+}
+
 /// A branch that starts a round of two `hang` calls and never ends it.
 pub fn hanging_agent(
     name: &str,
@@ -519,25 +550,20 @@ pub fn hanging_agent(
     ids: [&str; 2],
     started: &Arc<Notify>,
 ) -> LlmAgent<(), MockModel> {
-    let call = |id: &str| ModelEvent::ToolCallDelta {
-        call_id: id.into(),
-        name: Some("hang".into()),
-        args_delta: "{}".into(),
-    };
-    let model = MockModel::with_scripts(vec![vec![
-        ModelEvent::TokenDelta { text: head.into() },
-        call(ids[0]),
-        call(ids[1]),
-        ModelEvent::Finish {
-            reason: FinishReason::ToolCalls,
-        },
-    ]]);
-    let mut agent = text_agent(
-        model,
-        vec![SignalThenHang::new(started.clone()) as Arc<dyn Tool<()>>],
-    );
-    agent.name = name.into();
-    agent
+    let model = MockModel::with_scripts(hanging_round(head, ids));
+    with_hang_tool(name, model, started)
+}
+
+/// As `hanging_agent`, but the model answers only after the gate opens.
+pub fn gated_hanging_agent(
+    name: &str,
+    head: &str,
+    ids: [&str; 2],
+    gate: &Arc<Notify>,
+    started: &Arc<Notify>,
+) -> LlmAgent<(), GatedModel> {
+    let model = GatedModel::new(gate.clone(), hanging_round(head, ids));
+    with_hang_tool(name, model, started)
 }
 
 /// A text branch whose model answers only after the gate opens.
@@ -553,6 +579,76 @@ pub fn gated_agent(name: &str, text: &str, gate: &Arc<Notify>) -> LlmAgent<(), G
     );
     let mut agent = text_agent(model, Vec::new());
     agent.name = name.into();
+    agent
+}
+
+/// A tool (name `"ok"`) that returns at once.
+pub struct ReturnAtOnce {
+    schema: serde_json::Value,
+}
+
+impl ReturnAtOnce {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            schema: serde_json::json!({"type": "object"}),
+        })
+    }
+}
+
+#[async_trait]
+impl Tool<()> for ReturnAtOnce {
+    fn name(&self) -> &str {
+        "ok"
+    }
+    fn description(&self) -> &str {
+        "returns at once"
+    }
+    fn schema(&self) -> &serde_json::Value {
+        &self.schema
+    }
+    async fn invoke(
+        &self,
+        _ctx: &ToolContext<()>,
+        _args: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        Ok(ToolOutput::new(serde_json::json!({"ok": true})))
+    }
+}
+
+/// Agent `b`: after the gate opens, one tool round (`b-head`, call `b_1`), then
+/// the answer `b-text`. `leading` is the number of reasoning deltas `r` before
+/// `b-head`.
+pub fn gated_round_agent(gate: &Arc<Notify>, leading: usize) -> LlmAgent<(), GatedModel> {
+    let mut round = vec![ModelEvent::ReasoningDelta { text: "r".into() }; leading];
+    round.extend([
+        ModelEvent::TokenDelta {
+            text: "b-head".into(),
+        },
+        ModelEvent::ToolCallDelta {
+            call_id: "b_1".into(),
+            name: Some("ok".into()),
+            args_delta: "{}".into(),
+        },
+        ModelEvent::Finish {
+            reason: FinishReason::ToolCalls,
+        },
+    ]);
+    let model = GatedModel::new(
+        gate.clone(),
+        vec![
+            round,
+            vec![
+                ModelEvent::TokenDelta {
+                    text: "b-text".into(),
+                },
+                ModelEvent::Finish {
+                    reason: FinishReason::Stop,
+                },
+            ],
+        ],
+    );
+    let mut agent = text_agent(model, vec![ReturnAtOnce::new() as Arc<dyn Tool<()>>]);
+    agent.name = "b".into();
     agent
 }
 

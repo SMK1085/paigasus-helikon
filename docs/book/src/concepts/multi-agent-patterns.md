@@ -209,8 +209,9 @@ The branches run at the same time, but the event stream keeps the tool round of
 each branch together. One branch at a time holds the floor. It takes the floor
 with the first event of a model response. It keeps the floor until the last
 result of its tool calls. The events of the other branches wait, token deltas
-included. So the live output of a branch can wait while another branch holds the
-floor.
+included. They come out when the floor is free. So the live output of a branch
+can wait while another branch holds the floor. After a cancel, the waiting
+deltas do not come out.
 
 A waiting branch keeps running. Its tools and handoffs can run before its
 events reach the consumer. A cancel when such an event arrives does not stop
@@ -224,10 +225,17 @@ Outside a response, the deltas of two branches can still interleave. A
 branch that ends with an open tool call gets a synthetic result in the stream.
 On a cancel, the agent flushes the queued events and closes each open round,
 then ends with no terminal event. If every branch already ended during the
-flush, the agent ends by the same rule as with no cancel. A host must not make tool progress wait on a
-stream event of a sibling branch, because all branches run in one task.
-After 64 queued events in a row with no output, the agent gives control back
-to the executor once and checks the cancel token.
+flush, the agent ends by the same rule as with no cancel.
+
+After a cancel, the agent yields no more token, reasoning or tool call deltas,
+also not for the branch that holds the floor. A finished message holds the same
+text. If a response did not finish, its text that did not come out before the
+cancel is lost. `TokioRunner` can lose the events of this flush after the first
+4096. A run that ends with `RunCompleted` after a cancel can also miss deltas.
+
+A host must not make tool progress wait on a stream event of a sibling branch,
+because all branches run in one task. After 64 events in a row with no output,
+the agent gives control back to the executor once and checks the cancel token.
 
 ```rust
 use paigasus_helikon::core::ParallelAgent;
@@ -340,9 +348,9 @@ node, because all nodes run in one task.
 **Cancel.** After a cancel, no node starts. The graph does not wait for nodes
 that are not ready. It yields the queued events and closes each open round. It
 yields no more token, reasoning or tool call deltas. A finished message holds
-the same text. The text of a response that did not finish is lost.
-`TokioRunner` takes a limited number of events of this flush. A cancel can
-skip `OnSubagentStop`.
+the same text. If a response did not finish, its text that did not come out
+before the cancel is lost. `TokioRunner` can lose the events of this flush after
+the first 4096. A cancel can skip `OnSubagentStop`.
 
 After a cancel, the graph has a terminal event only if the cancel stopped no
 node from starting and no successor waits to start. In addition, one of two

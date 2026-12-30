@@ -5,11 +5,12 @@
 mod common;
 
 use common::{
-    assert_per_branch_order, assert_rounds_contiguous, collect_within_5s, four_messages, label,
+    assert_no_delta_and_the_round_of_b, assert_per_branch_order, assert_rounds_contiguous,
+    assistant_msg, closing_a, collect_within_5s, four_messages, hanging, is_delta, label, label_at,
     labels, long_round, msg_and_complete, open_round, owner_seq_events, owner_seq_items,
-    projected_items, run_all, short_round, AlwaysReady, CancelThenPauseOnce, CancelWhenParked,
-    HangAfter, Kind, MockAgent, ParkedAgent, PendingStopHook, StopCounter, DRAIN_BOUND,
-    QUIET_BOUND,
+    projected_items, result_ev, run_all, short_round, token_delta, usage_total, AlwaysReady,
+    CancelThenPauseOnce, CancelWhenParked, HangAfter, Kind, MockAgent, ParkedAgent,
+    PendingStopHook, Script, Step, StopCounter, DRAIN_BOUND, QUIET_BOUND,
 };
 use futures_util::StreamExt as _;
 use paigasus_helikon_core::{
@@ -710,4 +711,243 @@ async fn cancel_drain_polls_a_branch_that_has_no_wake() {
         !events.iter().any(AgentEvent::is_terminal),
         "a cancelled run ends with no terminal event: {events:#?}"
     );
+}
+
+// --- SMA-1017: no delta comes out after a cancel ---
+
+fn assert_no_terminal(events: &[AgentEvent]) {
+    assert!(
+        !events.iter().any(AgentEvent::is_terminal),
+        "a cancelled run ends with no terminal event; the last event: {:?}",
+        events.last()
+    );
+}
+
+fn assert_ends_with_completed(events: &[AgentEvent]) {
+    assert!(
+        matches!(events.last(), Some(AgentEvent::RunCompleted { .. })),
+        "the last event must be RunCompleted, got {:?}",
+        events.last()
+    );
+}
+
+/// `a` hangs in an open round. `b` queues `n` token deltas, one delta of each
+/// other type and a finished round, then the token fires.
+async fn check_flush_of_a_queue_with_deltas(n: usize) {
+    let open = std::sync::Arc::new(tokio::sync::Notify::new());
+    let mut b_events = vec![token_delta(); n];
+    b_events.push(AgentEvent::ReasoningDelta {
+        text: "r".to_owned(),
+    });
+    b_events.push(AgentEvent::ToolCallDelta {
+        call_id: "b_1".to_owned(),
+        name: None,
+        args_delta: "{".to_owned(),
+    });
+    // No `RunStarted`: it is the first event of `short_round`.
+    b_events.extend(short_round("b").into_iter().skip(1));
+    let par = ParallelAgent::new("par", "")
+        .branch("a", hanging("a", &[&open]))
+        .branch(
+            "b",
+            Script::new(
+                "b",
+                vec![Step::Wait(open.clone()), Step::Emit(b_events), Step::Cancel],
+            ),
+        );
+
+    let events = collect_within_5s(&par, ctx()).await;
+
+    let deltas = events.iter().filter(|e| is_delta(e)).count();
+    assert_eq!(deltas, 0, "the flush holds no delta (n = {n})");
+    let mut want = A_FLUSHED.to_vec();
+    want.extend(["msg:b:b head", "call:b_1", "res:b_1"]);
+    assert_eq!(labels(&events), want, "n = {n}");
+    assert_no_terminal(&events);
+}
+
+#[tokio::test]
+async fn flush_of_a_small_queue_drops_the_deltas_and_keeps_the_round() {
+    check_flush_of_a_queue_with_deltas(50).await;
+}
+
+// The queue has more events than a runner takes after a cancel.
+#[tokio::test]
+async fn flush_of_a_large_queue_drops_the_deltas_and_keeps_the_round() {
+    check_flush_of_a_queue_with_deltas(5000).await;
+}
+
+/// `b` queues more deltas than a runner takes after a cancel, then a finished
+/// round, while `a` holds the floor. Then `a` does `rest`.
+fn parallel_with_a_large_queue(rest: Vec<Step>) -> ParallelAgent<()> {
+    let open = std::sync::Arc::new(tokio::sync::Notify::new());
+    let gate = std::sync::Arc::new(tokio::sync::Notify::new());
+    let mut a_steps = vec![
+        Step::Emit(open_round("a")),
+        Step::Signal(open.clone()),
+        Step::Wait(gate.clone()),
+    ];
+    a_steps.extend(rest);
+    let mut b_events = vec![token_delta(); DRAIN_BOUND + 1000];
+    b_events.extend(short_round("b").into_iter().skip(1));
+    ParallelAgent::new("par", "")
+        .branch("a", Script::new("a", a_steps))
+        .branch(
+            "b",
+            Script::new(
+                "b",
+                vec![Step::Wait(open), Step::Emit(b_events), Step::Signal(gate)],
+            ),
+        )
+}
+
+#[tokio::test]
+async fn cancel_during_a_large_yield_drops_the_other_deltas() {
+    let par = parallel_with_a_large_queue(vec![Step::Emit(vec![
+        result_ev("a_1"),
+        result_ev("a_2"),
+        AgentEvent::RunCompleted {
+            usage: usage_total(1),
+        },
+    ])]);
+    let token = paigasus_helikon_core::CancellationToken::new();
+    let mut stream = par
+        .run(
+            ctx().with_cancel(token.clone()),
+            AgentInput::from_user_text("go"),
+        )
+        .await
+        .unwrap();
+
+    // `res:a_2` releases the queue of `b`. The token fires while the agent
+    // yields that queue.
+    let collect = async {
+        let mut events = Vec::new();
+        while let Some(ev) = stream.next().await {
+            if label(&ev).as_deref() == Some("res:a_2") {
+                token.cancel();
+            }
+            events.push(ev);
+        }
+        events
+    };
+    let events = tokio::time::timeout(std::time::Duration::from_secs(5), collect)
+        .await
+        .expect("the stream ends within 5 s");
+
+    assert_no_delta_and_the_round_of_b(&events);
+    assert_ends_with_completed(&events);
+}
+
+// The token fires in the same poll that gives the last result of `a`. The
+// merge loop polls the branches first, so it takes the result before it sees the
+// cancel, and the result releases the queue of `b`.
+#[tokio::test]
+async fn cancel_in_the_poll_of_the_last_result_drops_the_deltas() {
+    let par = parallel_with_a_large_queue(vec![
+        Step::Emit(vec![result_ev("a_1")]),
+        Step::Cancel,
+        Step::Emit(vec![result_ev("a_2")]),
+        Step::Hang,
+    ]);
+
+    let events = collect_within_5s(&par, ctx()).await;
+
+    assert_no_delta_and_the_round_of_b(&events);
+    assert_no_terminal(&events);
+}
+
+// The floor is free, so each delta of `b` reaches the yield of the merge loop.
+// After the cancel the loop skips it. A skipped event must count as no output.
+#[tokio::test]
+async fn skipped_deltas_do_not_hide_a_cancel() {
+    let token = paigasus_helikon_core::CancellationToken::new();
+    let given = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let par =
+        ParallelAgent::new("par", "").branch("b", AlwaysReady::new(&given).cancel_at(100, &token));
+
+    let events = collect_within_5s(&par, ctx().with_cancel(token)).await;
+
+    let n = given.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        n <= 100 + QUIET_BOUND + DRAIN_BOUND + 16,
+        "the agent saw the cancel only after {n} events of b"
+    );
+    let deltas = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::TokenDelta { .. }))
+        .count();
+    // Item 1 is `RunStarted`. The token fires in the poll that gives item 100.
+    assert_eq!(deltas, 98, "no delta comes out after the cancel");
+    assert_no_terminal(&events);
+}
+
+#[tokio::test]
+async fn queued_deltas_come_out_without_a_cancel() {
+    let open = std::sync::Arc::new(tokio::sync::Notify::new());
+    let gate = std::sync::Arc::new(tokio::sync::Notify::new());
+    let mut b_events = vec![token_delta(); 200];
+    b_events.push(assistant_msg("b", "b done"));
+    b_events.push(AgentEvent::RunCompleted {
+        usage: usage_total(0),
+    });
+    let par = ParallelAgent::new("par", "")
+        .branch("a", closing_a(&open, &gate))
+        // `b` gives all its events while `a` holds the floor.
+        .branch(
+            "b",
+            Script::new(
+                "b",
+                vec![Step::Wait(open), Step::Emit(b_events), Step::Signal(gate)],
+            ),
+        );
+
+    let events = collect_within_5s(&par, ctx()).await;
+
+    let is_token = |e: &AgentEvent| matches!(e, AgentEvent::TokenDelta { .. });
+    assert_eq!(events.iter().filter(|e| is_token(e)).count(), 200);
+    let first = events.iter().position(is_token).unwrap();
+    assert!(first > label_at(&events, "res:a_2"), "{events:#?}");
+}
+
+/// The rule also applies to the branch that holds the floor. The drain takes
+/// the rest of its round.
+#[tokio::test]
+async fn flush_drops_the_deltas_of_the_floor_holder() {
+    let par = ParallelAgent::new("par", "").branch(
+        "a",
+        Script::new(
+            "a",
+            vec![
+                Step::Emit(open_round("a")),
+                Step::Cancel,
+                Step::Pause,
+                Step::Emit(vec![token_delta(); 3]),
+                Step::Emit(vec![
+                    result_ev("a_1"),
+                    result_ev("a_2"),
+                    AgentEvent::RunCompleted {
+                        usage: usage_total(1),
+                    },
+                ]),
+            ],
+        ),
+    );
+
+    let events = collect_within_5s(&par, ctx()).await;
+
+    let deltas = events.iter().filter(|e| is_delta(e)).count();
+    assert_eq!(
+        deltas, 0,
+        "the floor holder gives no delta after the cancel"
+    );
+    let got = labels(&events);
+    for want in ["res:a_1", "res:a_2"] {
+        assert!(got.iter().any(|l| l == want), "no {want}: {got:?}");
+    }
+    assert!(
+        !got.iter().any(|l| l.starts_with("cancelled:")),
+        "each call has its own result: {got:?}"
+    );
+    assert_ends_with_completed(&events);
 }

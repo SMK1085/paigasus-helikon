@@ -13,13 +13,10 @@ use tracing::Instrument as _;
 
 use crate::branch_floor::BranchFloor;
 use crate::workflow::{
-    assistant_text, drain_ready, fire_stop_hooks, fire_stop_hooks_from, max_depth,
+    assistant_text, drain_ready, fire_stop_hooks, fire_stop_hooks_from, max_depth, may_yield,
     workflow_run_span, YieldOnce, MAX_QUIET_EVENTS,
 };
-use crate::{
-    Agent, AgentError, AgentEvent, AgentInput, CancellationToken, ContentPart, Item, RunContext,
-    TokenUsage,
-};
+use crate::{Agent, AgentError, AgentEvent, AgentInput, ContentPart, Item, RunContext, TokenUsage};
 
 /// Errors from [`GraphAgentBuilder::build`].
 #[derive(Debug, thiserror::Error)]
@@ -208,9 +205,10 @@ where
 ///
 /// After a cancel, the stream holds no `TokenDelta`, `ReasoningDelta` or
 /// `ToolCallDelta`, also not for the node that holds the floor. A finished
-/// message holds the same text. The text of a response that did not finish is
-/// lost. `TokioRunner` takes at most 4096 events of this flush and loses the
-/// rest.
+/// message holds the same text. If a response did not finish, its text that did
+/// not come out before the cancel is lost. `TokioRunner` can lose the events of
+/// this flush after the first 4096. A run that ends with `RunCompleted` after a
+/// cancel can also miss deltas.
 ///
 /// A cancel can skip `OnSubagentStop`. The hook that the cancel interrupts is
 /// not called again. A hook that had not started fires after the flush, if the
@@ -537,7 +535,9 @@ where
                 }
                 // The events are yielded with no wait between them, so a runner
                 // that polls this stream first gets them before it drops the
-                // stream. `may_yield` skips the deltas.
+                // stream. But a runner takes a bounded number of events.
+                // `may_yield` skips the deltas, so that they do not take the
+                // place of finished rounds.
                 for (_, e) in out.drain(..) {
                     if may_yield(ctx.cancel(), &e) {
                         yield e;
@@ -620,22 +620,6 @@ fn mark_skipped(i: usize, succs: &[Vec<usize>], skipped: &mut [bool]) {
             }
         }
     }
-}
-
-/// `false` for a delta after a cancel. Check this for each event, because the
-/// token can fire while the graph yields a large queue.
-///
-/// A runner and an outer agent take a bounded number of events after a cancel.
-/// The log does not store deltas, so they must not take the place of the
-/// finished rounds.
-fn may_yield(cancel: &CancellationToken, ev: &AgentEvent) -> bool {
-    let is_delta = matches!(
-        ev,
-        AgentEvent::TokenDelta { .. }
-            | AgentEvent::ReasoningDelta { .. }
-            | AgentEvent::ToolCallDelta { .. }
-    );
-    !(is_delta && cancel.is_cancelled())
 }
 
 /// The bookkeeping of the graph. It happens when an event arrives, before the
