@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "a31f0a0dfea9",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-858-capture-a-reasoning-stream-for-the-bedrock",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/runbooks/bedrock-live-capture.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/a3/1f0a0dfea9/0/metadata.json",
+      "transcript": "/a3/1f0a0dfea9/0/full.jsonl",
+      "compact_transcript": "/a3/1f0a0dfea9/0/transcript.jsonl",
+      "content_hash": "/a3/1f0a0dfea9/0/content_hash.txt",
+      "prompt": "/a3/1f0a0dfea9/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 5519,
+    "cache_read_tokens": 516181,
+    "output_tokens": 2499,
+    "api_call_count": 3,
+    "subagent_tokens": {
+      "input_tokens": 30,
+      "cache_creation_tokens": 227764,
+      "cache_read_tokens": 2092376,
+      "output_tokens": 23935,
+      "api_call_count": 14
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 64,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 64,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
