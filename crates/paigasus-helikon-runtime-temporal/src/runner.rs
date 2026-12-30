@@ -253,8 +253,13 @@ impl TemporalRunnerConfig {
     /// of all outages. It starts at the first error. At the limit, the run ends
     /// with [`RunOutcomeUnknown`](crate::error::RunOutcomeUnknown).
     ///
+    /// The limit does not stop a wait in progress, so the run can end up to
+    /// 10 s after the limit. Two errors can end the run before the limit. An
+    /// unreadable result ends it at once, and `NotFound` ends it after 30 s.
+    ///
     /// Zero turns this loop off. The runner then waits one time, with the retry
-    /// options of the connection.
+    /// options of the connection. An RPC error of this wait also gives
+    /// `RunOutcomeUnknown`.
     ///
     /// [`Runner::run`] can thus return later than [`RunConfig::timeout`],
     /// because that timeout is a timer in the workflow.
@@ -1411,6 +1416,16 @@ mod tests {
             assert_eq!(unknown.run_id(), Some("run-1"));
         }
 
+        async fn started_run(client: Client) -> SdkRun {
+            let runner = TemporalRunner::new(client, TemporalRunnerConfig::new("q"));
+            let input = AgentInput::from_user_text("q");
+            let prepared = runner
+                .prepare(&Named, test_ctx(), input, RunConfig::default())
+                .await
+                .unwrap();
+            runner.start(prepared.input, None).await.unwrap()
+        }
+
         #[tokio::test]
         async fn the_probe_reads_the_close_event_without_a_wait() {
             let requests = Arc::new(Mutex::new(Vec::new()));
@@ -1420,13 +1435,7 @@ mod tests {
                 Ok(Vec::new())
             })
             .await;
-            let runner = TemporalRunner::new(client, TemporalRunnerConfig::new("q"));
-            let input = AgentInput::from_user_text("q");
-            let prepared = runner
-                .prepare(&Named, test_ctx(), input, RunConfig::default())
-                .await
-                .unwrap();
-            let run = runner.start(prepared.input, None).await.unwrap();
+            let run = started_run(client).await;
 
             run.probe().await.expect("the probe succeeds");
 
@@ -1434,11 +1443,29 @@ mod tests {
             let [request] = requests.as_slice() else {
                 panic!("one history request: {requests:?}");
             };
+            assert_eq!(request.namespace, "ns");
             let execution = request.execution.as_ref().expect("an execution");
+            assert_eq!(execution.workflow_id, run.ids().workflow_id);
             assert_eq!(execution.run_id, "run-1");
             assert!(!request.wait_new_event);
             assert_eq!(request.history_event_filter_type, Filter::CloseEvent as i32);
             assert!(request.skip_archival);
+        }
+
+        #[tokio::test]
+        async fn the_probe_uses_no_sdk_retries() {
+            let requests = Arc::new(AtomicUsize::new(0));
+            let count = requests.clone();
+            let client = client(move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+                Err(Status::unavailable("down"))
+            })
+            .await;
+            let run = started_run(client).await;
+
+            run.probe().await.expect_err("the probe fails");
+
+            assert_eq!(requests.load(Ordering::SeqCst), 1);
         }
 
         /// The SDK pauses are long for `ResourceExhausted`. With its default
@@ -1463,12 +1490,14 @@ mod tests {
             assert_limit_reached(result);
         }
 
+        /// Four errors are more than the tries of a loop wait can hide. The
+        /// default retries of the connection hide them.
         #[tokio::test]
         async fn limit_zero_keeps_the_sdk_retries() {
             let polls = Arc::new(AtomicUsize::new(0));
             let count = polls.clone();
             let client = client(move |_| match count.fetch_add(1, Ordering::SeqCst) {
-                0 => Err(Status::unavailable("try again")),
+                0..4 => Err(Status::unavailable("try again")),
                 _ => Ok(completed()),
             })
             .await;
@@ -1478,7 +1507,7 @@ mod tests {
             let result = run(&runner).await.expect("the run is Ok");
 
             assert_eq!(result.final_output, "done");
-            assert_eq!(polls.load(Ordering::SeqCst), 2);
+            assert_eq!(polls.load(Ordering::SeqCst), 5);
         }
 
         #[tokio::test]
