@@ -8,12 +8,13 @@ use std::sync::Arc;
 use common::{
     agent_with_a_tool_round, as_a_branch, assert_cut_rounds_have_their_paths,
     assert_no_delta_after_a_cancel_on_a_marker, assert_no_delta_and_the_round_of_b,
-    assert_per_branch_order, assert_rounds_contiguous, assistant_msg, at_path, call_ev, closing_a,
-    collect_within_5s, four_messages, hanging, is_delta, label, label_at, labels, long_round,
-    msg_and_complete, open_round, owner_seq_items, owner_seq_with_updates, projected_items,
-    result_ev, short_round, token_delta, twenty_deltas, two_cut_rounds, usage_total, with_paths,
-    AlwaysReady, CancelThenPauseOnce, CancelWhenParked, Kind, MockAgent, ParkedAgent,
-    PendingStopHook, Script, Step, StopCounter, DRAIN_BOUND, QUIET_BOUND,
+    assert_per_branch_order, assert_rounds_contiguous, assert_the_open_call_closes_at_its_path,
+    assistant_msg, at_path, call_ev, closing_a, collect_within_5s, four_messages, hanging,
+    is_delta, label, label_at, labels, long_round, merge_with_a_failed_child, msg_and_complete,
+    open_round, owner_seq_items, owner_seq_with_updates, projected_items, result_ev, short_round,
+    token_delta, twenty_deltas, two_cut_rounds, usage_total, with_paths, AlwaysReady,
+    CancelThenPauseOnce, CancelWhenParked, Kind, MockAgent, ParkedAgent, PendingStopHook, Script,
+    Step, StopCounter, DRAIN_BOUND, QUIET_BOUND,
 };
 use futures_util::StreamExt as _;
 use paigasus_helikon_core::{
@@ -1793,4 +1794,18 @@ async fn graph_round_that_a_cancel_closes_keeps_its_nested_path() {
 
     assert_cut_rounds_have_their_paths(&events);
     assert_no_terminal(&events);
+}
+
+#[tokio::test]
+async fn graph_call_that_a_failed_child_left_open_closes_at_its_path() {
+    let graph = GraphAgent::builder()
+        .name("g")
+        .node("a", merge_with_a_failed_child())
+        .build()
+        .unwrap();
+
+    let events = collect_within_5s(&graph, RunContext::ephemeral(())).await;
+
+    assert_the_open_call_closes_at_its_path(&events);
+    assert!(matches!(events.last(), Some(AgentEvent::RunFailed { .. })));
 }

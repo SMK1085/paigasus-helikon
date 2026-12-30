@@ -10,7 +10,7 @@
 use std::collections::VecDeque;
 
 use crate::session::CANCELLED_TOOL_CALL_TEXT;
-use crate::{AgentEvent, ContentPart, Item};
+use crate::{AgentEvent, BranchTracker, ContentPart, Item};
 
 /// One entry of a branch: an event, or the end marker of the branch stream.
 #[derive(Debug)]
@@ -21,14 +21,25 @@ enum Entry {
     End,
 }
 
+/// A call that has no result yet.
+#[derive(Debug)]
+struct OpenCall {
+    /// The id of the call.
+    call_id: String,
+    /// The path of the call in the stream of its branch.
+    path: Vec<String>,
+}
+
 /// The floor state of a merge of `ParallelAgent` branches or of `GraphAgent`
 /// nodes.
 #[derive(Debug)]
 pub(crate) struct BranchFloor {
     /// The branch index that holds the floor.
     floor: Option<usize>,
-    /// The call ids of each branch with no answer yet, in call order.
-    open: Vec<Vec<String>>,
+    /// The calls of each branch with no answer yet, in call order.
+    open: Vec<Vec<OpenCall>>,
+    /// The path in the stream of each branch, in yield order.
+    inner: Vec<BranchTracker>,
     /// The entries of each branch that wait, each with its arrival number.
     queue: Vec<VecDeque<(u64, Entry)>>,
     /// The next arrival number.
@@ -44,7 +55,8 @@ impl BranchFloor {
     pub(crate) fn new(branches: usize) -> Self {
         Self {
             floor: None,
-            open: vec![Vec::new(); branches],
+            open: (0..branches).map(|_| Vec::new()).collect(),
+            inner: vec![BranchTracker::new(); branches],
             queue: (0..branches).map(|_| VecDeque::new()).collect(),
             next_seq: 0,
             ended: vec![false; branches],
@@ -80,10 +92,7 @@ impl BranchFloor {
                     if let Some((_, entry)) = self.queue[f].pop_front() {
                         self.process(f, entry, out);
                     } else {
-                        for call_id in std::mem::take(&mut self.open[f]) {
-                            out.push((f, Self::synthetic_result(call_id)));
-                        }
-                        self.floor = None;
+                        self.close(f, out);
                     }
                 }
                 None => {
@@ -197,7 +206,7 @@ impl BranchFloor {
 
         // A nested agent can send a marker in a tool round. The marker must
         // not release the floor there.
-        if matches!(ev, AgentEvent::BranchChanged { .. }) {
+        if self.inner[i].observe(&ev) {
             out.push((i, ev));
             return;
         }
@@ -227,19 +236,16 @@ impl BranchFloor {
         match &ev {
             AgentEvent::ToolCallItem {
                 item: Item::ToolCall { call_id, .. },
-            } => self.open[i].push(call_id.clone()),
+            } => self.open[i].push(OpenCall {
+                call_id: call_id.clone(),
+                path: self.inner[i].path().to_vec(),
+            }),
             AgentEvent::ToolOutputItem {
                 item: Item::ToolResult { call_id, .. },
-            } => {
-                if let Some(at) = self.open[i].iter().position(|c| c == call_id) {
-                    self.open[i].remove(at);
-                }
-            }
+            } => self.answer(i, call_id),
             AgentEvent::RunDeferred { calls, .. } => {
                 for call in calls {
-                    if let Some(at) = self.open[i].iter().position(|c| c == call.call_id()) {
-                        self.open[i].remove(at);
-                    }
+                    self.answer(i, call.call_id());
                 }
             }
             _ => {}
@@ -279,11 +285,40 @@ impl BranchFloor {
         }
     }
 
+    /// Remove an open call of branch `i`. Two inner branches can use one id at
+    /// the same time, so a call at the present path goes first. A custom merge
+    /// can also answer the call of its child at its own path.
+    fn answer(&mut self, i: usize, call_id: &str) {
+        let path = self.inner[i].path();
+        let open = &mut self.open[i];
+        let at = open
+            .iter()
+            .position(|c| c.call_id == call_id && c.path == path)
+            .or_else(|| open.iter().position(|c| c.call_id == call_id));
+        if let Some(at) = at {
+            open.remove(at);
+        }
+    }
+
     /// Append a synthetic result for each open call of branch `i`, in call
     /// order, then release the floor if branch `i` holds it.
+    ///
+    /// The branch can be at a different path now, so a marker gives each result
+    /// the path of its call. The last marker restores the present path, because
+    /// events of the branch can follow.
     fn close(&mut self, i: usize, out: &mut Vec<(usize, AgentEvent)>) {
-        for call_id in std::mem::take(&mut self.open[i]) {
+        let present = self.inner[i].path();
+        let mut sent = present.to_vec();
+        for OpenCall { call_id, path } in std::mem::take(&mut self.open[i]) {
+            if path != sent {
+                sent.clone_from(&path);
+                out.push((i, AgentEvent::BranchChanged { path }));
+            }
             out.push((i, Self::synthetic_result(call_id)));
+        }
+        if sent != present {
+            let path = present.to_vec();
+            out.push((i, AgentEvent::BranchChanged { path }));
         }
         if self.floor == Some(i) {
             self.floor = None;
@@ -702,6 +737,113 @@ mod tests {
                 (A, "usage"),
                 (A, "call:a1"),
                 (A, "res:a1:cancel"),
+                (B, "msg:b"),
+            ])
+        );
+        assert!(floor.is_idle());
+    }
+
+    #[test]
+    fn a_terminal_event_closes_a_call_at_the_path_of_the_call() {
+        let mut floor = BranchFloor::new(1);
+        let out = feed(
+            &mut floor,
+            &[
+                (A, Some(marker(&["x"]))),
+                (A, Some(call("k"))),
+                (A, Some(marker(&[]))),
+                (A, Some(failed())),
+                (A, None),
+            ],
+        );
+        assert_eq!(
+            labels(&out),
+            want(&[
+                (A, "marker:x"),
+                (A, "call:k"),
+                (A, "marker:"),
+                (A, "marker:x"),
+                (A, "res:k:cancel"),
+                (A, "marker:"),
+            ])
+        );
+        assert!(floor.is_idle());
+    }
+
+    /// The stream ends at the path `y` with no terminal event. The result of `y` must
+    /// not answer the equal call id of `x`.
+    #[test]
+    fn a_result_answers_the_call_of_its_own_path() {
+        let mut floor = BranchFloor::new(1);
+        let out = feed(
+            &mut floor,
+            &[
+                (A, Some(marker(&["x"]))),
+                (A, Some(call("k"))),
+                (A, Some(marker(&["y"]))),
+                (A, Some(call("k"))),
+                (A, Some(res("k"))),
+                (A, None),
+            ],
+        );
+        assert_eq!(
+            labels(&out),
+            want(&[
+                (A, "marker:x"),
+                (A, "call:k"),
+                (A, "marker:y"),
+                (A, "call:k"),
+                (A, "res:k"),
+                (A, "marker:x"),
+                (A, "res:k:cancel"),
+                (A, "marker:y"),
+            ])
+        );
+        assert!(floor.is_idle());
+    }
+
+    /// A custom merge can close the call of its child at its own path.
+    #[test]
+    fn a_result_at_another_path_answers_the_call() {
+        let mut floor = BranchFloor::new(1);
+        let out = feed(
+            &mut floor,
+            &[
+                (A, Some(marker(&["x"]))),
+                (A, Some(call("k"))),
+                (A, Some(marker(&[]))),
+                (A, Some(res("k"))),
+                (A, None),
+            ],
+        );
+        assert_eq!(
+            labels(&out),
+            want(&[(A, "marker:x"), (A, "call:k"), (A, "marker:"), (A, "res:k"),])
+        );
+    }
+
+    #[test]
+    fn cancel_closes_each_call_at_the_path_of_the_call() {
+        let mut floor = BranchFloor::new(2);
+        feed(
+            &mut floor,
+            &[
+                (A, Some(marker(&["x"]))),
+                (A, Some(call("a1"))),
+                (A, Some(marker(&["y"]))),
+                (A, Some(call("a2"))),
+                (B, Some(msg("b"))),
+            ],
+        );
+        let mut tail = Vec::new();
+        floor.cancel(&mut tail);
+        assert_eq!(
+            labels(&tail),
+            want(&[
+                (A, "marker:x"),
+                (A, "res:a1:cancel"),
+                (A, "marker:y"),
+                (A, "res:a2:cancel"),
                 (B, "msg:b"),
             ])
         );

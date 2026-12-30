@@ -1446,3 +1446,41 @@ pub fn assert_cut_rounds_have_their_paths(events: &[AgentEvent]) {
     .map(|(path, label)| (path.to_owned(), label.to_owned()));
     assert_eq!(got, want);
 }
+
+/// The events of a custom merge that follows the example of
+/// `AgentEvent::BranchChanged`. Its child `x` leaves the call `c` open and fails.
+/// The merge then returns to its own path and sends its `RunFailed`.
+pub fn merge_with_a_failed_child() -> MockAgent<()> {
+    let at = |path: &[&str]| AgentEvent::BranchChanged {
+        path: path.iter().map(|key| (*key).to_owned()).collect(),
+    };
+    let events = vec![
+        AgentEvent::RunStarted {
+            agent: "a".to_owned(),
+        },
+        at(&["x"]),
+        call_ev("c"),
+        at(&[]),
+        AgentEvent::RunFailed {
+            error: "x: boom".to_owned(),
+        },
+    ];
+    MockAgent::new("a", move |_| events.clone())
+}
+
+/// The call of `merge_with_a_failed_child` and its synthetic result have the path of
+/// `x`. The markers around the result that change nothing for the consumer stay out.
+pub fn assert_the_open_call_closes_at_its_path(events: &[AgentEvent]) {
+    let got: Vec<(String, String)> = with_paths(events)
+        .into_iter()
+        .filter_map(|(path, ev)| Some((path, labels(&[ev]).pop()?)))
+        .collect();
+    let want = [("a/x", "call:c"), ("a/x", "cancelled:c")]
+        .map(|(path, label)| (path.to_owned(), label.to_owned()));
+    assert_eq!(got, want);
+    assert_eq!(
+        marker_count(events),
+        3,
+        "the markers of `a`, `a/x` and the empty path: {events:#?}"
+    );
+}

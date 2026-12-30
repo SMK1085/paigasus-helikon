@@ -136,10 +136,12 @@ consumer can fire the token while it gets the marker. A delta must not come afte
   `RunCompleted` and `RunFailed`. `RunStarted` comes first, so it needs no marker.
 - A marker is lazy. It comes only directly before an event with a different path.
 
-**The floor.** `BranchFloor::process` gives a marker of a branch out at once and
-changes no floor state. Without this rule, a marker of a nested agent would release
-the floor in the middle of a tool round. A marker of a waiting branch stays in the
-queue of that branch, in order.
+**The floor.** `BranchFloor::process` gives a marker of a branch out at once and does
+not release the floor. Without this rule, a marker of a nested agent would release the
+floor in the middle of a tool round. A marker of a waiting branch stays in the queue of
+that branch, in order. The floor also keeps the inner path of each open call. When it
+closes a call, it puts a marker of that path before the synthetic result, and it restores
+the present path after the last one.
 
 ### The bounds of the cancel flush
 

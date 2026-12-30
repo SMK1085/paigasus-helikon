@@ -8,13 +8,13 @@ use common::{
     agent_with_a_tool_round, as_a_branch, assert_cut_rounds_have_their_paths,
     assert_no_delta_after_a_cancel_on_a_marker, assert_no_delta_and_the_round_of_b,
     assert_per_branch_order, assert_rounds_contiguous, assert_texts_start_with_their_path,
-    assistant_msg, at_path, call_turn, closing_a, collect_within_5s, four_messages, hanging,
-    is_delta, label, label_at, labels, long_round, marker_count, msg_and_complete, open_round,
-    owner_seq_events, owner_seq_items, projected_items, result_ev, run_all, short_round,
-    text_agent, token_delta, twenty_deltas, two_cut_rounds, usage_total, with_paths, AlwaysReady,
-    CancelThenPauseOnce, CancelWhenParked, HangAfter, Kind, MockAgent, MockModel, ParkedAgent,
-    PendingStopHook, Script, SelfWakeTimes, Step, StopCounter, DRAIN_BOUND, QUIET_BOUND,
-    READY_ITEMS,
+    assert_the_open_call_closes_at_its_path, assistant_msg, at_path, call_turn, closing_a,
+    collect_within_5s, four_messages, hanging, is_delta, label, label_at, labels, long_round,
+    marker_count, merge_with_a_failed_child, msg_and_complete, open_round, owner_seq_events,
+    owner_seq_items, projected_items, result_ev, run_all, short_round, text_agent, token_delta,
+    twenty_deltas, two_cut_rounds, usage_total, with_paths, AlwaysReady, CancelThenPauseOnce,
+    CancelWhenParked, HangAfter, Kind, MockAgent, MockModel, ParkedAgent, PendingStopHook, Script,
+    SelfWakeTimes, Step, StopCounter, DRAIN_BOUND, QUIET_BOUND, READY_ITEMS,
 };
 use futures_util::StreamExt as _;
 use paigasus_helikon_core::{
@@ -1208,6 +1208,16 @@ async fn a_round_that_a_cancel_closes_keeps_its_nested_path() {
 
     assert_cut_rounds_have_their_paths(&events);
     assert_no_terminal(&events);
+}
+
+#[tokio::test]
+async fn a_call_that_a_failed_child_left_open_closes_at_its_path() {
+    let par = ParallelAgent::new("par", "").add(merge_with_a_failed_child());
+
+    let events = run_all(&par, ctx()).await;
+
+    assert_the_open_call_closes_at_its_path(&events);
+    assert!(matches!(events.last(), Some(AgentEvent::RunFailed { .. })));
 }
 
 /// `n` events that are not deltas, each after a marker with a new path. The
