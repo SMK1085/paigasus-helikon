@@ -1,0 +1,53 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "21af0870b47b",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-459-runtime-temporal-live-event-streaming-from",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "crates/paigasus-helikon-runtime-temporal/README.md",
+    "crates/paigasus-helikon-runtime-temporal/src/lib.rs",
+    "crates/paigasus-helikon-runtime-temporal/src/live.rs",
+    "crates/paigasus-helikon-runtime-temporal/src/runner.rs",
+    "docs/book/src/concepts/runtimes.md",
+    "docs/superpowers/specs/2026-12-29-sma-459-temporal-live-events-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/21/af0870b47b/0/metadata.json",
+      "transcript": "/21/af0870b47b/0/full.jsonl",
+      "compact_transcript": "/21/af0870b47b/0/transcript.jsonl",
+      "content_hash": "/21/af0870b47b/0/content_hash.txt",
+      "prompt": "/21/af0870b47b/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 24,
+    "cache_creation_tokens": 130268,
+    "cache_read_tokens": 1516307,
+    "output_tokens": 11324,
+    "api_call_count": 12,
+    "subagent_tokens": {
+      "input_tokens": 114,
+      "cache_creation_tokens": 600872,
+      "cache_read_tokens": 10043837,
+      "output_tokens": 62188,
+      "api_call_count": 56
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 109,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 109,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
