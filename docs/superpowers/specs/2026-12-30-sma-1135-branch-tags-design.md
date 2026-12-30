@@ -299,9 +299,10 @@ The main ones are here.
   can then take the wrong one, and a text comes again, also in a normal run. In random
   merges with a very small vocabulary this was 1.8 % of the messages. With distinct texts
   it was 0.
-- A custom agent that merges streams and sends no markers has one path. After a cut,
-  the rest of a message can then be missing or come again. In a normal run, its text
-  goes out as today, mixed.
+- A custom agent that merges streams and sends no markers has one path. A delta of one
+  stream can count as the start of a message of another. The rest of that message can
+  then be missing, or a message can come again in full. After a cut this is more
+  frequent.
 - A custom agent that changes the text that it streamed: if the start is the same, the
   changed part does not go out. Else the full message comes after the deltas. Both are
   as today.
