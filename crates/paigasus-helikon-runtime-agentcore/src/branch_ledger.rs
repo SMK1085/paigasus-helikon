@@ -450,12 +450,10 @@ mod tests {
         assert!(!is_below(&path("b/a"), &path("a")));
     }
 
-    // One test for each rule.
-
     /// A loop runs a parallel agent two times, and its branches say the same each time.
     /// The second answer is equal to a finished text, but no branch said it.
     #[test]
-    fn rule_1_equal_answers_of_a_loop_both_come_out() {
+    fn equal_answers_of_a_loop_both_come_out() {
         let answer = r#"{"a":"ok","b":"ok"}"#;
         let mut run = Run::new();
         for _ in 0..2 {
@@ -469,7 +467,7 @@ mod tests {
 
     /// The answer is an earlier message of the branch, not its last one.
     #[test]
-    fn rule_1_an_answer_can_repeat_an_earlier_message() {
+    fn an_answer_can_repeat_an_earlier_message() {
         let mut run = Run::new();
         assert_eq!(run.um("a", "Hello", "a"), rest(0));
         assert_eq!(run.um("a", "Bye", "a"), rest(0));
@@ -480,7 +478,7 @@ mod tests {
     /// The sink of a graph is a parallel agent, and a loop runs the graph two times. The
     /// graph repeats the answer of its sink.
     #[test]
-    fn rule_1_a_graph_in_a_loop_repeats_the_answer_of_its_sink() {
+    fn a_graph_in_a_loop_repeats_the_answer_of_its_sink() {
         let answer = r#"{"a":"ok"}"#;
         let mut run = Run::new();
         for _ in 0..2 {
@@ -493,7 +491,7 @@ mod tests {
     }
 
     #[test]
-    fn rule_1_a_workflow_answer_repeats_its_branches() {
+    fn a_workflow_answer_repeats_its_branches() {
         let mut run = Run::new();
         for (at, text) in [("a", "Hello"), ("b", "World")] {
             run.d(at, text);
@@ -514,14 +512,14 @@ mod tests {
 
     /// The last event at the path of the workflow agent ended the branches.
     #[test]
-    fn rule_1_needs_an_event_from_below() {
+    fn a_model_message_after_the_branches_is_no_answer() {
         let mut run = Run::new();
         assert_eq!(run.um("a", "Hello", "a"), rest(0));
         assert_eq!(run.um("", "Hello", "b"), rest(0));
     }
 
     #[test]
-    fn rule_2_an_agent_with_no_markers_repeats_the_previous_message() {
+    fn an_agent_with_no_markers_repeats_the_previous_message() {
         let mut run = Run::with(&["hi"]);
         assert_eq!(run.um("", "hi", "sink"), Finished::Complete);
         assert_eq!(run.m("", "hi", "graph"), Finished::Complete);
@@ -529,14 +527,14 @@ mod tests {
     }
 
     #[test]
-    fn rule_5_gives_the_text_after_the_deltas() {
+    fn a_message_gives_the_text_after_its_deltas() {
         let mut run = Run::with(&["Grö", "ße"]);
         assert_eq!(run.um("", "Größe 5", "a"), rest("Größe".len()));
         assert_eq!(run.um("", "Größe 5", "a"), rest(0));
     }
 
     #[test]
-    fn rule_6_a_custom_agent_can_change_its_text() {
+    fn a_changed_text_of_a_custom_agent_stays_out() {
         let mut run = Run::with(&["Hello ", "world\n"]);
         assert_eq!(run.m("", "Hello world", "a"), Finished::Complete);
         run.d("", "Total ");
@@ -546,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn rule_4_a_mixed_stream_is_complete() {
+    fn interleaved_deltas_complete_their_messages() {
         let mut run = Run::with(&["Hel", "Wor", "lo", "ld"]);
         assert_eq!(run.um("", "Hello", "a"), Finished::Complete);
         assert_eq!(run.um("", "World", "b"), Finished::Complete);
@@ -554,14 +552,14 @@ mod tests {
     }
 
     #[test]
-    fn rule_7_an_object_of_finished_texts_is_a_summary() {
+    fn an_object_of_finished_texts_is_a_summary() {
         let mut run = Run::new();
         assert_eq!(run.um("a", "ok", "a"), rest(0));
         assert_eq!(run.m("b", "{\"a\":\"ok\"}", "par"), Finished::Summary);
     }
 
     #[test]
-    fn rule_8_a_text_with_no_deltas_comes_out() {
+    fn a_text_with_no_deltas_comes_out() {
         let mut run = Run::new();
         assert_eq!(run.um("a", "ok", "a"), rest(0));
         assert_eq!(run.m("a", "done", "w"), rest(0));

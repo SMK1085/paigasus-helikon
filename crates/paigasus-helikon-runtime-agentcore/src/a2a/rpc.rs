@@ -45,14 +45,17 @@
 //!
 //! The first frame of an artifact in a run has `append: false`, and the others have
 //! `append: true`. The official Python SDK ignores or refuses `append: true` for an
-//! artifact that it does not know. `lastChunk` is always `false`, because a later message
-//! can continue each artifact.
+//! artifact that it does not know. While the store refuses the frames of an artifact, the
+//! next frame has `append: false` and the full text until then. `lastChunk` is always
+//! `false`, because a later message can continue each artifact.
 //!
 //! The stored task holds what a client builds from the frames, with `agent_response`
 //! first. In a second run of a task, a new artifact replaces the one with the same id,
 //! and the others stay. So after a cut of the second run, `agent_response` can hold the
 //! answer of the first run. A second run with text also removes each stored artifact whose
 //! id is not `agent_response` or below it, for example a random id of an earlier release.
+//! If the store cannot read the task at the end of a run with text, the artifacts of the
+//! earlier runs are lost.
 //!
 //! Limits of the live frames:
 //!
@@ -797,14 +800,17 @@ async fn drive<Ctx: Send + Sync + 'static>(
             _ => "",
         };
         if !text.is_empty() {
-            let id = artifact_id(path);
-            let known = texts.push(&id, text);
-            append(
+            let artifact = texts.push(artifact_id(path), text);
+            // The store can refuse a frame. While it has no frame of the artifact, no
+            // client knows the artifact, so the next frame creates it with all its text.
+            let chunk = if artifact.known { text } else { &artifact.text };
+            let accepted = append(
                 &tasks,
                 &task_id,
-                artifact_update(&task_id, &context_id, &id, text, known),
+                artifact_update(&task_id, &context_id, &artifact.id, chunk, artifact.known),
             )
             .await;
+            artifact.known |= accepted;
         }
         ledger.note(path, &ev);
     }
@@ -887,12 +893,12 @@ async fn append_final_status(
 
 /// Append one event to the task log, logging rather than propagating a store failure —
 /// the run itself has already happened and must not be abandoned over a bookkeeping
-/// error.
-async fn append(tasks: &Arc<dyn crate::TaskStore>, task_id: &str, payload: Value) {
-    if let Err(e) = tasks
+/// error. `true` if the store accepted the event.
+async fn append(tasks: &Arc<dyn crate::TaskStore>, task_id: &str, payload: Value) -> bool {
+    let appended = tasks
         .append_event(task_id, crate::TaskEvent { seq: 0, payload })
-        .await
-    {
+        .await;
+    if let Err(e) = &appended {
         tracing::debug!(
             target: "paigasus::runtime_agentcore::a2a",
             task_id = %task_id,
@@ -900,6 +906,7 @@ async fn append(tasks: &Arc<dyn crate::TaskStore>, task_id: &str, payload: Value
             "could not append task event"
         );
     }
+    appended.is_ok()
 }
 
 /// The assistant text carried by a `MessageOutput` item, if any.
@@ -956,19 +963,33 @@ fn artifact_id(path: &[String]) -> String {
     id
 }
 
-/// The id and the text of each artifact of one run, in the order of the first text.
+/// The text of one artifact of a run.
+struct ArtifactText {
+    id: String,
+    text: String,
+    /// The store accepted a frame of the artifact in this run.
+    known: bool,
+}
+
+/// The artifacts of one run, in the order of the first text.
 #[derive(Default)]
-struct ArtifactTexts(Vec<(String, String)>);
+struct ArtifactTexts(Vec<ArtifactText>);
 
 impl ArtifactTexts {
-    /// Add `text` to the artifact `id`. `true` if the run has this artifact already.
-    fn push(&mut self, id: &str, text: &str) -> bool {
-        if let Some((_, all)) = self.0.iter_mut().find(|(known, _)| known == id) {
-            all.push_str(text);
-            return true;
-        }
-        self.0.push((id.to_owned(), text.to_owned()));
-        false
+    /// Add `text` to the artifact `id`, and give the artifact.
+    fn push(&mut self, id: String, text: &str) -> &mut ArtifactText {
+        let at = self.0.iter().position(|artifact| artifact.id == id);
+        let at = at.unwrap_or_else(|| {
+            self.0.push(ArtifactText {
+                id,
+                text: String::new(),
+                known: false,
+            });
+            self.0.len() - 1
+        });
+        let artifact = &mut self.0[at];
+        artifact.text.push_str(text);
+        artifact
     }
 
     /// Put the artifacts of this run into those of the earlier runs, as a client does
@@ -981,7 +1002,7 @@ impl ArtifactTexts {
                 .strip_prefix(RUN_ARTIFACT)
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
         });
-        for (id, text) in self.0 {
+        for ArtifactText { id, text, .. } in self.0 {
             let new = Artifact {
                 artifact_id: id.clone(),
                 name: id,
@@ -2693,6 +2714,88 @@ mod tests {
                 .expect("the driver ends in time");
             Ok(stream::iter(snapshot).boxed())
         }
+    }
+
+    /// An [`InMemoryTaskStore`](crate::InMemoryTaskStore) that refuses the first artifact
+    /// frame.
+    #[derive(Default)]
+    struct RefuseOnceStore {
+        inner: crate::InMemoryTaskStore,
+        refused: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait]
+    impl crate::TaskStore for RefuseOnceStore {
+        async fn create(&self, task: crate::Task) -> Result<(), crate::AgentCoreError> {
+            self.inner.create(task).await
+        }
+        async fn get(&self, id: &str) -> Result<Option<crate::Task>, crate::AgentCoreError> {
+            self.inner.get(id).await
+        }
+        async fn update_state(
+            &self,
+            id: &str,
+            expected: crate::TaskState,
+            next: crate::TaskState,
+        ) -> Result<bool, crate::AgentCoreError> {
+            self.inner.update_state(id, expected, next).await
+        }
+        async fn set_artifacts(
+            &self,
+            id: &str,
+            artifacts: Vec<crate::Artifact>,
+        ) -> Result<(), crate::AgentCoreError> {
+            self.inner.set_artifacts(id, artifacts).await
+        }
+        async fn append_event(
+            &self,
+            id: &str,
+            event: crate::TaskEvent,
+        ) -> Result<u64, crate::AgentCoreError> {
+            if event.payload["kind"] == "artifact-update"
+                && !self.refused.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err(crate::AgentCoreError::Internal("refused".to_owned()));
+            }
+            self.inner.append_event(id, event).await
+        }
+        async fn subscribe(
+            &self,
+            id: &str,
+            from: u64,
+        ) -> Result<BoxStream<'static, crate::TaskEvent>, crate::AgentCoreError> {
+            self.inner.subscribe(id, from).await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_first_frame_loses_no_text() {
+        let events = vec![delta("Hel"), delta("lo"), usage(), message("Hello!", "a")];
+        let s = server_on(
+            Arc::new(script(events)),
+            Arc::new(RefuseOnceStore::default()),
+        );
+
+        let body = post_sse(&s, STREAM_HI).await;
+
+        let events = frame_results(&body, serde_json::json!(1));
+        let frames: Vec<_> = events
+            .iter()
+            .filter(|e| e["kind"] == "artifact-update")
+            .map(|e| (artifact_parts(&e["artifact"]).2, e["append"].clone()))
+            .collect();
+        assert_eq!(
+            frames,
+            [
+                ("Hello".to_owned(), false.into()),
+                ("!".to_owned(), true.into())
+            ]
+        );
+        let task_id = events[0]["taskId"].as_str().expect("a task id");
+        assert_eq!(
+            agreed_artifacts(&s, task_id, &events).await,
+            [("agent_response".to_owned(), "Hello!".to_owned())]
+        );
     }
 
     /// Yields these events and waits for the cancel. Then it finishes the message.

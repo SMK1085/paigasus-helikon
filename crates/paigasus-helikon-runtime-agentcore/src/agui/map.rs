@@ -48,13 +48,13 @@
 //! AG-UI 1.0 permits interleaved calls, but the mapper keeps one open call in a branch.
 //! Core's `ToolCallDelta`s for different ids may interleave freely
 //! (`paigasus-helikon-core/src/model.rs:56`) and its `ToolCallItem`s carry no ordering
-//! guarantee. Reconciling the two is what
-//! the tool-call state of [`BranchState`] exists for, and it owes an AG-UI client three
-//! things: spans of a branch never overlap, one call id maps to one span, and an id's
-//! args reach the client in receipt order inside that span (a client concatenating
-//! `TOOL_CALL_ARGS` deltas would otherwise rebuild malformed JSON). Deltas for an id
-//! that arrive while another call holds the span are therefore buffered, not
-//! interleaved, and replayed when that id takes the span or is flushed.
+//! guarantee. Reconciling the two is what the tool-call state of [`BranchState`] exists
+//! for, and it owes an AG-UI client three things: spans of a branch never overlap, one
+//! call id maps to one span, and an id's args reach the client in receipt order inside
+//! that span (a client concatenating `TOOL_CALL_ARGS` deltas would otherwise rebuild
+//! malformed JSON). Deltas for an id that arrive while another call holds the span are
+//! therefore buffered, not interleaved, and replayed when that id takes the span or is
+//! flushed.
 //!
 //! The rule "one call id maps to one span" has two exceptions. A delta for a closed
 //! span opens the id again. An item opens it again to complete cut args.
@@ -246,9 +246,9 @@ struct RunState {
     message_prefix: String,
     /// Monotonic counter behind the message ids.
     next_message: u32,
-    /// Every AG-UI id that this run already gave to an occurrence, and each tool call id
-    /// of the request history. An alias is never
-    /// one of these, so it never equals a provider id that the run emitted.
+    /// Every AG-UI id that this run already gave to an occurrence, and each tool call
+    /// id of the request history. An alias is never one of these, so it never equals a
+    /// provider id that the run emitted.
     used_ids: HashSet<String>,
     /// Finds the part of a finished message that no delta carried.
     ledger: BranchLedger,
