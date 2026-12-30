@@ -141,14 +141,18 @@ SMA-859 (2026-12-28) captured `parallel_tool_calls.raw` in the same way.
            event = json.loads(raw[at + 12 + head:at + total - 4])
            for key, text in leaves(event.get("delta", {})):
                key = (event.get("contentBlockIndex"), key)
-               joined[key] = joined.get(key, "") + text
+               joined.setdefault(key, []).append(text)
            at, n = at + total, n + 1
-       for (block, key), text in joined.items():
+       for (block, key), parts in joined.items():
+           text, data = "".join(parts), b""
            if pat.search(text.encode()):
                print(f"{path}: block {block}: hit in the joined {key} deltas")
-           if key.endswith(("signature", "redactedContent")):
-               if binary.search(base64.b64decode(text)):
-                   print(f"{path}: block {block}: hit in the decoded {key}")
+           if key.endswith("signature"):
+               data = base64.b64decode(text)
+           elif key.endswith("redactedContent"):
+               data = b"".join(map(base64.b64decode, parts))
+           if binary.search(data):
+               print(f"{path}: block {block}: hit in the decoded {key}")
        print(f"{path}: {n} frames read")
    EOF
    ```
