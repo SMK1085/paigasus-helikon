@@ -1,0 +1,221 @@
+# SMA-1125: the Temporal runner waits again after a server outage
+
+Date: 2026-12-30. Status: draft.
+
+## Problem
+
+`TemporalRunner` waits for a workflow with one `WorkflowHandle::get_result` call. If this call fails
+with an RPC error, the runner reports a failed run. The workflow can still run and can complete. The
+session then holds only the user message. A caller who runs the agent again can run its tools twice.
+The error has no workflow id. `run` and `run_streamed` share this wait (`live.rs`, `await_run`).
+
+A throwaway test reproduced this on a dev server (CLI 1.11.0) with `temporalio-client` 1.0.0:
+
+| Outage | `get_result` with default options |
+| --- | --- |
+| 3 s restart, 3 s after the start of the wait | continues |
+| 3 s restart (SIGINT or SIGKILL), 15 s after the start of the wait | fails at once: `Unknown`, "transport error" |
+| Frozen server, open connection | fails after 40 s: `Unavailable`, `KeepAliveTimedOut` |
+
+`is_workflow_outcome()` was `false` for each failure. A second `get_result` got the correct end of the
+workflow each time. The cause: the SDK gives each RPC 10 s for its retries, and this time starts at the
+start of the RPC. A long poll that is older than 10 s gets no retry.
+
+## Goals
+
+- An outage shorter than the limit does not change the result, the stream or the session of a run.
+- The limit applies to one outage, not to the full run.
+- At the limit, the caller gets a specific error type with the workflow id and the run id.
+
+## Non-goals
+
+- To continue a run after the limit. SMA-1145 does this.
+- An RPC error of `start_workflow`. The server can have started the workflow in that case too. The
+  behavior there does not change.
+- Changes in `paigasus-helikon-core`.
+
+## Approaches
+
+- **A. Longer SDK retry options for `get_result`.** Approximately ten lines, and it passed the
+  reproduction. But the limit starts at the start of the poll, and the SDK does not retry
+  `DeadlineExceeded` or `Unauthenticated`.
+- **B. A wait loop in the runner.** Limit for each outage, own error classes, tests without a server. More code.
+- **C. Status polls in place of the long poll.** Rejected: more load, and each result is late.
+
+Sven selected **B**.
+
+## Design
+
+### The wait loop
+
+`await_run` waits with a new function in place of `run.result()`, inside the same `select!`. The cancel
+request and the live polls thus continue and keep their state. A result still has priority over them.
+
+1. Wait for the result. An outcome or an ended workflow ends the loop.
+2. An **unreadable** result ends the loop with `RunOutcomeUnknown`.
+3. Each other error starts an outage, if none is open. The outage clock starts at this error.
+4. Before the first probe of an outage there is no pause. Before each later probe there is a pause: 1 s,
+   then two times longer each time, up to 10 s. The pause counter belongs to the outage. A successful
+   probe does not set it back.
+5. Probe the server. After a failure, go to step 4. After a success, go to step 1.
+6. The loop ends with `RunOutcomeUnknown` when the clock reaches the limit during step 4 or 5. The pause
+   or the probe in progress is then dropped.
+
+**The end of an outage.** A successful probe does not close the outage. The outage is closed when the
+subsequent wait lasts 10 s or more. If that wait fails earlier, the old clock and the old pause counter
+continue. Without this rule, a server that answers the probe but refuses each long poll causes an
+endless loop.
+
+**The limit does not stop a wait in progress.** After a successful probe, the loop examines the limit
+only if the wait fails. The loop can thus end up to 10 s after the limit.
+
+**No SDK retries.** Each wait uses `RetryOptions::no_retries()`. With SDK retries, a wait that contains
+only failed tries can last more than 10 s and would close the outage. For `ResourceExhausted` the SDK
+retries need more than 10 s. The limit is now also correct if the connection has unlimited retries.
+
+**The probe.** It reads the history of the same workflow run with the `CloseEvent` filter,
+`skip_archival` and no `wait_new_event`, and with no SDK retries. A `tokio` timeout of 5 s covers the full
+call, because the RPC timeout of the SDK does not cover the TCP connect. The probe uses the same RPC as
+`get_result`, so it needs no other permission. Its content is not used.
+
+### Error classes
+
+| `WorkflowGetResultError` | Class | Effect |
+| --- | --- | --- |
+| `is_workflow_outcome()` is true | ended | the error of today, `temporal workflow failed: …` |
+| `PayloadConversion`, `Other`, a future variant | unreadable | the loop ends at once |
+| `NotFound`, `Rpc` with `NotFound`, `AlreadyExists`, `PermissionDenied`, `Unimplemented`, `InvalidArgument` | refused | the loop ends after 30 s of refusals |
+| `Rpc` with another code | transient | the loop ends at the limit |
+
+The refused codes are the permanent codes of `classify_cancel`, and both functions share the list. They do
+not end the loop at once, because a proxy or a server that starts can return them for a short time. An
+expired token can also give `PermissionDenied`. The 30 s start at the first refusal, and the loop ends
+at the first refusal after them. A transient error or the end of the outage clears this time. A successful
+probe does not. The outage limit also applies.
+
+The rule for the caller is: if the runner did not read how the workflow ended, the error is
+`RunOutcomeUnknown`. This includes `NotFound` and `PayloadConversion`. The workflow does not run then, but
+its tools can have run.
+
+### What the caller gets
+
+A new public type in `error.rs`:
+
+- `RunOutcomeUnknown`: a `thiserror` type, `#[non_exhaustive]`, with private fields.
+- Accessors: `workflow_id() -> &str`, `run_id() -> Option<&str>`, `reason() -> OutcomeUnknownReason`.
+- `OutcomeUnknownReason`: a `#[non_exhaustive]` enum with `LimitReached`, `Refused` and `Unreadable`.
+- Text: `the outcome of the temporal run is unknown; workflow <id>, run <id>: <last error>`.
+- `from_run_error(&RunError) -> Option<&Self>` and `from_agent_error(&AgentError) -> Option<&Self>` find it
+  in the places below.
+
+| Call | Error |
+| --- | --- |
+| `run` | `RunError::Other`, downcast to the type |
+| `run_streamed`, then `collect` | `RunError::Agent(AgentError::Other)`, downcast to the type |
+| `run_streamed`, then `collect_typed` | `AgentError::Other`, downcast to the type |
+| the raw stream | one `RunFailed` with the text |
+
+The streamed cases use the `FailureSlot`, which holds only an `AgentError`. Thus `seal_events` puts this
+type in the slot. Other infrastructure errors still leave the slot empty, and the tests that pin this
+stay.
+
+**A known disadvantage.** The text of the `collect` error is `agent failed: the outcome of the temporal run
+is unknown; …`, and its variant is `Agent`. Today it is `Other`. A caller that starts a new run for each
+`Agent` error can run the tools twice. The documentation must tell the caller to call `from_run_error`
+before a match on the variant. Core must change to prevent this, and that is a non-goal.
+
+### What the session gets
+
+At the limit, the runner finalizes the session as for an infrastructure error today: it holds only the
+user message. Live events that the stream already gave are not in the session. The runner does not
+cancel the workflow.
+
+### Cancel and timeout during an outage
+
+- A fired cancel token does not end the wait early. The runner cannot know if the server got the request.
+  At the limit, the error is `RunOutcomeUnknown`, not `Cancelled`.
+- A refused query stops the live polls, as today. The other events then arrive at the end of the run, and
+  the content of the stream is the same.
+- `RunConfig::timeout` is a timer in the workflow. A call can thus return later than this timeout, by up
+  to the outage limit.
+
+### Configuration
+
+`TemporalRunnerConfig::with_outage_limit(Duration)`. The default is 5 minutes. `Duration::ZERO` turns
+the loop off: one wait with the retry options of the connection, and `RunOutcomeUnknown` for each error that
+is not an ended workflow. A very large value must not cause a panic.
+
+### Logs
+
+All logs have the target `paigasus::runtime_temporal::live`.
+
+- `debug` for the first error of an outage. A short connection loss is usual and must not give a warning.
+- One warning for each outage at its second failure (probe or wait), with the ids and the error.
+- `debug` for each later failure.
+- One `info` when an outage with a warning closes.
+- One warning when the loop ends with `RunOutcomeUnknown`. A dropped stream has no reader of the error.
+
+## Tests
+
+**Unit tests with the fake run and paused time (`live.rs`, `runner.rs`, `error.rs`)**
+
+- A transient error, then an outcome: the result, the stream events and the session agree with a run
+  without an outage. The test asserts the number and the times of the probes.
+- Two outages in one run, each shorter than the limit, but together longer: the run succeeds.
+- The limit ends the loop at the exact time during a pause and during a probe that hangs.
+- Successful probes with waits that fail after 0 s and after 9.9 s: the loop ends at the limit, or up to
+  10 s later. The test asserts a maximum number of probes. Waits that fail after 10 s close the outage.
+- The limit passes during a wait after a successful probe: the run succeeds.
+- Refusals: a transient error, `NotFound`, a success and an outcome give a successful run. Refusals for
+  30 s end the loop with `Refused`.
+- An unreadable result ends the loop at once. An ended workflow keeps the error of today. Neither probes.
+- Zero limit: no probe. Largest `Duration`: no panic.
+- A cancel before an outage: one cancel request with one id. A query in progress does not start again.
+- The class of each error code.
+- The two helper functions find the type after `run`, `collect`, `collect_typed` and a buffered stream. They
+  return `None` for other errors. The session holds only the user message.
+
+**SDK tests without a server (`runner.rs`)**
+
+These use `CallbackBasedGrpcService` of the SDK as the server.
+
+- The probe sends the correct run id and filter, and `wait_new_event` is `false`.
+- A server that answers the probe and refuses each long poll with `ResourceExhausted`: the loop ends at a
+  short limit. This test fails if the wait keeps the SDK retries.
+
+**Live tests (`temporal_live.rs`)**
+
+A small TCP proxy in the test sits between the runner and the shared dev server. It can close all
+connections and refuse new ones, or keep them open and stop the data. The worker connects directly. The
+tests thus do not restart the shared server, and they also run in the `temporal-it` job.
+
+- Outage of 3 s that starts 12 s after the start of the wait, for `run` and `run_streamed`: the run
+  succeeds, and the session holds the full turn. Both fail on the code of today.
+- The same with a silent proxy and a short keep-alive of the client.
+- Limit of 2 s and no recovery: the error has the ids. A direct client then finds the workflow by these
+  ids, and it still runs.
+
+**Manual check.** The SDK uses a different channel for host names than for `localhost` and IP addresses. Do
+one outage test with a host name.
+
+## Documentation
+
+- Crate docs: a new section "Server Outages". Correct the sentence in "When live delivery fails" about a
+  wait that fails while the workflow still runs.
+- The doc comments of `run_streamed` and of the `runner.rs` module, the crate README, and
+  `docs/book/src/concepts/runtimes.md`.
+- Upgrade notes: `run` can wait more than 5 minutes longer than before. An outer timeout that drops the
+  future also loses the session write and the ids. The limit starts at the first error. A silent server
+  gives this error after approximately 45 s, or after 70 s without keep-alive.
+- State there: do not start a new run after `RunOutcomeUnknown` before you examine the workflow.
+
+## Left to the builder
+
+Names of private items, and how the ids get from the workflow handle to the error.
+
+## Review findings that are not in this design
+
+- **"Message too large" errors stay transient.** The SDK knows three message texts for them. The server
+  limits make such an outcome rare, and the outage limit ends the wait.
+- **`Unauthenticated` stays permanent for live queries.** A change affects only the time of the events, not
+  their content.
