@@ -270,8 +270,9 @@ client tracks one call is out of date and changes.
   for loops, for a second run of the task and for a replay.
 - Text goes to its artifact as `artifact-update` frames.
 - **The first frame of an artifact in a run has `append: false`**, and the others have
-  `append: true`. If the store refuses the first frame, the next one has `append: false`
-  and the full text until then. Today each frame has `append: true`. The Python A2A SDK ignores such a
+  `append: true`. If the store refuses a frame, the next frame of the artifact
+  has `append: false` and the full text until then. If no other text follows, that frame
+  goes out at the end of the run, before the final status frame. Today each frame has `append: true`. The Python A2A SDK ignores such a
   frame for an unknown artifact (0.3.0) or raises an error (1.4.1). In a second run of
   the task, `append: false` replaces the artifact with the same id. The store does the
   same: it replaces the artifacts with an id of the new run and keeps the others. So the

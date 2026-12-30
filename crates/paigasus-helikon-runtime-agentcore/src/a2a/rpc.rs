@@ -45,9 +45,10 @@
 //!
 //! The first frame of an artifact in a run has `append: false`, and the others have
 //! `append: true`. The official Python SDK ignores or refuses `append: true` for an
-//! artifact that it does not know. While the store refuses the frames of an artifact, the
-//! next frame has `append: false` and the full text until then. `lastChunk` is always
-//! `false`, because a later message can continue each artifact.
+//! artifact that it does not know. If the store refuses a frame, the next frame of the
+//! artifact has `append: false` and the full text until then. If no other text follows,
+//! that frame goes out at the end of the run. `lastChunk` is always `false`, because a
+//! later message can continue each artifact.
 //!
 //! The stored task holds what a client builds from the frames, with `agent_response`
 //! first. In a second run of a task, a new artifact replaces the one with the same id,
@@ -801,8 +802,8 @@ async fn drive<Ctx: Send + Sync + 'static>(
         };
         if !text.is_empty() {
             let artifact = texts.push(artifact_id(path), text);
-            // The store can refuse a frame. While it has no frame of the artifact, no
-            // client knows the artifact, so the next frame creates it with all its text.
+            // The store can refuse a frame, and then no client gets it. So the next frame
+            // replaces the artifact with its full text.
             let chunk = if artifact.known { text } else { &artifact.text };
             let accepted = append(
                 &tasks,
@@ -810,9 +811,19 @@ async fn drive<Ctx: Send + Sync + 'static>(
                 artifact_update(&task_id, &context_id, &artifact.id, chunk, artifact.known),
             )
             .await;
-            artifact.known |= accepted;
+            artifact.known = accepted;
         }
         ledger.note(path, &ev);
+    }
+
+    // The store refused the last frame of these artifacts, and no later frame has the text.
+    for artifact in texts.0.iter().filter(|artifact| !artifact.known) {
+        append(
+            &tasks,
+            &task_id,
+            artifact_update(&task_id, &context_id, &artifact.id, &artifact.text, false),
+        )
+        .await;
     }
 
     if !texts.0.is_empty() {
@@ -967,7 +978,8 @@ fn artifact_id(path: &[String]) -> String {
 struct ArtifactText {
     id: String,
     text: String,
-    /// The store accepted a frame of the artifact in this run.
+    /// The store accepted the last frame of the artifact, so a client can have all of
+    /// `text`.
     known: bool,
 }
 
@@ -2716,16 +2728,15 @@ mod tests {
         }
     }
 
-    /// An [`InMemoryTaskStore`](crate::InMemoryTaskStore) that refuses the first artifact
-    /// frame.
-    #[derive(Default)]
-    struct RefuseOnceStore {
+    /// An [`InMemoryTaskStore`](crate::InMemoryTaskStore) that refuses some artifact
+    /// frames: bit `n` of the mask is for frame `n`.
+    struct RefusingStore {
         inner: crate::InMemoryTaskStore,
-        refused: std::sync::atomic::AtomicBool,
+        mask: std::sync::atomic::AtomicU32,
     }
 
     #[async_trait]
-    impl crate::TaskStore for RefuseOnceStore {
+    impl crate::TaskStore for RefusingStore {
         async fn create(&self, task: crate::Task) -> Result<(), crate::AgentCoreError> {
             self.inner.create(task).await
         }
@@ -2752,10 +2763,13 @@ mod tests {
             id: &str,
             event: crate::TaskEvent,
         ) -> Result<u64, crate::AgentCoreError> {
-            if event.payload["kind"] == "artifact-update"
-                && !self.refused.swap(true, std::sync::atomic::Ordering::SeqCst)
-            {
-                return Err(crate::AgentCoreError::Internal("refused".to_owned()));
+            if event.payload["kind"] == "artifact-update" {
+                let mask = self.mask.load(std::sync::atomic::Ordering::SeqCst);
+                self.mask
+                    .store(mask >> 1, std::sync::atomic::Ordering::SeqCst);
+                if mask & 1 == 1 {
+                    return Err(crate::AgentCoreError::Internal("refused".to_owned()));
+                }
             }
             self.inner.append_event(id, event).await
         }
@@ -2768,34 +2782,71 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_refused_first_frame_loses_no_text() {
-        let events = vec![delta("Hel"), delta("lo"), usage(), message("Hello!", "a")];
+    /// Run four texts with the store that refuses the frames of `mask`. The live frames and
+    /// the stored task must agree. Return the text and `append` of each accepted frame.
+    async fn frames_with_refusals(mask: u32) -> Vec<(String, bool)> {
+        let events = vec![
+            delta("Hel"),
+            delta("lo"),
+            delta(" you"),
+            usage(),
+            message("Hello you!", "a"),
+        ];
         let s = server_on(
             Arc::new(script(events)),
-            Arc::new(RefuseOnceStore::default()),
+            Arc::new(RefusingStore {
+                inner: crate::InMemoryTaskStore::new(8),
+                mask: mask.into(),
+            }),
         );
 
         let body = post_sse(&s, STREAM_HI).await;
 
         let events = frame_results(&body, serde_json::json!(1));
-        let frames: Vec<_> = events
-            .iter()
-            .filter(|e| e["kind"] == "artifact-update")
-            .map(|e| (artifact_parts(&e["artifact"]).2, e["append"].clone()))
-            .collect();
-        assert_eq!(
-            frames,
-            [
-                ("Hello".to_owned(), false.into()),
-                ("!".to_owned(), true.into())
-            ]
-        );
+        assert_final(&events, "completed");
         let task_id = events[0]["taskId"].as_str().expect("a task id");
         assert_eq!(
             agreed_artifacts(&s, task_id, &events).await,
-            [("agent_response".to_owned(), "Hello!".to_owned())]
+            [("agent_response".to_owned(), "Hello you!".to_owned())],
+            "mask {mask:04b}"
         );
+        events
+            .iter()
+            .filter(|e| e["kind"] == "artifact-update")
+            .map(|e| {
+                let text = artifact_parts(&e["artifact"]).2;
+                (text, e["append"].as_bool().expect("a bool"))
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_frame_after_a_refused_frame_has_the_full_text() {
+        let cases: [(u32, &[(&str, bool)]); 3] = [
+            (0b0001, &[("Hello", false), (" you", true), ("!", true)]),
+            (0b0010, &[("Hel", false), ("Hello you", false), ("!", true)]),
+            (
+                0b1000,
+                &[
+                    ("Hel", false),
+                    ("lo", true),
+                    (" you", true),
+                    ("Hello you!", false),
+                ],
+            ),
+        ];
+        for (mask, expected) in cases {
+            let frames = frames_with_refusals(mask).await;
+            let frames: Vec<_> = frames.iter().map(|(t, a)| (t.as_str(), *a)).collect();
+            assert_eq!(frames, expected, "mask {mask:04b}");
+        }
+    }
+
+    #[tokio::test]
+    async fn no_refused_frame_loses_live_text() {
+        for mask in 0..16 {
+            frames_with_refusals(mask).await;
+        }
     }
 
     /// Yields these events and waits for the cancel. Then it finishes the message.
