@@ -78,7 +78,9 @@ not terminal.
    can start again later, for example in a `LoopAgent`. That is a new invocation. A
    marker alone is not an event at a path.
 5. A marker can come with no event of its branch after it, for example when a cancel
-   fires at that moment. A marker can also repeat the present path.
+   fires at that moment. A marker can also repeat the present path. A cut stream can end
+   at the path of a branch, so a consumer needs a new `BranchTracker` for each run. This
+   applies also to a WebSocket that carries many runs.
 6. An agent that sends markers returns to the empty path before its own events. It
    also does so before its stream ends, except when a cancel cuts it.
 7. An agent that merges the streams of other agents must add its own path element to
@@ -180,7 +182,7 @@ State of a path:
 
 - `open`: the join of the deltas that no message has claimed, and the length of its
   first delta.
-- `debt`: bytes that rule 4 removed too many.
+- `debt`: bytes that rule 5 removed too many.
 - `after_usage`: the last event at this path was a `ModelUsage`.
 - `previous`: the last message at this path, and if an `AgentUpdated` came after it.
 - `from_below`: an event below this path came after the last event at this path.
@@ -193,21 +195,24 @@ State of the run, also in the ledger: the finished texts, and "a delta with text
    finished text or is a JSON object of finished texts (`is_summary`): `Answer`, which
    says which of the two it is. This is true for each answer of a core agent. The own
    text of a wrapper agent goes to the next rules.
-2. **`open` is not empty, and the text starts with it:** `Rest` from the end of `open`,
+2. **A repeat of an agent with no markers.** Only if the message is not directly after a
+   `ModelUsage`: the present rule `repeats_previous` with the state of this path gives
+   `Complete`. It comes before each comparison, because an equal delta can be from a
+   sibling that has no marker.
+3. **`open` is not empty, and the text starts with it:** `Rest` from the end of `open`,
    or `Complete` if nothing is left. `open` becomes empty.
-3. **`open` is not empty, and the message is not directly after a `ModelUsage`:**
+4. **`open` is not empty, and the message is not directly after a `ModelUsage`:**
    - The text is equal to `open` apart from white space at the ends: `Complete`, and
      `open` becomes empty.
    - The text starts with the first delta: `Complete`, and `open` becomes empty. A
      custom agent changed the text that it streamed.
-4. **`open` has at least as many bytes as the text, and the message is directly after a
+5. **`open` has at least as many bytes as the text, and the message is directly after a
    `ModelUsage`:** `Complete`. This is a custom agent that merges streams with no
    markers. `text.len()` bytes of `open` go away, up to the next character boundary.
    `debt` holds the surplus, and the next removal is smaller by that number.
-5. **A repeat of an agent with no markers.** Only if the message is not directly after a
-   `ModelUsage`: the present rules `repeats_previous` (`Complete`) and `is_summary`
-   (`Summary`), with the state of this path.
-6. Else: `Rest` from 0.
+6. **A JSON object of finished texts** (`is_summary`), only if the message is not
+   directly after a `ModelUsage`: `Summary`.
+7. Else: `Rest` from 0.
 
 An event at P removes the state of each path below P (contract, point 4).
 
