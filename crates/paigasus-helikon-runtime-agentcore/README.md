@@ -127,11 +127,15 @@ Each SSE `data` field of `message/stream` and `tasks/resubscribe` is a JSON-RPC 
 
 The task store keeps the bare events, so a custom `TaskStore` needs no change.
 
-**Text after a cancel or a timeout.** The workflow agents then stop their live deltas, but they still give each finished message. The server sends the missing text in one more `artifact-update` frame, so the artifact has the text of each finished message.
+**Text after a cancel or a timeout.** `ParallelAgent` and `GraphAgent` then stop their live deltas, but they still give each finished message. The server sends one `artifact-update` frame for each message with missing text. So the artifact has the text of each finished message.
 
-A live stream ends after the last status frame. To do this, it can wait at most 10 seconds for a run in the same container.
+A live stream (`message/stream` or `tasks/resubscribe`) ends after the last status frame. To do this, it can wait at most 10 seconds for a run in the same container.
 
-The events have no branch tag, so the server matches text by its content. After a cut of parallel branches, it can repeat or omit some words. A custom runner that stops a run without a cancel of the `RunContext` token or `RunConfig::timeout` gets no correction.
+The events have no branch tag, so the server matches text by its content. After a cancel or a timeout of parallel branches, it can repeat or omit some words. A custom runner can stop a run without a cancel of the `RunContext` token or `RunConfig::timeout`. Such a run can get no correction.
+
+A custom agent that sends no `ModelUsage` can change the start of its text after it streamed. The client then gets the full message after the deltas, also in a normal run. Other changed text can stay missing.
+
+The JSON summary of a `ParallelAgent` does not go into the artifact of a run that streamed text.
 
 **Error codes are A2A-specification codes carried on an HTTP `200`, never AWS's platform table.** AWS documents `-32051`…`-32055` for conditions its *platform* reports to a client in front of the container (throttling, runtime unavailable). Those are never emitted from inside it. What this crate emits is the specification's taxonomy — `-32001` TaskNotFound, `-32002` TaskNotCancelable, `-32005` ContentTypeNotSupported, plus the JSON-RPC core codes.
 
@@ -180,9 +184,11 @@ AG-UI and the HTTP protocol are alternative `serverProtocol` settings for one co
 
 **Concurrent agents map imperfectly.** AG-UI's text and tool-call events assume one active span at a time, so an agent interleaving two tool calls has its spans serialized onto the wire rather than genuinely nested.
 
-**A cancel or a timeout.** The workflow agents then stop their live deltas, but they still give each finished message and tool call. The server sends the missing text and the missing tool arguments. So a `messageId` or a `toolCallId` can start again after its end, and the new content appends. A client must not treat the second start as a new item.
+**A cancel or a timeout.** `ParallelAgent` and `GraphAgent` then stop their live deltas, but they still give each finished message and tool call. The server sends the missing text and the missing tool arguments. So a `messageId` or a `toolCallId` can start again after its end, and the new content appends. A client must not treat the second start as a new item.
 
-The events have no branch tag, so the server matches text by its content. After a cut of parallel branches, it can repeat or omit some words.
+The events have no branch tag, so the server matches text by its content. After a cancel or a timeout of parallel branches, it can repeat or omit some words. A custom runner can stop a run without a cancel of the `RunContext` token or `RunConfig::timeout`. Such a run can get no correction.
+
+A custom agent that sends no `ModelUsage` can change the start of its text after it streamed. The client then gets the full message after the deltas, also in a normal run. Other changed text can stay missing.
 
 ### AG-UI request fields
 

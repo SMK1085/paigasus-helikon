@@ -109,24 +109,47 @@ the run, and gives an answer for each `MessageOutput`:
 - `Rest { from, tag }`: the text from byte `from` is missing.
 - `Summary`: a workflow agent repeats finished texts as a JSON object.
 
-**A message comes from a model** when the event directly before it is a
-`ModelUsage`. Core always gives this pair (`loop_state.rs`, `transition`), and the
-branch floor keeps it together. Workflow agents and custom agents do not send
-`ModelUsage` before their own messages.
+**A message directly after a `ModelUsage`** usually comes from a model. Core always
+gives this pair (`loop_state.rs`, `transition`), and the branch floor keeps it
+together. Workflow agents do not send `ModelUsage` before their own messages. The
+first version of this design said the same about custom agents. That was wrong: a
+wrapper agent can forward the `ModelUsage` and the message of an inner model with
+no deltas. The final review found this case and the cases below for custom agents.
 
-**Rules, in this order:**
+**Principle for a run that is not cut:** a client gets no worse output than on
+`main`, apart from the documented limits.
 
-1. The message comes from a model, the run gave a `TokenDelta` with text, and the
-   run is not cut: `Complete`. The text of an `LlmAgent` message is always the
-   join of its deltas (`model.rs`, `ModelTurnAccumulator`). The ledger removes the
-   deltas that match. The second condition is for a runner that yields no deltas.
-2. The message does not come from a model, no `AgentUpdated` came since the
-   previous message with text, and both name an agent, with different names:
-   - Its text is equal to the previous message with text: `Complete`. This is a
-     `GraphAgent` with one sink.
-   - Its text is a JSON object with at least one key, each value is a string, and
-     each value is empty or the text of a finished message: `Summary`.
-3. Else the result of the matching below.
+`unclaimed` is the number of bytes of all deltas in the ledger, marked or not.
+
+**Rules for a message directly after a `ModelUsage`:**
+
+1. Match the text. A full match removes its deltas, a partial match marks them.
+2. The run is not cut, and `unclaimed` before the match is at least the length of
+   the text: `Complete`, also for a partial match or no match. The text of an
+   `LlmAgent` message is always the join of its deltas (`model.rs`,
+   `ModelTurnAccumulator`). Each message removes at most its own number of bytes,
+   so this condition is true for each model message. A sibling can take equal
+   deltas, also the first one, so the length of the match proves nothing.
+3. Else the result of the matching.
+
+**Rules for each other message, in this order:**
+
+1. The text is equal to the previous message with text, no `AgentUpdated` came
+   between them, the message names an agent, and the previous message names a
+   different agent or none: `Complete`. This is a `GraphAgent` with one sink. It
+   comes first, because an equal delta can be from a sibling branch.
+2. The run is not cut, and the join of all deltas is equal to the text apart from
+   white space at the two ends: remove all deltas, `Complete`. A custom agent
+   trimmed its text.
+3. The text is a JSON object with at least one key, each value is a string that is
+   empty or the text of a finished message, and the deltas do not fully match the
+   text: `Summary`. The last condition is for a custom agent that streams such an
+   object.
+4. Match the text. The run is not cut, and the match is longer than 0 and shorter
+   than `unclaimed`: mark the deltas, `Complete`. A custom agent changed the text
+   that it streamed, and the changed part would come after the old text. An added
+   footer still goes out, because all deltas match there.
+5. Else the result of the matching.
 
 **Matching.** The deltas of a response, joined, are a prefix of its message. The
 ledger holds them as a subsequence, because other branches can come between. So
@@ -141,6 +164,8 @@ prefix of the message.
   delta `" an"` must fit.
 - It keeps offset 0 and at most the 64 furthest offsets. So the cost is linear in
   the number of deltas.
+- If the join of all deltas is exactly the text, that is the match. This usual case
+  needs no memory for the paths.
 
 | Match | Result | Deltas |
 | --- | --- | --- |
@@ -221,8 +246,8 @@ frames of today.
 
 At a `ToolCallItem`, `sent` is the text that went out, plus the buffered text:
 
-- No span yet, and the buffered text is cut: send the span with the arguments of
-  the item.
+- No span yet, and the buffered text is not complete JSON: send the span with the
+  arguments of the item. This needs no completion.
 - The span is open: append the completion, then close it.
 - The span is closed: close the other open call, send `TOOL_CALL_START` with the
   same id, name and parent, then the buffered text (if any), the completion and
@@ -248,8 +273,9 @@ next ARGS append (read in `dist/index.mjs`). It makes no second entry.
   free. The function completes the cut key, string, escape, number or literal.
   Then it adds the missing array items and object keys, and closes each level.
 - At the end it parses `sent` plus the tail and compares with `args`. If they
-  differ, or if the walk finds a contradiction, the result is `None`. The mapper
-  then behaves as today and writes a debug log with no argument text. Known
+  differ, or if the walk finds a contradiction, the result is `None`. If a part of
+  the arguments went out, the mapper then behaves as today and writes a debug log
+  with no argument text. Known
   cases: a duplicate key, and a number that is cut in a form that differs from the
   compact form, for example `1e` for `1000.0`.
 
@@ -261,8 +287,20 @@ next ARGS append (read in `dist/index.mjs`). It makes no second entry.
   only ` log`.
 - After a cut, two branches that streamed equal deltas in a mixed order can get a
   part of a text again.
-- A custom agent that sends no `ModelUsage` and changes its text after streaming
-  gets the full message after the deltas. A repeat is better than a loss.
+- A custom agent that sends no `ModelUsage` can change the start of its text after it
+  streamed. The full message then comes after the deltas, also in a normal run. White
+  space at the ends does not count as a change. With a `ModelUsage`, this occurs only
+  if the message is longer than all unclaimed deltas.
+- In a normal run, the changed part of a custom message can stay missing, as on
+  `main`. Example: `Total 42.` after the deltas `Total ` and `41`.
+- A custom agent can leave deltas that no message claims. If a wrapper agent then
+  forwards a `ModelUsage` and a message with no deltas, that message can stay missing.
+  Examples: `d(Checking.) AgentUpdated u m(Safe.)`, and `d(A draft) m(Final.)
+  AgentUpdated u m(Safe.)`. On `main`, AG-UI gives the last message.
+- A `GraphAgent` and its sink agent can have the same name. The answer then comes two
+  times. On `main`, this occurs only in AG-UI.
+- A custom message can be equal to a delta of a sibling. The message of the sibling
+  can then come out again after its deltas. On `main`, this occurs only in AG-UI.
 - Two custom branches of a `ParallelAgent` that send equal texts with no
   `ModelUsage`, one directly after the other: the second text does not go out.
 - Deltas that no message claims stay in memory until the run ends.
@@ -310,11 +348,12 @@ Write each behaviour test first and see it fail.
    partial match that leaves the deltas for a sibling; a marked delta that does
    not serve a second partial match (`d(The)`, `The account…`, `The balance…`); a
    JSON object after a cut with a marked `{"`; multi-byte text; 70 sibling deltas
-   before an own delta that needs offset 0; each condition of rules 1 and 2; the
+   before an own delta that needs offset 0; each condition of the rules; the
    `tag` rule. The first limit is a test with its present result.
 2. **Randomized test of G4** with a fixed seed and no new dependency: 2 to 4
    texts from a small vocabulary, random chunks, random interleaving and finish
-   order, no cut. Each message is `Complete`. With a cut, the same input never
+   order, no cut. Each message is `Complete`, and `unclaimed` is at least its length
+   before each `finish`. With a cut, the same input never
    panics, and `from` is a character boundary.
 3. **`CutSignal` tests** in paused time: a cancel, a deadline, neither.
 4. **`json_tail` unit tests.** For a set of objects and arrays (nested values,
@@ -360,3 +399,22 @@ correct.
   rule, it helps only after a cut, and there a repeat of some words is accepted.
 - No longer necessary: a change of `parallel_tool_calls_do_not_overlap`. The
   completion applies only after a cut.
+
+## Final review record
+
+The final review compared the branch with `main` in normal runs. For custom agents,
+the first rules gave worse output:
+
+- AG-UI lost the message of a wrapper agent that forwards a `ModelUsage`.
+- A2A repeated the answer of a workflow agent after a message with no agent name.
+- Both repeated the end of a text that a custom agent trimmed.
+
+The rules above correct these cases. Two proposals changed during the correction:
+
+- Proposed: a message after a `ModelUsage` with no match gives `Rest` from 0. This is
+  wrong for two `LlmAgent`s. The deltas `a ,` of one, and `a`, ` in , a`, ` `, `,`,
+  ` in` of the other can come in this order. The message `a ,` then takes `a`, ` `
+  and `,`. The message `a in , a , in` has no match, but nothing is missing.
+- Proposed: the trim rule comes before the rule for equal texts. A `ParallelAgent`
+  with a one-sink `GraphAgent` and an `LlmAgent` that give equal texts then repeats
+  the text of the `LlmAgent`.

@@ -12,7 +12,8 @@
 //!   part of a text again.
 //! - A custom agent that sends no `ModelUsage` can change the start of its text after it
 //!   streamed. The full message then comes after the deltas, also in a normal run. White
-//!   space at the ends does not count as a change.
+//!   space at the ends does not count as a change. With a `ModelUsage`, this occurs only
+//!   if the message is longer than all unclaimed deltas.
 //! - In a normal run, the changed part of a custom message can stay missing. An example
 //!   is the text `Total 42.` after the deltas `Total ` and `41`.
 //! - A custom agent can leave deltas that no message claims. A wrapper agent can then
