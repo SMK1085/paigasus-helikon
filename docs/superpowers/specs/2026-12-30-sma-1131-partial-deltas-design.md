@@ -111,10 +111,15 @@ the run, and gives an answer for each `MessageOutput`:
 
 **A message directly after a `ModelUsage`** usually comes from a model. Core always
 gives this pair (`loop_state.rs`, `transition`), and the branch floor keeps it
-together. Workflow agents do not send `ModelUsage` before their own messages. The
-first version of this design said the same about custom agents. That was wrong: a
-wrapper agent can forward the `ModelUsage` and the message of an inner model with
-no deltas. The final review found this case and the cases below for custom agents.
+together. The first version of this design said that the messages of workflow agents
+and custom agents never come directly after a `ModelUsage`. That was wrong in two
+cases:
+
+- A wrapper agent can forward the `ModelUsage` and the message of an inner model with
+  no deltas. The final review found this case and the cases below for custom agents.
+- A model response with no text and no call gives a `ModelUsage` and no message. The
+  next message can then be the answer of a workflow agent. The re-review found this
+  case.
 
 **Principle for a run that is not cut:** a client gets no worse output than on
 `main`, apart from the documented limits.
@@ -123,14 +128,18 @@ no deltas. The final review found this case and the cases below for custom agent
 
 **Rules for a message directly after a `ModelUsage`:**
 
-1. Match the text. A full match removes its deltas, a partial match marks them.
-2. The run is not cut, and `unclaimed` before the match is at least the length of
-   the text: `Complete`, also for a partial match or no match. The text of an
+1. For the matching, a full match removes its deltas, and a partial match marks them.
+2. The run is not cut, and `unclaimed` is at least the length of the text: match, and
+   give `Complete`, also for a partial match or no match. The text of an
    `LlmAgent` message is always the join of its deltas (`model.rs`,
    `ModelTurnAccumulator`). Each message removes at most its own number of bytes,
    so this condition is true for each model message. A sibling can take equal
    deltas, also the first one, so the length of the match proves nothing.
-3. Else the result of the matching.
+3. The run is not cut, and it gave a `TokenDelta` with text. If the text is equal to
+   any finished text: `Complete`. If it is a JSON object as in rule 3 below:
+   `Summary`. The matching does not run. The previous message is not sufficient here,
+   because an `AgentUpdated` or other messages can come between a text and its repeat.
+4. Else the result of the matching.
 
 **Rules for each other message, in this order:**
 
@@ -297,10 +306,15 @@ next ARGS append (read in `dist/index.mjs`). It makes no second entry.
   forwards a `ModelUsage` and a message with no deltas, that message can stay missing.
   Examples: `d(Checking.) AgentUpdated u m(Safe.)`, and `d(A draft) m(Final.)
   AgentUpdated u m(Safe.)`. On `main`, AG-UI gives the last message.
+- In a normal run, a wrapper agent that sends no deltas can forward a `ModelUsage` and
+  a text equal to an earlier finished text. AG-UI then gives no second message.
 - A `GraphAgent` and its sink agent can have the same name. The answer then comes two
   times. On `main`, this occurs only in AG-UI.
 - A custom message can be equal to a delta of a sibling. The message of the sibling
   can then come out again after its deltas. On `main`, this occurs only in AG-UI.
+- After a model response with no message, the answer of a nested workflow agent can
+  take the deltas of siblings in the same way. Random runs with such responses showed
+  this in 2 of 48000 runs, and in 0 of 48000 runs without them.
 - Two custom branches of a `ParallelAgent` that send equal texts with no
   `ModelUsage`, one directly after the other: the second text does not go out.
 - Deltas that no message claims stay in memory until the run ends.
@@ -418,3 +432,7 @@ The rules above correct these cases. Two proposals changed during the correction
 - Proposed: the trim rule comes before the rule for equal texts. A `ParallelAgent`
   with a one-sink `GraphAgent` and an `LlmAgent` that give equal texts then repeats
   the text of the `LlmAgent`.
+
+The re-review found one more fault. After a model response with no message, the answer
+of a `GraphAgent` came two times, and the JSON summary went into the A2A artifact. Rule
+3 for a message after a `ModelUsage` corrects this.

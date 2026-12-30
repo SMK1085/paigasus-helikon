@@ -23,9 +23,9 @@ use axum::{
 use futures_util::stream::{self, BoxStream, StreamExt as _};
 use paigasus_helikon_core::{
     Agent, AgentError, AgentEvent, AgentInput, CancellationToken, FinishReason, GraphAgent, Hook,
-    HookDecision, HookEvent, HookRegistry, LlmAgent, Model, ModelCapabilities, ModelError,
-    ModelEvent, ModelRequest, ParallelAgent, RunConfig, RunContext, Tool, ToolContext, ToolError,
-    ToolOutput,
+    HookDecision, HookEvent, HookRegistry, LlmAgent, LoopAgent, Model, ModelCapabilities,
+    ModelError, ModelEvent, ModelRequest, ParallelAgent, RunConfig, RunContext, SequentialAgent,
+    Tool, ToolContext, ToolError, ToolOutput,
 };
 use paigasus_helikon_runtime_agentcore::AgentCoreServer;
 use serde_json::{json, Value};
@@ -127,6 +127,28 @@ impl Tool<()> for Lookup {
     }
     async fn invoke(&self, _ctx: &ToolContext<()>, _args: Value) -> Result<ToolOutput, ToolError> {
         Ok(ToolOutput::new(json!({"entries": 5})))
+    }
+}
+
+/// The tool `accept`, which ends a loop.
+struct Accept {
+    schema: Value,
+}
+
+#[async_trait]
+impl Tool<()> for Accept {
+    fn name(&self) -> &str {
+        "accept"
+    }
+    fn description(&self) -> &str {
+        "Accepts the text."
+    }
+    fn schema(&self) -> &Value {
+        &self.schema
+    }
+    async fn invoke(&self, ctx: &ToolContext<()>, _args: Value) -> Result<ToolOutput, ToolError> {
+        ctx.actions().escalate();
+        Ok(ToolOutput::new(json!("accepted")))
     }
 }
 
@@ -693,4 +715,131 @@ async fn parallel_summary_is_an_agui_message() {
         ],
         "{client:?}"
     );
+}
+
+// ── Empty model responses ─────────────────────────────────────────────────────
+
+// A model can end its turn with no text and no call. The agent then gives a
+// `ModelUsage` and no message, and the next message can be from a workflow agent.
+
+const ANSWER: &str = "The balance is 42.";
+
+/// The steps of [`ANSWER`], before the end of the response.
+fn answer_steps() -> Vec<Step> {
+    vec![text("The balance "), text("is 42.")]
+}
+
+/// An agent that calls `tool` after the steps `first`. Its last response is empty. It
+/// sends the signal `then` in this response.
+fn agent_with_empty_end(
+    name: &str,
+    mut first: Vec<Step>,
+    tool: Arc<dyn Tool<()>>,
+    then: Option<Arc<Notify>>,
+) -> LlmAgent<(), ScriptModel> {
+    first.extend([
+        call(&format!("{name}_1"), tool.name(), "{}"),
+        finish(FinishReason::ToolCalls),
+    ]);
+    let mut last: Vec<Step> = then.map(Step::Notify).into_iter().collect();
+    last.push(finish(FinishReason::Stop));
+    llm_agent(name, vec![first, last], vec![tool])
+}
+
+fn lookup() -> Arc<dyn Tool<()>> {
+    Arc::new(Lookup {
+        schema: json!({"type": "object"}),
+    })
+}
+
+/// An agent that streams [`ANSWER`].
+fn writer() -> LlmAgent<(), ScriptModel> {
+    streaming_agent("writer", ["The balance ", "is 42."], None, None)
+}
+
+/// A `GraphAgent` with the one node `node`.
+fn graph_of(agent: impl Agent<()> + 'static) -> Arc<dyn Agent<()>> {
+    Arc::new(
+        GraphAgent::builder()
+            .name("flow")
+            .node("node", agent)
+            .build()
+            .expect("the graph is valid"),
+    )
+}
+
+fn graph_of_one_agent() -> Arc<dyn Agent<()>> {
+    graph_of(agent_with_empty_end("a", answer_steps(), lookup(), None))
+}
+
+/// The checker calls a tool that ends the loop, and it gives no text.
+fn graph_of_a_loop() -> Arc<dyn Agent<()>> {
+    let accept = Arc::new(Accept {
+        schema: json!({"type": "object"}),
+    });
+    let checker = agent_with_empty_end("checker", Vec::new(), accept, None);
+    graph_of(LoopAgent::new("loop", "", 3).then(writer()).then(checker))
+}
+
+/// The saver calls a tool, and it gives no text.
+fn graph_of_a_sequence() -> Arc<dyn Agent<()>> {
+    let saver = agent_with_empty_end("saver", Vec::new(), lookup(), None);
+    graph_of(SequentialAgent::new("seq", "").then(writer()).then(saver))
+}
+
+/// Branch `b` streams after the tool round of branch `a`.
+fn parallel_of_two_agents() -> Arc<dyn Agent<()>> {
+    let gate = Arc::new(Notify::new());
+    let a = vec![text("Rent is "), text("900.")];
+    let b = vec![Step::Wait(gate.clone()), text("Food is "), text("300.")];
+    Arc::new(
+        ParallelAgent::new("flow", "")
+            .branch("a", agent_with_empty_end("a", a, lookup(), Some(gate)))
+            .branch("b", agent_with_empty_end("b", b, lookup(), None)),
+    )
+}
+
+/// Check the answer of `agent` in both protocols. The run must complete.
+async fn check_answer(agent: impl Fn() -> Arc<dyn Agent<()>>, artifact: &str, messages: &[&str]) {
+    let (a2a_server, _) = server(agent(), RunConfig::default());
+    let run = tokio::time::timeout(LIMIT, a2a(&a2a_server)).await.unwrap();
+    assert_eq!(run.state, "completed");
+    assert_eq!(run.streamed, artifact, "the artifact-update frames");
+    assert_eq!(run.stored, artifact, "the stored artifact");
+
+    let (agui_server, _) = server(agent(), RunConfig::default());
+    let client = tokio::time::timeout(LIMIT, agui(&agui_server))
+        .await
+        .unwrap();
+    assert_eq!(client.last, "RUN_FINISHED");
+    assert_eq!(client.texts(), messages, "{client:?}");
+}
+
+#[tokio::test]
+async fn a_graph_gives_its_answer_once_after_an_empty_response() {
+    check_answer(graph_of_one_agent, ANSWER, &[ANSWER]).await;
+}
+
+#[tokio::test]
+async fn a_graph_of_a_loop_gives_its_answer_once_after_an_empty_response() {
+    check_answer(graph_of_a_loop, ANSWER, &[ANSWER]).await;
+}
+
+#[tokio::test]
+async fn a_graph_of_a_sequence_gives_its_answer_once_after_an_empty_response() {
+    check_answer(graph_of_a_sequence, ANSWER, &[ANSWER]).await;
+}
+
+#[tokio::test]
+async fn a_parallel_summary_after_empty_responses_stays_out_of_the_a2a_artifact() {
+    check_answer(
+        parallel_of_two_agents,
+        "Rent is 900.Food is 300.",
+        &[
+            "Rent is 900.",
+            "Food is 300.",
+            r#"{"a":"Rent is 900.","b":"Food is 300."}"#,
+        ],
+    )
+    .await;
 }

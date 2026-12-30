@@ -25,8 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - If such a final message only adds text at the end, the client gets the added text. If it changes other text, the changed part can stay missing, as before.
 - To prevent a repeat, a custom agent must stream the text of its final message. A `ModelUsage` directly before the message also prevents it, but only if the message is not longer than the streamed text.
 - If a `GraphAgent` and its sink agent have the same name, the answer comes two times. This is new in A2A. Give them different names.
-- In a parallel agent, the message of a custom agent can be equal to a delta of a different branch. The message of that branch can then come two times.
+- In a parallel agent, the message of a custom agent can be equal to a delta of a different branch. A part of the message of that branch, or all of it, can then come two times. In rare cases, the answer of a nested workflow agent has the same effect after a model response with no text and no call.
 - A custom agent can forward a `ModelUsage` and a message with no deltas. If an earlier agent streamed text that is not in its final message, an AG-UI client can miss the forwarded message.
+- If the text of such a forwarded message is equal to an earlier finished text, an AG-UI client gets no second message.
 - A custom runner can stop a run with no cancel of the `RunContext` token and no `RunConfig::timeout`. The server then cannot know that text is missing.
 
 ## [0.7.0](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-agentcore-v0.6.16...paigasus-helikon-runtime-agentcore-v0.7.0) - 2026-12-29

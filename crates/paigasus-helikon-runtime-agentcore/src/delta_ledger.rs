@@ -19,8 +19,11 @@
 //! - A custom agent can leave deltas that no message claims. A wrapper agent can then
 //!   forward a `ModelUsage` and a message with no deltas. That message can stay missing,
 //!   also in a normal run.
+//! - In a normal run, a wrapper agent can forward a `ModelUsage` and a message with no
+//!   deltas. If the text is equal to an earlier finished text, it does not go out again.
 //! - A custom message can be equal to a delta of a sibling. The message of the sibling
-//!   can then come out again after its deltas.
+//!   can then come out again after its deltas. The answer of a nested workflow agent can
+//!   do the same after a model response with no message, if siblings stream.
 //! - A `GraphAgent` and its sink agent can have the same name. The answer then comes two
 //!   times.
 //! - Two custom branches of a `ParallelAgent` can send equal texts with no
@@ -139,8 +142,9 @@ pub(crate) struct DeltaLedger {
     /// True after the first delta with text.
     streamed: bool,
     /// True when the last event was a `ModelUsage`. Core sends it directly before each
-    /// message of a model. Workflow agents do not send it before their own messages. A
-    /// custom agent can forward it with the message of an inner model.
+    /// message of a model. The next message can still be from a workflow agent, because
+    /// a model response can have no message. A custom agent can forward a usage and a
+    /// message of an inner model.
     after_usage: bool,
     /// True when an `AgentUpdated` came since the previous message.
     agent_updated: bool,
@@ -221,18 +225,29 @@ impl DeltaLedger {
 
     /// The answer for a message directly after a `ModelUsage`. With no cut, the text of
     /// a model message is the join of its deltas. So the ledger then holds at least as
-    /// many bytes as the text has. If it holds fewer, the message had no deltas: a
-    /// runner can yield none, and a wrapper agent can forward only the usage and the
-    /// message.
+    /// many bytes as the text has.
+    ///
+    /// If it holds fewer, the message had no deltas. A runner can yield none. A wrapper
+    /// agent can forward only the usage and the message. A model response with no text
+    /// and no call gives a usage and no message, so the message can also be the answer
+    /// of a workflow agent. That answer repeats finished texts.
     fn finish_model(&mut self, text: &str) -> Finished {
-        let covered = !self.may_be_cut() && self.unclaimed() >= text.len();
-        let finished = self.claim(text);
-        if covered {
+        let whole = !self.may_be_cut();
+        if whole && self.unclaimed() >= text.len() {
             // The match can be partial, because a sibling can take an equal delta.
-            Finished::Complete
-        } else {
-            finished
+            self.claim(text);
+            return Finished::Complete;
         }
+        if whole && self.streamed {
+            // An `AgentUpdated` or other messages can come between a text and its repeat.
+            if self.finished.contains(text) {
+                return Finished::Complete;
+            }
+            if self.is_summary(text) {
+                return Finished::Summary;
+            }
+        }
+        self.claim(text)
     }
 
     /// The answer for a message of a workflow agent or a custom agent.
@@ -847,6 +862,75 @@ mod tests {
         assert_eq!(ledger.finish("hi", Some("b")), Finished::Complete);
     }
 
+    /// A ledger that got a finished model message `hi`, then an empty model response.
+    /// The response gives a `ModelUsage` and no message.
+    fn after_an_empty_response(cut: CutSignal) -> DeltaLedger {
+        let mut ledger = DeltaLedger::new(cut);
+        ledger.push("hi", 0);
+        usage(&mut ledger);
+        assert_eq!(ledger.finish("hi", Some("a")), Finished::Complete);
+        output(&mut ledger);
+        ledger.note(&AgentEvent::TurnStarted { turn: 2 });
+        usage(&mut ledger);
+        ledger
+    }
+
+    #[test]
+    fn a_workflow_answer_after_an_empty_response_comes_once() {
+        let mut ledger = after_an_empty_response(never());
+        assert_eq!(ledger.finish("hi", Some("graph")), Finished::Complete);
+    }
+
+    /// In a graph with a sequence, the last child can have an empty response. Other
+    /// messages and an `AgentUpdated` can come between the answer and its repeat.
+    #[test]
+    fn a_workflow_answer_can_repeat_an_older_text() {
+        let mut ledger = after_an_empty_response(never());
+        ledger.push("saved", 0);
+        assert_eq!(ledger.finish("saved", Some("b")), Finished::Complete);
+        agent_updated(&mut ledger);
+        usage(&mut ledger);
+        assert_eq!(ledger.finish("hi", Some("graph")), Finished::Complete);
+    }
+
+    #[test]
+    fn a_summary_after_an_empty_response_is_a_summary() {
+        let mut ledger = after_an_empty_response(never());
+        assert_eq!(
+            ledger.finish("{\"a\":\"hi\"}", Some("par")),
+            Finished::Summary
+        );
+    }
+
+    #[test]
+    fn a_new_text_after_an_empty_response_comes_out() {
+        for text in ["bye", "{\"a\":\"bye\"}"] {
+            let mut ledger = after_an_empty_response(never());
+            assert_eq!(ledger.finish(text, Some("w")), rest(0, None));
+        }
+    }
+
+    /// After a cut, a finished model message can have an equal text and no deltas.
+    #[test]
+    fn a_cut_run_does_not_look_for_a_repeat_after_a_usage() {
+        for text in ["hi", "{\"a\":\"hi\"}"] {
+            let token = CancellationToken::new();
+            let mut ledger = after_an_empty_response(CutSignal::new(token.clone(), None));
+            token.cancel();
+            assert_eq!(ledger.finish(text, Some("b")), rest(0, None));
+        }
+    }
+
+    /// With no deltas in the run, two equal model messages both come out.
+    #[test]
+    fn equal_model_texts_of_a_runner_with_no_deltas_both_come_out() {
+        let mut ledger = DeltaLedger::new(never());
+        for agent in ["a", "b"] {
+            usage(&mut ledger);
+            assert_eq!(ledger.finish("hi", Some(agent)), rest(0, None));
+        }
+    }
+
     /// The message `a ,` takes the first delta of the other model message. So a match
     /// of length 0 does not prove that a model message has no deltas.
     #[test]
@@ -1007,6 +1091,50 @@ mod tests {
                 let finished = ledger.finish(&texts[i], None);
                 assert_eq!(finished, Finished::Complete, "texts: {texts:?}");
             });
+        }
+    }
+
+    /// Model responses with no message come at random points. At the end, workflow
+    /// agents repeat the texts, directly after such a response.
+    #[test]
+    fn random_streams_with_empty_responses_repeat_nothing() {
+        const WORDS: [&str; 6] = ["the", "a", "an", ",", "log", "in"];
+        let mut rng = Lcg(1131);
+        let mut empty = Lcg(7);
+        for _ in 0..2000 {
+            let texts: Vec<String> = (0..2 + rng.below(3))
+                .map(|_| {
+                    (0..1 + rng.below(12))
+                        .map(|_| WORDS[rng.below(WORDS.len())])
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect();
+            let streams = texts
+                .iter()
+                .map(|text| random_chunks(&mut rng, text))
+                .collect();
+            let mut ledger = DeltaLedger::new(never());
+            random_merge(&mut rng, &mut ledger, streams, |ledger, i| {
+                if empty.below(2) == 0 {
+                    usage(ledger);
+                    ledger.note(&AgentEvent::TurnStarted { turn: 2 });
+                }
+                usage(ledger);
+                let finished = ledger.finish(&texts[i], Some("model"));
+                assert_eq!(finished, Finished::Complete, "texts: {texts:?}");
+                output(ledger);
+            });
+            let summary = serde_json::to_string(&BTreeMap::from_iter(texts.iter().enumerate()));
+            for text in texts.iter().chain([&summary.unwrap()]) {
+                usage(&mut ledger);
+                let finished = ledger.finish(text, Some("workflow"));
+                assert!(
+                    !matches!(finished, Finished::Rest { .. }),
+                    "{finished:?} for {text:?}, texts: {texts:?}"
+                );
+                output(&mut ledger);
+            }
         }
     }
 
