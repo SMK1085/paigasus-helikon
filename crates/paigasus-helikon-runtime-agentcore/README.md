@@ -127,6 +127,12 @@ Each SSE `data` field of `message/stream` and `tasks/resubscribe` is a JSON-RPC 
 
 The task store keeps the bare events, so a custom `TaskStore` needs no change.
 
+**Text after a cancel or a timeout.** The workflow agents then stop their live deltas, but they still give each finished message. The server sends the missing text in one more `artifact-update` frame, so the artifact has the text of each finished message.
+
+A live stream ends after the last status frame. To do this, it can wait at most 10 seconds for a run in the same container.
+
+The events have no branch tag, so the server matches text by its content. After a cut of parallel branches, it can repeat or omit some words. A custom runner that stops a run without a cancel of the `RunContext` token or `RunConfig::timeout` gets no correction.
+
 **Error codes are A2A-specification codes carried on an HTTP `200`, never AWS's platform table.** AWS documents `-32051`…`-32055` for conditions its *platform* reports to a client in front of the container (throttling, runtime unavailable). Those are never emitted from inside it. What this crate emits is the specification's taxonomy — `-32001` TaskNotFound, `-32002` TaskNotCancelable, `-32005` ContentTypeNotSupported, plus the JSON-RPC core codes.
 
 Inbound `taskId` / `contextId` on `message/send` and `message/stream`:
@@ -173,6 +179,10 @@ AG-UI and the HTTP protocol are alternative `serverProtocol` settings for one co
 **AG-UI mode is stateless per request and cannot use a persistent session backend in v0.** AG-UI clients resend the whole conversation each request while the runner seeds the model with `history ++ input.messages`, so pairing a persisted session with a full client history would double-count every prior turn. Each request therefore gets a fresh, unshared session, and `messages` is treated as the entire conversation. The AgentCore session header is still validated. If it is present, it replaces the `threadId` of the body.
 
 **Concurrent agents map imperfectly.** AG-UI's text and tool-call events assume one active span at a time, so an agent interleaving two tool calls has its spans serialized onto the wire rather than genuinely nested.
+
+**A cancel or a timeout.** The workflow agents then stop their live deltas, but they still give each finished message and tool call. The server sends the missing text and the missing tool arguments. So a `messageId` or a `toolCallId` can start again after its end, and the new content appends. A client must not treat the second start as a new item.
+
+The events have no branch tag, so the server matches text by its content. After a cut of parallel branches, it can repeat or omit some words.
 
 ### AG-UI request fields
 

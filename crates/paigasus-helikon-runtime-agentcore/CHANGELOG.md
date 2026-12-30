@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- After a cancel or a timeout, an A2A task has the text of each finished message. Before, the artifact could miss text.
+- After a cancel or a timeout, an AG-UI client gets the missing text of each finished message. It also gets the missing arguments of a finished tool call. The upgrade notes give the main limit.
+- With no cancel, AG-UI no longer repeats text when the branches of a parallel agent stream at the same time.
+- A2A sends the message of a custom agent that streams nothing, also after other text was streamed. Before, this text was lost.
+- The answer of a `GraphAgent` with one sink comes one time in AG-UI. It also comes one time in A2A when the model streams no text. Before, it came two times.
+- A live A2A stream (`message/stream` or `tasks/resubscribe`) now ends after the last status frame. Before, a client could lose the last events, after a cancel and also at a normal end of a run.
+
+### Upgrade notes
+
+- After `tasks/cancel`, a live A2A stream stays open until the run ends, for at most 10 seconds. This applies only to a run in the same container. `tasks/cancel` answers immediately, as before.
+- In AG-UI, a message id or a tool call id can start again after its end. The new content appends to the old content. A client must not treat the second `TEXT_MESSAGE_START` or `TOOL_CALL_START` as a new item.
+- Live text of two parallel branches stays mixed. The events of the agent have no branch tag, so the server matches text by its content. After a cut, it can repeat or omit some words.
+- A custom runner can stop a run with no cancel of the `RunContext` token and no `RunConfig::timeout`. The server then cannot know that text is missing.
+
 ## [0.7.0](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-agentcore-v0.6.16...paigasus-helikon-runtime-agentcore-v0.7.0) - 2026-12-29
 
 ### Added

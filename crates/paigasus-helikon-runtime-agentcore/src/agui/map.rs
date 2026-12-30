@@ -29,7 +29,8 @@
 //! different ids may interleave freely (`paigasus-helikon-core/src/model.rs:56`) and
 //! its `ToolCallItem`s carry no ordering guarantee. Reconciling the two is what
 //! [`EventMapper`]'s tool-call state exists for, and it owes an AG-UI client three
-//! things: spans never overlap, one call id maps to one span, and an id's
+//! things: spans never overlap, one call id maps to one span (see the exceptions
+//! below), and an id's
 //! args reach the client in receipt order inside that span (a client concatenating
 //! `TOOL_CALL_ARGS` deltas would otherwise rebuild malformed JSON). Deltas for an id
 //! that arrive while another call holds the span are therefore buffered, not

@@ -37,6 +37,10 @@ event waits. `drive` writes the events of the flush later. So a client of
 `message/stream` usually gets neither these events nor the last status frame.
 Without a correction, the new text reaches only the stored artifact.
 
+The last status frame was also lost at a normal end of a run, with no cancel. A
+test showed this. A finished run sets its state before it writes its final status
+frame.
+
 ## Goals
 
 - G1. The text of each finished message reaches the client in full. The limits
@@ -50,13 +54,14 @@ Without a correction, the new text reaches only the stored artifact.
 - G5. A run of one `LlmAgent`, and a sequence of `LlmAgent`s, give the same
   frames as today when nothing cuts the run.
 - G6. A2A and AG-UI use the same matching code.
-- G7. A live A2A stream gets all frames of a cancelled task, with the last status
-  frame.
+- G7. A live A2A stream gets all frames of a task, with the last status frame.
+  This applies to a run in the same container that ends in 10 seconds after the
+  subscription ended.
 
 ## Non-goals
 
 - Live text of two branches stays mixed (`HelWorlold`). Only a branch tag in the
-  core events can separate it.
+  core events can separate it. SMA-1135 is the follow-up for exact output.
 - A response that did not finish has no item. Its missing text stays lost.
 - Reasoning text that a cancel cut stays cut. The mapper does not make reasoning
   frames from an item today either.
@@ -166,13 +171,15 @@ For a `MessageOutput` that is not provider data only:
 
 **End of the live stream.** The `TaskStore` trait says that a subscription ends at
 a terminal state, and hosts implement it. So the trait does not change. The
-`CancelRegistry` entry of a task gets a "driver ended" signal, which `remove`
-fires. Today `cancel` removes the entry. It must keep the signal until `remove`,
-because a client can call `tasks/resubscribe` between the two. `sse_for_task` takes this signal before it subscribes. When the
-subscription ends with no frame that has `final: true`, and the task has a live
-driver, it waits for the signal, at most 10 seconds. Then it subscribes again
-from the next sequence number and passes the rest on. `tasks/cancel` itself
-answers at once, as today.
+`CancelRegistry` entry of a task has a "driver ended" signal. A drop guard of the
+driver task removes the entry and fires the signal, also after a panic. `cancel`
+keeps the entry, because a client can call `tasks/resubscribe` before the driver
+ends. `sse_for_task` takes this signal before it subscribes. The last event of the
+first subscription can have no `final: true`. If the task then has a live driver,
+the stream waits for the signal, at most 10 seconds. Then it subscribes again, one
+time, from the next sequence number and passes the rest on. Only the last event
+counts, because a log can hold the final frame of an earlier run. `tasks/cancel`
+itself answers at once, as today.
 
 ### AG-UI text
 
@@ -259,16 +266,25 @@ next ARGS append (read in `dist/index.mjs`). It makes no second entry.
 - Two custom branches of a `ParallelAgent` that send equal texts with no
   `ModelUsage`, one directly after the other: the second text does not go out.
 - Deltas that no message claims stay in memory until the run ends.
+- A tool item with no deltas can have the id and name of a call of another branch
+  that has no item yet. The mapper can then complete the arguments of that call
+  from this item. The other call then gets its own id.
+- The cut signal is exact only for `TokioRunner`. A different runner can cut a run
+  with no cancel of the caller token and no `RunConfig::timeout`. The consumer
+  then counts a cut model message as complete.
 
 ## Behaviour changes to document
 
 - A cancelled or timed-out A2A task has the text of each finished message.
-- After `tasks/cancel`, the live A2A stream ends after the last status frame.
+- The live A2A stream ends after the last status frame, after `tasks/cancel` and at
+  a normal end of a run.
 - A2A: a message of a custom agent that streams nothing now goes out after other
   text was streamed.
 - AG-UI: a message id or a tool call id can start again after its end, and the
   content then appends. A client must not treat the second START as a new item.
-- AG-UI: the text of a one-sink `GraphAgent` comes once.
+- AG-UI: the text of a one-sink `GraphAgent` comes once. On `main`, the answer
+  came two times. A2A had the same fault when no delta carried text.
+- AG-UI: with no cancel, parallel branches no longer repeat a text.
 - No change: the JSON object of a `ParallelAgent`, or of a `GraphAgent` with more
   sinks, goes to an AG-UI client, and not into the A2A artifact of a streamed run.
 
