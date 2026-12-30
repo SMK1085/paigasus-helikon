@@ -1,0 +1,33 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "675a0c3f1846",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1125-runtime-temporal-a-server-outage-can-report",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "crates/paigasus-helikon-runtime-temporal/src/outage.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/67/5a0c3f1846/0/metadata.json",
+      "transcript": "/67/5a0c3f1846/0/full.jsonl",
+      "compact_transcript": "/67/5a0c3f1846/0/transcript.jsonl",
+      "content_hash": "/67/5a0c3f1846/0/content_hash.txt",
+      "prompt": "/67/5a0c3f1846/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 81,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 81,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
