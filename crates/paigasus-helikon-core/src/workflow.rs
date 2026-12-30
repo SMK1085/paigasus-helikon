@@ -346,9 +346,8 @@ where
 /// After a cancel, the stream holds no `TokenDelta`, `ReasoningDelta` or
 /// `ToolCallDelta`, also not for the branch that holds the floor. A finished
 /// message holds the same text. The text of a response that did not finish is
-/// lost. `TokioRunner` takes at most 4096 events of this flush and loses the
-/// rest. A run that ends with `RunCompleted` after a cancel can also miss
-/// deltas.
+/// lost. `TokioRunner` can lose the events of this flush after the first 4096.
+/// A run that ends with `RunCompleted` after a cancel can also miss deltas.
 ///
 /// A cancel can skip `OnSubagentStop`. The hook that the cancel interrupts is
 /// not called again. A hook that had not started fires after the flush, if the

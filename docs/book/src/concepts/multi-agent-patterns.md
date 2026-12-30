@@ -229,8 +229,8 @@ flush, the agent ends by the same rule as with no cancel.
 
 After a cancel, the agent yields no more token, reasoning or tool call deltas,
 also not for the branch that holds the floor. A finished message holds the same
-text. The text of a response that did not finish is lost. `TokioRunner` takes at
-most 4096 events of this flush and loses the rest. A run that ends with
+text. The text of a response that did not finish is lost. `TokioRunner` can lose
+the events of this flush after the first 4096. A run that ends with
 `RunCompleted` after a cancel can also miss deltas.
 
 A host must not make tool progress wait on a stream event of a sibling branch,
