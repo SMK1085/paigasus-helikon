@@ -14,9 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Upgrade notes
 
 - After each cancel or timeout, `ParallelAgent` yields no `TokenDelta`, `ReasoningDelta` or `ToolCallDelta`. This also applies to a small queue and to the branch that holds the floor.
-- A consumer that needs the full content must take the text from `MessageOutput` and the arguments from `ToolCallItem`. A live consumer loses the text of a response that did not finish.
+- A consumer that needs the full content must take the text from `MessageOutput` and the arguments from `ToolCallItem`. If a response did not finish, a live consumer loses its text that did not come out before the cancel.
 - In `paigasus-helikon-runtime-agentcore`, the artifact of a cancelled or timed-out A2A task can miss the text of waiting branches.
-- An AG-UI client of that crate can get a partial, repeated or missing message, or partial tool arguments. The deltas are not in the stored session, so this does not change it.
+- An AG-UI client of that crate can get a partial, repeated or missing message, or partial tool arguments. The client can also miss reasoning text. The missing deltas do not affect the stored session, because it holds no deltas.
 - `TokioRunner` can still lose events when a flush holds more than 4096 events that are not deltas.
 
 ## [0.9.14](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.13...paigasus-helikon-core-v0.9.14) - 2026-12-29

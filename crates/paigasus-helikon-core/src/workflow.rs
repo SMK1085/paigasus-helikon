@@ -291,9 +291,9 @@ where
 /// branch takes the floor with the first event of a model response. It keeps
 /// the floor until the last result of the tool calls of that response. The
 /// events of the other branches wait in a queue, token deltas included. They
-/// come out when the floor is free. But after a cancel, the deltas do not come
-/// out. So the live output of a branch can wait while another branch holds the
-/// floor.
+/// come out when the floor is free. So the live output of a branch can wait
+/// while another branch holds the floor. After a cancel, the waiting deltas do
+/// not come out.
 ///
 /// A nested `ParallelAgent` can hold the floor of the outer agent for longer.
 /// It swallows the `RunCompleted` of an inner branch that ends with text only.
@@ -345,9 +345,10 @@ where
 ///
 /// After a cancel, the stream holds no `TokenDelta`, `ReasoningDelta` or
 /// `ToolCallDelta`, also not for the branch that holds the floor. A finished
-/// message holds the same text. The text of a response that did not finish is
-/// lost. `TokioRunner` can lose the events of this flush after the first 4096.
-/// A run that ends with `RunCompleted` after a cancel can also miss deltas.
+/// message holds the same text. If a response did not finish, its text that did
+/// not come out before the cancel is lost. `TokioRunner` can lose the events of
+/// this flush after the first 4096. A run that ends with `RunCompleted` after a
+/// cancel can also miss deltas.
 ///
 /// A cancel can skip `OnSubagentStop`. The hook that the cancel interrupts is
 /// not called again. A hook that had not started fires after the flush, if the
