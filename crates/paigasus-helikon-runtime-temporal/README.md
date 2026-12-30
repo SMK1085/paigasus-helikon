@@ -103,7 +103,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 `run_streamed` returns before the run ends. The stream gives the events while the workflow runs.
 
 - The events arrive for each turn. There are no token deltas.
-- A dropped stream does not stop the run. The runner still writes the session, if your process stays alive. Cancel the token of the `RunContext` to stop the run.
+- A dropped stream does not stop the run. The runner still writes the session, if your process stays alive. Cancel the token of the `RunContext` to stop the run. If the server permanently refuses the cancel request, the run continues, and the runner logs a warning.
 - A timeout around the `run_streamed` call does not limit the run. Use `RunConfig::timeout`.
 - The runner polls the workflow with a query. `TemporalRunnerConfig::with_live_poll_interval` sets the interval (250 ms to 2 s by default).
 - `TemporalRunnerConfig::without_live_events` gives the buffered stream. You also get a buffered stream if the worker has an earlier version of this crate.

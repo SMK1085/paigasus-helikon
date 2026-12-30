@@ -110,6 +110,11 @@ it does not block the result. If it fails, the loop logs a warning and tries aga
 failed cancel RPC is lost. That is more serious for a detached task, so this change fixes it for both
 methods. Polls continue after a cancel request, until the result arrives.
 
+All cancel tries of one run use one request id. The retries stop on a permanent answer: `NotFound`,
+`AlreadyExists`, `PermissionDenied`, `Unimplemented` or `InvalidArgument`. The loop then logs one
+warning and continues to wait for the result. All other codes are tried again, also `Unauthenticated`,
+because a token can be renewed.
+
 ### Poll schedule
 
 - The first poll occurs after the minimum interval, 250 ms by default.

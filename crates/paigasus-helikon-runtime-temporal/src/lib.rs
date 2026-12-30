@@ -199,6 +199,9 @@
 //! [`RunConfig::timeout`](paigasus_helikon_core::RunConfig::timeout) to limit the time of a run. A
 //! timeout around the `run_streamed` call does not limit it.
 //!
+//! The runner tries a failed cancel request again. It stops after a permanent answer of the server,
+//! for example a missing permission. It then logs a warning, and the run continues.
+//!
 //! - Your process and its Tokio runtime must stay alive until the run ends. If they stop, the workflow
 //!   continues, but the session gets no write.
 //! - The run can write the session after the drop. A session still permits only one writer at a time.

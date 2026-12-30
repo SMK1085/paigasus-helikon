@@ -16,7 +16,7 @@ use futures_util::stream::{self, BoxStream, StreamExt as _};
 use paigasus_helikon_core::{
     AgentEvent, CancellationToken, FailureSlot, RunError, Session, SessionRecorder,
 };
-use temporalio_client::errors::WorkflowQueryError;
+use temporalio_client::errors::{WorkflowInteractionError, WorkflowQueryError};
 use temporalio_client::tonic::Code;
 use tokio::sync::mpsc;
 
@@ -89,13 +89,42 @@ pub(crate) fn classify(err: &WorkflowQueryError) -> QueryFailure {
     }
 }
 
+/// Why a cancel request failed, by what the wait loop does next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CancelFailure {
+    /// A later request cannot succeed.
+    Permanent(String),
+    /// A later request can succeed.
+    Transient(String),
+}
+
+/// Sort a cancel error of the SDK.
+pub(crate) fn classify_cancel(err: &WorkflowInteractionError) -> CancelFailure {
+    let message = err.to_string();
+    match err {
+        WorkflowInteractionError::NotFound(_) => CancelFailure::Permanent(message),
+        WorkflowInteractionError::Rpc(status) => match status.code() {
+            Code::NotFound
+            | Code::AlreadyExists
+            | Code::PermissionDenied
+            | Code::Unimplemented
+            | Code::InvalidArgument => CancelFailure::Permanent(message),
+            // `Unauthenticated` is here too, because a token can be renewed.
+            _ => CancelFailure::Transient(message),
+        },
+        // `WorkflowInteractionError` is `#[non_exhaustive]`.
+        _ => CancelFailure::Transient(message),
+    }
+}
+
 /// The operations of the wait loop on one workflow run.
 #[async_trait]
 pub(crate) trait WorkflowRun: Send + Sync {
     /// Wait for the outcome of the run.
     async fn result(&self) -> Result<DurableRunOutcome, RunError>;
     /// Request the cancellation of the run.
-    async fn cancel(&self) -> Result<(), String>;
+    /// Each try of one run has the same `request_id`.
+    async fn cancel(&self, request_id: &str) -> Result<(), CancelFailure>;
     /// Read the events after the first `offset` events.
     async fn live_events(&self, offset: u64) -> Result<LiveEventsPage, QueryFailure>;
 }
@@ -111,7 +140,8 @@ pub(crate) struct LiveTail {
 /// Wait for the result of `run`.
 ///
 /// A fired `cancel` token sends a cancel request. The loop tries a failed
-/// request again. The wait and the polls continue until the result arrives.
+/// request again, but not after a permanent failure ([`classify_cancel`]). The
+/// wait and the polls continue until the result arrives.
 /// The result has priority, and a pending request or query is then dropped.
 pub(crate) async fn await_run<R: WorkflowRun + ?Sized>(
     run: &R,
@@ -122,25 +152,7 @@ pub(crate) async fn await_run<R: WorkflowRun + ?Sized>(
     // and does not start a request or a query again.
     let request_cancel = async {
         cancel.cancelled().await;
-        let mut warned = false;
-        while let Err(error) = run.cancel().await {
-            // One warning is sufficient. A server outage can fail many tries.
-            if warned {
-                tracing::debug!(
-                    target: "paigasus::runtime_temporal::live",
-                    %error,
-                    "the cancel request failed again"
-                );
-            } else {
-                warned = true;
-                tracing::warn!(
-                    target: "paigasus::runtime_temporal::live",
-                    %error,
-                    "the cancel request failed; it is tried again"
-                );
-            }
-            tokio::time::sleep(CANCEL_RETRY).await;
-        }
+        send_cancel(run).await;
         std::future::pending::<Infallible>().await
     };
     let polls = async {
@@ -155,6 +167,45 @@ pub(crate) async fn await_run<R: WorkflowRun + ?Sized>(
         result = run.result() => result,
         never = request_cancel => match never {},
         never = polls => match never {},
+    }
+}
+
+/// Send the cancel request of one run.
+///
+/// The function returns after a request that succeeds, or after a permanent
+/// failure.
+async fn send_cancel<R: WorkflowRun + ?Sized>(run: &R) {
+    // All tries have one id, so the server can see that they are one request.
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let mut warned = false;
+    while let Err(failure) = run.cancel(&request_id).await {
+        match failure {
+            CancelFailure::Permanent(error) => {
+                tracing::warn!(
+                    target: "paigasus::runtime_temporal::live",
+                    %error,
+                    "the cancel request failed; no more cancel requests are sent"
+                );
+                return;
+            }
+            // One warning is sufficient. A server outage can fail many tries.
+            CancelFailure::Transient(error) if warned => {
+                tracing::debug!(
+                    target: "paigasus::runtime_temporal::live",
+                    %error,
+                    "the cancel request failed again"
+                );
+            }
+            CancelFailure::Transient(error) => {
+                warned = true;
+                tracing::warn!(
+                    target: "paigasus::runtime_temporal::live",
+                    %error,
+                    "the cancel request failed; it is tried again"
+                );
+            }
+        }
+        tokio::time::sleep(CANCEL_RETRY).await;
     }
 }
 
@@ -369,7 +420,8 @@ mod tests {
         start: Instant,
         result_after: Duration,
         /// The results of the cancel requests. Then each request succeeds.
-        cancel_replies: Mutex<VecDeque<Result<(), String>>>,
+        cancel_replies: Mutex<VecDeque<Result<(), CancelFailure>>>,
+        cancel_ids: Mutex<Vec<String>>,
         cancel_takes: Option<Duration>,
         cancel_hangs: bool,
         cancel_calls: Mutex<Vec<u128>>,
@@ -388,6 +440,7 @@ mod tests {
                 start: Instant::now(),
                 result_after: Duration::from_millis(result_after_ms),
                 cancel_replies: Mutex::default(),
+                cancel_ids: Mutex::default(),
                 cancel_takes: None,
                 cancel_hangs: false,
                 cancel_calls: Mutex::default(),
@@ -440,7 +493,8 @@ mod tests {
             scripted.unwrap_or_else(|| outcome(RunStatusPayload::Cancelled, Vec::new()))
         }
 
-        async fn cancel(&self) -> Result<(), String> {
+        async fn cancel(&self, request_id: &str) -> Result<(), CancelFailure> {
+            self.cancel_ids.lock().unwrap().push(request_id.to_owned());
             self.cancel_calls.lock().unwrap().push(self.elapsed());
             if self.cancel_hangs {
                 std::future::pending::<()>().await;
@@ -480,8 +534,8 @@ mod tests {
             (**self).result().await
         }
 
-        async fn cancel(&self) -> Result<(), String> {
-            (**self).cancel().await
+        async fn cancel(&self, request_id: &str) -> Result<(), CancelFailure> {
+            (**self).cancel(request_id).await
         }
 
         async fn live_events(&self, offset: u64) -> Result<LiveEventsPage, QueryFailure> {
@@ -743,12 +797,71 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_failed_cancel_is_tried_again() {
         let run = Fake::new(10_000);
+        let unavailable = || Err(CancelFailure::Transient("unavailable".to_owned()));
         run.cancel_replies
             .lock()
             .unwrap()
-            .extend([Err("unavailable".to_owned()), Err("unavailable".to_owned())]);
+            .extend([unavailable(), unavailable()]);
         wait_with(&run, &fired(), None).await;
         assert_eq!(run.cancel_times(), [0, 1000, 2000]);
+        let ids = run.cancel_ids.lock().unwrap().clone();
+        assert_eq!(ids, vec![ids[0].clone(); 3], "one request id for all tries");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_permanent_cancel_failure_is_not_tried_again() {
+        let run = Fake::new(10_000);
+        run.cancel_replies
+            .lock()
+            .unwrap()
+            .push_back(Err(CancelFailure::Permanent("denied".to_owned())));
+        wait_with(&run, &fired(), None).await;
+        assert_eq!(run.cancel_times(), [0]);
+        assert_eq!(run.elapsed(), 10_000, "the wait continues to the result");
+    }
+
+    #[test]
+    fn classify_cancel_maps_each_code() {
+        let classify =
+            |code| classify_cancel(&WorkflowInteractionError::Rpc(Status::new(code, "m")));
+        for code in [
+            Code::NotFound,
+            Code::AlreadyExists,
+            Code::PermissionDenied,
+            Code::Unimplemented,
+            Code::InvalidArgument,
+        ] {
+            assert!(
+                matches!(classify(code), CancelFailure::Permanent(_)),
+                "{code:?}"
+            );
+        }
+        for code in [
+            Code::Cancelled,
+            Code::Unknown,
+            Code::DeadlineExceeded,
+            Code::ResourceExhausted,
+            Code::FailedPrecondition,
+            Code::Aborted,
+            Code::OutOfRange,
+            Code::Internal,
+            Code::Unavailable,
+            Code::DataLoss,
+            Code::Unauthenticated,
+        ] {
+            assert!(
+                matches!(classify(code), CancelFailure::Transient(_)),
+                "{code:?}"
+            );
+        }
+        assert!(matches!(
+            classify_cancel(&WorkflowInteractionError::NotFound(Status::not_found("m"))),
+            CancelFailure::Permanent(_)
+        ));
+        assert!(matches!(
+            classify_cancel(&WorkflowInteractionError::Other("m".into())),
+            CancelFailure::Transient(_)
+        ));
     }
 
     #[tokio::test(start_paused = true)]

@@ -56,8 +56,8 @@ use tracing::Instrument as _;
 
 use crate::error::outcome_to_run_result;
 use crate::live::{
-    await_run, classify, drive, guarded_stream, LivePoll, LiveTail, QueryFailure, StreamedRun,
-    WorkflowRun,
+    await_run, classify, classify_cancel, drive, guarded_stream, CancelFailure, LivePoll, LiveTail,
+    QueryFailure, StreamedRun, WorkflowRun,
 };
 use crate::payloads::{
     DriverConfig, DurableRunOutcome, LiveEventsPage, LiveEventsQuery, WorkflowInput,
@@ -81,11 +81,14 @@ impl WorkflowRun for SdkRun {
             .map_err(|e| RunError::Other(anyhow::anyhow!("temporal workflow failed: {e}")))
     }
 
-    async fn cancel(&self) -> Result<(), String> {
+    async fn cancel(&self, request_id: &str) -> Result<(), CancelFailure> {
+        let options = WorkflowCancelOptions::builder()
+            .request_id(request_id)
+            .build();
         self.handle
-            .cancel(WorkflowCancelOptions::default())
+            .cancel(options)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|e| classify_cancel(&e))
     }
 
     async fn live_events(&self, offset: u64) -> Result<LiveEventsPage, QueryFailure> {
