@@ -1,0 +1,41 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "ae1231d7ca07",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1139-serve-thinkingtoolcallcleanstop-for-the",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/plans/2026-12-30-sma-1139-bedrock-thinking-tool-call.md",
+    "docs/superpowers/specs/2026-12-30-sma-1139-bedrock-thinking-tool-call-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/ae/1231d7ca07/0/metadata.json",
+      "transcript": "/ae/1231d7ca07/0/full.jsonl",
+      "compact_transcript": "/ae/1231d7ca07/0/transcript.jsonl",
+      "content_hash": "/ae/1231d7ca07/0/content_hash.txt",
+      "prompt": "/ae/1231d7ca07/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 16891,
+    "cache_read_tokens": 701236,
+    "output_tokens": 4947,
+    "api_call_count": 3
+  },
+  "redaction": {
+    "replacements": 131,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 141,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
