@@ -88,6 +88,7 @@ use crate::{
         map::EventMapper,
         types::{Refusal, Rules, RunRequest},
     },
+    delta_ledger::CutSignal,
     server::AppState,
     session::extract_session_id,
 };
@@ -241,6 +242,11 @@ pub(crate) async fn run<Ctx: Send + Sync + 'static>(
         }
     }
     let disconnect = gone.clone().drop_guard();
+
+    // Take the signal before the run starts, so that its deadline is not after the
+    // deadline of the runner.
+    let cut = CutSignal::new(cancel_for_run.clone(), state.run_config.timeout);
+    let mapper = mapper.with_cut_signal(cut);
 
     let (tx, rx) = mpsc::channel::<AgentEvent>(64);
     let (start_tx, start_rx) = oneshot::channel::<Result<(), Refusal>>();
@@ -405,8 +411,9 @@ async fn next_frame(mut state: FrameGen) -> Option<(Value, FrameGen)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     use async_trait::async_trait;
     use axum::{
@@ -415,7 +422,8 @@ mod tests {
     };
     use futures_util::stream::{self, BoxStream, StreamExt as _};
     use paigasus_helikon_core::{
-        Agent, AgentError, AgentEvent, AgentInput, ContentPart, Item, RunContext, TokenUsage,
+        Agent, AgentError, AgentEvent, AgentInput, ContentPart, Item, RunConfig, RunContext,
+        TokenUsage,
     };
     use tower::ServiceExt as _;
 
@@ -698,5 +706,71 @@ mod tests {
         let last = body.trim_end().lines().last().unwrap();
         assert!(last.contains(r#""type":"RUN_ERROR""#), "{body}");
         assert_eq!(body.matches("RUN_ERROR").count(), 1, "{body}");
+    }
+
+    /// Streams these deltas, waits for its token, then gives the full message `World`.
+    /// This is what a workflow agent does after a cut.
+    pub(crate) struct CutAgent(pub(crate) &'static [&'static str]);
+
+    #[async_trait]
+    impl Agent<()> for CutAgent {
+        fn name(&self) -> &str {
+            "cut"
+        }
+        fn description(&self) -> &str {
+            "gives the full message after a cut"
+        }
+        async fn run(
+            &self,
+            ctx: RunContext<()>,
+            _input: AgentInput,
+        ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
+            let cancel = ctx.cancel().clone();
+            let head = stream::iter(self.0.iter().map(|text| AgentEvent::TokenDelta {
+                text: (*text).to_owned(),
+            }));
+            let tail = stream::once(async move {
+                cancel.cancelled().await;
+                stream::iter(vec![
+                    AgentEvent::ModelUsage {
+                        usage: TokenUsage::default(),
+                    },
+                    AgentEvent::MessageOutput {
+                        item: Item::AssistantMessage {
+                            content: vec![ContentPart::Text {
+                                text: "World".to_owned(),
+                            }],
+                            agent: None,
+                        },
+                    },
+                ])
+            })
+            .flatten();
+            Ok(head.chain(tail).boxed())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_timeout_completes_the_message() {
+        let server = AgentCoreServer::<()>::builder()
+            .agent(Arc::new(CutAgent(&["Wor"])))
+            .with_default_context()
+            .run_config(RunConfig::default().with_timeout(Duration::from_secs(5)))
+            .build()
+            .expect("server builds");
+        let body = post(
+            &server,
+            r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+            None,
+        )
+        .await;
+        let text: String = body
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|data| serde_json::from_str::<serde_json::Value>(data).unwrap())
+            .filter(|frame| frame["type"] == "TEXT_MESSAGE_CONTENT")
+            .map(|frame| frame["delta"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(text, "World", "body: {body}");
     }
 }

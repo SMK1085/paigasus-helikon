@@ -9,6 +9,7 @@
 //! [`route::AgUiRoute`] serves the same runs outside AgentCore.
 
 pub(crate) mod interrupt;
+pub(crate) mod json_tail;
 pub(crate) mod map;
 pub(crate) mod marker;
 pub(crate) mod route;

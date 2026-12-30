@@ -195,6 +195,9 @@ pub use agui::interrupt::{
 #[cfg(feature = "ag-ui")]
 pub use agui::route::AgUiRoute;
 
+#[cfg(any(feature = "a2a", feature = "ag-ui"))]
+mod delta_ledger;
+
 #[cfg(any(feature = "ws", feature = "ag-ui"))]
 mod frame;
 

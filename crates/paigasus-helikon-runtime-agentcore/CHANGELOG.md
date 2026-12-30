@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- After a cancel or a timeout, an A2A task has the text of each finished message. Before, the artifact could miss text.
+- After a cancel or a timeout, an AG-UI client gets the missing text of each finished message. It also gets the missing arguments of a finished tool call. The upgrade notes give the main limit.
+- With no cancel, AG-UI no longer repeats text when the branches of a parallel agent stream at the same time.
+- A2A sends the message of a custom agent that streams nothing, also after other text was streamed. Before, this text was lost.
+- The answer of a `GraphAgent` with one sink comes one time in AG-UI. It also comes one time in A2A when the model streams no text. Before, it came two times.
+- A live A2A stream (`message/stream` or `tasks/resubscribe`) now ends after the last status frame. Before, a client could lose the last events, after a cancel and also at a normal end of a run.
+- An A2A run that panics now ends its task, and a live stream gets the final status frame. A task with no terminal state becomes `failed`. A stored terminal state, for example `canceled` or `completed`, and a stored artifact stay. Before, such a task could stay `working`.
+- With two A2A runs on one task id, the end of the older run no longer removes the cancel entry of the newer run.
+
+### Upgrade notes
+
+- After `tasks/cancel`, a live A2A stream stays open until the run ends, for at most 10 seconds. This applies only to a run in the same container. `tasks/cancel` answers immediately, as before.
+- In AG-UI, a message id or a tool call id can start again after its end. The new content appends to the old content. A client must not treat the second `TEXT_MESSAGE_START` or `TOOL_CALL_START` as a new item.
+- Live text of two parallel branches stays mixed. The events of the agent have no branch tag, so the server matches text by its content. After a cancel or a timeout, it can repeat or omit some words.
+- A custom agent can send no `ModelUsage`, and its final message can differ at the start from the text that it streamed. The client now gets the full message after the deltas, also in a normal run. White space at the two ends does not count as a difference.
+- If such a final message only adds text at the end, the client gets the added text. If it changes other text, the changed part can stay missing, as before.
+- To prevent a repeat, a custom agent must stream the text of its final message. A `ModelUsage` directly before the message also prevents it, but only if the message is not longer than the streamed text.
+- If a `GraphAgent` and its sink agent have the same name, the answer comes two times. This is new in A2A. Give them different names.
+- In a parallel agent, the message of a custom agent can be equal to a delta of a different branch. A part of the message of that branch, or all of it, can then come two times. In rare cases, the answer of a nested workflow agent has the same effect after a model response with no text and no call.
+- A custom agent can forward a `ModelUsage` and a message with no deltas. If an earlier agent streamed text that is not in its final message, an AG-UI client can miss the forwarded message.
+- If the run streamed text, and the text of such a forwarded message is equal to an earlier finished text, an AG-UI client gets no second message.
+- In a parallel agent, two custom agents can send equal texts with no `ModelUsage`, one directly after the other. The second text does not go out. Before, AG-UI gave both.
+- A custom runner can stop a run with no cancel of the `RunContext` token and no `RunConfig::timeout`. The server then cannot know that text is missing.
+
 ## [0.7.0](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-agentcore-v0.6.16...paigasus-helikon-runtime-agentcore-v0.7.0) - 2026-12-29
 
 ### Added
