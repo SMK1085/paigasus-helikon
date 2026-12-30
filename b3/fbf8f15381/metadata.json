@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "b3fbf8f15381",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1135-core-tag-live-events-with-their-branch-so-a",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-30-sma-1135-branch-tags-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/b3/fbf8f15381/0/metadata.json",
+      "transcript": "/b3/fbf8f15381/0/full.jsonl",
+      "compact_transcript": "/b3/fbf8f15381/0/transcript.jsonl",
+      "content_hash": "/b3/fbf8f15381/0/content_hash.txt",
+      "prompt": "/b3/fbf8f15381/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 21001,
+    "cache_read_tokens": 2123221,
+    "output_tokens": 7051,
+    "api_call_count": 8,
+    "subagent_tokens": {
+      "input_tokens": 40,
+      "cache_creation_tokens": 59184,
+      "cache_read_tokens": 3285364,
+      "output_tokens": 28220,
+      "api_call_count": 17
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 334,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 334,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
