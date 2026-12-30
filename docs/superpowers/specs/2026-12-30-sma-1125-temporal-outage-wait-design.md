@@ -1,6 +1,6 @@
 # SMA-1125: the Temporal runner waits again after a server outage
 
-Date: 2026-12-30. Status: draft, after the second challenge.
+Date: 2026-12-30. Status: approved.
 
 ## Problem
 
