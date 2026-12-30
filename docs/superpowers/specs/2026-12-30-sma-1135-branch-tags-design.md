@@ -179,43 +179,49 @@ The subsequence match, the marks, the tags and `CutSignal` go away. In one path 
 deltas are in order. For a core agent, the text of a message starts with the join of its
 deltas, also after a cut.
 
-State of a path:
+The state of the run has the finished texts, and "a delta with text came". The rules
+below are the built ones. For a core agent, only the rules 1, 3 and 7 apply.
 
-- `open`: the join of the deltas that no message has claimed, and the length of its
-  first delta.
-- `debt`: bytes that rule 5 removed too many.
-- `after_usage`: the last event at this path was a `ModelUsage`.
-- `previous`: the last message at this path, and if an `AgentUpdated` came after it.
-- `from_below`: an event below this path came after the last event at this path.
+State of a path: `open`, `first delta` (its length; 0 after a removal), `debt`,
+`removed` (a removal took bytes of `open`; ends when `open` starts anew with no debt),
+`draft`, `after_usage` (the last event at this path was a `ModelUsage`), `waiting`
+(model responses with no message yet), `previous`.
 
-State of the run, also in the ledger: the finished texts, and "a delta with text came".
+- `waiting`: `ModelUsage` +1, `MessageOutput` -1 and not below 0, `AgentUpdated` 0,
+  other events no change.
+- **From below:** a path below P has a state. An event at P removes the states below P.
+- **From a model:** `after_usage`, or `waiting` > 0 and (`removed`, or `open` holds the
+  characters of the text in the same order).
 
-`finish(text, agent)` at path P uses the first rule that applies:
+The first rule that applies gives the answer:
 
-1. **The answer of a workflow agent.** `from_below` is true, and the text is equal to a
-   finished text or is a JSON object of finished texts (`is_summary`): `Answer`, which
-   says which of the two it is. This is true for each answer of a core agent. The own
-   text of a wrapper agent goes to the next rules.
-2. **A repeat of an agent with no markers.** Only if the message is not directly after a
-   `ModelUsage`: the present rule `repeats_previous` with the state of this path gives
-   `Complete`. It comes before each comparison, because an equal delta can be from a
-   sibling that has no marker.
-3. **`open` is not empty, and the text starts with it:** `Rest` from the end of `open`,
-   or `Complete` if nothing is left. `open` becomes empty.
-4. **`open` is not empty, and the message is not directly after a `ModelUsage`:**
-   - The text is equal to `open` apart from white space at the ends: `Complete`, and
-     `open` becomes empty.
-   - The text starts with the first delta: `Complete`, and `open` becomes empty. A
-     custom agent changed the text that it streamed.
-5. **`open` plus `debt` has at least as many bytes as the text, and the message is
-   directly after a `ModelUsage`:** `Complete`. This is a custom agent that merges streams with no
-   markers. `text.len()` bytes of `open` go away, up to the next character boundary.
-   `debt` holds the surplus, and the next removal is smaller by that number.
-6. **A JSON object of finished texts** (`is_summary`), only if the message is not
-   directly after a `ModelUsage`: `Summary`.
-7. Else: `Rest` from 0.
-
-An event at P removes the state of each path below P (contract, point 4).
+1. **Answer of a workflow agent.** Condition: from below, and the text is a finished
+   text or a JSON object of finished texts. Result: `Answer`.
+2. **Repeat with no markers.** Condition: not `after_usage`; the message names an agent;
+   the previous message of the path has the same text and another agent (or none); no
+   `AgentUpdated` came between them. Result: `Complete`.
+3. **Continue the deltas.** Condition: `open` is not empty, and the text starts with it.
+   `open` becomes empty. Result: `Complete` if nothing is left, or if the message is
+   from a model and `debt` covers the rest (`debt` becomes smaller by the rest). Else
+   `Rest` from the end of `open`.
+4. **Changed custom text.** Condition: `open` is not empty, and the message is not from
+   a model.
+   - The text is not blank and is equal to `open` apart from white space at the ends:
+     `Complete`, and `open` becomes empty.
+   - The text starts with the first delta, and `first delta` is not 0: `Complete`.
+     `open` becomes the `draft`.
+5. **Mixed streams with no markers.**
+   - Condition: the message is from a model, and `open` plus `debt` has at least as many
+     bytes as the text. Result: `Complete`. If `removed`, or if `open` holds the
+     characters of the text in the same order, `text.len()` bytes less the `debt` go
+     away, up to the next character boundary; the surplus goes to `debt`. Else nothing
+     goes away.
+   - Condition: `waiting` > 0, `draft` is not empty, and the text is equal to `draft`
+     plus `open`. Result: `Complete`, and both become empty. An `AgentUpdated` removes
+     the `draft`.
+6. **JSON object with no markers.** Condition: not `after_usage`, and the text is a JSON
+   object of finished texts. Result: `Summary`.
+7. **Else:** `Rest` from 0. `open` does not change.
 
 The rules do not read the cut signal, so a late consumer gives the same output.
 
@@ -295,6 +301,13 @@ shows the agent names. The rustdoc says so.
 
 ## Limits to document
 
+The module doc of `branch_ledger.rs` has the full list for custom agents with no markers.
+The main ones are here.
+
+- An `AgentUpdated` of one merged stream between a `ModelUsage` and the message of
+  another can make text come again, also in a normal run.
+- After a model response with no message, a changed text can stay missing if the deltas
+  hold all its characters in the same order.
 - A custom agent that merges streams and sends no markers has one path. After a cut,
   the rest of a message can then be missing or come again. In a normal run, its text
   goes out as today, mixed.
