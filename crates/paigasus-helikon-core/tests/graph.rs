@@ -6,11 +6,12 @@ mod common;
 use std::sync::Arc;
 
 use common::{
-    assert_per_branch_order, assert_rounds_contiguous, call_ev, collect_within_5s, four_messages,
-    label, labels, long_round, msg_and_complete, open_round, owner_seq_items,
-    owner_seq_with_updates, projected_items, result_ev, short_round, usage_total, AlwaysReady,
-    CancelThenPauseOnce, CancelWhenParked, Kind, MockAgent, ParkedAgent, PendingStopHook,
-    StopCounter, DRAIN_BOUND, QUIET_BOUND,
+    assert_no_delta_and_the_round_of_b, assert_per_branch_order, assert_rounds_contiguous, call_ev,
+    closing_a, collect_within_5s, four_messages, hanging, is_delta, label, label_at, labels,
+    long_round, msg_and_complete, open_round, owner_seq_items, owner_seq_with_updates,
+    projected_items, result_ev, short_round, token_delta, usage_total, AlwaysReady,
+    CancelThenPauseOnce, CancelWhenParked, Kind, MockAgent, ParkedAgent, PendingStopHook, Script,
+    Step, StopCounter, DRAIN_BOUND, QUIET_BOUND,
 };
 use futures_util::StreamExt as _;
 use paigasus_helikon_core::{
@@ -408,100 +409,6 @@ async fn consumer_cancel_on_agent_updated_starts_no_node() {
 
 // --- SMA-997: the tool round of each node stays together ---
 
-/// One step of a `Script` node stream.
-#[derive(Clone)]
-enum Step {
-    /// Yield these events.
-    Emit(Vec<AgentEvent>),
-    /// Send the signal. The consumer of the stream took all events before this
-    /// step.
-    Signal(Arc<Notify>),
-    /// Wait for the signal.
-    Wait(Arc<Notify>),
-    /// Fire the cancel token of the run.
-    Cancel,
-    /// Wait for this time.
-    Sleep(std::time::Duration),
-    /// Return `Pending` three times, each with a self-wake. After `Cancel`, the
-    /// merge loop sees the cancel here, and the drain takes the next steps.
-    Pause,
-    /// Wait for ever.
-    Hang,
-}
-
-/// An agent that does its steps in order. Signals fix the order of the events
-/// of two nodes.
-struct Script {
-    name: &'static str,
-    steps: Vec<Step>,
-}
-
-impl Script {
-    fn new(name: &'static str, steps: Vec<Step>) -> Self {
-        Self { name, steps }
-    }
-
-    /// Yield `first`, send `open`, wait for `gate`, then yield `rest`.
-    fn gate(
-        name: &'static str,
-        first: Vec<AgentEvent>,
-        open: &Arc<Notify>,
-        gate: &Arc<Notify>,
-        rest: Vec<AgentEvent>,
-    ) -> Self {
-        Self::new(
-            name,
-            vec![
-                Step::Emit(first),
-                Step::Signal(open.clone()),
-                Step::Wait(gate.clone()),
-                Step::Emit(rest),
-            ],
-        )
-    }
-
-    /// Wait for `signal`, then yield `events`.
-    fn after(name: &'static str, signal: &Arc<Notify>, events: Vec<AgentEvent>) -> Self {
-        Self::new(name, vec![Step::Wait(signal.clone()), Step::Emit(events)])
-    }
-}
-
-#[async_trait::async_trait]
-impl Agent<()> for Script {
-    fn name(&self) -> &str {
-        self.name
-    }
-    fn description(&self) -> &str {
-        "does its steps in order"
-    }
-    async fn run(
-        &self,
-        ctx: RunContext<()>,
-        _input: AgentInput,
-    ) -> Result<futures_util::stream::BoxStream<'static, AgentEvent>, AgentError> {
-        let steps = self.steps.clone();
-        Ok(Box::pin(async_stream::stream! {
-            for step in steps {
-                match step {
-                    Step::Emit(events) => {
-                        for ev in events {
-                            yield ev;
-                        }
-                    }
-                    Step::Signal(signal) => signal.notify_one(),
-                    Step::Wait(signal) => signal.notified().await,
-                    Step::Cancel => ctx.cancel().cancel(),
-                    Step::Sleep(time) => tokio::time::sleep(time).await,
-                    Step::Pause => {
-                        common::SelfWakeTimes(3).next().await;
-                    }
-                    Step::Hang => std::future::pending::<()>().await,
-                }
-            }
-        }))
-    }
-}
-
 /// An agent whose `run` sends `signal` and then gives an error.
 struct FailStart {
     signal: Arc<Notify>,
@@ -539,13 +446,6 @@ fn updated_at(events: &[AgentEvent], name: &str) -> usize {
         .iter()
         .position(|e| matches!(e, AgentEvent::AgentUpdated { agent } if agent == name))
         .unwrap_or_else(|| panic!("no AgentUpdated of {name}: {events:#?}"))
-}
-
-fn label_at(events: &[AgentEvent], want: &str) -> usize {
-    events
-        .iter()
-        .position(|e| label(e).as_deref() == Some(want))
-        .unwrap_or_else(|| panic!("no {want}: {events:#?}"))
 }
 
 const A_LONG: [&str; 5] = ["msg:a:a head", "call:a_1", "call:a_2", "res:a_1", "res:a_2"];
@@ -1008,38 +908,6 @@ const A_CLOSED_THEN_P: [&str; 6] = [
     "cancelled:a_2",
     "msg:p:p",
 ];
-
-fn token_delta() -> AgentEvent {
-    AgentEvent::TokenDelta {
-        text: "x".to_owned(),
-    }
-}
-
-/// `a` opens a round, sends `open`, waits for `gate`, then closes the round.
-fn closing_a(open: &Arc<Notify>, gate: &Arc<Notify>) -> Script {
-    Script::gate(
-        "a",
-        open_round("a"),
-        open,
-        gate,
-        vec![
-            result_ev("a_1"),
-            result_ev("a_2"),
-            AgentEvent::RunCompleted {
-                usage: usage_total(1),
-            },
-        ],
-    )
-}
-
-/// A node that opens a round, sends each signal of `open`, then hangs. It is
-/// `HangAfter` with a signal: at the signal the node holds the floor.
-fn hanging(name: &'static str, open: &[&Arc<Notify>]) -> Script {
-    let mut steps = vec![Step::Emit(open_round(name))];
-    steps.extend(open.iter().map(|s| Step::Signal(Arc::clone(s))));
-    steps.push(Step::Hang);
-    Script::new(name, steps)
-}
 
 /// `b` waits for `open`, gives its message, fires the token and completes.
 fn cancelling_b(open: &Arc<Notify>) -> Script {
@@ -1520,17 +1388,7 @@ async fn graph_flush_drops_the_deltas_and_keeps_the_round() {
 
     let events = collect_within_5s(&graph, RunContext::ephemeral(())).await;
 
-    let deltas = events
-        .iter()
-        .filter(|e| {
-            matches!(
-                e,
-                AgentEvent::TokenDelta { .. }
-                    | AgentEvent::ReasoningDelta { .. }
-                    | AgentEvent::ToolCallDelta { .. }
-            )
-        })
-        .count();
+    let deltas = events.iter().filter(|e| is_delta(e)).count();
     assert_eq!(deltas, 0, "the flush holds no delta");
     let mut want = A_CLOSED.to_vec();
     want.extend(["msg:b:b head", "call:b_1", "res:b_1"]);
@@ -1563,20 +1421,6 @@ fn graph_with_a_large_queue(rest: Vec<Step>) -> GraphAgent<()> {
         )
         .build()
         .unwrap()
-}
-
-/// No delta comes after `res:a_2`, and the round of `b` is complete.
-fn assert_no_delta_and_the_round_of_b(events: &[AgentEvent]) {
-    let after = &events[label_at(events, "res:a_2") + 1..];
-    let deltas = after
-        .iter()
-        .filter(|e| matches!(e, AgentEvent::TokenDelta { .. }))
-        .count();
-    assert_eq!(deltas, 0, "no delta comes out after the cancel");
-    assert_eq!(
-        labels(after).get(..3).unwrap_or_default(),
-        ["msg:b:b head", "call:b_1", "res:b_1"]
-    );
 }
 
 #[tokio::test]

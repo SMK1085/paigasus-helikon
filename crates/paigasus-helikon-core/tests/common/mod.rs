@@ -19,6 +19,7 @@ use paigasus_helikon_core::{
     SessionEvent, SessionRecorder, TokenUsage, Tool, ToolContext, ToolError, ToolOutput,
 };
 use serde_json::json;
+use tokio::sync::Notify;
 
 /// A scripted [`Model`] that emits a pre-recorded sequence of
 /// [`ModelEvent`]s per call to [`Model::invoke`]. Pop one script per
@@ -1046,4 +1047,165 @@ impl Agent<()> for CancelWhenParked {
             std::future::pending::<AgentEvent>().await
         })))
     }
+}
+
+// --- Scripted agents for the cancel tests (SMA-997, SMA-1017) ---
+
+/// One step of a `Script` agent stream.
+#[derive(Clone)]
+pub enum Step {
+    /// Yield these events.
+    Emit(Vec<AgentEvent>),
+    /// Send the signal. The consumer of the stream took all events before this
+    /// step.
+    Signal(Arc<Notify>),
+    /// Wait for the signal.
+    Wait(Arc<Notify>),
+    /// Fire the cancel token of the run.
+    Cancel,
+    /// Wait for this time.
+    Sleep(std::time::Duration),
+    /// Return `Pending` three times, each with a self-wake. After `Cancel`, the
+    /// merge loop sees the cancel here, and the drain takes the next steps.
+    Pause,
+    /// Wait for ever.
+    Hang,
+}
+
+/// An agent that does its steps in order. Signals fix the order of the events
+/// of two agents.
+pub struct Script {
+    name: &'static str,
+    steps: Vec<Step>,
+}
+
+impl Script {
+    pub fn new(name: &'static str, steps: Vec<Step>) -> Self {
+        Self { name, steps }
+    }
+
+    /// Yield `first`, send `open`, wait for `gate`, then yield `rest`.
+    pub fn gate(
+        name: &'static str,
+        first: Vec<AgentEvent>,
+        open: &Arc<Notify>,
+        gate: &Arc<Notify>,
+        rest: Vec<AgentEvent>,
+    ) -> Self {
+        Self::new(
+            name,
+            vec![
+                Step::Emit(first),
+                Step::Signal(open.clone()),
+                Step::Wait(gate.clone()),
+                Step::Emit(rest),
+            ],
+        )
+    }
+
+    /// Wait for `signal`, then yield `events`.
+    pub fn after(name: &'static str, signal: &Arc<Notify>, events: Vec<AgentEvent>) -> Self {
+        Self::new(name, vec![Step::Wait(signal.clone()), Step::Emit(events)])
+    }
+}
+
+#[async_trait::async_trait]
+impl Agent<()> for Script {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn description(&self) -> &str {
+        "does its steps in order"
+    }
+    async fn run(
+        &self,
+        ctx: RunContext<()>,
+        _input: AgentInput,
+    ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
+        let steps = self.steps.clone();
+        Ok(Box::pin(async_stream::stream! {
+            for step in steps {
+                match step {
+                    Step::Emit(events) => {
+                        for ev in events {
+                            yield ev;
+                        }
+                    }
+                    Step::Signal(signal) => signal.notify_one(),
+                    Step::Wait(signal) => signal.notified().await,
+                    Step::Cancel => ctx.cancel().cancel(),
+                    Step::Sleep(time) => tokio::time::sleep(time).await,
+                    Step::Pause => {
+                        SelfWakeTimes(3).next().await;
+                    }
+                    Step::Hang => std::future::pending::<()>().await,
+                }
+            }
+        }))
+    }
+}
+
+/// The position of the first event with the label `want`.
+pub fn label_at(events: &[AgentEvent], want: &str) -> usize {
+    events
+        .iter()
+        .position(|e| label(e).as_deref() == Some(want))
+        .unwrap_or_else(|| panic!("no {want}: {events:#?}"))
+}
+
+/// One token delta.
+pub fn token_delta() -> AgentEvent {
+    AgentEvent::TokenDelta {
+        text: "x".to_owned(),
+    }
+}
+
+/// `true` for each of the three delta events.
+pub fn is_delta(ev: &AgentEvent) -> bool {
+    matches!(
+        ev,
+        AgentEvent::TokenDelta { .. }
+            | AgentEvent::ReasoningDelta { .. }
+            | AgentEvent::ToolCallDelta { .. }
+    )
+}
+
+/// `a` opens a round, sends `open`, waits for `gate`, then closes the round.
+pub fn closing_a(open: &Arc<Notify>, gate: &Arc<Notify>) -> Script {
+    Script::gate(
+        "a",
+        open_round("a"),
+        open,
+        gate,
+        vec![
+            result_ev("a_1"),
+            result_ev("a_2"),
+            AgentEvent::RunCompleted {
+                usage: usage_total(1),
+            },
+        ],
+    )
+}
+
+/// An agent that opens a round, sends each signal of `open`, then hangs. It is
+/// `HangAfter` with a signal: at the signal the agent holds the floor.
+pub fn hanging(name: &'static str, open: &[&Arc<Notify>]) -> Script {
+    let mut steps = vec![Step::Emit(open_round(name))];
+    steps.extend(open.iter().map(|s| Step::Signal(Arc::clone(s))));
+    steps.push(Step::Hang);
+    Script::new(name, steps)
+}
+
+/// No delta comes after `res:a_2`, and the round of `b` is complete.
+pub fn assert_no_delta_and_the_round_of_b(events: &[AgentEvent]) {
+    let after = &events[label_at(events, "res:a_2") + 1..];
+    let deltas = after
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::TokenDelta { .. }))
+        .count();
+    assert_eq!(deltas, 0, "no delta comes out after the cancel");
+    assert_eq!(
+        labels(after).get(..3).unwrap_or_default(),
+        ["msg:b:b head", "call:b_1", "res:b_1"]
+    );
 }

@@ -15,14 +15,14 @@ use async_trait::async_trait;
 use paigasus_helikon_core::{
     AgentInput, CancellationToken, FinishReason, GraphAgent, Hook, HookDecision, HookEvent,
     HookRegistry, LlmAgent, ModelEvent, ParallelAgent, RunConfig, RunContext, RunError,
-    RunInterrupt, Runner, Tool, ToolContext, ToolError, ToolOutput,
+    RunInterrupt, Runner,
 };
 use paigasus_helikon_runtime_tokio::TokioRunner;
 use tokio::sync::Notify;
 
 use common::{
-    gated_agent, hanging_agent, interrupt_text, last_failure, run_with_cancel, run_with_timeout,
-    streamed_with_cancel, streamed_with_timeout, text_agent, Fixture, GatedModel, MockModel,
+    gated_agent, gated_round_agent, hanging_agent, interrupt_text, last_failure, run_with_cancel,
+    run_with_timeout, streamed_with_cancel, streamed_with_timeout, text_agent, Fixture, MockModel,
 };
 
 /// The labels stored for spec 16 and 17.
@@ -51,68 +51,6 @@ const A_ROUND: [&str; 5] = [
 /// The finished round of `b`.
 const B_ROUND: [&str; 3] = ["msg:b:b-head", "call:b_1", "res:b_1"];
 
-/// A tool (name `"ok"`) that returns at once.
-struct ReturnAtOnce {
-    schema: serde_json::Value,
-}
-
-#[async_trait]
-impl Tool<()> for ReturnAtOnce {
-    fn name(&self) -> &str {
-        "ok"
-    }
-    fn description(&self) -> &str {
-        "returns at once"
-    }
-    fn schema(&self) -> &serde_json::Value {
-        &self.schema
-    }
-    async fn invoke(
-        &self,
-        _ctx: &ToolContext<()>,
-        _args: serde_json::Value,
-    ) -> Result<ToolOutput, ToolError> {
-        Ok(ToolOutput::new(serde_json::json!({"ok": true})))
-    }
-}
-
-/// Node `b`: after the gate opens, one tool round (`b-head`, call `b_1`), then
-/// the answer `b-text`.
-fn gated_round_agent(gate: &Arc<Notify>) -> LlmAgent<(), GatedModel> {
-    let model = GatedModel::new(
-        gate.clone(),
-        vec![
-            vec![
-                ModelEvent::TokenDelta {
-                    text: "b-head".into(),
-                },
-                ModelEvent::ToolCallDelta {
-                    call_id: "b_1".into(),
-                    name: Some("ok".into()),
-                    args_delta: "{}".into(),
-                },
-                ModelEvent::Finish {
-                    reason: FinishReason::ToolCalls,
-                },
-            ],
-            vec![
-                ModelEvent::TokenDelta {
-                    text: "b-text".into(),
-                },
-                ModelEvent::Finish {
-                    reason: FinishReason::Stop,
-                },
-            ],
-        ],
-    );
-    let tool = ReturnAtOnce {
-        schema: serde_json::json!({"type": "object"}),
-    };
-    let mut agent = text_agent(model, vec![Arc::new(tool) as Arc<dyn Tool<()>>]);
-    agent.name = "b".into();
-    agent
-}
-
 /// Node `c`: answers `c-text` at once.
 fn successor_agent() -> LlmAgent<(), MockModel> {
     let model = MockModel::with_scripts(vec![vec![
@@ -134,7 +72,7 @@ fn graph_on(gate: &Arc<Notify>) -> GraphAgent<()> {
     GraphAgent::builder()
         .name("g")
         .node("a", hanging_agent("a", "a-head", ["a_1", "a_2"], gate))
-        .node("b", gated_round_agent(gate))
+        .node("b", gated_round_agent(gate, 0))
         .node("c", successor_agent())
         .edge("b", "c")
         .build()
@@ -164,7 +102,7 @@ fn parallel_in_graph() -> GraphAgent<()> {
     GraphAgent::builder()
         .name("g")
         .node("p", inner)
-        .node("b", gated_round_agent(&gate))
+        .node("b", gated_round_agent(&gate, 0))
         .node("c", successor_agent())
         .edge("b", "c")
         .build()
