@@ -629,6 +629,8 @@ pub mod driver;
 pub mod error;
 /// The client-side wait for a run: result, cancel request and live polls.
 mod live;
+/// The wait for the result of a run, with recovery after a server outage.
+mod outage;
 /// Wire-format payload types exchanged between the Temporal workflow and its
 /// activities.
 pub mod payloads;
