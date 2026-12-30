@@ -20,10 +20,11 @@
 //!   The match also keeps only [`MAX_OFFSETS`] offsets of a long text.
 //! - After a cut, a message of such a merge can come again in full. A delta of a sibling
 //!   can also count as the start of a message.
-//! - An agent can change the text that it streamed. If it sends no `ModelUsage`, and the
-//!   message starts with the first delta, the changed part does not go out. Else the full
-//!   message comes after the deltas. The first delta can also be from a sibling, so the
-//!   end of a message with no deltas can stay missing.
+//! - An agent can change the text that it streamed. White space at the ends does not
+//!   count as a change. If the agent sends no `ModelUsage`, and the message starts with
+//!   the first delta, the changed part does not go out. Else the full message comes after
+//!   the deltas. The first delta can also be from a sibling, so the end of a message with
+//!   no deltas can stay missing.
 //! - Deltas that no message claimed stay. A later message with exactly their text does not
 //!   go out again.
 //! - A wrapper agent can forward a `ModelUsage` and a text that is equal to an older text.
@@ -129,13 +130,13 @@ impl PathState {
                 from: present.len(),
             });
         }
-        if self.after_usage {
-            return None;
-        }
         let trimmed = text.trim();
         if !trimmed.is_empty() && present.trim() == trimmed {
             self.deltas.truncate(self.mark);
             return Some(Finished::Complete);
+        }
+        if self.after_usage {
+            return None;
         }
         // The agent changed the text that it streamed. The rest would come after the old
         // text, so it stays out. The deltas stay, because a sibling can own them.
@@ -736,6 +737,20 @@ mod tests {
     fn an_added_footer_comes_out() {
         let mut run = Run::with(&["Hello"]);
         assert_eq!(run.m("", "Hello. Source: x", "a"), rest(5));
+    }
+
+    #[test]
+    fn a_trimmed_text_after_a_usage_is_complete() {
+        let mut run = Run::with(&["Hello "]);
+        assert_eq!(run.um("", "Hello", "w"), Finished::Complete);
+        assert_eq!(run.unclaimed(), 0);
+    }
+
+    /// A cut can remove the white space at the end of a model message.
+    #[test]
+    fn missing_white_space_at_the_end_comes_out() {
+        let mut run = Run::with(&["Hello"]);
+        assert_eq!(run.um("", "Hello\n", "a"), rest(5));
     }
 
     #[test]
