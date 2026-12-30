@@ -4,9 +4,10 @@
 //! Events are stored in a bounded ring (via [`VecDeque`](std::collections::VecDeque)); once the
 //! ring is full the oldest events are evicted from the head. Subscribers receive a seamless
 //! replay-then-live stream that ends automatically when a terminal event is yielded.
+//! A branch marker that eviction removed comes back for a reader that has a gap.
 
 use futures_util::Stream;
-use paigasus_helikon_core::AgentEvent;
+use paigasus_helikon_core::{AgentEvent, BranchTracker};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
@@ -19,6 +20,10 @@ struct EventLogInner {
     events: VecDeque<AgentEvent>,
     /// Sequence number of the first retained event. Increases monotonically as events are evicted.
     first_seq: u64,
+    /// The path after the last evicted event, which is the path of the first retained one.
+    removed_path: BranchTracker,
+    /// Set to `true` once a branch marker was evicted.
+    marker_removed: bool,
     /// Set to `true` once a terminal event has been appended or [`EventLog::mark_terminal`] is called.
     terminal: bool,
 }
@@ -47,6 +52,9 @@ pub(crate) struct ReadSlice {
     #[allow(dead_code)]
     pub first_seq: u64,
     /// Events from `max(cursor, first_seq)` up to the current tail (exclusive).
+    ///
+    /// For a cursor before `first_seq`, a restored branch marker can come first. It has no
+    /// sequence number of its own, so `next_cursor` does not count it.
     pub events: Vec<AgentEvent>,
     /// The sequence number the caller should pass on the next [`EventLog::read_from`] call.
     ///
@@ -80,6 +88,8 @@ impl EventLog {
             inner: Mutex::new(EventLogInner {
                 events: VecDeque::with_capacity(max_events.min(64)),
                 first_seq: 0,
+                removed_path: BranchTracker::new(),
+                marker_removed: false,
                 terminal: false,
             }),
             notify: Notify::new(),
@@ -97,7 +107,10 @@ impl EventLog {
         let mut inner = self.inner.lock().expect("EventLog mutex poisoned");
         inner.events.push_back(ev);
         while inner.events.len() > self.max_events {
-            inner.events.pop_front();
+            if let Some(removed) = inner.events.pop_front() {
+                let is_marker = inner.removed_path.observe(&removed);
+                inner.marker_removed |= is_marker;
+            }
             inner.first_seq += 1;
         }
         if terminal {
@@ -122,6 +135,9 @@ impl EventLog {
     ///
     /// If `cursor` is less than `first_seq` (the cursor was evicted by ring truncation),
     /// the slice starts at `first_seq` instead. Callers can detect this via `slice.first_seq`.
+    /// If eviction removed a branch marker and the first retained event is not one, the slice
+    /// then starts with a marker for the path of that event. Without it, the reader would give
+    /// the retained events to the wrong branch.
     pub fn read_from(&self, cursor: u64) -> ReadSlice {
         let inner = self.inner.lock().expect("EventLog mutex poisoned");
         let first_seq = inner.first_seq;
@@ -131,8 +147,15 @@ impl EventLog {
         let effective_cursor = cursor.max(first_seq);
         // How many events to skip from the front of the deque.
         let skip = (effective_cursor - first_seq) as usize;
-        let events: Vec<AgentEvent> = inner.events.iter().skip(skip).cloned().collect();
+        let mut events: Vec<AgentEvent> = inner.events.iter().skip(skip).cloned().collect();
         let next_cursor = effective_cursor + events.len() as u64;
+        if cursor < first_seq
+            && inner.marker_removed
+            && !matches!(events.first(), Some(AgentEvent::BranchChanged { .. }))
+        {
+            let path = inner.removed_path.path().to_vec();
+            events.insert(0, AgentEvent::BranchChanged { path });
+        }
 
         ReadSlice {
             first_seq,
@@ -232,6 +255,11 @@ mod tests {
 
     fn delta(s: &str) -> AgentEvent {
         AgentEvent::TokenDelta { text: s.into() }
+    }
+    fn marker(path: &[&str]) -> AgentEvent {
+        AgentEvent::BranchChanged {
+            path: path.iter().map(|p| (*p).to_owned()).collect(),
+        }
     }
     fn done() -> AgentEvent {
         AgentEvent::RunCompleted {
@@ -337,5 +365,80 @@ mod tests {
         assert!(matches!(&got[0], AgentEvent::TokenDelta { text } if text == "0"));
         assert!(matches!(&got[4999], AgentEvent::TokenDelta { text } if text == "4999"));
         assert!(matches!(&got[5000], AgentEvent::RunCompleted { .. }));
+    }
+
+    #[test]
+    fn a_removed_marker_comes_back_in_front() {
+        let log = EventLog::new(2);
+        log.append(marker(&["a"]));
+        log.append(delta("1"));
+        log.append(delta("2")); // removes the marker
+        let slice = log.read_from(0);
+        assert_eq!(slice.events.len(), 3);
+        assert!(matches!(&slice.events[0], AgentEvent::BranchChanged { path } if path == &["a"]));
+        assert_eq!(slice.next_cursor, 3); // the restored marker does not count
+    }
+
+    #[test]
+    fn no_marker_is_added_without_markers() {
+        let log = EventLog::new(2);
+        log.append(delta("1"));
+        log.append(delta("2"));
+        log.append(delta("3"));
+        let slice = log.read_from(0);
+        assert_eq!(slice.events.len(), 2);
+        assert!(matches!(&slice.events[0], AgentEvent::TokenDelta { text } if text == "2"));
+    }
+
+    #[test]
+    fn no_marker_is_added_before_a_kept_marker() {
+        let log = EventLog::new(2);
+        log.append(marker(&["a"]));
+        log.append(marker(&["b"]));
+        log.append(delta("1")); // removes the marker of "a"
+        let slice = log.read_from(0);
+        assert_eq!(slice.events.len(), 2);
+        assert!(matches!(&slice.events[0], AgentEvent::BranchChanged { path } if path == &["b"]));
+    }
+
+    #[test]
+    fn no_marker_is_added_with_no_gap() {
+        let log = EventLog::new(2);
+        log.append(marker(&["a"]));
+        log.append(delta("1"));
+        log.append(delta("2"));
+        let slice = log.read_from(1); // the first kept event
+        assert_eq!(slice.events.len(), 2);
+        assert!(matches!(&slice.events[0], AgentEvent::TokenDelta { text } if text == "1"));
+    }
+
+    #[test]
+    fn a_removed_return_to_the_empty_path_comes_back() {
+        let log = EventLog::new(1);
+        log.append(marker(&["a"]));
+        log.append(marker(&[]));
+        log.append(delta("1"));
+        let slice = log.read_from(0);
+        assert_eq!(slice.events.len(), 2);
+        assert!(matches!(&slice.events[0], AgentEvent::BranchChanged { path } if path.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn a_slow_subscriber_gets_the_marker_after_a_gap() {
+        let log = Arc::new(EventLog::new(2));
+        log.append(delta("0"));
+        let mut sub = log.subscribe(0);
+        assert!(matches!(
+            sub.next().await,
+            Some(AgentEvent::TokenDelta { text }) if text == "0"
+        ));
+        log.append(marker(&["a"]));
+        log.append(delta("1"));
+        log.append(delta("2"));
+        log.append(done()); // ring now [2, done]
+        let got: Vec<_> = sub.collect().await;
+        assert_eq!(got.len(), 3, "got {got:?}");
+        assert!(matches!(&got[0], AgentEvent::BranchChanged { path } if path == &["a"]));
+        assert!(matches!(&got[1], AgentEvent::TokenDelta { text } if text == "2"));
     }
 }
