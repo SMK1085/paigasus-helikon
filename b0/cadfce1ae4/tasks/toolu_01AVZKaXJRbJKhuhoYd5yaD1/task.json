@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01AVZKaXJRbJKhuhoYd5yaD1",
+  "agent_id": "a24637058dfb5d81f",
+  "subagent_type": "general-purpose",
+  "task_description": "Implement Task 4: A2A stream end",
+  "token_usage": {
+    "input_tokens": 54,
+    "cache_creation_tokens": 177022,
+    "cache_read_tokens": 3728044,
+    "output_tokens": 38012,
+    "api_call_count": 25
+  },
+  "started_at": "2026-12-30T14:30:37.901738+01:00",
+  "completed_at": "2026-12-30T14:39:24.27051+01:00"
+}
