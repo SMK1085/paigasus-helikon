@@ -584,6 +584,8 @@ struct Client {
     owners: Vec<Owner>,
     /// Each text delta, in the order of the frames.
     deltas: Vec<String>,
+    /// The id of each message and call, in the order of the first start.
+    started: Vec<String>,
     /// The type of the last frame.
     last: String,
 }
@@ -596,6 +598,22 @@ impl Client {
             .find(|owner| owner.tag.is_none())
             .map(Owner::output)
             .unwrap_or_default()
+    }
+
+    /// The text of each message and the id of each call, over all owners, in the order
+    /// of the first start.
+    fn items(&self) -> Vec<&str> {
+        let text_of = |id: &String| {
+            self.owners
+                .iter()
+                .flat_map(|owner| &owner.messages)
+                .find(|(known, _)| known == id)
+                .map(|(_, text)| text.as_str())
+        };
+        self.started
+            .iter()
+            .map(|id| text_of(id).unwrap_or(id))
+            .collect()
     }
 
     /// The output of each branch, in the order of the first frame.
@@ -641,6 +659,14 @@ impl Client {
         }
         if self.last == "TEXT_MESSAGE_CONTENT" {
             self.deltas.push(field("delta"));
+        }
+        let item = match self.last.as_str() {
+            "TEXT_MESSAGE_START" => Some(field("messageId")),
+            "TOOL_CALL_START" => Some(field("toolCallId")),
+            _ => None,
+        };
+        if let Some(id) = item.filter(|id| !self.started.contains(id)) {
+            self.started.push(id);
         }
         let owner = self.owner(frame);
         match field("type").as_str() {
@@ -781,6 +807,17 @@ async fn check_agui_cut(flow: Flow, cut: Cut) {
                 &["The account has five entries.", "The balance is 42."],
                 &[["b_1", r#"{"q":"abc"}"#, r#"{"entries":5}"#]],
             ),
+        ]
+    );
+    // The order over both branches.
+    assert_eq!(
+        client.items(),
+        [
+            "The account has five entries.",
+            "b_1",
+            "a-head",
+            "a_1",
+            "The balance is 42.",
         ]
     );
 }
