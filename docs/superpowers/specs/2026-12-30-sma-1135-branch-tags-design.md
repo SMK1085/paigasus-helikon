@@ -206,8 +206,8 @@ State of the run, also in the ledger: the finished texts, and "a delta with text
      `open` becomes empty.
    - The text starts with the first delta: `Complete`, and `open` becomes empty. A
      custom agent changed the text that it streamed.
-5. **`open` has at least as many bytes as the text, and the message is directly after a
-   `ModelUsage`:** `Complete`. This is a custom agent that merges streams with no
+5. **`open` plus `debt` has at least as many bytes as the text, and the message is
+   directly after a `ModelUsage`:** `Complete`. This is a custom agent that merges streams with no
    markers. `text.len()` bytes of `open` go away, up to the next character boundary.
    `debt` holds the surplus, and the next removal is smaller by that number.
 6. **A JSON object of finished texts** (`is_summary`), only if the message is not
