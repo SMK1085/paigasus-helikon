@@ -146,16 +146,10 @@ pub const DECLINED: &[(&str, Scenario, &str)] = &[
 ///
 /// Like [`DECLINED`], the suite checks it in both directions. A row closes only
 /// when a capture removes it or a reviewed edit moves it to [`DECLINED`].
-pub const UNCAPTURED: &[(&str, Scenario, &str, &str)] = &[
-    // A reasoning stream can occur for this subject, but no capture of one
-    // exists yet.
-    (
-        "openai/responses",
-        Scenario::ReasoningCleanStop,
-        "no captured reasoning stream",
-        "SMA-858",
-    ),
-];
+///
+/// No pair is uncaptured now: each subject serves or declines each scenario.
+/// The table stays, so that a new pair without a capture needs a reviewed row.
+pub const UNCAPTURED: &[(&str, Scenario, &str, &str)] = &[];
 
 /// Every subject whose wire has no in-band terminal event, with its reason.
 /// For `ErrorAfterTerminalEvent`, such a subject declares no `FinishReason`,
@@ -205,9 +199,10 @@ impl KnownViolation {
 pub const KNOWN_GAPS: &[(&str, Scenario, KnownViolation, &str)] = &[];
 
 /// The scenarios that [`UNCAPTURED`] may name. Moving an older scenario into
-/// the table needs a reviewed edit to this list.
+/// the table needs a reviewed edit to this list. The list is empty, so a new
+/// row also needs an edit here.
 #[cfg(test)]
-const UNCAPTURED_SCENARIOS: &[Scenario] = &[Scenario::ReasoningCleanStop];
+const UNCAPTURED_SCENARIOS: &[Scenario] = &[];
 
 /// The subject names registered in `tests/conformance.rs` — one `mod` per
 /// subject, each holding a `StreamUnderTest` impl whose `name()` returns one

@@ -6248,14 +6248,14 @@ mod gemini {
 /// Read this subject's `conforms` test as confirming the translator behaves
 /// correctly on the wire shapes this module scripts (see "Fixture
 /// provenance" below: the text shapes come from HAND-AUTHORED fixtures, the
-/// tool-call shapes from captures), **not** as a standing regression guard
+/// tool-call and reasoning shapes from captures), **not** as a standing regression guard
 /// for the SMA-617 fix. That guard is
 /// `two_items_one_call_id_emit_one_name` and its siblings in
 /// `crates/paigasus-helikon-providers-openai/src/backend/responses.rs`.
 ///
 /// # Fixture provenance
 ///
-/// Every non-tool-call shape below (`response.output_text.delta`,
+/// Every hand-built non-tool-call shape below (`response.output_text.delta`,
 /// `response.completed` with a plain `status`/`usage`) is transcribed from
 /// the shapes already committed under
 /// `crates/paigasus-helikon-providers-openai/tests/fixtures/`, in particular
@@ -6303,6 +6303,14 @@ mod gemini {
 /// Its guard test, `parallel_script_is_the_capture`, is the provenance record.
 /// `ZeroArgToolCallCleanStop` and `CancelOnItem` send the payloads of another
 /// capture ([`ZERO_ARG_EVENTS`]).
+///
+/// `ReasoningCleanStop` sends a recording that this test crate holds,
+/// `fixtures/openai_responses/reasoning_tool_call.raw` (CAPTURED,
+/// `gpt-6.1-sol`, 2026-11-14), byte for byte ([`REASONING_RAW`]). Its guard
+/// test, `reasoning_script_is_the_capture`, is the provenance record. The
+/// recording has reasoning summary deltas in one summary part, then one call.
+/// It has no text. So this subject does not cover text after reasoning,
+/// `response.reasoning_text.delta`, or two calls after reasoning.
 ///
 /// # Correlation: `item.id` vs `item.call_id`
 ///
@@ -6562,10 +6570,20 @@ mod openai_responses {
         },
     ];
 
+    /// The recorded reasoning and tool-call body. See
+    /// `reasoning_script_is_the_capture` for the provenance.
+    const REASONING_RAW: &[u8] =
+        include_bytes!("../fixtures/openai_responses/reasoning_tool_call.raw");
+
+    /// The one call of [`REASONING_RAW`].
+    const REASONING_CALLS: &[ExpectedCall] = &[ExpectedCall {
+        name: TOOL_NAME,
+        args: r#"{"city":"Lima","unit":"c"}"#,
+    }];
+
     /// The scripted response for one scenario, or `None` for a scenario that
-    /// this subject declines, or that it has no capture for (uncaptured) —
-    /// see the module doc's "Why this subject declines its scenarios"
-    /// section. Returning an `Option` rather than panicking
+    /// this subject declines — see the module doc's "Why this subject declines
+    /// its scenarios" section. Returning an `Option` rather than panicking
     /// on a declined scenario is what lets
     /// [`OpenAiResponses::encodes_stop_reason`] call this for *every*
     /// scenario and measure the bytes — see `bedrock::script`'s doc for the
@@ -6680,8 +6698,9 @@ mod openai_responses {
             }
             // Declined — the scenario serves an anthropic thinking block.
             Scenario::ThinkingToolCallCleanStop => return None,
-            // Not served — see the reason in `stream`.
-            Scenario::ReasoningCleanStop => return None,
+            // `fixtures/openai_responses/reasoning_tool_call.raw`, CAPTURED.
+            // See `reasoning_script_is_the_capture` for the provenance.
+            Scenario::ReasoningCleanStop => (captured_frames(REASONING_RAW), None, Ending::Clean),
             // `fixtures/openai_responses/parallel_tool_calls.raw`, CAPTURED.
             // See `parallel_script_is_the_capture` for the provenance.
             Scenario::ParallelToolCallCleanStop => {
@@ -6727,13 +6746,17 @@ mod openai_responses {
     /// call, so the exchange is coherent — a response returning a function
     /// call for a request that offered no tools would not be a coherent
     /// exchange. `ParallelToolCallCleanStop` uses the tool and the user
-    /// message of its capture.
+    /// message of its capture. `ReasoningCleanStop` uses one tool of its
+    /// recording.
     fn request(scenario: Scenario) -> ModelRequest {
         let message = match scenario {
             Scenario::ParallelToolCallCleanStop => {
                 "Get the weather in Berlin and the weather in Paris. Call the tool for both \
                  cities in one turn."
             }
+            // The recording does not have the user message, so this message is
+            // not from the recording.
+            Scenario::ReasoningCleanStop => "What is the weather in Lima?",
             _ => "What is the weather in Berlin?",
         };
         let mut req = ModelRequest::new();
@@ -6762,6 +6785,24 @@ mod openai_responses {
                     "type": "object",
                     "properties": { "city": { "type": "string" } },
                     "required": ["city"]
+                }),
+            )];
+        }
+        if scenario == Scenario::ReasoningCleanStop {
+            // The `get_weather` tool of the recording. The recorded request also
+            // offered `read_file`. This request does not set the reasoning
+            // options, because the suite does not read the request body.
+            req.tools = vec![ToolDef::new(
+                TOOL_NAME,
+                "Get the weather for a city.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "city": { "type": "string" },
+                        "unit": { "type": "string", "enum": ["c", "f"] }
+                    },
+                    "required": ["city", "unit"],
+                    "additionalProperties": false
                 }),
             )];
         }
@@ -6832,7 +6873,8 @@ mod openai_responses {
                 Scenario::CleanStop | Scenario::ErrorAfterTerminalEvent => Some(FinishReason::Stop),
                 Scenario::ToolCallCleanStop
                 | Scenario::ParallelToolCallCleanStop
-                | Scenario::ZeroArgToolCallCleanStop => Some(FinishReason::ToolCalls),
+                | Scenario::ZeroArgToolCallCleanStop
+                | Scenario::ReasoningCleanStop => Some(FinishReason::ToolCalls),
                 Scenario::TruncatedMidGeneration
                 | Scenario::ErrorMidGeneration
                 | Scenario::CancelMidGeneration => None,
@@ -6842,15 +6884,19 @@ mod openai_responses {
                 | Scenario::ErrorAfterStopReason
                 | Scenario::CancelAfterStopReason
                 | Scenario::FragmentedToolName
-                | Scenario::ThinkingToolCallCleanStop
-                | Scenario::ReasoningCleanStop => None,
+                | Scenario::ThinkingToolCallCleanStop => None,
             }
         }
 
-        fn fixture_channel_order(&self, _scenario: Scenario) -> Option<&'static [Channel]> {
-            // This subject serves no scenario whose channel order the harness
-            // checks, so it makes no claim.
-            None
+        fn fixture_channel_order(&self, scenario: Scenario) -> Option<&'static [Channel]> {
+            match scenario {
+                // The item order of the reasoning recording. The recording has
+                // no text, so this subject covers no text run after reasoning.
+                Scenario::ReasoningCleanStop => Some(&[Channel::Reasoning, Channel::Tool]),
+                // The harness checks no channel order for the other scenarios
+                // that this subject serves.
+                _ => None,
+            }
         }
 
         fn fixture_calls(&self, scenario: Scenario) -> &'static [ExpectedCall] {
@@ -6862,6 +6908,8 @@ mod openai_responses {
                 Scenario::ParallelToolCallCleanStop => PARALLEL_CALLS,
                 // The one call of the zero-argument capture.
                 Scenario::ZeroArgToolCallCleanStop => ZERO_ARG_CALLS,
+                // The one call of the reasoning recording.
+                Scenario::ReasoningCleanStop => REASONING_CALLS,
                 Scenario::CleanStop
                 | Scenario::TruncatedAfterStopReason
                 | Scenario::TruncatedMidGeneration
@@ -6873,8 +6921,7 @@ mod openai_responses {
                 | Scenario::CancelAfterStopReason
                 | Scenario::FragmentedToolName
                 | Scenario::ToolCallCleanStop
-                | Scenario::ThinkingToolCallCleanStop
-                | Scenario::ReasoningCleanStop => &[],
+                | Scenario::ThinkingToolCallCleanStop => &[],
             }
         }
 
@@ -6905,11 +6952,6 @@ mod openai_responses {
                 }
                 Scenario::ThinkingToolCallCleanStop => {
                     return Outcome::Declined("the scenario serves an anthropic thinking block")
-                }
-                // A reasoning stream can occur on this wire, but no capture
-                // of one exists (SMA-858).
-                Scenario::ReasoningCleanStop => {
-                    return Outcome::Uncaptured("no captured reasoning stream")
                 }
                 _ => {}
             }
@@ -6959,8 +7001,8 @@ mod openai_responses {
     /// hand-built frame — in particular, not in an ordinary content delta or
     /// any of the hand-built tool-call frames, none of which carry a `type`
     /// value starting with `response.completed`.
-    /// `parallel_script_is_the_capture` checks that the captured parallel body
-    /// has exactly one such frame.
+    /// `parallel_script_is_the_capture` and `reasoning_script_is_the_capture`
+    /// check that each of those captured bodies has exactly one such frame.
     #[test]
     fn scan_finds_only_the_terminal_event() {
         assert!(
@@ -7062,6 +7104,94 @@ mod openai_responses {
         assert_eq!(last_json.get("output_index"), None);
         assert!(contains(last, b"Berlin"));
         assert!(contains(last, b"Paris"));
+    }
+
+    /// Label: CAPTURED, from `POST https://api.openai.com/v1/responses`, wire
+    /// model `gpt-6.1-sol`. The capture ran on 2026-11-14 at 15:40:20 UTC (from
+    /// `created_at`). The file is
+    /// `fixtures/openai_responses/reasoning_tool_call.raw`. It is 36455 bytes.
+    /// Its SHA-256 is
+    /// `06d5e8721b82ce9429792cadc598b394531cf7211e03591a5835188a1f43c333`.
+    /// No test checks the SHA-256. The file has no header, as in the SMA-860
+    /// `.raw` convention (see `.gitattributes`).
+    ///
+    /// Request: not recorded. The `response.created` event shows the tools
+    /// `read_file` and `get_weather`, effort `medium` and summary `detailed`.
+    ///
+    /// Origin: the SMA-769 recording in the paigasus-core repository. This repo
+    /// also has it, with a comment header, as
+    /// `crates/paigasus-helikon-providers-openai/tests/fixtures/responses_reasoning_then_call_recorded.txt`.
+    /// `cmp` found the bytes identical on 2026-12-30.
+    ///
+    /// Finding:
+    ///
+    /// 1. Output item 0 is a reasoning item with 66
+    ///    `response.reasoning_summary_text.delta` events, in one summary part.
+    /// 2. Output item 1 is a `get_weather` call with 10 argument deltas.
+    /// 3. `response.completed` ends the stream.
+    ///
+    /// The script reads the file, so the comparison of the joined chunks with
+    /// the file cannot fail today. It protects against a later change of the
+    /// script source.
+    ///
+    /// The test also checks that the reasoning text is not blank. The floor of
+    /// `ReasoningCleanStop` accepts an empty `ReasoningDelta`, so the floor
+    /// alone does not show that the capture has reasoning text.
+    ///
+    /// Removed: nothing. Added: nothing. Changed: nothing.
+    #[test]
+    fn reasoning_script_is_the_capture() {
+        assert_eq!(REASONING_RAW.len(), 36455);
+        let script = script(Scenario::ReasoningCleanStop).expect("served");
+        assert_eq!(script.ending, Ending::Clean);
+        assert_eq!(script.gate_after, None);
+        assert_eq!(script.chunks.len(), 87);
+        assert_eq!(script.chunks.concat(), REASONING_RAW);
+
+        let events: Vec<serde_json::Value> = script
+            .chunks
+            .iter()
+            .map(|c| captured_json(c).expect("this wire has no [DONE]"))
+            .collect();
+        assert_eq!(
+            runs(events.iter().map(|e| e["type"].as_str().expect("a type"))),
+            [
+                ("response.created", 1),
+                ("response.in_progress", 1),
+                ("response.output_item.added", 1),
+                ("response.reasoning_summary_part.added", 1),
+                ("response.reasoning_summary_text.delta", 66),
+                ("response.reasoning_summary_text.done", 1),
+                ("response.reasoning_summary_part.done", 1),
+                ("response.output_item.done", 1),
+                ("response.output_item.added", 1),
+                ("response.function_call_arguments.delta", 10),
+                ("response.function_call_arguments.done", 1),
+                ("response.output_item.done", 1),
+                ("response.completed", 1),
+            ]
+        );
+        let stops = script
+            .chunks
+            .iter()
+            .filter(|c| contains(c, COMPLETED_MARKER))
+            .count();
+        assert_eq!(stops, 1);
+
+        // The top-level key only. The reasoning item is first, then the call.
+        let mut items: Vec<u64> = events
+            .iter()
+            .filter_map(|e| e["output_index"].as_u64())
+            .collect();
+        items.dedup();
+        assert_eq!(items, [0, 1]);
+
+        let reasoning: String = events
+            .iter()
+            .filter(|e| e["type"] == "response.reasoning_summary_text.delta")
+            .map(|e| e["delta"].as_str().expect("a text delta"))
+            .collect();
+        assert!(!reasoning.trim().is_empty());
     }
 
     #[tokio::test]
