@@ -35,6 +35,10 @@
 //! records the captures that serve `ParallelToolCallCleanStop` for
 //! `anthropic`, `bedrock`, `openai/chat` and `openai/responses`, and
 //! `ToolCallCleanStop` for `anthropic` and `openai/chat`.
+//! The SMA-858 design,
+//! `docs/superpowers/specs/2026-12-30-sma-858-reasoning-captures-design.md`,
+//! records the captures that serve `ReasoningCleanStop` for `bedrock` and
+//! `openai/responses`.
 #![forbid(unsafe_code)]
 
 mod check;

@@ -263,9 +263,9 @@ async fn respond(
 /// larger than the socket send buffer (~64 KB on loopback) can still lose its
 /// tail when the abort lands, because the flush would return `Pending` with
 /// bytes still buffered. Every fixture that an `Ending::Abort` script sends is
-/// orders of magnitude smaller than that. The largest fixture is a 26 KB
-/// litellm capture, and no abort script sends it. If you add a large abort
-/// fixture, re-check this.
+/// orders of magnitude smaller than that. The largest fixture is the 36 KB
+/// `openai_responses` reasoning capture, and no abort script sends it. If you
+/// add a large abort fixture, re-check this.
 fn script_frames(
     mut rx: mpsc::UnboundedReceiver<ScriptFrame>,
 ) -> impl Stream<Item = ScriptFrame> + Send {

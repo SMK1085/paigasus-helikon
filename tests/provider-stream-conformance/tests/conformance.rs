@@ -5658,10 +5658,10 @@ mod gemini {
     }
 
     /// The scripted response for one scenario, or `None` for a scenario that
-    /// this subject declines, or that it has no capture for (uncaptured).
+    /// this subject declines.
     ///
-    /// Returning an `Option` rather than panicking on the declined or
-    /// uncaptured scenarios is what lets [`Gemini::encodes_stop_reason`] call this for *every*
+    /// Returning an `Option` rather than panicking on the declined scenarios
+    /// is what lets [`Gemini::encodes_stop_reason`] call this for *every*
     /// scenario and measure the bytes — see `bedrock::script`'s doc for the
     /// same pattern.
     fn script(scenario: Scenario) -> Option<Script> {
@@ -5989,7 +5989,7 @@ mod gemini {
                 | Scenario::ErrorAfterStopReason
                 | Scenario::CancelMidGeneration
                 | Scenario::CancelAfterStopReason => None,
-                // Declined or uncaptured; never reached.
+                // Declined; never reached.
                 Scenario::ErrorBeforeEndSentinel
                 | Scenario::FragmentedToolName
                 | Scenario::ThinkingToolCallCleanStop
@@ -6248,8 +6248,8 @@ mod gemini {
 /// Read this subject's `conforms` test as confirming the translator behaves
 /// correctly on the wire shapes this module scripts (see "Fixture
 /// provenance" below: the text shapes come from HAND-AUTHORED fixtures, the
-/// tool-call and reasoning shapes from captures), **not** as a standing regression guard
-/// for the SMA-617 fix. That guard is
+/// tool-call and reasoning shapes from captures), **not** as a standing
+/// regression guard for the SMA-617 fix. That guard is
 /// `two_items_one_call_id_emit_one_name` and its siblings in
 /// `crates/paigasus-helikon-providers-openai/src/backend/responses.rs`.
 ///
