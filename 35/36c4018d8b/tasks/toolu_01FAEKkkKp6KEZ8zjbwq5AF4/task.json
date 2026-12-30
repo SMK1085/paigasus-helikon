@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01FAEKkkKp6KEZ8zjbwq5AF4",
+  "agent_id": "a1b5faf58c8c160f1",
+  "subagent_type": "general-purpose",
+  "task_description": "Review SMA-1139 branch diff",
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 172832,
+    "cache_read_tokens": 819288,
+    "output_tokens": 9570,
+    "api_call_count": 7
+  },
+  "started_at": "2026-12-30T20:26:26.040872+01:00",
+  "completed_at": "2026-12-30T20:28:06.518049+01:00"
+}
