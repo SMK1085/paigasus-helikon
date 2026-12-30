@@ -1,0 +1,53 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "5bee7f518d16",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1131-runtime-agentcore-a2a-and-ag-ui-lose-or",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-core/CHANGELOG.md",
+    "crates/paigasus-helikon-runtime-agentcore/CHANGELOG.md",
+    "crates/paigasus-helikon-runtime-agentcore/README.md",
+    "crates/paigasus-helikon-runtime-agentcore/src/agui/map.rs",
+    "docs/book/src/concepts/runtimes.md",
+    "docs/superpowers/specs/2026-12-30-sma-1131-partial-deltas-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/5b/ee7f518d16/0/metadata.json",
+      "transcript": "/5b/ee7f518d16/0/full.jsonl",
+      "compact_transcript": "/5b/ee7f518d16/0/transcript.jsonl",
+      "content_hash": "/5b/ee7f518d16/0/content_hash.txt",
+      "prompt": "/5b/ee7f518d16/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 10692,
+    "cache_read_tokens": 1117337,
+    "output_tokens": 4380,
+    "api_call_count": 4,
+    "subagent_tokens": {
+      "input_tokens": 46,
+      "cache_creation_tokens": 258873,
+      "cache_read_tokens": 2839434,
+      "output_tokens": 22471,
+      "api_call_count": 22
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 62,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 2,
+      "credentialed_uri": 0,
+      "entropy": 60,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
