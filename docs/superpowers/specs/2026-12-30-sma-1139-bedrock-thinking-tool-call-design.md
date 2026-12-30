@@ -169,6 +169,6 @@ not let these subjects serve the scenario.
 PR #566 is open. All its checks are green, and it needs an approval. This branch
 starts at its head. After #566 merges as a squash, rebase only the commits of this
 issue onto `main`: `git rebase --onto origin/main <last #566 commit in this branch>`
-(`1a0506fd` today). Do not merge `main` into
+(`339a8ccb` today). Do not merge `main` into
 the branch. Open the PR against `main` after that, so that its diff has only this
 work. Commit type: `test(providers)`.
