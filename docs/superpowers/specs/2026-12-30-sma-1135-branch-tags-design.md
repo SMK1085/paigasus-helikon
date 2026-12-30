@@ -123,10 +123,12 @@ each branch and the path that the consumer has now.
 - `mark(source)`: the source is a branch or the agent itself. If the path of the
   consumer differs, it gives the marker to yield.
 
-Each place that yields does this: `take`, `may_yield`, `mark`, yield the marker, check
-`may_yield` again, yield the event. The second check is necessary because the consumer
-can fire the token while it gets the marker. A delta must not come after a cancel.
-The flush after a cancel needs no second check, because the token already fired.
+- `tag(i, event, cancel)`: it does `take`, `may_yield` and `mark`, and gives the marker, if
+  there is one, and the event.
+
+Each place that yields an event of a branch loops over the result of `tag` and checks
+`may_yield` again directly before each `yield`. The second check is necessary because the
+consumer can fire the token while it gets the marker. A delta must not come after a cancel.
 
 - `ParallelAgent` sends the `AgentUpdated` of a branch at the path of that branch.
   `GraphAgent` already sends it as an event of the node.

@@ -1,6 +1,9 @@
 //! The source of the events of a merged stream. A marker event,
 //! [`AgentEvent::BranchChanged`], names the path of the events that follow it.
 
+use tokio_util::sync::CancellationToken;
+
+use crate::workflow::may_yield;
 use crate::AgentEvent;
 
 /// Folds an event stream into the path of its current source.
@@ -60,9 +63,28 @@ impl BranchTags {
         }
     }
 
+    /// The events to yield for `event` of branch `i`: a marker if the path changes,
+    /// then the event. A marker of the branch and a delta after a cancel give nothing.
+    /// Call this in yield order, not in arrival order.
+    ///
+    /// The caller must check [`may_yield`] again directly before each `yield`. The
+    /// consumer can fire the token while it gets the marker, and no delta comes after
+    /// a cancel. A marker always passes that check, so the recorded path is correct.
+    pub(crate) fn tag(
+        &mut self,
+        i: usize,
+        event: AgentEvent,
+        cancel: &CancellationToken,
+    ) -> impl Iterator<Item = AgentEvent> {
+        // Without this check, a marker goes out for a delta that is then skipped.
+        let event = self.take(i, event).filter(|ev| may_yield(cancel, ev));
+        let marker = event.as_ref().and_then(|_| self.mark(Some(i)));
+        marker.into_iter().chain(event)
+    }
+
     /// Keep a marker of branch `i` and give nothing. Give each other event
-    /// back. Call this in yield order, not in arrival order.
-    pub(crate) fn take(&mut self, i: usize, event: AgentEvent) -> Option<AgentEvent> {
+    /// back.
+    fn take(&mut self, i: usize, event: AgentEvent) -> Option<AgentEvent> {
         (!self.inner[i].observe(&event)).then_some(event)
     }
 
@@ -147,6 +169,21 @@ mod tests {
         assert_eq!(path_of(tags.mark(Some(0))), None);
         assert_eq!(path_of(tags.mark(Some(1))), path(&["b"]));
         assert_eq!(path_of(tags.mark(Some(0))), path(&["a"]));
+    }
+
+    #[test]
+    fn a_skipped_delta_gives_no_marker_and_records_none() {
+        let mut tags = tags();
+        let cancel = CancellationToken::new();
+        assert_eq!(tags.tag(0, delta("x"), &cancel).count(), 2);
+        cancel.cancel();
+        assert_eq!(tags.tag(1, delta("y"), &cancel).count(), 0);
+        let done = AgentEvent::TurnStarted { turn: 1 };
+        let events: Vec<_> = tags.tag(1, done, &cancel).collect();
+        assert!(matches!(
+            &events[..],
+            [AgentEvent::BranchChanged { path }, AgentEvent::TurnStarted { .. }] if path == &["b"]
+        ));
     }
 
     #[test]

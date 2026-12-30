@@ -393,18 +393,12 @@ where
                         &mut out,
                     );
                     for (i, e) in out.drain(..) {
-                        let Some(e) = tags.take(i, e) else { continue };
-                        if !may_yield(ctx.cancel(), &e) {
-                            continue;
-                        }
-                        if let Some(marker) = tags.mark(Some(i)) {
-                            yield marker;
-                            // The same second check as in the merge loop.
+                        for e in tags.tag(i, e, ctx.cancel()) {
                             if !may_yield(ctx.cancel(), &e) {
-                                continue;
+                                break;
                             }
+                            yield e;
                         }
-                        yield e;
                     }
                     if ctx.cancel().is_cancelled() {
                         cut = true;
@@ -462,18 +456,12 @@ where
                             book.fail(i, &succs);
                             floor.end(i, &mut out);
                             for (i, e) in out.drain(..) {
-                                let Some(e) = tags.take(i, e) else { continue };
-                                if !may_yield(ctx.cancel(), &e) {
-                                    continue;
-                                }
-                                if let Some(marker) = tags.mark(Some(i)) {
-                                    yield marker;
-                                    // The same second check as in the merge loop.
+                                for e in tags.tag(i, e, ctx.cancel()) {
                                     if !may_yield(ctx.cancel(), &e) {
-                                        continue;
+                                        break;
                                     }
+                                    yield e;
                                 }
-                                yield e;
                             }
                         }
                     }
@@ -528,20 +516,15 @@ where
                 // Neither does a marker with no event after it.
                 quiet += 1;
                 for (i, e) in out.drain(..) {
-                    let Some(e) = tags.take(i, e) else { continue };
-                    if !may_yield(ctx.cancel(), &e) {
-                        continue;
-                    }
-                    if let Some(marker) = tags.mark(Some(i)) {
-                        yield marker;
-                        // The consumer can fire the token while it gets the
-                        // marker, and no delta comes after a cancel.
+                    for e in tags.tag(i, e, ctx.cancel()) {
                         if !may_yield(ctx.cancel(), &e) {
-                            continue;
+                            break;
                         }
+                        if !matches!(e, AgentEvent::BranchChanged { .. }) {
+                            quiet = 0;
+                        }
+                        yield e;
                     }
-                    quiet = 0;
-                    yield e;
                 }
                 if quiet >= MAX_QUIET_EVENTS {
                     // A node that stays ready can fill the queue with no
@@ -581,16 +564,12 @@ where
                 // `may_yield` skips the deltas, so that they do not take the
                 // place of finished rounds.
                 for (i, e) in out.drain(..) {
-                    let Some(e) = tags.take(i, e) else { continue };
-                    if !may_yield(ctx.cancel(), &e) {
-                        continue;
+                    for e in tags.tag(i, e, ctx.cancel()) {
+                        if !may_yield(ctx.cancel(), &e) {
+                            break;
+                        }
+                        yield e;
                     }
-                    if let Some(marker) = tags.mark(Some(i)) {
-                        // The token already fired, so the merge loop's
-                        // second check is not necessary here.
-                        yield marker;
-                    }
-                    yield e;
                 }
                 // Best-effort: a runner can drop the stream while a hook waits.
                 for &(i, from) in &pending_stops {
