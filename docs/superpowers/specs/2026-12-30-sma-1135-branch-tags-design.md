@@ -71,20 +71,25 @@ not terminal.
 
 1. A stream starts at the empty path.
 2. The path applies to each event after the marker, until the next marker. A terminal
-   event always ends the run, whatever the path is.
+   event of a core agent always ends the run, whatever the path is. A custom branch
+   must not send `RunDeferred` or `RunStopped`, because the floor passes them on.
 3. The events of one path come from agents that run one after the other.
 4. An event at a path means that all branches below that path ended. The same branch
-   can start again later, for example in a `LoopAgent`. That is a new invocation.
+   can start again later, for example in a `LoopAgent`. That is a new invocation. A
+   marker alone is not an event at a path.
 5. A marker can come with no event of its branch after it, for example when a cancel
-   fires at that moment.
+   fires at that moment. A marker can also repeat the present path.
 6. An agent that sends markers returns to the empty path before its own events. It
    also does so before its stream ends, except when a cancel cuts it.
 7. An agent that merges the streams of other agents must add its own path element to
    the markers of an inner stream. An agent that runs one agent at a time forwards
    them.
 
-A custom agent that merges streams and sends no markers continues to work as today.
-Its events all have the path of that agent.
+A custom agent that merges streams of plain agents and sends no markers has one path.
+If it merges a `ParallelAgent` or a `GraphAgent` with other agents, it must follow
+point 7. Without that, the events of the other agents get the path of an inner branch.
+The rustdoc shows a complete example of a merge that follows point 7. There is no
+public helper for it.
 
 ### `BranchTracker` (new, public, in core)
 
@@ -134,8 +139,10 @@ queue of that branch, in order.
 ### The bounds of the cancel flush
 
 `drain_ready` in core and the drain of `TokioRunner` each take at most 4096 events. A
-marker counts only if the event directly before it in that drain was also a marker. So
-the flush holds as many other events as today. A stream of only markers still stops.
+marker counts only if the item directly before it, from the same stream, was also a
+marker. `drain_ready` keeps this for each branch index, because `SelectAll` alternates
+its streams. So the flush holds as many other events as today. A stream of only
+markers still stops.
 `MAX_QUIET_EVENTS` does not change, because a marker that `take` keeps gives no output.
 
 ### Consumers in core
@@ -166,24 +173,41 @@ get the same change and the same tests.
 ### Text: `DeltaLedger` becomes one small state for each path
 
 The subsequence match, the marks, the tags and `CutSignal` go away. In one path the
-deltas are in order, so the text of a message starts with the join of its deltas.
+deltas are in order. For a core agent, the text of a message starts with the join of its
+deltas, also after a cut.
 
-State of a path: `open`, the join of the deltas that no message has claimed. State of
-the run: the finished texts, the previous message, "a delta with text came", and "an
-`AgentUpdated` came since the previous message".
+State of a path:
+
+- `open`: the join of the deltas that no message has claimed, and the length of its
+  first delta.
+- `debt`: bytes that rule 4 removed too many.
+- `after_usage`: the last event at this path was a `ModelUsage`.
+- `previous`: the last message at this path, and if an `AgentUpdated` came after it.
+- `from_below`: an event below this path came after the last event at this path.
+
+State of the run, also in the ledger: the finished texts, and "a delta with text came".
 
 `finish(text, agent)` at path P uses the first rule that applies:
 
-1. **The answer of a workflow agent.** The message is the first event at P after an
-   event below P. If the text is equal to a finished text: `Complete`. Else: `Summary`.
+1. **The answer of a workflow agent.** `from_below` is true, and the text is equal to a
+   finished text or is a JSON object of finished texts (`is_summary`): `Answer`, which
+   says which of the two it is. This is true for each answer of a core agent. The own
+   text of a wrapper agent goes to the next rules.
 2. **`open` is not empty, and the text starts with it:** `Rest` from the end of `open`,
    or `Complete` if nothing is left. `open` becomes empty.
-3. **`open` is not empty, and the text does not start with it:** `Complete`. The first
-   `text.len()` bytes of `open` go away, up to the next character boundary. This is for
-   a custom agent that changed its text, or that merges streams with no markers.
-4. **A repeat of an agent with no markers.** The present rules `repeats_previous`
-   (`Complete`) and `is_summary` (`Summary`) stay for this case.
-5. Else: `Rest` from 0.
+3. **`open` is not empty, and the message is not directly after a `ModelUsage`:**
+   - The text is equal to `open` apart from white space at the ends: `Complete`, and
+     `open` becomes empty.
+   - The text starts with the first delta: `Complete`, and `open` becomes empty. A
+     custom agent changed the text that it streamed.
+4. **`open` has at least as many bytes as the text, and the message is directly after a
+   `ModelUsage`:** `Complete`. This is a custom agent that merges streams with no
+   markers. `text.len()` bytes of `open` go away, up to the next character boundary.
+   `debt` holds the surplus, and the next removal is smaller by that number.
+5. **A repeat of an agent with no markers.** Only if the message is not directly after a
+   `ModelUsage`: the present rules `repeats_previous` (`Complete`) and `is_summary`
+   (`Summary`), with the state of this path.
+6. Else: `Rest` from 0.
 
 An event at P removes the state of each path below P (contract, point 4).
 
@@ -196,6 +220,9 @@ tool call ids and `ended`. All other fields move to a new `BranchState`, one for
 path: the open text, the open call, the parent message, the call occurrences, the
 buffers, the sent arguments, the held chunks, the handoff count and the open step.
 
+- An `Answer` gives the frames of today: nothing for a repeated text, and a new message
+  for a JSON object.
+- `resume` writes to the state of the empty path.
 - `BranchChanged` gives no frame. It selects the `BranchState`.
 - Each frame of a path that is not empty gets `subagentRunId`. One function adds it to
   the finished frames. `RUN_*` frames never get it.
@@ -212,22 +239,35 @@ buffers, the sent arguments, the held chunks, the handoff count and the open ste
 - The used tool call ids stay global. So two branches with one provider id get
   different `toolCallId` values, and each `ToolCallItem` finds its own deltas.
 - The completion of a cut call no longer needs the cut signal. It still needs the
-  recorded name and no replaced occurrence. `json_tail` gives nothing for complete
-  arguments, so the frames of a normal call do not change.
+  recorded name and no replaced occurrence. Blank text for the arguments `{}` counts as
+  complete, also for a buffered call. So the frames of a call with complete arguments
+  do not change. In a run with no cut, a call whose deltas gave cut arguments now gets
+  the rest.
+
+A test with the real `@ag-ui/client` 1.0.9 (2026-12-30) accepted interleaved messages,
+interleaved calls, and two open steps with the name `turn`, if their owners differ. It
+refused two open steps with one name and one owner. The comment in `map.rs` that the
+client tracks one call is out of date and changes.
 
 ### A2A
 
-- The path selects an artifact. The empty path keeps the id and name `agent_response`.
-  Another path gets the id `agent_response-{n}`, with `n` from 2 in the order of the
-  first text. Its name is `agent_response/` plus the path elements, joined with `/`.
-  The name is for people and can repeat. The id is unique in the run.
-- Text goes to its artifact as `artifact-update` frames, as today.
-- A new invocation of a branch (a loop) appends to the artifact of the same path.
-- `Summary` goes out only if the run gave no delta with text, as today. It goes to the
-  artifact of the workflow agent.
+- The path selects an artifact. Its id and its name are equal. The empty path keeps
+  `agent_response`. Another path gets `agent_response/` plus the path elements, joined
+  with `/`. In an element, `%` becomes `%25` and `/` becomes `%2F`. So the id is stable
+  for loops, for a second run of the task and for a replay.
+- Text goes to its artifact as `artifact-update` frames.
+- **The first frame of an artifact in a run has `append: false`**, and the others have
+  `append: true`. Today each frame has `append: true`. The Python A2A SDK ignores such a
+  frame for an unknown artifact (0.3.0) or raises an error (1.4.1). In a second run of
+  the task, `append: false` replaces the artifact, as `set_artifacts` does in the store.
+- **An `Answer` goes out in full to the artifact of the workflow agent**, whether the
+  run streamed or not. So `agent_response` always holds the final answer of the run: the
+  text of the sink for a graph with one sink, and the JSON object for a parallel agent.
+  No text repeats in one artifact. The text of a branch is also in its own artifact.
+- A `Summary` goes out only if the run gave no delta with text, as today.
 - The task stores one artifact for each path with text: first the empty path, then the
-  others in the order of `n`. The stored `artifact_id` is now the id of the live
-  frames. Today it is a random UUID that no frame names.
+  others in the order of their first text. The stored `artifact_id` is now the id of the
+  live frames. Today it is a random UUID that no frame names.
 
 ## Compatibility
 
@@ -238,7 +278,10 @@ buffers, the sent arguments, the held chunks, the handoff count and the open ste
 | An older Rust client that parses the JSON into `AgentEvent` | It fails on `branch_changed`. Update the client first. |
 | A JSON client | It gets a new `type`. It must ignore a type that it does not know. |
 | AG-UI client with no support for subagents | It ignores the field, and all messages are in one thread. |
-| A2A client that reads only the first artifact | For a parallel agent, it can see one branch only. |
+| A2A client that reads only the first artifact | It gets the final answer, and not the text of the branches. For a parallel agent, this is the JSON object. After a cut there is no answer, so it gets one branch. |
+| A2A client that joins all artifacts | It gets the answer and the texts of the branches, so some text comes two times. |
+| A `TaskStore` that uses `artifact_id` as a key over all tasks | The id is now unique only in its task. Use the task id too. |
+| A custom agent that merges a `ParallelAgent` or a `GraphAgent` with other agents | It must follow point 7 of the contract. Without that, text can repeat or go to the wrong branch. |
 | Temporal, stored sessions | None. |
 
 The path makes branch keys and node names visible to clients. `AgentUpdated` already
@@ -247,10 +290,16 @@ shows the agent names. The rustdoc says so.
 ## Limits to document
 
 - A custom agent that merges streams and sends no markers has one path. After a cut,
-  the rest of a message can then be missing. In a normal run, its text goes out as
-  today, mixed.
-- A custom agent that changes the text that it streamed: the changed part does not go
-  out.
+  the rest of a message can then be missing or come again. In a normal run, its text
+  goes out as today, mixed.
+- A custom agent that changes the text that it streamed: if the start is the same, the
+  changed part does not go out. Else the full message comes after the deltas. Both are
+  as today.
+- A wrapper agent with no markers that forwards a `ModelUsage` and an older equal text
+  now sends that text again.
+- A wrapper that runs one parallel agent two times and swallows its answers gives both
+  invocations one `subagentRunId`.
+- Two live runs on one A2A task id replace the artifacts of each other.
 - A custom agent that breaks point 4 of the contract can get a repeated message and a
   new `subagentRunId`.
 - A bounded HTTP log counts the markers as events.
@@ -270,7 +319,9 @@ shows the agent names. The rustdoc says so.
 ## Release
 
 One PR: `feat(core): SMA-1135 …`. No breaking change and no hand bump. Each changed
-crate is already released, so release-plz bumps all of them in one release PR.
+crate is already released, so release-plz bumps all of them in one release PR. The rule
+"bump core too" (`docs/runbooks/release-ascend.md`, Caveat 1) is only for a crate that
+publishes on the merge of its own PR.
 
 ## Tests
 
@@ -287,7 +338,8 @@ Write each behaviour test first and see it fail.
    branch.
 4. **Cancel:** no delta after a cancel that fires while the consumer gets a marker.
    A flush with 4096 non-delta events from alternating branches keeps all of them, in
-   core and in `TokioRunner`. A stream of only markers stops.
+   core and in `TokioRunner`. The same with two nested parallel agents in one parallel
+   agent. A stream of only markers stops.
 5. **No marker:** the full event sequence of an `LlmAgent`, a sequence and a swarm has
    none.
 6. **Event log, both HTTP crates:** a removed marker comes back in front. No extra event
@@ -295,15 +347,34 @@ Write each behaviour test first and see it fail.
    gets the marker too.
 7. **Ledger rules:** each rule, multi-byte text at a boundary, the state removal.
    Randomized test with a fixed seed: 2 to 4 branches, random chunks, random order and
-   a cut at a random position. For each branch, the joined output is exactly the
-   finished text.
+   a cut at a random position. Each message has its `ModelUsage`. The texts include
+   equal texts in two branches and JSON objects of finished texts. For each branch, the
+   joined output is exactly the finished text. The sequences B1 to B3 of the challenge
+   record are separate tests.
 8. **AG-UI mapper:** interleaved branches give two messages with the right tags. One
    provider id in two branches. A loop gives new ids. Each frame passes the AG-UI 1.0
    schema fixture. A checker proves: each item closes before `RUN_FINISHED`, no open id
    opens again, one owner for each item, a call has the owner of its parent message.
 9. **A2A:** two branches give two artifacts. Live frames and stored artifacts have
-   equal ids and equal text. A single agent gives the one artifact `agent_response`.
+   equal ids and equal text. A single agent gives the one artifact `agent_response`. A
+   one-sink graph and a parallel agent give their answer in `agent_response`, streamed
+   and not streamed. The first frame of each artifact has `append: false`. Keys with `/`
+   and `%`. The test with the official SDK client also builds the artifacts.
 10. **Real agents through `TokioRunner`:** `tests/partial_deltas.rs` with exact
     expectations, for a cancel and for a timeout.
 11. **Existing tests:** an assertion can change only for text of parallel branches, for
     the removed cut signal, or for a new marker in a sequence. The plan names each one.
+
+## Challenge record
+
+A review by a second agent gave "approve with changes": 3 blockers, 5 majors, 7 minors
+and 2 questions.
+
+- **Folded in:** B1 (the repeat rule dropped a core message after a cut), B2 (the answer
+  of a wrapper was dropped), B3 (a changed custom message was dropped), M1 (custom merge
+  of a parallel agent), M2 (marker count for each branch), M4 (`agent_response` holds
+  the answer), M5 (stable artifact ids), m1 to m7, and both questions.
+- **Rejected:** M3, which suspected that the AG-UI client refuses two open steps with one
+  name. The test with the real client accepted them for different owners.
+- **Not done:** the public helper that M1 proposed as one option. The rustdoc example is
+  the other option.
