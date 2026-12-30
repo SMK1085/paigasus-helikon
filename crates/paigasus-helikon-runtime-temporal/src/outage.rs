@@ -152,7 +152,7 @@ impl Outage {
                 %workflow_id,
                 run_id = run_id.as_deref(),
                 %error,
-                "the temporal server does not answer; the runner tries again"
+                "the wait for the temporal run failed again; the runner tries again"
             );
         } else {
             tracing::debug!(
@@ -567,6 +567,7 @@ mod tests {
         let result = run.wait(MINUTES_5).await;
         assert_eq!(reason(result), OutcomeUnknownReason::LimitReached);
         assert!((300_000..=310_000).contains(&run.elapsed()));
+        assert!(run.probe_times().len() <= 17);
     }
 
     #[tokio::test(start_paused = true)]
@@ -611,6 +612,14 @@ mod tests {
             run.probe_times(),
             [0, 1000, 3000, 7000, 15_000, 25_000, 35_000]
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_good_probe_does_not_clear_the_not_found_time() {
+        let run = Script::new([], not_found());
+        let result = run.wait(MINUTES_5).await;
+        assert_eq!(reason(result), OutcomeUnknownReason::NotFound);
+        assert_eq!(run.elapsed(), 35_000);
     }
 
     #[tokio::test(start_paused = true)]
