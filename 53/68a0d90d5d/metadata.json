@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "5368a0d90d5d",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1131-runtime-agentcore-a2a-and-ag-ui-lose-or",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-30-sma-1131-partial-deltas-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/53/68a0d90d5d/0/metadata.json",
+      "transcript": "/53/68a0d90d5d/0/full.jsonl",
+      "compact_transcript": "/53/68a0d90d5d/0/transcript.jsonl",
+      "content_hash": "/53/68a0d90d5d/0/content_hash.txt",
+      "prompt": "/53/68a0d90d5d/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 40,
+    "cache_creation_tokens": 209692,
+    "cache_read_tokens": 3016686,
+    "output_tokens": 29930,
+    "api_call_count": 19,
+    "subagent_tokens": {
+      "input_tokens": 8,
+      "cache_creation_tokens": 55256,
+      "cache_read_tokens": 93990,
+      "output_tokens": 8555,
+      "api_call_count": 4
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 9,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 9,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
