@@ -18,10 +18,9 @@
 //! - A custom agent can change the text that it streamed. If the message starts with the
 //!   first delta, the changed part does not go out. Else the full message comes after the
 //!   deltas.
-//! - A model response with no message can come before a custom message with a changed
-//!   text, for example a response with only a call. If no `AgentUpdated` comes between
-//!   them, the message can stay missing or come again after its deltas, also in a normal
-//!   run.
+//! - After a model response with no message, a changed text can stay missing if the
+//!   deltas hold all its characters in the same order. An example is the text `No.` after
+//!   the delta `Not now.`.
 //! - A custom agent can leave deltas that no message claims. A wrapper agent can then
 //!   forward a `ModelUsage` and send a message with no deltas. That message can stay
 //!   missing.
@@ -118,7 +117,10 @@ impl PathState {
         if !self.after_usage && self.repeats_previous(text, agent) {
             return Some(Finished::Complete);
         }
-        let from_model = self.waiting > 0;
+        // With no earlier removal, `open` holds all characters of a text that streamed. A
+        // text that is not there is from a custom agent, also if a response still waits.
+        let from_model = self.after_usage
+            || (self.waiting > 0 && (self.removed || is_subsequence(text, &self.open)));
         if !self.open.is_empty() && text.starts_with(self.open.as_str()) {
             let from = self.open.len();
             let missing = text.len() - from;
@@ -148,14 +150,13 @@ impl PathState {
             }
         }
         if from_model && self.open.len() + self.debt >= text.len() {
-            // With no earlier removal, `open` holds all characters of a text that
-            // streamed. If they are not there, the deltas belong to a sibling.
+            // If the characters are not there, the deltas belong to a sibling.
             if self.removed || is_subsequence(text, &self.open) {
                 self.remove(text.len());
             }
             return Some(Finished::Complete);
         }
-        if from_model
+        if self.waiting > 0
             && !self.draft.is_empty()
             && text.strip_prefix(self.draft.as_str()) == Some(self.open.as_str())
         {
@@ -811,6 +812,17 @@ mod tests {
         assert_eq!(run.um("", "See the log", "a"), rest(0));
     }
 
+    /// The draft also counts if an event of a sibling comes between the usage and the
+    /// message.
+    #[test]
+    fn a_draft_counts_for_a_waiting_response() {
+        let mut run = Run::with(&["See", " the log"]);
+        assert_eq!(run.m("", "See x", "w"), Finished::Complete);
+        run.u("");
+        run.call("");
+        assert_eq!(run.m("", "See the log", "a"), Finished::Complete);
+    }
+
     /// A parallel agent with no markers has a graph with one sink and a model branch
     /// with an equal text. The repeat of the graph must not take the deltas of the model
     /// branch.
@@ -960,15 +972,22 @@ mod tests {
         }
     }
 
-    /// The documented limit: the count of a response with only a call stays. A changed
-    /// text of a custom agent can then stay missing.
+    /// A response with only a call has no message. The rules for a changed text must also
+    /// apply after it.
     #[test]
-    fn a_changed_text_after_a_tool_round_stays_missing() {
-        let mut run = Run::new();
-        run.u("");
-        run.call("");
-        run.d("", "A long draft answer");
-        assert_eq!(run.m("", "Final.", "a"), Finished::Complete);
+    fn a_changed_text_after_a_tool_round_is_no_model_text() {
+        for (deltas, text, expected) in [
+            (&["A long draft answer"][..], "Final.", rest(0)),
+            (&["Total ", "41"][..], "Total 42.", Finished::Complete),
+        ] {
+            let mut run = Run::new();
+            run.u("");
+            run.call("");
+            for delta in deltas {
+                run.d("", delta);
+            }
+            assert_eq!(run.m("", text, "a"), expected, "{text}");
+        }
     }
 
     /// A linear congruential generator. A fixed seed makes each run the same.
