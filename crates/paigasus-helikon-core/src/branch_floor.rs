@@ -195,6 +195,13 @@ impl BranchFloor {
             Entry::Event(ev) => ev,
         };
 
+        // A nested agent can send a marker in a tool round. The marker must
+        // not release the floor there.
+        if matches!(ev, AgentEvent::BranchChanged { .. }) {
+            out.push((i, ev));
+            return;
+        }
+
         // 1. Take the floor.
         if matches!(
             ev,
@@ -387,8 +394,15 @@ mod tests {
         }
     }
 
+    fn marker(path: &[&str]) -> AgentEvent {
+        AgentEvent::BranchChanged {
+            path: path.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+
     fn label(ev: &AgentEvent) -> String {
         match ev {
+            AgentEvent::BranchChanged { path } => format!("marker:{}", path.join("/")),
             AgentEvent::ModelUsage { .. } => "usage".to_owned(),
             AgentEvent::TurnStarted { .. } => "turn".to_owned(),
             AgentEvent::RunStarted { .. } => "started".to_owned(),
@@ -499,6 +513,60 @@ mod tests {
             want(&[(A, "usage"), (A, "msg:a"), (A, "turn"), (B, "msg:b")])
         );
         assert!(floor.is_idle());
+    }
+
+    #[test]
+    fn a_marker_does_not_release_the_floor() {
+        let mut floor = BranchFloor::new(2);
+        let out = feed(
+            &mut floor,
+            &[
+                (A, Some(usage())),
+                (A, Some(msg("a"))),
+                (B, Some(msg("b"))),
+                (A, Some(marker(&["x"]))),
+                (A, Some(call("k"))),
+                (A, Some(res("k"))),
+            ],
+        );
+        assert_eq!(
+            labels(&out),
+            want(&[
+                (A, "usage"),
+                (A, "msg:a"),
+                (A, "marker:x"),
+                (A, "call:k"),
+                (A, "res:k"),
+                (B, "msg:b"),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_marker_of_a_waiting_branch_keeps_its_place() {
+        let mut floor = BranchFloor::new(2);
+        let out = feed(
+            &mut floor,
+            &[
+                (A, Some(usage())),
+                (A, Some(call("k"))),
+                (B, Some(marker(&["x"]))),
+                (B, Some(delta("d"))),
+                (B, Some(marker(&[]))),
+                (A, Some(res("k"))),
+            ],
+        );
+        assert_eq!(
+            labels(&out),
+            want(&[
+                (A, "usage"),
+                (A, "call:k"),
+                (A, "res:k"),
+                (B, "marker:x"),
+                (B, "delta:d"),
+                (B, "marker:"),
+            ])
+        );
     }
 
     #[test]

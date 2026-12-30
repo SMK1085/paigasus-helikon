@@ -248,6 +248,20 @@ fn agent_event_turn_started_roundtrip() {
 }
 
 #[test]
+fn agent_event_branch_changed_round_trips() {
+    let ev = AgentEvent::BranchChanged {
+        path: vec!["research".into(), "web".into()],
+    };
+    let json = serde_json::to_value(&ev).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({"type": "branch_changed", "path": ["research", "web"]})
+    );
+    let back: AgentEvent = serde_json::from_value(json).unwrap();
+    assert!(matches!(back, AgentEvent::BranchChanged { path } if path == ["research", "web"]));
+}
+
+#[test]
 fn agent_event_token_delta_roundtrip() {
     let ev = AgentEvent::TokenDelta { text: "hel".into() };
     insta::assert_snapshot!(roundtrip(&ev));
