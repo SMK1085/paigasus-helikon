@@ -1,0 +1,40 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "f0b6fba05cc5",
+  "session_id": "c9fe7edf-b2d3-44fa-ab58-0add740f82bf",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-30T19:15:08.229041Z",
+  "branch": "feature/sma-1139-serve-thinkingtoolcallcleanstop-for-the",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-30-sma-1139-bedrock-thinking-tool-call-design.md"
+  ],
+  "agent": "Claude Code",
+  "model": "",
+  "turn_id": "543019914c63",
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "prompt-skill-claude-code-feature-pipeline-2026-12-30T19:10:19.9682Z",
+      "event_type": "prompt_invocation",
+      "skill": {
+        "name": "feature-pipeline"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "prompt_slash_command",
+        "confidence": "explicit"
+      },
+      "turn_id": "543019914c63",
+      "timestamp": "2026-12-30T19:10:19.9682Z",
+      "native": {
+        "command": "/feature-pipeline"
+      },
+      "collapse": {
+        "target": "user_message",
+        "label": "/feature-pipeline",
+        "default_collapsed": true
+      }
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "f0b6fba05cc5",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1139-serve-thinkingtoolcallcleanstop-for-the",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/specs/2026-12-30-sma-1139-bedrock-thinking-tool-call-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/f0/b6fba05cc5/0/metadata.json",
+      "prompt": "/f0/b6fba05cc5/0/prompt.txt"
+    }
+  ]
+}
