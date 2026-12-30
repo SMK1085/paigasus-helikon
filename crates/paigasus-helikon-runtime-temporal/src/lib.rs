@@ -209,6 +209,7 @@
 //!
 //! The runner keeps your `RunContext` until the end of the run. A guard in your user context, for
 //! example a `DropGuard` of the cancel token, thus drops after the run and not with the stream.
+//! At the end of the stream, the runner holds no reference to the session or to the `RunContext`.
 //!
 //! `TokioRunner` is different: a dropped stream stops its run.
 //!

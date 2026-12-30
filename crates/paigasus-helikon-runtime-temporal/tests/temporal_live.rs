@@ -1951,7 +1951,7 @@ async fn live_query_returns_events_during_a_blocked_tool() {
         addr.clone(),
         queue.clone(),
         Arc::clone(&agent),
-        Duration::from_secs(5),
+        Duration::from_secs(10),
         Duration::from_secs(10),
         5,
     );
@@ -1979,7 +1979,7 @@ async fn live_query_returns_events_during_a_blocked_tool() {
         "{unknown:?}"
     );
 
-    // The first tool attempt times out after 5 s and the retry returns.
+    // The first tool attempt times out after 10 s and the retry returns.
     let run = tokio::time::timeout(Duration::from_secs(120), run_handle)
         .await
         .expect("the run completes within 120s")
@@ -1993,7 +1993,7 @@ async fn live_query_returns_events_during_a_blocked_tool() {
         addr.clone(),
         queue,
         Arc::clone(&agent),
-        Duration::from_secs(5),
+        Duration::from_secs(10),
         Duration::from_secs(10),
         5,
     );
@@ -2470,7 +2470,7 @@ async fn assert_context_lives_until_the_end(consume: Consume) {
     let flag_path = fresh_temp_path("helikon-context-blockonce");
     let (tool, _invocations) = block_once_tool(flag_path.clone());
     let worker_agent = tool_agent("guarded", tool, "kept-done");
-    let worker = stream_worker(&addr, &queue, &worker_agent, Duration::from_secs(5));
+    let worker = stream_worker(&addr, &queue, &worker_agent, Duration::from_secs(10));
     let mut config = TemporalRunnerConfig::new(queue);
     if consume == Consume::BufferedStream {
         config = config.without_live_events();

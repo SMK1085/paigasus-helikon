@@ -286,7 +286,9 @@ async fn poll_live<R: WorkflowRun + ?Sized>(run: &R, tail: &mut LiveTail) {
 }
 
 /// What [`drive`] needs for one streamed run.
-pub(crate) struct StreamedRun {
+pub(crate) struct StreamedRun<C> {
+    /// The run context of the caller. The task holds it until the end of the run.
+    pub(crate) context: C,
     pub(crate) session: Arc<dyn Session>,
     pub(crate) recorder: Arc<Mutex<SessionRecorder>>,
     pub(crate) cancel: CancellationToken,
@@ -294,16 +296,35 @@ pub(crate) struct StreamedRun {
     pub(crate) tail: LiveTail,
 }
 
+/// The task of one streamed run: [`deliver`], then the end of the stream.
+///
+/// The stream ends only after the release of the session and of the context.
+/// This is also true after a failure and after a panic.
+pub(crate) async fn drive<R, F, C>(start: F, run: StreamedRun<C>)
+where
+    C: Send,
+    R: WorkflowRun,
+    F: Future<Output = Result<R, RunError>> + Send,
+{
+    // Release order: this sender must be the last value. `deliver` owns all
+    // other values, and its future is gone at the end of this `await`.
+    let stream_open = run.tail.tx.clone();
+    deliver(start, run).await;
+    drop(stream_open);
+}
+
 /// Start, wait, finalize, then send the rest.
 ///
 /// The session gets only the events of the outcome, and it is written before the
 /// consumer can see the terminal event. A dropped stream does not stop the run.
-pub(crate) async fn drive<R, F>(start: F, run: StreamedRun)
+async fn deliver<R, F, C>(start: F, run: StreamedRun<C>)
 where
+    C: Send,
     R: WorkflowRun,
     F: Future<Output = Result<R, RunError>> + Send,
 {
     let StreamedRun {
+        context,
         session,
         recorder,
         cancel,
@@ -345,6 +366,12 @@ where
             break;
         }
     }
+
+    // Release order: first the recorder and the session, then the context. The
+    // context can hold a guard of the caller.
+    drop(recorder);
+    drop(session);
+    drop(context);
 }
 
 /// The events to send after the outcome, and whether `sent` differs from the log.
@@ -392,6 +419,9 @@ pub(crate) fn guarded_stream(
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
+    use std::panic::AssertUnwindSafe;
+
+    use futures_util::FutureExt as _;
 
     use paigasus_helikon_core::{
         AgentError, AgentInput, ContentPart, ConversationSnapshot, Item, MemorySession,
@@ -982,11 +1012,14 @@ mod tests {
         "returned c2",
     ];
 
-    fn streamed(session: Arc<dyn Session>) -> (StreamedRun, mpsc::UnboundedReceiver<AgentEvent>) {
+    fn streamed(
+        session: Arc<dyn Session>,
+    ) -> (StreamedRun<()>, mpsc::UnboundedReceiver<AgentEvent>) {
         let mut recorder = SessionRecorder::new("a");
         recorder.record_input(&AgentInput::from_user_text("q").messages);
         let (tail, rx) = tail();
         let run = StreamedRun {
+            context: (),
             session,
             recorder: Arc::new(Mutex::new(recorder)),
             cancel: CancellationToken::new(),
@@ -1284,6 +1317,130 @@ mod tests {
             .await
             .expect("the task ends");
         assert_eq!(session_log(session.as_ref()).await, FULL_SESSION);
+    }
+
+    /// The name of each released value, and whether the stream was still open.
+    type Releases = Arc<Mutex<Vec<(&'static str, bool)>>>;
+
+    /// Notes its drop. A drop flag does not depend on the schedule of the tasks.
+    struct Probe {
+        name: &'static str,
+        stream: mpsc::WeakUnboundedSender<AgentEvent>,
+        releases: Releases,
+    }
+
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            let open = self.stream.upgrade().is_some();
+            self.releases.lock().unwrap().push((self.name, open));
+        }
+    }
+
+    struct ProbedSession {
+        inner: MemorySession,
+        append_panics: bool,
+        _probe: Probe,
+    }
+
+    #[async_trait]
+    impl Session for ProbedSession {
+        async fn append(&self, events: &[SessionEvent]) -> Result<(), SessionError> {
+            assert!(!self.append_panics, "scripted append panic");
+            self.inner.append(events).await
+        }
+
+        async fn events(
+            &self,
+            since: Option<SequenceId>,
+        ) -> Result<Vec<SessionEvent>, SessionError> {
+            self.inner.events(since).await
+        }
+
+        async fn snapshot(&self) -> Result<ConversationSnapshot, SessionError> {
+            self.inner.snapshot().await
+        }
+    }
+
+    /// Drive one run to the end of its stream. The session and the context must
+    /// be released before the stream ends: first the session, then the context.
+    async fn assert_released_before_the_end(
+        start_fails: bool,
+        result: Result<DurableRunOutcome, RunError>,
+        append_panics: bool,
+    ) -> Vec<AgentEvent> {
+        let fake = Fake::new(100).outcome(result);
+        let (tail, rx) = tail();
+        let releases = Releases::default();
+        let probe = |name| Probe {
+            name,
+            stream: tail.tx.downgrade(),
+            releases: releases.clone(),
+        };
+        let session = Arc::new(ProbedSession {
+            inner: MemorySession::new(),
+            append_panics,
+            _probe: probe("session"),
+        });
+        let released = Arc::downgrade(&session);
+        let run = StreamedRun {
+            context: probe("context"),
+            session,
+            recorder: Arc::new(Mutex::new(SessionRecorder::new("a"))),
+            cancel: CancellationToken::new(),
+            failure: FailureSlot::new(),
+            tail,
+        };
+        let start = async {
+            if start_fails {
+                Err(infra())
+            } else {
+                Ok(&fake)
+            }
+        };
+        let (driven, events) =
+            tokio::join!(AssertUnwindSafe(drive(start, run)).catch_unwind(), async {
+                let events = guarded_stream(rx).collect::<Vec<_>>().await;
+                assert!(released.upgrade().is_none(), "the session is still held");
+                events
+            });
+        assert_eq!(driven.is_err(), append_panics);
+        assert_eq!(
+            *releases.lock().unwrap(),
+            [("session", true), ("context", true)],
+            "each value and whether the stream was open at its release"
+        );
+        events
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_completed_run_releases_before_the_end() {
+        let log = full_log();
+        let result = outcome(completed(), log.clone());
+        let events = assert_released_before_the_end(false, result, false).await;
+        assert_eq!(json(&events), json(&log));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_start_releases_before_the_end() {
+        let result = outcome(completed(), Vec::new());
+        assert_released_before_the_end(true, result, false).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_wait_releases_before_the_end() {
+        assert_released_before_the_end(false, Err(infra()), false).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_panic_releases_before_the_end() {
+        let result = outcome(completed(), full_log());
+        let events = assert_released_before_the_end(false, result, true).await;
+        assert_eq!(
+            json(&events),
+            json(&[AgentEvent::RunFailed {
+                error: TASK_ENDED.to_owned()
+            }])
+        );
     }
 
     #[tokio::test]

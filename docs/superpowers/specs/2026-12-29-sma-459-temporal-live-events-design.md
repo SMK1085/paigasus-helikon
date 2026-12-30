@@ -94,6 +94,8 @@ The detached task does these steps:
 5. Set the `FailureSlot`. Then send `outcome.events[sent..]` and the terminal event.
 
 The session write thus occurs before the consumer can see the terminal event, as in `TokioRunner`.
+Before the stream ends, the task releases the recorder and the session, then the `RunContext`. At the
+end of the stream, the runner holds no reference to the session or the context, also after a failure.
 The session content is the same as today in every case. If there is no outcome (infrastructure
 failure), the session gets only the user message, as today.
 

@@ -436,7 +436,10 @@ where
         } = self.prepare(agent, ctx, input, config).await?;
         let failure = FailureSlot::new();
         let (tx, rx) = mpsc::unbounded_channel();
+        // The run owns the context. It thus lives until the end of the run, also
+        // when the consumer drops the stream.
         let run = StreamedRun {
+            context,
             session,
             recorder,
             cancel,
@@ -447,13 +450,7 @@ where
                 sent: Vec::new(),
             },
         };
-        let drive_run = drive(self.start(input, timeout), run);
-        // The task owns the context. It thus lives until the end of the run,
-        // also when the consumer drops the stream.
-        let task = async move {
-            drive_run.await;
-            drop(context);
-        };
+        let task = drive(self.start(input, timeout), run);
         tokio::spawn(task.instrument(tracing::Span::current()));
         Ok(RunResultStreaming::with_failure(
             guarded_stream(rx),
