@@ -93,7 +93,9 @@ SMA-859 (2026-12-28) captured `parallel_tool_calls.raw` in the same way.
 
 ## Before you commit a capture
 
-1. Search the body and every header file for account data. No hit is allowed.
+1. Search the body and every header file for account data. No hit is allowed,
+   with one exception. In a binary capture, a hit in a frame checksum is allowed
+   if a search of the decoded payloads has no hit.
    The `-l` option prints only the names of the files with a hit, never the
    matching text, so no account data goes into the terminal:
 
@@ -180,3 +182,11 @@ of each.
 - **SMA-859 (2026-12-28)** captured `parallel_tool_calls.raw` with
   `curl --aws-sigv4` for a model ID with no colon. The script is
   `docs/superpowers/probes/2026-12-28-sma-859-parallel-tool-call-probes/capture.sh`.
+- **SMA-858 (2026-12-30)** captured `reasoning_text_tool_call.raw` with the
+  script, on `eu.anthropic.claude-haiku-5-5`. The record is in
+  [the probe folder](../superpowers/probes/2026-12-30-sma-858-reasoning-captures/).
+  - `thinking.type: enabled` gave HTTP 400.
+  - Adaptive thinking with a simple prompt gave no reasoning (2 of 2).
+  - Adaptive thinking with `display: summarized`, effort `max` and a puzzle
+    prompt gave reasoning (2 of 2).
+  - The effort and the prompt changed together. No run separates them.
