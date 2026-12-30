@@ -12,16 +12,19 @@
 //!
 //! - A custom agent that merges streams and sends no markers has one path. After a cut,
 //!   the rest of a message can then be missing or come again.
-//! - Such an agent can also put an event between a `ModelUsage` and its message. A text
-//!   of the merged streams can then come again, also in a normal run.
+//! - Such an agent can also put a `ToolCallItem` or an `AgentUpdated` of one stream
+//!   between a `ModelUsage` and the message of another. The text of that message can
+//!   then come again, also in a normal run.
 //! - A custom agent can change the text that it streamed. If the message starts with the
 //!   first delta, the changed part does not go out. Else the full message comes after the
 //!   deltas.
 //! - A custom agent can leave deltas that no message claims. A wrapper agent can then
-//!   forward a `ModelUsage` and a message with no deltas. That message can stay missing.
+//!   forward a `ModelUsage` and send a message with no deltas. That message can stay
+//!   missing.
 //! - A wrapper agent with no markers can forward a `ModelUsage` and a text that is equal
 //!   to an older text. That text goes out again. The answer of a workflow agent with no
-//!   markers does the same directly after a model response with no message.
+//!   markers does the same after a model response with no message and no call, if no
+//!   `AgentUpdated` comes between them.
 //! - A graph with no markers and its sink agent can have the same name. The answer then
 //!   comes two times.
 //! - A wrapper agent of a workflow agent can send an own text that is equal to a finished
@@ -83,9 +86,10 @@ struct PathState {
     /// The deltas that a changed custom message claimed. They can belong to a sibling
     /// that has no marker.
     draft: String,
-    /// True when the last event was a `ModelUsage`. Core sends it directly before each
-    /// message of a model.
-    after_usage: bool,
+    /// The model responses that have no message yet. Core sends a `ModelUsage` directly
+    /// before each message of a model. A custom agent that merges streams can put events
+    /// of a sibling between the two.
+    responses: usize,
     /// The previous finished message.
     previous: Option<Message>,
 }
@@ -102,16 +106,17 @@ impl PathState {
 
     /// Compare a finished message with the deltas. `None` if they do not explain it.
     fn claim(&mut self, text: &str, agent: Option<&str>) -> Option<Finished> {
+        let from_model = self.responses > 0;
         // This comes before each comparison, because an equal delta can be from a
         // sibling with no marker.
-        if !self.after_usage && self.repeats_previous(text, agent) {
+        if !from_model && self.repeats_previous(text, agent) {
             return Some(Finished::Complete);
         }
         if !self.open.is_empty() && text.starts_with(self.open.as_str()) {
             let from = self.open.len();
             let missing = text.len() - from;
             self.open.clear();
-            if self.after_usage && missing <= self.debt {
+            if from_model && missing <= self.debt {
                 // The text went out, but an earlier message took a part of it.
                 self.debt -= missing;
                 return Some(Finished::Complete);
@@ -122,7 +127,7 @@ impl PathState {
                 Finished::Rest { from }
             });
         }
-        if !self.after_usage && !self.open.is_empty() {
+        if !from_model && !self.open.is_empty() {
             let trimmed = text.trim();
             if !trimmed.is_empty() && self.open.trim() == trimmed {
                 self.open.clear();
@@ -135,7 +140,7 @@ impl PathState {
                 return Some(Finished::Complete);
             }
         }
-        if self.after_usage && self.open.len() + self.debt >= text.len() {
+        if from_model && self.open.len() + self.debt >= text.len() {
             // With no earlier removal, `open` holds all characters of a text that
             // streamed. If they are not there, the deltas belong to a sibling.
             if self.removed || is_subsequence(text, &self.open) {
@@ -143,7 +148,7 @@ impl PathState {
             }
             return Some(Finished::Complete);
         }
-        if self.after_usage
+        if from_model
             && !self.draft.is_empty()
             && text.strip_prefix(self.draft.as_str()) == Some(self.open.as_str())
         {
@@ -238,7 +243,7 @@ impl BranchLedger {
             Finished::Answer { repeat: false }
         } else if let Some(finished) = state.claim(text, agent) {
             finished
-        } else if !state.after_usage && is_summary(&self.finished, text) {
+        } else if state.responses == 0 && is_summary(&self.finished, text) {
             Finished::Summary
         } else {
             Finished::Rest { from: 0 }
@@ -256,13 +261,22 @@ impl BranchLedger {
     pub(crate) fn note(&mut self, path: &[String], event: &AgentEvent) {
         self.paths.retain(|other, _| !is_below(other, path));
         let state = self.paths.entry(path.to_vec()).or_default();
-        state.after_usage = matches!(event, AgentEvent::ModelUsage { .. });
-        if matches!(event, AgentEvent::AgentUpdated { .. }) {
-            // The next agent can stream the same text as the draft of this one.
-            state.draft.clear();
-            if let Some(previous) = &mut state.previous {
-                previous.agent_updated = true;
+        match event {
+            AgentEvent::ModelUsage { .. } => state.responses += 1,
+            AgentEvent::MessageOutput { .. } => {
+                state.responses = state.responses.saturating_sub(1);
             }
+            // A text message of the same response comes before the call.
+            AgentEvent::ToolCallItem { .. } => state.responses = 0,
+            AgentEvent::AgentUpdated { .. } => {
+                state.responses = 0;
+                // The next agent can stream the same text as the draft of this one.
+                state.draft.clear();
+                if let Some(previous) = &mut state.previous {
+                    previous.agent_updated = true;
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -375,6 +389,19 @@ mod tests {
                 at,
                 AgentEvent::AgentUpdated {
                     agent: "x".to_owned(),
+                },
+            );
+        }
+
+        fn call(&mut self, at: &str) {
+            self.note(
+                at,
+                AgentEvent::ToolCallItem {
+                    item: Item::ToolCall {
+                        call_id: "1".to_owned(),
+                        name: "lookup".to_owned(),
+                        args: serde_json::json!({}),
+                    },
                 },
             );
         }
@@ -808,7 +835,7 @@ mod tests {
         }
     }
 
-    /// The documented limit: with no markers, an answer directly after an empty response
+    /// The documented limit: with no markers, an answer after an empty response
     /// looks like a model message. The first ledger did not send it again.
     #[test]
     fn an_answer_with_no_markers_after_an_empty_response_comes_again() {
@@ -876,15 +903,51 @@ mod tests {
         assert_eq!(run.m("", "hi", "bot"), rest(0));
     }
 
-    /// The documented limit: a merge with no markers can put an event between the usage
-    /// and its message. The message then looks like that of a custom agent.
+    /// A merge with no markers can put a delta of a sibling between a usage and its
+    /// message.
     #[test]
-    fn a_merge_that_splits_a_usage_from_its_message_repeats() {
+    fn a_merge_that_splits_a_usage_from_its_message_is_complete() {
         let mut run = Run::with(&["Hel", "Wor", "lo"]);
         run.u("");
         run.d("", "ld");
         assert_eq!(run.m("", "Hello", "a"), Finished::Complete);
-        assert_eq!(run.um("", "World", "b"), rest(0));
+        assert_eq!(run.um("", "World", "b"), Finished::Complete);
+        assert_eq!(run.unclaimed(), 0);
+    }
+
+    /// `SelectAll` alternates two ready streams, so two usages can come before the first
+    /// message.
+    #[test]
+    fn a_merge_with_alternating_streams_is_complete() {
+        let mut run = Run::with(&["Hel", "Wor", "lo", "ld"]);
+        run.u("");
+        run.u("");
+        assert_eq!(run.m("", "Hello", "a"), Finished::Complete);
+        assert_eq!(run.m("", "World", "b"), Finished::Complete);
+        assert_eq!(run.unclaimed(), 0);
+    }
+
+    /// The documented limit: the call of a sibling comes between a usage and its message.
+    #[test]
+    fn a_merge_with_a_call_before_a_message_repeats() {
+        let mut run = Run::with(&["an", "a"]);
+        run.u("");
+        run.u("");
+        assert_eq!(run.m("", "a", "b"), Finished::Complete);
+        run.call("");
+        assert_eq!(run.m("", "an", "a"), rest(0));
+    }
+
+    /// A response can hold only a call. It must not hide that a graph with no markers
+    /// repeats its sink.
+    #[test]
+    fn a_response_with_only_a_call_waits_for_no_message() {
+        let mut run = Run::new();
+        run.u("");
+        run.call("");
+        run.d("", "hi");
+        assert_eq!(run.um("", "hi", "sink"), Finished::Complete);
+        assert_eq!(run.m("", "hi", "graph"), Finished::Complete);
     }
 
     /// A linear congruential generator. A fixed seed makes each run the same.
@@ -965,6 +1028,74 @@ mod tests {
         Delta(String),
         Usage,
         Message,
+    }
+
+    /// The events of `messages` responses of a plain model agent.
+    fn random_agent(rng: &mut Lcg, messages: usize) -> (Vec<String>, VecDeque<Step>) {
+        const WORDS: [&str; 6] = ["the", "a", "an", "log", "€", "é"];
+        let mut texts = Vec::new();
+        let mut steps = VecDeque::new();
+        for _ in 0..messages {
+            let text = random_text(rng, &WORDS, 5);
+            steps.extend(
+                random_chunks(rng, &text)
+                    .into_iter()
+                    .map(|chunk| Step::Delta(chunk.to_owned())),
+            );
+            steps.extend([Step::Usage, Step::Message]);
+            texts.push(text);
+        }
+        (texts, steps)
+    }
+
+    /// Merge 2 or 3 plain model agents with no markers. Gives the first message that is
+    /// not complete, with all events before it.
+    fn random_merge(rng: &mut Lcg) -> Result<(), String> {
+        let mut agents: Vec<_> = (0..2 + rng.below(2))
+            .map(|_| {
+                let messages = 1 + rng.below(3);
+                random_agent(rng, messages)
+            })
+            .collect();
+        let mut run = Run::new();
+        let mut log = Vec::new();
+        loop {
+            let live: Vec<usize> = (0..agents.len())
+                .filter(|&i| !agents[i].1.is_empty())
+                .collect();
+            if live.is_empty() {
+                return Ok(());
+            }
+            let i = live[rng.below(live.len())];
+            let (texts, steps) = &mut agents[i];
+            match steps.pop_front() {
+                Some(Step::Delta(chunk)) => {
+                    log.push(format!("d({chunk})"));
+                    run.d("", &chunk);
+                }
+                Some(Step::Usage) => {
+                    log.push(format!("u{i}"));
+                    run.u("");
+                }
+                Some(Step::Message) => {
+                    let text = texts.remove(0);
+                    log.push(format!("m{i}({text})"));
+                    let finished = run.m("", &text, ["a", "b", "c"][i]);
+                    if finished != Finished::Complete {
+                        return Err(format!("{} gives {finished:?}", log.join(" ")));
+                    }
+                }
+                None => unreachable!("the agent is live"),
+            }
+        }
+    }
+
+    #[test]
+    fn random_merges_of_model_agents_are_complete() {
+        let mut rng = Lcg(1135);
+        for _ in 0..20_000 {
+            random_merge(&mut rng).unwrap();
+        }
     }
 
     /// A branch of the randomized test.
