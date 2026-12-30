@@ -98,6 +98,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## Live events
+
+`run_streamed` returns before the run ends. The stream gives the events while the workflow runs.
+
+- The events arrive for each turn. There are no token deltas.
+- A dropped stream does not stop the run. The runner still tries to write the session, if your process stays alive. It logs a failed write and does not return the error. Cancel the token of the `RunContext` to stop the run. If the server permanently refuses the cancel request, the run continues, and the runner logs a warning.
+- A timeout around the `run_streamed` call does not limit the run. Use `RunConfig::timeout`.
+- The runner polls the workflow with a query. `TemporalRunnerConfig::with_live_poll_interval` sets the interval (250 ms to 2 s by default).
+- `TemporalRunnerConfig::without_live_events` gives the buffered stream. You also get a buffered stream if the worker has an earlier version of this crate.
+- While workers of different versions run together, a stream can have a gap or a duplicate if the workers record different events. The session still agrees with the workflow outcome. Use `TemporalRunnerConfig::without_live_events` during the upgrade if you need the buffered stream.
+
+See the [crate docs](https://docs.rs/paigasus-helikon-runtime-temporal) (§ "Live Events") for the full contract.
+
 ## Live validation
 
 With a local Temporal dev server running:
@@ -107,7 +120,7 @@ TEMPORAL_TEST_SERVER=localhost:7233 cargo test -p paigasus-helikon-runtime-tempo
   --test temporal_live -- --test-threads=1
 ```
 
-Tests validate crash-resume (stopping mid-tool-call and resuming), cancellation with partial transcripts, session persistence, and model error handling.
+Tests validate crash-resume (stopping mid-tool-call and resuming), live event delivery, cancellation with partial transcripts, session persistence, and model error handling.
 
 Set `HELIKON_REQUIRE_TEMPORAL=1` to turn the suite's loud skip into a hard
 failure. Without a server the tests *pass* (a skipped test is a passing test, and

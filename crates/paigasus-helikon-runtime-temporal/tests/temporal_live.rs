@@ -28,18 +28,21 @@ use async_trait::async_trait;
 use futures_core::stream::BoxStream;
 use futures_util::{stream, StreamExt};
 use paigasus_helikon_core::{
-    AgentEvent, AgentInput, CancellationToken, ContentPart, FinishReason, Item, LlmAgent,
-    MemorySession, Model, ModelCapabilities, ModelError, ModelEvent, ModelRequest, RunConfig,
-    RunContext, RunError, RunResult, Runner, Session, Tool, ToolContext, ToolError, ToolOutput,
+    AgentEvent, AgentInput, CancellationToken, ContentPart, ConversationSnapshot, FinishReason,
+    Item, LlmAgent, MemorySession, Model, ModelCapabilities, ModelError, ModelEvent, ModelRequest,
+    RunConfig, RunContext, RunError, RunResult, RunResultStreaming, Runner, SequenceId, Session,
+    SessionError, SessionEvent, Tool, ToolContext, ToolError, ToolOutput,
 };
 use paigasus_helikon_runtime_temporal::runner::{TemporalRunner, TemporalRunnerConfig};
 use paigasus_helikon_runtime_temporal::worker::{RetryPolicyConfig, TemporalAgentWorker};
+use temporalio_client::errors::WorkflowQueryError;
 use temporalio_client::grpc::WorkflowService;
 use temporalio_client::tonic::IntoRequest;
 use temporalio_client::{
-    Client, ClientOptions, Connection, ConnectionOptions, UntypedWorkflow,
-    WorkflowFetchHistoryOptions,
+    Client, ClientOptions, Connection, ConnectionOptions, UntypedQuery, UntypedWorkflow,
+    WorkflowFetchHistoryOptions, WorkflowQueryOptions, WorkflowTerminateOptions,
 };
+use temporalio_common::data_converters::{PayloadConverter, RawValue};
 use temporalio_common::protos::temporal::api::{
     common::v1::WorkflowExecution,
     enums::v1::PendingActivityState,
@@ -143,6 +146,8 @@ struct ScriptedModel {
     requests: RequestLog,
     tool_name: Option<String>,
     final_text: String,
+    /// The final turn also reports its token usage.
+    reports_usage: bool,
 }
 
 /// Shared handle recording each model request's message list (one entry per
@@ -161,6 +166,7 @@ fn scripted_model(
         requests: Arc::clone(&requests),
         tool_name: tool_name.map(str::to_owned),
         final_text: final_text.to_owned(),
+        reports_usage: false,
     };
     (model, calls, requests)
 }
@@ -180,26 +186,39 @@ impl Model for ScriptedModel {
             .iter()
             .any(|m| matches!(m, Item::ToolResult { .. }));
 
-        let events: Vec<Result<ModelEvent, ModelError>> = match (&self.tool_name, has_tool_result) {
-            (Some(tool), false) => vec![
-                Ok(ModelEvent::ToolCallDelta {
-                    call_id: "c1".to_owned(),
-                    name: Some(tool.clone()),
-                    args_delta: "{}".to_owned(),
+        let mut events: Vec<Result<ModelEvent, ModelError>> =
+            match (&self.tool_name, has_tool_result) {
+                (Some(tool), false) => vec![
+                    Ok(ModelEvent::ToolCallDelta {
+                        call_id: "c1".to_owned(),
+                        name: Some(tool.clone()),
+                        args_delta: "{}".to_owned(),
+                    }),
+                    Ok(ModelEvent::Finish {
+                        reason: FinishReason::ToolCalls,
+                    }),
+                ],
+                _ => vec![
+                    Ok(ModelEvent::TokenDelta {
+                        text: self.final_text.clone(),
+                    }),
+                    Ok(ModelEvent::Finish {
+                        reason: FinishReason::Stop,
+                    }),
+                ],
+            };
+        if self.reports_usage && (has_tool_result || self.tool_name.is_none()) {
+            events.insert(
+                0,
+                Ok(ModelEvent::Usage {
+                    input_tokens: 11,
+                    output_tokens: 7,
+                    cached_input_tokens: None,
+                    cache_creation_input_tokens: None,
+                    reasoning_tokens: None,
                 }),
-                Ok(ModelEvent::Finish {
-                    reason: FinishReason::ToolCalls,
-                }),
-            ],
-            _ => vec![
-                Ok(ModelEvent::TokenDelta {
-                    text: self.final_text.clone(),
-                }),
-                Ok(ModelEvent::Finish {
-                    reason: FinishReason::Stop,
-                }),
-            ],
-        };
+            );
+        }
         Ok(Box::pin(stream::iter(events)))
     }
 
@@ -1408,8 +1427,7 @@ async fn model_failure_maps_to_typed_agent_error() {
 
 /// Streamed twin of `model_failure_maps_to_typed_agent_error` (SMA-516). The
 /// unit tests in `src/runner.rs` pin `into_streaming` in isolation; this is the
-/// only test of the join between `run_inner` and `into_streaming`, i.e. of
-/// `run_streamed` itself.
+/// test of the typed error of `run_streamed` itself.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn streamed_model_failure_collects_the_typed_agent_error() {
     let Some(addr) = gate() else {
@@ -1433,45 +1451,46 @@ async fn streamed_model_failure_collects_the_typed_agent_error() {
         5,
     );
 
-    let session: Arc<dyn Session> = Arc::new(MemorySession::new());
-    let runner = TemporalRunner::new(
-        connect(&addr).await,
-        TemporalRunnerConfig::new(queue.clone()),
-    );
-    let collected = tokio::time::timeout(Duration::from_secs(60), async {
-        runner
-            .run_streamed(
-                agent.as_ref(),
-                RunContext::ephemeral(()).with_session(Arc::clone(&session)),
-                AgentInput::from_user_text("go"),
-                RunConfig::default(),
-            )
-            .await
-            .expect("only a session read failure is an outer Err")
-            .collect()
-            .await
-    })
-    .await
-    .expect("streamed model-failure run resolves within 60s");
+    let live = TemporalRunnerConfig::new(queue.clone());
+    let buffered = TemporalRunnerConfig::new(queue).without_live_events();
+    for (path, config) in [("live", live), ("buffered", buffered)] {
+        let session: Arc<dyn Session> = Arc::new(MemorySession::new());
+        let runner = TemporalRunner::new(connect(&addr).await, config);
+        let collected = tokio::time::timeout(Duration::from_secs(60), async {
+            runner
+                .run_streamed(
+                    agent.as_ref(),
+                    RunContext::ephemeral(()).with_session(Arc::clone(&session)),
+                    AgentInput::from_user_text("go"),
+                    RunConfig::default(),
+                )
+                .await
+                .expect("only a session read failure is an outer Err")
+                .collect()
+                .await
+        })
+        .await
+        .expect("streamed model-failure run resolves within 60s");
+
+        match collected {
+            Err(RunError::Agent(agent_err)) => {
+                let message = agent_err.to_string();
+                assert!(
+                    message.contains("connection lost"),
+                    "{path}: the model error message must survive into the typed error: {message:?}"
+                );
+                assert!(
+                    !message.contains("\"Model\""),
+                    "{path}: the ErrorKindPayload JSON must be parsed, not leaked as a raw string \
+                     (a mis-targeted activity_failure_message would leak it): {message:?}"
+                );
+            }
+            Err(other) => panic!("{path}: expected the typed RunError::Agent, got {other:?}"),
+            Ok(_) => panic!("{path}: a failed run must never collect as Ok"),
+        }
+    }
 
     worker.stop().await;
-
-    match collected {
-        Err(RunError::Agent(agent_err)) => {
-            let message = agent_err.to_string();
-            assert!(
-                message.contains("connection lost"),
-                "the model error message must survive into the typed error: {message:?}"
-            );
-            assert!(
-                !message.contains("\"Model\""),
-                "the ErrorKindPayload JSON must be parsed, not leaked as a raw string \
-                 (a mis-targeted activity_failure_message would leak it): {message:?}"
-            );
-        }
-        Err(other) => panic!("expected the typed RunError::Agent, got {other:?}"),
-        Ok(_) => panic!("a failed run must never collect as Ok"),
-    }
 }
 
 /// Checklist item 4: a tool-activity INFRA failure (a tool that blocks forever,
@@ -1854,4 +1873,869 @@ async fn cancel_during_a_tool_call_returns_cancelled() {
         "a cancelled run maps to Err(RunError::Cancelled): {result:?}"
     );
     assert_eq!(calls, 1);
+}
+
+// ---------------------------------------------------------------------------
+// The live events query (SMA-459)
+// ---------------------------------------------------------------------------
+
+/// Send the query `name` with offset 0 to the run `workflow_id`. Returns the
+/// JSON of the result.
+async fn query_events(
+    client: &Client,
+    workflow_id: &str,
+    name: &str,
+) -> Result<serde_json::Value, WorkflowQueryError> {
+    let input = RawValue::from_value(
+        &serde_json::json!({ "offset": 0 }),
+        &PayloadConverter::default(),
+    );
+    let result = client
+        .get_workflow_handle::<UntypedWorkflow>(workflow_id)
+        .query(
+            UntypedQuery::new(name),
+            input,
+            WorkflowQueryOptions::default(),
+        )
+        .await?;
+    Ok(serde_json::from_slice(&result.payloads[0].data).expect("the result is JSON"))
+}
+
+/// The `type` tag of each event in a page.
+fn event_types(page: &serde_json::Value) -> Vec<&str> {
+    page["events"]
+        .as_array()
+        .expect("a page has events")
+        .iter()
+        .map(|event| event["type"].as_str().expect("an event has a type"))
+        .collect()
+}
+
+/// A query gives the events of a run while a tool call is in progress. A new
+/// worker gives the same events from a replay of the history.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_query_returns_events_during_a_blocked_tool() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let queue = format!("helikon-live-{}", uuid::Uuid::new_v4());
+    let workflow_id = format!("helikon-live-run-{}", uuid::Uuid::new_v4());
+    let flag_path = fresh_temp_path("helikon-live-blockonce");
+
+    let (model, _model_calls, _requests) = scripted_model(Some("blockonce"), "live-done");
+    let (tool, _tool_invocations) = block_once_tool(flag_path.clone());
+    let agent = Arc::new(
+        LlmAgent::builder::<()>()
+            .name("live")
+            .model(model)
+            .tool(tool)
+            .build(),
+    );
+
+    let mut config = TemporalRunnerConfig::new(queue.clone());
+    config.workflow_id = Some(workflow_id.clone());
+    let runner = TemporalRunner::new(connect(&addr).await, config);
+    let agent_for_run = Arc::clone(&agent);
+    let run_handle = tokio::spawn(async move {
+        runner
+            .run(
+                agent_for_run.as_ref(),
+                RunContext::ephemeral(()),
+                AgentInput::from_user_text("go"),
+                RunConfig::default(),
+            )
+            .await
+    });
+
+    let worker = start_worker(
+        addr.clone(),
+        queue.clone(),
+        Arc::clone(&agent),
+        Duration::from_secs(10),
+        Duration::from_secs(10),
+        5,
+    );
+    wait_for_file(&flag_path, Duration::from_secs(60)).await;
+
+    let client = connect(&addr).await;
+    let page = query_events(&client, &workflow_id, "live_events")
+        .await
+        .expect("the query succeeds during the tool call");
+    let types = event_types(&page);
+    assert_eq!(types.first(), Some(&"run_started"), "{types:?}");
+    assert!(types.contains(&"tool_call_item"), "{types:?}");
+    assert!(!types.contains(&"tool_output_item"), "{types:?}");
+    assert_eq!(page["has_more"], false);
+
+    let unknown = query_events(&client, &workflow_id, "no_such_query")
+        .await
+        .expect_err("an unknown query fails");
+    assert!(
+        matches!(
+            &unknown,
+            WorkflowQueryError::Rpc(status)
+                if status.code() == temporalio_client::tonic::Code::InvalidArgument
+        ),
+        "{unknown:?}"
+    );
+
+    // The first tool attempt times out after 10 s and the retry returns.
+    let run = tokio::time::timeout(Duration::from_secs(120), run_handle)
+        .await
+        .expect("the run completes within 120s")
+        .expect("run task did not panic")
+        .expect("the run is Ok");
+    worker.stop().await;
+    let _ = std::fs::remove_file(&flag_path);
+
+    // A new worker has no cached state. It replays the history for the query.
+    let worker = start_worker(
+        addr.clone(),
+        queue,
+        Arc::clone(&agent),
+        Duration::from_secs(10),
+        Duration::from_secs(10),
+        5,
+    );
+    let replayed = tokio::time::timeout(
+        Duration::from_secs(60),
+        query_events(&client, &workflow_id, "live_events"),
+    )
+    .await
+    .expect("the query after the run resolves within 60s")
+    .expect("the query succeeds after the run");
+    worker.stop().await;
+
+    let outcome_events = serde_json::to_value(&run.events).expect("serialize the events");
+    let (terminal, earlier) = outcome_events
+        .as_array()
+        .expect("an array of events")
+        .split_last()
+        .expect("the run has events");
+    assert_eq!(terminal["type"], "run_completed");
+    assert_eq!(replayed["events"].as_array(), Some(&earlier.to_vec()));
+}
+
+// ---------------------------------------------------------------------------
+// Live events from `run_streamed` (SMA-459)
+// ---------------------------------------------------------------------------
+
+/// The time limit of one step of a streamed test.
+const STREAM_STEP: Duration = Duration::from_secs(60);
+
+/// An agent whose first turn calls `tool`, then answers `final_text`.
+fn tool_agent<T: Tool<()> + 'static>(
+    name: &str,
+    tool: T,
+    final_text: &str,
+) -> Arc<LlmAgent<(), ScriptedModel, String>> {
+    let (model, _calls, _requests) = scripted_model(Some(tool.name()), final_text);
+    Arc::new(
+        LlmAgent::builder::<()>()
+            .name(name)
+            .model(model)
+            .tool(tool)
+            .build(),
+    )
+}
+
+/// A worker whose tool attempt times out after `tool_start_to_close`. A
+/// [`BlockOnceTool`] thus blocks for that time.
+fn stream_worker<M: Model + 'static>(
+    addr: &str,
+    queue: &str,
+    agent: &Arc<LlmAgent<(), M, String>>,
+    tool_start_to_close: Duration,
+) -> WorkerHandle {
+    start_worker(
+        addr.to_owned(),
+        queue.to_owned(),
+        Arc::clone(agent),
+        tool_start_to_close,
+        Duration::from_secs(10),
+        5,
+    )
+}
+
+/// Call `run_streamed`.
+async fn start_stream<M: Model + 'static>(
+    runner: &TemporalRunner,
+    agent: &LlmAgent<(), M, String>,
+    ctx: RunContext<()>,
+    text: &str,
+) -> RunResultStreaming {
+    tokio::time::timeout(
+        STREAM_STEP,
+        runner.run_streamed(
+            agent,
+            ctx,
+            AgentInput::from_user_text(text),
+            RunConfig::default(),
+        ),
+    )
+    .await
+    .expect("run_streamed returns in time")
+    .expect("run_streamed is Ok")
+}
+
+fn in_session(session: &Arc<dyn Session>) -> RunContext<()> {
+    RunContext::ephemeral(()).with_session(Arc::clone(session))
+}
+
+fn is_tool_call(event: &AgentEvent) -> bool {
+    matches!(event, AgentEvent::ToolCallItem { .. })
+}
+
+fn is_tool_output(event: &AgentEvent) -> bool {
+    matches!(event, AgentEvent::ToolOutputItem { .. })
+}
+
+/// Read `stream` up to the first event that `wanted` accepts.
+async fn read_until(
+    stream: &mut RunResultStreaming,
+    wanted: fn(&AgentEvent) -> bool,
+) -> Vec<AgentEvent> {
+    let mut read = Vec::new();
+    loop {
+        let event = tokio::time::timeout(STREAM_STEP, stream.events.next())
+            .await
+            .expect("the next event arrives in time")
+            .unwrap_or_else(|| panic!("the stream ended early: {read:?}"));
+        let done = wanted(&event);
+        read.push(event);
+        if done {
+            return read;
+        }
+    }
+}
+
+/// Read `stream` to its end.
+async fn drain(stream: RunResultStreaming) -> Vec<AgentEvent> {
+    tokio::time::timeout(Duration::from_secs(120), stream.events.collect())
+        .await
+        .expect("the stream ends in time")
+}
+
+fn count(events: &[AgentEvent], wanted: fn(&AgentEvent) -> bool) -> usize {
+    events.iter().filter(|event| wanted(event)).count()
+}
+
+/// The error of the one terminal event, which must be the last event.
+fn run_failed_error(events: &[AgentEvent]) -> &str {
+    assert_eq!(count(events, AgentEvent::is_terminal), 1, "{events:?}");
+    match events.last() {
+        Some(AgentEvent::RunFailed { error }) => error,
+        other => panic!("expected RunFailed last, got {other:?}"),
+    }
+}
+
+/// Wait until the session holds an assistant message.
+async fn wait_for_reply(session: &Arc<dyn Session>) -> Vec<Item> {
+    tokio::time::timeout(STREAM_STEP, async {
+        loop {
+            let snapshot = session.snapshot().await.expect("session snapshot");
+            if snapshot
+                .messages
+                .iter()
+                .any(|m| matches!(m, Item::AssistantMessage { .. }))
+            {
+                return snapshot.messages;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the session gets the reply")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn streamed_run_delivers_events_while_a_tool_blocks() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let queue = format!("helikon-stream-{}", uuid::Uuid::new_v4());
+    let flag_path = fresh_temp_path("helikon-stream-blockonce");
+    let (tool, invocations) = block_once_tool(flag_path.clone());
+    let agent = tool_agent("streamer", tool, "stream-done");
+    let worker = stream_worker(&addr, &queue, &agent, Duration::from_secs(10));
+    let runner = TemporalRunner::new(connect(&addr).await, TemporalRunnerConfig::new(queue));
+
+    let mut stream = start_stream(&runner, &agent, RunContext::ephemeral(()), "go").await;
+    wait_for_file(&flag_path, Duration::from_secs(60)).await;
+    let early = read_until(&mut stream, is_tool_call).await;
+    assert_eq!(invocations.load(Ordering::SeqCst), 1, "the call blocks");
+    assert_eq!(count(&early, is_tool_output), 0, "{early:?}");
+    assert_eq!(count(&early, AgentEvent::is_terminal), 0, "{early:?}");
+
+    let rest = drain(stream).await;
+    worker.stop().await;
+    let _ = std::fs::remove_file(&flag_path);
+    assert!(
+        matches!(rest.last(), Some(AgentEvent::RunCompleted { .. })),
+        "{rest:?}"
+    );
+}
+
+/// The live run gets events during the tool block. The buffered run does not
+/// block, because the flag file then exists. The events are still the same. The
+/// buffered run also stores its session before `run_streamed` returns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_and_buffered_streams_are_equal() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let queue = format!("helikon-equal-{}", uuid::Uuid::new_v4());
+    let flag_path = fresh_temp_path("helikon-equal-blockonce");
+    let (tool, _invocations) = block_once_tool(flag_path.clone());
+    let (mut model, _calls, _requests) = scripted_model(Some(tool.name()), "equal-done");
+    model.reports_usage = true;
+    let agent = Arc::new(
+        LlmAgent::builder::<()>()
+            .name("equal")
+            .model(model)
+            .tool(tool)
+            .build(),
+    );
+    let worker = stream_worker(&addr, &queue, &agent, Duration::from_secs(5));
+    let live = TemporalRunner::new(
+        connect(&addr).await,
+        TemporalRunnerConfig::new(queue.clone()),
+    );
+    let buffered = TemporalRunner::new(
+        connect(&addr).await,
+        TemporalRunnerConfig::new(queue).without_live_events(),
+    );
+
+    let mut results = Vec::new();
+    for (runner, is_buffered) in [(&live, false), (&buffered, true)] {
+        let session: Arc<dyn Session> = Arc::new(MemorySession::new());
+        let stream = start_stream(runner, &agent, in_session(&session), "go").await;
+        if is_buffered {
+            // Nothing read the stream yet.
+            let messages = session.snapshot().await.expect("session snapshot").messages;
+            assert!(
+                matches!(
+                    messages.last(),
+                    Some(Item::AssistantMessage { content, .. })
+                        if text_of(content) == "equal-done"
+                ),
+                "{messages:?}"
+            );
+        }
+        let result = tokio::time::timeout(Duration::from_secs(120), stream.collect())
+            .await
+            .expect("collect ends in time")
+            .expect("the run is Ok");
+        results.push((
+            serde_json::to_value(&result.events).expect("serialize the events"),
+            result.final_output,
+            serde_json::to_value(result.usage).expect("serialize the usage"),
+        ));
+    }
+    worker.stop().await;
+    let _ = std::fs::remove_file(&flag_path);
+
+    assert_eq!(results[0].1, "equal-done");
+    assert_eq!(results[0].2["input_tokens"], 11, "{}", results[0].2);
+    assert_eq!(results[0].2["output_tokens"], 7, "{}", results[0].2);
+    assert_eq!(results[0], results[1]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn streamed_crash_resume_has_no_duplicate() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let queue = format!("helikon-streamcrash-{}", uuid::Uuid::new_v4());
+    let flag_path = fresh_temp_path("helikon-streamcrash-blockonce");
+    let (tool, invocations) = block_once_tool(flag_path.clone());
+    let agent = tool_agent("streamcrash", tool, "resumed-done");
+    let runner = TemporalRunner::new(
+        connect(&addr).await,
+        TemporalRunnerConfig::new(queue.clone()),
+    );
+
+    let mut stream = start_stream(&runner, &agent, RunContext::ephemeral(()), "go").await;
+    let worker1 = stream_worker(&addr, &queue, &agent, Duration::from_secs(10));
+    wait_for_file(&flag_path, Duration::from_secs(60)).await;
+    // The call arrives live, before the crash.
+    let mut events = read_until(&mut stream, is_tool_call).await;
+    assert_eq!(invocations.load(Ordering::SeqCst), 1);
+    worker1.stop().await;
+
+    let worker2 = stream_worker(&addr, &queue, &agent, Duration::from_secs(10));
+    events.extend(drain(stream).await);
+    worker2.stop().await;
+    let _ = std::fs::remove_file(&flag_path);
+
+    assert_eq!(invocations.load(Ordering::SeqCst), 2);
+    assert_eq!(count(&events, is_tool_call), 1, "{events:?}");
+    assert_eq!(count(&events, is_tool_output), 1, "{events:?}");
+    assert_eq!(count(&events, AgentEvent::is_terminal), 1, "{events:?}");
+    assert!(
+        matches!(events.first(), Some(AgentEvent::RunStarted { .. })),
+        "{events:?}"
+    );
+    assert!(
+        matches!(events.last(), Some(AgentEvent::RunCompleted { .. })),
+        "{events:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dropped_stream_still_stores_the_session() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let queue = format!("helikon-drop-{}", uuid::Uuid::new_v4());
+    let flag_path = fresh_temp_path("helikon-drop-blockonce");
+    let (tool, _invocations) = block_once_tool(flag_path.clone());
+    let agent = tool_agent("dropper", tool, "drop-done");
+    let worker = stream_worker(&addr, &queue, &agent, Duration::from_secs(10));
+    let runner = TemporalRunner::new(connect(&addr).await, TemporalRunnerConfig::new(queue));
+    let session: Arc<dyn Session> = Arc::new(MemorySession::new());
+
+    let mut stream = start_stream(&runner, &agent, in_session(&session), "go").await;
+    read_until(&mut stream, is_tool_call).await;
+    assert!(
+        session.events(None).await.expect("session").is_empty(),
+        "the run is in progress at the drop"
+    );
+    drop(stream);
+
+    let messages = wait_for_reply(&session).await;
+    worker.stop().await;
+    let _ = std::fs::remove_file(&flag_path);
+
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [
+                Item::UserMessage { .. },
+                Item::ToolCall { .. },
+                Item::ToolResult { .. },
+                Item::AssistantMessage { content, .. },
+            ] if text_of(content) == "drop-done"
+        ),
+        "{messages:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn streamed_cancel_after_a_tool_call_ends_cancelled() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let queue = format!("helikon-streamcancel-{}", uuid::Uuid::new_v4());
+    let probe = ToolProbe::new();
+    let ended_path = fresh_temp_path("helikon-streamcancel-ended");
+    let tool = CancelOnceTool {
+        schema: serde_json::json!({ "type": "object" }),
+        probe: probe.clone(),
+        ended_path: ended_path.clone(),
+    };
+    let agent = tool_agent("streamcancel", tool, "unused");
+    // Heartbeats let the activity see the cancel of the workflow.
+    let worker = start_worker_with(
+        addr.clone(),
+        queue.clone(),
+        Arc::clone(&agent),
+        WorkerKnobs {
+            tool_start_to_close: Duration::from_secs(60),
+            model_start_to_close: Duration::from_secs(10),
+            tool_max_attempts: 5,
+            model_max_attempts: None,
+            heartbeat: Some(HEARTBEAT),
+        },
+    );
+    let runner = TemporalRunner::new(connect(&addr).await, TemporalRunnerConfig::new(queue));
+    let cancel = CancellationToken::new();
+    let ctx = RunContext::ephemeral(()).with_cancel(cancel.clone());
+
+    let mut stream = start_stream(&runner, &agent, ctx, "go").await;
+    wait_for_file(&probe.entered_path, Duration::from_secs(60)).await;
+    let mut events = read_until(&mut stream, is_tool_call).await;
+    cancel.cancel();
+    events.extend(drain(stream).await);
+
+    wait_for_file(&ended_path, Duration::from_secs(30)).await;
+    worker.stop().await;
+    let _ = std::fs::remove_file(&ended_path);
+    let _ = std::fs::remove_file(&probe.entered_path);
+
+    assert_eq!(run_failed_error(&events), "run cancelled");
+    assert_eq!(count(&events, is_tool_call), 1, "{events:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn terminated_workflow_fails_the_stream() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let queue = format!("helikon-terminate-{}", uuid::Uuid::new_v4());
+    let workflow_id = format!("helikon-terminate-run-{}", uuid::Uuid::new_v4());
+    let flag_path = fresh_temp_path("helikon-terminate-blockonce");
+    let (tool, _invocations) = block_once_tool(flag_path.clone());
+    let agent = tool_agent("terminated", tool, "second-done");
+    let worker = stream_worker(&addr, &queue, &agent, Duration::from_secs(60));
+    let mut config = TemporalRunnerConfig::new(queue);
+    config.workflow_id = Some(workflow_id.clone());
+    let runner = TemporalRunner::new(connect(&addr).await, config);
+    let session: Arc<dyn Session> = Arc::new(MemorySession::new());
+
+    let mut stream = start_stream(&runner, &agent, in_session(&session), "first").await;
+    wait_for_file(&flag_path, Duration::from_secs(60)).await;
+    let mut events = read_until(&mut stream, is_tool_call).await;
+    connect(&addr)
+        .await
+        .get_workflow_handle::<UntypedWorkflow>(&workflow_id)
+        .terminate(WorkflowTerminateOptions::default())
+        .await
+        .expect("terminate the workflow");
+    events.extend(drain(stream).await);
+
+    let error = run_failed_error(&events);
+    assert!(error.starts_with("temporal workflow failed"), "{error}");
+    let stored = session.events(None).await.expect("session");
+    assert_eq!(stored.len(), 1, "only the user message: {stored:?}");
+
+    let stream = start_stream(&runner, &agent, in_session(&session), "second").await;
+    let events = drain(stream).await;
+    worker.stop().await;
+    let _ = std::fs::remove_file(&flag_path);
+    assert!(
+        matches!(events.last(), Some(AgentEvent::RunCompleted { .. })),
+        "{events:?}"
+    );
+}
+
+/// The polls before the first workflow task must not stop live delivery.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stream_started_before_the_worker_is_live() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let queue = format!("helikon-noworker-{}", uuid::Uuid::new_v4());
+    let flag_path = fresh_temp_path("helikon-noworker-blockonce");
+    let (tool, invocations) = block_once_tool(flag_path.clone());
+    let agent = tool_agent("latecomer", tool, "late-done");
+    let config = TemporalRunnerConfig::new(queue.clone())
+        .with_live_poll_interval(Duration::from_millis(50), Duration::from_millis(250));
+    let runner = TemporalRunner::new(connect(&addr).await, config);
+
+    let mut stream = start_stream(&runner, &agent, RunContext::ephemeral(()), "go").await;
+    // No worker runs, so the server holds the first query. The client sends no
+    // second query before the first one ends. The short interval gives many
+    // polls after the worker starts, during the tool block.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let worker = stream_worker(&addr, &queue, &agent, Duration::from_secs(15));
+    wait_for_file(&flag_path, Duration::from_secs(60)).await;
+    read_until(&mut stream, is_tool_call).await;
+    assert_eq!(invocations.load(Ordering::SeqCst), 1, "the call blocks");
+
+    let rest = drain(stream).await;
+    worker.stop().await;
+    let _ = std::fs::remove_file(&flag_path);
+    assert!(
+        matches!(rest.last(), Some(AgentEvent::RunCompleted { .. })),
+        "{rest:?}"
+    );
+}
+
+/// A user context that fires its token when it drops, as a `DropGuard` does.
+struct CancelOnDrop(CancellationToken);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+/// How a test consumes a run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Consume {
+    Run,
+    BufferedStream,
+    LiveStream,
+    DroppedLiveStream,
+}
+
+/// The runner must hold the run context until the end of the run. The context
+/// here cancels the run when it drops.
+async fn assert_context_lives_until_the_end(consume: Consume) {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let queue = format!("helikon-context-{}", uuid::Uuid::new_v4());
+    let flag_path = fresh_temp_path("helikon-context-blockonce");
+    let (tool, _invocations) = block_once_tool(flag_path.clone());
+    let worker_agent = tool_agent("guarded", tool, "kept-done");
+    let worker = stream_worker(&addr, &queue, &worker_agent, Duration::from_secs(10));
+    let mut config = TemporalRunnerConfig::new(queue);
+    if consume == Consume::BufferedStream {
+        config = config.without_live_events();
+    }
+    let runner = TemporalRunner::new(connect(&addr).await, config);
+    // The client only needs the name of the agent. Its model never runs.
+    let agent = LlmAgent::builder::<CancelOnDrop>()
+        .name("guarded")
+        .model(scripted_model(None, "unused").0)
+        .build();
+    let session: Arc<dyn Session> = Arc::new(MemorySession::new());
+    let cancel = CancellationToken::new();
+    let ctx = RunContext::ephemeral(CancelOnDrop(cancel.clone()))
+        .with_cancel(cancel.clone())
+        .with_session(Arc::clone(&session));
+
+    let run = tokio::spawn(async move {
+        let input = AgentInput::from_user_text("go");
+        let config = RunConfig::default();
+        if consume == Consume::Run {
+            return Some(runner.run(&agent, ctx, input, config).await);
+        }
+        let mut stream = runner
+            .run_streamed(&agent, ctx, input, config)
+            .await
+            .expect("run_streamed is Ok");
+        if consume == Consume::DroppedLiveStream {
+            read_until(&mut stream, is_tool_call).await;
+            return None;
+        }
+        Some(stream.collect().await)
+    });
+
+    wait_for_file(&flag_path, Duration::from_secs(60)).await;
+    assert!(!cancel.is_cancelled(), "the context dropped during the run");
+    let result = tokio::time::timeout(Duration::from_secs(120), run)
+        .await
+        .expect("the run ends in time")
+        .expect("the run task does not panic");
+    match result {
+        Some(result) => assert_eq!(result.expect("the run is Ok").final_output, "kept-done"),
+        None => assert!(
+            !cancel.is_cancelled(),
+            "the context dropped with the stream"
+        ),
+    }
+
+    let messages = wait_for_reply(&session).await;
+    // The runner drops the context after the run.
+    tokio::time::timeout(STREAM_STEP, cancel.cancelled())
+        .await
+        .expect("the runner drops the context");
+    worker.stop().await;
+    let _ = std::fs::remove_file(&flag_path);
+    assert!(
+        matches!(
+            messages.last(),
+            Some(Item::AssistantMessage { content, .. }) if text_of(content) == "kept-done"
+        ),
+        "{messages:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn run_keeps_the_context_until_the_end() {
+    assert_context_lives_until_the_end(Consume::Run).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn buffered_stream_keeps_the_context_until_the_end() {
+    assert_context_lives_until_the_end(Consume::BufferedStream).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_stream_keeps_the_context_until_the_end() {
+    assert_context_lives_until_the_end(Consume::LiveStream).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dropped_stream_keeps_the_context_until_the_end() {
+    assert_context_lives_until_the_end(Consume::DroppedLiveStream).await;
+}
+
+/// A session that cannot be read or written.
+struct UnreadableSession;
+
+#[async_trait]
+impl Session for UnreadableSession {
+    async fn append(&self, _events: &[SessionEvent]) -> Result<(), SessionError> {
+        Err(SessionError::Unavailable)
+    }
+    async fn events(&self, _since: Option<SequenceId>) -> Result<Vec<SessionEvent>, SessionError> {
+        Err(SessionError::Unavailable)
+    }
+    async fn snapshot(&self) -> Result<ConversationSnapshot, SessionError> {
+        Err(SessionError::Unavailable)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn streamed_session_read_failure_is_an_outer_error() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let queue = format!("helikon-unreadable-{}", uuid::Uuid::new_v4());
+    let agent = LlmAgent::builder::<()>()
+        .name("unreadable")
+        .model(scripted_model(None, "unused").0)
+        .build();
+    let runner = TemporalRunner::new(connect(&addr).await, TemporalRunnerConfig::new(queue));
+
+    let result = tokio::time::timeout(
+        STREAM_STEP,
+        runner.run_streamed(
+            &agent,
+            RunContext::ephemeral(()).with_session(Arc::new(UnreadableSession)),
+            AgentInput::from_user_text("go"),
+            RunConfig::default(),
+        ),
+    )
+    .await
+    .expect("run_streamed returns in time");
+
+    match result {
+        Err(RunError::Other(error)) => {
+            assert!(error.to_string().contains("session"), "{error}");
+        }
+        Err(other) => panic!("expected RunError::Other, got {other:?}"),
+        Ok(_) => panic!("a session read failure must be an outer Err"),
+    }
+}
+
+/// The first user text of a request.
+fn asked(request: &ModelRequest) -> String {
+    request
+        .messages
+        .iter()
+        .find_map(|item| match item {
+            Item::UserMessage { content } => Some(text_of(content)),
+            _ => None,
+        })
+        .expect("a request has a user message")
+}
+
+/// A `Model` whose tool call and final text contain the user text.
+struct InputEchoModel;
+
+#[async_trait]
+impl Model for InputEchoModel {
+    async fn invoke(
+        &self,
+        request: ModelRequest,
+        _cancel: CancellationToken,
+    ) -> Result<BoxStream<'static, Result<ModelEvent, ModelError>>, ModelError> {
+        let text = asked(&request);
+        let has_tool_result = request
+            .messages
+            .iter()
+            .any(|m| matches!(m, Item::ToolResult { .. }));
+        let events = if has_tool_result {
+            vec![
+                Ok(ModelEvent::TokenDelta {
+                    text: format!("reply to {text}"),
+                }),
+                Ok(ModelEvent::Finish {
+                    reason: FinishReason::Stop,
+                }),
+            ]
+        } else {
+            vec![
+                Ok(ModelEvent::ToolCallDelta {
+                    call_id: format!("call-{text}"),
+                    name: Some("gate".to_owned()),
+                    args_delta: serde_json::json!({ "input": text }).to_string(),
+                }),
+                Ok(ModelEvent::Finish {
+                    reason: FinishReason::ToolCalls,
+                }),
+            ]
+        };
+        Ok(Box::pin(stream::iter(events)))
+    }
+
+    fn capabilities(&self) -> ModelCapabilities {
+        ModelCapabilities::default()
+    }
+}
+
+/// A tool that returns after `release_path` exists.
+struct GateTool {
+    schema: serde_json::Value,
+    release_path: PathBuf,
+}
+
+#[async_trait]
+impl Tool<()> for GateTool {
+    fn name(&self) -> &str {
+        "gate"
+    }
+    fn description(&self) -> &str {
+        "returns after the release"
+    }
+    fn schema(&self) -> &serde_json::Value {
+        &self.schema
+    }
+    async fn invoke(
+        &self,
+        _ctx: &ToolContext<()>,
+        _args: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        while !self.release_path.exists() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Ok(ToolOutput::new(serde_json::json!({ "ok": true })))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parallel_streams_do_not_mix() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let queue = format!("helikon-parallel-{}", uuid::Uuid::new_v4());
+    let release_path = fresh_temp_path("helikon-parallel-release");
+    let agent = Arc::new(
+        LlmAgent::builder::<()>()
+            .name("parallel")
+            .model(InputEchoModel)
+            .tool(GateTool {
+                schema: serde_json::json!({ "type": "object" }),
+                release_path: release_path.clone(),
+            })
+            .build(),
+    );
+    let worker = stream_worker(&addr, &queue, &agent, Duration::from_secs(60));
+    let runner = TemporalRunner::new(connect(&addr).await, TemporalRunnerConfig::new(queue));
+    let sessions: [Arc<dyn Session>; 2] = [
+        Arc::new(MemorySession::new()),
+        Arc::new(MemorySession::new()),
+    ];
+
+    let mut first = start_stream(&runner, &agent, in_session(&sessions[0]), "alpha").await;
+    let mut second = start_stream(&runner, &agent, in_session(&sessions[1]), "beta").await;
+    // Both calls arrive live while both tool calls wait.
+    let mut first_events = read_until(&mut first, is_tool_call).await;
+    let mut second_events = read_until(&mut second, is_tool_call).await;
+    touch(&release_path);
+    let (first_rest, second_rest) = tokio::join!(drain(first), drain(second));
+    first_events.extend(first_rest);
+    second_events.extend(second_rest);
+    worker.stop().await;
+    let _ = std::fs::remove_file(&release_path);
+
+    for (events, session, own, other) in [
+        (first_events, &sessions[0], "alpha", "beta"),
+        (second_events, &sessions[1], "beta", "alpha"),
+    ] {
+        assert_eq!(count(&events, is_tool_call), 1, "{events:?}");
+        assert_eq!(count(&events, AgentEvent::is_terminal), 1, "{events:?}");
+        let events = serde_json::to_string(&events).expect("serialize the events");
+        assert!(events.contains(&format!("reply to {own}")), "{events}");
+        assert!(!events.contains(other), "{events}");
+        let messages = wait_for_reply(session).await;
+        let messages = serde_json::to_string(&messages).expect("serialize the messages");
+        assert!(messages.contains(&format!("reply to {own}")), "{messages}");
+        assert!(!messages.contains(other), "{messages}");
+    }
 }

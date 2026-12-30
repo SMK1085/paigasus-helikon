@@ -82,6 +82,56 @@ pub struct DurableRunOutcome {
     pub usage: TokenUsage,
 }
 
+/// The input of the `live_events` query.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct LiveEventsQuery {
+    /// The number of events that the client already has.
+    pub(crate) offset: u64,
+}
+
+/// The result of the `live_events` query.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct LiveEventsPage {
+    /// The next events. A page never holds a terminal event.
+    pub(crate) events: Vec<AgentEvent>,
+    /// `true` if one more event exists for a later page.
+    pub(crate) has_more: bool,
+}
+
+/// The limit for the sum of the serialized events in one [`LiveEventsPage`].
+pub(crate) const LIVE_EVENTS_PAGE_MAX_BYTES: usize = 1_048_576;
+
+/// The page of `log` that starts at `offset`.
+///
+/// The page stops before the first terminal event, because that event comes
+/// only from the run outcome. It holds at least one event, if one exists, also
+/// when that event is larger than `max_bytes`.
+pub(crate) fn live_events_page(
+    log: &[AgentEvent],
+    offset: u64,
+    max_bytes: usize,
+) -> LiveEventsPage {
+    let end = log
+        .iter()
+        .position(AgentEvent::is_terminal)
+        .unwrap_or(log.len());
+    let start = usize::try_from(offset).map_or(end, |offset| offset.min(end));
+
+    let mut events = Vec::new();
+    let mut bytes = 0_usize;
+    for event in &log[start..end] {
+        let size = serde_json::to_vec(event).map_or(0, |json| json.len());
+        bytes = bytes.saturating_add(size);
+        if bytes > max_bytes && !events.is_empty() {
+            break;
+        }
+        events.push(event.clone());
+    }
+
+    let has_more = start + events.len() < end;
+    LiveEventsPage { events, has_more }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,6 +157,74 @@ mod tests {
         let legacy = r#"{"agent_name":"a","conversation":[],"config":{"max_turns":4,"parallel_tool_call_limit":null},"timeout_ms":null}"#;
         let back: WorkflowInput = serde_json::from_str(legacy).expect("legacy deserialize");
         assert_eq!(back.ctx_seed, None);
+    }
+
+    fn turns(count: u32) -> Vec<AgentEvent> {
+        (0..count)
+            .map(|_| AgentEvent::TurnStarted { turn: 0 })
+            .collect()
+    }
+
+    fn run_to_completion() -> Vec<AgentEvent> {
+        vec![
+            AgentEvent::RunStarted {
+                agent: "a".to_owned(),
+            },
+            AgentEvent::RunCompleted {
+                usage: TokenUsage::default(),
+            },
+        ]
+    }
+
+    #[test]
+    fn page_starts_at_the_offset() {
+        let page = live_events_page(&turns(3), 1, LIVE_EVENTS_PAGE_MAX_BYTES);
+        assert_eq!(page.events.len(), 2);
+        assert!(!page.has_more);
+    }
+
+    #[test]
+    fn page_past_the_end_is_empty() {
+        for offset in [9, u64::MAX] {
+            let page = live_events_page(&turns(3), offset, LIVE_EVENTS_PAGE_MAX_BYTES);
+            assert!(page.events.is_empty(), "offset {offset}");
+            assert!(!page.has_more, "offset {offset}");
+        }
+    }
+
+    #[test]
+    fn page_stops_before_a_terminal() {
+        let log = run_to_completion();
+
+        let page = live_events_page(&log, 0, LIVE_EVENTS_PAGE_MAX_BYTES);
+        assert_eq!(page.events.len(), 1);
+        assert!(!page.has_more);
+
+        let page = live_events_page(&log, 1, LIVE_EVENTS_PAGE_MAX_BYTES);
+        assert!(page.events.is_empty());
+        assert!(!page.has_more);
+    }
+
+    #[test]
+    fn page_respects_the_byte_limit() {
+        let log = turns(3);
+        let one = serde_json::to_vec(&log[0]).expect("serialize").len();
+
+        let page = live_events_page(&log, 0, one * 3 / 2);
+        assert_eq!(page.events.len(), 1);
+        assert!(page.has_more);
+
+        let two = one + serde_json::to_vec(&log[1]).expect("serialize").len();
+        let page = live_events_page(&log, 0, two);
+        assert_eq!(page.events.len(), 2);
+        assert!(page.has_more);
+    }
+
+    #[test]
+    fn page_returns_one_oversized_event() {
+        let page = live_events_page(&turns(1), 0, 1);
+        assert_eq!(page.events.len(), 1);
+        assert!(!page.has_more);
     }
 
     #[test]
