@@ -767,12 +767,14 @@ async fn check_flush_of_a_queue_with_deltas(n: usize) {
 }
 
 #[tokio::test]
-async fn flush_drops_the_deltas_and_keeps_the_round() {
-    // A small queue, and a queue with more events than a runner takes after a
-    // cancel.
-    for n in [50, 5000] {
-        check_flush_of_a_queue_with_deltas(n).await;
-    }
+async fn flush_of_a_small_queue_drops_the_deltas_and_keeps_the_round() {
+    check_flush_of_a_queue_with_deltas(50).await;
+}
+
+// The queue has more events than a runner takes after a cancel.
+#[tokio::test]
+async fn flush_of_a_large_queue_drops_the_deltas_and_keeps_the_round() {
+    check_flush_of_a_queue_with_deltas(5000).await;
 }
 
 /// `b` queues more deltas than a runner takes after a cancel, then a finished
@@ -837,6 +839,9 @@ async fn cancel_during_a_large_yield_drops_the_other_deltas() {
     assert_ends_with_completed(&events);
 }
 
+// The token fires in the same poll that gives the last result of `a`. The
+// merge loop polls the branches first, so it takes the result before it sees the
+// cancel, and the result releases the queue of `b`.
 #[tokio::test]
 async fn cancel_in_the_poll_of_the_last_result_drops_the_deltas() {
     let par = parallel_with_a_large_queue(vec![
@@ -852,6 +857,8 @@ async fn cancel_in_the_poll_of_the_last_result_drops_the_deltas() {
     assert_no_terminal(&events);
 }
 
+// The floor is free, so each delta of `b` reaches the yield of the merge loop.
+// After the cancel the loop skips it. A skipped event must count as no output.
 #[tokio::test]
 async fn skipped_deltas_do_not_hide_a_cancel() {
     let token = paigasus_helikon_core::CancellationToken::new();

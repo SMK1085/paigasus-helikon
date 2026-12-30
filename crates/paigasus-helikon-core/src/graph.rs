@@ -534,7 +534,9 @@ where
                 }
                 // The events are yielded with no wait between them, so a runner
                 // that polls this stream first gets them before it drops the
-                // stream. `may_yield` skips the deltas.
+                // stream. But a runner takes a bounded number of events.
+                // `may_yield` skips the deltas, so that they do not take the
+                // place of finished rounds.
                 for (_, e) in out.drain(..) {
                     if may_yield(ctx.cancel(), &e) {
                         yield e;
