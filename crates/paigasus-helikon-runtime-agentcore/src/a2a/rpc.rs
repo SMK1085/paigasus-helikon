@@ -42,8 +42,14 @@
 //! waits for the driver to end, and then subscribes again. It waits at most 10 seconds,
 //! and it does this one time. This applies only to a driver that runs in this container.
 //! The stream cannot wait for a driver in a different container.
+//!
+//! # A run that panics
+//!
+//! The driver task catches the panic. It gives a task that is not terminal the state
+//! `failed`, and writes the final status frame. A task that `tasks/cancel` set to
+//! `canceled` keeps that state. The driver stores no artifact for such a run.
 
-use std::{sync::Arc, time::Duration};
+use std::{panic::AssertUnwindSafe, sync::Arc, time::Duration};
 
 use axum::{
     extract::{Request, State},
@@ -55,7 +61,7 @@ use axum::{
 };
 use futures_util::{
     stream::{self, BoxStream},
-    StreamExt as _,
+    FutureExt as _, StreamExt as _,
 };
 use paigasus_helikon_core::{AgentEvent, AgentInput, CancellationToken, ContentPart, Item};
 use paigasus_helikon_runtime_axum::SessionKey;
@@ -629,9 +635,9 @@ async fn start_run<Ctx: Send + Sync + 'static>(
         .map_err(|e| e.to_string())?;
     let ctx = crate::invoke::restrict_unsupported_run_features(ctx);
 
-    state.cancels.register(task_id.to_owned(), cancel);
+    let run = state.cancels.register(task_id.to_owned(), cancel);
     // No statement between the two calls can fail, so each entry has its guard.
-    let registration = state.cancels.remove_on_drop(task_id.to_owned());
+    let registration = state.cancels.remove_on_drop(task_id.to_owned(), run);
 
     let input = AgentInput::from_user_text(text);
     let runner = Arc::clone(&state.runner);
@@ -642,12 +648,27 @@ async fn start_run<Ctx: Send + Sync + 'static>(
     let context_id = context_id.to_owned();
 
     Ok(tokio::spawn(async move {
-        // Drops after `drive` has appended its last event, or when `drive` panics.
+        // Drops after the last append, also when the run panics.
         let _registration = registration;
-        drive(
-            runner, agent, tasks, ctx, input, run_config, task_id, context_id,
-        )
-        .await;
+        let driver = drive(
+            runner,
+            agent,
+            Arc::clone(&tasks),
+            ctx,
+            input,
+            run_config,
+            task_id.clone(),
+            context_id.clone(),
+        );
+        if AssertUnwindSafe(driver).catch_unwind().await.is_err() {
+            // The panic text can hold message text, so the log does not have it.
+            tracing::error!(
+                target: "paigasus::runtime_agentcore::a2a",
+                task_id = %task_id,
+                "a2a run panicked"
+            );
+            fail_task(&tasks, &task_id, &context_id).await;
+        }
     }))
 }
 
@@ -754,17 +775,44 @@ async fn drive<Ctx: Send + Sync + 'static>(
     let _ = tasks
         .update_state(&task_id, TaskState::Working, outcome)
         .await;
+    append_final_status(&tasks, &task_id, &context_id, outcome).await;
+}
+
+/// End the task of a run that panicked.
+///
+/// Each state that is not terminal becomes `failed`. No other driver moves the task
+/// out of such a state, and a subscription to it would never end. A refused swap from
+/// all of them keeps the terminal state, for example `canceled`.
+async fn fail_task(tasks: &Arc<dyn crate::TaskStore>, task_id: &str, context_id: &str) {
+    for from in TaskState::NON_TERMINAL {
+        let swapped = tasks.update_state(task_id, *from, TaskState::Failed).await;
+        // Won the swap, or the store itself failed: either way, stop.
+        if !matches!(swapped, Ok(false)) {
+            break;
+        }
+    }
+    append_final_status(tasks, task_id, context_id, TaskState::Failed).await;
+}
+
+/// Append the final status frame with the state that the store holds. `outcome` is
+/// the state for a store that cannot give the task.
+async fn append_final_status(
+    tasks: &Arc<dyn crate::TaskStore>,
+    task_id: &str,
+    context_id: &str,
+    outcome: TaskState,
+) {
     let final_state = tasks
-        .get(&task_id)
+        .get(task_id)
         .await
         .ok()
         .flatten()
         .map_or(outcome, |t| t.status.state);
 
     append(
-        &tasks,
-        &task_id,
-        status_update(&task_id, &context_id, final_state, true),
+        tasks,
+        task_id,
+        status_update(task_id, context_id, final_state, true),
     )
     .await;
 }
@@ -2390,8 +2438,10 @@ mod tests {
         assert_final(&events, "canceled");
     }
 
-    /// Yields one delta, waits for the cancel, and panics.
-    struct PanicAgent;
+    /// Yields one delta and panics, after the cancel if `after_cancel` is `true`.
+    struct PanicAgent {
+        after_cancel: bool,
+    }
 
     #[async_trait]
     impl Agent<()> for PanicAgent {
@@ -2399,7 +2449,7 @@ mod tests {
             "panic"
         }
         fn description(&self) -> &str {
-            "test-only agent that panics after a cancel"
+            "test-only agent that panics"
         }
         async fn run(
             &self,
@@ -2407,11 +2457,14 @@ mod tests {
             _input: AgentInput,
         ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
             let token = ctx.cancel().clone();
-            let after_cancel = stream::once(async move {
-                token.cancelled().await;
+            let after_cancel = self.after_cancel;
+            let panics = stream::once(async move {
+                if after_cancel {
+                    token.cancelled().await;
+                }
                 panic!("test panic in the driver")
             });
-            Ok(stream::iter([delta("Wor")]).chain(after_cancel).boxed())
+            Ok(stream::iter([delta("Wor")]).chain(panics).boxed())
         }
     }
 
@@ -2420,7 +2473,7 @@ mod tests {
         let store = Arc::new(crate::InMemoryTaskStore::new(8));
         seed(store.as_ref(), "live", crate::TaskState::Working).await;
         let s = AgentCoreServer::builder()
-            .agent(Arc::new(PanicAgent))
+            .agent(Arc::new(PanicAgent { after_cancel: true }))
             .with_default_context()
             .task_store(Arc::clone(&store) as Arc<dyn crate::TaskStore>)
             .build()
@@ -2434,15 +2487,230 @@ mod tests {
         assert_eq!(start.elapsed(), Duration::ZERO);
         let events = frame_results(&body, serde_json::json!(1));
         assert_eq!(artifact_text(&events), "Wor", "events: {events:?}");
-        // A driver that ends with no panic writes a final frame.
-        assert!(
-            events.iter().all(|event| event["final"] != true),
-            "events: {events:?}"
-        );
+        assert_final(&events, "canceled");
         assert!(
             s.state_for_a2a().cancels.ended("live").is_none(),
             "the entry of the run is gone"
         );
+    }
+
+    /// A server for `agent` with `store`.
+    fn server_on(
+        agent: Arc<dyn Agent<()>>,
+        store: Arc<dyn crate::TaskStore>,
+    ) -> AgentCoreServer<()> {
+        AgentCoreServer::builder()
+            .agent(agent)
+            .with_default_context()
+            .task_store(store)
+            .build()
+            .expect("server builds")
+    }
+
+    const SEND_LIVE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"message/send",
+        "params":{"message":{"role":"user","parts":[{"kind":"text","text":"first"}],
+        "messageId":"m","taskId":"live"}}}"#;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_that_panics_ends_its_task_as_failed() {
+        for state in [crate::TaskState::Working, crate::TaskState::InputRequired] {
+            let store = Arc::new(crate::InMemoryTaskStore::new(8));
+            seed(store.as_ref(), "live", state).await;
+            let s = server_on(
+                Arc::new(PanicAgent {
+                    after_cancel: false,
+                }),
+                store,
+            );
+
+            let body = tokio::time::timeout(BOUND, stream_live(&s).await)
+                .await
+                .expect("the stream ends")
+                .unwrap();
+            let events = frame_results(&body, serde_json::json!(1));
+            assert_eq!(artifact_text(&events), "Wor", "events: {events:?}");
+            assert_final(&events, "failed");
+
+            let got = post_rpc(
+                &s,
+                r#"{"jsonrpc":"2.0","id":2,"method":"tasks/get","params":{"id":"live"}}"#,
+            )
+            .await;
+            assert_eq!(
+                got["result"]["status"]["state"], "failed",
+                "{state:?}: {got}"
+            );
+            assert!(s.state_for_a2a().cancels.ended("live").is_none());
+        }
+    }
+
+    /// The cancel wins the state. The frame of the panic reports it. The slow store
+    /// shows that the stream gets the frame that comes after the cancel.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_panic_after_a_cancel_reports_canceled_to_a_slow_stream() {
+        let (s, store) = slow_server(Arc::new(PanicAgent { after_cancel: true })).await;
+        let body = stream_live(&s).await;
+        first_artifact_frame(store.as_ref()).await;
+        cancel_live(&s).await;
+
+        let body = tokio::time::timeout(BOUND, body).await.unwrap().unwrap();
+        assert_final(&frame_results(&body, serde_json::json!(1)), "canceled");
+    }
+
+    /// A store with a fault: one of its methods panics.
+    struct PanicStore {
+        inner: crate::InMemoryTaskStore,
+        /// The first `update_state` panics.
+        first_update_panics: std::sync::atomic::AtomicBool,
+        /// Each `append_event` panics.
+        appends_panic: bool,
+    }
+
+    #[async_trait]
+    impl crate::TaskStore for PanicStore {
+        async fn create(&self, task: crate::Task) -> Result<(), crate::AgentCoreError> {
+            self.inner.create(task).await
+        }
+        async fn get(&self, id: &str) -> Result<Option<crate::Task>, crate::AgentCoreError> {
+            self.inner.get(id).await
+        }
+        async fn update_state(
+            &self,
+            id: &str,
+            expected: crate::TaskState,
+            next: crate::TaskState,
+        ) -> Result<bool, crate::AgentCoreError> {
+            let panics = self
+                .first_update_panics
+                .swap(false, std::sync::atomic::Ordering::SeqCst);
+            assert!(!panics, "test panic in update_state");
+            self.inner.update_state(id, expected, next).await
+        }
+        async fn set_artifacts(
+            &self,
+            id: &str,
+            artifacts: Vec<crate::Artifact>,
+        ) -> Result<(), crate::AgentCoreError> {
+            self.inner.set_artifacts(id, artifacts).await
+        }
+        async fn append_event(
+            &self,
+            id: &str,
+            event: crate::TaskEvent,
+        ) -> Result<u64, crate::AgentCoreError> {
+            assert!(!self.appends_panic, "test panic in append_event");
+            self.inner.append_event(id, event).await
+        }
+        async fn subscribe(
+            &self,
+            id: &str,
+            from: u64,
+        ) -> Result<BoxStream<'static, crate::TaskEvent>, crate::AgentCoreError> {
+            self.inner.subscribe(id, from).await
+        }
+    }
+
+    /// Run `message/send` on a task in `state` and check that it answers with `failed`.
+    async fn assert_send_fails_the_task(store: PanicStore, state: crate::TaskState) {
+        let store = Arc::new(store);
+        seed(store.as_ref(), "live", state).await;
+        let s = server_on(Arc::new(EchoAgent), store);
+
+        let v = tokio::time::timeout(BOUND, post_rpc(&s, SEND_LIVE))
+            .await
+            .expect("the request ends");
+        assert_eq!(v["result"]["status"]["state"], "failed", "{v}");
+        assert!(s.state_for_a2a().cancels.ended("live").is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_panic_before_the_task_is_working_fails_the_task() {
+        let store = PanicStore {
+            inner: crate::InMemoryTaskStore::new(8),
+            first_update_panics: true.into(),
+            appends_panic: false,
+        };
+        assert_send_fails_the_task(store, crate::TaskState::Submitted).await;
+    }
+
+    /// The end of the failed task uses the store again, and the store panics again.
+    /// The request must still end.
+    #[tokio::test(start_paused = true)]
+    async fn a_store_that_always_panics_does_not_hang_the_request() {
+        let store = PanicStore {
+            inner: crate::InMemoryTaskStore::new(8),
+            first_update_panics: false.into(),
+            appends_panic: true,
+        };
+        assert_send_fails_the_task(store, crate::TaskState::Working).await;
+    }
+
+    /// Yields the input as a delta. The run `first` then waits for `release`. Each
+    /// other run waits for its cancel.
+    struct TwoRunAgent {
+        release: paigasus_helikon_core::CancellationToken,
+    }
+
+    #[async_trait]
+    impl Agent<()> for TwoRunAgent {
+        fn name(&self) -> &str {
+            "two-run"
+        }
+        fn description(&self) -> &str {
+            "test-only agent for two runs on one task"
+        }
+        async fn run(
+            &self,
+            ctx: RunContext<()>,
+            input: AgentInput,
+        ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
+            let text = match input.messages.last() {
+                Some(Item::UserMessage { content }) => match content.first() {
+                    Some(ContentPart::Text { text }) => text.clone(),
+                    other => panic!("unexpected content: {other:?}"),
+                },
+                other => panic!("unexpected input: {other:?}"),
+            };
+            let end = if text == "first" {
+                self.release.clone()
+            } else {
+                ctx.cancel().clone()
+            };
+            let waits =
+                stream::once(async move { end.cancelled().await }).filter_map(|()| async { None });
+            Ok(stream::iter([delta(&text)]).chain(waits).boxed())
+        }
+    }
+
+    /// An `input-required` task keeps its state at the end of a run. So the second
+    /// run can still be cancelled after the first one ended.
+    #[tokio::test]
+    async fn the_end_of_a_first_run_keeps_the_second_run_cancellable() {
+        let store = Arc::new(crate::InMemoryTaskStore::new(8));
+        seed(store.as_ref(), "live", crate::TaskState::InputRequired).await;
+        let release = paigasus_helikon_core::CancellationToken::new();
+        let agent = TwoRunAgent {
+            release: release.clone(),
+        };
+        let s = Arc::new(server_on(
+            Arc::new(agent),
+            Arc::clone(&store) as Arc<dyn crate::TaskStore>,
+        ));
+
+        let first = tokio::spawn({
+            let s = Arc::clone(&s);
+            async move { post_rpc(&s, SEND_LIVE).await }
+        });
+        first_artifact_frame(store.as_ref()).await;
+        // The second run is registered when this returns.
+        let second = stream_live(&s).await;
+        release.cancel();
+        // `message/send` answers after the driver of the first run ended.
+        tokio::time::timeout(BOUND, first).await.unwrap().unwrap();
+
+        cancel_live(&s).await;
+        let body = tokio::time::timeout(BOUND, second).await.unwrap().unwrap();
+        assert_final(&frame_results(&body, serde_json::json!(1)), "canceled");
     }
 
     #[tokio::test(start_paused = true)]

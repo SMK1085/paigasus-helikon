@@ -5,6 +5,9 @@
 //! detached task that owns the run holds a [`RemoveOnDrop`] guard. The guard removes the
 //! entry when the task ends, also after a panic, so the map cannot outlive its runs.
 //!
+//! Two runs can use one task id. The entry then belongs to the newer run. Each run has a
+//! [`RunId`], and the guard of the older run does not remove the newer entry.
+//!
 //! A cancel keeps the entry. The run is still active then: it writes the last events of
 //! the task, and a client can call `tasks/resubscribe` before the run ends.
 //!
@@ -13,8 +16,11 @@
 //! `tasks/cancel` answers `-32002` rather than pretending to have cancelled anything.
 
 use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
+    collections::{hash_map::Entry, HashMap},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
 };
 
 use paigasus_helikon_core::CancellationToken;
@@ -23,10 +29,18 @@ use paigasus_helikon_core::CancellationToken;
 #[derive(Default)]
 pub(crate) struct CancelRegistry {
     inner: Mutex<HashMap<String, Run>>,
+    /// The number of registered runs. It gives the next [`RunId`].
+    runs: AtomicU64,
 }
+
+/// The identity of one registration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RunId(u64);
 
 /// One live run.
 struct Run {
+    /// The registration that made this entry.
+    id: RunId,
     /// Cancels the run.
     token: CancellationToken,
     /// Fires when the driver of the run ends.
@@ -40,8 +54,10 @@ impl CancelRegistry {
     ///
     /// A second run for the same id replaces the first one. The first run can no
     /// longer be reached, so its `ended` token fires.
-    pub(crate) fn register(&self, task_id: String, token: CancellationToken) {
+    pub(crate) fn register(&self, task_id: String, token: CancellationToken) -> RunId {
+        let id = RunId(self.runs.fetch_add(1, Ordering::Relaxed));
         let run = Run {
+            id,
             token,
             ended: CancellationToken::new(),
             cancelled: false,
@@ -50,6 +66,7 @@ impl CancelRegistry {
         if let Some(replaced) = replaced {
             replaced.ended.cancel();
         }
+        id
     }
 
     /// Fire the token for `task_id`. Return `true` for the first cancel of a live run.
@@ -75,18 +92,23 @@ impl CancelRegistry {
         self.lock().get(task_id).map(|run| run.ended.clone())
     }
 
-    /// A guard that removes `task_id`'s entry when it drops.
-    pub(crate) fn remove_on_drop(self: &Arc<Self>, task_id: String) -> RemoveOnDrop {
+    /// A guard that removes the entry of `run` when it drops.
+    pub(crate) fn remove_on_drop(self: &Arc<Self>, task_id: String, run: RunId) -> RemoveOnDrop {
         RemoveOnDrop {
             cancels: Arc::clone(self),
             task_id,
+            run,
         }
     }
 
-    /// Drop `task_id`'s entry and fire its `ended` token.
-    pub(crate) fn remove(&self, task_id: &str) {
-        let run = self.lock().remove(task_id);
-        if let Some(run) = run {
+    /// Drop the entry of `run` and fire its `ended` token. The entry of a newer run
+    /// for `task_id` stays.
+    pub(crate) fn remove(&self, task_id: &str, run: RunId) {
+        let removed = match self.lock().entry(task_id.to_owned()) {
+            Entry::Occupied(entry) if entry.get().id == run => Some(entry.remove()),
+            _ => None,
+        };
+        if let Some(run) = removed {
             run.ended.cancel();
         }
     }
@@ -104,11 +126,12 @@ impl CancelRegistry {
 pub(crate) struct RemoveOnDrop {
     cancels: Arc<CancelRegistry>,
     task_id: String,
+    run: RunId,
 }
 
 impl Drop for RemoveOnDrop {
     fn drop(&mut self) {
-        self.cancels.remove(&self.task_id);
+        self.cancels.remove(&self.task_id, self.run);
     }
 }
 
@@ -137,8 +160,8 @@ mod tests {
     #[test]
     fn removed_tasks_are_no_longer_cancellable() {
         let reg = CancelRegistry::default();
-        reg.register("t1".to_owned(), CancellationToken::new());
-        reg.remove("t1");
+        let run = reg.register("t1".to_owned(), CancellationToken::new());
+        reg.remove("t1", run);
         assert!(!reg.cancel("t1"));
     }
 
@@ -146,10 +169,10 @@ mod tests {
     fn ended_fires_on_remove() {
         let reg = CancelRegistry::default();
         assert!(reg.ended("t1").is_none(), "no run, no token");
-        reg.register("t1".to_owned(), CancellationToken::new());
+        let run = reg.register("t1".to_owned(), CancellationToken::new());
         let ended = reg.ended("t1").expect("a live run");
         assert!(!ended.is_cancelled());
-        reg.remove("t1");
+        reg.remove("t1", run);
         assert!(ended.is_cancelled());
         assert!(reg.ended("t1").is_none());
     }
@@ -157,11 +180,11 @@ mod tests {
     #[test]
     fn ended_is_there_after_a_cancel() {
         let reg = CancelRegistry::default();
-        reg.register("t1".to_owned(), CancellationToken::new());
+        let run = reg.register("t1".to_owned(), CancellationToken::new());
         assert!(reg.cancel("t1"));
         let ended = reg.ended("t1").expect("the driver is still live");
         assert!(!ended.is_cancelled(), "a cancel does not end the driver");
-        reg.remove("t1");
+        reg.remove("t1", run);
         assert!(ended.is_cancelled());
     }
 
@@ -181,5 +204,24 @@ mod tests {
         reg.register("t1".to_owned(), CancellationToken::new());
         assert!(old.is_cancelled());
         assert!(!reg.ended("t1").expect("a live run").is_cancelled());
+    }
+
+    #[test]
+    fn the_guard_of_a_replaced_run_keeps_the_new_entry() {
+        let reg = Arc::new(CancelRegistry::default());
+        let first = reg.register("t1".to_owned(), CancellationToken::new());
+        let first = reg.remove_on_drop("t1".to_owned(), first);
+        let token = CancellationToken::new();
+        let second = reg.register("t1".to_owned(), token.clone());
+        let ended = reg.ended("t1").expect("a live run");
+
+        drop(first);
+        assert!(!ended.is_cancelled(), "the second run is still live");
+        assert!(reg.cancel("t1"), "the second run can be cancelled");
+        assert!(token.is_cancelled());
+
+        drop(reg.remove_on_drop("t1".to_owned(), second));
+        assert!(ended.is_cancelled());
+        assert!(reg.ended("t1").is_none());
     }
 }
