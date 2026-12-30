@@ -38,8 +38,10 @@
 //! A [`TaskStore`](crate::TaskStore) ends a subscription when the task is terminal and
 //! has no new event. The driver writes the last events after that: `tasks/cancel` sets
 //! `canceled` at once, and a finished run sets its state before its final status frame.
-//! So a stream that ends with no final frame waits for the driver to end, and then
-//! subscribes again. It waits at most 10 seconds, and it does this one time.
+//! So when a subscription ends and its last event is not a final frame, the stream
+//! waits for the driver to end, and then subscribes again. It waits at most 10 seconds,
+//! and it does this one time. This applies only to a driver that runs in this container.
+//! The stream cannot wait for a driver in a different container.
 
 use std::{sync::Arc, time::Duration};
 
@@ -312,8 +314,8 @@ async fn resubscribe<Ctx: Send + Sync + 'static>(
 /// response. The stored log holds the bare events, so each frame is wrapped here, with
 /// the id of *this* request: a resubscribe gets its own id.
 ///
-/// The stream also has the events that the driver writes after the task is terminal.
-/// See the [module docs](self).
+/// The stream also has the events that the driver writes after the task is terminal,
+/// if the driver runs in this container. See the [module docs](self).
 async fn sse_for_task<Ctx: Send + Sync + 'static>(
     state: &AppState<Ctx>,
     id: Value,
@@ -329,7 +331,7 @@ async fn sse_for_task<Ctx: Send + Sync + 'static>(
                 task_id: task_id.to_owned(),
                 events,
                 next_seq: 0,
-                final_seen: false,
+                last_is_final: false,
                 ended,
             }
             .into_stream();
@@ -356,8 +358,9 @@ struct Tail {
     events: BoxStream<'static, crate::TaskEvent>,
     /// The sequence number for a second subscription.
     next_seq: u64,
-    /// `true` after an event with `final: true`.
-    final_seen: bool,
+    /// `true` when the last event has `final: true`. A log can hold the final frame
+    /// of an earlier run, so only the last event counts.
+    last_is_final: bool,
     /// The signal of the live driver. The stream takes it for the second subscription.
     ended: Option<CancellationToken>,
 }
@@ -369,10 +372,10 @@ impl Tail {
             loop {
                 if let Some(event) = tail.events.next().await {
                     tail.next_seq = event.seq + 1;
-                    tail.final_seen |= event.payload["final"] == true;
+                    tail.last_is_final = event.payload["final"] == true;
                     return Some((event, tail));
                 }
-                if tail.final_seen {
+                if tail.last_is_final {
                     return None;
                 }
                 let ended = tail.ended.take()?;
@@ -627,19 +630,22 @@ async fn start_run<Ctx: Send + Sync + 'static>(
     let ctx = crate::invoke::restrict_unsupported_run_features(ctx);
 
     state.cancels.register(task_id.to_owned(), cancel);
+    // No statement between the two calls can fail, so each entry has its guard.
+    let registration = state.cancels.remove_on_drop(task_id.to_owned());
 
     let input = AgentInput::from_user_text(text);
     let runner = Arc::clone(&state.runner);
     let agent = Arc::clone(&state.agent);
     let run_config = state.run_config.clone();
     let tasks = Arc::clone(&state.tasks);
-    let cancels = Arc::clone(&state.cancels);
     let task_id = task_id.to_owned();
     let context_id = context_id.to_owned();
 
     Ok(tokio::spawn(async move {
+        // Drops after `drive` has appended its last event, or when `drive` panics.
+        let _registration = registration;
         drive(
-            runner, agent, tasks, cancels, ctx, input, run_config, task_id, context_id,
+            runner, agent, tasks, ctx, input, run_config, task_id, context_id,
         )
         .await;
     }))
@@ -651,7 +657,6 @@ async fn drive<Ctx: Send + Sync + 'static>(
     runner: Arc<dyn paigasus_helikon_core::Runner<Ctx>>,
     agent: Arc<dyn paigasus_helikon_core::Agent<Ctx>>,
     tasks: Arc<dyn crate::TaskStore>,
-    cancels: Arc<crate::a2a::cancel::CancelRegistry>,
     ctx: paigasus_helikon_core::RunContext<Ctx>,
     input: AgentInput,
     run_config: paigasus_helikon_core::RunConfig,
@@ -762,8 +767,6 @@ async fn drive<Ctx: Send + Sync + 'static>(
         status_update(&task_id, &context_id, final_state, true),
     )
     .await;
-
-    cancels.remove(&task_id);
 }
 
 /// Append one event to the task log, logging rather than propagating a store failure —
@@ -2238,6 +2241,86 @@ mod tests {
         let events = frame_results(&body, serde_json::json!(1));
         assert_eq!(artifact_text(&events), "World", "events: {events:?}");
         assert_final(&events, "canceled");
+    }
+
+    /// A continued task has the final frame of its first run in the log. That frame
+    /// does not end the stream of the second run.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_old_final_frame_does_not_end_the_wait_for_the_driver() {
+        let (s, store) = slow_server(Arc::new(CutAgent)).await;
+        store
+            .0
+            .append_event(
+                "live",
+                crate::TaskEvent {
+                    seq: 0,
+                    payload: serde_json::json!({
+                        "kind": "status-update",
+                        "status": {"state": "input-required"},
+                        "final": true,
+                    }),
+                },
+            )
+            .await
+            .unwrap();
+        let body = stream_live(&s).await;
+        first_artifact_frame(store.as_ref()).await;
+        cancel_live(&s).await;
+
+        let body = tokio::time::timeout(BOUND, body).await.unwrap().unwrap();
+        let events = frame_results(&body, serde_json::json!(1));
+        assert_eq!(artifact_text(&events), "World", "events: {events:?}");
+        assert_final(&events, "canceled");
+    }
+
+    /// Yields one delta, waits for the cancel, and panics.
+    struct PanicAgent;
+
+    #[async_trait]
+    impl Agent<()> for PanicAgent {
+        fn name(&self) -> &str {
+            "panic"
+        }
+        fn description(&self) -> &str {
+            "test-only agent that panics after a cancel"
+        }
+        async fn run(
+            &self,
+            ctx: RunContext<()>,
+            _input: AgentInput,
+        ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
+            let token = ctx.cancel().clone();
+            let after_cancel = stream::once(async move {
+                token.cancelled().await;
+                panic!("test panic in the driver")
+            });
+            Ok(stream::iter([delta("Wor")]).chain(after_cancel).boxed())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_driver_that_panics_leaves_no_entry_and_no_wait() {
+        let store = Arc::new(crate::InMemoryTaskStore::new(8));
+        seed(store.as_ref(), "live", crate::TaskState::Working).await;
+        let s = AgentCoreServer::builder()
+            .agent(Arc::new(PanicAgent))
+            .with_default_context()
+            .task_store(Arc::clone(&store) as Arc<dyn crate::TaskStore>)
+            .build()
+            .expect("server builds");
+        let body = stream_live(&s).await;
+        first_artifact_frame(store.as_ref()).await;
+        let start = tokio::time::Instant::now();
+        cancel_live(&s).await;
+
+        let body = tokio::time::timeout(BOUND, body).await.unwrap().unwrap();
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        let events = frame_results(&body, serde_json::json!(1));
+        assert_eq!(artifact_text(&events), "Wor", "events: {events:?}");
+        assert!(
+            s.state_for_a2a().cancels.ended("live").is_none(),
+            "the entry of the run is gone"
+        );
     }
 
     #[tokio::test(start_paused = true)]

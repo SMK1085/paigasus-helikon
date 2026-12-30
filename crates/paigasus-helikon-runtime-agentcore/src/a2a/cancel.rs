@@ -2,7 +2,8 @@
 //!
 //! `tasks/cancel` needs a way to reach an in-flight run from a task id. A live stream
 //! needs to know when that run ends. An entry is registered when a run is spawned. The
-//! same detached task that owns the run removes it, so the map cannot outlive its runs.
+//! detached task that owns the run holds a [`RemoveOnDrop`] guard. The guard removes the
+//! entry when the task ends, also after a panic, so the map cannot outlive its runs.
 //!
 //! A cancel keeps the entry. The run is still active then: it writes the last events of
 //! the task, and a client can call `tasks/resubscribe` before the run ends.
@@ -11,7 +12,10 @@
 //! with a durable [`TaskStore`](crate::TaskStore) that means another microVM ran it, and
 //! `tasks/cancel` answers `-32002` rather than pretending to have cancelled anything.
 
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
 use paigasus_helikon_core::CancellationToken;
 
@@ -71,7 +75,15 @@ impl CancelRegistry {
         self.lock().get(task_id).map(|run| run.ended.clone())
     }
 
-    /// Drop `task_id`'s entry, called by a run's owning task once it finishes.
+    /// A guard that removes `task_id`'s entry when it drops.
+    pub(crate) fn remove_on_drop(self: &Arc<Self>, task_id: String) -> RemoveOnDrop {
+        RemoveOnDrop {
+            cancels: Arc::clone(self),
+            task_id,
+        }
+    }
+
+    /// Drop `task_id`'s entry and fire its `ended` token.
     pub(crate) fn remove(&self, task_id: &str) {
         let run = self.lock().remove(task_id);
         if let Some(run) = run {
@@ -85,6 +97,18 @@ impl CancelRegistry {
     /// no invariant spanning entries, so the data behind a poisoned lock is still sound.
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Run>> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Removes the entry of a run when it drops. A driver that panics drops it too.
+pub(crate) struct RemoveOnDrop {
+    cancels: Arc<CancelRegistry>,
+    task_id: String,
+}
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        self.cancels.remove(&self.task_id);
     }
 }
 
