@@ -1,0 +1,34 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "e9c50fd21a8c",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-858-capture-a-reasoning-stream-for-the-bedrock",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/runbooks/bedrock-live-capture.md",
+    "docs/superpowers/probes/2026-12-30-sma-858-reasoning-captures/shape.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/e9/c50fd21a8c/0/metadata.json",
+      "transcript": "/e9/c50fd21a8c/0/full.jsonl",
+      "compact_transcript": "/e9/c50fd21a8c/0/transcript.jsonl",
+      "content_hash": "/e9/c50fd21a8c/0/content_hash.txt",
+      "prompt": "/e9/c50fd21a8c/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 40,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 40,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
