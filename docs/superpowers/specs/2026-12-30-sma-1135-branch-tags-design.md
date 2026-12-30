@@ -85,7 +85,8 @@ not terminal.
    also does so before its stream ends, except when a cancel cuts it.
 7. An agent that merges the streams of other agents must add its own path element to
    the markers of an inner stream. An agent that runs one agent at a time forwards
-   them.
+   them. A merge that goes on after a failed child must first send a result for each
+   open call of that child, at the path of the call.
 
 A custom agent that merges streams of plain agents and sends no markers has one path.
 If it merges a `ParallelAgent` or a `GraphAgent` with other agents, it must follow

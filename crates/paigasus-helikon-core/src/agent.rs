@@ -435,7 +435,9 @@ pub enum AgentEvent {
     ///    cuts it.
     /// 7. An agent that merges the streams of other agents must add its own
     ///    path element to the markers of an inner stream. An agent that runs
-    ///    one agent at a time forwards them.
+    ///    one agent at a time forwards them. A merge that goes on after a
+    ///    failed child must first send a result for each open call of that
+    ///    child, at the path of the call.
     ///
     /// A custom agent that merges streams of plain agents and sends no markers
     /// has one path. If it merges a `ParallelAgent` or a `GraphAgent` with
@@ -445,7 +447,8 @@ pub enum AgentEvent {
     /// # Example: a custom merge that follows point 7
     ///
     /// The example does not handle a cancel (a cut run must send no terminal
-    /// event), and it does not pass on the typed error of a branch.
+    /// event). It does not pass on the typed error of a branch, and it does not
+    /// send the results for the open calls of a failed branch.
     ///
     /// ```no_run
     /// use futures_util::stream::{self, BoxStream, StreamExt};
