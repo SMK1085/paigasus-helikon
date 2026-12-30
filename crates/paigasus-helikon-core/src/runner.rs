@@ -348,6 +348,9 @@ pub struct RunResultStreaming {
     /// Side-channel carrying a lost session write, when a runner wired one in
     /// via [`RunResultStreaming::with_session_write`].
     session_write: Option<SessionWriteSlot>,
+    /// Side-channel carrying a typed [`RunError`], when a runner wired one in
+    /// via [`RunResultStreaming::with_run_error`].
+    run_error: Option<RunErrorSlot>,
 }
 
 /// A shared slot where a runner records a session write that failed.
@@ -386,6 +389,38 @@ impl std::fmt::Debug for SessionWriteSlot {
     }
 }
 
+/// A shared slot where a runner records a typed error of a run.
+///
+/// A [`FailureSlot`] holds only an [`AgentError`]. A runner that must report a
+/// different [`RunError`] records it here and ends the stream with `RunFailed`.
+/// See [`RunResultStreaming::with_run_error`].
+#[derive(Clone, Default)]
+pub struct RunErrorSlot(std::sync::Arc<std::sync::Mutex<Option<RunError>>>);
+
+impl RunErrorSlot {
+    /// Make an empty slot.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record the error of a failed run.
+    pub fn set(&self, err: RunError) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(err);
+    }
+
+    /// Take the recorded error, if any.
+    pub(crate) fn take(&self) -> Option<RunError> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
+
+impl std::fmt::Debug for RunErrorSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let set = self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        f.debug_struct("RunErrorSlot").field("error", &set).finish()
+    }
+}
+
 impl RunResultStreaming {
     /// Wrap an event stream with no structured-error side-channel. `collect`
     /// then surfaces failures as the opaque string from `RunFailed`.
@@ -394,6 +429,7 @@ impl RunResultStreaming {
             events,
             failure: None,
             session_write: None,
+            run_error: None,
         }
     }
 
@@ -407,6 +443,34 @@ impl RunResultStreaming {
     pub fn with_session_write(mut self, slot: SessionWriteSlot) -> Self {
         self.session_write = Some(slot);
         self
+    }
+
+    /// Attach the slot where the runner records a typed [`RunError`].
+    ///
+    /// `collect` and `collect_typed` read the slot only after a
+    /// [`AgentEvent::RunFailed`] event. The first of these results wins:
+    ///
+    /// 1. A lost session write (see [`RunResultStreaming::with_session_write`]).
+    /// 2. The error in this slot.
+    /// 3. The error of the agent (see [`RunResultStreaming::with_failure`]).
+    /// 4. In `collect_typed` only, [`AgentError::InvalidStructuredOutput`] from
+    ///    its event.
+    /// 5. The text of the `RunFailed` event.
+    ///
+    /// [`RunResultStreaming::collect`] returns the recorded error unchanged.
+    /// [`RunResultStreaming::collect_typed`] returns the inner error of
+    /// [`RunError::Agent`], [`RunError::SessionWrite`] and [`RunError::Other`].
+    /// It returns each other variant as an [`AgentError::Other`] that holds the
+    /// [`RunError`].
+    #[must_use]
+    pub fn with_run_error(mut self, slot: RunErrorSlot) -> Self {
+        self.run_error = Some(slot);
+        self
+    }
+
+    /// Take a recorded run error. Call only after the stream is drained.
+    fn take_run_error(&self) -> Option<RunError> {
+        self.run_error.as_ref().and_then(RunErrorSlot::take)
     }
 
     /// Take a recorded session-write error. Call only after the stream is drained.
@@ -426,6 +490,7 @@ impl RunResultStreaming {
             events,
             failure: Some(failure),
             session_write: None,
+            run_error: None,
         }
     }
 
@@ -496,6 +561,9 @@ impl RunResultStreaming {
             return Err(RunError::SessionWrite(e));
         }
         if let Some(err_msg) = failed {
+            if let Some(err) = self.take_run_error() {
+                return Err(err);
+            }
             if let Some(err) = self.failure.as_ref().and_then(FailureSlot::take) {
                 return Err(RunError::Agent(err));
             }
@@ -585,6 +653,15 @@ impl RunResultStreaming {
             return Err(AgentError::Session(e));
         }
         if let Some(err_msg) = failed {
+            // A typed error of the runner comes before the error of the agent.
+            if let Some(err) = self.take_run_error() {
+                return Err(match err {
+                    RunError::Agent(e) => e,
+                    RunError::SessionWrite(e) => AgentError::Session(e),
+                    RunError::Other(e) => AgentError::Other(e),
+                    other => AgentError::Other(anyhow::Error::new(other)),
+                });
+            }
             // Primary: the structured side-channel (populated post-drain).
             if let Some(err) = self.failure.as_ref().and_then(FailureSlot::take) {
                 return Err(err);
@@ -1402,6 +1479,108 @@ mod deferral_result_tests {
             matches!(r, Err(RunError::SessionWrite(SessionError::Unavailable))),
             "{r:?}"
         );
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("marker")]
+    struct Marker;
+
+    /// A failed run with `err` in the run-error slot and an agent failure.
+    fn failed_with(err: RunError) -> RunResultStreaming {
+        let slot = RunErrorSlot::new();
+        slot.set(err);
+        let failure = FailureSlot::new();
+        failure.set(AgentError::Other(anyhow::anyhow!("agent broke")));
+        RunResultStreaming::with_failure(
+            Box::pin(futures_util::stream::iter(vec![AgentEvent::RunFailed {
+                error: "text".to_owned(),
+            }])),
+            failure,
+        )
+        .with_run_error(slot)
+    }
+
+    #[tokio::test]
+    async fn collect_returns_a_recorded_run_error_unchanged() {
+        let r = failed_with(RunError::Other(anyhow::Error::new(Marker)))
+            .collect()
+            .await;
+        match r {
+            Err(RunError::Other(e)) => assert!(e.is::<Marker>(), "{e:?}"),
+            other => panic!("expected RunError::Other(Marker), got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn collect_typed_unwraps_a_recorded_run_error() {
+        async fn typed(err: RunError) -> AgentError {
+            failed_with(err)
+                .collect_typed::<String>()
+                .await
+                .expect_err("the run failed")
+        }
+
+        match typed(RunError::Other(anyhow::Error::new(Marker))).await {
+            AgentError::Other(e) => assert!(e.is::<Marker>(), "{e:?}"),
+            other => panic!("expected AgentError::Other(Marker), got {other:?}"),
+        }
+        match typed(RunError::Agent(AgentError::MaxTurnsExceeded(3))).await {
+            AgentError::MaxTurnsExceeded(3) => {}
+            other => panic!("expected MaxTurnsExceeded(3), got {other:?}"),
+        }
+        match typed(RunError::SessionWrite(SessionError::Unavailable)).await {
+            AgentError::Session(SessionError::Unavailable) => {}
+            other => panic!("expected AgentError::Session(Unavailable), got {other:?}"),
+        }
+        match typed(RunError::Timeout).await {
+            AgentError::Other(e) => assert!(
+                matches!(e.downcast_ref::<RunError>(), Some(RunError::Timeout)),
+                "{e:?}"
+            ),
+            other => panic!("expected AgentError::Other(Timeout), got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lost_session_write_wins_over_a_run_error() {
+        let slot = SessionWriteSlot::new();
+        slot.set(SessionError::Unavailable);
+        let r = failed_with(RunError::Timeout)
+            .with_session_write(slot)
+            .collect()
+            .await;
+        assert!(
+            matches!(r, Err(RunError::SessionWrite(SessionError::Unavailable))),
+            "{r:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_run_error_without_run_failed_is_ignored() {
+        let slot = RunErrorSlot::new();
+        slot.set(RunError::Timeout);
+        let r = streaming(vec![assistant("hi")])
+            .with_run_error(slot)
+            .collect()
+            .await
+            .expect("ok");
+        assert_eq!(r.final_output, "hi");
+    }
+
+    #[tokio::test]
+    async fn an_empty_run_error_slot_changes_nothing() {
+        let failure = FailureSlot::new();
+        failure.set(AgentError::Other(anyhow::anyhow!("agent broke")));
+        let r = RunResultStreaming::with_failure(
+            Box::pin(futures_util::stream::iter(vec![AgentEvent::RunFailed {
+                error: "text".to_owned(),
+            }])),
+            failure,
+        )
+        .with_run_error(RunErrorSlot::new())
+        .collect()
+        .await;
+        assert!(matches!(r, Err(RunError::Agent(_))), "{r:?}");
     }
 
     #[tokio::test]
