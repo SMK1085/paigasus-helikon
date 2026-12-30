@@ -215,6 +215,18 @@ time, from the next sequence number and passes the rest on. Only the last event
 counts, because a log can hold the final frame of an earlier run. `tasks/cancel`
 itself answers at once, as today.
 
+**A run that panics.** The driver task catches the panic. Each state of the task
+that is not terminal becomes `failed`, also `submitted` and `input-required`. A
+task that is `canceled` keeps that state. The driver then writes the final status
+frame with the state that the store holds. The guard fires the signal after that.
+The log has the task id and no panic text. The driver stores no artifact for such
+a run. If the store panics again here, the driver task ends and the guard still
+removes the entry.
+
+**Two runs on one task id.** Each registration has its own identity. A guard
+removes only the entry of its own run. `cancel` and `ended` use the entry of the
+newer run. A new registration fires the `ended` signal of the older one.
+
 ### AG-UI text
 
 `EventMapper` replaces `streamed_text` with a ledger. The tag is the number of
@@ -307,7 +319,8 @@ next ARGS append (read in `dist/index.mjs`). It makes no second entry.
   Examples: `d(Checking.) AgentUpdated u m(Safe.)`, and `d(A draft) m(Final.)
   AgentUpdated u m(Safe.)`. On `main`, AG-UI gives the last message.
 - In a normal run, a wrapper agent that sends no deltas can forward a `ModelUsage` and
-  a text equal to an earlier finished text. AG-UI then gives no second message.
+  a text equal to an earlier finished text. If the run streamed text, AG-UI then gives
+  no second message.
 - A `GraphAgent` and its sink agent can have the same name. The answer then comes two
   times. On `main`, this occurs only in AG-UI.
 - A custom message can be equal to a delta of a sibling. The message of the sibling
@@ -318,6 +331,11 @@ next ARGS append (read in `dist/index.mjs`). It makes no second entry.
 - Two custom branches of a `ParallelAgent` that send equal texts with no
   `ModelUsage`, one directly after the other: the second text does not go out.
 - Deltas that no message claims stay in memory until the run ends.
+- After a cut, a workflow answer that comes directly after a model response with no
+  message can go out again. This is known from reading the code only.
+- A consumer reads the cut signal when it maps an event. It can map the events late,
+  for example for a slow client. A run that ended in time then counts as cut if the
+  deadline passed. Some equal text of parallel branches can then come again.
 - A tool item with no deltas can have the id and name of a call of another branch
   that has no item yet. The mapper can then complete the arguments of that call
   from this item. The other call then gets its own id.
@@ -332,6 +350,10 @@ next ARGS append (read in `dist/index.mjs`). It makes no second entry.
   a normal end of a run.
 - A2A: a message of a custom agent that streams nothing now goes out after other
   text was streamed.
+- A2A: a run that panics ends its task as `failed`, or keeps `canceled`. A live
+  stream gets the final status frame.
+- A2A: with two runs on one task id, the end of the older run no longer removes the
+  newer run from `tasks/cancel`.
 - AG-UI: a message id or a tool call id can start again after its end, and the
   content then appends. A client must not treat the second START as a new item.
 - AG-UI: the text of a one-sink `GraphAgent` comes once. On `main`, the answer

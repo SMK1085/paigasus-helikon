@@ -20,7 +20,8 @@
 //!   forward a `ModelUsage` and a message with no deltas. That message can stay missing,
 //!   also in a normal run.
 //! - In a normal run, a wrapper agent can forward a `ModelUsage` and a message with no
-//!   deltas. If the text is equal to an earlier finished text, it does not go out again.
+//!   deltas. If the run streamed text, and the text of the message is equal to an earlier
+//!   finished text, it does not go out again.
 //! - A custom message can be equal to a delta of a sibling. The message of the sibling
 //!   can then come out again after its deltas. The answer of a nested workflow agent can
 //!   do the same after a model response with no message, if siblings stream.
@@ -28,6 +29,11 @@
 //!   times.
 //! - Two custom branches of a `ParallelAgent` can send equal texts with no
 //!   `ModelUsage`, one directly after the other. The second text does not go out.
+//! - After a cut, a workflow answer that comes directly after a model response with no
+//!   message can go out again.
+//! - A consumer reads the cut signal when it maps an event. It can map the events late,
+//!   for example for a slow client. A run that ended in time then counts as cut if the
+//!   deadline passed, and some equal text of parallel branches can come again.
 //! - A delta that no message claims stays in memory until the run ends.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
