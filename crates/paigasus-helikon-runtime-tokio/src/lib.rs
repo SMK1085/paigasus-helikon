@@ -35,6 +35,10 @@ impl InterruptHandle {
 
 /// The most events that the drain after a cancel or a deadline takes.
 ///
+/// A branch marker counts only if the item before it was also a marker. So
+/// the markers of a merge do not make the drain keep fewer other events, and a
+/// stream of only markers still stops.
+///
 /// An agent that stays ready would otherwise keep the drain in its loop, and
 /// the run would not end. The value is the same as the drain bound of the
 /// `ParallelAgent` in `paigasus-helikon-core`.
@@ -66,7 +70,8 @@ const MAX_DRAIN_EVENTS: usize = 4096;
 /// (`effective_interrupt`). The select polls the agent stream first, so a
 /// stream that stays ready can delay the cancel or deadline branch. After the
 /// runner takes that branch, the drain takes at most `MAX_DRAIN_EVENTS` events
-/// and then ends the stream with the committed interrupt.
+/// and then ends the stream with the committed interrupt. A branch marker
+/// counts only if the item before it was also a marker.
 fn controlled(
     mut stream: BoxStream<'static, AgentEvent>,
     agent_cancel: CancellationToken,
@@ -135,9 +140,13 @@ fn controlled(
         // cap does not apply before the interrupt branch is taken.
         if drain {
             let mut drained = 0usize;
+            let mut after_marker = false;
             while let ReadyNow::Item(ev) = ready_now::poll_ready_now(&mut stream) {
+                let is_marker = matches!(ev, AgentEvent::BranchChanged { .. });
+                let counts = !is_marker || after_marker;
+                after_marker = is_marker;
                 yield ev;
-                drained += 1;
+                drained += usize::from(counts);
                 if drained >= MAX_DRAIN_EVENTS {
                     tracing::debug!(
                         target: "paigasus::runtime_tokio::runner",
@@ -306,8 +315,9 @@ fn lost_write(slot: &SessionWriteSlot, e: SessionError) -> AgentEvent {
 /// the caller's token. After a cancel or at the deadline, the runner stores the
 /// events that the agent yields with no wait. A terminal event among them wins
 /// over the cancel or the timeout. After the runner takes the cancel or
-/// deadline branch, it takes at most 4096 such events. A stream that stays
-/// ready can still delay that branch, as before.
+/// deadline branch, it takes at most 4096 such events. A
+/// [`AgentEvent::BranchChanged`] counts only if the event before it was also
+/// one. A stream that stays ready can still delay that branch, as before.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TokioRunner;
 
