@@ -1,0 +1,47 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "f5a6802c10f8",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1135-core-tag-live-events-with-their-branch-so-a",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "crates/paigasus-helikon-core/CHANGELOG.md",
+    "crates/paigasus-helikon-core/src/runner.rs",
+    "crates/paigasus-helikon-runtime-actix/CHANGELOG.md",
+    "crates/paigasus-helikon-runtime-actix/README.md",
+    "crates/paigasus-helikon-runtime-agentcore/CHANGELOG.md",
+    "crates/paigasus-helikon-runtime-agentcore/README.md",
+    "crates/paigasus-helikon-runtime-agentcore/src/lib.rs",
+    "crates/paigasus-helikon-runtime-axum/CHANGELOG.md",
+    "crates/paigasus-helikon-runtime-axum/README.md",
+    "crates/paigasus-helikon-runtime-tokio/CHANGELOG.md",
+    "docs/book/src/concepts/agent-loop.md",
+    "docs/book/src/concepts/axum-server.md",
+    "docs/book/src/concepts/core-primitives.md",
+    "docs/book/src/concepts/multi-agent-patterns.md",
+    "docs/book/src/concepts/runtimes.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/f5/a6802c10f8/0/metadata.json",
+      "transcript": "/f5/a6802c10f8/0/full.jsonl",
+      "compact_transcript": "/f5/a6802c10f8/0/transcript.jsonl",
+      "content_hash": "/f5/a6802c10f8/0/content_hash.txt",
+      "prompt": "/f5/a6802c10f8/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 509,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 509,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
