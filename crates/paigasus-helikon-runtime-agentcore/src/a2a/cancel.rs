@@ -92,6 +92,14 @@ impl CancelRegistry {
         self.lock().get(task_id).map(|run| run.ended.clone())
     }
 
+    /// `true` when the entry of `task_id` belongs to a run other than `run`. That run
+    /// is newer. No entry gives `false`.
+    pub(crate) fn is_replaced(&self, task_id: &str, run: RunId) -> bool {
+        self.lock()
+            .get(task_id)
+            .is_some_and(|entry| entry.id != run)
+    }
+
     /// A guard that removes the entry of `run` when it drops.
     pub(crate) fn remove_on_drop(self: &Arc<Self>, task_id: String, run: RunId) -> RemoveOnDrop {
         RemoveOnDrop {
@@ -215,6 +223,8 @@ mod tests {
         let second = reg.register("t1".to_owned(), token.clone());
         let ended = reg.ended("t1").expect("a live run");
 
+        assert!(!reg.is_replaced("t1", second));
+
         drop(first);
         assert!(!ended.is_cancelled(), "the second run is still live");
         assert!(reg.cancel("t1"), "the second run can be cancelled");
@@ -223,5 +233,16 @@ mod tests {
         drop(reg.remove_on_drop("t1".to_owned(), second));
         assert!(ended.is_cancelled());
         assert!(reg.ended("t1").is_none());
+    }
+
+    #[test]
+    fn only_a_newer_live_run_replaces_a_run() {
+        let reg = CancelRegistry::default();
+        let first = reg.register("t1".to_owned(), CancellationToken::new());
+        assert!(!reg.is_replaced("t1", first), "the entry is its own");
+        let second = reg.register("t1".to_owned(), CancellationToken::new());
+        assert!(reg.is_replaced("t1", first));
+        reg.remove("t1", second);
+        assert!(!reg.is_replaced("t1", first), "no entry");
     }
 }

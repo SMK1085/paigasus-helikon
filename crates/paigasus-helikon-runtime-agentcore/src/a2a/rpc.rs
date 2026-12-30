@@ -46,8 +46,12 @@
 //! # A run that panics
 //!
 //! The driver task catches the panic. It gives a task that is not terminal the state
-//! `failed`, and writes the final status frame. A task that `tasks/cancel` set to
-//! `canceled` keeps that state. The driver stores no artifact for such a run.
+//! `failed`, and writes the final status frame. A terminal state that the store already
+//! holds stays, for example `canceled` or `completed`, and so does a stored artifact.
+//! A run that panics before it stores its artifact gives the task none.
+//!
+//! When a newer run of the same task is live in this container, the older run changes
+//! nothing and writes no frame. The newer run ends the task.
 
 use std::{panic::AssertUnwindSafe, sync::Arc, time::Duration};
 
@@ -644,6 +648,7 @@ async fn start_run<Ctx: Send + Sync + 'static>(
     let agent = Arc::clone(&state.agent);
     let run_config = state.run_config.clone();
     let tasks = Arc::clone(&state.tasks);
+    let cancels = Arc::clone(&state.cancels);
     let task_id = task_id.to_owned();
     let context_id = context_id.to_owned();
 
@@ -667,7 +672,12 @@ async fn start_run<Ctx: Send + Sync + 'static>(
                 task_id = %task_id,
                 "a2a run panicked"
             );
-            fail_task(&tasks, &task_id, &context_id).await;
+            // A newer run of the task owns its end. A run that registers after this
+            // check can still lose the task, as a run that starts just before the older
+            // one ends can.
+            if !cancels.is_replaced(&task_id, run) {
+                fail_task(&tasks, &task_id, &context_id).await;
+            }
         }
     }))
 }
@@ -780,8 +790,9 @@ async fn drive<Ctx: Send + Sync + 'static>(
 
 /// End the task of a run that panicked.
 ///
-/// Each state that is not terminal becomes `failed`. No other driver moves the task
-/// out of such a state, and a subscription to it would never end. A refused swap from
+/// Each state that is not terminal becomes `failed`. The caller makes sure that no
+/// newer run of the task is live here. So no other driver moves the task out of such a
+/// state, and a subscription to it would never end. A refused swap from
 /// all of them keeps the terminal state, for example `canceled`.
 async fn fail_task(tasks: &Arc<dyn crate::TaskStore>, task_id: &str, context_id: &str) {
     for from in TaskState::NON_TERMINAL {
@@ -2645,6 +2656,17 @@ mod tests {
         assert_send_fails_the_task(store, crate::TaskState::Working).await;
     }
 
+    /// The text of the new user message.
+    fn last_user_text(input: &AgentInput) -> String {
+        match input.messages.last() {
+            Some(Item::UserMessage { content }) => match content.first() {
+                Some(ContentPart::Text { text }) => text.clone(),
+                other => panic!("unexpected content: {other:?}"),
+            },
+            other => panic!("unexpected input: {other:?}"),
+        }
+    }
+
     /// Yields the input as a delta. The run `first` then waits for `release`. Each
     /// other run waits for its cancel.
     struct TwoRunAgent {
@@ -2664,13 +2686,7 @@ mod tests {
             ctx: RunContext<()>,
             input: AgentInput,
         ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
-            let text = match input.messages.last() {
-                Some(Item::UserMessage { content }) => match content.first() {
-                    Some(ContentPart::Text { text }) => text.clone(),
-                    other => panic!("unexpected content: {other:?}"),
-                },
-                other => panic!("unexpected input: {other:?}"),
-            };
+            let text = last_user_text(&input);
             let end = if text == "first" {
                 self.release.clone()
             } else {
@@ -2711,6 +2727,182 @@ mod tests {
         cancel_live(&s).await;
         let body = tokio::time::timeout(BOUND, second).await.unwrap().unwrap();
         assert_final(&frame_results(&body, serde_json::json!(1)), "canceled");
+    }
+
+    /// Yields the input as a delta. The run `first` panics after `first_panics`. Each
+    /// other run waits for `second_ends`, or for its cancel if that is `None`. Then it
+    /// ends, or panics if `second_panics` is `true`.
+    #[derive(Clone, Default)]
+    struct PanicFirstAgent {
+        first_panics: paigasus_helikon_core::CancellationToken,
+        second_ends: Option<paigasus_helikon_core::CancellationToken>,
+        second_panics: bool,
+    }
+
+    #[async_trait]
+    impl Agent<()> for PanicFirstAgent {
+        fn name(&self) -> &str {
+            "panic-first"
+        }
+        fn description(&self) -> &str {
+            "test-only agent for a panic of the older run"
+        }
+        async fn run(
+            &self,
+            ctx: RunContext<()>,
+            input: AgentInput,
+        ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
+            let text = last_user_text(&input);
+            let (end, panics) = if text == "first" {
+                (self.first_panics.clone(), true)
+            } else {
+                let end = self.second_ends.clone();
+                (
+                    end.unwrap_or_else(|| ctx.cancel().clone()),
+                    self.second_panics,
+                )
+            };
+            let ends = stream::once(async move {
+                end.cancelled().await;
+                assert!(!panics, "test panic in the driver");
+            })
+            .filter_map(|()| async { None });
+            Ok(stream::iter([delta(&text)]).chain(ends).boxed())
+        }
+    }
+
+    /// Start a run `first` on a task in `state` with `message/send`. Return when the
+    /// agent of that run is active.
+    async fn start_first_run(
+        agent: PanicFirstAgent,
+        state: crate::TaskState,
+    ) -> (
+        Arc<AgentCoreServer<()>>,
+        tokio::task::JoinHandle<serde_json::Value>,
+    ) {
+        let store = Arc::new(crate::InMemoryTaskStore::new(8));
+        seed(store.as_ref(), "live", state).await;
+        let s = Arc::new(server_on(
+            Arc::new(agent),
+            Arc::clone(&store) as Arc<dyn crate::TaskStore>,
+        ));
+        let first = tokio::spawn({
+            let s = Arc::clone(&s);
+            async move { post_rpc(&s, SEND_LIVE).await }
+        });
+        first_artifact_frame(store.as_ref()).await;
+        (s, first)
+    }
+
+    /// Wait for the answer of `message/send`. It comes after the driver ended.
+    async fn ended_run(run: tokio::task::JoinHandle<serde_json::Value>) -> serde_json::Value {
+        tokio::time::timeout(BOUND, run).await.unwrap().unwrap()
+    }
+
+    async fn get_live(server: &AgentCoreServer<()>) -> serde_json::Value {
+        post_rpc(
+            server,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tasks/get","params":{"id":"live"}}"#,
+        )
+        .await
+    }
+
+    /// Check that the log has one final frame, the last event, with `state`.
+    fn assert_one_final(events: &[serde_json::Value], state: &str) {
+        let finals = events.iter().filter(|e| e["final"] == true).count();
+        assert_eq!(finals, 1, "events: {events:?}");
+        assert_final(events, state);
+    }
+
+    #[tokio::test]
+    async fn a_panic_of_an_older_run_leaves_the_task_to_the_newer_run() {
+        let states = [
+            (crate::TaskState::Working, "working"),
+            (crate::TaskState::InputRequired, "input-required"),
+        ];
+        for (state, name) in states {
+            let agent = PanicFirstAgent::default();
+            let first_panics = agent.first_panics.clone();
+            let (s, first) = start_first_run(agent, state).await;
+            // The second run is registered when this returns.
+            let second = stream_live(&s).await;
+            first_panics.cancel();
+            let answer = ended_run(first).await;
+            assert_eq!(answer["result"]["status"]["state"], name, "{answer}");
+
+            cancel_live(&s).await;
+            let body = tokio::time::timeout(BOUND, second).await.unwrap().unwrap();
+            assert_one_final(&frame_results(&body, serde_json::json!(1)), "canceled");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_newer_run_completes_its_task_after_a_panic_of_the_older_run() {
+        let second_ends = paigasus_helikon_core::CancellationToken::new();
+        let agent = PanicFirstAgent {
+            second_ends: Some(second_ends.clone()),
+            ..PanicFirstAgent::default()
+        };
+        let first_panics = agent.first_panics.clone();
+        let (s, first) = start_first_run(agent, crate::TaskState::Working).await;
+        let second = stream_live(&s).await;
+        first_panics.cancel();
+        ended_run(first).await;
+
+        second_ends.cancel();
+        let body = tokio::time::timeout(BOUND, second).await.unwrap().unwrap();
+        assert_one_final(&frame_results(&body, serde_json::json!(1)), "completed");
+        let got = get_live(&s).await;
+        assert_eq!(got["result"]["status"]["state"], "completed", "{got}");
+        assert_eq!(got["result"]["artifacts"][0]["parts"][0]["text"], "hi");
+    }
+
+    #[tokio::test]
+    async fn a_panic_of_the_newer_run_fails_the_task_after_an_older_panic() {
+        let second_ends = paigasus_helikon_core::CancellationToken::new();
+        let agent = PanicFirstAgent {
+            second_ends: Some(second_ends.clone()),
+            second_panics: true,
+            ..PanicFirstAgent::default()
+        };
+        let first_panics = agent.first_panics.clone();
+        let (s, first) = start_first_run(agent, crate::TaskState::Working).await;
+        let second = stream_live(&s).await;
+        first_panics.cancel();
+        ended_run(first).await;
+
+        second_ends.cancel();
+        let body = tokio::time::timeout(BOUND, second).await.unwrap().unwrap();
+        assert_one_final(&frame_results(&body, serde_json::json!(1)), "failed");
+        let got = get_live(&s).await;
+        assert_eq!(got["result"]["status"]["state"], "failed", "{got}");
+    }
+
+    /// The newer run has ended, so there is no entry. An `input-required` task keeps
+    /// its state at the end of that run, and the older run must still end it.
+    #[tokio::test]
+    async fn a_panic_of_an_older_run_fails_the_task_when_the_newer_run_ended() {
+        let second_ends = paigasus_helikon_core::CancellationToken::new();
+        second_ends.cancel();
+        let agent = PanicFirstAgent {
+            second_ends: Some(second_ends),
+            ..PanicFirstAgent::default()
+        };
+        let first_panics = agent.first_panics.clone();
+        let (s, first) = start_first_run(agent, crate::TaskState::InputRequired).await;
+        let second = tokio::spawn({
+            let s = Arc::clone(&s);
+            async move {
+                let body = SEND_LIVE.replace("first", "second");
+                post_rpc(&s, &body).await
+            }
+        });
+        ended_run(second).await;
+        assert!(s.state_for_a2a().cancels.ended("live").is_none());
+
+        first_panics.cancel();
+        let answer = ended_run(first).await;
+        assert_eq!(answer["result"]["status"]["state"], "failed", "{answer}");
     }
 
     #[tokio::test(start_paused = true)]

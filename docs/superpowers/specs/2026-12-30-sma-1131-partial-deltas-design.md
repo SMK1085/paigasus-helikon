@@ -217,15 +217,21 @@ itself answers at once, as today.
 
 **A run that panics.** The driver task catches the panic. Each state of the task
 that is not terminal becomes `failed`, also `submitted` and `input-required`. A
-task that is `canceled` keeps that state. The driver then writes the final status
-frame with the state that the store holds. The guard fires the signal after that.
-The log has the task id and no panic text. The driver stores no artifact for such
-a run. If the store panics again here, the driver task ends and the guard still
-removes the entry.
+terminal state that the store already holds stays, for example `canceled` or
+`completed`, and so does a stored artifact. A run that panics before it stores its
+artifact gives the task none. The driver then writes the final status frame with
+the state that the store holds. The guard fires the signal after that. The log has
+the task id and no panic text. If the store panics again here, the driver task
+ends and the guard still removes the entry. If the store itself fails in the swap
+to `failed`, the task can stay non-terminal, and a live stream can stay open.
 
 **Two runs on one task id.** Each registration has its own identity. A guard
 removes only the entry of its own run. `cancel` and `ended` use the entry of the
-newer run. A new registration fires the `ended` signal of the older one.
+newer run. A new registration fires the `ended` signal of the older one. When the
+older run panics and the entry belongs to a newer run, the older run changes no
+state and writes no final frame. The newer run ends the task. With no entry, the
+older run ends the task, because no live run here can do it. A run that registers
+between this check and the swap can still lose the task.
 
 ### AG-UI text
 
@@ -350,8 +356,9 @@ next ARGS append (read in `dist/index.mjs`). It makes no second entry.
   a normal end of a run.
 - A2A: a message of a custom agent that streams nothing now goes out after other
   text was streamed.
-- A2A: a run that panics ends its task as `failed`, or keeps `canceled`. A live
-  stream gets the final status frame.
+- A2A: a run that panics ends a task with no terminal state as `failed`. A stored
+  terminal state and artifact stay. A live stream gets the final status frame. A
+  newer live run of the same task ends it instead.
 - A2A: with two runs on one task id, the end of the older run no longer removes the
   newer run from `tasks/cancel`.
 - AG-UI: a message id or a tool call id can start again after its end, and the

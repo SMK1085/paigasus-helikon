@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A2A sends the message of a custom agent that streams nothing, also after other text was streamed. Before, this text was lost.
 - The answer of a `GraphAgent` with one sink comes one time in AG-UI. It also comes one time in A2A when the model streams no text. Before, it came two times.
 - A live A2A stream (`message/stream` or `tasks/resubscribe`) now ends after the last status frame. Before, a client could lose the last events, after a cancel and also at a normal end of a run.
-- An A2A run that panics now ends its task as `failed`, or keeps `canceled`, and a live stream gets the final status frame. Before, such a task stayed `working` if no client cancelled it.
+- An A2A run that panics now ends its task, and a live stream gets the final status frame. A task with no terminal state becomes `failed`. A stored terminal state, for example `canceled` or `completed`, and a stored artifact stay. Before, such a task could stay `working`.
+- With two A2A runs on one task id, the end of the older run no longer removes the cancel entry of the newer run.
 
 ### Upgrade notes
 
