@@ -13,10 +13,11 @@ use futures_core::stream::BoxStream;
 use futures_util::{stream, StreamExt as _};
 
 use paigasus_helikon_core::{
-    project, Agent, AgentError, AgentEvent, AgentInput, CancellationToken, ContentPart,
-    ConversationSnapshot, Item, Model, ModelCapabilities, ModelError, ModelEvent, ModelRequest,
-    PermissionDecision, PermissionPolicy, RunContext, SequenceId, Session, SessionError,
-    SessionEvent, SessionRecorder, TokenUsage, Tool, ToolContext, ToolError, ToolOutput,
+    project, Agent, AgentError, AgentEvent, AgentInput, BranchTracker, CancellationToken,
+    ContentPart, ConversationSnapshot, Item, Model, ModelCapabilities, ModelError, ModelEvent,
+    ModelRequest, PermissionDecision, PermissionPolicy, RunContext, SequenceId, Session,
+    SessionError, SessionEvent, SessionRecorder, TokenUsage, Tool, ToolContext, ToolError,
+    ToolOutput,
 };
 use serde_json::json;
 use tokio::sync::Notify;
@@ -1205,4 +1206,25 @@ pub fn assert_no_delta_and_the_round_of_b(events: &[AgentEvent]) {
         labels(after).get(..3).unwrap_or_default(),
         ["msg:b:b head", "call:b_1", "res:b_1"]
     );
+}
+
+/// Each event with the path of its source, joined with `/`. The markers are
+/// left out.
+pub fn with_paths(events: &[AgentEvent]) -> Vec<(String, AgentEvent)> {
+    let mut tracker = BranchTracker::new();
+    let mut out = Vec::new();
+    for ev in events {
+        if !tracker.observe(ev) {
+            out.push((tracker.path().join("/"), ev.clone()));
+        }
+    }
+    out
+}
+
+/// The number of markers.
+pub fn marker_count(events: &[AgentEvent]) -> usize {
+    events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::BranchChanged { .. }))
+        .count()
 }

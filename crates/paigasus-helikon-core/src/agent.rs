@@ -444,6 +444,9 @@ pub enum AgentEvent {
     ///
     /// # Example: a custom merge that follows point 7
     ///
+    /// The example does not handle a cancel (a cut run must send no terminal
+    /// event), and it does not pass on the typed error of a branch.
+    ///
     /// ```no_run
     /// use futures_util::stream::{self, BoxStream, StreamExt};
     /// use paigasus_helikon_core::{AgentEvent, BranchTracker, TokenUsage};

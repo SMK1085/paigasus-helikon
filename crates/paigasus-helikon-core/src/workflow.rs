@@ -19,6 +19,7 @@ use futures_util::StreamExt as _;
 use tracing::Instrument as _;
 
 use crate::branch_floor::BranchFloor;
+use crate::branch_tags::BranchTags;
 use crate::ready_now::{poll_ready_now, ReadyNow};
 use crate::{
     Agent, AgentError, AgentEvent, AgentInput, CancellationToken, ContentPart, Item, RunConfig,
@@ -303,6 +304,17 @@ where
 /// events for each branch. The events of a branch that come out keep the order
 /// of that branch.
 ///
+/// **Source of an event.** Each event of a branch has a path that starts with
+/// the key of the branch. The agent yields [`AgentEvent::BranchChanged`] directly
+/// before an event whose path differs from the path of the event before it. A
+/// [`crate::BranchTracker`] folds these markers into the path of each event. A
+/// branch that is itself a `ParallelAgent` or a `GraphAgent` adds its own path
+/// elements after the key. The `AgentUpdated` of a branch has the path of that
+/// branch. The aggregate output, `RunCompleted` and `RunFailed` are from the
+/// agent itself and have the empty path. A run that a cancel cuts can end at
+/// the path of a branch. The markers make the branch keys visible to each
+/// consumer of the stream.
+///
 /// **Bookkeeping on arrival.** The agent writes `state[key]` and calls the
 /// `OnSubagentStop` hook when the branch ends, not when its events reach the
 /// consumer. For a branch that waits in the queue, this can come before its
@@ -337,11 +349,12 @@ where
 /// merges the branch events flushes the queued events of the other branches. The
 /// agent also closes each open round with synthetic results. Then it ends with
 /// no terminal event. The flush takes at most 4096 more events from the
-/// branch streams. If every branch already ended during the flush, the agent
-/// ends by the same rule as with no cancel. A branch with no terminal event
-/// then ends the agent with no terminal event. A failed branch gives the
-/// aggregate `RunFailed`. Else the agent yields the aggregate output and
-/// `RunCompleted`.
+/// branch streams. A marker of a nested agent counts only if it comes directly
+/// after another marker of the same branch. If every branch already ended
+/// during the flush, the agent ends by the same rule as with no cancel. A
+/// branch with no terminal event then ends the agent with no terminal event. A
+/// failed branch gives the aggregate `RunFailed`. Else the agent yields the
+/// aggregate output and `RunCompleted`.
 ///
 /// After a cancel, the stream holds no `TokenDelta`, `ReasoningDelta` or
 /// `ToolCallDelta`, also not for the branch that holds the floor. A finished
@@ -414,6 +427,9 @@ pub(crate) const MAX_QUIET_EVENTS: usize = 64;
 /// the bound the drain stops, as if no event were ready. The floor then
 /// closes the open rounds with synthetic results. The events that the branch
 /// streams did not give yet are not taken.
+///
+/// A nested agent can send a marker before each of its events. Such a marker
+/// does not count, so the drain takes as many other events as without markers.
 const MAX_DRAIN_EVENTS: usize = 4096;
 
 /// A future that returns `Pending` once, with a wake, and then `Ready`.
@@ -477,8 +493,9 @@ where
 }
 
 /// Give the events that `merged` has ready at once to `floor`, at most
-/// `MAX_DRAIN_EVENTS`. `on_item` does the bookkeeping before the floor takes
-/// the item; `None` is the end marker. `true` if `merged` ended.
+/// `MAX_DRAIN_EVENTS`. A marker counts only if the item before it from the same
+/// branch was also a marker. `on_item` does the bookkeeping before the floor
+/// takes the item; `None` is the end of a branch. `true` if `merged` ended.
 ///
 /// The drain polls each stream of `merged` at least once, also a stream that
 /// has no wake.
@@ -503,6 +520,10 @@ where
     // old set, so no stream gets a poll after its end.
     *merged = std::mem::take(merged).into_iter().collect();
     let mut drained = 0usize;
+    // The branches whose last item was a marker. This is for each branch,
+    // because `SelectAll` alternates its streams: the markers of two branches
+    // can come one after the other.
+    let mut after_marker = std::collections::BTreeSet::new();
     loop {
         if drained >= MAX_DRAIN_EVENTS {
             // A branch that stays ready: stop as if no event were ready.
@@ -513,9 +534,17 @@ where
             );
             return false;
         }
-        drained += 1;
         match poll_ready_now(merged) {
             ReadyNow::Item((i, item)) => {
+                let is_marker = matches!(item, Some(AgentEvent::BranchChanged { .. }));
+                let counts = if is_marker {
+                    // `false` if the branch was in the set.
+                    !after_marker.insert(i)
+                } else {
+                    after_marker.remove(&i);
+                    true
+                };
+                drained += usize::from(counts);
                 on_item(i, item.as_ref());
                 match item {
                     None => floor.end(i, out),
@@ -669,6 +698,7 @@ where
                     return;
                 }
             }
+            let mut tags = BranchTags::new(branches.iter().map(|(key, _)| key.clone()).collect());
             for (i, (_, agent)) in branches.iter().enumerate() {
                 // No branch starts after a cancel. A consumer can cancel while
                 // `AgentUpdated` is delivered, so check again before `run`.
@@ -677,6 +707,9 @@ where
                 }
                 let child = ctx.subagent_child();
                 failures.push(child.failure_handle());
+                if let Some(marker) = tags.mark(Some(i)) {
+                    yield marker;
+                }
                 yield AgentEvent::AgentUpdated { agent: agent.name().to_owned() };
                 if ctx.cancel().is_cancelled() {
                     return;
@@ -691,6 +724,9 @@ where
                         let msg = e.to_string();
                         parent_failure.set(e);
                         span.record("otel.status_code", "ERROR");
+                        if let Some(marker) = tags.mark(None) {
+                            yield marker;
+                        }
                         yield AgentEvent::RunFailed { error: msg };
                         return;
                     }
@@ -755,12 +791,23 @@ where
                     }
                 }
                 // A skipped delta gives no output, so it does not reset `quiet`.
+                // Neither does a marker with no event after it.
                 quiet += 1;
-                for (_, e) in out.drain(..) {
-                    if may_yield(ctx.cancel(), &e) {
-                        quiet = 0;
-                        yield e;
+                for (i, e) in out.drain(..) {
+                    let Some(e) = tags.take(i, e) else { continue };
+                    if !may_yield(ctx.cancel(), &e) {
+                        continue;
                     }
+                    if let Some(marker) = tags.mark(Some(i)) {
+                        yield marker;
+                        // The consumer can fire the token while it gets the
+                        // marker, and no delta comes after a cancel.
+                        if !may_yield(ctx.cancel(), &e) {
+                            continue;
+                        }
+                    }
+                    quiet = 0;
+                    yield e;
                 }
                 if cancelled {
                     break;
@@ -800,10 +847,19 @@ where
                 // stream. But a runner takes a bounded number of events.
                 // `may_yield` skips the deltas, so that they do not take the
                 // place of finished rounds.
-                for (_, e) in out.drain(..) {
-                    if may_yield(ctx.cancel(), &e) {
-                        yield e;
+                for (i, e) in out.drain(..) {
+                    let Some(e) = tags.take(i, e) else { continue };
+                    if !may_yield(ctx.cancel(), &e) {
+                        continue;
                     }
+                    if let Some(marker) = tags.mark(Some(i)) {
+                        yield marker;
+                        // The same second check as in the merge loop.
+                        if !may_yield(ctx.cancel(), &e) {
+                            continue;
+                        }
+                    }
+                    yield e;
                 }
                 // Best-effort: a runner can drop the stream while a hook waits.
                 for (b, from) in std::mem::take(&mut pending_stops) {
@@ -843,11 +899,18 @@ where
                 let msg = err.to_string();
                 parent_failure.set(err);
                 span.record("otel.status_code", "ERROR");
+                if let Some(marker) = tags.mark(None) {
+                    yield marker;
+                }
                 yield AgentEvent::RunFailed { error: msg };
                 return;
             }
 
             let json = serde_json::to_string(&completed).unwrap_or_else(|_| "{}".to_owned());
+            if let Some(marker) = tags.mark(None) {
+                yield marker;
+            }
+            // `RunCompleted` follows with the same path, so it needs no marker.
             yield AgentEvent::MessageOutput {
                 item: Item::AssistantMessage {
                     content: vec![ContentPart::Text { text: json }],
