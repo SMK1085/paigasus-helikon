@@ -354,7 +354,7 @@ impl LlmAgent<(), (), String> {
     ///
     /// # Example
     ///
-    /// ```ignore
+    /// ```no_run
     /// # use async_trait::async_trait;
     /// # use futures_core::stream::BoxStream;
     /// # use paigasus_helikon_core::{
