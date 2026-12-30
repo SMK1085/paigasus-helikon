@@ -291,8 +291,9 @@ where
 /// branch takes the floor with the first event of a model response. It keeps
 /// the floor until the last result of the tool calls of that response. The
 /// events of the other branches wait in a queue, token deltas included. They
-/// come out when the floor is free. So the live output of a branch can wait
-/// while another branch holds the floor.
+/// come out when the floor is free. But after a cancel, the deltas do not come
+/// out. So the live output of a branch can wait while another branch holds the
+/// floor.
 ///
 /// A nested `ParallelAgent` can hold the floor of the outer agent for longer.
 /// It swallows the `RunCompleted` of an inner branch that ends with text only.
@@ -327,9 +328,9 @@ where
 ///
 /// **Stream polling.** All branches run in the one task that polls the stream
 /// of the `ParallelAgent`. A host must not make the progress of a tool wait
-/// for a stream event of a sibling branch. After 64 queued events in a row
-/// with no output, the agent gives control back to the executor once. Then
-/// it checks the cancel token.
+/// for a stream event of a sibling branch. After 64 events in a row with no
+/// output, the agent gives control back to the executor once. Then it checks
+/// the cancel token.
 ///
 /// **Cancel.** A cancel during the start of the branches stops the next branch
 /// from starting. There is nothing to flush then. A cancel while the agent
@@ -341,6 +342,13 @@ where
 /// then ends the agent with no terminal event. A failed branch gives the
 /// aggregate `RunFailed`. Else the agent yields the aggregate output and
 /// `RunCompleted`.
+///
+/// After a cancel, the stream holds no `TokenDelta`, `ReasoningDelta` or
+/// `ToolCallDelta`, also not for the branch that holds the floor. A finished
+/// message holds the same text. The text of a response that did not finish is
+/// lost. `TokioRunner` takes at most 4096 events of this flush and loses the
+/// rest. A run that ends with `RunCompleted` after a cancel can also miss
+/// deltas.
 ///
 /// A cancel can skip `OnSubagentStop`. The hook that the cancel interrupts is
 /// not called again. A hook that had not started fires after the flush, if the

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- On a cancel or a timeout of a `ParallelAgent`, queued deltas no longer take the place of finished tool rounds. Before, a run with many queued deltas could lose these rounds. It could also store "tool call did not complete" for a call that did complete.
+
+### Upgrade notes
+
+- After each cancel or timeout, `ParallelAgent` yields no `TokenDelta`, `ReasoningDelta` or `ToolCallDelta`. This also applies to a small queue and to the branch that holds the floor.
+- A consumer that needs the full content must take the text from `MessageOutput` and the arguments from `ToolCallItem`. A live consumer loses the text of a response that did not finish.
+- In `paigasus-helikon-runtime-agentcore`, the artifact of a cancelled or timed-out A2A task can miss the text of waiting branches.
+- An AG-UI client of that crate can get a partial, repeated or missing message, or partial tool arguments. The stored session is correct.
+
 ## [0.9.14](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.13...paigasus-helikon-core-v0.9.14) - 2026-12-29
 
 ### Added
