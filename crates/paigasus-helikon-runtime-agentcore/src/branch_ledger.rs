@@ -67,8 +67,9 @@ pub(crate) enum Finished {
     },
     /// The answer of a workflow agent. It repeats what its branches said.
     Answer {
-        /// True if the answer is equal to a finished text. Else it is a JSON object of
-        /// finished texts.
+        /// True if the answer repeats one message, usually the last one of a branch.
+        /// Else it is a JSON object of finished texts. Two equal objects of a loop are
+        /// two answers, not a repeat.
         repeat: bool,
     },
     /// A JSON object of finished texts from an agent with no markers.
@@ -211,12 +212,21 @@ impl BranchLedger {
     /// Compare a finished message with the deltas of its path. The caller skips messages
     /// with no text.
     pub(crate) fn finish(&mut self, path: &[String], text: &str, agent: Option<&str>) -> Finished {
-        let from_below = self.paths.keys().any(|other| is_below(other, path));
+        let mut from_below = false;
+        let mut repeats_branch = false;
+        for (_, below) in self.paths.iter().filter(|(other, _)| is_below(other, path)) {
+            from_below = true;
+            repeats_branch |= below.previous.as_ref().is_some_and(|m| m.text == text);
+        }
         let state = self.paths.entry(path.to_vec()).or_default();
-        let finished = if from_below && self.finished.contains(text) {
+        let finished = if repeats_branch {
             Finished::Answer { repeat: true }
         } else if from_below && is_summary(&self.finished, text) {
+            // This comes before the finished texts, because they hold the equal answer of
+            // an earlier round of a loop.
             Finished::Answer { repeat: false }
+        } else if from_below && self.finished.contains(text) {
+            Finished::Answer { repeat: true }
         } else if let Some(finished) = state.claim(text, agent) {
             finished
         } else if !state.after_usage && is_summary(&self.finished, text) {
@@ -441,6 +451,46 @@ mod tests {
     }
 
     // One test for each rule.
+
+    /// A loop runs a parallel agent two times, and its branches say the same each time.
+    /// The second answer is equal to a finished text, but no branch said it.
+    #[test]
+    fn rule_1_equal_answers_of_a_loop_both_come_out() {
+        let answer = r#"{"a":"ok","b":"ok"}"#;
+        let mut run = Run::new();
+        for _ in 0..2 {
+            for at in ["a", "b"] {
+                run.d(at, "ok");
+                assert_eq!(run.um(at, "ok", at), Finished::Complete);
+            }
+            assert_eq!(run.m("", answer, "par"), Finished::Answer { repeat: false });
+        }
+    }
+
+    /// The answer is an earlier message of the branch, not its last one.
+    #[test]
+    fn rule_1_an_answer_can_repeat_an_earlier_message() {
+        let mut run = Run::new();
+        assert_eq!(run.um("a", "Hello", "a"), rest(0));
+        assert_eq!(run.um("a", "Bye", "a"), rest(0));
+        let answer = run.m("", "Hello", "graph");
+        assert_eq!(answer, Finished::Answer { repeat: true });
+    }
+
+    /// The sink of a graph is a parallel agent, and a loop runs the graph two times. The
+    /// graph repeats the answer of its sink.
+    #[test]
+    fn rule_1_a_graph_in_a_loop_repeats_the_answer_of_its_sink() {
+        let answer = r#"{"a":"ok"}"#;
+        let mut run = Run::new();
+        for _ in 0..2 {
+            assert_eq!(run.um("sink/a", "ok", "a"), rest(0));
+            let sink = run.m("sink", answer, "par");
+            assert_eq!(sink, Finished::Answer { repeat: false });
+            let graph = run.m("", answer, "graph");
+            assert_eq!(graph, Finished::Answer { repeat: true });
+        }
+    }
 
     #[test]
     fn rule_1_a_workflow_answer_repeats_its_branches() {

@@ -95,7 +95,8 @@
 //! occurrence, in order, and it goes on as one span. One case stays ambiguous: a
 //! dropped call of a handoff response never got its name, and the child reuses its id.
 //! The child's first name then attaches to the dropped call. A handoff child has the
-//! path of its parent, and the events have no response tag to tell them apart. If the `ToolCallItem` for `x` comes first, the held chunks belong to the
+//! path of its parent, and the events have no response tag to tell them apart. If the
+//! `ToolCallItem` for `x` comes first, the held chunks belong to the
 //! current occurrence and go to it, in order, before the item. A result for `x` or the
 //! end of the branch also gives the held chunks to the current occurrence. So in a merge
 //! with no markers, a sibling's unfinished call keeps its span and its id across a
@@ -154,6 +155,11 @@
 //!   name. The call of A has deltas and no item yet. The call of B has an item and no
 //!   deltas. The mapper can then complete the call of A with the args of B. The later
 //!   item of A becomes a new call with its own id.
+//! - A cut call whose deltas never gave its name keeps its cut args.
+//! - Core drops a call of a handoff response, and the handoff child can reuse its
+//!   provider id. After a cut, the call of the child has an item and no deltas. The item
+//!   then goes to the dropped call: it completes the args if the names are equal, and
+//!   else the client does not see the call of the child.
 //! - Args that went out and contradict the item stay as they are. The mapper writes a
 //!   debug log.
 //! - Reasoning text that a cut stopped stays cut.
@@ -1220,6 +1226,12 @@ mod tests {
     struct Checked {
         mapper: EventMapper,
         client: Client,
+        tracker: BranchTracker,
+        /// The path and the `subagentRunId` of each running branch invocation. The id is
+        /// `None` before the first frame.
+        invocations: Vec<(Vec<String>, Owner)>,
+        /// Each `subagentRunId` of the run.
+        used_tags: HashSet<String>,
     }
 
     impl Checked {
@@ -1227,6 +1239,42 @@ mod tests {
             Self {
                 mapper,
                 client: Client::default(),
+                tracker: BranchTracker::new(),
+                invocations: Vec::new(),
+                used_tags: HashSet::new(),
+            }
+        }
+
+        /// Check the source of the frames of one event that does not end the run. An
+        /// event at a path ends the invocations below it, and only they can also send
+        /// frames. A new invocation must have a new id.
+        fn check_source(&mut self, frames: &[Value]) {
+            let path = self.tracker.path();
+            let (ended, running) = std::mem::take(&mut self.invocations)
+                .into_iter()
+                .partition::<Vec<_>, _>(|(other, _)| is_below(other, path));
+            self.invocations = running;
+            let own = frames
+                .iter()
+                .map(tag)
+                .filter(|tag| tag.is_none() || ended.iter().all(|(_, known)| known != tag));
+            if path.is_empty() {
+                assert!(own.into_iter().all(|tag| tag.is_none()), "{frames:?}");
+                return;
+            }
+            let known = self.invocations.iter().position(|(other, _)| other == path);
+            let at = known.unwrap_or_else(|| {
+                self.invocations.push((path.to_vec(), None));
+                self.invocations.len() - 1
+            });
+            let expected = &mut self.invocations[at].1;
+            for tag in own {
+                if expected.is_none() {
+                    let id = tag.clone().expect("a frame of a branch has a tag");
+                    assert!(self.used_tags.insert(id), "a second use: {frames:?}");
+                    expected.clone_from(&tag);
+                }
+                assert_eq!(tag, *expected, "{frames:?}");
             }
         }
 
@@ -1238,7 +1286,18 @@ mod tests {
         }
 
         fn push(&mut self, ev: &AgentEvent) -> Vec<Value> {
+            let marker = self.tracker.observe(ev);
             let frames = self.mapper.push(ev);
+            let terminal = matches!(
+                ev,
+                AgentEvent::RunCompleted { .. }
+                    | AgentEvent::RunStopped { .. }
+                    | AgentEvent::RunFailed { .. }
+                    | AgentEvent::RunDeferred { .. }
+            );
+            if !marker && !terminal {
+                self.check_source(&frames);
+            }
             self.check(frames)
         }
 
@@ -3730,16 +3789,40 @@ mod tests {
         open: HashSet<ItemId>,
         /// The owner of each item that started.
         owners: HashMap<ItemId, Owner>,
+        /// What each `messageId` is. Only a text message can start again.
+        messages: HashMap<String, &'static str>,
         /// The name and the owner of each open step.
         steps: HashSet<(String, Owner)>,
         ended: bool,
     }
 
     impl Client {
+        /// The open items of `owner`.
+        fn open_of(&self, owner: &Owner) -> Vec<&ItemId> {
+            let open = self.open.iter();
+            open.filter(|item| self.owners[*item] == *owner).collect()
+        }
+
         fn start(&mut self, item: ItemId, owner: Owner) {
-            assert!(self.open.insert(item.clone()), "START of the open {item:?}");
+            // A reasoning message is in its span, and the two have one id.
+            let around = ("reasoning span", item.1.clone());
+            let want = match item.0 {
+                "reasoning" => vec![&around],
+                _ => Vec::new(),
+            };
+            assert_eq!(self.open_of(&owner), want, "open at the START of {item:?}");
+            self.open.insert(item.clone());
             let known = self.owners.entry(item.clone()).or_insert(owner.clone());
             assert_eq!(*known, owner, "{item:?} changed its owner");
+        }
+
+        /// A frame that takes a new `messageId`.
+        fn new_message(&mut self, id: String, kind: &'static str) {
+            let known = self.messages.insert(id.clone(), kind);
+            assert_eq!(
+                known, None,
+                "the {kind} {id} uses the id of another message"
+            );
         }
 
         /// A content or end frame.
@@ -3767,7 +3850,8 @@ mod tests {
                 "TEXT_MESSAGE_START" => {
                     let id = text("messageId");
                     self.start(message("text"), owner);
-                    if !self.state.0.iter().any(|(known, _)| *known == id) {
+                    if self.messages.get(&id) != Some(&"text") {
+                        self.new_message(id.clone(), "text");
                         self.state.0.push((id, String::new()));
                     }
                 }
@@ -3778,17 +3862,15 @@ mod tests {
                     entry.unwrap().1.push_str(&text("delta"));
                 }
                 "TEXT_MESSAGE_END" => self.end(&message("text"), &owner),
-                "REASONING_START" => self.start(message("reasoning span"), owner),
+                "REASONING_START" => {
+                    self.new_message(text("messageId"), "reasoning");
+                    self.start(message("reasoning span"), owner);
+                }
                 "REASONING_END" => self.end(&message("reasoning span"), &owner),
                 "REASONING_MESSAGE_START" => self.start(message("reasoning"), owner),
                 "REASONING_MESSAGE_CONTENT" => self.within(&message("reasoning"), &owner),
                 "REASONING_MESSAGE_END" => self.end(&message("reasoning"), &owner),
                 "TOOL_CALL_START" => {
-                    let other = self
-                        .open
-                        .iter()
-                        .find(|item| item.0 == "call" && self.owners[*item] == owner);
-                    assert_eq!(other, None, "two open calls of one owner: {f}");
                     if f.get("parentMessageId").is_some() {
                         let parent = self.owners.get(&("text", text("parentMessageId")));
                         assert_eq!(parent, Some(&owner), "the owner of the parent: {f}");
@@ -3808,6 +3890,7 @@ mod tests {
                 "TOOL_CALL_END" => self.end(&call(), &owner),
                 // The call can be from an earlier run.
                 "TOOL_CALL_RESULT" => {
+                    self.new_message(text("messageId"), "result");
                     if let Some(known) = self.owners.get(&call()) {
                         assert_eq!(*known, owner, "the owner of the result: {f}");
                     }
@@ -4697,6 +4780,40 @@ mod tests {
         );
         assert_eq!(frames[1]["delta"], answer);
         assert!(frames.iter().all(|f| tag(f).is_none()), "{frames:?}");
+    }
+
+    /// The branches say the same in each round, and each round has an answer.
+    #[test]
+    fn equal_answers_of_a_loop_both_come_out() {
+        let answer = r#"{"a":"ok","b":"ok"}"#;
+        let round = [
+            at("a"),
+            d("ok"),
+            u(),
+            m("ok", Some("a")),
+            at("b"),
+            d("ok"),
+            u(),
+            m("ok", Some("b")),
+            at(""),
+            m(answer, Some("par")),
+        ];
+        let frames = run_mapper(mapper(), &[round.clone(), round].concat());
+        assert_eq!(texts(&frames), ["ok", "ok", answer, "ok", "ok", answer]);
+    }
+
+    #[test]
+    fn a_graph_in_a_loop_adds_nothing_to_its_sink() {
+        let round = [
+            at("sink"),
+            d("ok"),
+            u(),
+            m("ok", Some("sink")),
+            at(""),
+            m("ok", Some("graph")),
+        ];
+        let frames = run_mapper(mapper(), &[round.clone(), round].concat());
+        assert_eq!(texts(&frames), ["ok", "ok"]);
     }
 
     /// The frames of a branch are the same when a sibling runs at the same time.
