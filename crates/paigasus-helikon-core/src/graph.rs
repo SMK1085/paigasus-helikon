@@ -13,13 +13,10 @@ use tracing::Instrument as _;
 
 use crate::branch_floor::BranchFloor;
 use crate::workflow::{
-    assistant_text, drain_ready, fire_stop_hooks, fire_stop_hooks_from, max_depth,
+    assistant_text, drain_ready, fire_stop_hooks, fire_stop_hooks_from, max_depth, may_yield,
     workflow_run_span, YieldOnce, MAX_QUIET_EVENTS,
 };
-use crate::{
-    Agent, AgentError, AgentEvent, AgentInput, CancellationToken, ContentPart, Item, RunContext,
-    TokenUsage,
-};
+use crate::{Agent, AgentError, AgentEvent, AgentInput, ContentPart, Item, RunContext, TokenUsage};
 
 /// Errors from [`GraphAgentBuilder::build`].
 #[derive(Debug, thiserror::Error)]
@@ -620,22 +617,6 @@ fn mark_skipped(i: usize, succs: &[Vec<usize>], skipped: &mut [bool]) {
             }
         }
     }
-}
-
-/// `false` for a delta after a cancel. Check this for each event, because the
-/// token can fire while the graph yields a large queue.
-///
-/// A runner and an outer agent take a bounded number of events after a cancel.
-/// The log does not store deltas, so they must not take the place of the
-/// finished rounds.
-fn may_yield(cancel: &CancellationToken, ev: &AgentEvent) -> bool {
-    let is_delta = matches!(
-        ev,
-        AgentEvent::TokenDelta { .. }
-            | AgentEvent::ReasoningDelta { .. }
-            | AgentEvent::ToolCallDelta { .. }
-    );
-    !(is_delta && cancel.is_cancelled())
 }
 
 /// The bookkeeping of the graph. It happens when an event arrives, before the

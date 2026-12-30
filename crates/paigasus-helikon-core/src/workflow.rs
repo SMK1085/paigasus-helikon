@@ -21,8 +21,8 @@ use tracing::Instrument as _;
 use crate::branch_floor::BranchFloor;
 use crate::ready_now::{poll_ready_now, ReadyNow};
 use crate::{
-    Agent, AgentError, AgentEvent, AgentInput, ContentPart, Item, RunConfig, RunContext,
-    TokenUsage, TracerHandle,
+    Agent, AgentError, AgentEvent, AgentInput, CancellationToken, ContentPart, Item, RunConfig,
+    RunContext, TokenUsage, TracerHandle,
 };
 
 /// Whether `input` carries resume data (resolutions or a resume plan).
@@ -520,6 +520,23 @@ where
     }
 }
 
+/// `false` for a delta after a cancel. Check this for each event, because the
+/// token can fire while an agent yields a large queue. `ParallelAgent` and
+/// `GraphAgent` use this rule.
+///
+/// A runner and an outer agent take a bounded number of events after a cancel.
+/// The log does not store deltas, so they must not take the place of the
+/// finished rounds.
+pub(crate) fn may_yield(cancel: &CancellationToken, ev: &AgentEvent) -> bool {
+    let is_delta = matches!(
+        ev,
+        AgentEvent::TokenDelta { .. }
+            | AgentEvent::ReasoningDelta { .. }
+            | AgentEvent::ToolCallDelta { .. }
+    );
+    !(is_delta && cancel.is_cancelled())
+}
+
 /// The bookkeeping of the `ParallelAgent` merge loop. It happens when an event
 /// arrives, before the floor decides when the event is yielded.
 struct MergeBook {
@@ -729,11 +746,11 @@ where
                         floor.offer(i, ev, &mut out);
                     }
                 }
-                if out.is_empty() {
-                    quiet += 1;
-                } else {
-                    quiet = 0;
-                    for (_, e) in out.drain(..) {
+                // A skipped delta gives no output, so it does not reset `quiet`.
+                quiet += 1;
+                for (_, e) in out.drain(..) {
+                    if may_yield(ctx.cancel(), &e) {
+                        quiet = 0;
                         yield e;
                     }
                 }
@@ -767,13 +784,18 @@ where
                 });
                 if !ended {
                     // Close the open rounds with synthetic results and release
-                    // the queue. The events are yielded with no wait between
-                    // them, so a runner that polls this stream first gets all
-                    // of them before it drops the stream.
+                    // the queue.
                     floor.cancel(&mut out);
                 }
+                // The events are yielded with no wait between them, so a runner
+                // that polls this stream first gets them before it drops the
+                // stream. But a runner takes a bounded number of events.
+                // `may_yield` skips the deltas, so that they do not take the
+                // place of finished rounds.
                 for (_, e) in out.drain(..) {
-                    yield e;
+                    if may_yield(ctx.cancel(), &e) {
+                        yield e;
+                    }
                 }
                 // Best-effort: a runner can drop the stream while a hook waits.
                 for (b, from) in std::mem::take(&mut pending_stops) {

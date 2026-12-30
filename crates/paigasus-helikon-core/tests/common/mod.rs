@@ -1199,10 +1199,7 @@ pub fn hanging(name: &'static str, open: &[&Arc<Notify>]) -> Script {
 /// No delta comes after `res:a_2`, and the round of `b` is complete.
 pub fn assert_no_delta_and_the_round_of_b(events: &[AgentEvent]) {
     let after = &events[label_at(events, "res:a_2") + 1..];
-    let deltas = after
-        .iter()
-        .filter(|e| matches!(e, AgentEvent::TokenDelta { .. }))
-        .count();
+    let deltas = after.iter().filter(|e| is_delta(e)).count();
     assert_eq!(deltas, 0, "no delta comes out after the cancel");
     assert_eq!(
         labels(after).get(..3).unwrap_or_default(),
