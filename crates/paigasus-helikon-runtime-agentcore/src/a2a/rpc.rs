@@ -2515,6 +2515,20 @@ mod tests {
         assert_artifacts(script(events), &expected).await;
     }
 
+    /// The empty value is not the text of another message, so nothing repeats.
+    #[tokio::test]
+    async fn an_object_with_only_empty_texts_comes_out() {
+        let object = r#"{"error":""}"#;
+        let events = vec![
+            delta("Hello"),
+            usage(),
+            message("Hello", "a"),
+            updated("b"),
+            message(object, "b"),
+        ];
+        assert_texts(events, None, &format!("Hello{object}")).await;
+    }
+
     #[tokio::test]
     async fn a_summary_with_no_deltas_comes_out_as_before() {
         let events = vec![message("Hello", "a"), message(r#"{"a":"Hello"}"#, "par")];

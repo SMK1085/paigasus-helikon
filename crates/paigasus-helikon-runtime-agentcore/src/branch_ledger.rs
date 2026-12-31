@@ -76,7 +76,8 @@ pub(crate) enum Finished {
         /// two answers, not a repeat.
         repeat: bool,
     },
-    /// A JSON object of finished texts from an agent with no markers.
+    /// A JSON object of finished texts from an agent with no markers. At least one value is
+    /// not empty.
     Summary,
 }
 
@@ -202,17 +203,22 @@ impl FinishedTexts {
             .is_some_and(|paths| paths.iter().any(|other| other.starts_with(path)))
     }
 
-    /// True when `text` is a JSON object of texts that [`Self::contains`] finds. An agent
-    /// with no text has an empty value.
-    fn is_summary(&self, path: &[String], text: &str) -> bool {
-        serde_json::from_str::<Map<String, Value>>(text).is_ok_and(|object| {
-            !object.is_empty()
-                && object.values().all(|value| {
-                    value
-                        .as_str()
-                        .is_some_and(|value| value.is_empty() || self.contains(path, value))
-                })
-        })
+    /// The number of texts that `text` repeats, if it is a JSON object of texts that
+    /// [`Self::contains`] finds. An agent with no text has an empty value, which does not
+    /// count.
+    fn repeated_values(&self, path: &[String], text: &str) -> Option<usize> {
+        let object = serde_json::from_str::<Map<String, Value>>(text).ok()?;
+        let mut repeated = 0;
+        for value in object.values() {
+            let value = value.as_str()?;
+            if !value.is_empty() {
+                if !self.contains(path, value) {
+                    return None;
+                }
+                repeated += 1;
+            }
+        }
+        (!object.is_empty()).then_some(repeated)
     }
 }
 
@@ -258,17 +264,19 @@ impl BranchLedger {
             repeats_branch |= below.previous.as_ref().is_some_and(|m| m.text == text);
         }
         let state = self.paths.entry(path.to_vec()).or_default();
+        let repeated_values = || self.finished.repeated_values(path, text);
         let finished = if repeats_branch {
             Finished::Answer { repeat: true }
-        } else if from_below && self.finished.is_summary(path, text) {
+        } else if from_below && repeated_values().is_some() {
             // This comes before the finished texts, because they hold the equal answer of
-            // an earlier round of a loop.
+            // an earlier round of a loop. The branches are sufficient evidence, so all
+            // values can be empty.
             Finished::Answer { repeat: false }
         } else if from_below && self.finished.contains(path, text) {
             Finished::Answer { repeat: true }
         } else if let Some(finished) = state.claim(text, agent) {
             finished
-        } else if !state.after_usage && self.finished.is_summary(path, text) {
+        } else if !state.after_usage && repeated_values() > Some(0) {
             Finished::Summary
         } else {
             Finished::Rest { from: 0 }
@@ -592,6 +600,30 @@ mod tests {
             run.d(other, "ok");
             assert_eq!(run.um(other, "ok", "a"), Finished::Complete);
             assert_eq!(run.m("b", r#"{"status":"ok"}"#, "b"), rest(0), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn an_object_with_only_empty_texts_is_no_summary() {
+        for text in [r#"{"error":""}"#, r#"{"a":"","b":""}"#] {
+            let mut run = Run::with(&["Hello"]);
+            assert_eq!(run.um("", "Hello", "a"), Finished::Complete);
+            run.updated("");
+            assert_eq!(run.m("", text, "b"), rest(0), "{text}");
+        }
+    }
+
+    /// The branches show that the message is an answer. A loop gives two answers.
+    #[test]
+    fn an_answer_with_only_empty_texts_is_an_answer() {
+        let mut run = Run::new();
+        for _ in 0..2 {
+            for at in ["a", "b"] {
+                run.updated(at);
+                run.u(at);
+            }
+            let answer = run.m("", r#"{"a":"","b":""}"#, "par");
+            assert_eq!(answer, Finished::Answer { repeat: false });
         }
     }
 
@@ -1566,7 +1598,13 @@ mod tests {
                     assert!(matches!(answer, Finished::Answer { .. }), "{answer:?}");
                 }
                 run.updated("");
-                assert_eq!(run.m("", &answer("", "w"), "w"), Finished::Summary);
+                // With no message in the run, the value is empty, so nothing repeats.
+                let expected = if finished.is_empty() {
+                    rest(0)
+                } else {
+                    Finished::Summary
+                };
+                assert_eq!(run.m("", &answer("", "w"), "w"), expected);
             }
         }
     }

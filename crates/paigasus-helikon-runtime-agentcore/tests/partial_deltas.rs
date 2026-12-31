@@ -26,9 +26,9 @@ use axum::{
 use futures_util::stream::{self, BoxStream, StreamExt as _};
 use paigasus_helikon_core::{
     Agent, AgentError, AgentEvent, AgentInput, CancellationToken, FinishReason, GraphAgent, Hook,
-    HookDecision, HookEvent, HookRegistry, LlmAgent, LoopAgent, Model, ModelCapabilities,
+    HookDecision, HookEvent, HookRegistry, Item, LlmAgent, LoopAgent, Model, ModelCapabilities,
     ModelError, ModelEvent, ModelRequest, ParallelAgent, RunConfig, RunContext, SequentialAgent,
-    Tool, ToolContext, ToolError, ToolOutput,
+    TokenUsage, Tool, ToolContext, ToolError, ToolOutput,
 };
 use paigasus_helikon_runtime_agentcore::AgentCoreServer;
 use serde_json::{json, Value};
@@ -1198,4 +1198,110 @@ async fn a_parallel_summary_after_empty_responses_is_in_the_first_a2a_artifact()
         ],
     )
     .await;
+}
+
+/// Runs the inner agent and drops its markers, as a custom agent can do.
+struct HideMarkers(ParallelAgent<()>);
+
+#[async_trait]
+impl Agent<()> for HideMarkers {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+    fn description(&self) -> &str {
+        self.0.description()
+    }
+    async fn run(
+        &self,
+        ctx: RunContext<()>,
+        input: AgentInput,
+    ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
+        let events = self.0.run(ctx, input).await?;
+        Ok(events
+            .filter(|event| {
+                let keep = !matches!(event, AgentEvent::BranchChanged { .. });
+                async move { keep }
+            })
+            .boxed())
+    }
+}
+
+/// A custom agent that sends one message with no text and no `ModelUsage`.
+struct EmptyMessage(&'static str);
+
+#[async_trait]
+impl Agent<()> for EmptyMessage {
+    fn name(&self) -> &str {
+        self.0
+    }
+    fn description(&self) -> &str {
+        ""
+    }
+    async fn run(
+        &self,
+        _ctx: RunContext<()>,
+        _input: AgentInput,
+    ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
+        Ok(stream::iter([
+            AgentEvent::MessageOutput {
+                item: Item::AssistantMessage {
+                    content: Vec::new(),
+                    agent: Some(self.0.to_owned()),
+                },
+            },
+            AgentEvent::RunCompleted {
+                usage: TokenUsage::default(),
+            },
+        ])
+        .boxed())
+    }
+}
+
+/// The answer of a parallel agent goes out also if no branch gave a text. It repeats
+/// nothing, so other streamed text and hidden markers do not change this.
+#[tokio::test]
+async fn a_parallel_answer_with_only_empty_texts_goes_out() {
+    const EMPTY: &str = r#"{"a":"","b":""}"#;
+    let cases = [false, true].into_iter().flat_map(|hidden| {
+        [false, true]
+            .into_iter()
+            .flat_map(move |streamed| [false, true].map(|custom| (hidden, streamed, custom)))
+    });
+    for (hidden, streamed, custom) in cases {
+        let agent = || -> Arc<dyn Agent<()>> {
+            let flow = ["a", "b"]
+                .into_iter()
+                .fold(ParallelAgent::new("flow", ""), |flow, name| {
+                    if custom {
+                        return flow.branch(name, EmptyMessage(name));
+                    }
+                    let turn = vec![finish(FinishReason::Stop)];
+                    flow.branch(name, llm_agent(name, vec![turn], Vec::new()))
+                });
+            let mut seq = SequentialAgent::new("seq", "");
+            if streamed {
+                seq = seq.then(writer());
+            }
+            Arc::new(if hidden {
+                seq.then(HideMarkers(flow))
+            } else {
+                seq.then(flow)
+            })
+        };
+        let case = format!("hidden {hidden}, streamed {streamed}, custom {custom}");
+        let own: &[&str] = if streamed { &[ANSWER, EMPTY] } else { &[EMPTY] };
+
+        let (agui_server, _) = server(agent(), RunConfig::default());
+        let client = tokio::time::timeout(LIMIT, agui(&agui_server))
+            .await
+            .unwrap();
+        assert_eq!(client.last, "RUN_FINISHED", "{case}");
+        assert_eq!(client.run().messages, own, "{case}");
+
+        // The harness shows the captured output only for a failure.
+        println!("A2A: {case}");
+        let (a2a_server, _) = server(agent(), RunConfig::default());
+        let run = tokio::time::timeout(LIMIT, a2a(&a2a_server)).await.unwrap();
+        run.check("completed", &[("agent_response", &own.concat())]);
+    }
 }

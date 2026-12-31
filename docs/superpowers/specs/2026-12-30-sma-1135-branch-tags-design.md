@@ -224,7 +224,8 @@ The first rule that applies gives the answer:
    - Not `after_usage`, and the text starts with the first present delta: `Complete`;
      the deltas stay.
 7. **JSON object with no markers.** Condition: not `after_usage`, and the text is a JSON
-   object of finished texts. Result: `Summary`.
+   object of finished texts. At least one value is not empty, because an object with only
+   empty values repeats nothing. Result: `Summary`.
 8. **Else:** `Rest` from 0; the deltas stay.
 
 The rules do not read the cut signal, so a late consumer gives the same output.
