@@ -4487,6 +4487,7 @@ dependencies = [
  "futures-core",
  "futures-util",
  "paigasus-helikon-core",
+ "prost",
  "schemars",
  "serde",
  "serde_json",

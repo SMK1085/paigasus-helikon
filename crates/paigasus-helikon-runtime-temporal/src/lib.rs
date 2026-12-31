@@ -185,8 +185,8 @@
 //!
 //! The workflow can also fail, for example when an operator terminates it. The stream then ends with
 //! one `RunFailed`, and the session gets only the user message. You can thus see events that the
-//! session does not hold. The same occurs if the wait for the result fails while the workflow still
-//! runs.
+//! session does not hold. The same occurs if the runner cannot read the outcome (see
+//! [Server Outages](#server-outages)). The workflow can then still run.
 //!
 //! In this table, "new" is a version of this crate with live events. "Old" is an earlier version.
 //!
@@ -205,8 +205,10 @@
 //! [`RunConfig::timeout`](paigasus_helikon_core::RunConfig::timeout) to limit the time of a run. A
 //! timeout around the `run_streamed` call does not limit it.
 //!
-//! The runner tries a failed cancel request again. It stops after a permanent answer of the server,
-//! for example a missing permission. It then logs a warning, and the run continues.
+//! The runner tries a failed cancel request again. It stops after a period of permanent answers of
+//! the server, for example a missing permission. This period is the limit of one outage (see
+//! [The limit](#the-limit)), but not less than 30 s. A temporary error starts this period again. At
+//! its end, the runner logs a warning, and the run continues.
 //!
 //! - Your process and its Tokio runtime must stay alive until the run ends. If they stop, the workflow
 //!   continues, but the session gets no write.
@@ -218,6 +220,117 @@
 //! At the end of the stream, the runner holds no reference to the session or to the `RunContext`.
 //!
 //! `TokioRunner` is different: a dropped stream stops its run.
+//!
+//! # Server Outages
+//!
+//! A failed wait for the result does not tell how the workflow ended. The runner thus probes the
+//! server, and waits again after a successful probe. This applies to
+//! [`Runner::run`](paigasus_helikon_core::Runner::run) and to
+//! [`Runner::run_streamed`](paigasus_helikon_core::Runner::run_streamed). An outage that is shorter
+//! than the limit does not change the result, the session or the events of the stream. But the events
+//! can arrive later, at the end of the run.
+//!
+//! ## The limit
+//!
+//! The limit of one outage is 5 minutes.
+//! [`runner::TemporalRunnerConfig::with_outage_limit`] changes it.
+//!
+//! - The limit starts at the first error.
+//! - It applies to one outage, not to the sum of all outages. A wait of 10 s or more ends an outage,
+//!   and the next error starts a new limit. If each wait fails after 10 s or more and the probes
+//!   succeed, the runner thus continues with no limit. Set your own timeout for such a case.
+//! - It does not stop a wait in progress. A shorter wait does not end the outage, so the run can
+//!   end up to 10 s after the limit.
+//! - `Duration::ZERO` turns this function off. The runner then waits one time, with the retry options
+//!   of the connection.
+//!
+//! Two errors can end the run before the limit. A result that the client cannot read ends it at once.
+//! A server that does not know the workflow ends it after 30 s of such answers.
+//!
+//! **An outer timeout can lose data.** If it drops the future of `run`, or of a buffered
+//! `run_streamed`, you lose the workflow id, the run id and the session write. The workflow can still
+//! run.
+//!
+//! ## What you get
+//!
+//! If the runner cannot read how the workflow ended, the error is
+//! [`error::RunOutcomeUnknown`]. It has the workflow id, the run id and a reason.
+//!
+//! | Call | Error |
+//! |---|---|
+//! | `run` | `RunError::Other`, which holds the type |
+//! | `run_streamed`, then `collect` | `RunError::Other`, which holds the type |
+//! | `run_streamed`, then `collect_typed` | `AgentError::Other`, which holds the type |
+//! | the events of the stream | one `RunFailed`. Its text holds the ids. The type is not available. |
+//!
+//! ```no_run
+//! use paigasus_helikon_core::{Agent, AgentInput, RunConfig, RunContext, Runner};
+//! use paigasus_helikon_runtime_temporal::error::RunOutcomeUnknown;
+//! use paigasus_helikon_runtime_temporal::runner::TemporalRunner;
+//!
+//! async fn run_once(runner: &TemporalRunner, agent: &dyn Agent<()>) {
+//!     let result = runner
+//!         .run(
+//!             agent,
+//!             RunContext::ephemeral(()),
+//!             AgentInput::from_user_text("Hello!"),
+//!             RunConfig::default(),
+//!         )
+//!         .await;
+//!     if let Err(error) = &result {
+//!         if let Some(unknown) = RunOutcomeUnknown::from_run_error(error) {
+//!             // Examine this workflow before you start a new run.
+//!             eprintln!(
+//!                 "workflow {}, run {:?}, reason {:?}",
+//!                 unknown.workflow_id(),
+//!                 unknown.run_id(),
+//!                 unknown.reason()
+//!             );
+//!         }
+//!     }
+//! }
+//! # fn main() {}
+//! ```
+//!
+//! **Do not start a new run before you examine the workflow.** The workflow can still run. A new run
+//! can thus run the tools two times.
+//!
+//! The session then holds only the user message of this run. It does not hold the live events that
+//! the stream gave. The runner does not cancel the workflow.
+//!
+//! ## Cancel and timeout
+//!
+//! A cancel and [`RunConfig::timeout`](paigasus_helikon_core::RunConfig::timeout) do not make the
+//! wait shorter.
+//!
+//! - The runner cannot know if the server got a cancel request. At the limit, the error is
+//!   `RunOutcomeUnknown`, not `Cancelled`.
+//! - `RunConfig::timeout` is a timer in the workflow. A call can thus return later than this
+//!   timeout.
+//!
+//! ## A silent server
+//!
+//! A server can keep a connection open and send no data. The runner then gets the first error late,
+//! and the limit starts only at this error. If the limit is not zero, each wait has three SDK tries.
+//! For a server that still accepts connections, the first error comes at these times:
+//!
+//! - With the default keep-alive of the client, after up to 135 s.
+//! - Without keep-alive, after up to 70 s.
+//!
+//! If the network drops all packets, the first error can come later. The later tries then also wait
+//! for the TCP connect, up to the timeout of the operating system. Thus set
+//! `ConnectionOptions::connect_timeout` on your connection. It limits this time. Without it, a probe
+//! can also wait for an old connect attempt.
+//!
+//! ## Permissions
+//!
+//! The runner reads the workflow history to wait, and it describes the workflow to probe. Its role
+//! thus needs the permission for `GetWorkflowExecutionHistory` and for `DescribeWorkflowExecution`.
+//! The server gives the two calls the same access level.
+//!
+//! - A role with no permission to read the history gets its error at the limit, not at once.
+//! - A custom authorizer can permit only the history call. Each probe then fails, and an outage ends
+//!   the run at the limit.
 //!
 //! # v0 Constraint Set
 //!
@@ -629,6 +742,8 @@ pub mod driver;
 pub mod error;
 /// The client-side wait for a run: result, cancel request and live polls.
 mod live;
+/// The wait for the result of a run, with recovery after a server outage.
+mod outage;
 /// Wire-format payload types exchanged between the Temporal workflow and its
 /// activities.
 pub mod payloads;

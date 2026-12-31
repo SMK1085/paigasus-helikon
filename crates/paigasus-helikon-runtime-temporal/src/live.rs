@@ -14,13 +14,15 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures_util::stream::{self, BoxStream, StreamExt as _};
 use paigasus_helikon_core::{
-    AgentEvent, CancellationToken, FailureSlot, RunError, Session, SessionRecorder,
+    AgentEvent, CancellationToken, FailureSlot, RunError, RunErrorSlot, Session, SessionRecorder,
 };
 use temporalio_client::errors::{WorkflowInteractionError, WorkflowQueryError};
 use temporalio_client::tonic::Code;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 use crate::error::outcome_to_run_result;
+use crate::outage::{wait_result, OutagePolicy, RunIds, WaitFailure};
 use crate::payloads::{DurableRunOutcome, LiveEventsPage};
 use crate::runner::{finalize, record_and_finalize, seal_events};
 
@@ -28,6 +30,9 @@ use crate::runner::{finalize, record_and_finalize, seal_events};
 const POLL_FLOOR: Duration = Duration::from_millis(50);
 /// The wait before the next try of a failed cancel request.
 const CANCEL_RETRY: Duration = Duration::from_secs(1);
+/// The shortest time from the first permanent cancel failure until the requests
+/// stop. A longer outage limit makes this time longer.
+const CANCEL_PERMANENT_MIN: Duration = Duration::from_secs(30);
 /// The number of handler failures in sequence that stops the polls.
 const HANDLER_FAILURE_LIMIT: u32 = 3;
 /// The error of a stream whose task stopped with no terminal event.
@@ -92,7 +97,8 @@ pub(crate) fn classify(err: &WorkflowQueryError) -> QueryFailure {
 /// Why a cancel request failed, by what the wait loop does next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CancelFailure {
-    /// A later request cannot succeed.
+    /// The server refused the request. A server that starts, or a proxy without
+    /// a backend, can do this for some time.
     Permanent(String),
     /// A later request can succeed.
     Transient(String),
@@ -121,7 +127,14 @@ pub(crate) fn classify_cancel(err: &WorkflowInteractionError) -> CancelFailure {
 #[async_trait]
 pub(crate) trait WorkflowRun: Send + Sync {
     /// Wait for the outcome of the run.
-    async fn result(&self) -> Result<DurableRunOutcome, RunError>;
+    ///
+    /// With `sdk_retries`, the SDK uses the retry options of the connection.
+    /// Without it, the SDK makes only a few tries.
+    async fn result(&self, sdk_retries: bool) -> Result<DurableRunOutcome, WaitFailure>;
+    /// Ask the server one time for the state of the run.
+    async fn probe(&self) -> Result<(), WaitFailure>;
+    /// The ids of the run.
+    fn ids(&self) -> RunIds;
     /// Request the cancellation of the run.
     /// Each try of one run has the same `request_id`.
     async fn cancel(&self, request_id: &str) -> Result<(), CancelFailure>;
@@ -139,20 +152,22 @@ pub(crate) struct LiveTail {
 
 /// Wait for the result of `run`.
 ///
-/// A fired `cancel` token sends a cancel request. The loop tries a failed
-/// request again, but not after a permanent failure ([`classify_cancel`]). The
-/// wait and the polls continue until the result arrives.
+/// A fired `cancel` token sends a cancel request ([`send_cancel`]). The wait
+/// and the polls continue until the result arrives, or until an outage reaches
+/// its limit ([`wait_result`]). The request and the polls keep their state
+/// during an outage.
 /// The result has priority, and a pending request or query is then dropped.
 pub(crate) async fn await_run<R: WorkflowRun + ?Sized>(
     run: &R,
     cancel: &CancellationToken,
+    outage: OutagePolicy,
     live: Option<&mut LiveTail>,
 ) -> Result<DurableRunOutcome, RunError> {
     // The two side futures never complete. Thus `select!` polls them in place
     // and does not start a request or a query again.
     let request_cancel = async {
         cancel.cancelled().await;
-        send_cancel(run).await;
+        send_cancel(run, outage.limit).await;
         std::future::pending::<Infallible>().await
     };
     let polls = async {
@@ -164,7 +179,7 @@ pub(crate) async fn await_run<R: WorkflowRun + ?Sized>(
 
     tokio::select! {
         biased;
-        result = run.result() => result,
+        result = wait_result(run, outage) => result,
         never = request_cancel => match never {},
         never = polls => match never {},
     }
@@ -172,38 +187,49 @@ pub(crate) async fn await_run<R: WorkflowRun + ?Sized>(
 
 /// Send the cancel request of one run.
 ///
-/// The function returns after a request that succeeds, or after a permanent
-/// failure.
-async fn send_cancel<R: WorkflowRun + ?Sized>(run: &R) {
+/// The function returns after a request that succeeds, or after a period of
+/// permanent failures in sequence. This period is `outage_limit`, but not less
+/// than [`CANCEL_PERMANENT_MIN`]. The wait for the result continues for the full
+/// limit, and a lost request would let a cancelled run complete.
+async fn send_cancel<R: WorkflowRun + ?Sized>(run: &R, outage_limit: Duration) {
+    let permanent_limit = outage_limit.max(CANCEL_PERMANENT_MIN);
     // All tries have one id, so the server can see that they are one request.
     let request_id = uuid::Uuid::new_v4().to_string();
     let mut warned = false;
+    let mut permanent_since = None;
     while let Err(failure) = run.cancel(&request_id).await {
-        match failure {
+        let error = match failure {
             CancelFailure::Permanent(error) => {
-                tracing::warn!(
-                    target: "paigasus::runtime_temporal::live",
-                    %error,
-                    "the cancel request failed; no more cancel requests are sent"
-                );
-                return;
-            }
-            // One warning is sufficient. A server outage can fail many tries.
-            CancelFailure::Transient(error) if warned => {
-                tracing::debug!(
-                    target: "paigasus::runtime_temporal::live",
-                    %error,
-                    "the cancel request failed again"
-                );
+                let since: Instant = *permanent_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= permanent_limit {
+                    tracing::warn!(
+                        target: "paigasus::runtime_temporal::live",
+                        %error,
+                        "the cancel request failed; no more cancel requests are sent"
+                    );
+                    return;
+                }
+                error
             }
             CancelFailure::Transient(error) => {
-                warned = true;
-                tracing::warn!(
-                    target: "paigasus::runtime_temporal::live",
-                    %error,
-                    "the cancel request failed; it is tried again"
-                );
+                permanent_since = None;
+                error
             }
+        };
+        // One warning is sufficient. A server outage can fail many tries.
+        if warned {
+            tracing::debug!(
+                target: "paigasus::runtime_temporal::live",
+                %error,
+                "the cancel request failed again"
+            );
+        } else {
+            warned = true;
+            tracing::warn!(
+                target: "paigasus::runtime_temporal::live",
+                %error,
+                "the cancel request failed; it is tried again"
+            );
         }
         tokio::time::sleep(CANCEL_RETRY).await;
     }
@@ -293,6 +319,8 @@ pub(crate) struct StreamedRun<C> {
     pub(crate) recorder: Arc<Mutex<SessionRecorder>>,
     pub(crate) cancel: CancellationToken,
     pub(crate) failure: FailureSlot,
+    pub(crate) run_error: RunErrorSlot,
+    pub(crate) outage: OutagePolicy,
     pub(crate) tail: LiveTail,
 }
 
@@ -329,13 +357,15 @@ where
         recorder,
         cancel,
         failure,
+        run_error,
+        outage,
         mut tail,
     } = run;
 
     // The start does not race the cancel token. `await_run` sends the cancel
     // request for a token that fired during the start.
     let outcome = match start.await {
-        Ok(run) => await_run(&run, &cancel, Some(&mut tail)).await,
+        Ok(run) => await_run(&run, &cancel, outage, Some(&mut tail)).await,
         Err(error) => Err(error),
     };
 
@@ -359,7 +389,7 @@ where
         }
     };
 
-    seal_events(&mut rest, result, &failure);
+    seal_events(&mut rest, result, &failure, &run_error);
     for event in rest {
         // The consumer can be gone. That is not an error.
         if tail.tx.send(event).is_err() {
@@ -430,10 +460,10 @@ mod tests {
     };
     use temporalio_client::tonic::Status;
     use temporalio_common::data_converters::PayloadConversionError;
-    use tokio::time::{sleep, Instant};
+    use tokio::time::{sleep, sleep_until};
 
     use super::*;
-    use crate::error::ErrorKindPayload;
+    use crate::error::{ErrorKindPayload, OutcomeUnknownReason, RunOutcomeUnknown};
     use crate::payloads::{FinalOutputPayload, RunStatusPayload};
 
     #[derive(Clone)]
@@ -461,7 +491,11 @@ mod tests {
         /// The time and the offset of each query.
         queries: Mutex<Vec<(u128, u64)>>,
         /// The result of the run. Without it, the run is cancelled with no events.
-        outcome: Mutex<Option<Result<DurableRunOutcome, RunError>>>,
+        outcome: Mutex<Option<Result<DurableRunOutcome, WaitFailure>>>,
+        /// The time of a transient failure of the first wait.
+        outage_at: Mutex<Option<Duration>>,
+        /// The number of probes that fail. Each later probe succeeds.
+        failed_probes: Mutex<usize>,
     }
 
     impl Fake {
@@ -478,10 +512,19 @@ mod tests {
                 fallback: Reply::Page(Vec::new(), false),
                 queries: Mutex::default(),
                 outcome: Mutex::default(),
+                outage_at: Mutex::default(),
+                failed_probes: Mutex::default(),
             }
         }
 
-        fn outcome(self, outcome: Result<DurableRunOutcome, RunError>) -> Self {
+        /// The first wait fails at `at_ms`, and then the first `failed_probes` probes.
+        fn outage(self, at_ms: u64, failed_probes: usize) -> Self {
+            *self.outage_at.lock().unwrap() = Some(Duration::from_millis(at_ms));
+            *self.failed_probes.lock().unwrap() = failed_probes;
+            self
+        }
+
+        fn outcome(self, outcome: Result<DurableRunOutcome, WaitFailure>) -> Self {
             *self.outcome.lock().unwrap() = Some(outcome);
             self
         }
@@ -515,12 +558,33 @@ mod tests {
 
     #[async_trait]
     impl WorkflowRun for Fake {
-        async fn result(&self) -> Result<DurableRunOutcome, RunError> {
+        async fn result(&self, _sdk_retries: bool) -> Result<DurableRunOutcome, WaitFailure> {
+            let outage_at = self.outage_at.lock().unwrap().take();
+            if let Some(at) = outage_at {
+                sleep_until(self.start + at).await;
+                return Err(unavailable());
+            }
             if !self.result_after.is_zero() {
-                sleep(self.result_after).await;
+                sleep_until(self.start + self.result_after).await;
             }
             let scripted = self.outcome.lock().unwrap().take();
             scripted.unwrap_or_else(|| outcome(RunStatusPayload::Cancelled, Vec::new()))
+        }
+
+        async fn probe(&self) -> Result<(), WaitFailure> {
+            let mut left = self.failed_probes.lock().unwrap();
+            if *left == 0 {
+                return Ok(());
+            }
+            *left -= 1;
+            Err(unavailable())
+        }
+
+        fn ids(&self) -> RunIds {
+            RunIds {
+                workflow_id: "w".to_owned(),
+                run_id: Some("r".to_owned()),
+            }
         }
 
         async fn cancel(&self, request_id: &str) -> Result<(), CancelFailure> {
@@ -560,8 +624,16 @@ mod tests {
     /// `drive` takes the run by value, and a test reads the fake after it.
     #[async_trait]
     impl WorkflowRun for &Fake {
-        async fn result(&self) -> Result<DurableRunOutcome, RunError> {
-            (**self).result().await
+        async fn result(&self, sdk_retries: bool) -> Result<DurableRunOutcome, WaitFailure> {
+            (**self).result(sdk_retries).await
+        }
+
+        async fn probe(&self) -> Result<(), WaitFailure> {
+            (**self).probe().await
+        }
+
+        fn ids(&self) -> RunIds {
+            (**self).ids()
         }
 
         async fn cancel(&self, request_id: &str) -> Result<(), CancelFailure> {
@@ -576,12 +648,24 @@ mod tests {
     fn outcome(
         status: RunStatusPayload,
         events: Vec<AgentEvent>,
-    ) -> Result<DurableRunOutcome, RunError> {
+    ) -> Result<DurableRunOutcome, WaitFailure> {
         Ok(DurableRunOutcome {
             status,
             events,
             usage: TokenUsage::default(),
         })
+    }
+
+    fn unavailable() -> WaitFailure {
+        WaitFailure::Transient("unavailable".to_owned())
+    }
+
+    /// A policy with no random factor.
+    fn policy(limit_secs: u64) -> OutagePolicy {
+        OutagePolicy {
+            limit: Duration::from_secs(limit_secs),
+            pause_factor: 1.0,
+        }
     }
 
     fn event(turn: u32) -> AgentEvent {
@@ -615,7 +699,18 @@ mod tests {
     }
 
     async fn wait_with(run: &Fake, cancel: &CancellationToken, live: Option<&mut LiveTail>) {
-        let outcome = await_run(run, cancel, live).await.expect("the run is Ok");
+        wait_with_policy(run, cancel, policy(300), live).await;
+    }
+
+    async fn wait_with_policy(
+        run: &Fake,
+        cancel: &CancellationToken,
+        outage: OutagePolicy,
+        live: Option<&mut LiveTail>,
+    ) {
+        let outcome = await_run(run, cancel, outage, live)
+            .await
+            .expect("the run is Ok");
         assert!(matches!(outcome.status, RunStatusPayload::Cancelled));
     }
 
@@ -838,16 +933,111 @@ mod tests {
         assert_eq!(ids, vec![ids[0].clone(); 3], "one request id for all tries");
     }
 
+    fn denied() -> Result<(), CancelFailure> {
+        Err(CancelFailure::Permanent("denied".to_owned()))
+    }
+
+    fn seconds(range: impl Iterator<Item = u128>) -> Vec<u128> {
+        range.map(|second| second * 1000).collect()
+    }
+
+    /// The times of the cancel requests of a run of 60 s that refuses each one.
+    async fn refused_cancel_times(outage: OutagePolicy) -> Vec<u128> {
+        let run = Fake::new(60_000);
+        let replies = std::iter::repeat_with(denied).take(100);
+        run.cancel_replies.lock().unwrap().extend(replies);
+        wait_with_policy(&run, &fired(), outage, None).await;
+        assert_eq!(run.elapsed(), 60_000, "the wait continues to the result");
+        run.cancel_times()
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn a_permanent_cancel_failure_is_not_tried_again() {
-        let run = Fake::new(10_000);
-        run.cancel_replies
-            .lock()
-            .unwrap()
-            .push_back(Err(CancelFailure::Permanent("denied".to_owned())));
+    async fn permanent_cancel_failures_stop_after_thirty_seconds() {
+        for limit in [0, 10, 30] {
+            let times = refused_cancel_times(policy(limit)).await;
+            assert_eq!(times, seconds(0..=30), "limit {limit} s");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn permanent_cancel_failures_stop_after_a_longer_outage_limit() {
+        let times = refused_cancel_times(policy(45)).await;
+        assert_eq!(times, seconds(0..=45));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_largest_limit_never_stops_the_cancel_requests() {
+        let outage = OutagePolicy {
+            limit: Duration::MAX,
+            pause_factor: 1.0,
+        };
+        // The result arrives at 60 s and wins over the request at that time.
+        assert_eq!(refused_cancel_times(outage).await, seconds(0..=59));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_transient_failure_clears_the_permanent_time() {
+        let run = Fake::new(60_000);
+        let denials = || std::iter::repeat_with(denied).take(20);
+        let unavailable = Err(CancelFailure::Transient("unavailable".to_owned()));
+        let replies = denials().chain([unavailable]).chain(denials());
+        run.cancel_replies.lock().unwrap().extend(replies);
+        wait_with_policy(&run, &fired(), policy(30), None).await;
+        // The request at 41 s succeeds.
+        assert_eq!(run.cancel_times(), seconds(0..=41));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancel_before_an_outage_is_sent_one_time() {
+        let run = Fake::new(10_000).outage(400, 3);
         wait_with(&run, &fired(), None).await;
         assert_eq!(run.cancel_times(), [0]);
-        assert_eq!(run.elapsed(), 10_000, "the wait continues to the result");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancel_during_an_outage_is_tried_again() {
+        // The outage is from 400 ms to 7400 ms.
+        let run = Fake::new(10_000).outage(400, 3);
+        run.cancel_replies.lock().unwrap().extend([
+            denied(),
+            Err(CancelFailure::Transient("unavailable".to_owned())),
+        ]);
+        let cancel = CancellationToken::new();
+        tokio::join!(wait_with(&run, &cancel, None), async {
+            sleep(Duration::from_secs(1)).await;
+            cancel.cancel();
+        });
+        assert_eq!(run.cancel_times(), [1000, 2000, 3000]);
+        let ids = run.cancel_ids.lock().unwrap().clone();
+        assert_eq!(ids, vec![ids[0].clone(); 3], "one request id for all tries");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancel_refused_for_forty_seconds_of_an_outage_arrives() {
+        // The outage is from 400 ms to 45,400 ms.
+        let run = Fake::new(50_000).outage(400, 7);
+        let replies = std::iter::repeat_with(denied).take(40);
+        run.cancel_replies.lock().unwrap().extend(replies);
+        let cancel = CancellationToken::new();
+        tokio::join!(wait_with(&run, &cancel, None), async {
+            sleep(Duration::from_secs(1)).await;
+            cancel.cancel();
+        });
+        // The request at 41 s succeeds.
+        assert_eq!(run.cancel_times(), seconds(1..=41));
+        assert_eq!(run.elapsed(), 50_000);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_query_in_progress_survives_an_outage() {
+        let slow = Reply::Slow(Duration::from_secs(3), vec![event(1)]);
+        // The query is from 250 ms to 3250 ms, the outage from 400 ms to 1400 ms.
+        let run = Fake::new(4500).outage(400, 1).replies([slow]);
+        let (mut tail, mut rx) = tail();
+        wait(&run, Some(&mut tail)).await;
+        assert_eq!(turn_of(&rx.try_recv().expect("the page arrives")), 1);
+        assert_eq!(run.query_times(), [250, 3500, 4000]);
+        assert_eq!(run.offsets(), [0, 1, 1]);
     }
 
     #[test]
@@ -1024,6 +1214,8 @@ mod tests {
             recorder: Arc::new(Mutex::new(recorder)),
             cancel: CancellationToken::new(),
             failure: FailureSlot::new(),
+            run_error: RunErrorSlot::new(),
+            outage: policy(300),
             tail,
         };
         (run, rx)
@@ -1041,9 +1233,18 @@ mod tests {
     }
 
     async fn collected(fake: &Fake) -> (Result<RunResult, RunError>, Vec<String>) {
+        collected_with(fake, policy(300)).await
+    }
+
+    async fn collected_with(
+        fake: &Fake,
+        outage: OutagePolicy,
+    ) -> (Result<RunResult, RunError>, Vec<String>) {
         let session = Arc::new(MemorySession::new());
-        let (run, rx) = streamed(session.clone());
-        let streaming = RunResultStreaming::with_failure(guarded_stream(rx), run.failure.clone());
+        let (mut run, rx) = streamed(session.clone());
+        run.outage = outage;
+        let streaming = RunResultStreaming::with_failure(guarded_stream(rx), run.failure.clone())
+            .with_run_error(run.run_error.clone());
         let (_, result) = tokio::join!(drive(async { Ok(fake) }, run), streaming.collect());
         (result, session_log(session.as_ref()).await)
     }
@@ -1225,10 +1426,14 @@ mod tests {
         RunError::Other(anyhow::anyhow!(INFRA))
     }
 
+    fn ended() -> WaitFailure {
+        WaitFailure::Ended(INFRA.to_owned())
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_result_error_gives_one_run_failed() {
         let replies = [polled(&[tool_call("c1")])];
-        let fake = Fake::new(400).replies(replies).outcome(Err(infra()));
+        let fake = Fake::new(400).replies(replies).outcome(Err(ended()));
         let (events, session) = delivered(&fake).await;
         assert_eq!(
             json(&events),
@@ -1241,9 +1446,66 @@ mod tests {
         );
         assert_eq!(session, ["user"]);
 
-        let fake = Fake::new(400).outcome(Err(infra()));
+        let fake = Fake::new(400).outcome(Err(ended()));
         let (result, _) = collected(&fake).await;
         assert!(matches!(result, Err(RunError::Other(e)) if e.to_string() == INFRA));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_outage_does_not_change_the_stream_or_the_session() {
+        let log = full_log();
+        let fake = Fake::new(2000)
+            .outage(400, 1)
+            .replies([polled(&log[..2]), polled(&log[2..4])])
+            .outcome(outcome(completed(), log.clone()));
+        let (events, session) = delivered(&fake).await;
+        assert_eq!(json(&events), json(&log));
+        assert_eq!(session, FULL_SESSION);
+    }
+
+    /// Fail a test of an endless outage if the outage limit does not end the run.
+    async fn ends_at_the_limit<T>(future: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(60), future)
+            .await
+            .expect("the outage limit does not end the run")
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unknown_outcome_collects_the_typed_error() {
+        let fake = Fake::new(10_000).outage(400, usize::MAX);
+        let (result, session) = ends_at_the_limit(collected_with(&fake, policy(2))).await;
+        let error = result.expect_err("the outcome is unknown");
+        let unknown = RunOutcomeUnknown::from_run_error(&error).expect("the typed error");
+        assert_eq!(unknown.reason(), OutcomeUnknownReason::LimitReached);
+        assert_eq!(fake.elapsed(), 2400);
+        assert_eq!(session, ["user"]);
+
+        let fake = Fake::new(10_000).outage(400, usize::MAX);
+        let (mut run, rx) = streamed(Arc::new(MemorySession::new()));
+        run.outage = policy(2);
+        ends_at_the_limit(drive(async { Ok(&fake) }, run)).await;
+        let events = guarded_stream(rx).collect::<Vec<_>>().await;
+        assert_eq!(
+            json(&events),
+            json(&[AgentEvent::RunFailed {
+                error: error.to_string()
+            }])
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_dropped_in_an_outage_still_writes_the_session() {
+        // The outage is from 400 ms to 3400 ms.
+        let fake = Fake::new(5000)
+            .outage(400, 2)
+            .outcome(outcome(completed(), full_log()));
+        let session = Arc::new(MemorySession::new());
+        let (run, rx) = streamed(session.clone());
+        tokio::join!(drive(async { Ok(&fake) }, run), async move {
+            sleep(Duration::from_secs(1)).await;
+            drop(guarded_stream(rx));
+        });
+        assert_eq!(session_log(session.as_ref()).await, FULL_SESSION);
     }
 
     #[tokio::test]
@@ -1365,7 +1627,7 @@ mod tests {
     /// be released before the stream ends: first the session, then the context.
     async fn assert_released_before_the_end(
         start_fails: bool,
-        result: Result<DurableRunOutcome, RunError>,
+        result: Result<DurableRunOutcome, WaitFailure>,
         append_panics: bool,
     ) -> Vec<AgentEvent> {
         let fake = Fake::new(100).outcome(result);
@@ -1388,6 +1650,8 @@ mod tests {
             recorder: Arc::new(Mutex::new(SessionRecorder::new("a"))),
             cancel: CancellationToken::new(),
             failure: FailureSlot::new(),
+            run_error: RunErrorSlot::new(),
+            outage: policy(300),
             tail,
         };
         let start = async {
@@ -1428,7 +1692,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_failed_wait_releases_before_the_end() {
-        assert_released_before_the_end(false, Err(infra()), false).await;
+        assert_released_before_the_end(false, Err(ended()), false).await;
     }
 
     #[tokio::test(start_paused = true)]

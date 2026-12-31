@@ -1,7 +1,9 @@
 //! Error types for the Temporal-backed durable runtime.
 
+use paigasus_helikon_core::{AgentError, RunError};
 use serde::{Deserialize, Serialize};
 
+use crate::outage::RunIds;
 use crate::payloads::{DurableRunOutcome, RunStatusPayload};
 
 /// Map a total [`DurableRunOutcome`] onto the [`crate::error`]-external
@@ -157,11 +159,90 @@ impl ErrorKindPayload {
     }
 }
 
+/// Why the runner does not know the outcome of a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OutcomeUnknownReason {
+    /// The server did not answer correctly until the limit of the outage. With
+    /// a limit of zero, the single wait failed.
+    LimitReached,
+    /// The server does not know the workflow.
+    NotFound,
+    /// The client cannot read the reply of the server.
+    Unreadable,
+}
+
+/// The runner did not read how the workflow ended.
+///
+/// The workflow can still run, and its tools can have run. Examine the workflow
+/// with the ids of this error before you start a new run.
+///
+/// The runner returns this type inside [`RunError::Other`]. Use
+/// [`Self::from_run_error`] or [`Self::from_agent_error`] to find it.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "the outcome of the temporal run is unknown; workflow {workflow_id}{}: {last_error}",
+    .run_id.as_ref().map(|id| format!(", run {id}")).unwrap_or_default()
+)]
+#[non_exhaustive]
+pub struct RunOutcomeUnknown {
+    workflow_id: String,
+    run_id: Option<String>,
+    reason: OutcomeUnknownReason,
+    last_error: String,
+}
+
+impl RunOutcomeUnknown {
+    pub(crate) fn new(ids: RunIds, reason: OutcomeUnknownReason, last_error: String) -> Self {
+        Self {
+            workflow_id: ids.workflow_id,
+            run_id: ids.run_id,
+            reason,
+            last_error,
+        }
+    }
+
+    /// The id of the workflow.
+    pub fn workflow_id(&self) -> &str {
+        &self.workflow_id
+    }
+
+    /// The id of the workflow run, if the client knows it.
+    pub fn run_id(&self) -> Option<&str> {
+        self.run_id.as_deref()
+    }
+
+    /// Why the outcome is unknown.
+    pub fn reason(&self) -> OutcomeUnknownReason {
+        self.reason
+    }
+
+    /// Find this type in the error of `run` or `collect`.
+    ///
+    /// This function also looks inside [`RunError::Agent`]. The `?` operator
+    /// gives this form for an error of `collect_typed`.
+    pub fn from_run_error(err: &RunError) -> Option<&Self> {
+        match err {
+            RunError::Other(err) => err.downcast_ref(),
+            RunError::Agent(err) => Self::from_agent_error(err),
+            _ => None,
+        }
+    }
+
+    /// Find this type in the error of `collect_typed`.
+    pub fn from_agent_error(err: &AgentError) -> Option<&Self> {
+        match err {
+            AgentError::Other(err) => err.downcast_ref(),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod outcome_mapping_tests {
     use super::*;
     use crate::payloads::{DurableRunOutcome, FinalOutputPayload};
-    use paigasus_helikon_core::{AgentError, ContentPart, RunError, TokenUsage};
+    use paigasus_helikon_core::{ContentPart, TokenUsage};
 
     fn usage(input_tokens: u64, output_tokens: u64) -> TokenUsage {
         // `TokenUsage` is `#[non_exhaustive]`: build via `Default`, assign
@@ -345,6 +426,64 @@ mod tests {
         match deserialized {
             ErrorKindPayload::MaxTurnsExceeded(n) => assert_eq!(n, 42),
             _ => panic!("Deserialized to wrong variant"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod outcome_unknown_tests {
+    use super::*;
+
+    fn unknown(run_id: Option<&str>) -> RunOutcomeUnknown {
+        let ids = RunIds {
+            workflow_id: "w".to_owned(),
+            run_id: run_id.map(str::to_owned),
+        };
+        RunOutcomeUnknown::new(ids, OutcomeUnknownReason::LimitReached, "boom".to_owned())
+    }
+
+    fn unknown_agent_error() -> AgentError {
+        AgentError::Other(anyhow::Error::new(unknown(Some("r"))))
+    }
+
+    #[test]
+    fn the_text_holds_the_ids_and_the_last_error() {
+        assert_eq!(
+            unknown(Some("r")).to_string(),
+            "the outcome of the temporal run is unknown; workflow w, run r: boom"
+        );
+        assert_eq!(
+            unknown(None).to_string(),
+            "the outcome of the temporal run is unknown; workflow w: boom"
+        );
+    }
+
+    #[test]
+    fn the_helpers_find_the_type() {
+        let other = RunError::Other(anyhow::Error::new(unknown(Some("r"))));
+        for error in [other, RunError::Agent(unknown_agent_error())] {
+            let found = RunOutcomeUnknown::from_run_error(&error).expect("the typed error");
+            assert_eq!(found.workflow_id(), "w");
+            assert_eq!(found.run_id(), Some("r"));
+            assert_eq!(found.reason(), OutcomeUnknownReason::LimitReached);
+        }
+        assert!(RunOutcomeUnknown::from_agent_error(&unknown_agent_error()).is_some());
+    }
+
+    #[test]
+    fn the_helpers_ignore_other_errors() {
+        for error in [
+            RunError::Cancelled,
+            RunError::Other(anyhow::anyhow!("boom")),
+            RunError::Agent(AgentError::Other(anyhow::anyhow!("boom"))),
+        ] {
+            assert!(RunOutcomeUnknown::from_run_error(&error).is_none());
+        }
+        for error in [
+            AgentError::MaxTurnsExceeded(3),
+            AgentError::Other(anyhow::anyhow!("boom")),
+        ] {
+            assert!(RunOutcomeUnknown::from_agent_error(&error).is_none());
         }
     }
 }

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `ParallelAgent` and `GraphAgent` now send the event `AgentEvent::BranchChanged { path }`. It names the branch or the node that sends the events after it. The new type `BranchTracker` gives the path of each event. A run without these two agents has no such event.
+- `RunErrorSlot` and `RunResultStreaming::with_run_error`. A runner records a typed `RunError` in the slot, and `collect` returns it. `collect_typed` returns it as an `AgentError`.
 
 ### Fixed
 
