@@ -1463,10 +1463,17 @@ mod tests {
         assert_eq!(session, FULL_SESSION);
     }
 
+    /// Fail a test of an endless outage if the outage limit does not end the run.
+    async fn ends_at_the_limit<T>(future: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(60), future)
+            .await
+            .expect("the outage limit does not end the run")
+    }
+
     #[tokio::test(start_paused = true)]
     async fn an_unknown_outcome_collects_the_typed_error() {
         let fake = Fake::new(10_000).outage(400, usize::MAX);
-        let (result, session) = collected_with(&fake, policy(2)).await;
+        let (result, session) = ends_at_the_limit(collected_with(&fake, policy(2))).await;
         let error = result.expect_err("the outcome is unknown");
         let unknown = RunOutcomeUnknown::from_run_error(&error).expect("the typed error");
         assert_eq!(unknown.reason(), OutcomeUnknownReason::LimitReached);
@@ -1476,7 +1483,7 @@ mod tests {
         let fake = Fake::new(10_000).outage(400, usize::MAX);
         let (mut run, rx) = streamed(Arc::new(MemorySession::new()));
         run.outage = policy(2);
-        drive(async { Ok(&fake) }, run).await;
+        ends_at_the_limit(drive(async { Ok(&fake) }, run)).await;
         let events = guarded_stream(rx).collect::<Vec<_>>().await;
         assert_eq!(
             json(&events),
