@@ -283,7 +283,9 @@ pub(super) fn apply_child_limits(rlimits: &RlimitsWire, max_processes: u64, max_
     }
 }
 
-/// End the command child. This allocates nothing, because a limit can stop every allocation.
+/// End the command child. This needs no allocation, because a limit can stop every allocation.
+/// glibc `strerror_r` can try a small `malloc` for its message catalog, and it continues when that
+/// fails.
 pub(super) fn cannot_start(what: &str, error: &io::Error) -> ! {
     let code = error.raw_os_error().unwrap_or(0);
     // The `Display` of `io::Error` allocates.
@@ -428,6 +430,9 @@ mod tests {
     const CHILD: &str = "HELIKON_TEST_CHILD_LIMITS";
 
     /// Run the test `name` again in its own process, with the variable [`CHILD`].
+    ///
+    /// The child has the main thread of libtest too. A child branch that removes a resource which
+    /// that thread needs must fork first, as `cannot_start_works_without_memory` does.
     fn run_again(name: &str) -> Output {
         Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "--nocapture"])
@@ -543,16 +548,38 @@ mod tests {
     #[test]
     fn cannot_start_works_without_memory() {
         if std::env::var_os(CHILD).is_some() {
-            let limits = RlimitsWire {
-                address_space_bytes: Some(1),
-                ..RlimitsWire::default()
-            };
-            apply_child_limits(&limits, 64, 64);
-            for size in (3..=20).rev().map(|shift| 1 << shift) {
-                // SAFETY: `malloc` has no preconditions. The process ends soon, so it can leak.
-                while !std::hint::black_box(unsafe { libc::malloc(size) }).is_null() {}
+            // libtest runs the test on a second thread, and its main thread allocates after it
+            // starts the test. A forked process has one thread only.
+            // SAFETY: the forked process calls only libc and the functions of the command child.
+            let pid = unsafe { libc::fork() };
+            assert!(pid >= 0, "{}", io::Error::last_os_error());
+            if pid == 0 {
+                // A blocked process ends after 30 s, and the test fails.
+                // SAFETY: `alarm` has no preconditions.
+                unsafe { libc::alarm(30) };
+                let limits = RlimitsWire {
+                    address_space_bytes: Some(1),
+                    ..RlimitsWire::default()
+                };
+                apply_child_limits(&limits, 64, 64);
+                for size in (3..=20).rev().map(|shift| 1 << shift) {
+                    // SAFETY: `malloc` has no preconditions. The process ends soon, so it can leak.
+                    while !std::hint::black_box(unsafe { libc::malloc(size) }).is_null() {}
+                }
+                // The cache of the thread has one list for each chunk size in steps of 16 bytes,
+                // and `malloc` does not split such a chunk.
+                for size in (1..=65).rev().map(|step| 16 * step) {
+                    // SAFETY: `malloc` has no preconditions. The process ends soon, so it can leak.
+                    while !std::hint::black_box(unsafe { libc::malloc(size) }).is_null() {}
+                }
+                cannot_start("execve", &io::Error::from_raw_os_error(libc::ENOENT));
             }
-            cannot_start("execve", &io::Error::from_raw_os_error(libc::ENOENT));
+            let (_, status) = super::super::wait_for(pid).unwrap();
+            if libc::WIFEXITED(status) {
+                exit(libc::WEXITSTATUS(status));
+            }
+            eprintln!("the forked process ended with the wait status {status}");
+            exit(99);
         }
         let out = run_again("cannot_start_works_without_memory");
         assert_eq!(out.status.code(), Some(CANNOT_START), "{out:?}");
