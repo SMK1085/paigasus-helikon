@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-30-sma-1125-temporal-outage-wait-design.md`
 
-> **Note:** This plan describes a first version. The spec replaces the plan in two places. The probe uses `describe`, not `fetch_history`. The cancel period is the outage limit, but not less than 30 s, not a fixed 30 s.
+> **Note:** This plan describes a first version. Where it is different from the spec, the spec is correct. Examples: the probe, the cancel period, the time to the first error, and the keep-alive of the silent-server test.
 
 ## Global Constraints
 
