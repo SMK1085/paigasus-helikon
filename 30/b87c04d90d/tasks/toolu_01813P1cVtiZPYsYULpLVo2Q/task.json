@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01813P1cVtiZPYsYULpLVo2Q",
+  "agent_id": "aa5ece8aca5f4f9fb",
+  "task_description": "Run Task 2: measure stability",
+  "token_usage": {
+    "input_tokens": 38,
+    "cache_creation_tokens": 104937,
+    "cache_read_tokens": 1777923,
+    "output_tokens": 14019,
+    "api_call_count": 19
+  },
+  "started_at": "2026-12-31T10:23:19.883808+01:00",
+  "completed_at": "2026-12-31T10:28:46.670185+01:00"
+}
