@@ -81,19 +81,21 @@ its longer pauses for `ResourceExhausted`. Three fast failures need less than 4 
 outage. The default options need more than 10 s for `ResourceExhausted` and would close it. The limit is now
 also correct if the connection has unlimited retries.
 
-**The probe.** It reads the history of the same workflow run with `fetch_history`, with all event types,
-`skip_archival` and no `wait_new_event`, and with no SDK retries. It stops after the first page. A `tokio`
-timeout of 5 s covers the full call, because the RPC timeout of the SDK does not cover the TCP connect. The
-probe uses the same RPC and the same client interceptors as `get_result`, so it needs no other permission.
-The loop does not use its content. This keeps the decoding of the result in the SDK.
+**The probe.** It calls `describe` for the same workflow run, with no SDK retries. A `tokio` timeout of 5 s
+covers the full call, because the RPC timeout of the SDK does not cover the TCP connect. The call uses the
+client interceptors, as `get_result` does. The loop does not use its content. A reply that the SDK cannot
+decode is also a success, because the server answered.
 
-The probe must not use the `CloseEvent` filter. The server (1.33.0) holds such a request for 20 s while the
-workflow runs, also without `wait_new_event`. Each probe of a running workflow would then time out, and a
-short outage would end the run at the limit. The live tests found this fault in the first version.
+`describe` is a different RPC from the one of `get_result`. The server gives both the same access level
+(read-only, namespace). A custom authorizer that permits only the history call makes each probe fail. The
+run then ends at the limit of an outage.
 
-The SDK has no option for the page size. A first page with large payloads on a slow connection can thus
-time out. A raw request with a page size of 1 would prevent this, but it would bypass the client
-interceptors, which can add credentials.
+A history request is not a good probe, for two reasons:
+
+- With the `CloseEvent` filter, the server (1.33.0) holds the request for 20 s while the workflow runs. Each
+  probe would time out. The live tests found this fault in the first version.
+- With all event types, the first page can be very large, because each model payload holds the full
+  conversation. The SDK has no option for the page size.
 
 ### Error classes
 
@@ -161,9 +163,10 @@ cancel the workflow.
 
 - A fired cancel token does not end the wait early. The runner cannot know if the server got the request.
   At the limit, the error is `RunOutcomeUnknown`, not `Cancelled`.
-- **A refused cancel request is tried again.** Today one code such as `PermissionDenied` stops the requests for
-  good. The run now continues after an outage, so a lost request would let a cancelled run complete.
-  `send_cancel` thus stops only after 30 s of permanent codes. A transient error clears this time.
+- **A refused cancel request is tried again.** Before this change, one code such as `PermissionDenied`
+  stopped the requests for good. The run now continues after an outage, so a lost request would let a
+  cancelled run complete. `send_cancel` thus stops only after a period of permanent codes. This period is
+  the outage limit, but not less than 30 s. A transient error clears this time.
 - A refused query stops the live polls, as today. The other events then arrive at the end of the run, and
   the content of the stream is the same.
 - `RunConfig::timeout` is a timer in the workflow. A call can thus return later than this timeout: by the
@@ -203,6 +206,7 @@ All logs have the target `paigasus::runtime_temporal::live`.
 - An unreadable result ends the loop at once. An ended workflow keeps the error of today. Neither probes.
 - Zero limit: no probe. Largest `Duration`: no panic during an open outage.
 - A cancel in an outage with one refused request, then a success: the run ends as cancelled.
+- Refused cancel requests for 40 s in an outage, then a success: the run ends as cancelled.
 - A cancel before an outage: one cancel request with one id. A query in progress does not start again.
 - The class of each error code.
 - The two helper functions find the type after `run`, `collect`, `collect_typed` and a buffered stream. They
@@ -217,7 +221,7 @@ without `RunFailed`, and an empty slot.
 These use `CallbackBasedGrpcService` of the SDK as the server, and `prost` as a new dev-dependency to decode
 the requests.
 
-- The probe sends the correct run id and filter, and `wait_new_event` is `false`.
+- The probe sends one `describe` request with the correct ids. A reply that the SDK cannot decode is a success.
 - A server that answers the probe and refuses each long poll with `ResourceExhausted`: the loop ends at a
   short limit. This test fails if the wait keeps the default SDK retries.
 - Limit zero: the first long poll gives `Unavailable`, the second succeeds, and the run succeeds.
@@ -254,7 +258,9 @@ tests thus do not restart the shared server, and they also run in the `temporal-
 - Upgrade notes: `run` can wait more than 5 minutes longer than before. An outer timeout that drops the
   future also loses the session write and the ids. The limit starts at the first error. A silent server
   gives this error after up to 135 s, because each of the three SDK tries can last 45 s. Without
-  keep-alive it is 70 s, because the SDK does not try again after its own timeout.
+  keep-alive it is up to 70 s, because the SDK does not try again after its own timeout. If the network drops
+  all packets, the later tries also wait for the TCP connect, up to the timeout of the operating system.
+  `connect_timeout` limits this time.
 - State there: do not start a new run after `RunOutcomeUnknown` before you examine the workflow.
 
 ## Release
