@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01PJxwJypNF1uYDQuHoqGfAM",
+  "agent_id": "a497da1aec466210e",
+  "task_description": "Reproduce SMA-1147 abort on Linux",
+  "token_usage": {
+    "input_tokens": 42,
+    "cache_creation_tokens": 175975,
+    "cache_read_tokens": 2608524,
+    "output_tokens": 22699,
+    "api_call_count": 21
+  },
+  "started_at": "2026-12-31T09:53:07.820034+01:00",
+  "completed_at": "2026-12-31T10:11:41.048308+01:00"
+}
