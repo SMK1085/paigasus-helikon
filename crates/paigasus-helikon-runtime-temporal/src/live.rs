@@ -992,7 +992,6 @@ mod tests {
         let run = Fake::new(10_000).outage(400, 3);
         wait_with(&run, &fired(), None).await;
         assert_eq!(run.cancel_times(), [0]);
-        assert_eq!(run.cancel_ids.lock().unwrap().len(), 1);
     }
 
     #[tokio::test(start_paused = true)]

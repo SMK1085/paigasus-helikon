@@ -3014,10 +3014,11 @@ async fn run_that_outlasts_the_limit_survives_a_short_outage() {
     assert_run_survives(&addr, proxy, client, Outage::Cut, limit).await;
 }
 
-/// The SDK uses a load-balanced channel for a host name, but not for an IP
-/// address or `localhost`. The final dot makes `localhost.` a host name for it.
-/// After an SDK update, confirm that `localhost.` still selects the
-/// load-balanced channel. This test passes also with the other channel.
+/// `temporalio-client` 1.0.0 uses a load-balanced channel for a host name. The
+/// `match host` in its `src/dns.rs` excludes only the exact domain `localhost`
+/// and IP addresses. The domain `localhost.`, with a final dot, is thus not
+/// excluded. After an SDK update, confirm this rule. This test passes also with
+/// the other channel.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn run_survives_an_outage_through_a_host_name() {
     let Some(addr) = gate() else {

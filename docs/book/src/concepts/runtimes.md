@@ -36,7 +36,7 @@ If the runner cannot read how the workflow ended, the error is `RunOutcomeUnknow
 
 A cancel and `RunConfig::timeout` do not make the wait shorter. An outer timeout that drops the future of `run`, or of a buffered `run_streamed`, loses the workflow id, the run id and the session write.
 
-A silent server gives the first error late. If the server still accepts connections and the limit is not zero, this error comes after up to 135 s with the default keep-alive, or after up to 70 s without keep-alive. If the network drops all packets, the first error can come later, because the runner also waits for the TCP connect timeout of the operating system. Set `ConnectionOptions::connect_timeout` on your connection to limit this time.
+A silent server gives the first error late. Set `ConnectionOptions::connect_timeout` on your connection. The crate docs, section "Server Outages", give the details.
 
 The role of the runner needs the permission for `GetWorkflowExecutionHistory` and for `DescribeWorkflowExecution`. The server gives the two calls the same access level. A role with no permission to read the workflow history gets its error at the limit, not at once. See the [crate docs](https://docs.rs/paigasus-helikon-runtime-temporal) (§ "Server Outages").
 

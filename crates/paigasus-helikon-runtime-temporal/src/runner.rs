@@ -86,6 +86,7 @@ const LIVE_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 ///
 /// It hides a short connection loss. More tries take longer than 10 s for a
 /// server that refuses each call, and the outage then has no limit.
+// The times in the crate docs, section "Server Outages", depend on this value.
 const RESULT_TRIES: usize = 3;
 
 /// The workflow handle of one started run.
