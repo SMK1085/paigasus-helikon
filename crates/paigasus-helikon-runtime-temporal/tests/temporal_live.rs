@@ -19,6 +19,7 @@
 //! fresh worker on the same queue resumes the run from durable history (the
 //! turn-0 model call is NOT re-executed) rather than restarting it.
 
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -26,6 +27,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_core::stream::BoxStream;
+use futures_util::stream::FuturesUnordered;
 use futures_util::{stream, StreamExt};
 use paigasus_helikon_core::{
     AgentEvent, AgentInput, CancellationToken, ContentPart, ConversationSnapshot, FinishReason,
@@ -33,19 +35,20 @@ use paigasus_helikon_core::{
     RunConfig, RunContext, RunError, RunResult, RunResultStreaming, Runner, SequenceId, Session,
     SessionError, SessionEvent, Tool, ToolContext, ToolError, ToolOutput,
 };
+use paigasus_helikon_runtime_temporal::error::{OutcomeUnknownReason, RunOutcomeUnknown};
 use paigasus_helikon_runtime_temporal::runner::{TemporalRunner, TemporalRunnerConfig};
 use paigasus_helikon_runtime_temporal::worker::{RetryPolicyConfig, TemporalAgentWorker};
 use temporalio_client::errors::WorkflowQueryError;
 use temporalio_client::grpc::WorkflowService;
 use temporalio_client::tonic::IntoRequest;
 use temporalio_client::{
-    Client, ClientOptions, Connection, ConnectionOptions, UntypedQuery, UntypedWorkflow,
-    WorkflowFetchHistoryOptions, WorkflowQueryOptions, WorkflowTerminateOptions,
+    Client, ClientKeepAliveOptions, ClientOptions, Connection, ConnectionOptions, UntypedQuery,
+    UntypedWorkflow, WorkflowFetchHistoryOptions, WorkflowQueryOptions, WorkflowTerminateOptions,
 };
 use temporalio_common::data_converters::{PayloadConverter, RawValue};
 use temporalio_common::protos::temporal::api::{
     common::v1::WorkflowExecution,
-    enums::v1::PendingActivityState,
+    enums::v1::{PendingActivityState, WorkflowExecutionStatus},
     failure::v1::{failure::FailureInfo, Failure},
     history::v1::history_event::Attributes,
     workflow::v1::PendingActivityInfo,
@@ -55,6 +58,11 @@ use temporalio_common::protos::temporal::api::{
         UnpauseActivityRequest,
     },
 };
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use tokio::task::JoinSet;
+use tokio::time::Instant;
 
 // ---------------------------------------------------------------------------
 // Env gate (loud-skip pattern; mirrors paigasus-helikon-tools/tests/forkd_live.rs)
@@ -89,8 +97,16 @@ fn gate() -> Option<String> {
 
 /// Connect a fresh client to the `default` namespace on `addr`.
 async fn connect(addr: &str) -> Client {
-    let target = url::Url::parse(&format!("http://{addr}")).expect("valid temporal target url");
-    let connection = Connection::connect(ConnectionOptions::new(target).build())
+    connect_with(ConnectionOptions::new(target_url(addr)).build()).await
+}
+
+fn target_url(addr: &str) -> url::Url {
+    url::Url::parse(&format!("http://{addr}")).expect("valid temporal target url")
+}
+
+/// [`connect`] with other connection options.
+async fn connect_with(options: ConnectionOptions) -> Client {
+    let connection = Connection::connect(options)
         .await
         .expect("connect to the Temporal dev server");
     Client::new(connection, ClientOptions::new("default").build()).expect("build Temporal client")
@@ -2738,4 +2754,403 @@ async fn parallel_streams_do_not_mix() {
         assert!(messages.contains(&format!("reply to {own}")), "{messages}");
         assert!(!messages.contains(other), "{messages}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Server outages (SMA-1125)
+// ---------------------------------------------------------------------------
+
+/// A TCP proxy in front of the shared dev server. A test can thus interrupt the
+/// connection of the runner, and the server and the worker continue.
+///
+/// The drop stops the tasks and releases the port.
+struct Proxy {
+    host: String,
+    target: String,
+    /// The addresses of `host`, all with the same port.
+    addrs: Vec<SocketAddr>,
+    /// One task for each address. The task owns its listener and its connections.
+    servers: JoinSet<()>,
+    frozen: watch::Sender<bool>,
+}
+
+impl Proxy {
+    /// Listen on a free port and forward each connection to `target`.
+    async fn start(target: &str) -> Self {
+        Self::start_on("127.0.0.1", target).await
+    }
+
+    /// [`Proxy::start`] on each address of `host`.
+    async fn start_on(host: &str, target: &str) -> Self {
+        let mut addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, 0))
+            .await
+            .unwrap_or_else(|e| panic!("the host name {host:?} of the proxy does not resolve: {e}"))
+            .collect();
+        let mut servers = JoinSet::new();
+        let frozen = watch::Sender::new(false);
+        let mut port = 0;
+        for addr in &mut addrs {
+            addr.set_port(port);
+            let listener = listen(*addr).await;
+            *addr = listener.local_addr().expect("a listener has an address");
+            port = addr.port();
+            servers.spawn(serve(listener, target.to_owned(), frozen.subscribe()));
+        }
+        Self {
+            host: host.to_owned(),
+            target: target.to_owned(),
+            addrs,
+            servers,
+            frozen,
+        }
+    }
+
+    /// The address for a client, `host:port`.
+    fn addr(&self) -> String {
+        format!("{}:{}", self.host, self.addrs[0].port())
+    }
+
+    /// Close all connections and refuse new ones.
+    async fn cut(&mut self) {
+        self.servers.shutdown().await;
+    }
+
+    /// Keep all connections, but stop the data.
+    fn freeze(&self) {
+        self.frozen.send_replace(true);
+    }
+
+    /// End a [`Proxy::cut`] or a [`Proxy::freeze`]. The port does not change.
+    async fn restore(&mut self) {
+        self.frozen.send_replace(false);
+        if self.servers.is_empty() {
+            for addr in &self.addrs {
+                let listener = listen(*addr).await;
+                self.servers.spawn(serve(
+                    listener,
+                    self.target.clone(),
+                    self.frozen.subscribe(),
+                ));
+            }
+        }
+    }
+}
+
+async fn listen(addr: SocketAddr) -> TcpListener {
+    TcpListener::bind(addr).await.expect("the proxy listens")
+}
+
+async fn serve(listener: TcpListener, target: String, frozen: watch::Receiver<bool>) {
+    // The connections are not separate tasks. The end of this task thus closes
+    // all of them.
+    let mut connections = FuturesUnordered::new();
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (client, _) = accepted.expect("the proxy accepts a connection");
+                connections.push(forward(client, &target, frozen.clone()));
+            }
+            Some(()) = connections.next() => {}
+        }
+    }
+}
+
+/// Forward the data in the two directions until one side closes.
+async fn forward(mut client: TcpStream, target: &str, frozen: watch::Receiver<bool>) {
+    let Ok(mut server) = TcpStream::connect(target).await else {
+        return;
+    };
+    let (client_read, client_write) = client.split();
+    let (server_read, server_write) = server.split();
+    tokio::select! {
+        _ = copy(client_read, server_write, frozen.clone()) => {}
+        _ = copy(server_read, client_write, frozen) => {}
+    }
+}
+
+/// Copy `from` to `to`. A frozen proxy holds the data back.
+async fn copy(
+    mut from: impl AsyncRead + Unpin,
+    mut to: impl AsyncWrite + Unpin,
+    mut frozen: watch::Receiver<bool>,
+) -> std::io::Result<()> {
+    let mut buffer = vec![0; 16 * 1024];
+    loop {
+        let read = from.read(&mut buffer).await?;
+        if read == 0 || frozen.wait_for(|frozen| !frozen).await.is_err() {
+            return Ok(());
+        }
+        to.write_all(&buffer[..read]).await?;
+    }
+}
+
+/// The age of the run at the start of an outage. The SDK hides the outage from a
+/// wait that is younger than 10 s.
+const OUTAGE_START: Duration = Duration::from_secs(12);
+
+#[derive(Clone, Copy)]
+enum Outage {
+    /// The server refuses connections for 3 s.
+    Cut,
+    /// The server is silent for 15 s. The keep-alive of
+    /// [`run_survives_a_silent_server`] needs up to 12 s to find this.
+    Freeze,
+}
+
+impl Outage {
+    fn length(self) -> Duration {
+        match self {
+            Self::Cut => Duration::from_secs(3),
+            Self::Freeze => Duration::from_secs(15),
+        }
+    }
+
+    /// The time of the first tool attempt. The run is thus open during the outage.
+    fn tool_time(self) -> Duration {
+        OUTAGE_START + self.length() + Duration::from_secs(5)
+    }
+}
+
+/// Wait for the blocked tool call of a run that started at `run_started`, and
+/// then make one outage.
+async fn interrupt(proxy: &mut Proxy, outage: Outage, flag_path: &Path, run_started: Instant) {
+    wait_for_file(flag_path, Duration::from_secs(60)).await;
+    tokio::time::sleep_until(run_started + OUTAGE_START).await;
+    match outage {
+        Outage::Cut => proxy.cut().await,
+        Outage::Freeze => proxy.freeze(),
+    }
+    tokio::time::sleep(outage.length()).await;
+    proxy.restore().await;
+}
+
+/// The session must hold the user message, the tool call, its result and `reply`.
+async fn assert_full_turn(session: &Arc<dyn Session>, reply: &str) {
+    let messages = session.snapshot().await.expect("session snapshot").messages;
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [
+                Item::UserMessage { .. },
+                Item::ToolCall { .. },
+                Item::ToolResult { .. },
+                Item::AssistantMessage { content, .. },
+            ] if text_of(content) == reply
+        ),
+        "{messages:?}"
+    );
+}
+
+/// `run` with `client`, which connects through `proxy`, must succeed in spite of
+/// `outage`. The worker connects to the server at `addr`. With a `limit`, the
+/// workflow still runs when this outage limit is over.
+async fn assert_run_survives(
+    addr: &str,
+    mut proxy: Proxy,
+    client: Client,
+    outage: Outage,
+    limit: Option<Duration>,
+) {
+    let queue = format!("helikon-outage-{}", uuid::Uuid::new_v4());
+    let mut config = TemporalRunnerConfig::new(queue.clone());
+    let mut tool_time = outage.tool_time();
+    if let Some(limit) = limit {
+        config = config.with_outage_limit(limit);
+        tool_time += limit;
+    }
+    let flag_path = fresh_temp_path("helikon-outage-blockonce");
+    let (tool, invocations) = block_once_tool(flag_path.clone());
+    let agent = tool_agent("outage", tool, "outage-done");
+    let worker = stream_worker(addr, &queue, &agent, tool_time);
+    let runner = TemporalRunner::new(client, config);
+    let session: Arc<dyn Session> = Arc::new(MemorySession::new());
+
+    let run_started = Instant::now();
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(120), async {
+        tokio::join!(
+            runner.run(
+                agent.as_ref(),
+                in_session(&session),
+                AgentInput::from_user_text("go"),
+                RunConfig::default(),
+            ),
+            interrupt(&mut proxy, outage, &flag_path, run_started),
+        )
+    })
+    .await
+    .expect("the run ends in time");
+    worker.stop().await;
+    let _ = std::fs::remove_file(&flag_path);
+
+    let run = result.expect("the run is Ok");
+    assert_eq!(run.final_output, "outage-done");
+    assert_eq!(count(&run.events, is_tool_call), 1, "{:?}", run.events);
+    assert_eq!(invocations.load(Ordering::SeqCst), 2);
+    assert_full_turn(&session, "outage-done").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn run_survives_an_outage() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let proxy = Proxy::start(&addr).await;
+    let client = connect(&proxy.addr()).await;
+    assert_run_survives(&addr, proxy, client, Outage::Cut, None).await;
+}
+
+/// The end of the outage must end its clock, also if the workflow still runs. A
+/// probe must thus succeed for a running workflow.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn run_that_outlasts_the_limit_survives_a_short_outage() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let proxy = Proxy::start(&addr).await;
+    let client = connect(&proxy.addr()).await;
+    let limit = Some(Duration::from_secs(25));
+    assert_run_survives(&addr, proxy, client, Outage::Cut, limit).await;
+}
+
+/// The SDK uses a load-balanced channel for a host name, but not for an IP
+/// address or `localhost`. The final dot makes `localhost.` a host name for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn run_survives_an_outage_through_a_host_name() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let proxy = Proxy::start_on("localhost.", &addr).await;
+    let client = connect(&proxy.addr()).await;
+    assert_run_survives(&addr, proxy, client, Outage::Cut, None).await;
+}
+
+/// The keep-alive of the client finds a server that keeps the connection open but
+/// sends no data.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn run_survives_a_silent_server() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let proxy = Proxy::start(&addr).await;
+    // The server closes a connection that sends more than one ping in 10 s.
+    let keep_alive = ClientKeepAliveOptions::builder()
+        .interval(Duration::from_secs(11))
+        .timeout(Duration::from_secs(1))
+        .build();
+    let options = ConnectionOptions::new(target_url(&proxy.addr()))
+        .keep_alive(Some(keep_alive))
+        .build();
+    let client = connect_with(options).await;
+    assert_run_survives(&addr, proxy, client, Outage::Freeze, None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn streamed_run_survives_an_outage() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let mut proxy = Proxy::start(&addr).await;
+    let queue = format!("helikon-streamoutage-{}", uuid::Uuid::new_v4());
+    let flag_path = fresh_temp_path("helikon-streamoutage-blockonce");
+    let (tool, invocations) = block_once_tool(flag_path.clone());
+    let agent = tool_agent("streamoutage", tool, "outage-done");
+    let worker = stream_worker(&addr, &queue, &agent, Outage::Cut.tool_time());
+    let runner = TemporalRunner::new(
+        connect(&proxy.addr()).await,
+        TemporalRunnerConfig::new(queue),
+    );
+    let session: Arc<dyn Session> = Arc::new(MemorySession::new());
+
+    let run_started = Instant::now();
+    let stream = start_stream(&runner, &agent, in_session(&session), "go").await;
+    let (events, ()) = tokio::join!(
+        drain(stream),
+        interrupt(&mut proxy, Outage::Cut, &flag_path, run_started),
+    );
+    worker.stop().await;
+    let _ = std::fs::remove_file(&flag_path);
+
+    assert!(
+        matches!(events.last(), Some(AgentEvent::RunCompleted { .. })),
+        "{events:?}"
+    );
+    assert_eq!(count(&events, AgentEvent::is_terminal), 1, "{events:?}");
+    assert_eq!(count(&events, is_tool_call), 1, "{events:?}");
+    assert_eq!(count(&events, is_tool_output), 1, "{events:?}");
+    assert_eq!(invocations.load(Ordering::SeqCst), 2);
+    assert_full_turn(&session, "outage-done").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_long_outage_gives_the_ids_of_a_running_workflow() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    let mut proxy = Proxy::start(&addr).await;
+    let queue = format!("helikon-longoutage-{}", uuid::Uuid::new_v4());
+    let workflow_id = format!("helikon-longoutage-run-{}", uuid::Uuid::new_v4());
+    let flag_path = fresh_temp_path("helikon-longoutage-blockonce");
+    let (tool, _invocations) = block_once_tool(flag_path.clone());
+    let agent = tool_agent("longoutage", tool, "unused");
+    // The tool must block until the test describes the workflow.
+    let worker = stream_worker(&addr, &queue, &agent, Duration::from_secs(120));
+    let mut config = TemporalRunnerConfig::new(queue).with_outage_limit(Duration::from_secs(2));
+    config.workflow_id = Some(workflow_id.clone());
+    let runner = TemporalRunner::new(connect(&proxy.addr()).await, config);
+    let session: Arc<dyn Session> = Arc::new(MemorySession::new());
+
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(90), async {
+        tokio::join!(
+            runner.run(
+                agent.as_ref(),
+                in_session(&session),
+                AgentInput::from_user_text("go"),
+                RunConfig::default(),
+            ),
+            async {
+                wait_for_file(&flag_path, Duration::from_secs(60)).await;
+                proxy.cut().await;
+            },
+        )
+    })
+    .await
+    .expect("the run ends in time");
+
+    let error = result.expect_err("the outcome is unknown");
+    let unknown = RunOutcomeUnknown::from_run_error(&error)
+        .unwrap_or_else(|| panic!("expected RunOutcomeUnknown, got {error:?}"));
+    assert_eq!(unknown.reason(), OutcomeUnknownReason::LimitReached);
+    assert_eq!(unknown.workflow_id(), workflow_id);
+    let run_id = unknown.run_id().expect("the error has the run id");
+
+    let direct = connect(&addr).await;
+    let info = direct
+        .connection()
+        .workflow_service()
+        .describe_workflow_execution(
+            DescribeWorkflowExecutionRequest {
+                namespace: "default".to_owned(),
+                execution: Some(WorkflowExecution {
+                    workflow_id: unknown.workflow_id().to_owned(),
+                    run_id: run_id.to_owned(),
+                }),
+            }
+            .into_request(),
+        )
+        .await
+        .expect("describe the workflow")
+        .into_inner()
+        .workflow_execution_info
+        .expect("the description has the workflow info");
+    assert_eq!(info.status(), WorkflowExecutionStatus::Running);
+    let stored = session.events(None).await.expect("session");
+    assert_eq!(stored.len(), 1, "only the user message: {stored:?}");
+
+    direct
+        .get_workflow_handle::<UntypedWorkflow>(&workflow_id)
+        .terminate(WorkflowTerminateOptions::default())
+        .await
+        .expect("terminate the workflow");
+    worker.stop().await;
+    let _ = std::fs::remove_file(&flag_path);
 }
