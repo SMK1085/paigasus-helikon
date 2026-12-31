@@ -19,6 +19,16 @@
 //! `RunError::InvalidResume`. It does not record a lost session write in a
 //! `SessionWriteSlot`.
 //!
+//! # Server outages
+//!
+//! A failed wait for the result does not end the run at once. The runner probes
+//! the server and waits again, with a time limit for each outage. See
+//! [`with_outage_limit`](crate::runner::TemporalRunnerConfig::with_outage_limit).
+//! If the runner cannot read how
+//! the workflow ended, the error is
+//! [`RunOutcomeUnknown`](crate::error::RunOutcomeUnknown). The crate
+//! documentation, section "Server Outages", gives the details.
+//!
 //! # Session semantics (mirrors `TokioRunner`)
 //!
 //! `run`/`run_streamed` load persisted history and seed the conversation as
@@ -479,7 +489,8 @@ where
     ///
     /// A dropped stream does not stop the run. To stop the run, cancel the token
     /// of the context. The crate documentation, section "Live Events", gives the
-    /// limits and the cost.
+    /// limits and the cost. The section "Server Outages" tells what occurs when
+    /// the server does not answer.
     ///
     /// An outer `Err` is a session read failure, an input that resumes deferred
     /// tool calls, or a session with open deferrals. A failed start of the
@@ -489,12 +500,15 @@ where
     /// durable log did not already end in a terminal. An agent failure is also
     /// wired into the returned handle's [`FailureSlot`], so
     /// [`RunResultStreaming::collect`] surfaces the typed [`RunError::Agent`] —
-    /// matching `TokioRunner`. Cancellation, timeout and infrastructure
-    /// failures leave the slot empty, so `collect` returns [`RunError::Other`]
-    /// carrying the terminal frame's text, as `TokioRunner` does for an
-    /// interrupt. This applies only when the stream ends in a failed state; if
-    /// the durable log already ended in a successful terminal state, that
-    /// outcome is returned as `Ok` instead.
+    /// matching `TokioRunner`. An infrastructure failure goes into its
+    /// [`RunErrorSlot`], so `collect` returns the [`RunError::Other`] of the
+    /// runner, for example with a
+    /// [`RunOutcomeUnknown`](crate::error::RunOutcomeUnknown). Cancellation and
+    /// timeout leave the two slots empty. `collect` then returns
+    /// [`RunError::Other`] with the text of the terminal frame, as
+    /// `TokioRunner` does for an interrupt. This applies only when the stream
+    /// ends in a failed state; if the durable log already ended in a successful
+    /// terminal state, that outcome is returned as `Ok` instead.
     async fn run_streamed(
         &self,
         agent: &(dyn Agent<Ctx> + '_),

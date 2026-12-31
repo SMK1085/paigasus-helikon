@@ -103,13 +103,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 `run_streamed` returns before the run ends. The stream gives the events while the workflow runs.
 
 - The events arrive for each turn. There are no token deltas.
-- A dropped stream does not stop the run. The runner still tries to write the session, if your process stays alive. It logs a failed write and does not return the error. Cancel the token of the `RunContext` to stop the run. If the server permanently refuses the cancel request, the run continues, and the runner logs a warning.
+- A dropped stream does not stop the run. The runner still tries to write the session, if your process stays alive. It logs a failed write and does not return the error. Cancel the token of the `RunContext` to stop the run. If the server permanently refuses the cancel request for 30 s, the run continues, and the runner logs a warning.
 - A timeout around the `run_streamed` call does not limit the run. Use `RunConfig::timeout`.
 - The runner polls the workflow with a query. `TemporalRunnerConfig::with_live_poll_interval` sets the interval (250 ms to 2 s by default).
 - `TemporalRunnerConfig::without_live_events` gives the buffered stream. You also get a buffered stream if the worker has an earlier version of this crate.
 - While workers of different versions run together, a stream can have a gap or a duplicate if the workers record different events. The session still agrees with the workflow outcome. Use `TemporalRunnerConfig::without_live_events` during the upgrade if you need the buffered stream.
 
 See the [crate docs](https://docs.rs/paigasus-helikon-runtime-temporal) (§ "Live Events") for the full contract.
+
+## Server outages
+
+A failed wait for the result does not end the run at once. The runner probes the server and waits again.
+
+- The limit of one outage is 5 minutes. It starts at the first error. `TemporalRunnerConfig::with_outage_limit` changes it, and `Duration::ZERO` turns this function off.
+- If the runner cannot read how the workflow ended, the error is `RunOutcomeUnknown`. It has the workflow id and the run id. Use `RunOutcomeUnknown::from_run_error` to find it.
+- **Do not start a new run before you examine the workflow.** The workflow can still run, and a new run can run the tools two times.
+- The session then holds only the user message. The runner does not cancel the workflow.
+- A cancel and `RunConfig::timeout` do not make the wait shorter.
+- A silent server gives the first error late: after up to 135 s with the default keep-alive, or after 70 s without keep-alive. Set `ConnectionOptions::connect_timeout` on your connection.
+
+See the [crate docs](https://docs.rs/paigasus-helikon-runtime-temporal) (§ "Server Outages").
 
 ## Live validation
 
