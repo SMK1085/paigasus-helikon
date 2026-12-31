@@ -221,8 +221,14 @@ permission rule (see
 event stream. The queue has no size limit. All events of a waiting branch stay
 in memory, token deltas included.
 
-Outside a response, the deltas of two branches can still interleave. A
-branch that ends with an open tool call gets a synthetic result in the stream.
+Outside a response, the deltas of two branches can still interleave. The event
+`BranchChanged { path }` names the branch of the events after it, and
+`BranchTracker` gives the path of each event (see
+[Events of parallel branches](agent-loop.md#events-of-parallel-branches)). The
+JSON object and the terminal event are from the agent itself, so they have the
+empty path.
+
+A branch that ends with an open tool call gets a synthetic result in the stream.
 On a cancel, the agent flushes the queued events and closes each open round,
 then ends with no terminal event. If every branch already ended during the
 flush, the agent ends by the same rule as with no cancel.
@@ -332,6 +338,10 @@ transitive descendants as skipped (independent branches still run to
 completion), then one aggregate `RunFailed` names both the failed and the
 skipped nodes. No new `AgentEvent` variant is added for a skip — it's
 surfaced only in that aggregate error.
+
+**Source of an event.** `BranchChanged { path }` names the node of the events
+after it, as in a `ParallelAgent`. The path element is the node name. The
+synthesized message and the terminal event have the empty path.
 
 **Event order** follows the rule of `ParallelAgent`. The event stream keeps
 the tool round of each node together. While one node holds the floor, the

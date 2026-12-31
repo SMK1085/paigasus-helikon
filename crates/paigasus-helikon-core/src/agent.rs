@@ -384,9 +384,9 @@ impl LlmAgent<(), (), String> {
 
 /// The unified event stream emitted by an [`Agent`].
 ///
-/// Twenty-one variants spanning lifecycle, raw streaming deltas,
-/// post-aggregation semantic items, agent transitions, control signals,
-/// and terminal outcomes. The semantic-item variants
+/// Twenty-two variants spanning lifecycle, the source of the events, raw
+/// streaming deltas, post-aggregation semantic items, agent transitions,
+/// control signals, and terminal outcomes. The semantic-item variants
 /// (`MessageOutput`, `ToolCallItem`, `ToolOutputItem`) carry a full
 /// [`Item`] — the doc on each variant names the expected inner variant.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -403,6 +403,129 @@ pub enum AgentEvent {
     TurnStarted {
         /// Zero-based turn index within the run.
         turn: u32,
+    },
+
+    // --- Source ---
+    /// The source of the events that follow changed.
+    ///
+    /// A path element is the branch key of a `ParallelAgent` or the node name
+    /// of a `GraphAgent`. The empty path is the run itself. Thus the keys and
+    /// the node names are visible to the clients that get the events. This
+    /// event is not terminal. [`crate::BranchTracker`] folds these markers.
+    ///
+    /// # Contract
+    ///
+    /// 1. A stream starts at the empty path.
+    /// 2. The path applies to each event after the marker, until the next
+    ///    marker. A terminal event of a core agent always ends the run,
+    ///    whatever the path is. A custom branch must not send
+    ///    [`AgentEvent::RunDeferred`] or [`AgentEvent::RunStopped`], because a
+    ///    merge of core passes them on.
+    /// 3. The events of one path come from agents that run one after the other.
+    /// 4. An event at a path means that all branches below that path ended. The
+    ///    same branch can start again later, for example in a `LoopAgent`. That
+    ///    is a new invocation. A marker alone is not an event at a path.
+    /// 5. A marker can come with no event of its branch after it, for example
+    ///    when a cancel fires at that moment. A marker can also repeat the
+    ///    present path. A cut stream can end at the path of a branch, so a
+    ///    consumer needs a new [`crate::BranchTracker`] for each run. This
+    ///    applies also to a WebSocket that carries many runs.
+    /// 6. An agent that sends markers returns to the empty path before its own
+    ///    events. It also does so before its stream ends, except when a cancel
+    ///    cuts it.
+    /// 7. An agent that merges the streams of other agents must add its own
+    ///    path element to the markers of an inner stream. An agent that runs
+    ///    one agent at a time forwards them. A merge that goes on after a
+    ///    failed child must first send a result for each open call of that
+    ///    child, at the path of the call.
+    ///
+    /// A custom agent that merges streams of plain agents and sends no markers
+    /// has one path. If it merges a `ParallelAgent` or a `GraphAgent` with
+    /// other agents, it must follow point 7. Without that, the events of the
+    /// other agents get the path of an inner branch.
+    ///
+    /// # Example: a custom merge that follows point 7
+    ///
+    /// The example does not handle a cancel (a cut run must send no terminal
+    /// event). It does not pass on the typed error of a branch, and it does not
+    /// send the results for the open calls of a failed branch.
+    ///
+    /// ```no_run
+    /// use futures_util::stream::{self, BoxStream, StreamExt};
+    /// use paigasus_helikon_core::{AgentEvent, BranchTracker, TokenUsage};
+    ///
+    /// /// Merge the streams of other agents. Each stream has a unique key. Start
+    /// /// each branch with `ctx.subagent_child()`. The agent that calls this
+    /// /// sends only its own `RunStarted`: the merge sends the end of the run.
+    /// fn merge(
+    ///     branches: Vec<(String, BoxStream<'static, AgentEvent>)>,
+    /// ) -> BoxStream<'static, AgentEvent> {
+    ///     let (keys, streams): (Vec<_>, Vec<_>) = branches.into_iter().unzip();
+    ///     let mut inner = vec![BranchTracker::new(); keys.len()];
+    ///     let mut all = stream::select_all(
+    ///         streams
+    ///             .into_iter()
+    ///             .enumerate()
+    ///             .map(|(i, s)| s.map(move |event| (i, event))),
+    ///     );
+    ///     async_stream::stream! {
+    ///         let mut sent: Vec<String> = Vec::new();
+    ///         let mut total = TokenUsage::default();
+    ///         let mut failures: Vec<String> = Vec::new();
+    ///         while let Some((i, event)) = all.next().await {
+    ///             // A marker of a branch changes only the inner path of that branch.
+    ///             if inner[i].observe(&event) {
+    ///                 continue;
+    ///             }
+    ///             // The start and the end of a branch are not those of the run.
+    ///             match event {
+    ///                 AgentEvent::RunStarted { .. } => continue,
+    ///                 AgentEvent::RunCompleted { usage } => {
+    ///                     total.add(usage);
+    ///                     continue;
+    ///                 }
+    ///                 AgentEvent::RunFailed { error } => {
+    ///                     failures.push(format!("{}: {error}", keys[i]));
+    ///                     continue;
+    ///                 }
+    ///                 // This merge cannot resume a branch, so these are failures.
+    ///                 AgentEvent::RunDeferred { usage, .. } => {
+    ///                     total.add(usage);
+    ///                     failures.push(format!("{}: deferred a tool call", keys[i]));
+    ///                     continue;
+    ///                 }
+    ///                 AgentEvent::RunStopped { reason, usage } => {
+    ///                     total.add(usage);
+    ///                     failures.push(format!("{}: {reason}", keys[i]));
+    ///                     continue;
+    ///                 }
+    ///                 _ => {}
+    ///             }
+    ///             let mut path = vec![keys[i].clone()];
+    ///             path.extend_from_slice(inner[i].path());
+    ///             if path != sent {
+    ///                 sent.clone_from(&path);
+    ///                 yield AgentEvent::BranchChanged { path };
+    ///             }
+    ///             yield event;
+    ///         }
+    ///         // Point 6: return to the empty path before the stream ends.
+    ///         if !sent.is_empty() {
+    ///             yield AgentEvent::BranchChanged { path: Vec::new() };
+    ///         }
+    ///         yield if failures.is_empty() {
+    ///             AgentEvent::RunCompleted { usage: total }
+    ///         } else {
+    ///             AgentEvent::RunFailed { error: failures.join("; ") }
+    ///         };
+    ///     }
+    ///     .boxed()
+    /// }
+    /// ```
+    BranchChanged {
+        /// The path of the new source, from the outermost agent. Empty: the run
+        /// itself.
+        path: Vec<String>,
     },
 
     /// The usage of one model call. The loop emits it once for each model
@@ -2313,6 +2436,7 @@ mod terminal_tests {
             | AgentEvent::RunStopped { .. } => true,
             AgentEvent::RunStarted { .. }
             | AgentEvent::TurnStarted { .. }
+            | AgentEvent::BranchChanged { .. }
             | AgentEvent::ModelUsage { .. }
             | AgentEvent::TokenDelta { .. }
             | AgentEvent::ReasoningDelta { .. }
@@ -2348,6 +2472,7 @@ mod terminal_tests {
                 agent: "a".to_owned(),
             },
             AgentEvent::TurnStarted { turn: 0 },
+            AgentEvent::BranchChanged { path: Vec::new() },
             AgentEvent::ModelUsage {
                 usage: TokenUsage::default(),
             },
@@ -2421,13 +2546,13 @@ mod terminal_tests {
     #[test]
     fn every_variant_covers_the_whole_enum() {
         // Assert on *distinct* discriminants, not length: a plain count would
-        // also pass for 20 copies of one variant, letting a newly added variant
+        // also pass for 21 copies of one variant, letting a newly added variant
         // slip past `is_terminal_agrees_with_the_exhaustive_classification`.
         let discriminants: std::collections::HashSet<_> =
             every_variant().iter().map(std::mem::discriminant).collect();
         assert_eq!(
             discriminants.len(),
-            21,
+            22,
             "every_variant() must construct one instance of each distinct AgentEvent variant"
         );
     }

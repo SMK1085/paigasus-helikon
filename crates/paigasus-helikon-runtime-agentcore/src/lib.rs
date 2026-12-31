@@ -102,6 +102,13 @@
 //! *this* container cannot be cancelled from here, and `tasks/cancel` answers `-32002`
 //! rather than pretending otherwise.
 //!
+//! **Parallel branches.** The artifact `agent_response` has the answer of the run. Each
+//! branch of a `ParallelAgent` and each node of a `GraphAgent` has its own artifact, for
+//! example `agent_response/research`. The first frame of an artifact in a run has
+//! `append: false`, and the others have `append: true`. A second run of a task replaces
+//! the artifacts with the same id. An id is unique only in its task, so a [`TaskStore`]
+//! must not use it as a key over all tasks.
+//!
 //! A client disconnect does **not** cancel an A2A task — the opposite of
 //! `/invocations`' behaviour, and deliberately so: resubscription exists precisely to
 //! survive a dropped stream. Only `tasks/cancel` produces `canceled`.
@@ -133,9 +140,10 @@
 //! a request with `resume` continues it. An approval by a person needs a durable
 //! `InterruptStore`. Without this setting, and always on `/ws`, such a call is denied.
 //!
-//! **Concurrent agents map imperfectly.** AG-UI's text and tool-call events assume one
-//! active span at a time, so an agent interleaving two tool calls has its spans
-//! serialized onto the wire rather than genuinely nested.
+//! **Concurrent agents.** Each branch of a `ParallelAgent` or a `GraphAgent` has its own
+//! messages, calls and steps, and its frames have a `subagentRunId`. Items of two
+//! branches can be open at the same time. In one branch, one text or one tool call is
+//! open at a time, so interleaved calls of one agent come one after the other.
 //!
 //! # WebSocket frame quotas
 //!
@@ -196,7 +204,7 @@ pub use agui::interrupt::{
 pub use agui::route::AgUiRoute;
 
 #[cfg(any(feature = "a2a", feature = "ag-ui"))]
-mod delta_ledger;
+mod branch_ledger;
 
 #[cfg(any(feature = "ws", feature = "ag-ui"))]
 mod frame;

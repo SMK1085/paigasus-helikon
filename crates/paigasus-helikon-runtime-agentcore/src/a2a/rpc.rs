@@ -21,17 +21,51 @@
 //! cancelled task. The detached driver runs to its terminal regardless of who is
 //! listening; only `tasks/cancel` produces `canceled`.
 //!
-//! # The text of the artifact
+//! # The artifacts
+//!
+//! Each branch of a parallel or graph agent has its own artifact, so the texts of two
+//! branches that run at the same time never mix. [`artifact_id`] makes the id from the
+//! branch path. The path holds branch keys and node names, so a client can see them. The
+//! run itself has the artifact `agent_response`. The id is the same for each invocation of
+//! a branch. Two parallel agents of a sequence can also have an equal key. Their branches
+//! then share one artifact, which has the texts one after the other.
 //!
 //! Each text delta goes out as one `artifact-update` frame. A finished message can
 //! hold text that no delta carried: after a cancel or a timeout, the workflow agents
 //! yield no deltas, and a custom agent can yield none at all. The driver sends only
-//! that missing text. The joined frames and the stored artifact hold the same text.
+//! that missing text.
 //!
-//! A parallel or graph agent can repeat the finished texts as one JSON object. That
-//! object goes out only when the run streamed no text.
+//! The answer of a parallel or graph agent repeats texts of its branches. It goes out in
+//! full, because `agent_response` must hold the final answer of the run. After a cut
+//! there is no answer. A custom agent can hide the markers of the branches. Then all text
+//! has one artifact, and a JSON object of finished texts goes out only when the run
+//! streamed no text.
 //!
-//! The `delta_ledger` module gives the limits of this match.
+//! The `branch_ledger` module gives the limits of this match.
+//!
+//! The first frame of an artifact in a run has `append: false`, and the others have
+//! `append: true`. The official Python SDK ignores or refuses `append: true` for an
+//! artifact that it does not know. If the store refuses a frame, the next frame of the
+//! artifact has `append: false` and the full text until then. If no other text follows,
+//! that frame goes out at the end of the run. `lastChunk` is always `false`, because a
+//! later message can continue each artifact.
+//!
+//! The stored task holds what a client builds from the frames, with `agent_response`
+//! first. In a second run of a task, a new artifact replaces the one with the same id,
+//! and the others stay. So after a cut of the second run, `agent_response` can hold the
+//! answer of the first run. A second run with text also removes each stored artifact whose
+//! id is not `agent_response` or below it, for example a random id of an earlier release.
+//! If the store cannot read the task at the end of a run with text, the artifacts of the
+//! earlier runs are lost.
+//!
+//! Limits of the live frames:
+//!
+//! - The in-memory store keeps the last 512 events of a task. So a slow reader, or a
+//!   `tasks/resubscribe` that starts at the first event, can miss the `append: false`
+//!   frame of an artifact. The client must then read the task with `tasks/get`.
+//! - A run that panics stores no artifacts, but its frames went out before.
+//! - Two live runs on one task replace the artifacts of each other. A frame of one run can
+//!   also add its text to the artifact of the other run.
 //!
 //! # The end of a live stream
 //!
@@ -67,7 +101,9 @@ use futures_util::{
     stream::{self, BoxStream},
     FutureExt as _, StreamExt as _,
 };
-use paigasus_helikon_core::{AgentEvent, AgentInput, CancellationToken, ContentPart, Item};
+use paigasus_helikon_core::{
+    AgentEvent, AgentInput, BranchTracker, CancellationToken, ContentPart, Item,
+};
 use paigasus_helikon_runtime_axum::SessionKey;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -77,7 +113,7 @@ use crate::{
         now_rfc3339, rpc_error, Artifact, JsonRpcRequest, JsonRpcResponse, MessageSendParams, Part,
         Task, TaskIdParams, TaskKind, TaskState, TaskStatus,
     },
-    delta_ledger::{CutSignal, DeltaLedger, Finished},
+    branch_ledger::{BranchLedger, Finished},
     server::AppState,
     session::extract_session_id,
 };
@@ -88,6 +124,9 @@ const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 /// The longest time that a stream waits for the driver to write its last events. A
 /// driver that hangs must not hold the connection open.
 const DRIVER_END_WAIT: Duration = Duration::from_secs(10);
+
+/// The id and the name of the artifact of the run itself.
+const RUN_ARTIFACT: &str = "agent_response";
 
 // ── Method names ──────────────────────────────────────────────────────────────
 //
@@ -714,9 +753,6 @@ async fn drive<Ctx: Send + Sync + 'static>(
     )
     .await;
 
-    // Take the signal before the run starts, so that its deadline is not after the
-    // deadline of the runner.
-    let cut = CutSignal::new(ctx.cancel().clone(), run_config.timeout);
     let mut events = match runner
         .run_streamed(agent.as_ref(), ctx, input, run_config)
         .await
@@ -728,35 +764,29 @@ async fn drive<Ctx: Send + Sync + 'static>(
         .boxed(),
     };
 
-    let mut accumulated = String::new();
-    let mut ledger = DeltaLedger::new(cut);
+    // A cut run can end at the path of a branch, so each run has its own tracker.
+    let mut tracker = BranchTracker::new();
+    let mut ledger = BranchLedger::new();
+    // True after the first delta with text.
+    let mut streamed = false;
+    let mut texts = ArtifactTexts::default();
     let mut outcome = TaskState::Completed;
 
     while let Some(ev) = events.next().await {
-        match &ev {
-            AgentEvent::TokenDelta { text } if !text.is_empty() => {
-                // A2A has one artifact, so all deltas have the same tag.
-                ledger.push(text, 0);
-                accumulated.push_str(text);
-                append(
-                    &tasks,
-                    &task_id,
-                    artifact_update(&task_id, &context_id, text, false),
-                )
-                .await;
+        if tracker.observe(&ev) {
+            continue;
+        }
+        let path = tracker.path();
+        let message;
+        let text = match &ev {
+            AgentEvent::TokenDelta { text } => {
+                ledger.push(path, text);
+                streamed |= !text.is_empty();
+                text.as_str()
             }
             AgentEvent::MessageOutput { item } => {
-                let text = assistant_text(item);
-                let missing = missing_text(&mut ledger, item, &text);
-                if !missing.is_empty() {
-                    accumulated.push_str(missing);
-                    append(
-                        &tasks,
-                        &task_id,
-                        artifact_update(&task_id, &context_id, missing, false),
-                    )
-                    .await;
-                }
+                message = assistant_text(item);
+                missing_text(&mut ledger, streamed, path, item, &message)
             }
             AgentEvent::RunFailed { error } => {
                 outcome = TaskState::Failed;
@@ -766,19 +796,55 @@ async fn drive<Ctx: Send + Sync + 'static>(
                     error = %error,
                     "a2a run failed"
                 );
+                ""
             }
-            _ => {}
+            _ => "",
+        };
+        if !text.is_empty() {
+            let artifact = texts.push(artifact_id(path), text);
+            // The store can refuse a frame, and then no client gets it. So the next frame
+            // replaces the artifact with its full text.
+            let chunk = if artifact.known { text } else { &artifact.text };
+            let accepted = append(
+                &tasks,
+                &task_id,
+                artifact_update(&task_id, &context_id, &artifact.id, chunk, artifact.known),
+            )
+            .await;
+            artifact.known = accepted;
         }
-        ledger.note(&ev);
+        ledger.note(path, &ev);
     }
 
-    if !accumulated.is_empty() {
-        let artifacts = vec![Artifact {
-            artifact_id: Uuid::new_v4().to_string(),
-            name: "agent_response".to_owned(),
-            parts: vec![Part::Text { text: accumulated }],
-        }];
-        if let Err(e) = tasks.set_artifacts(&task_id, artifacts).await {
+    // The store refused the last frame of these artifacts, and no later frame has the text.
+    for artifact in texts.0.iter().filter(|artifact| !artifact.known) {
+        append(
+            &tasks,
+            &task_id,
+            artifact_update(&task_id, &context_id, &artifact.id, &artifact.text, false),
+        )
+        .await;
+    }
+
+    if !texts.0.is_empty() {
+        let stored = match tasks.get(&task_id).await {
+            Ok(task) => task.map(|task| task.artifacts).unwrap_or_default(),
+            // The artifacts of an earlier run are lost here. But with no write, the task would
+            // miss the answer of this run, which the client asked for.
+            Err(e) => {
+                tracing::debug!(
+                    target: "paigasus::runtime_agentcore::a2a",
+                    task_id = %task_id,
+                    error = %e,
+                    "could not read the task, so the artifacts of an earlier run are lost"
+                );
+                Vec::new()
+            }
+        };
+        if let Err(e) = tasks
+            .set_artifacts(&task_id, texts.replace_in(stored))
+            .await
+        {
             tracing::debug!(
                 target: "paigasus::runtime_agentcore::a2a",
                 task_id = %task_id,
@@ -838,12 +904,12 @@ async fn append_final_status(
 
 /// Append one event to the task log, logging rather than propagating a store failure —
 /// the run itself has already happened and must not be abandoned over a bookkeeping
-/// error.
-async fn append(tasks: &Arc<dyn crate::TaskStore>, task_id: &str, payload: Value) {
-    if let Err(e) = tasks
+/// error. `true` if the store accepted the event.
+async fn append(tasks: &Arc<dyn crate::TaskStore>, task_id: &str, payload: Value) -> bool {
+    let appended = tasks
         .append_event(task_id, crate::TaskEvent { seq: 0, payload })
-        .await
-    {
+        .await;
+    if let Err(e) = &appended {
         tracing::debug!(
             target: "paigasus::runtime_agentcore::a2a",
             task_id = %task_id,
@@ -851,6 +917,7 @@ async fn append(tasks: &Arc<dyn crate::TaskStore>, task_id: &str, payload: Value
             "could not append task event"
         );
     }
+    appended.is_ok()
 }
 
 /// The assistant text carried by a `MessageOutput` item, if any.
@@ -868,23 +935,102 @@ fn assistant_text(item: &Item) -> String {
 }
 
 /// The part of a finished message that the client does not have. `text` is the
-/// assistant text of `item`.
+/// assistant text of `item`. `streamed` is true if the run gave a delta with text.
 ///
 /// A message with no text, for example one with only provider data, does not go to
 /// the ledger.
-fn missing_text<'a>(ledger: &mut DeltaLedger, item: &Item, text: &'a str) -> &'a str {
+fn missing_text<'a>(
+    ledger: &mut BranchLedger,
+    streamed: bool,
+    path: &[String],
+    item: &Item,
+    text: &'a str,
+) -> &'a str {
     let Item::AssistantMessage { agent, .. } = item else {
         return "";
     };
     if text.is_empty() {
         return "";
     }
-    match ledger.finish(text, agent.as_deref()) {
+    match ledger.finish(path, text, agent.as_deref()) {
         Finished::Complete => "",
-        Finished::Rest { from, .. } => &text[from..],
+        Finished::Rest { from } => &text[from..],
+        // The texts that it repeats are in the artifacts of the branches.
+        Finished::Answer { .. } => text,
         // The artifact has the repeated texts already, if the run streamed them.
-        Finished::Summary if ledger.streamed() => "",
+        Finished::Summary if streamed => "",
         Finished::Summary => text,
+    }
+}
+
+/// The id of the artifact for a branch path. It is stable, so a loop, a second run and a
+/// replay use the same artifact. The escapes keep the ids of different paths different.
+fn artifact_id(path: &[String]) -> String {
+    let mut id = RUN_ARTIFACT.to_owned();
+    for key in path {
+        id.push('/');
+        id.push_str(&key.replace('%', "%25").replace('/', "%2F"));
+    }
+    id
+}
+
+/// The text of one artifact of a run.
+struct ArtifactText {
+    id: String,
+    text: String,
+    /// The store accepted the last frame of the artifact, so a client can have all of
+    /// `text`.
+    known: bool,
+}
+
+/// The artifacts of one run, in the order of the first text.
+#[derive(Default)]
+struct ArtifactTexts(Vec<ArtifactText>);
+
+impl ArtifactTexts {
+    /// Add `text` to the artifact `id`, and give the artifact.
+    fn push(&mut self, id: String, text: &str) -> &mut ArtifactText {
+        let at = self.0.iter().position(|artifact| artifact.id == id);
+        let at = at.unwrap_or_else(|| {
+            self.0.push(ArtifactText {
+                id,
+                text: String::new(),
+                known: false,
+            });
+            self.0.len() - 1
+        });
+        let artifact = &mut self.0[at];
+        artifact.text.push_str(text);
+        artifact
+    }
+
+    /// Put the artifacts of this run into those of the earlier runs, as a client does
+    /// with the live frames. The artifact of the run itself comes first.
+    fn replace_in(self, mut artifacts: Vec<Artifact>) -> Vec<Artifact> {
+        // Earlier releases stored a random id, and no frame can replace such an artifact.
+        artifacts.retain(|artifact| {
+            artifact
+                .artifact_id
+                .strip_prefix(RUN_ARTIFACT)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        });
+        for ArtifactText { id, text, .. } in self.0 {
+            let new = Artifact {
+                artifact_id: id.clone(),
+                name: id,
+                parts: vec![Part::Text { text }],
+            };
+            match artifacts
+                .iter_mut()
+                .find(|old| old.artifact_id == new.artifact_id)
+            {
+                Some(old) => *old = new,
+                None => artifacts.push(new),
+            }
+        }
+        // The sort is stable, so the branches keep their order.
+        artifacts.sort_by_key(|artifact| artifact.artifact_id != RUN_ARTIFACT);
+        artifacts
     }
 }
 
@@ -902,19 +1048,26 @@ fn status_update(task_id: &str, context_id: &str, state: TaskState, final_frame:
     })
 }
 
-/// An A2A `artifact-update` streaming event carrying one text chunk.
-fn artifact_update(task_id: &str, context_id: &str, text: &str, last_chunk: bool) -> Value {
+/// An A2A `artifact-update` streaming event carrying one text chunk. `append: false`
+/// creates or replaces the artifact.
+fn artifact_update(
+    task_id: &str,
+    context_id: &str,
+    artifact_id: &str,
+    text: &str,
+    append: bool,
+) -> Value {
     json!({
         "taskId": task_id,
         "contextId": context_id,
         "kind": "artifact-update",
         "artifact": {
-            "artifactId": "agent_response",
-            "name": "agent_response",
+            "artifactId": artifact_id,
+            "name": artifact_id,
             "parts": [{"kind": "text", "text": text}],
         },
-        "append": true,
-        "lastChunk": last_chunk,
+        "append": append,
+        "lastChunk": false,
     })
 }
 
@@ -953,11 +1106,12 @@ mod tests {
     };
     use futures_util::stream::{self, BoxStream, StreamExt as _};
     use paigasus_helikon_core::{
-        Agent, AgentError, AgentEvent, AgentInput, ContentPart, Item, RunConfig, RunContext,
-        RunError, RunResult, RunResultStreaming, Runner, TokenUsage,
+        Agent, AgentError, AgentEvent, AgentInput, ContentPart, GraphAgent, Item, RunConfig,
+        RunContext, RunError, RunResult, RunResultStreaming, Runner, TokenUsage,
     };
     use tower::ServiceExt as _;
 
+    use super::artifact_id;
     use crate::{AgentCoreServer, TaskStore as _};
 
     /// Echoes the user's text back as a single assistant message.
@@ -1338,7 +1492,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
         let s = AgentCoreServer::builder()
-            .agent(Arc::new(EchoAgent))
+            .agent(Arc::new(script(two_branches())))
             .with_default_context()
             .agent_card_url(format!("{base_url}/"))
             .build()
@@ -1370,6 +1524,19 @@ mod tests {
         assert!(
             output.status.success(),
             "stdout: {stdout}\nstderr: {stderr}"
+        );
+        let artifacts: Vec<serde_json::Value> = stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix("artifact "))
+            .map(|artifact| serde_json::from_str(artifact).expect("an artifact line is JSON"))
+            .collect();
+        assert_eq!(
+            artifacts,
+            [
+                serde_json::json!(["agent_response/a", "Hello"]),
+                serde_json::json!(["agent_response/b", "World"]),
+                serde_json::json!(["agent_response", r#"{"a":"Hello","b":"World"}"#]),
+            ]
         );
     }
 
@@ -1852,47 +2019,401 @@ mod tests {
         }
     }
 
-    /// Run the agent with `message/stream`. Return the joined text of the
-    /// `artifact-update` frames and the text of the stored artifact.
-    async fn stream_and_artifact(agent: ScriptAgent) -> (String, String) {
-        let s = AgentCoreServer::builder()
-            .agent(Arc::new(agent))
-            .with_default_context()
-            .build()
-            .expect("server builds");
-        let body = post_sse(
-            &s,
-            r#"{"jsonrpc":"2.0","id":1,"method":"message/stream",
-            "params":{"message":{"role":"user","parts":[{"kind":"text","text":"hi"}],
-            "messageId":"m1"}}}"#,
+    /// The marker of the path `path`.
+    fn at(path: &[&str]) -> AgentEvent {
+        AgentEvent::BranchChanged { path: branch(path) }
+    }
+
+    fn branch(path: &[&str]) -> Vec<String> {
+        path.iter().map(|key| (*key).to_owned()).collect()
+    }
+
+    /// The id, the name and the text of each artifact that a client builds from the live
+    /// events. The rule is the one of the A2A SDK: `append: false` creates or replaces the
+    /// artifact. The SDK ignores or refuses `append: true` for an unknown id, so that is a
+    /// failure here.
+    fn live_artifacts(events: &[serde_json::Value]) -> Vec<(String, String, String)> {
+        let mut artifacts: Vec<(String, String, String)> = Vec::new();
+        for event in events.iter().filter(|e| e["kind"] == "artifact-update") {
+            let (id, name, text) = artifact_parts(&event["artifact"]);
+            assert_ne!(text, "", "an empty chunk: {event}");
+            let known = artifacts.iter_mut().find(|(known, _, _)| *known == id);
+            match (event["append"].as_bool().expect("a bool"), known) {
+                (true, Some(artifact)) => artifact.2.push_str(&text),
+                (true, None) => panic!("`append` for the unknown artifact {id}"),
+                (false, Some(artifact)) => *artifact = (id, name, text),
+                (false, None) => artifacts.push((id, name, text)),
+            }
+        }
+        artifacts
+    }
+
+    /// The id, the name and the text of an artifact with one text part.
+    fn artifact_parts(artifact: &serde_json::Value) -> (String, String, String) {
+        let parts = artifact["parts"].as_array().expect("the parts");
+        assert_eq!(parts.len(), 1, "{artifact}");
+        let field = |value: &serde_json::Value| value.as_str().expect("a string").to_owned();
+        (
+            field(&artifact["artifactId"]),
+            field(&artifact["name"]),
+            field(&parts[0]["text"]),
         )
-        .await;
-        let events = frame_results(&body, serde_json::json!(1));
-        let streamed = events
-            .iter()
-            .filter(|e| e["kind"] == "artifact-update")
-            .map(|e| e["artifact"]["parts"][0]["text"].as_str().unwrap())
-            .collect();
-        let task_id = events[0]["taskId"].as_str().expect("a task id");
+    }
+
+    /// Check that the live events and the stored artifacts agree. The stored task has the
+    /// artifact of the run itself first. Return the id and the text of each artifact.
+    async fn agreed_artifacts(
+        server: &AgentCoreServer<()>,
+        task_id: &str,
+        events: &[serde_json::Value],
+    ) -> Vec<(String, String)> {
         let task = post_rpc(
-            &s,
+            server,
             &format!(
                 r#"{{"jsonrpc":"2.0","id":2,"method":"tasks/get","params":{{"id":"{task_id}"}}}}"#
             ),
         )
         .await;
-        let stored = task["result"]["artifacts"][0]["parts"][0]["text"]
-            .as_str()
-            .expect("a stored artifact")
-            .to_owned();
-        (streamed, stored)
+        let stored: Vec<_> = task["result"]["artifacts"]
+            .as_array()
+            .expect("the stored artifacts")
+            .iter()
+            .map(artifact_parts)
+            .collect();
+        let mut live = live_artifacts(events);
+        live.sort_by_key(|(id, _, _)| id != "agent_response");
+        assert_eq!(live, stored, "the live artifacts and the stored artifacts");
+        stored
+            .into_iter()
+            .map(|(id, name, text)| {
+                assert_eq!(id, name);
+                (id, text)
+            })
+            .collect()
     }
 
-    /// Check that the frames and the stored artifact both hold `expected`.
+    const STREAM_HI: &str = r#"{"jsonrpc":"2.0","id":1,"method":"message/stream",
+        "params":{"message":{"role":"user","parts":[{"kind":"text","text":"hi"}],
+        "messageId":"m1"}}}"#;
+
+    /// Run the agent with `message/stream`. Return the live events, and the id and the
+    /// text of each artifact.
+    async fn stream_and_artifacts(
+        agent: impl Agent<()> + 'static,
+    ) -> (Vec<serde_json::Value>, Vec<(String, String)>) {
+        let s = AgentCoreServer::builder()
+            .agent(Arc::new(agent))
+            .with_default_context()
+            .build()
+            .expect("server builds");
+        let body = post_sse(&s, STREAM_HI).await;
+        let events = frame_results(&body, serde_json::json!(1));
+        let task_id = events[0]["taskId"].as_str().expect("a task id").to_owned();
+        let artifacts = agreed_artifacts(&s, &task_id, &events).await;
+        (events, artifacts)
+    }
+
+    /// Check the id and the text of each artifact, in the frames and in the store.
+    async fn assert_artifacts(agent: impl Agent<()> + 'static, expected: &[(&str, &str)]) {
+        let (_, artifacts) = stream_and_artifacts(agent).await;
+        let artifacts: Vec<(&str, &str)> = artifacts
+            .iter()
+            .map(|(id, text)| (id.as_str(), text.as_str()))
+            .collect();
+        assert_eq!(artifacts, expected);
+    }
+
+    /// Check that the frames and the one stored artifact both hold `expected`.
     async fn assert_texts(events: Vec<AgentEvent>, cancel_at: Option<usize>, expected: &str) {
-        let (streamed, stored) = stream_and_artifact(ScriptAgent { events, cancel_at }).await;
-        assert_eq!(streamed, expected, "the artifact-update frames");
-        assert_eq!(stored, expected, "the stored artifact");
+        let agent = ScriptAgent { events, cancel_at };
+        assert_artifacts(agent, &[("agent_response", expected)]).await;
+    }
+
+    fn script(events: Vec<AgentEvent>) -> ScriptAgent {
+        ScriptAgent {
+            events,
+            cancel_at: None,
+        }
+    }
+
+    #[test]
+    fn an_artifact_id_comes_from_the_path() {
+        assert_eq!(artifact_id(&[]), "agent_response");
+        assert_eq!(artifact_id(&branch(&["a", "b"])), "agent_response/a/b");
+        assert_eq!(artifact_id(&branch(&["a/b"])), "agent_response/a%2Fb");
+        assert_eq!(artifact_id(&branch(&["a%2Fb"])), "agent_response/a%252Fb");
+        // An empty key is not the run itself.
+        assert_eq!(artifact_id(&branch(&[""])), "agent_response/");
+    }
+
+    /// The events of two parallel branches with mixed deltas, and the answer.
+    fn two_branches() -> Vec<AgentEvent> {
+        vec![
+            at(&["a"]),
+            delta("Hel"),
+            at(&["b"]),
+            delta("Wor"),
+            at(&["a"]),
+            delta("lo"),
+            at(&["b"]),
+            delta("ld"),
+            at(&["a"]),
+            usage(),
+            message("Hello", "a"),
+            at(&["b"]),
+            usage(),
+            message("World", "b"),
+            at(&[]),
+            message(r#"{"a":"Hello","b":"World"}"#, "par"),
+        ]
+    }
+
+    #[tokio::test]
+    async fn two_branches_give_two_artifacts() {
+        let expected = [
+            ("agent_response", r#"{"a":"Hello","b":"World"}"#),
+            ("agent_response/a", "Hello"),
+            ("agent_response/b", "World"),
+        ];
+        assert_artifacts(script(two_branches()), &expected).await;
+
+        let not_streamed = two_branches()
+            .into_iter()
+            .filter(|ev| !matches!(ev, AgentEvent::TokenDelta { .. }))
+            .collect();
+        assert_artifacts(script(not_streamed), &expected).await;
+    }
+
+    #[tokio::test]
+    async fn a_graph_answer_is_in_the_first_artifact() {
+        for streamed in [true, false] {
+            let node = |text: &str| {
+                let mut events = vec![usage(), message(text, "node")];
+                if streamed {
+                    events.insert(0, delta(text));
+                }
+                events.push(AgentEvent::RunCompleted {
+                    usage: TokenUsage::default(),
+                });
+                script(events)
+            };
+            let graph = GraphAgent::builder()
+                .name("graph")
+                .node("a", node("Draft."))
+                .node("b", node("Final."))
+                .edge("a", "b")
+                .build()
+                .expect("the graph is valid");
+            assert_artifacts(
+                graph,
+                &[
+                    ("agent_response", "Final."),
+                    ("agent_response/a", "Draft."),
+                    ("agent_response/b", "Final."),
+                ],
+            )
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_branch_with_no_text_gives_no_artifact() {
+        let events = vec![
+            at(&["quiet"]),
+            delta(""),
+            usage(),
+            message("", "quiet"),
+            AgentEvent::ToolCallItem {
+                item: Item::ToolCall {
+                    call_id: "1".to_owned(),
+                    name: "lookup".to_owned(),
+                    args: serde_json::json!({}),
+                },
+            },
+            at(&["a"]),
+            delta("Hello"),
+            usage(),
+            message("Hello", "a"),
+        ];
+        assert_artifacts(script(events), &[("agent_response/a", "Hello")]).await;
+    }
+
+    #[tokio::test]
+    async fn the_first_frame_creates_the_artifact() {
+        let events = vec![delta("Hel"), delta("lo"), usage(), message("Hello!", "a")];
+        let (events, _) = stream_and_artifacts(script(events)).await;
+        let frames: Vec<serde_json::Value> = events
+            .iter()
+            .filter(|e| e["kind"] == "artifact-update")
+            .cloned()
+            .collect();
+        let expected: Vec<serde_json::Value> = [("Hel", false), ("lo", true), ("!", true)]
+            .iter()
+            .map(|(text, append)| {
+                serde_json::json!({
+                    "taskId": events[0]["taskId"],
+                    "contextId": events[0]["contextId"],
+                    "kind": "artifact-update",
+                    "artifact": {
+                        "artifactId": "agent_response",
+                        "name": "agent_response",
+                        "parts": [{"kind": "text", "text": text}],
+                    },
+                    "append": append,
+                    "lastChunk": false,
+                })
+            })
+            .collect();
+        assert_eq!(frames, expected);
+    }
+
+    #[tokio::test]
+    async fn a_cut_run_has_no_answer_artifact() {
+        let agent = ScriptAgent {
+            events: vec![
+                at(&["a"]),
+                delta("Hello"),
+                at(&["b"]),
+                delta("Wor"),
+                usage(),
+                message("World", "b"),
+            ],
+            cancel_at: Some(4),
+        };
+        assert_artifacts(
+            agent,
+            &[("agent_response/a", "Hello"), ("agent_response/b", "World")],
+        )
+        .await;
+    }
+
+    /// Yields the next list of events for each run.
+    struct RunsAgent(std::sync::Mutex<std::collections::VecDeque<Vec<AgentEvent>>>);
+
+    #[async_trait]
+    impl Agent<()> for RunsAgent {
+        fn name(&self) -> &str {
+            "runs"
+        }
+        fn description(&self) -> &str {
+            "test-only agent with one script for each run"
+        }
+        async fn run(
+            &self,
+            _ctx: RunContext<()>,
+            _input: AgentInput,
+        ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
+            let events = self.0.lock().unwrap().pop_front().expect("one more run");
+            Ok(stream::iter(events).boxed())
+        }
+    }
+
+    /// Do each run on the one `input-required` task `live`, which has `artifacts`. Return
+    /// the live events of all runs, and the id and the text of each artifact.
+    async fn runs_on_one_task(
+        runs: Vec<Vec<AgentEvent>>,
+        artifacts: Vec<crate::Artifact>,
+    ) -> (Vec<serde_json::Value>, Vec<(String, String)>) {
+        let store = Arc::new(crate::InMemoryTaskStore::new(8));
+        seed(store.as_ref(), "live", crate::TaskState::InputRequired).await;
+        store.set_artifacts("live", artifacts).await.unwrap();
+        let count = runs.len();
+        let s = server_on(
+            Arc::new(RunsAgent(std::sync::Mutex::new(runs.into()))),
+            Arc::clone(&store) as Arc<dyn crate::TaskStore>,
+        );
+        for _ in 0..count {
+            let sent = post_rpc(
+                &s,
+                r#"{"jsonrpc":"2.0","id":1,"method":"message/send","params":{"message":{
+                "role":"user","parts":[{"kind":"text","text":"hi"}],
+                "messageId":"m","taskId":"live"}}}"#,
+            )
+            .await;
+            assert_eq!(sent["result"]["id"], "live", "{sent}");
+        }
+        // A subscription ends only for a terminal task.
+        assert!(store
+            .update_state(
+                "live",
+                crate::TaskState::InputRequired,
+                crate::TaskState::Completed
+            )
+            .await
+            .unwrap());
+        let events: Vec<serde_json::Value> = store
+            .subscribe("live", 0)
+            .await
+            .unwrap()
+            .map(|ev| ev.payload)
+            .collect()
+            .await;
+        let artifacts = agreed_artifacts(&s, "live", &events).await;
+        (events, artifacts)
+    }
+
+    #[tokio::test]
+    async fn a_second_run_replaces_the_artifact() {
+        let run = |head: &str, tail: &str| {
+            vec![
+                delta(head),
+                delta(tail),
+                usage(),
+                message(&format!("{head}{tail}"), "a"),
+            ]
+        };
+        let runs = vec![run("Hel", "lo"), run("Wor", "ld")];
+        let (events, artifacts) = runs_on_one_task(runs, vec![]).await;
+        let appends: Vec<_> = events
+            .iter()
+            .filter(|e| e["kind"] == "artifact-update")
+            .map(|e| e["append"].as_bool().unwrap())
+            .collect();
+        assert_eq!(appends, [false, true, false, true]);
+        assert_eq!(
+            artifacts,
+            [("agent_response".to_owned(), "World".to_owned())]
+        );
+    }
+
+    /// A live client keeps the artifact of a branch that the second run does not have. So
+    /// the stored task keeps it too.
+    #[tokio::test]
+    async fn a_second_run_keeps_the_artifacts_that_it_does_not_replace() {
+        let second = vec![
+            at(&["c"]),
+            message("New", "c"),
+            at(&["b"]),
+            message("Again", "b"),
+        ];
+        let (_, artifacts) = runs_on_one_task(vec![two_branches(), second], vec![]).await;
+        let artifacts: Vec<(&str, &str)> = artifacts
+            .iter()
+            .map(|(id, text)| (id.as_str(), text.as_str()))
+            .collect();
+        assert_eq!(
+            artifacts,
+            [
+                ("agent_response", r#"{"a":"Hello","b":"World"}"#),
+                ("agent_response/a", "Hello"),
+                ("agent_response/b", "Again"),
+                ("agent_response/c", "New"),
+            ]
+        );
+    }
+
+    /// Earlier releases stored a random id that no live frame names.
+    #[tokio::test]
+    async fn an_artifact_that_no_frame_names_goes_away() {
+        let old = crate::Artifact {
+            artifact_id: "0b6d7f0e-6f0f-4d3c-8a53-1c1d6a3f2b10".to_owned(),
+            name: "agent_response".to_owned(),
+            parts: vec![crate::Part::Text {
+                text: "old".to_owned(),
+            }],
+        };
+        let (_, artifacts) = runs_on_one_task(vec![vec![message("New", "a")]], vec![old]).await;
+        assert_eq!(artifacts, [("agent_response".to_owned(), "New".to_owned())]);
     }
 
     #[tokio::test]
@@ -1907,12 +2428,26 @@ mod tests {
         assert_texts(events, Some(1), "HelWorld").await;
     }
 
-    /// The deltas are longer than the message, so only the token tells the driver that
-    /// text is missing.
+    /// The deltas of the run are longer than the message. The markers show that text is
+    /// missing.
     #[tokio::test]
     async fn a_cut_message_after_long_deltas_comes_out_in_full() {
-        let events = vec![delta("Hello"), delta("Wor"), usage(), message("World", "a")];
-        assert_texts(events, Some(2), "HelloWorld").await;
+        let agent = ScriptAgent {
+            events: vec![
+                at(&["b"]),
+                delta("Hello"),
+                at(&["a"]),
+                delta("Wor"),
+                usage(),
+                message("World", "a"),
+            ],
+            cancel_at: Some(4),
+        };
+        assert_artifacts(
+            agent,
+            &[("agent_response/b", "Hello"), ("agent_response/a", "World")],
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -1964,9 +2499,50 @@ mod tests {
         assert_texts(events, None, "Hello").await;
     }
 
+    /// The custom agent `b` streams nothing. Its own JSON object has a text of its sibling.
+    #[tokio::test]
+    async fn an_object_with_the_text_of_a_sibling_comes_out() {
+        let object = r#"{"status":"ok"}"#;
+        let events = vec![
+            at(&["a"]),
+            delta("ok"),
+            usage(),
+            message("ok", "a"),
+            at(&["b"]),
+            message(object, "b"),
+        ];
+        let expected = [("agent_response/a", "ok"), ("agent_response/b", object)];
+        assert_artifacts(script(events), &expected).await;
+    }
+
+    /// The empty value is not the text of another message, so nothing repeats.
+    #[tokio::test]
+    async fn an_object_with_only_empty_texts_comes_out() {
+        let object = r#"{"error":""}"#;
+        let events = vec![
+            delta("Hello"),
+            usage(),
+            message("Hello", "a"),
+            updated("b"),
+            message(object, "b"),
+        ];
+        assert_texts(events, None, &format!("Hello{object}")).await;
+    }
+
     #[tokio::test]
     async fn a_summary_with_no_deltas_comes_out_as_before() {
         let events = vec![message("Hello", "a"), message(r#"{"a":"Hello"}"#, "par")];
+        assert_texts(events, None, r#"Hello{"a":"Hello"}"#).await;
+    }
+
+    /// An empty delta gives the client no text, so the summary does not repeat one.
+    #[tokio::test]
+    async fn a_summary_after_an_empty_delta_comes_out() {
+        let events = vec![
+            delta(""),
+            message("Hello", "a"),
+            message(r#"{"a":"Hello"}"#, "par"),
+        ];
         assert_texts(events, None, r#"Hello{"a":"Hello"}"#).await;
     }
 
@@ -2182,8 +2758,129 @@ mod tests {
         }
     }
 
-    /// Yields these deltas and waits for the cancel. Then it finishes the message.
-    struct CutAgent(&'static [&'static str]);
+    /// An [`InMemoryTaskStore`](crate::InMemoryTaskStore) that refuses some artifact
+    /// frames: bit `n` of the mask is for frame `n`.
+    struct RefusingStore {
+        inner: crate::InMemoryTaskStore,
+        mask: std::sync::atomic::AtomicU32,
+    }
+
+    #[async_trait]
+    impl crate::TaskStore for RefusingStore {
+        async fn create(&self, task: crate::Task) -> Result<(), crate::AgentCoreError> {
+            self.inner.create(task).await
+        }
+        async fn get(&self, id: &str) -> Result<Option<crate::Task>, crate::AgentCoreError> {
+            self.inner.get(id).await
+        }
+        async fn update_state(
+            &self,
+            id: &str,
+            expected: crate::TaskState,
+            next: crate::TaskState,
+        ) -> Result<bool, crate::AgentCoreError> {
+            self.inner.update_state(id, expected, next).await
+        }
+        async fn set_artifacts(
+            &self,
+            id: &str,
+            artifacts: Vec<crate::Artifact>,
+        ) -> Result<(), crate::AgentCoreError> {
+            self.inner.set_artifacts(id, artifacts).await
+        }
+        async fn append_event(
+            &self,
+            id: &str,
+            event: crate::TaskEvent,
+        ) -> Result<u64, crate::AgentCoreError> {
+            if event.payload["kind"] == "artifact-update" {
+                let mask = self.mask.load(std::sync::atomic::Ordering::SeqCst);
+                self.mask
+                    .store(mask >> 1, std::sync::atomic::Ordering::SeqCst);
+                if mask & 1 == 1 {
+                    return Err(crate::AgentCoreError::Internal("refused".to_owned()));
+                }
+            }
+            self.inner.append_event(id, event).await
+        }
+        async fn subscribe(
+            &self,
+            id: &str,
+            from: u64,
+        ) -> Result<BoxStream<'static, crate::TaskEvent>, crate::AgentCoreError> {
+            self.inner.subscribe(id, from).await
+        }
+    }
+
+    /// Run four texts with the store that refuses the frames of `mask`. The live frames and
+    /// the stored task must agree. Return the text and `append` of each accepted frame.
+    async fn frames_with_refusals(mask: u32) -> Vec<(String, bool)> {
+        let events = vec![
+            delta("Hel"),
+            delta("lo"),
+            delta(" you"),
+            usage(),
+            message("Hello you!", "a"),
+        ];
+        let s = server_on(
+            Arc::new(script(events)),
+            Arc::new(RefusingStore {
+                inner: crate::InMemoryTaskStore::new(8),
+                mask: mask.into(),
+            }),
+        );
+
+        let body = post_sse(&s, STREAM_HI).await;
+
+        let events = frame_results(&body, serde_json::json!(1));
+        assert_final(&events, "completed");
+        let task_id = events[0]["taskId"].as_str().expect("a task id");
+        assert_eq!(
+            agreed_artifacts(&s, task_id, &events).await,
+            [("agent_response".to_owned(), "Hello you!".to_owned())],
+            "mask {mask:04b}"
+        );
+        events
+            .iter()
+            .filter(|e| e["kind"] == "artifact-update")
+            .map(|e| {
+                let text = artifact_parts(&e["artifact"]).2;
+                (text, e["append"].as_bool().expect("a bool"))
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_frame_after_a_refused_frame_has_the_full_text() {
+        let cases: [(u32, &[(&str, bool)]); 3] = [
+            (0b0001, &[("Hello", false), (" you", true), ("!", true)]),
+            (0b0010, &[("Hel", false), ("Hello you", false), ("!", true)]),
+            (
+                0b1000,
+                &[
+                    ("Hel", false),
+                    ("lo", true),
+                    (" you", true),
+                    ("Hello you!", false),
+                ],
+            ),
+        ];
+        for (mask, expected) in cases {
+            let frames = frames_with_refusals(mask).await;
+            let frames: Vec<_> = frames.iter().map(|(t, a)| (t.as_str(), *a)).collect();
+            assert_eq!(frames, expected, "mask {mask:04b}");
+        }
+    }
+
+    #[tokio::test]
+    async fn no_refused_frame_loses_live_text() {
+        for mask in 0..16 {
+            frames_with_refusals(mask).await;
+        }
+    }
+
+    /// Yields these events and waits for the cancel. Then it finishes the message.
+    struct CutAgent(Vec<AgentEvent>);
 
     #[async_trait]
     impl Agent<()> for CutAgent {
@@ -2204,30 +2901,39 @@ mod tests {
                 stream::iter([usage(), message("World", "a")])
             })
             .flatten();
-            let deltas = stream::iter(self.0.iter().map(|text| delta(text)));
-            Ok(deltas.chain(after_cancel).boxed())
+            Ok(stream::iter(self.0.clone()).chain(after_cancel).boxed())
         }
     }
 
-    /// The deltas are longer than the message, so only the run timeout tells the driver
-    /// that text is missing.
+    /// The deltas of the run are longer than the message. The markers show that text is
+    /// missing.
     #[tokio::test(start_paused = true)]
     async fn a_timeout_completes_a_message_after_long_deltas() {
         let s = AgentCoreServer::builder()
-            .agent(Arc::new(CutAgent(&["Hello", "Wor"])))
+            .agent(Arc::new(CutAgent(vec![
+                at(&["b"]),
+                delta("Hello"),
+                at(&["a"]),
+                delta("Wor"),
+            ])))
             .with_default_context()
             .run_config(RunConfig::default().with_timeout(Duration::from_secs(5)))
             .build()
             .expect("server builds");
-        let body = post_sse(
-            &s,
-            r#"{"jsonrpc":"2.0","id":1,"method":"message/stream",
-            "params":{"message":{"role":"user","parts":[{"kind":"text","text":"hi"}],
-            "messageId":"m1"}}}"#,
-        )
-        .await;
+        let body = post_sse(&s, STREAM_HI).await;
         let events = frame_results(&body, serde_json::json!(1));
-        assert_eq!(artifact_text(&events), "HelloWorld", "events: {events:?}");
+        let texts: Vec<_> = live_artifacts(&events)
+            .into_iter()
+            .map(|(id, _, text)| (id, text))
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                ("agent_response/b".to_owned(), "Hello".to_owned()),
+                ("agent_response/a".to_owned(), "World".to_owned()),
+            ],
+            "events: {events:?}"
+        );
         assert_final(&events, "failed");
     }
 
@@ -2360,7 +3066,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_cancelled_stream_ends_with_the_last_status_frame() {
-        let (s, store) = slow_server(Arc::new(CutAgent(&["Wor"]))).await;
+        let (s, store) = slow_server(Arc::new(CutAgent(vec![delta("Wor")]))).await;
         let body = stream_live(&s).await;
         first_artifact_frame(store.as_ref()).await;
         cancel_live(&s).await;
@@ -2373,7 +3079,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_resubscribe_during_the_cancel_gets_the_last_frame() {
-        let (s, store) = slow_server(Arc::new(CutAgent(&["Wor"]))).await;
+        let (s, store) = slow_server(Arc::new(CutAgent(vec![delta("Wor")]))).await;
         let _first = stream_live(&s).await;
         first_artifact_frame(store.as_ref()).await;
         cancel_live(&s).await;
@@ -2411,7 +3117,7 @@ mod tests {
         let store = Arc::new(SnapshotStore::default());
         seed(store.as_ref(), "live", crate::TaskState::Working).await;
         let s = AgentCoreServer::builder()
-            .agent(Arc::new(CutAgent(&["Wor"])))
+            .agent(Arc::new(CutAgent(vec![delta("Wor")])))
             .with_default_context()
             .task_store(Arc::clone(&store) as Arc<dyn crate::TaskStore>)
             .build()
@@ -2431,7 +3137,7 @@ mod tests {
     /// does not end the stream of the second run.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_old_final_frame_does_not_end_the_wait_for_the_driver() {
-        let (s, store) = slow_server(Arc::new(CutAgent(&["Wor"]))).await;
+        let (s, store) = slow_server(Arc::new(CutAgent(vec![delta("Wor")]))).await;
         store
             .0
             .append_event(
@@ -2464,7 +3170,7 @@ mod tests {
         let store = Arc::new(SlowStore(crate::InMemoryTaskStore::new(8)));
         seed(store.as_ref(), "live", crate::TaskState::InputRequired).await;
         let s = server_on(
-            Arc::new(CutAgent(&["Wor"])),
+            Arc::new(CutAgent(vec![delta("Wor")])),
             Arc::clone(&store) as Arc<dyn crate::TaskStore>,
         );
         let body = stream_live(&s).await;

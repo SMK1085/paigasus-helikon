@@ -80,6 +80,8 @@ Response — selected by the request's `Accept` header:
 | `application/json` | `200 OK` | Buffered `{"final_output": "...", "usage": {...}}`, returned once the run reaches a terminal event |
 | default / `text/event-stream` | `200 OK` | Server-Sent Events — one `data: <AgentEvent JSON>` frame per event, terminated by the run's `RunCompleted`/`RunFailed` event |
 
+**Parallel branches.** A `branch_changed` event names the branch of a `ParallelAgent` or the node of a `GraphAgent` that sends the events after it: `{"type":"branch_changed","path":["research"]}`. `BranchTracker` of `paigasus-helikon-core` gives the path of each event. Use a new tracker for each run. A client must ignore an event type that it does not know.
+
 Session resolution — an optional request header pins the invocation to a session:
 
 | Header | Validation | Absent |
@@ -98,6 +100,7 @@ An optional endpoint of the HTTP-protocol contract, carrying the same request vo
 | Malformed JSON | A `run_failed` frame; the connection stays open |
 | Concurrency | One run at a time. A request arriving mid-run cancels the in-flight run and **waits for it to finish** before starting the next, so the interrupted turn's session write lands first |
 | Session | Read once from the upgrade request's headers, validated exactly as `/invocations` does |
+| Parallel branches | The `branch_changed` events of `/invocations`. A cancelled run can end at the path of a branch, so each run needs a new `BranchTracker` |
 
 ## A2A-protocol mode (feature `a2a`, default on; `AgentCoreServer::serve_a2a`)
 
@@ -127,15 +130,26 @@ Each SSE `data` field of `message/stream` and `tasks/resubscribe` is a JSON-RPC 
 
 The task store keeps the bare events, so a custom `TaskStore` needs no change.
 
-**Text after a cancel or a timeout.** `ParallelAgent` and `GraphAgent` then stop their live deltas, but they still give each finished message. The server sends one `artifact-update` frame for each message with missing text. So the artifact has the text of each finished message.
+**One artifact for each branch.** Each branch of a `ParallelAgent` and each node of a `GraphAgent` has its own artifact, so the texts of two branches that run at the same time never mix. A run without these agents has one artifact.
+
+| Artifact id and name | Text |
+| --- | --- |
+| `agent_response` | The text of the run itself, with its answer. For a `ParallelAgent`, this is the JSON object of the branch outputs. For a `GraphAgent` with one sink, it is the text of the sink |
+| `agent_response/research` | The text of the branch `research` |
+| `agent_response/research/web` | The text of the branch `web` of a parallel agent in the branch `research` |
+
+- The ids are stable for loops, for a second run of the task and for a replay. In a branch key, `%` becomes `%25` and `/` becomes `%2F`. A client can see the branch keys and the node names.
+- Two parallel agents that run one after the other in a sequence can have an equal branch key. These two branches then share one artifact, which has their texts one after the other. Use unique keys to prevent this.
+- The first frame of an artifact in a run has `append: false`: it creates the artifact, or it replaces the one with the same id. The others have `append: true`. If the task store refuses a frame, the next frame of the artifact has `append: false` and the full text.
+- The task has `agent_response` first, and then the branches in the order of their first text. So a client that reads only the first artifact gets the answer. A client that joins all artifacts gets some text two times.
+- A second run of a task replaces the artifacts with the same id and keeps the others. If the task store cannot read the task at the end of a run with text, the artifacts of the earlier runs are lost. If the second run has text, it also removes each stored artifact whose id is not `agent_response` or below it, for example the random id of an earlier release. After a cut of the second run, `agent_response` can hold the answer of the first run. Two live runs on one task replace the artifacts of each other, and a frame of one run can add its text to the artifact of the other.
+- The in-memory store keeps the last 512 events of a task. A `tasks/resubscribe` or a slow reader can thus miss the `append: false` frame of an artifact. Read the task with `tasks/get` in this case.
+
+**Text after a cancel or a timeout.** `ParallelAgent` and `GraphAgent` then stop their live deltas, but they still give each finished message. The server sends one `artifact-update` frame for each message with missing text. So the artifact of each branch has the text of each finished message. The run has no answer after a cut, so the task can have no `agent_response`.
 
 A live stream (`message/stream` or `tasks/resubscribe`) ends after the last status frame. To do this, it can wait at most 10 seconds for a run in the same container.
 
-The events have no branch tag, so the server matches text by its content. After a cancel or a timeout of parallel branches, it can repeat or omit some words. A custom runner can stop a run without a cancel of the `RunContext` token or `RunConfig::timeout`. Such a run can get no correction.
-
-A custom agent that sends no `ModelUsage` can change the start of its text after it streamed. The client then gets the full message after the deltas, also in a normal run. Other changed text can stay missing.
-
-The JSON summary of a `ParallelAgent` does not go into the artifact of a run that streamed text.
+**Custom agents.** A custom agent that merges streams and sends no `BranchChanged` markers has one path, so it has one artifact. The server then matches text by its content, and it can repeat or omit some words. A custom agent can also change its text after it streamed. The client can then get the full message after the deltas, also in a normal run. One case is different: if the agent sends no `ModelUsage`, and the message starts with the first delta, the changed part stays missing.
 
 **Error codes are A2A-specification codes carried on an HTTP `200`, never AWS's platform table.** AWS documents `-32051`…`-32055` for conditions its *platform* reports to a client in front of the container (throttling, runtime unavailable). Those are never emitted from inside it. What this crate emits is the specification's taxonomy — `-32001` TaskNotFound, `-32002` TaskNotCancelable, `-32005` ContentTypeNotSupported, plus the JSON-RPC core codes.
 
@@ -182,13 +196,17 @@ AG-UI and the HTTP protocol are alternative `serverProtocol` settings for one co
 
 **AG-UI mode is stateless per request and cannot use a persistent session backend in v0.** AG-UI clients resend the whole conversation each request while the runner seeds the model with `history ++ input.messages`, so pairing a persisted session with a full client history would double-count every prior turn. Each request therefore gets a fresh, unshared session, and `messages` is treated as the entire conversation. The AgentCore session header is still validated. If it is present, it replaces the `threadId` of the body.
 
-**Concurrent agents map imperfectly.** AG-UI's text and tool-call events assume one active span at a time, so an agent interleaving two tool calls has its spans serialized onto the wire rather than genuinely nested.
+**Concurrent agents.** Each branch of a `ParallelAgent` and each node of a `GraphAgent` has its own messages, tool calls and steps. Each frame of a branch has a `subagentRunId`, which is new for each invocation of the branch. The frames of the run itself have no such field.
+
+- Items of two branches can be open at the same time, as AG-UI 1.0 permits. A client must connect a frame to its item by `messageId` or `toolCallId`, and not by the order of the frames.
+- In one branch, one text or one tool call is open at a time. So interleaved tool calls of one agent come one after the other.
+- The server sends no `SUBAGENT_STARTED`. The `CUSTOM` frame `helikon.agent_updated` with the same `subagentRunId` gives the name of the agent.
+- A client that does not know `subagentRunId` shows all messages in one thread.
+- For a `GraphAgent` with one sink, the answer comes only in the frames of the sink node, with its `subagentRunId`. The run itself has no message for it. So a client that hides the output of subagents can show no final answer.
 
 **A cancel or a timeout.** `ParallelAgent` and `GraphAgent` then stop their live deltas, but they still give each finished message and tool call. The server sends the missing text and the missing tool arguments. So a `messageId` or a `toolCallId` can start again after its end, and the new content appends. A client must not treat the second start as a new item.
 
-The events have no branch tag, so the server matches text by its content. After a cancel or a timeout of parallel branches, it can repeat or omit some words. A custom runner can stop a run without a cancel of the `RunContext` token or `RunConfig::timeout`. Such a run can get no correction.
-
-A custom agent that sends no `ModelUsage` can change the start of its text after it streamed. The client then gets the full message after the deltas, also in a normal run. Other changed text can stay missing.
+A custom agent that merges streams and sends no `BranchChanged` markers has one path, and its frames have no tag for its streams. For such an agent, and for an agent that changes its streamed text, the limits of the A2A mode apply (see "Custom agents" there).
 
 ### AG-UI request fields
 
@@ -326,6 +344,8 @@ cargo run -p paigasus-helikon-runtime-agentcore --example agui_server --features
 ## WebSocket frame quotas
 
 Both WebSocket endpoints pace and split outbound frames to stay inside AgentCore's documented limits (64 KB per frame, 250 frames/second), budgeting against the conservative reading of each. Splitting keeps a frame a valid protocol event wherever it can — a long text delta becomes several smaller deltas — and falls back to `helikon.chunk` envelopes only for events whose payload cannot be split into several valid events. A client that never sends oversize payloads never sees an envelope; one that might must reassemble `helikon.chunk` frames in `seq` order until `final` is `true`.
+
+On `/ws` of the HTTP protocol, each `branch_changed` event is one frame and uses this budget. If the deltas of two branches alternate, there can be up to two times as many frames, and the limit then slows the run. AG-UI sends no frame for a marker.
 
 ## Feature flags
 

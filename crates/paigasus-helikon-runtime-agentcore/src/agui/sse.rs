@@ -88,7 +88,6 @@ use crate::{
         map::EventMapper,
         types::{Refusal, Rules, RunRequest},
     },
-    delta_ledger::CutSignal,
     server::AppState,
     session::extract_session_id,
 };
@@ -242,11 +241,6 @@ pub(crate) async fn run<Ctx: Send + Sync + 'static>(
         }
     }
     let disconnect = gone.clone().drop_guard();
-
-    // Take the signal before the run starts, so that its deadline is not after the
-    // deadline of the runner.
-    let cut = CutSignal::new(cancel_for_run.clone(), state.run_config.timeout);
-    let mapper = mapper.with_cut_signal(cut);
 
     let (tx, rx) = mpsc::channel::<AgentEvent>(64);
     let (start_tx, start_rx) = oneshot::channel::<Result<(), Refusal>>();
@@ -708,8 +702,9 @@ pub(crate) mod tests {
         assert_eq!(body.matches("RUN_ERROR").count(), 1, "{body}");
     }
 
-    /// Streams these deltas, waits for its token, then gives the full message `World`.
-    /// This is what a workflow agent does after a cut.
+    /// Streams each of these deltas in its own branch and waits for its token. Then the
+    /// last branch gives the full message `World`. This is what a workflow agent does
+    /// after a cut.
     pub(crate) struct CutAgent(pub(crate) &'static [&'static str]);
 
     #[async_trait]
@@ -726,8 +721,15 @@ pub(crate) mod tests {
             _input: AgentInput,
         ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
             let cancel = ctx.cancel().clone();
-            let head = stream::iter(self.0.iter().map(|text| AgentEvent::TokenDelta {
-                text: (*text).to_owned(),
+            let head = stream::iter(self.0.iter().enumerate().flat_map(|(i, text)| {
+                [
+                    AgentEvent::BranchChanged {
+                        path: vec![format!("b{i}")],
+                    },
+                    AgentEvent::TokenDelta {
+                        text: (*text).to_owned(),
+                    },
+                ]
             }));
             let tail = stream::once(async move {
                 cancel.cancelled().await;

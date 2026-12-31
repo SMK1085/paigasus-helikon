@@ -5,17 +5,21 @@
 mod common;
 
 use common::{
-    assert_no_delta_and_the_round_of_b, assert_per_branch_order, assert_rounds_contiguous,
-    assistant_msg, closing_a, collect_within_5s, four_messages, hanging, is_delta, label, label_at,
-    labels, long_round, msg_and_complete, open_round, owner_seq_events, owner_seq_items,
-    projected_items, result_ev, run_all, short_round, token_delta, usage_total, AlwaysReady,
-    CancelThenPauseOnce, CancelWhenParked, HangAfter, Kind, MockAgent, ParkedAgent,
-    PendingStopHook, Script, Step, StopCounter, DRAIN_BOUND, QUIET_BOUND,
+    agent_with_a_tool_round, as_a_branch, assert_cut_rounds_have_their_paths,
+    assert_no_delta_after_a_cancel_on_a_marker, assert_no_delta_and_the_round_of_b,
+    assert_per_branch_order, assert_rounds_contiguous, assert_texts_start_with_their_path,
+    assert_the_open_call_closes_at_its_path, assistant_msg, at_path, call_turn, closing_a,
+    collect_within_5s, four_messages, hanging, is_delta, label, label_at, labels, long_round,
+    marker_count, merge_with_a_failed_child, msg_and_complete, open_round, owner_seq_events,
+    owner_seq_items, projected_items, result_ev, run_all, short_round, text_agent, token_delta,
+    twenty_deltas, two_cut_rounds, usage_total, with_paths, AlwaysReady, CancelThenPauseOnce,
+    CancelWhenParked, HangAfter, Kind, MockAgent, MockModel, ParkedAgent, PendingStopHook, Script,
+    SelfWakeTimes, Step, StopCounter, DRAIN_BOUND, QUIET_BOUND, READY_ITEMS,
 };
 use futures_util::StreamExt as _;
 use paigasus_helikon_core::{
-    Agent, AgentError, AgentEvent, AgentInput, ContentPart, Item, ParallelAgent, RunContext,
-    RunError, RunResultStreaming,
+    Agent, AgentError, AgentEvent, AgentInput, ContentPart, Item, LlmAgent, LoopAgent,
+    ParallelAgent, RunContext, RunError, RunResultStreaming, SequentialAgent, SwarmAgent,
 };
 use serde_json::json;
 
@@ -950,4 +954,413 @@ async fn flush_drops_the_deltas_of_the_floor_holder() {
         "each call has its own result: {got:?}"
     );
     assert_ends_with_completed(&events);
+}
+
+// --- SMA-1135: each event names its branch ---
+
+/// The last two events are the answer of the agent `par` and `RunCompleted`,
+/// both with the empty path.
+fn assert_ends_with_the_answer_of_par(events: &[AgentEvent]) {
+    let all = with_paths(events);
+    let [.., (answer_path, answer), (end_path, end)] = all.as_slice() else {
+        panic!("too few events: {all:#?}");
+    };
+    assert!(
+        label(answer).is_some_and(|l| l.starts_with("msg:par:{")),
+        "{answer:?}"
+    );
+    assert!(matches!(end, AgentEvent::RunCompleted { .. }), "{end:?}");
+    assert_eq!((answer_path.as_str(), end_path.as_str()), ("", ""));
+}
+
+#[tokio::test]
+async fn each_event_has_the_path_of_its_branch() {
+    let par = ParallelAgent::new("par", "")
+        .add(agent_with_a_tool_round("a"))
+        .add(agent_with_a_tool_round("b"));
+
+    let events = run_all(&par, ctx()).await;
+
+    assert_texts_start_with_their_path(&events);
+    for key in ["a", "b"] {
+        // The branch has all its events: deltas, `ModelUsage` and items.
+        assert_eq!(
+            at_path(&events, key),
+            as_a_branch(&agent_with_a_tool_round(key)).await,
+            "the events with the path {key}"
+        );
+    }
+    assert_eq!(
+        at_path(&events, "").len(),
+        3,
+        "only `RunStarted`, the answer and `RunCompleted` are from the agent: {events:#?}"
+    );
+    assert_ends_with_the_answer_of_par(&events);
+}
+
+#[tokio::test]
+async fn one_agent_in_two_branches_has_two_paths() {
+    let worker =
+        |text: &'static str| MockAgent::new("worker", move |_| msg_and_complete("worker", text, 0));
+    let par = ParallelAgent::new("par", "")
+        .branch("x", worker("x done"))
+        .branch("y", worker("y done"));
+
+    let events = run_all(&par, ctx()).await;
+
+    assert_texts_start_with_their_path(&events);
+    for key in ["x", "y"] {
+        assert_eq!(at_path(&events, key).len(), 2, "{key}: {events:#?}");
+    }
+    assert_ends_with_the_answer_of_par(&events);
+}
+
+#[tokio::test]
+async fn a_nested_parallel_agent_gives_nested_paths() {
+    let leaf =
+        |text: &'static str| MockAgent::new("leaf", move |_| msg_and_complete("leaf", text, 0));
+    let inner = ParallelAgent::new("inner", "")
+        .branch("a", leaf("o/a done"))
+        .branch("b", leaf("o/b done"));
+    let par = ParallelAgent::new("par", "")
+        .branch("o", inner)
+        .branch("p", leaf("p done"));
+
+    let events = run_all(&par, ctx()).await;
+
+    assert_texts_start_with_their_path(&events);
+    for (path, count) in [("o/a", 2), ("o/b", 2), ("p", 2)] {
+        assert_eq!(at_path(&events, path).len(), count, "{path}: {events:#?}");
+    }
+    let of_o: Vec<_> = with_paths(&events)
+        .into_iter()
+        .filter(|(p, _)| p == "o")
+        .map(|(_, e)| e)
+        .collect();
+    assert_eq!(common::agent_updated_names(&of_o), ["inner"]);
+    assert_eq!(
+        labels(&of_o),
+        [r#"msg:inner:{"a":"o/a done","b":"o/b done"}"#]
+    );
+    assert_ends_with_the_answer_of_par(&events);
+}
+
+#[tokio::test]
+async fn a_sequence_after_a_parallel_agent_has_the_empty_path() {
+    let par = ParallelAgent::new("par", "")
+        .add(text_agent("a", 1))
+        .add(text_agent("b", 1));
+    let seq = SequentialAgent::new("seq", "")
+        .then(par)
+        .then(text_agent("last", 1));
+
+    let events = run_all(&seq, ctx()).await;
+
+    let all = with_paths(&events);
+    let answer = all
+        .iter()
+        .position(|(_, e)| label(e).is_some_and(|l| l.starts_with("msg:par:")))
+        .expect("the answer of the parallel agent");
+    let tail = &all[answer..];
+    assert!(
+        tail.iter()
+            .any(|(_, e)| matches!(e, AgentEvent::TokenDelta { text } if text == "last one")),
+        "{tail:#?}"
+    );
+    for (path, ev) in tail {
+        assert_eq!(path, "", "{ev:?}");
+    }
+    let branches: std::collections::BTreeSet<_> =
+        all[..answer].iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(branches.into_iter().collect::<Vec<_>>(), ["", "a", "b"]);
+}
+
+#[tokio::test]
+async fn a_handoff_in_a_branch_keeps_the_path() {
+    let triage = || {
+        LlmAgent::builder::<()>()
+            .name("a")
+            .shared_model(MockModel::with_scripts(vec![call_turn(
+                "a",
+                "transfer_to_a_child",
+            )]))
+            .handoff(text_agent("a_child", 1))
+            .build()
+    };
+    let par = ParallelAgent::new("par", "")
+        .add(triage())
+        .add(agent_with_a_tool_round("b"));
+
+    let events = run_all(&par, ctx()).await;
+
+    assert_texts_start_with_their_path(&events);
+    let got = at_path(&events, "a");
+    assert_eq!(got, as_a_branch(&triage()).await);
+    assert!(
+        got.iter().any(|e| e.contains("a_child one")),
+        "the child of the handoff streamed: {got:#?}"
+    );
+    assert_ends_with_the_answer_of_par(&events);
+}
+
+#[tokio::test]
+async fn a_failed_branch_ends_with_the_empty_path() {
+    let bad = MockAgent::new("bad", |_| {
+        vec![
+            assistant_msg("bad", "bad text"),
+            AgentEvent::RunFailed {
+                error: "nope".to_owned(),
+            },
+        ]
+    });
+    let par = ParallelAgent::new("par", "").add(bad);
+
+    let events = run_all(&par, ctx()).await;
+
+    assert_texts_start_with_their_path(&events);
+    let all = with_paths(&events);
+    let (path, last) = all.last().unwrap();
+    assert!(matches!(last, AgentEvent::RunFailed { .. }), "{last:?}");
+    assert_eq!(path, "");
+}
+
+/// A branch whose `run` gives an error ends the agent at another `yield`.
+#[tokio::test]
+async fn a_branch_that_does_not_start_ends_with_the_empty_path() {
+    struct NoStart;
+
+    #[async_trait::async_trait]
+    impl Agent<()> for NoStart {
+        fn name(&self) -> &str {
+            "no_start"
+        }
+        fn description(&self) -> &str {
+            "gives an error at its start"
+        }
+        async fn run(
+            &self,
+            _ctx: RunContext<()>,
+            _input: AgentInput,
+        ) -> Result<futures_util::stream::BoxStream<'static, AgentEvent>, AgentError> {
+            Err(AgentError::Other(anyhow::anyhow!("no start")))
+        }
+    }
+
+    let events = run_all(&ParallelAgent::new("par", "").add(NoStart), ctx()).await;
+
+    let all = with_paths(&events);
+    let [.., (start_path, start), (end_path, end)] = all.as_slice() else {
+        panic!("too few events: {all:#?}");
+    };
+    assert!(matches!(start, AgentEvent::AgentUpdated { .. }));
+    assert!(matches!(end, AgentEvent::RunFailed { .. }));
+    assert_eq!((start_path.as_str(), end_path.as_str()), ("no_start", ""));
+}
+
+#[tokio::test]
+async fn a_run_with_no_parallel_agent_has_no_marker() {
+    let swarm = SwarmAgent::builder()
+        .name("swarm")
+        .member(
+            LlmAgent::builder::<()>()
+                .name("first")
+                .shared_model(MockModel::with_scripts(vec![call_turn(
+                    "first",
+                    "transfer_to_second",
+                )]))
+                .build(),
+        )
+        .member(text_agent("second", 1))
+        .build()
+        .unwrap();
+    let agents: [&dyn Agent<()>; 4] = [
+        &agent_with_a_tool_round("llm"),
+        &SequentialAgent::new("seq", "")
+            .then(text_agent("s1", 1))
+            .then(text_agent("s2", 1)),
+        &LoopAgent::new("loop", "", 2).then(text_agent("l", 2)),
+        &swarm,
+    ];
+    for agent in agents {
+        let events = run_all(agent, ctx()).await;
+        assert!(events.iter().any(is_delta), "{}", agent.name());
+        assert_eq!(marker_count(&events), 0, "{}: {events:#?}", agent.name());
+    }
+}
+
+#[tokio::test]
+async fn no_delta_after_a_cancel_on_a_marker() {
+    let par = ParallelAgent::new("par", "")
+        .add(twenty_deltas("a"))
+        .add(twenty_deltas("b"));
+
+    assert_no_delta_after_a_cancel_on_a_marker(&par).await;
+}
+
+#[tokio::test]
+async fn a_round_that_a_cancel_closes_keeps_its_nested_path() {
+    let [s, o] = two_cut_rounds();
+    let par = ParallelAgent::new("par", "")
+        .branch("o", ParallelAgent::new("inner", "").branch("a", o))
+        .add(s);
+
+    let events = collect_within_5s(&par, ctx()).await;
+
+    assert_cut_rounds_have_their_paths(&events);
+    assert_no_terminal(&events);
+}
+
+#[tokio::test]
+async fn a_call_that_a_failed_child_left_open_closes_at_its_path() {
+    let par = ParallelAgent::new("par", "").add(merge_with_a_failed_child());
+
+    let events = run_all(&par, ctx()).await;
+
+    assert_the_open_call_closes_at_its_path(&events);
+    assert!(matches!(events.last(), Some(AgentEvent::RunFailed { .. })));
+}
+
+/// `n` events that are not deltas, each after a marker with a new path. The
+/// name in an event is the full path of the event.
+fn marked_events(branch: &str, n: usize) -> Vec<AgentEvent> {
+    (0..n)
+        .flat_map(|i| {
+            let inner = ["x", "y"][i % 2];
+            [
+                AgentEvent::BranchChanged {
+                    path: vec![inner.to_owned()],
+                },
+                AgentEvent::AgentUpdated {
+                    agent: format!("{branch}/{inner}"),
+                },
+            ]
+        })
+        .collect()
+}
+
+/// The number of `AgentUpdated` events that `marked_events` gave. Each one has
+/// its path.
+fn count_marked(events: &[AgentEvent]) -> usize {
+    with_paths(events)
+        .iter()
+        .filter(|(path, ev)| match ev {
+            AgentEvent::AgentUpdated { agent } if agent.contains('/') => {
+                assert_eq!(path, agent);
+                true
+            }
+            _ => false,
+        })
+        .count()
+}
+
+#[tokio::test]
+async fn markers_take_no_place_in_the_drain() {
+    // The pauses let the merge loop see the cancel before the first event.
+    let par = ParallelAgent::new("par", "")
+        .add(Script::new(
+            "a",
+            vec![
+                Step::Cancel,
+                Step::Pause,
+                Step::Emit(marked_events("a", DRAIN_BOUND / 2)),
+                Step::Hang,
+            ],
+        ))
+        .add(Script::new(
+            "b",
+            vec![
+                Step::Pause,
+                Step::Emit(marked_events("b", DRAIN_BOUND / 2)),
+                Step::Hang,
+            ],
+        ));
+
+    let events = collect_within_5s(&par, ctx()).await;
+
+    assert_eq!(count_marked(&events), DRAIN_BOUND);
+    assert_no_terminal(&events);
+}
+
+/// `h` holds the floor of the outer agent, so the events of the nested agents
+/// give no output. The outer agent then sees the cancel after `QUIET_BOUND`
+/// items, and its drain takes the others.
+#[tokio::test]
+async fn nested_markers_take_no_place_in_the_drain() {
+    let gates: [std::sync::Arc<tokio::sync::Notify>; 4] = Default::default();
+    let leaf = |i: usize, key: &'static str, path: &str| {
+        let events = (0..DRAIN_BOUND / 4)
+            .map(|_| AgentEvent::AgentUpdated {
+                agent: path.to_owned(),
+            })
+            .collect();
+        Script::new(
+            key,
+            vec![
+                Step::Wait(gates[i].clone()),
+                Step::Cancel,
+                Step::Emit(events),
+                Step::Hang,
+            ],
+        )
+    };
+    let par = ParallelAgent::new("par", "")
+        .add(
+            ParallelAgent::new("n", "")
+                .add(leaf(0, "a", "n/a"))
+                .add(leaf(1, "b", "n/b")),
+        )
+        .add(
+            ParallelAgent::new("m", "")
+                .add(leaf(2, "a", "m/a"))
+                .add(leaf(3, "b", "m/b")),
+        )
+        .add(hanging("h", &[&gates[0], &gates[1], &gates[2], &gates[3]]));
+
+    let events = collect_within_5s(&par, ctx()).await;
+
+    assert_eq!(count_marked(&events), DRAIN_BOUND);
+    assert_no_terminal(&events);
+}
+
+/// The branch fires the token, then gives markers and nothing else. It counts
+/// them. `READY_ITEMS` lets a drain with no bound end with a failed assertion.
+struct OnlyMarkers(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+#[async_trait::async_trait]
+impl Agent<()> for OnlyMarkers {
+    fn name(&self) -> &str {
+        "only_markers"
+    }
+    fn description(&self) -> &str {
+        "fires the token, then gives only markers"
+    }
+    async fn run(
+        &self,
+        ctx: RunContext<()>,
+        _input: AgentInput,
+    ) -> Result<futures_util::stream::BoxStream<'static, AgentEvent>, AgentError> {
+        let given = self.0.clone();
+        Ok(Box::pin(async_stream::stream! {
+            ctx.cancel().cancel();
+            SelfWakeTimes(3).next().await;
+            for _ in 0..READY_ITEMS {
+                given.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                yield AgentEvent::BranchChanged { path: vec!["x".to_owned()] };
+            }
+        }))
+    }
+}
+
+#[tokio::test]
+async fn a_stream_of_only_markers_stops_the_drain() {
+    let given = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let par = ParallelAgent::new("par", "").add(OnlyMarkers(given.clone()));
+
+    let events = collect_within_5s(&par, ctx()).await;
+
+    let n = given.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(n > QUIET_BOUND, "the drain took only {n} markers");
+    assert!(n <= DRAIN_BOUND + 16, "the drain took {n} markers");
+    assert_eq!(marker_count(&events), 1, "only the marker of the start");
+    assert_no_terminal(&events);
 }

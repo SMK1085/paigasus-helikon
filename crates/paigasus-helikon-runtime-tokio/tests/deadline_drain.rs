@@ -759,3 +759,84 @@ async fn cancel_in_pending_agent_run_reaches_the_caller_token_at_once_streamed()
         events.last()
     );
 }
+
+/// An agent that waits for its token, then yields ready branch markers with no
+/// wait. With `usage`, it gives `DRAIN_CAP` pairs of a marker and a
+/// `ModelUsage`, and each marker has a different path. Without `usage`, it
+/// gives `FLOOD` markers and no other event.
+struct MarkerAfterCancelAgent {
+    usage: bool,
+}
+
+#[async_trait]
+impl Agent<()> for MarkerAfterCancelAgent {
+    fn name(&self) -> &str {
+        "markers"
+    }
+    fn description(&self) -> &str {
+        "yields ready branch markers after the cancel"
+    }
+    async fn run(
+        &self,
+        ctx: RunContext<()>,
+        _input: AgentInput,
+    ) -> Result<BoxStream<'static, AgentEvent>, AgentError> {
+        let cancel = ctx.cancel().clone();
+        let usage = self.usage;
+        let out = async_stream::stream! {
+            yield AgentEvent::RunStarted { agent: "markers".into() };
+            cancel.cancelled().await;
+            for i in 0..if usage { DRAIN_CAP } else { FLOOD } {
+                yield AgentEvent::BranchChanged { path: vec![i.to_string()] };
+                if usage {
+                    yield AgentEvent::ModelUsage { usage: TokenUsage::default() };
+                }
+            }
+        };
+        Ok(Box::pin(out))
+    }
+}
+
+/// Run a `MarkerAfterCancelAgent` to its timeout and collect the events.
+async fn events_of_marker_run(usage: bool) -> Vec<AgentEvent> {
+    let ctx = run_context_with_cancel_and_hooks(CancellationToken::new(), Vec::new());
+    tokio::time::timeout(LIMIT, async {
+        let rs = TokioRunner
+            .run_streamed(
+                &MarkerAfterCancelAgent { usage },
+                ctx,
+                AgentInput::from_user_text("go"),
+                timeout_config(),
+            )
+            .await
+            .expect("the stream must start");
+        rs.events.collect().await
+    })
+    .await
+    .expect("the run must end")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn markers_do_not_count_in_the_drain() {
+    let events = events_of_marker_run(true).await;
+    let usage = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::ModelUsage { .. }))
+        .count();
+    assert_eq!(usage, DRAIN_CAP, "the drain must keep each ModelUsage");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_marker_stream_stops_at_the_bound() {
+    let events = events_of_marker_run(false).await;
+    let markers = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::BranchChanged { .. }))
+        .count();
+    assert!(markers > 0, "the drain must yield the ready markers");
+    // The first marker does not count, because no marker is before it.
+    assert!(
+        markers <= DRAIN_CAP + 1,
+        "the drain yielded {markers} markers"
+    );
+}

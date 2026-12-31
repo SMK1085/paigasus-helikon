@@ -280,7 +280,10 @@ pub struct RunResult<T = String> {
     /// the text of the last assistant message, if any. That text is not a
     /// final answer, and it did not pass the output guardrails.
     pub final_output: T,
-    /// Every [`AgentEvent`] emitted during the run, in order.
+    /// Every [`AgentEvent`] emitted during the run, in order. In a run with a
+    /// `ParallelAgent` or a `GraphAgent`, the [`AgentEvent::BranchChanged`]
+    /// markers are here too. A [`crate::BranchTracker`] gives the path of each
+    /// event.
     pub events: Vec<AgentEvent>,
     /// Aggregated token usage across every turn of the run.
     pub usage: TokenUsage,
