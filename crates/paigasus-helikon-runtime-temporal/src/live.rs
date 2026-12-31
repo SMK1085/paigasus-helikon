@@ -30,8 +30,9 @@ use crate::runner::{finalize, record_and_finalize, seal_events};
 const POLL_FLOOR: Duration = Duration::from_millis(50);
 /// The wait before the next try of a failed cancel request.
 const CANCEL_RETRY: Duration = Duration::from_secs(1);
-/// The time from the first permanent cancel failure until the requests stop.
-const CANCEL_PERMANENT_LIMIT: Duration = Duration::from_secs(30);
+/// The shortest time from the first permanent cancel failure until the requests
+/// stop. A longer outage limit makes this time longer.
+const CANCEL_PERMANENT_MIN: Duration = Duration::from_secs(30);
 /// The number of handler failures in sequence that stops the polls.
 const HANDLER_FAILURE_LIMIT: u32 = 3;
 /// The error of a stream whose task stopped with no terminal event.
@@ -96,8 +97,8 @@ pub(crate) fn classify(err: &WorkflowQueryError) -> QueryFailure {
 /// Why a cancel request failed, by what the wait loop does next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CancelFailure {
-    /// The server refused the request. A server that starts can do this for a
-    /// short time.
+    /// The server refused the request. A server that starts, or a proxy without
+    /// a backend, can do this for some time.
     Permanent(String),
     /// A later request can succeed.
     Transient(String),
@@ -166,7 +167,7 @@ pub(crate) async fn await_run<R: WorkflowRun + ?Sized>(
     // and does not start a request or a query again.
     let request_cancel = async {
         cancel.cancelled().await;
-        send_cancel(run).await;
+        send_cancel(run, outage.limit).await;
         std::future::pending::<Infallible>().await
     };
     let polls = async {
@@ -186,10 +187,12 @@ pub(crate) async fn await_run<R: WorkflowRun + ?Sized>(
 
 /// Send the cancel request of one run.
 ///
-/// The function returns after a request that succeeds, or after
-/// [`CANCEL_PERMANENT_LIMIT`] of permanent failures in sequence. A server that
-/// starts can refuse a request for a short time.
-async fn send_cancel<R: WorkflowRun + ?Sized>(run: &R) {
+/// The function returns after a request that succeeds, or after a period of
+/// permanent failures in sequence. This period is `outage_limit`, but not less
+/// than [`CANCEL_PERMANENT_MIN`]. The wait for the result continues for the full
+/// limit, and a lost request would let a cancelled run complete.
+async fn send_cancel<R: WorkflowRun + ?Sized>(run: &R, outage_limit: Duration) {
+    let permanent_limit = outage_limit.max(CANCEL_PERMANENT_MIN);
     // All tries have one id, so the server can see that they are one request.
     let request_id = uuid::Uuid::new_v4().to_string();
     let mut warned = false;
@@ -198,7 +201,7 @@ async fn send_cancel<R: WorkflowRun + ?Sized>(run: &R) {
         let error = match failure {
             CancelFailure::Permanent(error) => {
                 let since: Instant = *permanent_since.get_or_insert_with(Instant::now);
-                if since.elapsed() >= CANCEL_PERMANENT_LIMIT {
+                if since.elapsed() >= permanent_limit {
                     tracing::warn!(
                         target: "paigasus::runtime_temporal::live",
                         %error,
@@ -696,7 +699,16 @@ mod tests {
     }
 
     async fn wait_with(run: &Fake, cancel: &CancellationToken, live: Option<&mut LiveTail>) {
-        let outcome = await_run(run, cancel, policy(300), live)
+        wait_with_policy(run, cancel, policy(300), live).await;
+    }
+
+    async fn wait_with_policy(
+        run: &Fake,
+        cancel: &CancellationToken,
+        outage: OutagePolicy,
+        live: Option<&mut LiveTail>,
+    ) {
+        let outcome = await_run(run, cancel, outage, live)
             .await
             .expect("the run is Ok");
         assert!(matches!(outcome.status, RunStatusPayload::Cancelled));
@@ -929,14 +941,38 @@ mod tests {
         range.map(|second| second * 1000).collect()
     }
 
+    /// The times of the cancel requests of a run of 60 s that refuses each one.
+    async fn refused_cancel_times(outage: OutagePolicy) -> Vec<u128> {
+        let run = Fake::new(60_000);
+        let replies = std::iter::repeat_with(denied).take(100);
+        run.cancel_replies.lock().unwrap().extend(replies);
+        wait_with_policy(&run, &fired(), outage, None).await;
+        assert_eq!(run.elapsed(), 60_000, "the wait continues to the result");
+        run.cancel_times()
+    }
+
     #[tokio::test(start_paused = true)]
     async fn permanent_cancel_failures_stop_after_thirty_seconds() {
-        let run = Fake::new(60_000);
-        let replies = std::iter::repeat_with(denied).take(60);
-        run.cancel_replies.lock().unwrap().extend(replies);
-        wait_with(&run, &fired(), None).await;
-        assert_eq!(run.cancel_times(), seconds(0..=30));
-        assert_eq!(run.elapsed(), 60_000, "the wait continues to the result");
+        for limit in [0, 10, 30] {
+            let times = refused_cancel_times(policy(limit)).await;
+            assert_eq!(times, seconds(0..=30), "limit {limit} s");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn permanent_cancel_failures_stop_after_a_longer_outage_limit() {
+        let times = refused_cancel_times(policy(45)).await;
+        assert_eq!(times, seconds(0..=45));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_largest_limit_never_stops_the_cancel_requests() {
+        let outage = OutagePolicy {
+            limit: Duration::MAX,
+            pause_factor: 1.0,
+        };
+        // The result arrives at 60 s and wins over the request at that time.
+        assert_eq!(refused_cancel_times(outage).await, seconds(0..=59));
     }
 
     #[tokio::test(start_paused = true)]
@@ -946,7 +982,7 @@ mod tests {
         let unavailable = Err(CancelFailure::Transient("unavailable".to_owned()));
         let replies = denials().chain([unavailable]).chain(denials());
         run.cancel_replies.lock().unwrap().extend(replies);
-        wait_with(&run, &fired(), None).await;
+        wait_with_policy(&run, &fired(), policy(30), None).await;
         // The request at 41 s succeeds.
         assert_eq!(run.cancel_times(), seconds(0..=41));
     }
@@ -975,6 +1011,22 @@ mod tests {
         assert_eq!(run.cancel_times(), [1000, 2000, 3000]);
         let ids = run.cancel_ids.lock().unwrap().clone();
         assert_eq!(ids, vec![ids[0].clone(); 3], "one request id for all tries");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancel_refused_for_forty_seconds_of_an_outage_arrives() {
+        // The outage is from 400 ms to 45,400 ms.
+        let run = Fake::new(50_000).outage(400, 7);
+        let replies = std::iter::repeat_with(denied).take(40);
+        run.cancel_replies.lock().unwrap().extend(replies);
+        let cancel = CancellationToken::new();
+        tokio::join!(wait_with(&run, &cancel, None), async {
+            sleep(Duration::from_secs(1)).await;
+            cancel.cancel();
+        });
+        // The request at 41 s succeeds.
+        assert_eq!(run.cancel_times(), seconds(1..=41));
+        assert_eq!(run.elapsed(), 50_000);
     }
 
     #[tokio::test(start_paused = true)]
