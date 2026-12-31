@@ -34,7 +34,7 @@
 #   2. Resolve dependabot's GitHub App ID via the public /apps/dependabot
 #      endpoint. (The release-plz workflow on this repo uses a private
 #      App owned by the maintainer — its ID is hardcoded in
-#      .github/rulesets/branch-names.json since the public /apps/{slug}
+#      .github/rulesets/branch-names*.json since the public /apps/{slug}
 #      endpoint cannot resolve private Apps. See CONTRIBUTING.md
 #      "Repo configuration" for the rationale.)
 #   3. For each .github/rulesets/*.json, substitute the dependabot
@@ -123,7 +123,7 @@ for ruleset_file in "$RULESET_DIR"/*.json; do
     # the resolved bare numeric ID. The quoted-token approach keeps the
     # committed JSON parseable while still producing a numerically-typed
     # actor_id post-substitution. The paigasusbot App ID is already
-    # hardcoded in branch-names.json (private App, can't be resolved
+    # hardcoded in branch-names*.json (private App, can't be resolved
     # at apply time).
     sed \
         -e "s/\"DEPENDABOT_APP_ID\"/$DEPENDABOT_APP_ID/g" \

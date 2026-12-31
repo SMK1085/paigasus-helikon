@@ -1,0 +1,25 @@
+{
+  "name": "branch-names-deletion",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "include": ["~ALL"],
+      "exclude": [
+        "refs/heads/main",
+        "refs/heads/feature/**",
+        "refs/heads/hotfix/**",
+        "refs/heads/release-plz-**",
+        "refs/heads/entire/checkpoints/**/*",
+        "refs/heads/dependabot/**/*"
+      ]
+    }
+  },
+  "bypass_actors": [
+    { "actor_id": "DEPENDABOT_APP_ID", "actor_type": "Integration", "bypass_mode": "always" },
+    { "actor_id": 3742291,             "actor_type": "Integration", "bypass_mode": "always" }
+  ],
+  "rules": [
+    { "type": "deletion" }
+  ]
+}
