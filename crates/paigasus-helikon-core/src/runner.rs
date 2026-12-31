@@ -1560,6 +1560,28 @@ mod deferral_result_tests {
     }
 
     #[tokio::test]
+    async fn a_run_error_wins_over_a_structured_output_failure() {
+        let slot = RunErrorSlot::new();
+        slot.set(RunError::Other(anyhow::Error::new(Marker)));
+        let r = streaming(vec![
+            AgentEvent::StructuredOutputFailed {
+                schema_errors: vec!["bad".to_owned()],
+                final_text: "{}".to_owned(),
+            },
+            AgentEvent::RunFailed {
+                error: "text".to_owned(),
+            },
+        ])
+        .with_run_error(slot)
+        .collect_typed::<String>()
+        .await;
+        match r {
+            Err(AgentError::Other(e)) => assert!(e.is::<Marker>(), "{e:?}"),
+            other => panic!("expected AgentError::Other(Marker), got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
     async fn a_run_error_without_run_failed_is_ignored() {
         let slot = RunErrorSlot::new();
         slot.set(RunError::Timeout);
