@@ -205,9 +205,10 @@
 //! [`RunConfig::timeout`](paigasus_helikon_core::RunConfig::timeout) to limit the time of a run. A
 //! timeout around the `run_streamed` call does not limit it.
 //!
-//! The runner tries a failed cancel request again. It stops after 30 s of permanent answers of the
-//! server, for example a missing permission. A temporary error starts these 30 s again. The runner
-//! then logs a warning, and the run continues.
+//! The runner tries a failed cancel request again. It stops after a period of permanent answers of
+//! the server, for example a missing permission. This period is the limit of one outage (see
+//! [The limit](#the-limit)), but not less than 30 s. A temporary error starts this period again. At
+//! its end, the runner logs a warning, and the run continues.
 //!
 //! - Your process and its Tokio runtime must stay alive until the run ends. If they stop, the workflow
 //!   continues, but the session gets no write.
@@ -226,7 +227,8 @@
 //! server, and waits again after a successful probe. This applies to
 //! [`Runner::run`](paigasus_helikon_core::Runner::run) and to
 //! [`Runner::run_streamed`](paigasus_helikon_core::Runner::run_streamed). An outage that is shorter
-//! than the limit does not change the result, the stream or the session.
+//! than the limit does not change the result, the session or the events of the stream. But the events
+//! can arrive later, at the end of the run.
 //!
 //! ## The limit
 //!
@@ -235,12 +237,18 @@
 //!
 //! - The limit starts at the first error.
 //! - It applies to one outage, not to the sum of all outages. A wait of 10 s or more ends an outage.
+//!   If each wait fails after 10 s or more and the probes succeed, the runner thus continues with no
+//!   limit. Set your own timeout for such a case.
 //! - It does not stop a wait in progress. The run can thus end up to 10 s after the limit.
 //! - `Duration::ZERO` turns this function off. The runner then waits one time, with the retry options
 //!   of the connection.
 //!
 //! Two errors can end the run before the limit. A result that the client cannot read ends it at once.
 //! A server that does not know the workflow ends it after 30 s of such answers.
+//!
+//! **An outer timeout can lose data.** If it drops the future of `run`, or of a buffered
+//! `run_streamed`, you lose the workflow id, the run id and the session write. The workflow can still
+//! run.
 //!
 //! ## What you get
 //!
@@ -302,18 +310,26 @@
 //! ## A silent server
 //!
 //! A server can keep a connection open and send no data. The runner then gets the first error late,
-//! and the limit starts only at this error. Each wait has three SDK tries:
+//! and the limit starts only at this error. If the limit is not zero, each wait has three SDK tries.
+//! For a server that still accepts connections, the first error comes at these times:
 //!
-//! - With the default keep-alive of the client, the first error can come after up to 135 s.
-//! - Without keep-alive, the first error comes after 70 s.
+//! - With the default keep-alive of the client, after up to 135 s.
+//! - Without keep-alive, after up to 70 s.
 //!
-//! Set `ConnectionOptions::connect_timeout` on your connection. Without it, a probe can wait for an
-//! old connect attempt.
+//! If the network drops all packets, the first error can come later. The later tries then also wait
+//! for the TCP connect, up to the timeout of the operating system. Thus set
+//! `ConnectionOptions::connect_timeout` on your connection. It limits this time. Without it, a probe
+//! can also wait for an old connect attempt.
 //!
 //! ## Permissions
 //!
-//! The runner reads the workflow history to wait and to probe. A role with no permission to read the
-//! history gets its error at the limit, not at once.
+//! The runner reads the workflow history to wait, and it describes the workflow to probe. Its role
+//! thus needs the permission for `GetWorkflowExecutionHistory` and for `DescribeWorkflowExecution`.
+//! The server gives the two calls the same access level.
+//!
+//! - A role with no permission to read the history gets its error at the limit, not at once.
+//! - A custom authorizer can permit only the history call. Each probe then fails, and an outage ends
+//!   the run at the limit.
 //!
 //! # v0 Constraint Set
 //!

@@ -163,7 +163,8 @@ impl ErrorKindPayload {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OutcomeUnknownReason {
-    /// The server did not answer correctly until the limit of the outage.
+    /// The server did not answer correctly until the limit of the outage. With
+    /// a limit of zero, the single wait failed.
     LimitReached,
     /// The server does not know the workflow.
     NotFound,

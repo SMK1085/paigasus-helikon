@@ -17,11 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `TemporalRunnerConfig::without_live_events()` restores the earlier behavior.
 - Upgrade the workers to get live events. With a worker of an earlier version, the events arrive at the end of the run. While workers of different versions run together, a stream can have a gap or a duplicate if the workers record different events. The session still agrees with the workflow outcome. Use `TemporalRunnerConfig::without_live_events` during the upgrade if you need the buffered stream.
 - A server outage no longer ends a run at once. The runner waits again, with a limit of 5 minutes for each outage. `run` can thus wait more than 5 minutes longer than before. An outer timeout that drops the future of `run`, or of a buffered `run_streamed`, loses the session write and the ids.
-- The limit starts at the first error. A silent server gives this error after up to 135 s with the default keep-alive, or after 70 s without keep-alive.
+- The limit starts at the first error. A silent server gives this error late. If the server still accepts connections and the limit is not zero, the error comes after up to 135 s with the default keep-alive, or after up to 70 s without keep-alive. If the network drops all packets, it can come later, because the runner also waits for the TCP connect timeout of the operating system. Set `ConnectionOptions::connect_timeout` to limit this time.
+- In an outage, the runner calls `DescribeWorkflowExecution`. The server gives this call the same access level as `GetWorkflowExecutionHistory`, which the runner already uses. Examine your rules if you have a custom authorizer.
 - `TemporalRunnerConfig::with_outage_limit(Duration::ZERO)` restores one wait for the result.
 - If the runner cannot read how the workflow ended, the error is now `RunOutcomeUnknown` inside `RunError::Other`, with a new text. Do not start a new run before you examine the workflow. It can still run, and a new run can run the tools two times.
 - An HTTP host holds its session lock for the longer wait. The `RunFailed` text that it sends to clients now holds the workflow id and the run id.
-- A permanent answer of the server no longer stops the cancel requests at once. They stop after 30 s of such answers.
+- A permanent answer of the server no longer stops the cancel requests at once. They stop when such answers continue for the limit of one outage, but not before 30 s.
 
 ## [0.8.14](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-temporal-v0.8.13...paigasus-helikon-runtime-temporal-v0.8.14) - 2026-12-29
 

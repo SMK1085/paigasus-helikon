@@ -271,6 +271,9 @@ impl TemporalRunnerConfig {
     /// options of the connection. An RPC error of this wait also gives
     /// `RunOutcomeUnknown`.
     ///
+    /// The server can refuse the cancel request of a run. The runner sends the
+    /// request again for the time of this limit, but not for less than 30 s.
+    ///
     /// [`Runner::run`] can thus return later than [`RunConfig::timeout`],
     /// because that timeout is a timer in the workflow.
     pub fn with_outage_limit(mut self, limit: Duration) -> Self {

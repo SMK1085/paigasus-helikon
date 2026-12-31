@@ -3029,7 +3029,8 @@ async fn run_survives_an_outage_through_a_host_name() {
 }
 
 /// The keep-alive of the client finds a server that keeps the connection open but
-/// sends no data.
+/// sends no data. The SDK then tries the wait again and hides the outage. This
+/// test thus proves the SDK retries of the wait, and not the probe.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn run_survives_a_silent_server() {
     let Some(addr) = gate() else {
