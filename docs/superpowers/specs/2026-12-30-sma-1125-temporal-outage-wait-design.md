@@ -253,7 +253,8 @@ tests thus do not restart the shared server, and they also run in the `temporal-
   sends to clients now holds the workflow id and the run id.
 - Upgrade notes: `run` can wait more than 5 minutes longer than before. An outer timeout that drops the
   future also loses the session write and the ids. The limit starts at the first error. A silent server
-  gives this error after up to 45 s, or after 70 s without keep-alive.
+  gives this error after up to 135 s, because each of the three SDK tries can last 45 s. Without
+  keep-alive it is 70 s, because the SDK does not try again after its own timeout.
 - State there: do not start a new run after `RunOutcomeUnknown` before you examine the workflow.
 
 ## Release
