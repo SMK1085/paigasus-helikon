@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01FWUhf7PzAswy44S3k6CHNF",
+  "agent_id": "af515f91ef937c075",
+  "subagent_type": "general-purpose",
+  "task_description": "Review the floor and A2A frame fixes",
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 141574,
+    "cache_read_tokens": 727536,
+    "output_tokens": 14276,
+    "api_call_count": 7
+  },
+  "started_at": "2026-12-31T00:49:54.161578+01:00",
+  "completed_at": "2026-12-31T00:53:03.718747+01:00"
+}
