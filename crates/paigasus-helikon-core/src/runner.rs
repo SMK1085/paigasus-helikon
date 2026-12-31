@@ -509,6 +509,9 @@ impl RunResultStreaming {
     /// terminal event, unless the runner recorded a failed strict session write
     /// (see [`RunResultStreaming::with_session_write`]). A recorded write error
     /// wins: `collect` then returns `Err(RunError::SessionWrite)`.
+    ///
+    /// A failed run gives a [`RunError`]. The sources of this error have an
+    /// order, which is on [`RunResultStreaming::with_run_error`].
     pub async fn collect(mut self) -> Result<RunResult, RunError> {
         use futures_util::stream::StreamExt;
         let mut events = Vec::new();
@@ -586,11 +589,12 @@ impl RunResultStreaming {
     /// the agent loop has already validated that text against `T`, so the parse
     /// here is expected to succeed; if it fails (e.g. `collect_typed` is called
     /// on a plain-text run), the parse error surfaces as [`AgentError::Other`].
-    /// A failed run surfaces the underlying [`AgentError`]:
-    /// structured-validation failures (carried by
-    /// [`AgentEvent::StructuredOutputFailed`]) become
-    /// [`AgentError::InvalidStructuredOutput`]; any other terminal
-    /// [`AgentEvent::RunFailed`] becomes [`AgentError::Other`].
+    /// A failed run gives an [`AgentError`]. The sources of this error have an
+    /// order, which is on [`RunResultStreaming::with_run_error`]. An error that
+    /// a runner recorded comes before the error of the agent. If no slot has an
+    /// error, an [`AgentEvent::StructuredOutputFailed`] event gives
+    /// [`AgentError::InvalidStructuredOutput`], and else the text of
+    /// [`AgentEvent::RunFailed`] gives [`AgentError::Other`].
     ///
     /// A run that did not complete (a terminal [`AgentEvent::RunDeferred`] or
     /// [`AgentEvent::RunStopped`]) returns [`AgentError::Incomplete`] with its
