@@ -1,0 +1,57 @@
+Merge it with —admin
+
+---
+
+run cleanup
+
+---
+
+Okay is the release PR run complete?
+
+---
+
+<task-notification>
+<task-id>b5ywo0v20</task-id>
+<tool-use-id>toolu_01JmtDXLRBCcAmvcjrFCZgD9</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-smaschek-dev-paigasus-paigasus-helikon/6592c1c2-c3d4-49ea-b043-11c494a1513a/tasks/b5ywo0v20.output</output-file>
+<status>completed</status>
+<summary>Background command "Wait for the six test legs on the release PR head to complete" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+merge it, i approved the PR
+
+---
+
+<task-notification>
+<task-id>b5mp5lxq0</task-id>
+<tool-use-id>toolu_01SLjeRmrh1oiQ24HURHcZND</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-smaschek-dev-paigasus-paigasus-helikon/6592c1c2-c3d4-49ea-b043-11c494a1513a/tasks/b5mp5lxq0.output</output-file>
+<status>completed</status>
+<summary>Background command "Wait for the release-plz run on the release merge commit to complete" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+is it done? and anything left to clean up?
+
+---
+
+check on the remote branches
+
+---
+
+yes and check on the dependabot branches
+
+---
+
+yes
+
+---
+
+yes exempt the dependabot branches from deletion
+
+---
+
+yes
