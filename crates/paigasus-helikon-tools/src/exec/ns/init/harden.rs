@@ -550,7 +550,9 @@ mod tests {
         if std::env::var_os(CHILD).is_some() {
             // libtest runs the test on a second thread, and its main thread allocates after it
             // starts the test. A forked process has one thread only.
-            // SAFETY: the forked process calls only libc and the functions of the command child.
+            // SAFETY: glibc makes `malloc` usable in the child of a process that has threads. The
+            // forked process calls only libc and the functions of the command child, and it ends
+            // with `_exit`.
             let pid = unsafe { libc::fork() };
             assert!(pid >= 0, "{}", io::Error::last_os_error());
             if pid == 0 {
