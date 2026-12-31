@@ -1,0 +1,43 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "76670a478995",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1154-repo-let-merged-dependabot-branches-be-deleted",
+  "checkpoints_count": 10,
+  "files_touched": [
+    ".github/rulesets/branch-names-deletion.json",
+    ".github/rulesets/branch-names.json",
+    "CONTRIBUTING.md",
+    "scripts/apply-repo-config.sh"
+  ],
+  "sessions": [
+    {
+      "metadata": "/76/670a478995/0/metadata.json",
+      "transcript": "/76/670a478995/0/full.jsonl",
+      "compact_transcript": "/76/670a478995/0/transcript.jsonl",
+      "content_hash": "/76/670a478995/0/content_hash.txt",
+      "prompt": "/76/670a478995/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 104,
+    "cache_creation_tokens": 289446,
+    "cache_read_tokens": 8299107,
+    "output_tokens": 22675,
+    "api_call_count": 50
+  },
+  "redaction": {
+    "replacements": 38,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 38,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
