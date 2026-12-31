@@ -81,11 +81,19 @@ its longer pauses for `ResourceExhausted`. Three fast failures need less than 4 
 outage. The default options need more than 10 s for `ResourceExhausted` and would close it. The limit is now
 also correct if the connection has unlimited retries.
 
-**The probe.** It reads the history of the same workflow run with the `CloseEvent` filter,
-`skip_archival` and no `wait_new_event`, and with no SDK retries. A `tokio` timeout of 5 s covers the full
-call, because the RPC timeout of the SDK does not cover the TCP connect. The probe uses the same RPC as
-`get_result`, so it needs no other permission. The loop does not use its content, also not if it holds the
-close event. This keeps the decoding of the result in the SDK.
+**The probe.** It reads the history of the same workflow run with `fetch_history`, with all event types,
+`skip_archival` and no `wait_new_event`, and with no SDK retries. It stops after the first page. A `tokio`
+timeout of 5 s covers the full call, because the RPC timeout of the SDK does not cover the TCP connect. The
+probe uses the same RPC and the same client interceptors as `get_result`, so it needs no other permission.
+The loop does not use its content. This keeps the decoding of the result in the SDK.
+
+The probe must not use the `CloseEvent` filter. The server (1.33.0) holds such a request for 20 s while the
+workflow runs, also without `wait_new_event`. Each probe of a running workflow would then time out, and a
+short outage would end the run at the limit. The live tests found this fault in the first version.
+
+The SDK has no option for the page size. A first page with large payloads on a slow connection can thus
+time out. A raw request with a page size of 1 would prevent this, but it would bypass the client
+interceptors, which can add credentials.
 
 ### Error classes
 
@@ -222,7 +230,10 @@ tests thus do not restart the shared server, and they also run in the `temporal-
 
 - Outage of 3 s that starts 12 s after the start of the wait, for `run` and `run_streamed`: the run
   succeeds, and the session holds the full turn. Both fail on the code of today.
-- The same with a silent proxy and a short keep-alive of the client.
+- A run that is longer than the limit survives a short outage. This proves that a probe succeeds while the
+  workflow runs.
+- The same with a silent proxy and a shorter keep-alive of the client. The interval is more than 10 s,
+  because the server closes a connection with more frequent pings.
 - Limit of 2 s and no recovery: the error has the ids. A direct client then finds the workflow by these
   ids, and it still runs.
 
