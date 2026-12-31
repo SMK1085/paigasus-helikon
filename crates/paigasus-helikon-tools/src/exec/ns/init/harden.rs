@@ -564,13 +564,11 @@ mod tests {
                     ..RlimitsWire::default()
                 };
                 apply_child_limits(&limits, 64, 64);
-                for size in (3..=20).rev().map(|shift| 1 << shift) {
-                    // SAFETY: `malloc` has no preconditions. The process ends soon, so it can leak.
-                    while !std::hint::black_box(unsafe { libc::malloc(size) }).is_null() {}
-                }
-                // The cache of the thread has one list for each chunk size in steps of 16 bytes,
-                // and `malloc` does not split such a chunk.
-                for size in (1..=65).rev().map(|step| 16 * step) {
+                // Large sizes first. Then each list of the thread cache: it has one list for each
+                // chunk size in steps of 16 bytes, and `malloc` does not split such a chunk.
+                let large = (11..=20).rev().map(|shift| 1 << shift);
+                let cached = (1..=65).rev().map(|step| 16 * step);
+                for size in large.chain(cached) {
                     // SAFETY: `malloc` has no preconditions. The process ends soon, so it can leak.
                     while !std::hint::black_box(unsafe { libc::malloc(size) }).is_null() {}
                 }
