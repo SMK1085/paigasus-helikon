@@ -189,7 +189,10 @@ bytes for them. It lost and repeated text in normal runs, so the exact match of 
 deltas from the present ledger stays. A text that the deltas do not explain goes out in
 full.
 
-The state of the run has the finished texts, and "a delta with text came".
+The state of the run has the finished texts, each with all paths of its messages, and "a
+delta with text came". In the rules 1 and 7 for a message at P, "finished text" means a
+text of a message at P or below P. An equal text of a sibling does not count. The paths are
+not in the states, because an event at P removes the states below P.
 
 State of a path P: `deltas` that no message claimed; `mark`, the index where the present
 message starts (the end of `deltas` after each `MessageOutput` and each `AgentUpdated`);

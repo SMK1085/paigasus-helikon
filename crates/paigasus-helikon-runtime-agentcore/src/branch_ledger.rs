@@ -5,6 +5,10 @@
 //! each branch path. The agents of one path run one after the other, so the text of a
 //! model message starts with the join of its deltas, also after a cut.
 //!
+//! The answer of a workflow agent repeats texts of its branches. So a finished text counts
+//! as repeated only if its message was at the path of the answer or below it. An equal
+//! text of a sibling does not count.
+//!
 //! The rules do not read if the run was cut, so a consumer that maps the events late
 //! gives the same output.
 //!
@@ -36,10 +40,10 @@
 //! - A graph with no markers and its sink agent can have the same name. The answer then
 //!   comes two times.
 //! - A wrapper agent of a workflow agent can send an own text that is equal to a finished
-//!   text. It then counts as the answer of a workflow agent.
+//!   text of its path or below it. It then counts as the answer of a workflow agent.
 //! - An agent with no `ModelUsage` can send an own message that is a JSON object of
-//!   finished texts. It then counts as a summary, and A2A does not send it in a run that
-//!   streamed text.
+//!   finished texts of its path or below it. It then counts as a summary, and A2A does not
+//!   send it in a run that streamed text.
 //! - Two agents of one path can send equal texts with no `ModelUsage`, one directly after
 //!   the other. The second text does not go out.
 //! - A delta that no message claims stays in memory until its branch ends.
@@ -177,6 +181,41 @@ impl PathState {
     }
 }
 
+/// Each finished text with all paths that said it. The state of a path can go away before
+/// the answer comes, so the paths are not in [`PathState`].
+#[derive(Default)]
+struct FinishedTexts(HashMap<String, HashSet<Vec<String>>>);
+
+impl FinishedTexts {
+    fn insert(&mut self, path: &[String], text: &str) {
+        let paths = self.0.entry(text.to_owned()).or_default();
+        if !paths.contains(path) {
+            paths.insert(path.to_vec());
+        }
+    }
+
+    /// True when a message at `path` or below it had this text. A message can repeat only
+    /// such a text. An equal text of a sibling is by chance.
+    fn contains(&self, path: &[String], text: &str) -> bool {
+        self.0
+            .get(text)
+            .is_some_and(|paths| paths.iter().any(|other| other.starts_with(path)))
+    }
+
+    /// True when `text` is a JSON object of texts that [`Self::contains`] finds. An agent
+    /// with no text has an empty value.
+    fn is_summary(&self, path: &[String], text: &str) -> bool {
+        serde_json::from_str::<Map<String, Value>>(text).is_ok_and(|object| {
+            !object.is_empty()
+                && object.values().all(|value| {
+                    value
+                        .as_str()
+                        .is_some_and(|value| value.is_empty() || self.contains(path, value))
+                })
+        })
+    }
+}
+
 /// Keeps, for each branch path, the text deltas that no finished message has claimed.
 /// It does no I/O.
 ///
@@ -187,8 +226,8 @@ pub(crate) struct BranchLedger {
     /// below it. So a state below a path shows that an event came from below after the
     /// last event at that path.
     paths: HashMap<Vec<String>, PathState>,
-    /// The texts of all finished messages of the run.
-    finished: HashSet<String>,
+    /// The finished texts of the run.
+    finished: FinishedTexts,
 }
 
 impl BranchLedger {
@@ -196,7 +235,7 @@ impl BranchLedger {
     pub(crate) fn new() -> Self {
         Self {
             paths: HashMap::new(),
-            finished: HashSet::new(),
+            finished: FinishedTexts::default(),
         }
     }
 
@@ -221,15 +260,15 @@ impl BranchLedger {
         let state = self.paths.entry(path.to_vec()).or_default();
         let finished = if repeats_branch {
             Finished::Answer { repeat: true }
-        } else if from_below && is_summary(&self.finished, text) {
+        } else if from_below && self.finished.is_summary(path, text) {
             // This comes before the finished texts, because they hold the equal answer of
             // an earlier round of a loop.
             Finished::Answer { repeat: false }
-        } else if from_below && self.finished.contains(text) {
+        } else if from_below && self.finished.contains(path, text) {
             Finished::Answer { repeat: true }
         } else if let Some(finished) = state.claim(text, agent) {
             finished
-        } else if !state.after_usage && is_summary(&self.finished, text) {
+        } else if !state.after_usage && self.finished.is_summary(path, text) {
             Finished::Summary
         } else {
             Finished::Rest { from: 0 }
@@ -239,7 +278,7 @@ impl BranchLedger {
             agent: agent.map(str::to_owned),
             agent_updated: false,
         });
-        self.finished.insert(text.to_owned());
+        self.finished.insert(path, text);
         finished
     }
 
@@ -264,19 +303,6 @@ impl BranchLedger {
 /// `true` if `path` is below `ancestor`.
 pub(crate) fn is_below(path: &[String], ancestor: &[String]) -> bool {
     path.len() > ancestor.len() && path.starts_with(ancestor)
-}
-
-/// True when `text` is a JSON object of finished texts. An agent with no text has an
-/// empty value.
-fn is_summary(finished: &HashSet<String>, text: &str) -> bool {
-    serde_json::from_str::<Map<String, Value>>(text).is_ok_and(|object| {
-        !object.is_empty()
-            && object.values().all(|value| {
-                value
-                    .as_str()
-                    .is_some_and(|value| value.is_empty() || finished.contains(value))
-            })
-    })
 }
 
 /// The indices of deltas that join to exactly `text`. Other deltas can be between them,
@@ -554,8 +580,85 @@ mod tests {
     #[test]
     fn an_object_of_finished_texts_is_a_summary() {
         let mut run = Run::new();
-        assert_eq!(run.um("a", "ok", "a"), rest(0));
+        assert_eq!(run.um("b", "ok", "a"), rest(0));
         assert_eq!(run.m("b", "{\"a\":\"ok\"}", "par"), Finished::Summary);
+    }
+
+    /// A message of a sibling or of an outer agent says nothing about this path.
+    #[test]
+    fn an_object_with_a_text_of_another_path_is_no_summary() {
+        for other in ["a", "", "bb", "a/b"] {
+            let mut run = Run::new();
+            run.d(other, "ok");
+            assert_eq!(run.um(other, "ok", "a"), Finished::Complete);
+            assert_eq!(run.m("b", r#"{"status":"ok"}"#, "b"), rest(0), "{other:?}");
+        }
+    }
+
+    /// The wrapper agent `w` has a branch, but only its sibling said `ok`.
+    #[test]
+    fn a_text_of_a_sibling_is_no_answer() {
+        for text in ["ok", r#"{"status":"ok"}"#] {
+            let mut run = Run::new();
+            assert_eq!(run.um("a", "ok", "a"), rest(0));
+            assert_eq!(run.um("w/c", "draft", "c"), rest(0));
+            assert_eq!(run.m("w", text, "w"), rest(0), "{text}");
+        }
+    }
+
+    /// The nested agent `p` and its sibling `q` say the same. Each order must keep the path
+    /// of `p`, and a loop runs them two times.
+    #[test]
+    fn an_equal_text_of_a_sibling_does_not_hide_an_answer() {
+        for order in [["p/a", "q"], ["q", "p/a"]] {
+            let mut run = Run::new();
+            for _ in 0..2 {
+                for at in order {
+                    run.d(at, "ok");
+                    assert_eq!(run.um(at, "ok", "x"), Finished::Complete);
+                }
+                let nested = run.m("p", r#"{"a":"ok"}"#, "p");
+                assert_eq!(nested, Finished::Answer { repeat: false }, "{order:?}");
+                let outer = run.m("", r#"{"p":"{\"a\":\"ok\"}","q":"ok"}"#, "par");
+                assert_eq!(outer, Finished::Answer { repeat: false }, "{order:?}");
+            }
+        }
+    }
+
+    /// The event at `b/x` removes the state of `b/x/y`, but the text stays finished.
+    #[test]
+    fn a_text_of_a_removed_state_is_part_of_an_answer() {
+        for (text, repeat) in [("ok", true), (r#"{"x":"ok"}"#, false)] {
+            let mut run = Run::new();
+            assert_eq!(run.um("b/x/y", "ok", "y"), rest(0));
+            run.turn("b/x");
+            assert_eq!(run.m("b", text, "b"), Finished::Answer { repeat }, "{text}");
+        }
+    }
+
+    /// A sequence runs an agent and then a workflow agent at the same path.
+    #[test]
+    fn an_answer_after_an_agent_of_the_same_path_is_an_answer() {
+        for (text, repeat) in [("ok", true), (r#"{"sink":"ok"}"#, false)] {
+            for at in ["", "s"] {
+                let mut run = Run::new();
+                assert_eq!(run.um(at, "ok", "first"), rest(0));
+                run.updated(at);
+                let sink = format!("{at}/sink");
+                assert_eq!(run.um(&sink, "ok", "sink"), rest(0));
+                assert_eq!(run.m(at, text, "flow"), Finished::Answer { repeat });
+            }
+        }
+    }
+
+    #[test]
+    fn an_equal_text_is_stored_one_time_for_each_path() {
+        let mut run = Run::new();
+        for at in ["a", "b", "a", "b"] {
+            run.um(at, "ok", at);
+        }
+        assert_eq!(run.0.finished.0.len(), 1);
+        assert_eq!(run.0.finished.0["ok"].len(), 2);
     }
 
     #[test]
@@ -1359,7 +1462,7 @@ mod tests {
 
     /// The events of one model response. `last` permits a response that fails before its
     /// message.
-    fn random_response(rng: &mut Lcg, finished: &[String], last: bool) -> VecDeque<Step> {
+    fn random_response(rng: &mut Lcg, finished: &[(&str, String)], last: bool) -> VecDeque<Step> {
         const WORDS: [&str; 5] = ["the", "a", "ä", "€", "ok"];
         match rng.below(8) {
             0 => return [Step::Usage, Step::ToolCall].into(),
@@ -1367,7 +1470,7 @@ mod tests {
             _ => {}
         }
         let text = if !finished.is_empty() && rng.below(3) == 0 {
-            let value = &finished[rng.below(finished.len())];
+            let (_, value) = &finished[rng.below(finished.len())];
             serde_json::json!({ "k": value }).to_string()
         } else {
             random_text(rng, &WORDS, 3)
@@ -1397,7 +1500,7 @@ mod tests {
         let mut rng = Lcg(1135);
         for round in 0..20_000 {
             let mut run = Run::new();
-            let mut finished: Vec<String> = Vec::new();
+            let mut finished: Vec<(&str, String)> = Vec::new();
             let mut events_to_cut = rng.below(120);
             for _ in 0..2 {
                 let mut branches: Vec<Branch> = PATHS[..2 + rng.below(3)]
@@ -1441,7 +1544,7 @@ mod tests {
                                 other => panic!("round {round}: {other:?} for {text:?}"),
                             }
                             assert_eq!(branch.sent, text, "round {round}");
-                            finished.push(text);
+                            finished.push((branch.at, text));
                         }
                         None => unreachable!("a response has steps"),
                     }
@@ -1449,16 +1552,21 @@ mod tests {
                 }
                 // The answers of a nested and of the outer parallel agent, then an object
                 // from an agent with no markers.
-                let answer = |key: &str| {
-                    let text = finished.last().map_or("", String::as_str);
+                let answer = |at: &str, key: &str| {
+                    // An agent repeats only texts at its path or below it.
+                    let mut own = finished
+                        .iter()
+                        .rev()
+                        .filter(|(from, _)| from.starts_with(at));
+                    let text = own.next().map_or("", |(_, text)| text);
                     serde_json::json!({ key: text }).to_string()
                 };
                 for (at, key) in [("g", "a"), ("", "g")] {
-                    let answer = run.m(at, &answer(key), "par");
+                    let answer = run.m(at, &answer(at, key), "par");
                     assert!(matches!(answer, Finished::Answer { .. }), "{answer:?}");
                 }
                 run.updated("");
-                assert_eq!(run.m("", &answer("w"), "w"), Finished::Summary);
+                assert_eq!(run.m("", &answer("", "w"), "w"), Finished::Summary);
             }
         }
     }

@@ -4787,6 +4787,38 @@ mod tests {
         assert!(frames.iter().all(|f| tag(f).is_none()), "{frames:?}");
     }
 
+    #[test]
+    fn an_object_with_the_text_of_a_sibling_is_a_message() {
+        let object = r#"{"status":"ok"}"#;
+        let events = [
+            at("a"),
+            d("ok"),
+            u(),
+            m("ok", Some("a")),
+            at("b"),
+            m(object, Some("b")),
+        ];
+        assert_eq!(texts(&run_mapper(mapper(), &events)), ["ok", object]);
+    }
+
+    /// The wrapper agent `w` has a branch, but only its sibling said the same text.
+    #[test]
+    fn an_own_text_of_a_wrapper_with_the_text_of_a_sibling_is_a_message() {
+        let events = [
+            at("a"),
+            d("ok"),
+            u(),
+            m("ok", Some("a")),
+            at("w/c"),
+            d("draft"),
+            u(),
+            m("draft", Some("c")),
+            at("w"),
+            m("ok", Some("w")),
+        ];
+        assert_eq!(texts(&run_mapper(mapper(), &events)), ["ok", "draft", "ok"]);
+    }
+
     /// The branches say the same in each round, and each round has an answer.
     #[test]
     fn equal_answers_of_a_loop_both_come_out() {

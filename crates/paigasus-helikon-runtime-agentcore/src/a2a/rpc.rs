@@ -2499,6 +2499,22 @@ mod tests {
         assert_texts(events, None, "Hello").await;
     }
 
+    /// The custom agent `b` streams nothing. Its own JSON object has a text of its sibling.
+    #[tokio::test]
+    async fn an_object_with_the_text_of_a_sibling_comes_out() {
+        let object = r#"{"status":"ok"}"#;
+        let events = vec![
+            at(&["a"]),
+            delta("ok"),
+            usage(),
+            message("ok", "a"),
+            at(&["b"]),
+            message(object, "b"),
+        ];
+        let expected = [("agent_response/a", "ok"), ("agent_response/b", object)];
+        assert_artifacts(script(events), &expected).await;
+    }
+
     #[tokio::test]
     async fn a_summary_with_no_deltas_comes_out_as_before() {
         let events = vec![message("Hello", "a"), message(r#"{"a":"Hello"}"#, "par")];
