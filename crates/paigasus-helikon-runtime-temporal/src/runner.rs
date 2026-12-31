@@ -262,10 +262,13 @@ impl TemporalRunnerConfig {
     /// of all outages. It starts at the first error. At the limit, the run ends
     /// with [`RunOutcomeUnknown`](crate::error::RunOutcomeUnknown).
     ///
-    /// The limit does not stop a wait in progress, so the run can end up to
-    /// 10 s after the limit. Two errors can end the run before the limit. An
-    /// unreadable result ends it at once. `NotFound` ends it at the first
-    /// `NotFound` that comes 30 s or more after the first one. A transient error,
+    /// The limit does not stop a wait in progress. A wait of 10 s or more ends
+    /// the outage, and the next error starts a new limit. A shorter wait does
+    /// not, so the run can end up to 10 s after the limit.
+    ///
+    /// Two errors can end the run before the limit. An unreadable result ends it
+    /// at once. `NotFound` ends it at the first `NotFound` that comes 30 s or
+    /// more after the first one. A transient error,
     /// or the end of the outage, starts these 30 s again.
     ///
     /// Zero turns this loop off. The runner then waits one time, with the retry

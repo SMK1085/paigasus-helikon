@@ -236,10 +236,11 @@
 //! [`runner::TemporalRunnerConfig::with_outage_limit`] changes it.
 //!
 //! - The limit starts at the first error.
-//! - It applies to one outage, not to the sum of all outages. A wait of 10 s or more ends an outage.
-//!   If each wait fails after 10 s or more and the probes succeed, the runner thus continues with no
-//!   limit. Set your own timeout for such a case.
-//! - It does not stop a wait in progress. The run can thus end up to 10 s after the limit.
+//! - It applies to one outage, not to the sum of all outages. A wait of 10 s or more ends an outage,
+//!   and the next error starts a new limit. If each wait fails after 10 s or more and the probes
+//!   succeed, the runner thus continues with no limit. Set your own timeout for such a case.
+//! - It does not stop a wait in progress. A shorter wait does not end the outage, so the run can
+//!   end up to 10 s after the limit.
 //! - `Duration::ZERO` turns this function off. The runner then waits one time, with the retry options
 //!   of the connection.
 //!
