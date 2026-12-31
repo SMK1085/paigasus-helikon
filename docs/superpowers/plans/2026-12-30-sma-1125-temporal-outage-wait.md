@@ -10,6 +10,8 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-30-sma-1125-temporal-outage-wait-design.md`
 
+> **Note:** This plan describes a first version. The spec replaces the plan in two places. The probe uses `describe`, not `fetch_history`. The cancel period is the outage limit, but not less than 30 s, not a fixed 30 s.
+
 ## Global Constraints
 
 - Default outage limit 5 min. Probe timeout 5 s. Pauses 1, 2, 4, 8, 10, 10, … s, multiplied by one random factor from 0.8 to 1.2 for each run. An outage closes after a wait of 10 s or more that follows a successful probe. `NotFound` ends the loop at the first `NotFound` 30 s or more after the first one. All other RPC codes are transient. Each wait uses `max_retries(3)` and `max_elapsed_time(None)`; the probe uses `no_retries()`.
