@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-temporal-v0.8.14...paigasus-helikon-runtime-temporal-v0.9.0) - 2026-12-31
+
+### Added
+
+- *(runtime-temporal)* [**breaking**] SMA-459 deliver live events from run_streamed ([#564](https://github.com/SMK1085/paigasus-helikon/pull/564))
+
+### Fixed
+
+- *(runtime-temporal)* SMA-1125 wait for the result again after a server outage ([#571](https://github.com/SMK1085/paigasus-helikon/pull/571))
+
 ### Upgrade notes
 
 - `run_streamed` delivers the semantic events while the run is in progress. `TemporalRunnerConfig::with_live_poll_interval` sets the poll interval.

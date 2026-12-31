@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.18](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-anthropic-v0.5.17...paigasus-helikon-providers-anthropic-v0.5.18) - 2026-12-31
+
+### Other
+
+- *(providers)* SMA-548 pin the unknown stop reason and plain stop_sequence ([#569](https://github.com/SMK1085/paigasus-helikon/pull/569))
+
 ## [0.5.17](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-anthropic-v0.5.16...paigasus-helikon-providers-anthropic-v0.5.17) - 2026-12-29
 
 ### Added

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-v0.15.0...paigasus-helikon-v0.16.0) - 2026-12-31
+
+### Added
+
+- *(runtime-temporal)* [**breaking**] SMA-459 deliver live events from run_streamed ([#564](https://github.com/SMK1085/paigasus-helikon/pull/564))
+
 ### Upgrade notes
 
 - **Breaking** (`runtime-temporal`): `run_streamed` returns before the run ends, and the stream gives the events while the workflow runs. Read the stream to its end before you use the result or the session.

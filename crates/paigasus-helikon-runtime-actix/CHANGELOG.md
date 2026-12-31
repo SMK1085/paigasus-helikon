@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.15](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-actix-v0.5.14...paigasus-helikon-runtime-actix-v0.5.15) - 2026-12-31
+
+### Added
+
+- *(core)* SMA-1135 tag live events with their branch ([#570](https://github.com/SMK1085/paigasus-helikon/pull/570))
+
 ### Added
 
 - All transports give the new event `branch_changed` of a `ParallelAgent` or a `GraphAgent` to the client. The SSE event name is `branch_changed`. If the event log of a run removed a marker, a reader with a gap first gets a marker with the path of the next event.

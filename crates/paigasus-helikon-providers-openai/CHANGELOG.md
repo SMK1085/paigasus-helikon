@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.20](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.19...paigasus-helikon-providers-openai-v0.6.20) - 2026-12-31
+
+### Added
+
+- *(providers-openai)* SMA-981 add a reasoning effort option and the current models ([#563](https://github.com/SMK1085/paigasus-helikon/pull/563))
+
 ## [0.6.19](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.18...paigasus-helikon-providers-openai-v0.6.19) - 2026-12-29
 
 ### Added

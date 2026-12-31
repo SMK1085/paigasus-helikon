@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-agentcore-v0.7.0...paigasus-helikon-runtime-agentcore-v0.7.1) - 2026-12-31
+
+### Added
+
+- *(core)* SMA-1135 tag live events with their branch ([#570](https://github.com/SMK1085/paigasus-helikon/pull/570))
+
+### Fixed
+
+- *(runtime-agentcore)* SMA-1131 complete partial text and tool args after a cancel ([#567](https://github.com/SMK1085/paigasus-helikon/pull/567))
+
 ### Added
 
 - A2A gives each branch of a `ParallelAgent` and each node of a `GraphAgent` its own artifact, for example `agent_response/research`. Before, the texts of all branches were mixed in one artifact.
