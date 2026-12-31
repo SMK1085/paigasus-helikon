@@ -112,15 +112,18 @@ impl WorkflowRun for SdkRun {
         let options = WorkflowFetchHistoryOptions::builder()
             .skip_archival(true)
             .wait_new_event(false)
-            .event_filter_type(HistoryEventFilterType::CloseEvent)
+            // With `CloseEvent`, the server holds the request for 20 s while the
+            // workflow runs.
+            .event_filter_type(HistoryEventFilterType::AllEvent)
             .rpc_options(rpc_options)
             .build();
-        self.handle
-            .fetch_history(options)
-            .into_events()
-            .await
-            .map(drop)
-            .map_err(|e| classify_probe(&e))
+        // The stream gets a page only on demand, so this reads only the first
+        // page. An empty history is also an answer.
+        let mut history = std::pin::pin!(self.handle.fetch_history(options));
+        match history.next().await {
+            Some(Err(e)) => Err(classify_probe(&e)),
+            Some(Ok(_)) | None => Ok(()),
+        }
     }
 
     fn ids(&self) -> RunIds {
@@ -1427,12 +1430,25 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn the_probe_reads_the_close_event_without_a_wait() {
+        async fn the_probe_reads_one_page_of_all_events_without_a_wait() {
             let requests = Arc::new(Mutex::new(Vec::new()));
             let seen = requests.clone();
             let client = client(move |request| {
+                // The first page offers a second one. The probe must not read it.
+                let token = if request.next_page_token.is_empty() {
+                    b"more".to_vec()
+                } else {
+                    Vec::new()
+                };
                 seen.lock().unwrap().push(request);
-                Ok(Vec::new())
+                Ok(GetWorkflowExecutionHistoryResponse {
+                    history: Some(History {
+                        events: vec![HistoryEvent::default()],
+                    }),
+                    next_page_token: token,
+                    ..Default::default()
+                }
+                .encode_to_vec())
             })
             .await;
             let run = started_run(client).await;
@@ -1448,7 +1464,7 @@ mod tests {
             assert_eq!(execution.workflow_id, run.ids().workflow_id);
             assert_eq!(execution.run_id, "run-1");
             assert!(!request.wait_new_event);
-            assert_eq!(request.history_event_filter_type, Filter::CloseEvent as i32);
+            assert_eq!(request.history_event_filter_type, Filter::AllEvent as i32);
             assert!(request.skip_archival);
         }
 
