@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.15](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-tokio-v0.4.14...paigasus-helikon-runtime-tokio-v0.4.15) - 2026-12-31
+
+### Added
+
+- *(core)* SMA-1135 tag live events with their branch ([#570](https://github.com/SMK1085/paigasus-helikon/pull/570))
+
+### Fixed
+
+- *(core)* SMA-1017 yield no deltas after a cancel of a parallel agent ([#565](https://github.com/SMK1085/paigasus-helikon/pull/565))
+
 ### Changed
 
 - The drain after a cancel or a timeout takes at most 4096 counted events. A new branch marker of a `ParallelAgent` or a `GraphAgent` does not count, but a marker directly after a marker does.

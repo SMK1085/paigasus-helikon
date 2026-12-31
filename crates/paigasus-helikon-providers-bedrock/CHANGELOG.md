@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.18](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-bedrock-v0.5.17...paigasus-helikon-providers-bedrock-v0.5.18) - 2026-12-31
+
+### Fixed
+
+- *(providers)* SMA-949 refuse a permanent bedrock credential failure at once ([#561](https://github.com/SMK1085/paigasus-helikon/pull/561))
+
 ### Fixed
 
 - *(providers)* SMA-949: a credential failure that the AWS SDK reports as permanent, or as a configuration error, now gives `ModelError::Refused`. Before, it gave `ModelError::Transport`, and `RetryingModel` retried it for nothing. Examples are a denied assume role, an expired SSO session and a broken AWS configuration file.

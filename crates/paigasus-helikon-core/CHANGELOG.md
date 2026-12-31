@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.15](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-core-v0.9.14...paigasus-helikon-core-v0.9.15) - 2026-12-31
+
+### Added
+
+- *(core)* SMA-1135 tag live events with their branch ([#570](https://github.com/SMK1085/paigasus-helikon/pull/570))
+
+### Fixed
+
+- *(runtime-temporal)* SMA-1125 wait for the result again after a server outage ([#571](https://github.com/SMK1085/paigasus-helikon/pull/571))
+- *(runtime-agentcore)* SMA-1131 complete partial text and tool args after a cancel ([#567](https://github.com/SMK1085/paigasus-helikon/pull/567))
+- *(core)* SMA-1017 yield no deltas after a cancel of a parallel agent ([#565](https://github.com/SMK1085/paigasus-helikon/pull/565))
+
 ### Added
 
 - `ParallelAgent` and `GraphAgent` now send the event `AgentEvent::BranchChanged { path }`. It names the branch or the node that sends the events after it. The new type `BranchTracker` gives the path of each event. A run without these two agents has no such event.
