@@ -77,7 +77,9 @@ first. Its appendix has the scripts and the commands for the loops.
 - Produces: the test binary that Task 2 measures. No new item.
 
 The test exists and its outer assertions do not change, so there is no new failing test to write.
-The proof that the new test catches what the old one missed is the 50-byte mutation in Task 2.
+The mutations in Task 2 show that the new test catches an allocation of each tested size. For the
+other sizes, the drain in 16-byte steps is the reason. Result: the
+old test caught the 50-byte mutation too (200 of 200 runs), so no run shows the drain gap.
 
 - [ ] **Step 1: Change the `CHILD` branch of `cannot_start_works_without_memory`**
 
@@ -87,9 +89,9 @@ The proof that the new test catches what the old one missed is the 50-byte mutat
   2. `if pid == 0 { ... }`, the forked process:
      - `unsafe { libc::alarm(30) };` first.
      - `apply_child_limits(&limits, 64, 64)` with `address_space_bytes: Some(1)`, as today.
-     - The loop of today, unchanged: sizes `1 << 20` down to `1 << 3`, `malloc` until NULL.
-     - A second loop: for each multiple of 16 from 1040 down to 16, `malloc` until NULL. Use
-       `std::hint::black_box` as the first loop does.
+     - One drain loop over two ranges of sizes: the powers of two from `1 << 20` down to
+       `1 << 11`, then each multiple of 16 from 1040 down to 16. For each size, `malloc` until
+       NULL, with `std::hint::black_box` as today.
      - `cannot_start("execve", &io::Error::from_raw_os_error(libc::ENOENT));` as the last
        statement of the block.
   3. After the block, the middle process: `let (_, status) = super::super::wait_for(pid).unwrap();`.
@@ -100,7 +102,7 @@ The proof that the new test catches what the old one missed is the 50-byte mutat
   - Why the fork: libtest runs the test on a second thread, and its main thread allocates after it
     starts the test. A forked process has one thread only.
   - Why the alarm: a blocked process ends after 30 s, and the test fails.
-  - Why the second loop: the cache of the thread has one list for each chunk size in steps of
+  - Why the 16-byte steps: the cache of the thread has one list for each chunk size in steps of
     16 bytes, and `malloc` does not split such a chunk.
 
   The outer part (`run_again`, the two `assert_eq!`) stays as it is.
@@ -212,8 +214,8 @@ Do each step in both containers. Do not run two load loops at the same time on t
   Also run the same 200-run command with `/out/new`. Expected: `failed=0`.
 
   Baseline for the 50-byte mutation: build `harden.orig.rs` plus the `with_capacity(50)` line, and
-  run it 200 times. Record the result. The spec expects that the old test does not catch it each
-  time. This is information for the PR, not a pass criterion.
+  run it 200 times. Record the result. This is information for the PR, not a pass criterion.
+  Result: the old test failed 200 of 200 runs on each Rust version.
 
 - [ ] **Step 8: Confirm that the worktree is clean**
 

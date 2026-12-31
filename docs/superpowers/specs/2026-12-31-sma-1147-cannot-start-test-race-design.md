@@ -1,6 +1,6 @@
 # SMA-1147: make `cannot_start_works_without_memory` stable
 
-Date: 2026-12-31. Status: draft for approval, revised after the adversarial challenge.
+Date: 2026-12-31. Status: approved 2026-12-31, and updated with the results of the implementation.
 
 ## Intent
 
@@ -78,8 +78,8 @@ runs.
 
 Trade-off: POSIX does not make `malloc` safe after `fork` in a process that has more than one
 thread. glibc makes its allocator usable in the child of a fork. The test code is Linux-only and
-CI uses glibc. No run hung. This approach depends on that documented behaviour of glibc, not on
-the structure of its allocator. A time limit in the forked process changes a possible deadlock
+CI uses glibc. No run hung. This approach depends on that behaviour of glibc, not on the
+structure of its allocator. A time limit in the forked process changes a possible deadlock
 into a fast failure (see "Design").
 
 ### C. A child without the test harness (rejected)
@@ -143,10 +143,11 @@ succeed. The test of today has this gap too.
 
 The measurement did not show this gap. The test of today, with a 50-byte allocation added to
 `cannot_start`, failed 200 of 200 runs on each Rust version. So the gap depends on which chunks
-the cache of the test thread has at that moment. The second loop removes that dependency.
+the cache of the test thread has at that moment. The sizes in 16-byte steps remove that dependency.
 
-Keep the loop of today. After it, add a second loop: for each multiple of 16 from 1040 down to 16,
-call `malloc` until it gives NULL. This empties each list of the cache.
+Use one loop over two ranges of sizes. First the powers of two from `1 << 20` down to `1 << 11`,
+as today. Then each multiple of 16 from 1040 down to 16, which replaces the small powers of two
+and empties each list of the cache. For each size, call `malloc` until it gives NULL.
 
 ### The helper `run_again`
 
@@ -161,8 +162,7 @@ continues when that fails. No code changes.
 
 ### What stays for the builder
 
-The exact comment text, the fallback exit code of the middle process (any value other than 127 and
-7), and the form of the wait status in the message.
+The exact comment text, and the form of the wait status in the message.
 
 ## The other tests
 
