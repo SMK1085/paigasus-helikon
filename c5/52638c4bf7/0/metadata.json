@@ -31,14 +31,14 @@
     "subagent_tokens_complete": true
   },
   "redaction": {
-    "replacements": 19,
+    "replacements": 20,
     "layers": {
       "betterleaks": 0,
       "connection_string": 0,
       "credential_key": 0,
       "credential_value": 0,
       "credentialed_uri": 0,
-      "entropy": 19,
+      "entropy": 20,
       "key_context": 0,
       "provider_token": 0,
       "shell_stdin": 0
@@ -189,6 +189,37 @@
       "collapse": {
         "target": "tool_pair",
         "label": "Skill: superpowers:subagent-driven-development",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01U6cZmLaTcep9t35zZ3QnBB",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "feature-factory:slop-review"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "9c44e3bc2360",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 611,
+        "end": 612,
+        "entry_ids": [
+          "c7591018-04e0-43f7-9c40-d23e2676d224"
+        ],
+        "tool_use_id": "toolu_01U6cZmLaTcep9t35zZ3QnBB"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01U6cZmLaTcep9t35zZ3QnBB"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: feature-factory:slop-review",
         "default_collapsed": true
       }
     }
