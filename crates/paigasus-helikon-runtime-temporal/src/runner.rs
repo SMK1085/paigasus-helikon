@@ -117,8 +117,8 @@ impl WorkflowRun for SdkRun {
             .event_filter_type(HistoryEventFilterType::AllEvent)
             .rpc_options(rpc_options)
             .build();
-        // The stream gets a page only on demand, so this reads only the first
-        // page. An empty history is also an answer.
+        // The stream gets a page only on demand, so this reads no page after the
+        // first event. An empty history is also an answer.
         let mut history = std::pin::pin!(self.handle.fetch_history(options));
         match history.next().await {
             Some(Err(e)) => Err(classify_probe(&e)),
@@ -258,7 +258,9 @@ impl TemporalRunnerConfig {
     ///
     /// The limit does not stop a wait in progress, so the run can end up to
     /// 10 s after the limit. Two errors can end the run before the limit. An
-    /// unreadable result ends it at once, and `NotFound` ends it after 30 s.
+    /// unreadable result ends it at once. `NotFound` ends it at the first
+    /// `NotFound` that comes 30 s or more after the first one. A transient error,
+    /// or the end of the outage, starts these 30 s again.
     ///
     /// Zero turns this loop off. The runner then waits one time, with the retry
     /// options of the connection. An RPC error of this wait also gives

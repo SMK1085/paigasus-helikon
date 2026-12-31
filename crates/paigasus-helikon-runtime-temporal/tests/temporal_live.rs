@@ -2837,7 +2837,9 @@ impl Proxy {
 }
 
 async fn listen(addr: SocketAddr) -> TcpListener {
-    TcpListener::bind(addr).await.expect("the proxy listens")
+    TcpListener::bind(addr)
+        .await
+        .unwrap_or_else(|e| panic!("the proxy cannot listen on {addr}: {e}"))
 }
 
 async fn serve(listener: TcpListener, target: String, frozen: watch::Receiver<bool>) {
@@ -3014,6 +3016,8 @@ async fn run_that_outlasts_the_limit_survives_a_short_outage() {
 
 /// The SDK uses a load-balanced channel for a host name, but not for an IP
 /// address or `localhost`. The final dot makes `localhost.` a host name for it.
+/// After an SDK update, confirm that `localhost.` still selects the
+/// load-balanced channel. This test passes also with the other channel.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn run_survives_an_outage_through_a_host_name() {
     let Some(addr) = gate() else {
@@ -3099,7 +3103,7 @@ async fn a_long_outage_gives_the_ids_of_a_running_workflow() {
     let runner = TemporalRunner::new(connect(&proxy.addr()).await, config);
     let session: Arc<dyn Session> = Arc::new(MemorySession::new());
 
-    let (result, ()) = tokio::time::timeout(Duration::from_secs(90), async {
+    let (result, cut_at) = tokio::time::timeout(Duration::from_secs(90), async {
         tokio::join!(
             runner.run(
                 agent.as_ref(),
@@ -3109,12 +3113,16 @@ async fn a_long_outage_gives_the_ids_of_a_running_workflow() {
             ),
             async {
                 wait_for_file(&flag_path, Duration::from_secs(60)).await;
+                let cut_at = Instant::now();
                 proxy.cut().await;
+                cut_at
             },
         )
     })
     .await
     .expect("the run ends in time");
+    let waited = cut_at.elapsed();
+    assert!(waited >= Duration::from_secs(2), "{waited:?}");
 
     let error = result.expect_err("the outcome is unknown");
     let unknown = RunOutcomeUnknown::from_run_error(&error)
